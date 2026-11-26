@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 # failure.rs: the runtime's failure, stage and span types (INT-001), from
 # upstream's contract crate at the pin (D-224; the `contract` stage checks `rev`).
-submilli-front-end = { git = "https://github.com/submilli/submilli-runtime", rev = "d9907470cd9d56e564c446ca52c534b16d240152" }
+submilli-front-end = { git = "https://github.com/submilli/submilli-runtime", rev = "a9c910fbed656b4405cffa04f65037f16a1ab870" }
 rustc-hash = "=2.1.2"
 indexmap = "=2.14.0"
 memchr = "=2.8.2"

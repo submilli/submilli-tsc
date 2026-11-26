@@ -583,19 +583,26 @@ fn a_pattern_of_a_union_of_class_instances_reads_through_the_declaring_class() {
 }
 
 #[test]
-fn a_method_a_generic_key_may_name_is_called_or_tested_but_not_kept_or_written() {
+fn a_method_a_generic_key_may_name_is_called_tested_or_written_but_not_kept() {
     // Called at once (with its receiver) and tested: lowered.
     let source = "class C {\n  x = 1;\n  m(): number {\n    return this.x + 10;\n  }\n  n(): number {\n    return this.x + 20;\n  }\n}\nfunction call<K extends \"m\" | \"n\">(c: C, k: K): number {\n  return c[k]();\n}\nfunction test<K extends keyof C>(c: C, k: K): boolean {\n  return typeof c[k] === \"function\";\n}\nfunction main(): number {\n  return call(new C(), \"m\") + (test(new C(), \"x\") ? 1 : 0);\n}\n";
     lowered(source);
-    // Kept as a value (JavaScript's unbound method, D-433) and written
-    // (an own property over the method, CD-022): refused as by name.
-    let source = "class C {\n  x = 1;\n  m(): number {\n    return this.x;\n  }\n}\nfunction get<K extends keyof C>(c: C, k: K): C[K] {\n  return c[k];\n}\nfunction put<K extends keyof C>(c: C, k: K, v: C[K]): void {\n  c[k] = v;\n}\nfunction main(): number {\n  return 0;\n}\n";
+    // Kept as a value (JavaScript's unbound method, D-433): refused as by
+    // name. Written, the instance's own property over the method, as by
+    // name (CD-022 (2)): the element's write by the key.
+    let source = "class C {\n  x = 1;\n  m(): number {\n    return this.x;\n  }\n}\nfunction get<K extends keyof C>(c: C, k: K): C[K] {\n  return c[k];\n}\nfunction main(): number {\n  return 0;\n}\n";
     assert_eq!(
         messages(source),
-        [
-            not_lowered("the method `m` of the class `C` read as a value"),
-            not_lowered("the method `m` of the class `C` written"),
-        ]
+        [not_lowered(
+            "the method `m` of the class `C` read as a value"
+        )]
+    );
+    let source = "class C {\n  x = 1;\n  m(): number {\n    return this.x;\n  }\n}\nfunction put<K extends keyof C>(c: C, k: K, v: C[K]): void {\n  c[k] = v;\n}\nfunction main(): number {\n  return 0;\n}\n";
+    let typed_ast = lowered(source);
+    assert!(
+        stmts(&typed_ast)
+            .iter()
+            .any(|kind| matches!(kind, TypedStmtKind::AssignIndex { .. }))
     );
     // A bound of fields alone reads and writes by name.
     let source = "class C {\n  x = 1;\n  y = 2;\n  m(): number {\n    return 0;\n  }\n}\nfunction swap<K extends \"x\" | \"y\">(c: C, k: K, v: number): number {\n  const old = c[k];\n  c[k] = v;\n  return old;\n}\nfunction main(): number {\n  return swap(new C(), \"y\", 5);\n}\n";
@@ -604,7 +611,8 @@ fn a_method_a_generic_key_may_name_is_called_or_tested_but_not_kept_or_written()
 
 #[test]
 fn super_of_a_generic_method_is_refused_until_its_contract_form() {
-    // `SuperMethodCall` carries no type arguments (CD-026, `Proposed`).
+    // `SuperMethodCall` carries no type arguments (CD-026, approved,
+    // D-450: INT-071 once upstream builds SUB-2501).
     for call in ["super.id<number>(5)", "super.id(5)"] {
         let source = format!(
             "class A {{\n  id<U>(u: U): U {{\n    return u;\n  }}\n}}\nclass B extends A {{\n  w(): number {{\n    return {call};\n  }}\n}}\nfunction main(): number {{\n  return new B().w();\n}}\n"
@@ -689,7 +697,8 @@ fn a_pattern_of_a_union_the_read_by_name_views_not_is_read_as_before() {
     // name, through the declaring class's view where every part reads the
     // field from one declaration, and by class otherwise (`instanceof` of
     // each, INT-065, D-444; the base read those by name of the union,
-    // which upstream's codegen fails on: I-368, row `class-union-pattern`).
+    // which upstream's codegen failed on until `a9c910fb`: row
+    // `class-union-pattern`).
     let source = "class A {\n  s = 1;\n  a = 0;\n}\nclass B {\n  s = 2;\n  b = 0;\n}\nclass Base0 {\n  v = 0;\n}\nclass S1 extends Base0 {\n  s = 1;\n}\nclass S2 extends Base0 {\n  s = 2;\n}\nclass E1 extends Error {\n  a = 1;\n}\nclass E2 extends Error {\n  b = 2;\n}\nclass Q {\n  v = 2;\n  q = 0;\n}\nclass P {\n  v = 1;\n  pick(o: Q | this): number {\n    const { v } = o;\n    return v;\n  }\n}\nfunction g(xs: (A | B)[]): number {\n  let t = 0;\n  for (const { s } of xs) {\n    t += s;\n  }\n  return t;\n}\nfunction h(x: S1 | S2): number {\n  const { s, v } = x;\n  return s + v;\n}\nfunction e(x: E1 | E2): number {\n  const { message } = x;\n  return message.length;\n}\nfunction main(): number {\n  return g([new A(), new B()]) + h(new S1()) + e(new E1(\"m\")) + new P().pick(new Q());\n}\n";
     let typed_ast = lowered(source);
     // `v` of `S1 | S2` and `message` of `E1 | E2` through their declaring
@@ -743,8 +752,8 @@ fn a_pattern_of_a_union_the_read_by_name_views_not_is_read_as_before() {
 
 #[test]
 fn a_method_by_a_generic_key_is_refused_on_every_route_of_an_element() {
-    // Through an intersection with the instance, an optional chain and
-    // an assignment pattern's target.
+    // Read through an intersection with the instance and an optional
+    // chain.
     for (source, construct) in [
         (
             "class C {\n  a = 1;\n  m(): number {\n    return this.a;\n  }\n}\nfunction get<K extends keyof C>(c: C & { z?: number }, k: K) {\n  return c[k];\n}\nfunction main(): number { return 0; }",
@@ -754,13 +763,13 @@ fn a_method_by_a_generic_key_is_refused_on_every_route_of_an_element() {
             "class C {\n  a = 1;\n  m(): number {\n    return this.a;\n  }\n}\nfunction get<K extends keyof C>(c: C | undefined, k: K) {\n  return c?.[k];\n}\nfunction main(): number { return 0; }",
             "the method `m` of the class `C` read as a value",
         ),
-        (
-            "class C {\n  a = 1;\n  m(): number {\n    return this.a;\n  }\n}\nfunction f<K extends keyof C>(c: C, k: K, v: C[K]) {\n  [c[k]] = [v];\n}\nfunction main(): number { return 0; }",
-            "the method `m` of the class `C` written",
-        ),
     ] {
         assert_eq!(messages(source), [not_lowered(construct)], "{source}");
     }
+    // An assignment pattern's target writes it, as `=` does (CD-022 (2)).
+    lowered(
+        "class C {\n  a = 1;\n  m(): number {\n    return this.a;\n  }\n}\nfunction f<K extends keyof C>(c: C, k: K, v: C[K]) {\n  [c[k]] = [v];\n}\nfunction main(): number { return 0; }",
+    );
 }
 
 #[test]
@@ -851,14 +860,14 @@ fn a_field_of_a_global_base_read_through_a_refined_instance_lowers() {
 fn a_method_a_key_of_a_bound_of_no_literal_may_name_is_refused() {
     // A bound with a part of no literal (`keyof (C & Record<string,
     // number>)` is `string | number`) may name any member: the class's
-    // method among them, refused read and written.
+    // method among them, refused read (written, the instance's own
+    // property, CD-022 (2)).
     let source = "class C {\n  a = 1;\n  m(): number {\n    return 2;\n  }\n}\ntype R = C & Record<string, number>;\nfunction f<K extends keyof R>(c: R, k: K): boolean {\n  const v = c[k];\n  return v !== undefined;\n}\nfunction g<K extends keyof R>(c: R, k: K, v: R[K]): void {\n  c[k] = v;\n}\nfunction main(): number {\n  return 0;\n}\n";
     assert_eq!(
         messages(source),
-        [
-            not_lowered("the method `m` of the class `C` read as a value"),
-            not_lowered("the method `m` of the class `C` written"),
-        ]
+        [not_lowered(
+            "the method `m` of the class `C` read as a value"
+        ),]
     );
 }
 

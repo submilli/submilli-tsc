@@ -4674,6 +4674,8 @@ fn guarded_chain(links: usize, deep: usize) -> submilli_front_end::PackageDeclar
                         readonly: false,
                         optional: false,
                         method: false,
+                        over_prototype: false,
+                        abstract_property: false,
                         doc: None,
                     },
                 )]
@@ -12446,28 +12448,42 @@ fn a_class_is_valid_and_each_defect_found() {
 
 #[test]
 fn a_store_to_a_class_of_the_tree_is_of_a_property_it_declares() {
-    // `p.g = 3` of `A_CLASS` writes the accessor's property; a store of a
-    // name the class does not declare (its method `m`) is a defect, even
-    // where the lowering admits the name by name.
+    // `p.g = 3` of `A_CLASS` writes the accessor's property; a store of
+    // its method `m` is the instance's own property over the prototype's
+    // method (CD-022 (2)); a store of a name the class declares nowhere
+    // is a defect, even where the lowering admits the name by name, but
+    // for a member of every object the lowering noted.
     let (mut typed_ast, mut externals) = lowered_tree(A_CLASS);
     assert_eq!(defect_with(&typed_ast, &externals), "valid");
     let store = statement_ids(
         &typed_ast,
         |kind| matches!(kind, TypedStmtKind::AssignField { name, .. } if name.name == "g"),
     )[0];
-    let receiver = match &mut typed_ast.try_stmt_mut(store).unwrap().kind {
-        TypedStmtKind::AssignField { name, receiver, .. } => {
-            name.name = "m".to_string();
-            *receiver
-        }
-        other => panic!("no store: {other:?}"),
-    };
+    let rename =
+        |typed_ast: &mut TypedAst, to: &str| match &mut typed_ast.try_stmt_mut(store).unwrap().kind
+        {
+            TypedStmtKind::AssignField { name, receiver, .. } => {
+                name.name = to.to_string();
+                *receiver
+            }
+            other => panic!("no store: {other:?}"),
+        };
+    rename(&mut typed_ast, "m");
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let receiver = rename(&mut typed_ast, "zz");
     let receiver_ty = typed_ast.try_expr(receiver).unwrap().ty.clone();
-    externals.written.insert((receiver_ty, "m".to_string()));
+    externals
+        .written
+        .insert((receiver_ty.clone(), "zz".to_string()));
     assert_eq!(
         defect_with(&typed_ast, &externals),
         "a field read names no property of its receiver's class"
     );
+    let Type::ClassRef { mangled, .. } = receiver_ty else {
+        panic!("no class: {receiver_ty:?}");
+    };
+    externals.own_properties.insert((mangled, "zz".to_string()));
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
 }
 
 #[test]
@@ -13076,10 +13092,9 @@ fn an_interface_signatures_view_of_a_callee_is_held_to_its_form() {
 }
 
 #[test]
-fn super_get_and_super_set_are_no_nodes_the_lowering_produces_yet() {
-    // The re-pin to `d9907470` (INT-054) brings CD-021's `SuperGet` and
-    // `SuperSet`, which INT-070 lowers: until then the validator holds them
-    // to no tree.
+fn a_super_get_or_super_set_outside_a_class_s_member_is_a_defect() {
+    // CD-021's `SuperGet` and `SuperSet` (INT-070) call a base's accessor
+    // on the instance: outside a class's member there is none.
     assert_eq!(
         defect_of_value(|t| expr(
             t,
@@ -13089,7 +13104,7 @@ fn super_get_and_super_set_are_no_nodes_the_lowering_produces_yet() {
             },
             Type::Number,
         )),
-        "an expression of a kind the lowering does not produce"
+        "a `super` accessor's call outside a class's member"
     );
     assert_eq!(
         defect(&tree(|t| {
@@ -13103,7 +13118,7 @@ fn super_get_and_super_set_are_no_nodes_the_lowering_produces_yet() {
                 },
             )]
         })),
-        "a statement of a kind the lowering does not produce"
+        "a `super` accessor's call outside a class's member"
     );
 }
 
@@ -13588,5 +13603,289 @@ fn the_validators_guards_of_the_exports_hold() {
             t.exports[6].public_name = submilli_front_end::mangle::package_symbol("other", "g");
         }),
         NOT_HELD
+    );
+}
+
+/// Classes of INT-070's forms: `super.x` of a base's accessor, read and
+/// written, through a class between (`M`); a field over a base's method;
+/// an abstract property; `super.toString()` through an `Error`.
+const OVERRIDES: &str = "class A {\n  v = 1;\n  m(): number {\n    return 1;\n  }\n  get x(): number {\n    return this.v;\n  }\n  set x(n: number) {\n    this.v = n;\n  }\n}\nclass M extends A {\n  w = 0;\n}\nclass D extends M {\n  m = (): number => 2;\n  override get x(): number {\n    return super.x + 1;\n  }\n  override set x(n: number) {\n    super.x = n;\n  }\n}\nabstract class S {\n  abstract a: number;\n}\nclass T extends S {\n  a = 3;\n}\nclass E extends Error {\n  override toString(): string {\n    return super.toString();\n  }\n}\nfunction main(): number {\n  return new D().x + new T().a + String(new E(\"e\")).length;\n}\n";
+
+/// The class `name` of `typed_ast`, for a mutation.
+fn named_class<'t>(
+    typed_ast: &'t mut TypedAst,
+    name: &str,
+) -> &'t mut submilli_front_end::typed_ast::TypedClassDecl {
+    typed_ast
+        .types
+        .iter_mut()
+        .find_map(|declaration| match declaration {
+            submilli_front_end::typed_ast::TypedTypeDecl::Class(class)
+                if class.name.name == name =>
+            {
+                Some(class)
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// The id of the first `SuperGet` of `typed_ast`.
+fn super_get_of(typed_ast: &TypedAst) -> ExprId {
+    expression_ids(typed_ast, |e| {
+        matches!(e.kind, TypedExprKind::SuperGet { .. })
+    })[0]
+}
+
+/// The id of the first `SuperSet` of `typed_ast`.
+fn super_set_of(typed_ast: &TypedAst) -> StmtId {
+    statement_ids(typed_ast, |kind| {
+        matches!(kind, TypedStmtKind::SuperSet { .. })
+    })[0]
+}
+
+#[test]
+fn a_super_accessor_s_call_is_of_the_nearest_base_that_declares_its_half() {
+    // Valid as lowered (`D`'s `super.x` is `A`'s, past `M`); a defect:
+    // of no base of the class, of a class not of the tree, of a half its
+    // class does not declare, past a nearer class that declares the name
+    // (on its prototype: a method or an accessor).
+    let set_owner = |t: &mut TypedAst, owner: &str| {
+        let id = super_get_of(t);
+        if let TypedExprKind::SuperGet { owner: at, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+            *at = name(owner);
+        }
+    };
+    assert_eq!(
+        defect_after(OVERRIDES, |t| set_owner(t, "main#T")),
+        "a `super` accessor's call of no base of its class"
+    );
+    // `E`'s `super.toString()` made a `SuperGet` of `Error`'s `message`.
+    assert_eq!(
+        defect_after(OVERRIDES, |t| {
+            let id = expression_ids(t, |e| {
+                matches!(e.kind, TypedExprKind::SuperMethodCall { .. })
+            })[0];
+            t.try_expr_mut(id).unwrap().kind = TypedExprKind::SuperGet {
+                owner: submilli_front_end::mangle::prelude("Error"),
+                name: ident("message"),
+            };
+        }),
+        "a `super` accessor's call of a class not of the tree"
+    );
+    assert_eq!(
+        defect_after(OVERRIDES, |t| {
+            let id = super_get_of(t);
+            if let TypedExprKind::SuperGet { name, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+                name.name = "v".to_string();
+            }
+        }),
+        "a `super` accessor's call of a half its class does not declare"
+    );
+    assert_eq!(
+        defect_after(OVERRIDES, |t| {
+            let id = super_set_of(t);
+            if let TypedStmtKind::SuperSet { name, .. } = &mut t.try_stmt_mut(id).unwrap().kind {
+                name.name = "m".to_string();
+            }
+        }),
+        "a `super` accessor's call of a half its class does not declare"
+    );
+    // A getter alone where the call is a setter's.
+    assert_eq!(
+        defect_after(OVERRIDES, |t| {
+            named_class(t, "A").accessors.retain(|accessor| {
+                matches!(
+                    accessor,
+                    submilli_front_end::typed_ast::TypedClassAccessor::Getter { .. }
+                )
+            });
+        }),
+        "a `super` accessor's call of a half its class does not declare"
+    );
+    // `M` declares the name on its prototype (a method of the name).
+    assert_eq!(
+        defect_after(OVERRIDES, |t| {
+            // (`A`'s method moved to `M` under the name, `D`'s field over
+            // it unflagged.)
+            let mut method = named_class(t, "A").methods.remove(0);
+            method.name.name = "x".to_string();
+            named_class(t, "M").methods.push(method);
+            for field in &mut named_class(t, "D").fields {
+                field.over_prototype = false;
+            }
+        }),
+        "a `super` accessor's call past a nearer class that declares the name"
+    );
+    // `M` declares the name on its prototype (a setter of the name, of
+    // an empty body).
+    assert_eq!(
+        defect_after(OVERRIDES, |t| {
+            let mut param = named_class(t, "A")
+                .accessors
+                .iter()
+                .find_map(|accessor| match accessor {
+                    submilli_front_end::typed_ast::TypedClassAccessor::Setter { param, .. } => {
+                        Some(param.clone())
+                    }
+                    submilli_front_end::typed_ast::TypedClassAccessor::Getter { .. } => None,
+                })
+                .unwrap();
+            param.name = ident("n");
+            let body = stmt(t, TypedStmtKind::Block(Vec::new()));
+            named_class(t, "M").accessors.push(
+                submilli_front_end::typed_ast::TypedClassAccessor::Setter {
+                    name: ident("x"),
+                    param,
+                    visibility: submilli_front_end::Visibility::Public,
+                    body,
+                },
+            );
+        }),
+        "a `super` accessor's call past a nearer class that declares the name"
+    );
+}
+
+#[test]
+fn a_super_method_call_of_a_global_base_is_its_to_string_alone() {
+    // `super.toString()` of `Error`: valid; another name, an argument,
+    // another type or a base of no prelude's is a defect.
+    let call = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(&e.kind, TypedExprKind::SuperMethodCall { owner, .. }
+                if *owner == submilli_front_end::mangle::prelude("Error"))
+        })[0]
+    };
+    let defect = "a `super.m(…)` of a base of the global scope that is no `toString()`";
+    assert_eq!(
+        defect_after(OVERRIDES, |t| {
+            let id = call(t);
+            if let TypedExprKind::SuperMethodCall { name, .. } =
+                &mut t.try_expr_mut(id).unwrap().kind
+            {
+                name.name = "valueOf".to_string();
+            }
+        }),
+        defect
+    );
+    assert_eq!(
+        defect_after(OVERRIDES, |t| {
+            let id = call(t);
+            let one = expr(t, TypedExprKind::Number(1.0), Type::Number);
+            if let TypedExprKind::SuperMethodCall { args, .. } =
+                &mut t.try_expr_mut(id).unwrap().kind
+            {
+                args.push(one);
+            }
+        }),
+        defect
+    );
+    assert_eq!(
+        defect_after(OVERRIDES, |t| {
+            let id = call(t);
+            t.try_expr_mut(id).unwrap().ty = Type::Number;
+        }),
+        defect
+    );
+    // `E`'s base made a class of the global scope of no prelude's (read,
+    // as the lowering notes a base), its call of that base.
+    let (mut typed_ast, mut externals) = lowered_tree(OVERRIDES);
+    let other = submilli_front_end::mangle::package_symbol("@acme/x", "Base");
+    externals.classes.insert(other.clone());
+    externals.class_generics.insert(other.clone(), 0);
+    let arities = externals
+        .methods
+        .get(&(
+            submilli_front_end::mangle::prelude("Error"),
+            super::validate::MethodKey::Named("toString".to_string()),
+        ))
+        .cloned()
+        .unwrap();
+    externals.methods.insert(
+        (
+            other.clone(),
+            super::validate::MethodKey::Named("toString".to_string()),
+        ),
+        arities,
+    );
+    named_class(&mut typed_ast, "E").extends =
+        Some(submilli_front_end::ClassExtends::plain(other.clone()));
+    let id = call(&typed_ast);
+    if let TypedExprKind::SuperMethodCall { owner, .. } =
+        &mut typed_ast.try_expr_mut(id).unwrap().kind
+    {
+        *owner = other;
+    }
+    assert_eq!(defect_with(&typed_ast, &externals), defect);
+}
+
+#[test]
+fn an_abstract_property_defines_no_storage_and_over_prototype_is_its_chain_s() {
+    // An abstract property of an initializer, a parameter's copy or a
+    // bodyless optional method's: a defect. A field's `over_prototype`
+    // that is not whether a base's prototype has the name: a defect.
+    let defect = "an abstract property that defines its storage";
+    let with = |mutate: fn(&mut submilli_front_end::typed_ast::TypedClassField)| {
+        defect_after(OVERRIDES, |t| {
+            let field = named_class(t, "S")
+                .fields
+                .iter_mut()
+                .find(|field| field.name.name == "a")
+                .unwrap();
+            mutate(field);
+        })
+    };
+    assert_eq!(with(|field| field.auto_assigned = true), defect);
+    assert_eq!(with(|field| field.method_signature = true), defect);
+    assert_eq!(
+        defect_after(OVERRIDES, |t| {
+            let one = expr(t, TypedExprKind::Number(1.0), Type::Number);
+            let field = named_class(t, "S")
+                .fields
+                .iter_mut()
+                .find(|field| field.name.name == "a")
+                .unwrap();
+            field.initializer = Some(one);
+        }),
+        defect
+    );
+    let flag = "a field's `over_prototype` that is not whether its chain's prototype has the name";
+    let flip = |class: &'static str, field: &'static str| {
+        defect_after(OVERRIDES, move |t| {
+            let field = named_class(t, class)
+                .fields
+                .iter_mut()
+                .find(|candidate| candidate.name.name == field)
+                .unwrap();
+            field.over_prototype = !field.over_prototype;
+        })
+    };
+    // Over `A`'s method, unflagged; `M`'s `w` and `T`'s `a` flagged over
+    // no prototype's member.
+    assert_eq!(flip("D", "m"), flag);
+    assert_eq!(flip("M", "w"), flag);
+    assert_eq!(flip("T", "a"), flag);
+    // Past the tree's classes (`E`'s base, `Error`), not read.
+    assert_eq!(
+        defect_after(OVERRIDES, |t| {
+            let one = expr(t, TypedExprKind::Number(1.0), Type::Number);
+            named_class(t, "E")
+                .fields
+                .push(submilli_front_end::typed_ast::TypedClassField {
+                    name: ident("extra"),
+                    ty: Type::Number,
+                    visibility: submilli_front_end::Visibility::Public,
+                    readonly: false,
+                    optional: false,
+                    initializer: Some(one),
+                    auto_assigned: false,
+                    method_signature: false,
+                    over_prototype: true,
+                    abstract_property: false,
+                    narrowing_check: None,
+                    doc: None,
+                });
+        }),
+        "valid"
     );
 }

@@ -841,11 +841,18 @@ impl Lowerer<'_, '_> {
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
                 if crate::class_rules::is_super_access(ast, node) =>
             {
+                // A base's accessor's property, its getter's call
+                // (`inheritance`).
                 // (A base's static field read in a static member, the
                 // base's property, `inheritance`.)
-                match self.lower_super_static_read(node)? {
-                    Some(read) => read,
-                    None => return Err(self.refuse_super_member(node)),
+                match self.super_accessor(node) {
+                    Some(accessor) => self.lower_narrowable_access(node, |lowerer, ty| {
+                        lowerer.lower_super_get(node, accessor, ty)
+                    })?,
+                    None => match self.lower_super_static_read(node)? {
+                        Some(read) => read,
+                        None => return Err(self.refuse_super_member(node)),
+                    },
                 }
             }
             // The receiver of a member through `super` that a route other
@@ -1550,6 +1557,10 @@ impl Lowerer<'_, '_> {
                         || self.groups_call_methods_and_fields(member))
                 {
                     return self.lower_member_call(node, member);
+                }
+                // (A class's optional method a write may replace, I-387.)
+                if named && let Some(stop) = self.refuse_replaceable_method(member) {
+                    return Err(stop);
                 }
                 return self.lower_value_call(node, callee);
             }

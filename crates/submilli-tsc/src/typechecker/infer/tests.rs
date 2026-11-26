@@ -94,6 +94,8 @@ fn point() -> TypeSymbol {
                     readonly: false,
                     optional: false,
                     method: false,
+                    over_prototype: false,
+                    abstract_property: false,
                     doc: None,
                 },
             )]

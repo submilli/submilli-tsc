@@ -337,25 +337,13 @@ fn a_static_field_is_written_as_its_global_and_a_this_type_is_the_class() {
 
 /// What this part does not lower, each a program, the text its refusal is
 /// at and the construct it names, by owner.
-const REFUSED: [(&str, &str, &str); 32] = [
-    // The operator's decisions (D-430): an abstract property (CD-023), an
-    // own property over the prototype's member (CD-022) and `super`'s
-    // accessor (CD-021), INT-070's after the re-pin that brings their
-    // forms; a base the prelude declares as an interface (CD-025) and a
-    // class's index signature (CD-024), rejected for now, EXT-001's. The
-    // soundness rows' forms are their rules' errors (`class_rules`).
-    (
-        // An accessor over an abstract property: the property is the
-        // root (D-423), its class's redeclarations rooted at it.
-        "abstract class A {\n  abstract size: number;\n}\nclass B extends A {\n  get size(): number {\n    return 3;\n  }\n  set size(v: number) {}\n}\nfunction main(): number { return new B().size; }",
-        "abstract size: number;",
-        "the abstract property `size` of the class `A`",
-    ),
-    (
-        "abstract class A {\n  abstract x: number;\n  y: number = 1;\n}\nclass B extends A {\n  x: number = 2;\n}\nfunction main(): number { return new B().x; }",
-        "abstract x: number;",
-        "the abstract property `x` of the class `A`",
-    ),
+const REFUSED: [(&str, &str, &str); 21] = [
+    // The operator's decisions (D-430): a base the prelude declares as an
+    // interface (CD-025) and a class's index signature (CD-024), rejected
+    // for now, EXT-001's. The soundness rows' forms are their rules'
+    // errors (`class_rules`). (An abstract property, CD-023, an own
+    // property over the prototype's member, CD-022, and `super`'s
+    // accessor, CD-021, lower since INT-070: `lowering_class_overrides.rs`.)
     (
         "class R extends RegExp {}\nfunction main(): number { return 0; }",
         "RegExp",
@@ -369,21 +357,6 @@ const REFUSED: [(&str, &str, &str); 32] = [
         "the base `Map<string, number>` of the class `M`, which the global scope declares as no class",
     ),
     (
-        "abstract class A {\n  abstract get size(): number;\n}\nclass C extends A {\n  size = 4;\n}\nfunction main(): number { return new C().size; }",
-        "size = 4;",
-        "the field `size` of the class `C` over the accessor `size` of `A`",
-    ),
-    (
-        "class B {\n  get x(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  m(): number {\n    return super.x;\n  }\n}\nfunction main(): number { return new D().m(); }",
-        "super.x",
-        "the member `super.x` of a base read through `super`",
-    ),
-    (
-        "class B {\n  m(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  m = (): number => 2;\n}\nfunction main(): number { return new D().m(); }",
-        "m = (): number => 2;",
-        "the field `m` of the class `D` over the method `m` of `B`",
-    ),
-    (
         "class C {\n  [k: string]: number;\n}\nfunction main(): number { return 0; }",
         "[k: string]: number;",
         "an index signature of the class `C`",
@@ -392,36 +365,6 @@ const REFUSED: [(&str, &str, &str); 32] = [
         "class C {\n  accessor x = 1;\n}\nfunction main(): number { return 0; }",
         "accessor x = 1;",
         "the auto-accessor `x` of the class `C`",
-    ),
-    (
-        "class C {\n  m(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  const c = new C();\n  c.m = (): number => 2;\n  return c.m();\n}",
-        "c.m",
-        "the method `m` of the class `C` written",
-    ),
-    (
-        "class C {\n  m(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  const c = new C();\n  c[\"m\"] = (): number => 2;\n  return 0;\n}",
-        "c[\"m\"]",
-        "the method `m` of the class `C` written",
-    ),
-    (
-        "class C {\n  m(): number {\n    return 1;\n  }\n  reset(): void {\n    this.m = (): number => 3;\n  }\n}\nfunction main(): number { return 0; }",
-        "this.m",
-        "the method `m` of the class `C` written",
-    ),
-    (
-        "class C {\n  m(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  const c = new C();\n  c.toString = (): string => \"x\";\n  return c.m();\n}",
-        "c.toString",
-        "the member `toString` that the class `C` does not declare, written",
-    ),
-    (
-        "class C {\n  m(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  const c = new C();\n  c[\"toString\"] = (): string => \"x\";\n  return c.m();\n}",
-        "c[\"toString\"]",
-        "the member `toString` that the class `C` does not declare, written",
-    ),
-    (
-        "class D {\n  constructor() {\n    this.toString = (): string => \"d\";\n  }\n}\nfunction main(): number { return 0; }",
-        "this.toString",
-        "the member `toString` that the class `D` does not declare, written",
     ),
     (
         "class C {\n  static s?: number = 1;\n}\nfunction main(): number {\n  delete C.s;\n  return 0;\n}",

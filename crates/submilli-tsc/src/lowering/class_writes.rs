@@ -98,25 +98,11 @@ impl<'l> Lowerer<'l, '_> {
             return Ok(None);
         };
         // A class whose instances hold it as a method: an own property over
-        // the prototype's method written (CD-022, INT-070), refused as of
-        // one class's instance (`classes`' `refuse_class_method_write`).
-        if let Some(owner) = groups.iter().find_map(|group| match group.reading {
-            Reading::Class(ClassMember {
-                owner,
-                kind: ClassMemberKind::Method(..),
-                ..
-            }) => Some(owner),
-            _ => None,
-        }) {
-            let construct = format!(
-                "the method `{}` of the class `{}` written",
-                name.name, owner.name
-            );
-            return Err(self.refuse(node, &construct));
-        }
+        // the prototype's method written, as of one class's instance
+        // (CD-022 (2)).
         let written = |group: &Group<'l>| match group.reading {
             Reading::Class(ClassMember {
-                kind: ClassMemberKind::Field(..),
+                kind: ClassMemberKind::Field(..) | ClassMemberKind::Method(..),
                 ..
             }) => group.class.is_some(),
             Reading::Field => group.class.is_none(),

@@ -1212,6 +1212,11 @@ impl<'d> Renderer<'d> {
                 ..
             } => {
                 out.push_str(scope.value_prefix());
+                // A class of an abstract property is abstract (the pin's
+                // TS1253 otherwise, CD-023): no `new` constructs it.
+                if fields.values().any(|sig| sig.abstract_property) {
+                    out.push_str("abstract ");
+                }
                 out.push_str("class ");
                 out.push_str(name);
                 self.type_parameters(out, generics, ctx, 0)?;
@@ -1236,6 +1241,9 @@ impl<'d> Renderer<'d> {
                         continue;
                     }
                     visibility(out, sig.visibility);
+                    if sig.abstract_property {
+                        out.push_str("abstract ");
+                    }
                     let member = class_member_name(field);
                     if sig.method
                         && let Type::Function { .. } = &sig.ty

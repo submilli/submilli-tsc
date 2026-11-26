@@ -45,7 +45,6 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 253_intersection_member_of_a_built_in.ts	SUB-2357	throws	TypeError: Cannot set property 'tag' of a built-in value	(nothing)
 236_array_method_write.ts	SUB-2342	codegen	cannot assign to named property `push` on an array
 241_uint8array_write_out_of_range.ts	SUB-2343	throws	RangeError: index 5 is out of range	(nothing)
-291_error_spread.ts	SUB-2365	result	1	(nothing)
 297_match_array_element_through_a_bound.ts	SUB-2296	throws	TypeError: type mismatch: expected string, got number	(nothing)
 315_comparisons_of_other_values.ts	SUB-2374	load	type mismatch: expected f64, found (ref $type)
 320_plus_of_a_string_and_an_object.ts	SUB-2376	load	type mismatch: expected (ref $type)
@@ -70,4 +69,5 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 627_builtin_push_as_field.ts	SUB-2452	throws	TypeError: Invalid method argument	(nothing)
 628_class_method_read_unbound.ts	SUB-2495	result	11	(nothing)
 629_console_spread.ts	SUB-2496	result	undefined	(nothing)
-651_class_union_pattern.ts	SUB-2500	codegen	was not interned by the string pool
+660_super_to_string_own.ts	SUB-2504	result	own|own|own	(nothing)
+661_accessor_over_abstract_over_method.ts	SUB-2505	result	1,1,1	(nothing)

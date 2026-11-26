@@ -8,15 +8,16 @@ docs/contract-divergences.md. Moving the pin to a newer upstream commit is
 its own change: re-survey, update this file and the `rev`s that
 `scripts/check-contract.py` holds to CONTRACT_PIN, and propose a row for
 anything that cannot follow upstream.
-PIN: d9907470 (upstream main, 2026-11-25, "SUB-2480: Add TypedAst SuperGet
-and SuperSet for base accessors (#457)"), upstream main at the start of
-INT-054 (D-430, D-433). Section 13 lists every contract change from b13b1727 to
+PIN: a9c910fb (upstream main, 2026-11-25, "SUB-2482: Add abstract_property
+contract flag and codegen (#462)"), upstream main at the start of INT-070
+(D-450, D-451). Section 13 lists every contract change from b13b1727 to
 aa40a204 and is the description of the API (§13.1); section 14 lists every
 change from aa40a204 to 3f7ba121, section 15 every change from 3f7ba121
 to 00c48549, section 16 every change from 00c48549 to fe70ef28, section 17
 every change from fe70ef28 to 15a099b1, section 18 every change from
-15a099b1 to e8c43808, and section 19 every change from e8c43808 to the
-pin. Sections 1 to 7 and 9 were
+15a099b1 to e8c43808, section 19 every change from e8c43808 to d9907470,
+and section 20 every change from d9907470 to the pin. Sections 1 to 7 and
+9 were
 surveyed at b13b1727 (first at e983a4f3, re-surveyed at ecfff0c7 for
 INT-001, moved to 88625380 for INT-012 and to b13b1727 for INT-017, §10 to
 §12) and hold at the pin except where §13 and §14 say otherwise; their
@@ -24,18 +25,18 @@ citations of the contract's files are at b13b1727 (`git show
 b13b1727:<path>`), whose files aa40a204 moved to
 `crates/submilli-front-end/src/` (§13). Section 8 is history.
 -->
-# Submilli compiler/runtime contract (submilli-public, pin d9907470)
+# Submilli compiler/runtime contract (submilli-public, pin a9c910fb)
 
-Read-only survey. Repository: `~/git/submilli-public` at the pin `d9907470`
-(2026-11-25, "SUB-2480: Add TypedAst SuperGet and SuperSet for base
-accessors (#457)"). The original survey (2026-10-28) was at
+Read-only survey. Repository: `~/git/submilli-public` at the pin `a9c910fb`
+(2026-11-25, "SUB-2482: Add abstract_property contract flag and codegen
+(#462)"). The original survey (2026-10-28) was at
 `e983a4f3`; sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07
 for INT-001, moved to `88625380` on 2026-11-09 for INT-012 (§11.10), to
 `b13b1727` on 2026-11-13 for INT-017 (§12.9), their changes to `aa40a204`
 are §13 (INT-018), those to `3f7ba121` §14 (INT-029), those to `00c48549`
 §15 (INT-041), those to `fe70ef28` §16 (INT-043), those to `15a099b1`
-§17 (INT-045), those to `e8c43808` §18 (INT-024), and those to the pin
-§19 (INT-054). Paths below are under `crates/interpreter/src/` unless
+§17 (INT-045), those to `e8c43808` §18 (INT-024), those to `d9907470`
+§19 (INT-054), and those to the pin §20 (INT-070). Paths below are under `crates/interpreter/src/` unless
 they name another crate; sections 1 to 7 cite lines at `b13b1727`.
 Signatures are abbreviated (`PD` = `PackageDeclaration`).
 
@@ -3469,3 +3470,81 @@ other `CallClosure` passes none, its callee being the property's read
 or a value no receiver goes with. The validator walks the receiver as a
 value and rejects `SuperGet` and `SuperSet`, which INT-070 lowers
 (CD-021). No contract row is needed.
+
+## 20. Drift, d9907470 to a9c910fb (surveyed 2026-11-26)
+
+`d9907470` is an ancestor of `a9c910fb` (2026-11-25, upstream main at the
+start of INT-070), four commits: baa132c3 (SUB-2481, #458), 7a6f80cb
+(SUB-2337, #459), bd0baceb (SUB-2497, #461) and a9c910fb (SUB-2482,
+#462). Method as in §17: `git diff d9907470 a9c910fb --
+crates/submilli-front-end` and the engine's commits read for what they
+change of the contract's meaning.
+
+**20.1 The contract crate.**
+
+- `TypedClassField.over_prototype: bool` and `FieldSig.over_prototype:
+  bool` (`#[serde(default, skip_serializing_if = "Not::not")]` on the
+  latter; baa132c3, SUB-2481, CD-022): a field that shadows a method or
+  an accessor a class of its inheritance chain declares. Codegen also
+  derives it from the layout (`codegen/classes.rs`: `slot.over_prototype
+  |= f.over_prototype || shadows_parent`), so the flag is a fact a
+  consumer across packages reads (`codegen/imported_classes.rs`).
+- `TypedClassField.abstract_property: bool` and
+  `FieldSig.abstract_property: bool` (a9c910fb, SUB-2482, CD-023): an
+  abstract property, which emits no storage; an instance has no own
+  property until a subclass defines it (its slot "starts absent",
+  `FieldLayout::starts_absent`), a subclass's field defines it at that
+  subclass's initialization point, and a subclass's accessor implements
+  it (the prototype's accessor is found).
+- `FileId::HUMAN` (`u32::MAX - 28`, `submilli:human`; 7a6f80cb,
+  SUB-2337), with `FIRST_RESERVED` moved to it; `COMPILER` keeps its
+  value. This compiler names no reserved file id but `COMPILER` and
+  `PRELUDE`.
+
+**20.2 The engine.** Codegen reads an instance's own property of a
+method's or an accessor's name before the prototype's (`field_lookup.rs`,
+`function_emitter/expr.rs`), an `AssignField` of a method's name creates
+or replaces the receiver's own property (`runtime/prelude/object/`), the
+enumeration, `in` and `Object.hasOwn` see it, and a class that declares
+one half of an accessor no longer inherits the base's other half
+(baa132c3, CD-022 (2), (3)); its front end lifts the cross-kind rule for
+a field over a method or an accessor. Codegen leaves an abstract
+property's slot absent and checks a narrowed abstract property's
+implementations (`field_guards.rs`, `type_nullish.rs`; a9c910fb). The
+engine's own front end writes both flags `false` and never an abstract
+property. `submilli:human`'s `ask` is a durable effect (SUB-2337);
+SUB-2497 changes the server's idempotent executes alone.
+
+**20.3 The declarations** (regenerated at the pin): the new module
+`submilli:human` (`ask` and its eight types, `07-submilli-human.json`;
+the later modules' files renumbered, byte-equal) and the prelude's class
+`NoAnswerError` (`extends Error`, field `reason`); the global scope's
+entries 284 → 296.
+
+**20.4 Back end, the ledger** (D-190). The re-run of the parity crate at
+the pin: two listed scripts run as JavaScript and leave the ledger,
+`291_error_spread.ts` (SUB-2365, row `error-spread`: a spread of an
+`Error` copies no field) and `651_class_union_pattern.ts` (SUB-2500, row
+`class-union-pattern`: a write by name of a union of a class's instance
+and an array); every other listed script fails as recorded and every
+other runs as it states.
+
+**Effect on this repository** (D-451). INT-070 moves the git dependency
+to the pin and lowers CD-021 to CD-023 (`Implemented`): `super.x` of a
+base's accessor read (`SuperGet`), written (`SuperSet`, and a compound,
+an update, a logical write, a value used, a pattern's or a loop's target
+as `member_writes` writes any target), and called (the call of the
+getter's value); `super.toString()` through a base of the global scope
+(`SuperMethodCall` of the first such class, `Error` or a prelude class
+extending it); a field over a base's method
+(`over_prototype`, set where a class of the chain declares the name as a
+method or an accessor, on the tree's field and the entry's `FieldSig`);
+a write of a method's name, or of a member every object has, on an
+instance (`AssignField`, the instance's own property; `super.m = f` on
+`this`); an abstract property (`abstract_property`, no initializer) and
+an accessor over one. The validator holds `SuperGet` and `SuperSet` to
+the nearest base whose prototype has the name and declares the half, a
+global base's `SuperMethodCall` to `toString()`, an abstract property to
+no storage, and `over_prototype` to the chain of the tree's classes. The
+renderer writes a caller's abstract property `abstract`, its class
+`abstract` (the pin's TS1253 otherwise). No contract row is needed.

@@ -385,16 +385,17 @@ fn super_written_of_a_field_writes_the_instance_and_super_in_a_loops_head_runs()
 }
 
 /// What INT-067 leaves to the owners D-427 names, each a program, the text
-/// its refusal is at and the construct it names: the operator's
-/// decisions (D-430; INT-070: `super`'s accessor, CD-021; an own property
-/// over the prototype's member, CD-022; the soundness rows' forms are their
-/// rules' errors, `class_rules`), a TypeScript
-/// error only a suppression directive lets run (PRF-002), a rule's form
-/// (PRF-008), the overloads (EXT-001), a class as a value (EXT-001: a held
-/// static method's `this`, which its field's function runs on the class
-/// it is read through, D-435). (A `this` narrowed to no subclass, as a
-/// value and for a member its class does not declare, lowers since
-/// INT-065: `lowering_class_dispatch.rs`.)
+/// its refusal is at and the construct it names: a TypeScript error only a
+/// suppression directive lets run (PRF-002), a rule's form (PRF-008), the
+/// overloads (EXT-001), a class as a value (EXT-001: a held static
+/// method's `this`, which its field's function runs on the class it is
+/// read through, D-435), a method every object has that no class of the
+/// chain declares called through `super` but `toString` (CD-021 (c),
+/// EXT-001). (A `this` narrowed to no subclass, as a value and for a
+/// member its class does not declare, lowers since INT-065:
+/// `lowering_class_dispatch.rs`; `super`'s accessor, an own property over
+/// the prototype's member and an abstract property since INT-070:
+/// `lowering_class_overrides.rs`.)
 const REFUSED: [(&str, &str, &str); 15] = [
     (
         "class C {}\nfunction main(): number {\n  // @ts-ignore\n  C[\"nope\"] = 1;\n  return 0;\n}",
@@ -422,11 +423,6 @@ const REFUSED: [(&str, &str, &str); 15] = [
         "the member `super.x` of a base written through `super`",
     ),
     (
-        "class A {\n  m(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  f(): void {\n    // @ts-ignore\n    super.m = (): number => 2;\n  }\n}\nfunction main(): number { return 0; }",
-        "super.m",
-        "the method `m` of the class `A` written",
-    ),
-    (
         "class C {\n  m?(): void;\n  m?(): void {}\n}\nfunction main(): number { return 0; }",
         "m?(): void;",
         "the overloads of `m` of the class `C`",
@@ -447,11 +443,6 @@ const REFUSED: [(&str, &str, &str); 15] = [
         "the class `C` read as a value",
     ),
     (
-        "class A {\n  get x(): number {\n    return 1;\n  }\n  set x(v: number) {}\n}\nclass B extends A {\n  f(): void {\n    super.x = 3;\n  }\n}\nfunction main(): number { return 0; }",
-        "super.x",
-        "the member `super.x` of a base written through `super`",
-    ),
-    (
         "class P {\n  x: number = 1;\n  m(): number {\n    return 2;\n  }\n}\nfunction f(p: P, k: \"x\" | \"m\"): unknown {\n  return p[k];\n}\nfunction main(): number { return 0; }",
         "p[k]",
         "the method `m` of the class `P` read as a value",
@@ -462,14 +453,24 @@ const REFUSED: [(&str, &str, &str); 15] = [
         "`this` in a static member of the class `B`",
     ),
     (
-        "function main(): number {\n  const e = new Error(\"m\");\n  e.toString = (): string => \"x\";\n  return 0;\n}",
-        "e.toString",
-        "the method `toString` of the class `Error` written",
+        "class A {\n  set w(v: number) {}\n}\nclass B extends A {\n  f(): number {\n    return super.w;\n  }\n}\nfunction main(): number { return 0; }",
+        "super.w",
+        "the accessor `super.w` of no getter, read",
     ),
     (
-        "class E extends Error {\n  t(): string {\n    return super.toString();\n  }\n}\nfunction main(): number { return 0; }",
-        "super.toString",
-        "the call of `super.toString`, a method no class of the chain declares",
+        "class A {\n  n = 1;\n}\nclass B extends A {\n  f(): string {\n    return super.toJson();\n  }\n}\nfunction main(): number { return 0; }",
+        "super.toJson",
+        "the call of `super.toJson`, a method no class of the chain declares",
+    ),
+    (
+        "abstract class C {\n  // @ts-ignore\n  static abstract x: number;\n}\nfunction main(): number { return 0; }",
+        "static abstract x: number;",
+        "the static abstract property `x` of the class `C`",
+    ),
+    (
+        "abstract class C {\n  // @ts-ignore\n  abstract x: number = 1;\n}\nfunction main(): number { return 0; }",
+        "abstract x: number = 1;",
+        "the abstract property `x` of the class `C` of an initializer",
     ),
 ];
 

@@ -26,7 +26,7 @@ const HOST: [&str; 2] = [
 
 /// The JSON of the core standard library, in upstream's order (alphabetical;
 /// upstream's codegen relies on it).
-const STDLIB: [&str; 14] = [
+const STDLIB: [&str; 15] = [
     include_str!("../../declarations/stdlib/00-submilli-code.json"),
     include_str!("../../declarations/stdlib/01-submilli-cost.json"),
     include_str!("../../declarations/stdlib/02-submilli-crypto.json"),
@@ -34,13 +34,14 @@ const STDLIB: [&str; 14] = [
     include_str!("../../declarations/stdlib/04-submilli-fs.json"),
     include_str!("../../declarations/stdlib/05-submilli-git.json"),
     include_str!("../../declarations/stdlib/06-submilli-http.json"),
-    include_str!("../../declarations/stdlib/07-submilli-llm.json"),
-    include_str!("../../declarations/stdlib/08-submilli-secrets.json"),
-    include_str!("../../declarations/stdlib/09-submilli-security.json"),
-    include_str!("../../declarations/stdlib/10-submilli-session.json"),
-    include_str!("../../declarations/stdlib/11-submilli-url.json"),
-    include_str!("../../declarations/stdlib/12-submilli-uuid.json"),
-    include_str!("../../declarations/stdlib/13-submilli-variables.json"),
+    include_str!("../../declarations/stdlib/07-submilli-human.json"),
+    include_str!("../../declarations/stdlib/08-submilli-llm.json"),
+    include_str!("../../declarations/stdlib/09-submilli-secrets.json"),
+    include_str!("../../declarations/stdlib/10-submilli-security.json"),
+    include_str!("../../declarations/stdlib/11-submilli-session.json"),
+    include_str!("../../declarations/stdlib/12-submilli-url.json"),
+    include_str!("../../declarations/stdlib/13-submilli-uuid.json"),
+    include_str!("../../declarations/stdlib/14-submilli-variables.json"),
 ];
 
 /// The runtime's declarations of one compile, owned by it.
@@ -140,8 +141,8 @@ mod tests {
             .iter()
             .map(|declaration| declaration.package_name.as_str())
             .collect();
-        assert_eq!(names.len(), 14);
+        assert_eq!(names.len(), 15);
         assert!(names.windows(2).all(|pair| pair[0] < pair[1]), "{names:?}");
-        assert_eq!(runtime.packages().len(), 17);
+        assert_eq!(runtime.packages().len(), 18);
     }
 }

@@ -267,11 +267,13 @@ impl Lowerer<'_, '_> {
     /// type): read and kept as a value, JavaScript's unbound method, as
     /// the method's read by name is (D-433, as the operator's decision on
     /// CD-020, owner EXT-001), but where it is called at once (with its
-    /// receiver, as JavaScript calls it) or only tested (D-353); written
-    /// (`written`), JavaScript's own property over the method, which the
-    /// contract's class has no form for (CD-022, owner INT-070), as the
-    /// method's write by name.
+    /// receiver, as JavaScript calls it) or only tested (D-353). Written
+    /// (`written`), it is JavaScript's own property over the method, as
+    /// the method's write by name (CD-022 (2)), not refused.
     pub(super) fn refuse_generic_key_method(&mut self, node: Node, written: bool) -> Step<()> {
+        if written {
+            return Ok(());
+        }
         let ast = self.ast;
         let key = super::expressions::skip_parentheses(ast, node.argument_expression(ast));
         let Some(key_ty) = self.expression_facts(key).map(|facts| facts.ty) else {
@@ -283,10 +285,6 @@ impl Lowerer<'_, '_> {
         let Some((method, class)) = self.method_a_generic_key_names(node) else {
             return Ok(());
         };
-        if written {
-            let construct = format!("the method `{method}` of the class `{class}` written");
-            return Err(self.refuse(node, &construct));
-        }
         if self.is_callee(node) || self.is_only_tested(node) {
             return Ok(());
         }

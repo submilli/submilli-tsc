@@ -40,8 +40,17 @@
 //! (INT-063); a class's and a method's type parameters
 //! `generic_classes`' (INT-064); an `abstract` method is a method whose body throws a
 //! `TypeError`, an abstract accessor an accessor of throwing bodies (no
-//! instance reaches one: an abstract class constructed, a class that
-//! leaves one unimplemented and an abstract property are refused, D-423).
+//! instance reaches one: an abstract class constructed and a class that
+//! leaves one unimplemented are refused, D-423); an abstract property a
+//! field of `abstract_property`, of no initializer, which defines no
+//! storage (CD-023, INT-070).
+//!
+//! Since INT-070 (D-451): a method's name written on an instance, or a
+//! member every object has (`c.toString = f`, `e.toString = f` of an
+//! `Error`), is the instance's own property over the prototype's member,
+//! the `AssignField` of the name (CD-022 (2)); an optional method a write
+//! of the script may name is no longer called as the prototype's through
+//! `?.` or `!` (I-387).
 //!
 //! Since INT-067 (D-428): an optional static method is a static method
 //! (a bodyless one a static field that holds `undefined`); a computed name
@@ -64,8 +73,9 @@
 //! a computed name of no one literal's name (a unique symbol's, row
 //! `symbols`, EXT-001; a name the checker does not bind, EXT-001 with
 //! CD-024) or one the pin names otherwise than JavaScript (`[-0]`, row
-//! `computed-name-key`, whose rule rejects it, O-155, `class_rules`), an
-//! abstract property (CD-023, INT-070);
+//! `computed-name-key`, whose rule rejects it, O-155, `class_rules`), a
+//! static abstract property or one of an initializer (TS1243, TS1267,
+//! PRF-002);
 //! a static accessor's property of no getter read (row `setter-only-read`,
 //! O-120, PRF-008); a static field of no initializer (row
 //! `static-field-init`, O-08, PRF-008); what the pin rejects, under a
@@ -151,6 +161,10 @@ struct Members {
     /// The static methods a write names, held in static fields
     /// (`static_shadows`' `is_written_static_method`).
     held: std::collections::BTreeSet<String>,
+    /// The instance's data properties among `fields`: each field and
+    /// parameter property (no accessor's property, no bodyless optional
+    /// method), whose `over_prototype` the chain decides.
+    data: std::collections::BTreeSet<String>,
 }
 
 /// The halves a static accessor's property declares, as the walk meets
@@ -216,7 +230,21 @@ impl Lowerer<'_, '_> {
             static_fields,
             static_accessors,
             held,
+            data,
         } = members;
+        // A data property of the name of a method or an accessor a class
+        // of the base's chain declares is the instance's own property over
+        // the prototype's member (CD-022's `over_prototype`).
+        let mut fields = fields;
+        if let Some(base) = &base {
+            for name in &data {
+                if self.is_over_prototype(base, name)
+                    && let Some(field) = fields.get_mut(name)
+                {
+                    field.over_prototype = true;
+                }
+            }
+        }
         // One key for each static's function among the class's statics,
         // each apart from every other (I-335): the static methods', the held
         // ones', then the static accessors' halves.
@@ -421,16 +449,43 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse(member, &construct));
         }
         match kind {
-            // An abstract property, which JavaScript's class does not
-            // define (absent from the instance until a subclass defines
-            // it, and then in the subclass's order of keys), where the
-            // contract's class gives it the base's field (CD-023, INT-070).
-            SyntaxKind::PropertyDeclaration if flags.intersects(ModifierFlags::ABSTRACT) => {
-                let construct = format!("the abstract property `{name}` of the class `{class}`");
+            // A static abstract property (the pin's TS1243) or one of an
+            // initializer (TS1267), under a suppression directive
+            // (PRF-002): JavaScript defines the property, which the
+            // abstract one would not.
+            SyntaxKind::PropertyDeclaration
+                if flags.intersects(ModifierFlags::ABSTRACT)
+                    && (is_static || !member.initializer(ast).is_nil()) =>
+            {
+                let construct = if is_static {
+                    format!("the static abstract property `{name}` of the class `{class}`")
+                } else {
+                    format!(
+                        "the abstract property `{name}` of the class `{class}` of an initializer"
+                    )
+                };
                 return Err(self.refuse(member, &construct));
+            }
+            // An abstract property, which JavaScript's class does not
+            // define: absent from the instance until a subclass defines it,
+            // and then in the subclass's order of keys (CD-023's
+            // `abstract_property`).
+            SyntaxKind::PropertyDeclaration if flags.intersects(ModifierFlags::ABSTRACT) => {
+                let sig = self.class_field(member, visibility)?;
+                members.data.insert(name.clone());
+                members.fields.insert(
+                    name,
+                    FieldSig {
+                        abstract_property: true,
+                        ..sig
+                    },
+                );
             }
             SyntaxKind::PropertyDeclaration => {
                 let sig = self.class_field(member, visibility)?;
+                if !is_static {
+                    members.data.insert(name.clone());
+                }
                 if is_static && member.initializer(ast).is_nil() {
                     let construct = format!(
                         "the static field `{name}` of the class `{class}` of no initializer"
@@ -481,6 +536,8 @@ impl Lowerer<'_, '_> {
                         readonly: false,
                         optional: true,
                         method: true,
+                        over_prototype: false,
+                        abstract_property: false,
                         doc: None,
                     },
                 );
@@ -504,6 +561,8 @@ impl Lowerer<'_, '_> {
                         readonly: false,
                         optional: false,
                         method: false,
+                        over_prototype: false,
+                        abstract_property: false,
                         doc: None,
                     },
                 );
@@ -546,6 +605,8 @@ impl Lowerer<'_, '_> {
                                 readonly: true,
                                 optional: false,
                                 method: false,
+                                over_prototype: false,
+                                abstract_property: false,
                                 doc: None,
                             });
                     }
@@ -560,6 +621,8 @@ impl Lowerer<'_, '_> {
                                 readonly: false,
                                 optional: false,
                                 method: false,
+                                over_prototype: false,
+                                abstract_property: false,
                                 doc: None,
                             });
                     }
@@ -691,6 +754,8 @@ impl Lowerer<'_, '_> {
                 .intersects(ModifierFlags::READONLY),
             optional,
             method: false,
+            over_prototype: false,
+            abstract_property: false,
             doc: None,
         })
     }
@@ -760,14 +825,20 @@ impl Lowerer<'_, '_> {
         })
     }
 
-    /// Whether a method of the class that declares `member` other than
+    /// Whether a method of the class that declares `member`, as static as
+    /// it, other than
     /// `member` is named `name`.
     fn has_other_method_named(&mut self, member: Node, name: &str) -> bool {
         let ast = self.ast;
         let class = member.parent(ast);
+        // (A static method and an instance one of a name are two members,
+        // INT-070's review, round 3.)
+        let is_static = |node: Node| node.modifier_flags(ast).intersects(ModifierFlags::STATIC);
+        let static_member = is_static(member);
         class.members(ast).iter().any(|other| {
             other != member
                 && other.kind(ast) == SyntaxKind::MethodDeclaration
+                && is_static(other) == static_member
                 && self.class_member_name(other).as_deref() == Some(name)
         })
     }
@@ -830,6 +901,7 @@ impl Lowerer<'_, '_> {
                 );
                 return Err(self.refuse(parameter, &construct));
             }
+            members.data.insert(param.name.clone());
             members.fields.insert(
                 param.name.clone(),
                 FieldSig {
@@ -841,6 +913,8 @@ impl Lowerer<'_, '_> {
                     readonly: modifiers.intersects(ModifierFlags::READONLY),
                     optional: false,
                     method: false,
+                    over_prototype: false,
+                    abstract_property: false,
                     doc: None,
                 },
             );
@@ -1346,8 +1420,9 @@ impl Lowerer<'_, '_> {
                     }
                     // An optional field is defined all the same, `undefined`
                     // (JavaScript's field definition, TypeScript's emit at
-                    // ESNext): `in` and the keys see it.
-                    None if sig.optional => {
+                    // ESNext): `in` and the keys see it. An abstract one
+                    // defines nothing (CD-023).
+                    None if sig.optional && !sig.abstract_property => {
                         let span = self.span(member.name(ast))?;
                         self.enter(member)?;
                         let value = self.push_expr(TypedExprKind::Undefined, span, Type::Undefined);
@@ -1366,6 +1441,8 @@ impl Lowerer<'_, '_> {
                     initializer,
                     auto_assigned: false,
                     method_signature: false,
+                    over_prototype: sig.over_prototype,
+                    abstract_property: sig.abstract_property,
                     narrowing_check: None,
                     doc: None,
                 });
@@ -1394,6 +1471,8 @@ impl Lowerer<'_, '_> {
                         initializer: None,
                         auto_assigned: true,
                         method_signature: false,
+                        over_prototype: sig.over_prototype,
+                        abstract_property: sig.abstract_property,
                         narrowing_check: None,
                         doc: None,
                     });
@@ -1426,6 +1505,8 @@ impl Lowerer<'_, '_> {
                     initializer: None,
                     auto_assigned: false,
                     method_signature: true,
+                    over_prototype: sig.over_prototype,
+                    abstract_property: sig.abstract_property,
                     narrowing_check: None,
                     doc: None,
                 });
@@ -2480,11 +2561,12 @@ impl<'l> Lowerer<'l, '_> {
     /// Whether `node` reads a method of a class off an instance of it
     /// (`c.m`, `c["m"]`), which the class's prototype holds whatever its
     /// type says: one of a body (an optional method's of the script, `m?()
-    /// { … }`, whose type has `undefined`), as no write replaces a method
-    /// (`c.m = f` is refused, CD-022, INT-070); or a static method of a
-    /// script's class through its class. Not off a value of another type
-    /// that names the method's declaration (`Partial<C>`'s `m`, which may
-    /// be absent), nor a caller's optional method.
+    /// { … }`, whose type has `undefined`, where no write of the script may
+    /// name it: a write gives the instance an own property over it, which
+    /// may be `undefined`, CD-022 (2)); or a static method of a script's
+    /// class through its class. Not off a value of another type that names
+    /// the method's declaration (`Partial<C>`'s `m`, which may be absent),
+    /// nor a caller's optional method.
     pub(super) fn is_class_method(&mut self, node: Node) -> bool {
         let ast = self.ast;
         // (By a key of one literal type too, which its call runs:
@@ -2513,8 +2595,8 @@ impl<'l> Lowerer<'l, '_> {
         {
             return true;
         }
-        let sig = match member.kind {
-            ClassMemberKind::Method(_, sig) => sig,
+        let (name, sig) = match member.kind {
+            ClassMemberKind::Method(name, sig) => (name, sig),
             // A static method of a script's class has a body (a bodyless
             // optional one is a static field): it is defined where the
             // class is, through the class or a subclass of it.
@@ -2539,8 +2621,38 @@ impl<'l> Lowerer<'l, '_> {
         // (Past a `?.` of the access itself, `w?.m?.()` of a `w: A |
         // undefined`, the receiver is no nullish value.)
         let tested = node.question_dot_token(ast).is_some();
-        (of_script || !sig.optional)
+        (!sig.optional || (of_script && !self.is_written_member_name(name)))
             && self.holds_instances_of(node.expression(ast), member.owner, tested)
+    }
+
+    /// The refusal of the call through `?.` or `!` of the member access
+    /// `node` where it reads an optional method of a class of the script
+    /// (`m?() { … }`) that a write of the script may name: the write gives
+    /// the instance an own property over the prototype's method, which may
+    /// be `undefined` (CD-022 (2)), so the call tests the property's value,
+    /// which no form of the contract reads off the instance with its
+    /// receiver (I-387, owner INT-075). `None` for any other access.
+    pub(super) fn refuse_replaceable_method(&mut self, node: Node) -> Option<Stop> {
+        let member = self
+            .expression_facts(node)
+            .and_then(|facts| facts.symbol)
+            .and_then(|symbol| self.class_member(symbol))?;
+        let ClassMemberKind::Method(name, sig) = member.kind else {
+            return None;
+        };
+        let of_script = self
+            .library
+            .script()
+            .and_then(|script| script.of_entry(member.owner))
+            .is_some();
+        if !sig.optional || !of_script || !self.is_written_member_name(name) {
+            return None;
+        }
+        let text = self.source_text(node);
+        let construct = format!(
+            "the optional method `{text}`, which a write of the script may replace, called through `?.` or `!`"
+        );
+        Some(self.refuse(node, &construct))
     }
 
     /// Whether every value of the receiver of the member access `node`
@@ -2586,7 +2698,7 @@ impl<'l> Lowerer<'l, '_> {
                 .script()
                 .and_then(|script| script.of_entry(member.owner))
                 .is_some();
-            if !of_script && sig.optional {
+            if sig.optional && (!of_script || self.is_written_member_name(&name)) {
                 return false;
             }
             if !classes.contains(&class.mangled_name) {
@@ -3496,10 +3608,13 @@ impl Lowerer<'_, '_> {
     /// Refuses the store `node` of the property `name` of a value of
     /// `receiver_ty`, an instance of a class of the script, where the class
     /// declares no property `name` to write: a member it does not declare
-    /// (`c.toString = f`, which gives the object an own property in
-    /// JavaScript: CD-022, INT-070, as I-319), or a property of a getter alone
-    /// (the pin's TS2540, under a suppression directive: JavaScript throws
-    /// a `TypeError`).
+    /// that is no member of every object (`Object`'s interface), or a
+    /// property of a getter alone (the pin's TS2540, under a suppression
+    /// directive: JavaScript throws a `TypeError`). A member of every
+    /// object written (`c.toString = f`), and a method of an instance of a
+    /// class of the global scope (`e.toString = f` of an `Error`), give the
+    /// instance an own property over the prototype's member, as
+    /// JavaScript's write does (CD-022 (2)): noted for the validator.
     pub(super) fn refuse_undeclared_class_write(
         &mut self,
         node: Node,
@@ -3510,28 +3625,6 @@ impl Lowerer<'_, '_> {
             return Ok(());
         };
         if !self.is_script_class(receiver_ty) {
-            // A method of the instance of a class of the global scope
-            // written (`e.toString = f` of an `Error`, I-319), which gives
-            // the instance an own property over the prototype's method in
-            // JavaScript (CD-022, INT-070).
-            let method = self
-                .expression_facts(node)
-                .and_then(|facts| facts.symbol)
-                .is_some_and(|symbol| {
-                    self.checker
-                        .sym(symbol)
-                        .flags
-                        .intersects(crate::prelude::SymbolFlags::METHOD)
-                });
-            if method && self.class_declaring_property(mangled, name).is_none() {
-                let class = self
-                    .library
-                    .type_by_mangled(mangled)
-                    .map(|(class, _)| class.name.clone())
-                    .unwrap_or_default();
-                let construct = format!("the method `{name}` of the class `{class}` written");
-                return Err(self.refuse(node, &construct));
-            }
             return Ok(());
         }
         let Some((
@@ -3546,9 +3639,19 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(node));
         };
         let class = class.clone();
+        let symbol = self.expression_facts(node).and_then(|facts| facts.symbol);
         // The nearest class along the chain that declares the property
         // (`inheritance`).
         let construct = match self.class_declaring_property(mangled, name) {
+            // A method of the class or of a class it extends.
+            None if self.class_declares_method(mangled, name) => return Ok(()),
+            None if symbol.is_some_and(|symbol| self.is_object_symbol(symbol)) =>
+            {
+                self.externals
+                    .own_properties
+                    .insert((mangled.clone(), name.to_string()));
+                return Ok(());
+            }
             None => {
                 format!("the member `{name}` that the class `{class}` does not declare, written")
             }
@@ -3667,10 +3770,11 @@ impl Lowerer<'_, '_> {
     }
 
     /// Refuses the write `node` of the member `symbol` where it is a
-    /// method of a class, of an instance or static (`c.m = f`, `C.sm =
-    /// f`), which gives the object an own property in JavaScript: an
-    /// instance's is CD-022's (INT-070); a static one is held in a static
-    /// field where a write names it (`static_shadows`), so a defence.
+    /// static method of a class (`C.sm = f`), which a write names and so
+    /// holds in a static field (`static_shadows`): a defence. An
+    /// instance's method written (`c.m = f`) gives the instance an own
+    /// property over the prototype's method, as JavaScript's does, the
+    /// write of its name (CD-022 (2)).
     pub(super) fn refuse_class_method_write(
         &mut self,
         node: Node,
@@ -3684,13 +3788,11 @@ impl Lowerer<'_, '_> {
         };
         let class = member.owner.name.clone();
         let construct = match member.kind {
-            ClassMemberKind::Method(method, _) => {
-                format!("the method `{method}` of the class `{class}` written")
-            }
             ClassMemberKind::StaticMethod(method, _) => {
                 format!("the static method `{class}.{method}` written")
             }
-            ClassMemberKind::Field(..)
+            ClassMemberKind::Method(..)
+            | ClassMemberKind::Field(..)
             | ClassMemberKind::StaticField(..)
             | ClassMemberKind::StaticAccessor(..) => return Ok(()),
         };
@@ -4184,6 +4286,32 @@ impl<'l> Lowerer<'l, '_> {
         self.class_declaring_property(mangled, name).is_some()
     }
 
+    /// Whether the class `mangled`, or a class it extends, declares the
+    /// method `name`.
+    pub(super) fn class_declares_method(&mut self, mangled: &MangledName, name: &str) -> bool {
+        let mut next = Some(mangled.clone());
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some(mangled) = next.take() {
+            if !seen.insert(mangled.clone()) {
+                return false;
+            }
+            let Some((entry, _)) = self.library.type_by_mangled(&mangled) else {
+                return false;
+            };
+            let TypeKind::Class {
+                methods, extends, ..
+            } = &entry.kind
+            else {
+                return false;
+            };
+            if methods.contains_key(name) {
+                return true;
+            }
+            next = extends.as_ref().map(|extends| extends.parent.clone());
+        }
+        false
+    }
+
     /// The class `mangled`, or the nearest class it extends, whose entry
     /// declares the property `name` (a field, a parameter property or an
     /// accessor's property).
@@ -4259,7 +4387,8 @@ fn is_literal_name(ast: &crate::ast::Ast, name: Node) -> bool {
 /// (`m?(): T;`, not abstract), which declares a property of the method's
 /// type and defines nothing.
 pub(super) fn is_method_signature(ast: &crate::ast::Ast, member: Node) -> bool {
-    member.question_token(ast).is_some()
+    member.kind(ast) == SyntaxKind::MethodDeclaration
+        && member.question_token(ast).is_some()
         && member.body(ast).is_nil()
         && !member
             .modifier_flags(ast)

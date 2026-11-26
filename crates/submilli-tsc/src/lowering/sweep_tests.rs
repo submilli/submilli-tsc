@@ -361,15 +361,18 @@ const INTERNAL_ONLY: [&str; 10] = [
 
 /// The types whose lowering is not the type their declaration holds
 /// (compared without the labels of aliases, [`plain`]).
-const NOT_AS_DECLARED: [&str; 4] = [
+const NOT_AS_DECLARED: [&str; 6] = [
+    // `Question` and `Answer`, aliases of unions of interfaces, and
     // `Completion<T>`, an alias of a union of interfaces, which the
     // declaration names by a reference to the alias (`AliasRef`) and the
     // lowering writes out under the alias's label: the union the alias
     // stands for.
-    "package.007.submilli-llm.d.ts:submilli:llm.batch(): Completion<T>[] / Completion<T>[]",
-    "package.007.submilli-llm.d.ts:submilli:llm.call(): Completion<T> / Completion<T>",
-    "package.007.submilli-llm.d.ts:submilli:llm.text(): Completion<string> / Completion<string>",
-    "package.007.submilli-llm.d.ts:submilli:llm.texts(): Completion<string>[] / Completion<string>[]",
+    "package.007.submilli-human.d.ts:submilli:human.ask(0): Question / Question",
+    "package.007.submilli-human.d.ts:submilli:human.ask(): Answer / Answer",
+    "package.008.submilli-llm.d.ts:submilli:llm.batch(): Completion<T>[] / Completion<T>[]",
+    "package.008.submilli-llm.d.ts:submilli:llm.call(): Completion<T> / Completion<T>",
+    "package.008.submilli-llm.d.ts:submilli:llm.text(): Completion<string> / Completion<string>",
+    "package.008.submilli-llm.d.ts:submilli:llm.texts(): Completion<string>[] / Completion<string>[]",
 ];
 
 #[test]
@@ -378,7 +381,7 @@ fn every_type_of_the_runtimes_declarations_lowers() {
     // packages and the standard library hold (a value's, each parameter
     // and result of a function, of a method and of a call signature, each
     // property, each alias's body) lowers, with the declaration's own
-    // type parameters by their names; and but for the four listed it
+    // type parameters by their names; and but for the six listed it
     // lowers to the type the declaration holds.
     let sweep = sweep(&[]);
     assert_eq!(sweep.unexpressed, INTERNAL_ONLY);

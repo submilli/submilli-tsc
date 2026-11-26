@@ -18,8 +18,9 @@
 //! else { <store of y> }`, each block the store an `=` of that member
 //! writes, as `keyed`'s chain of a key that names a member writes
 //! (`write_by_key_name`). A method among the names is a method read as a
-//! value (D-433, owner EXT-001) or written (an own property over the
-//! prototype's method, CD-022, INT-070), refused by the member's route.
+//! value (D-433, owner EXT-001), refused by the member's route, or
+//! written, the instance's own property over the prototype's method
+//! (CD-022 (2)), as by its name.
 
 use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind};
 use submilli_front_end::{ExprId, Ident, Span, StmtId, Type};

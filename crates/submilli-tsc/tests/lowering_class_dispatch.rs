@@ -247,15 +247,34 @@ fn a_member_of_a_union_of_classes_is_written_by_its_class() {
         "class A {\n  x: number = 1;\n}\nclass B extends A {\n  b = 0;\n}\nclass C extends A {\n  c = 0;\n}\nfunction f(u: B | C): number {\n  u.x = 4;\n  u.x += 1;\n  return u.x;\n}\nfunction main(): number {\n  return f(new B());\n}\n",
     );
     assert!(tested(&typed_ast).is_empty());
-    // A method written through such a union: an own property over the
-    // prototype's method (CD-022, INT-070), refused as of one class.
+    // A method written through such a union: the own property over the
+    // prototype's method of whichever instance it is (CD-022 (2)), the
+    // write of its name.
     let source = format!(
         "{TWO_CLASSES}function f(u: A | B): void {{\n  u.m = (n: number): number => n;\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
     );
-    let found = located(&source);
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].0, "u.m");
-    assert!(found[0].1.contains("written"), "{found:?}");
+    let typed_ast = lowered(&source);
+    let written = stmts(&typed_ast)
+        .into_iter()
+        .filter(|s| matches!(s, TypedStmtKind::AssignField { name, .. } if name.name == "m"))
+        .count();
+    assert!(written >= 1, "{source}");
+    // A field of one class beside another's method, written: each class's
+    // own write, told apart by `instanceof` (CD-022 (2) for the method's).
+    let typed_ast = lowered(
+        "class A {\n  x: () => number = () => 1;\n}\nclass B {\n  x(): number {\n    return 2;\n  }\n}\nfunction f(u: A | B): void {\n  u.x = () => 5;\n}\nfunction main(): number { return 0; }",
+    );
+    assert_eq!(tested(&typed_ast).len(), 1);
+    let viewed = stmts(&typed_ast)
+        .into_iter()
+        .filter(|s| {
+            matches!(s, TypedStmtKind::AssignField { receiver, name, .. }
+                if name.name == "x"
+                    && matches!(&typed_ast.try_expr(*receiver).unwrap().kind,
+                        TypedExprKind::Cast { target_ty: Type::ClassRef { .. }, check: None, .. }))
+        })
+        .count();
+    assert_eq!(viewed, 2);
     // A logical assignment writes where it evaluates its right operand.
     let typed_ast = lowered(
         "class A {\n  x: number | undefined = undefined;\n  a = 0;\n}\nclass B {\n  x: number | undefined = 5;\n  b = 0;\n}\nfunction f(u: A | B): number {\n  u.x ??= 9;\n  return u.x;\n}\nfunction main(): number {\n  return f(new A()) + f(new B());\n}\n",
@@ -437,7 +456,7 @@ fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
             "the method `m` of the class `A` read as a value",
         ),
         // A write of a member a narrowed `this`'s class does not declare
-        // (an own property no class declares, CD-022, INT-070).
+        // (an own property no class declares, I-377, INT-075).
         (
             "class C {\n  t(): void {\n    if (\"z\" in this) {\n      this.z = 1;\n    }\n  }\n}\nclass D extends C {\n  z = 4;\n}\nfunction main(): number { return 0; }",
             "this",
@@ -455,14 +474,8 @@ fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
             "u.m",
             "the method `u.m` of a value whose classes do not all have it as a method, called through `?.` or `!`",
         ),
-        // A class of the union whose instances hold it as a method, written
-        // (CD-022, INT-070); one whose property only a getter declares
+        // A class of the union whose property only a getter declares
         // (PRF-002, under a suppression directive).
-        (
-            "class A {\n  x: () => number = () => 1;\n}\nclass B {\n  x(): number {\n    return 2;\n  }\n}\nfunction f(u: A | B): void {\n  u.x = () => 5;\n}\nfunction main(): number { return 0; }",
-            "u.x",
-            "the method `x` of the class `B` written",
-        ),
         (
             "class A {\n  get x(): number {\n    return 1;\n  }\n}\nclass B {\n  x = 2;\n}\nfunction f(u: A | B): void {\n  // @ts-ignore\n  u.x = 5;\n}\nfunction main(): number { return 0; }",
             "u.x",

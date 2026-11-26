@@ -23,7 +23,7 @@
 //! read in an optional chain is a step of the chain (`chains`, INT-062).
 
 use submilli_front_end::typed_ast::{Intrinsic, TypedExprKind, TypedStmtKind};
-use submilli_front_end::{ExprId, Ident, MemberKey, Type, ValueKind, mangle};
+use submilli_front_end::{ExprId, Ident, MangledName, MemberKey, Type, ValueKind, mangle};
 
 use super::declared::{InterfaceMember, MemberKind};
 use super::dispatch::FieldRead;
@@ -87,6 +87,13 @@ pub(super) enum Written {
     /// (`C[k]`), its global; a static accessor's property, its setter's
     /// call (at the access, `classes`' `write_static`).
     Static(super::classes::StaticWritten),
+    /// A base's accessor's property written through `super`: its owner's
+    /// setter called with the instance (`inheritance`'s `super_accessor`,
+    /// CD-021's `SuperSet`).
+    SuperSetter {
+        owner: MangledName,
+        name: Ident,
+    },
 }
 
 impl Written {
@@ -109,6 +116,7 @@ impl Written {
                 value,
                 elem_ty,
             },
+            Written::SuperSetter { owner, name } => TypedStmtKind::SuperSet { owner, name, value },
             Written::Static(_) => return None,
         })
     }
@@ -989,6 +997,10 @@ impl<'l> Lowerer<'l, '_> {
     /// value whose bound reads no element by index, which `element_read`
     /// takes before, has no such key: its values read elements by name).
     pub(super) fn lower_written_member(&mut self, node: Node) -> Step<WriteRoute<'l>> {
+        // A base's accessor's property through `super` (`inheritance`).
+        if let Some(accessor) = self.super_accessor(node) {
+            return self.super_written(node, accessor).map(WriteRoute::Store);
+        }
         if node.kind(self.ast) == SyntaxKind::ElementAccessExpression
             && let Some(names) = self.member_key_names(node)?
         {
@@ -1021,9 +1033,9 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(symbol) = member {
             self.view_member_receiver(node, symbol)?;
         }
-        // A class's method written (`classes`: an instance's is CD-022's,
-        // INT-070; a static one a write names is held in a static field,
-        // `static_shadows`).
+        // A class's static method written (`classes`: one a write names
+        // is held in a static field, `static_shadows`; an instance's is
+        // its own property, CD-022 (2), written by name below).
         if let Some(symbol) = member {
             self.refuse_class_method_write(node, symbol)?;
         }

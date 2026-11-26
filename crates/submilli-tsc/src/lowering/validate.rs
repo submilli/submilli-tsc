@@ -136,6 +136,11 @@ pub(super) struct Externals {
     /// name: a field read of an instance of the class or of a class that
     /// extends it.
     pub(super) class_fields: BTreeSet<(MangledName, String)>,
+    /// The members of every object (`Object`'s interface) written on an
+    /// instance of a class of the tree, by the class and the name: the
+    /// instance's own property over the prototype's member (`classes`'
+    /// `refuse_undeclared_class_write`, CD-022 (2)).
+    pub(super) own_properties: BTreeSet<(MangledName, String)>,
     /// The global scope's classes an `instanceof` names (`classes`), or
     /// a class of the script extends, directly or through others
     /// (`inheritance`).
@@ -1463,7 +1468,9 @@ impl<'t> Validator<'t> {
                 self.global(mangled)?;
                 self.expression(*value, None)?;
             }
-            TypedStmtKind::AssignField { .. } | TypedStmtKind::AssignIndex { .. } => {
+            TypedStmtKind::AssignField { .. }
+            | TypedStmtKind::AssignIndex { .. }
+            | TypedStmtKind::SuperSet { .. } => {
                 self.store(&statement.kind)?;
             }
             _ => {
@@ -1495,15 +1502,31 @@ impl<'t> Validator<'t> {
                 // A property of a class of the tree is one the class
                 // declares (`classes`); any other receiver's is admitted
                 // by name where the lowering wrote it so.
-                let of_tree_class = matches!(
-                    receiver_ty.peel(),
-                    Type::ClassRef { mangled, .. } if self.class_properties.contains_key(mangled)
-                );
-                if of_tree_class
-                    || !self
-                        .externals
-                        .written
-                        .contains(&(receiver_ty, name.name.clone()))
+                let tree_class = match receiver_ty.peel() {
+                    Type::ClassRef { mangled, .. }
+                        if self.class_properties.contains_key(mangled) =>
+                    {
+                        Some(mangled)
+                    }
+                    _ => None,
+                };
+                // An own property over the prototype's member written on
+                // an instance of a class of the tree (CD-022 (2)): a method
+                // its class or a class it extends declares, or a member of
+                // every object the lowering noted.
+                let own = tree_class.is_some_and(|class| {
+                    self.class_declares_method(class, &name.name)
+                        || self
+                            .externals
+                            .own_properties
+                            .contains(&(class.clone(), name.name.clone()))
+                });
+                if !own
+                    && (tree_class.is_some()
+                        || !self
+                            .externals
+                            .written
+                            .contains(&(receiver_ty.clone(), name.name.clone())))
                 {
                     self.field_of(*receiver, &name.name)?;
                 }
@@ -1521,8 +1544,75 @@ impl<'t> Validator<'t> {
                 self.expression_at(*index, None, Place::ElementIndex)?;
                 self.expression(*value, None)
             }
+            // A base's accessor's property written through `super`
+            // (`inheritance`, CD-021).
+            TypedStmtKind::SuperSet { owner, name, value } => {
+                self.super_accessor(owner, &name.name, false)?;
+                self.expression(*value, None)
+            }
             _ => Err(invalid("a store that is no field's or element's")),
         }
+    }
+
+    /// The accessor `name` of the class `owner` that a `SuperGet`
+    /// (`getter`) or a `SuperSet` calls in a member of the class whose
+    /// body the walk is in: `owner` is a class of the tree that the class
+    /// extends, the nearest of its chain whose prototype has the property
+    /// (no class between declares a method or an accessor of the name),
+    /// and declares the half called (`inheritance`'s `super_accessor`).
+    fn super_accessor(
+        &self,
+        owner: &MangledName,
+        name: &str,
+        getter: bool,
+    ) -> Result<(), CompilerFailure> {
+        let Some(class) = self.this_declaration else {
+            return Err(invalid(
+                "a `super` accessor's call outside a class's member",
+            ));
+        };
+        if !self.is_ancestor(&class.mangled_name, owner) {
+            return Err(invalid("a `super` accessor's call of no base of its class"));
+        }
+        let Some(declaration) = self.class_declarations.get(owner) else {
+            return Err(invalid(
+                "a `super` accessor's call of a class not of the tree",
+            ));
+        };
+        let half = declaration.accessors.iter().any(|accessor| match accessor {
+            TypedClassAccessor::Getter { name: half, .. } => getter && half.name == name,
+            TypedClassAccessor::Setter { name: half, .. } => !getter && half.name == name,
+        });
+        if !half {
+            return Err(invalid(
+                "a `super` accessor's call of a half its class does not declare",
+            ));
+        }
+        // No class between declares the name on its prototype.
+        let mut next = self.parent_of(&class.mangled_name);
+        let mut steps = 0usize;
+        while let Some(current) = next {
+            if current == owner || steps > self.chain_bound() {
+                break;
+            }
+            steps = steps.saturating_add(1);
+            if let Some(between) = self.class_declarations.get(current)
+                && (between
+                    .methods
+                    .iter()
+                    .any(|method| method.name.name == name)
+                    || between
+                        .accessors
+                        .iter()
+                        .any(|accessor| accessor.name().name == name))
+            {
+                return Err(invalid(
+                    "a `super` accessor's call past a nearer class that declares the name",
+                ));
+            }
+            next = self.parent_of(current);
+        }
+        Ok(())
     }
 
     /// The write of the held value `assigned` that follows its declaration
@@ -1543,7 +1633,8 @@ impl<'t> Validator<'t> {
                 TypedStmtKind::AssignLocal { value, .. }
                 | TypedStmtKind::AssignGlobal { value, .. }
                 | TypedStmtKind::AssignField { value, .. }
-                | TypedStmtKind::AssignIndex { value, .. } => *value,
+                | TypedStmtKind::AssignIndex { value, .. }
+                | TypedStmtKind::SuperSet { value, .. } => *value,
                 // A static accessor's setter called (`classes`).
                 TypedStmtKind::Expr(call) => match self.static_setter_call(*call)? {
                     Some(value) => value,
@@ -2851,6 +2942,19 @@ impl<'t> Validator<'t> {
                         "a `super.m(…)` outside a class's member or of no base of its class",
                     ));
                 }
+                // Of a base of the global scope, its prototype's `toString`
+                // alone (CD-021 (c)), of the prelude's `Error` or a class
+                // extending it (`inheritance`'s `error_base`).
+                if !self.class_declarations.contains_key(owner)
+                    && (name.name != "toString"
+                        || !args.is_empty()
+                        || !submilli_front_end::mangle::is_builtin(owner)
+                        || expression.ty != Type::String)
+                {
+                    return Err(invalid(
+                        "a `super.m(…)` of a base of the global scope that is no `toString()`",
+                    ));
+                }
                 let arities = self.method(owner, &Member::Named(name.clone()))?;
                 let passed = Passed {
                     type_arguments: 0,
@@ -2858,6 +2962,11 @@ impl<'t> Validator<'t> {
                     generic_defaults: &[],
                 };
                 self.external_arguments(id, arities, passed, args.iter().copied())?;
+            }
+            // `super.x` of a base's accessor, its getter called
+            // (`inheritance`, CD-021).
+            TypedExprKind::SuperGet { owner, name } => {
+                self.super_accessor(owner, &name.name, true)?;
             }
             // `x instanceof C` of a class of the tree or of the global
             // scope, a `boolean` (`classes`).
@@ -4253,6 +4362,24 @@ impl<'t> Validator<'t> {
                     "a field's guard, which the lowering does not write",
                 ));
             }
+            // An abstract property defines no storage (CD-023).
+            if field.abstract_property
+                && (field.initializer.is_some() || field.auto_assigned || field.method_signature)
+            {
+                return Err(invalid("an abstract property that defines its storage"));
+            }
+            // An own property over the prototype's member is so flagged
+            // where a class the class extends declares the name as a
+            // method or an accessor, and nowhere else (CD-022); past the
+            // tree's classes, the global scope's are not read.
+            if self
+                .prototype_declares(class, &field.name.name)
+                .is_some_and(|declares| declares != field.over_prototype)
+            {
+                return Err(invalid(
+                    "a field's `over_prototype` that is not whether its chain's prototype has the name",
+                ));
+            }
             if let Some(initializer) = field.initializer {
                 if field.auto_assigned {
                     return Err(invalid("a parameter property has an initializer"));
@@ -4356,6 +4483,60 @@ impl<'t> Validator<'t> {
                     .contains(&(receiver.clone(), name.to_string()));
             };
             if properties.contains(name) {
+                return true;
+            }
+            if steps > self.class_parents.len() {
+                return false;
+            }
+            steps = steps.saturating_add(1);
+            next = self.class_parents.get(class).copied();
+        }
+        false
+    }
+
+    /// Whether a class the class `class` extends declares the instance
+    /// member `name` as a method or an accessor; `None` where the chain
+    /// leaves the tree's classes before one does (a class of the global
+    /// scope, whose members the validator does not read).
+    fn prototype_declares(&self, class: &TypedClassDecl, name: &str) -> Option<bool> {
+        let mut next = self.parent_of(&class.mangled_name);
+        let mut steps = 0usize;
+        while let Some(current) = next {
+            let declaration = self.class_declarations.get(current)?;
+            if declaration
+                .methods
+                .iter()
+                .any(|method| method.name.name == name)
+                || declaration
+                    .accessors
+                    .iter()
+                    .any(|accessor| accessor.name().name == name)
+            {
+                return Some(true);
+            }
+            if steps > self.chain_bound() {
+                return None;
+            }
+            steps = steps.saturating_add(1);
+            next = self.parent_of(current);
+        }
+        Some(false)
+    }
+
+    /// Whether the class of the tree `receiver`, or a class of the tree it
+    /// extends, declares the method `name`.
+    fn class_declares_method(&self, receiver: &MangledName, name: &str) -> bool {
+        let mut next = Some(receiver);
+        let mut steps = 0usize;
+        while let Some(class) = next {
+            let Some(declaration) = self.class_declarations.get(class) else {
+                return false;
+            };
+            if declaration
+                .methods
+                .iter()
+                .any(|method| method.name.name == name)
+            {
                 return true;
             }
             if steps > self.class_parents.len() {
@@ -4846,7 +5027,8 @@ impl<'t> Validator<'t> {
                         | TypedStmtKind::AssignLocal { .. }
                         | TypedStmtKind::AssignGlobal { .. }
                         | TypedStmtKind::AssignField { .. }
-                        | TypedStmtKind::AssignIndex { .. } => {}
+                        | TypedStmtKind::AssignIndex { .. }
+                        | TypedStmtKind::SuperSet { .. } => {}
                         TypedStmtKind::If {
                             then_block,
                             else_block,

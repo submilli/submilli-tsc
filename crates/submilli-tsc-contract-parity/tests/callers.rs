@@ -621,6 +621,8 @@ fn types() -> contract::PackageDeclaration {
                         readonly: false,
                         optional: false,
                         method: false,
+                        over_prototype: false,
+                        abstract_property: false,
                         doc: None,
                     },
                 )]
@@ -933,6 +935,8 @@ fn generics() -> contract::PackageDeclaration {
                 readonly: false,
                 optional: false,
                 method: false,
+                over_prototype: false,
+                abstract_property: false,
                 doc: None,
             },
         )]
@@ -1591,6 +1595,131 @@ fn a_callers_defaults_are_spliced_and_load() {
             );
             let run = load_ours_with(&source, &engine, &declarations, &package);
             assert_eq!(run, Run::Loaded, "{call}");
+        }
+    });
+}
+
+const PROTO: &str = "@acme/proto";
+
+/// `@acme/proto` (INT-070): a class `Base` with a method `m`, a subclass
+/// `Over` whose field `m` is over it (CD-022's `over_prototype`), and an
+/// abstract class `Shape` of an abstract property `area` (CD-023).
+fn proto() -> contract::PackageDeclaration {
+    let name = |name: &str| contract::mangle::package_symbol(PROTO, name);
+    let field = |ty: contract::Type| contract::FieldSig {
+        ty,
+        visibility: contract::Visibility::Public,
+        readonly: false,
+        optional: false,
+        method: false,
+        over_prototype: false,
+        abstract_property: false,
+        doc: None,
+    };
+    let number_fn = contract::Type::Function {
+        generics: contract::GenericParameters::default(),
+        params: Vec::new(),
+        optional: 0,
+        ret: Box::new(contract::Type::Number),
+        predicate: None,
+        has_rest: false,
+    };
+    let class = |fields: Vec<(&str, contract::FieldSig)>,
+                 methods: Vec<(&str, contract::MethodSig)>,
+                 extends: Option<&str>| contract::TypeKind::Class {
+        generics: contract::GenericParameters::default(),
+        fields: fields
+            .into_iter()
+            .map(|(field, sig)| (field.to_string(), sig))
+            .collect(),
+        narrowing_checks: std::collections::BTreeMap::new(),
+        methods: methods
+            .into_iter()
+            .map(|(method, sig)| (method.to_string(), sig))
+            .collect(),
+        method_visibility: std::collections::BTreeMap::new(),
+        accessors: Vec::new(),
+        constructor: Vec::new(),
+        constructor_visibility: contract::Visibility::Public,
+        statics: std::collections::BTreeMap::new(),
+        static_visibility: std::collections::BTreeMap::new(),
+        static_fields: std::collections::BTreeMap::new(),
+        extends: extends.map(|base| contract::ClassExtends::plain(name(base))),
+        implements: Vec::new(),
+        doc: None,
+    };
+    let mut declaration = contract::PackageDeclaration::with_package(PROTO);
+    for (symbol, kind) in [
+        (
+            "Base",
+            class(
+                vec![("n", field(contract::Type::Number))],
+                vec![("m", method(Vec::new(), contract::Type::Number))],
+                None,
+            ),
+        ),
+        (
+            "Over",
+            class(
+                vec![(
+                    "m",
+                    contract::FieldSig {
+                        over_prototype: true,
+                        ..field(number_fn)
+                    },
+                )],
+                Vec::new(),
+                Some("Base"),
+            ),
+        ),
+        (
+            "Shape",
+            class(
+                vec![(
+                    "area",
+                    contract::FieldSig {
+                        abstract_property: true,
+                        ..field(contract::Type::Number)
+                    },
+                )],
+                Vec::new(),
+                None,
+            ),
+        ),
+    ] {
+        declaration.types.insert(
+            symbol.to_string(),
+            contract::TypeSymbol {
+                name: symbol.to_string(),
+                mangled_name: name(symbol),
+                declaration_span: contract::Span::at(contract::FileId(0)),
+                kind,
+            },
+        );
+    }
+    declaration
+}
+
+#[test]
+fn a_callers_class_of_an_abstract_property_or_a_field_over_a_method_compiles_and_loads() {
+    // A caller's abstract property (rendered `abstract`, its class
+    // `abstract`: CD-023) and field over a method (CD-022), read and
+    // called through the caller's classes (INT-070). (A script's class
+    // that extends a caller's is refused before INT-070: "the base `B` of
+    // the class `C`, which names no class".)
+    on_big_stack(|| {
+        let engine = Runtime::new();
+        let declarations = stdlib();
+        let package = proto();
+        for statements in [
+            "function area(s: Shape): number {\n  return s.area;\n}",
+            "function call(o: Over, b: Base): number {\n  return o.m() + b.m() + o.n;\n}",
+        ] {
+            let source = format!(
+                "import {{ Base, Over, Shape }} from \"@acme/proto\";\n{statements}\nfunction main(): number {{\n  return 0;\n}}\n"
+            );
+            let run = load_ours_with(&source, &engine, &declarations, &package);
+            assert_eq!(run, Run::Loaded, "{statements}");
         }
     });
 }

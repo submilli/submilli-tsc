@@ -262,6 +262,8 @@ fn class_field(ty: Type) -> FieldSig {
         readonly: false,
         optional: false,
         method: false,
+        over_prototype: false,
+        abstract_property: false,
         doc: None,
     }
 }

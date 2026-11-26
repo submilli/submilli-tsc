@@ -708,7 +708,11 @@ impl Script {
         // class inherits.
         // Or (INT-066) a base that holds them all, two of whose subclasses
         // the value may be an instance of (`H | H1`): each path read
-        // through the base's view.
+        // through the base's view. Or (INT-070) an abstract base that
+        // declares each as an abstract property, which the class's
+        // parameter properties implement (CD-023); or a base whose
+        // accessors hold them, which the class overrides through `super`
+        // (CD-021).
         let held_by_class = self.profile.members && self.profile.classes && !generic;
         let mut held_by_union = false;
         if held_by_class {
@@ -716,7 +720,7 @@ impl Script {
                 .iter()
                 .map(|name| format!("public {}: {}", name.text, name.ty.text))
                 .collect();
-            match self.rng.below(4) {
+            match self.rng.below(6) {
                 0 => {
                     let _ = writeln!(
                         out,
@@ -747,12 +751,48 @@ impl Script {
                         properties.join(", ")
                     );
                 }
-                _ => {
+                3 => {
                     held_by_union = true;
                     let _ = writeln!(
                         out,
                         "class H0 {{\n  constructor({}) {{}}\n}}\nclass H extends H0 {{}}\nclass H1 extends H0 {{}}",
                         properties.join(", ")
+                    );
+                }
+                4 => {
+                    let abstracts: Vec<String> = parameters
+                        .iter()
+                        .map(|name| format!("  abstract {}: {};", name.text, name.ty.text))
+                        .collect();
+                    let _ = writeln!(
+                        out,
+                        "abstract class H0 {{\n{}\n}}\nclass H extends H0 {{\n  constructor({}) {{\n    super();\n  }}\n}}",
+                        abstracts.join("\n"),
+                        properties.join(", ")
+                    );
+                }
+                _ => {
+                    let stored: Vec<String> = parameters
+                        .iter()
+                        .map(|name| format!("private s_{}: {}", name.text, name.ty.text))
+                        .collect();
+                    let mut base = String::new();
+                    let mut over = String::new();
+                    for name in parameters.iter() {
+                        let (text, ty) = (name.text, name.ty.text);
+                        let _ = write!(
+                            base,
+                            "  get {text}(): {ty} {{\n    return this.s_{text};\n  }}\n  set {text}(v: {ty}) {{\n    this.s_{text} = v;\n  }}\n"
+                        );
+                        let _ = write!(
+                            over,
+                            "  override get {text}(): {ty} {{\n    return super.{text};\n  }}\n  override set {text}(v: {ty}) {{\n    super.{text} = v;\n  }}\n"
+                        );
+                    }
+                    let _ = writeln!(
+                        out,
+                        "class H0 {{\n  constructor({}) {{}}\n{base}}}\nclass H extends H0 {{\n{over}}}",
+                        stored.join(", ")
                     );
                 }
             }

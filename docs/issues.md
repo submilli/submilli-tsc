@@ -2597,22 +2597,6 @@ INT-030.
   when it tells a recovery `any` from a written one, the lowering covers
   the reads of a recovery `any`. Pick up there.
 
-## I-180 — Upstream note: a spread of an `Error`
-
-- Program: `function main(): number { const o = { ...new Error("m") };
-  return Object.keys(o).length; }` (found by INT-032's review, round 1,
-  2026-11-17, through upstream's back end at `3f7ba121`; the base refused
-  the spread). A union source `P | Error` gives the same.
-- JavaScript: `0`: an error's `message` is its own but not enumerable, its
-  `name` its prototype's, and a spread copies own enumerable fields only.
-- The back end: `2` (`message` and `name` copied; `o.message` is `"m"`).
-- Proposed fix (a runtime change): the spread copies an error's own
-  enumerable fields only, none for a fresh `Error`.
-- TypeScript types `{ ...e }.message` as `string`, which does not hold:
-  row `spread-built-in-instance` (`Proposed`).
-- Upstream issue: SUB-2365. Records: row `error-spread` (§12); parity
-  script `tests/lowering/291_error_spread.ts`, in the ledger.
-
 ## I-181 — A write by a key that may name a member
 
 - Program: `function w(x: number[], k: "length" | 0): void { x[k] = 1; }`
@@ -5690,7 +5674,7 @@ INT-030.
   `message,code|{"message":"fixed","code":4}`.
 - The back end: `code|{"code":4}`: the redeclared `message` keeps the
   base's slot, not enumerable (the reverse of I-180's spread, which
-  copies a plain error's `message`).
+  copied a plain error's `message` until `a9c910fb`, row `error-spread`).
 - Our tree: a field `message` of the subclass's declaration over the
   global `Error`'s, as upstream's front end writes a redeclared field.
 - Proposed fix (a runtime change): make a class field that redeclares
@@ -6020,7 +6004,11 @@ INT-030.
   const o: O = new C(); const g = o.m; return String((0, o.m)()) +
   String(g()); }`.
 - JavaScript: `"-1-1"` (the method read unbound, called with no
-  receiver). The back end: `"11"` (bound to the instance where it is
+  receiver). Not seen by the scan, and so still the prototype's call (the
+  base's defect, found by INT-070's review, round 1): a write the library
+  makes, `Object.assign(c, { m: undefined })` (JavaScript `undefined`, the
+  back end `TypeError: Value is not callable`); INT-075 takes it with the
+  rest (the value's read and test make the scan unneeded). The back end: `"11"` (bound to the instance where it is
   read); `(0, o.m)?.()` the same.
 - Our tree: the field's `FieldAccess`, then a `CallClosure` with no
   receiver (a local's or a comma's value). INT-054's receivers (D-433)
@@ -6341,43 +6329,6 @@ INT-030.
   the bound's constraint lowers (`C[k] + 1`, `const v: number = C[k]`).
 - Owner: EXT-001 (row `class-values`: the class's value and its types).
 
-## I-368 — Upstream note: a pattern of a union of unrelated classes' instances fails in codegen
-
-- Program (found by INT-064's reviews, round 2, 2026-11-25; the base's
-  too): `class A { x = 1; a = 0; } class B { x = 2; b = 0; } function f(u:
-  A | B): number { const { x } = u; return x; } function main(): number {
-  return f(new B()) * 10 + f(new A()); }`; and of siblings `class S1
-  extends Base { s = 1 } class S2 extends Base { s = 2 }`, `const { s } =
-  x` of `S1 | S2`.
-- JavaScript: `21`.
-- The tree: the pattern's `FieldAccess { receiver, name: "x" }` of the
-  union-typed value, as an object's field by name (since INT-065, D-444,
-  such a union is read and written by class, `instanceof` of each: this
-  compiler's trees no longer hold the read by name, nor the write of a
-  union of classes' instances and objects; a write where a value beside
-  the classes' is of another reading (an array's `length`, `u.length = 1`
-  of an `L | number[]`, `u.length += 1` of an `L | string[]`; a type
-  parameter's field, `r.kind = …` of an `E | T`, `T extends { kind:
-  string }`; found by INT-065's review, round 2) is still written by name,
-  the base's tree, which fails the same way; a union every part of which extends
-  the declaring class is viewed as it, D-439). The same tree in a `for…of`
-  pattern (`for (const { x } of us)`) runs and gives `21`.
-- The back end (`d9907470`): `Internal { stage: Codegen, message:
-  "`Value is not callable` was not interned by the string pool" }`: its
-  codegen of the read emits a message no analysis pass interned.
-- The write by name of such a union (`u.x = 7`, the base's tree too)
-  fails the same way: "`cannot assign to a property backed by a getter
-  with no setter` was not interned by the string pool" (INT-065's evidence
-  at the base, recorded by its review, round 1).
-- Proposed fix (a runtime change): intern the messages the union field
-  read's and write's failure branches emit (or read and write a field of a
-  union of classes' instances by name as the loop's pattern does).
-- Upstream issue: SUB-2500 (filed 2026-11-26, the Submilli team's
-  `interpreter` project). Records: row `class-union-pattern` (§12); the
-  parity script `651_class_union_pattern.ts` (the write by name of an
-  `L | number[]`, `// result: 11`; the pattern's read above runs since
-  D-444) and its ledger entry.
-
 ## I-369 — A member of an instance of a refused class below the top level adds an error of its own
 
 - Program (found by INT-064's rust review, round 3, 2026-11-25; the
@@ -6501,8 +6452,11 @@ INT-030.
   of a narrowed `this` (`narrowed_this`, D-444) reads and calls; a write's
   route takes no such receiver.
 - Owner: INT-075 (D-446; INT-025 before) for the subclasses' writes (`class_writes`' chain over
-  `narrowed_this`'s groups); the rest's write, an own property no class
-  declares, is CD-022's (INT-070).
+  `narrowed_this`'s groups) and for the rest's write, an own property no
+  class declares (CD-022 (2), implemented by INT-070, covers a method's
+  name and a member of every object alone; a write by name through the
+  value viewed as an object type, `(this as { z?: number }).z = 1`, runs
+  as JavaScript at `a9c910fb`).
 
 ## I-378 — A member of a `this` narrowed by `instanceof` of an unrelated class is refused
 
@@ -6634,3 +6588,124 @@ INT-030.
   `isReferencedAliasDeclaration`) in `exports`' and `lower_import`'s one
   place.
 - Owner: INT-007 (packages' modules and their initialization).
+
+## I-386 — A bodyless optional method over a base's optional method is refused
+
+- Program (found by INT-070, 2026-11-26; the base refuses it the same
+  way): `class A { m?(): number { return 1; } } class B extends A { m?():
+  number; } function main(): number { return new B().m?.() ?? 0; }`.
+- TypeScript: accepted (the two members' types are equal; over a base's
+  method that is not optional it is the pin's TS2416). JavaScript: `B`
+  defines nothing, so `new B().m` is `A.prototype.m`: `1`.
+- Ours: refused, "the bodyless optional method `m` of the class `B` over
+  the method `m` of `A`": the contract writes a bodyless optional method
+  as a field of no initializer (`method_signature`), which upstream's
+  codegen gives a slot of its own (no `over_prototype`: it shadows no
+  prototype's member), so a read of `m` would not find the base's method.
+- Owner: EXT-001: the form needs a contract row (the field defines
+  nothing and hides nothing, as an abstract property, CD-023, does not
+  either) or leaving the declaration out of the tree, with the checker's
+  type of `B`'s `m` (`T | undefined`) read where the base's method is.
+
+## I-387 — An optional method a write may replace, called through `?.` or `!`, is refused
+
+- Program (found by INT-070, 2026-11-26): `class C { m?(): number {
+  return 1; } } function clear(c: C): void { c.m = undefined; } function
+  main(): number { const c = new C(); clear(c); return c.m?.() ?? 9; }`;
+  also `c.m!()`, a write through an alias (`const i: { m?: () => number }
+  = c; i.m = undefined`, `Partial<C>`), and a write by a key of no
+  literals anywhere in the script.
+- TypeScript: accepted. JavaScript: the write gives `c` an own property
+  `m` over the prototype's method; `c.m?.()` reads it, `undefined`, and
+  gives `9` (`c.m!()` throws `TypeError`).
+- Ours: refused, "the optional method `c.m`, which a write of the script
+  may replace, called through `?.` or `!`" (`classes`'
+  `refuse_replaceable_method`), wherever a write of the script may name
+  `m` (by its name, a literal key, or a key of no literals) or a class of
+  the script that extends another declares a field or a parameter
+  property `m` (`override m?: () => number`, over the base's method its
+  own property, which may be `undefined`: INT-070's review, round 1).
+  Since INT-067
+  such a call was the plain call of the prototype's method, sound only
+  while no write replaced it; INT-070 lowers the writes (CD-022 (2)), so
+  the call needs the property's value read off the instance and called
+  with it as the receiver, which the class routes do not lower (a
+  method's value is refused, D-433). Before INT-070 an alias's write
+  reached the same wrong call (the base's: `TypeError: Value is not
+  callable` at `a9c910fb`, where JavaScript gives `9`).
+- Owner: INT-075 (beside I-375's `?.` call of a method some classes have
+  and others not): the read of the property's value on the instance,
+  tested and called with its receiver (`CallClosure.receiver`, CD-020
+  (b)). Over-refusal: a write of an unrelated object's property of the
+  name refuses the call too (a name's writes are not told apart by
+  receiver).
+
+## I-388 — `super[k]` by a key of no literal in the source is refused
+
+- Program (found by INT-070's review, round 1, 2026-11-26): `class B {
+  get x(): number { return 1; } } class D extends B { q(): number { const
+  k = "x"; return super[k]; } }`; also `q(k: "x" | "y") { return
+  super[k]; }` over accessors `x` and `y`.
+- TypeScript: accepted. JavaScript: the base's getter of the key's name,
+  `1`.
+- Ours: refused, "the member `super[k]` of a base read through `super`":
+  `super_accessor` takes a literal key alone, as `SuperGet`/`SuperSet`
+  carry a name and no key, so the key's evaluation (its effects) needs a
+  sequence of its own, and a key of several names a test of each (as
+  `class_keys` does for an instance).
+- Owner: EXT-001 (a rare form): the key evaluated first, then the
+  `SuperGet`/`SuperSet` of the name its single literal type names, or of
+  each name a key of several tests.
+
+## I-389 — A base's accessor read through `super` into a slot of another type, under a suppression directive
+
+- Program (found by INT-070's review, round 1, 2026-11-26): `class B {
+  get x(): number { return 1; } set x(v: number) {} } class E extends B {
+  g(): string { // @ts-ignore
+  const s: string = super.x; return s; } }` (the pin's TS2322, hidden).
+- JavaScript: `1` (the value a `string` slot holds is the number).
+- Upstream's back end (`a9c910fb`): the program fails to load, `type
+  mismatch: expected (ref $type), found (ref $type)`; the same tree with
+  `this.x` (`Const { ty: String, value: FieldAccess }`) runs and gives
+  `1`, so `SuperGet`'s codegen lacks the conversion `FieldAccess` has.
+- Owner: PRF-002 (row `suppression-directives`): a value the checker
+  rejects at its slot reaches it only under a directive, which PRF-002
+  makes inert; no upstream issue is filed for a program TypeScript
+  rejects.
+
+## I-390 — Upstream note: `super.toString()` through `Error` calls the instance's own `toString`
+
+- Program (found by INT-070's rust review, round 2, 2026-11-26): `class E
+  extends Error { toString = (): string => "own"; s(): string { return
+  super.toString(); } } function main(): string { return new E("x").s();
+  }`; also a write, `e.toString = () => "own"` before `e.s()`.
+- JavaScript: `Error: x` (`Error.prototype.toString` on the instance).
+- The back end (`a9c910fb`): `own`.
+- Our tree: `SuperMethodCall { owner: submilli:prelude#Error, name:
+  toString, args: [] }` (CD-021 (c)), the contract's form.
+- Proposed fix (a runtime change): the codegen of a `SuperMethodCall` of a
+  global-scope owner calls that prototype's built-in `toString` on the
+  receiver, past any own property.
+- Upstream issue: SUB-2504 (filed 2026-11-26, the Submilli team's
+  `interpreter` project). Records: row `super-to-string-own` (§12); parity
+  script `660_super_to_string_own.ts` and its ledger entry.
+
+## I-391 — Upstream note: an accessor over an abstract property finds a base's method of the name
+
+- Program (found by INT-070's behavior review, round 2, 2026-11-26):
+  `class A { m(): number { return 1; } } abstract class B extends A {
+  abstract m: () => number; } class D extends B { get m(): () => number {
+  return (): number => 4; } }`, `d.m()`, `(d as B).m()`, `(d as A).m()`.
+- JavaScript: `4` each (`D`'s accessor is first on the chain).
+- The back end (`a9c910fb`): `1` each (`A`'s method); a call in `A`'s
+  constructor too.
+- Our tree: `D`'s accessor `m`; `B`'s field `m` of `abstract_property` and
+  `over_prototype`; `d.m()` a `CallClosure` of `FieldAccess(d, m)`.
+- Proposed fix (a runtime change): a class's accessor shadows a base's
+  method of its name through every read and call of the name, as an own
+  field does since SUB-2481.
+- Upstream issue: SUB-2505 (filed 2026-11-26, the Submilli team's
+  `interpreter` project). Records: row `accessor-over-method` (§12);
+  parity script `661_accessor_over_abstract_over_method.ts` and its ledger
+  entry.
+

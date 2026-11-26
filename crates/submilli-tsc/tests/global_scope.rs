@@ -1556,6 +1556,8 @@ fn a_private_accessor_is_private() {
         readonly: true,
         optional: false,
         method: false,
+        over_prototype: false,
+        abstract_property: false,
         doc: None,
     };
     let kind = plain_class(
@@ -1596,6 +1598,8 @@ fn a_protected_member_is_protected() {
         readonly: false,
         optional: false,
         method: false,
+        over_prototype: false,
+        abstract_property: false,
         doc: None,
     };
     let mut kind = plain_class(
@@ -2082,6 +2086,8 @@ fn a_static_member_does_not_see_the_class_type_parameters() {
                 readonly: true,
                 optional: false,
                 method: false,
+                over_prototype: false,
+                abstract_property: false,
                 doc: None,
             },
         );

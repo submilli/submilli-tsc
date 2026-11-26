@@ -25,6 +25,15 @@
 //! `receivers` names as the class only where it means it). A `delete` of a
 //! static is row `static-field-init`'s (O-08 rejects the optional static
 //! field that a `delete`, O-77, needs; PRF-008).
+//!
+//! The same walk of the script's written accesses answers two questions
+//! of instances (INT-070): which static methods a write names (each held
+//! in a static field, `is_written_static_method`), and which property
+//! names a write of the script may name, with every field and parameter
+//! property of a derived class (`is_written_member_name`): an optional
+//! method of one of those names may hold an own property over it, maybe
+//! `undefined` (CD-022), so `classes` no longer calls it as the
+//! prototype's through `?.` or `!` (I-387).
 
 use std::collections::BTreeMap;
 
@@ -46,6 +55,19 @@ const HALF_MARK: &str = "#<own>";
 const VALUE_SUFFIX: &str = "#<own>";
 /// The suffix of the name of the global of whether a shadow is present.
 const PRESENT_SUFFIX: &str = "#<present>";
+
+/// The names of the properties a write of the script may name
+/// (`Lowerer::is_written_member_name`).
+#[derive(Default)]
+pub(super) struct WrittenNames {
+    /// The names.
+    names: rustc_hash::FxHashSet<String>,
+    /// Whether a write by a key of no literals may name any.
+    any: bool,
+    /// Whether a write by a key of number-like types of no literals may
+    /// name any numeric name (`xs[i] = v`).
+    numeric: bool,
+}
 
 impl<'l> Lowerer<'l, '_> {
     /// Whether the static method `member` (its declaration, of a body) of a
@@ -78,6 +100,116 @@ impl<'l> Lowerer<'l, '_> {
         self.written_static_methods
             .as_ref()
             .is_some_and(|written| written.contains(&member))
+    }
+
+    /// Whether a write of the script may name the property `name`: a
+    /// written property access of the name, an element access by a key
+    /// that is or may be the name (a literal key, a key of a type of
+    /// literals one of which is the name), or by a key of a type of no
+    /// literals alone (`o[k] = v` of a `k: string`), which may name any,
+    /// but a numeric name alone where the key is number-like (`xs[i] =
+    /// v`);
+    /// and a data property a class of the script that extends another
+    /// declares (a field or a parameter property, over a base's method of
+    /// the name it is the instance's own property, which may be
+    /// `undefined`, CD-022 (1)). One walk of the script, the first time it
+    /// is asked.
+    pub(super) fn is_written_member_name(&mut self, name: &str) -> bool {
+        if self.written_member_names.is_none() {
+            let ast = self.ast;
+            let mut written = WrittenNames::default();
+            for declaration in self.derived_class_declarations() {
+                for member in declaration.members(ast).iter() {
+                    if member.modifier_flags(ast).intersects(ModifierFlags::STATIC) {
+                        continue;
+                    }
+                    match member.kind(ast) {
+                        SyntaxKind::PropertyDeclaration => {
+                            written.names.extend(self.class_member_name(member));
+                        }
+                        SyntaxKind::Constructor => {
+                            for parameter in member.parameters(ast).iter() {
+                                let parameter_name = parameter.name(ast);
+                                if parameter
+                                    .modifier_flags(ast)
+                                    .intersects(ModifierFlags::PARAMETER_PROPERTY_MODIFIER)
+                                    && parameter_name.kind(ast) == SyntaxKind::Identifier
+                                {
+                                    written
+                                        .names
+                                        .insert(crate::sources::text_of(parameter_name.text(ast)));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            for node in self.written_accesses() {
+                if node.kind(ast) == SyntaxKind::PropertyAccessExpression {
+                    written
+                        .names
+                        .insert(crate::sources::text_of(node.name(ast).text(ast)));
+                    continue;
+                }
+                let key = super::expressions::skip_parentheses(ast, node.argument_expression(ast));
+                let Some(key_ty) = self.expression_facts(key).map(|facts| facts.ty) else {
+                    written.any = true;
+                    continue;
+                };
+                let members: Vec<crate::prelude::TypeId> = match &self.checker.ty(key_ty).data {
+                    crate::prelude::TypeData::Union(union) => {
+                        union.union_or_intersection.types.to_vec()
+                    }
+                    _ => vec![key_ty],
+                };
+                let literals = self.key_literals(key_ty);
+                if literals.len() != members.len() {
+                    // A key of number-like types names numeric names alone
+                    // (`xs[i] = v`); any other may name any.
+                    let numeric = members.iter().all(|&member| {
+                        self.checker
+                            .ty(member)
+                            .flags
+                            .intersects(crate::prelude::TypeFlags::NUMBER_LIKE)
+                    });
+                    if numeric {
+                        written.numeric = true;
+                    } else {
+                        written.any = true;
+                    }
+                }
+                written
+                    .names
+                    .extend(literals.into_iter().map(|literal| literal.name));
+            }
+            self.written_member_names = Some(written);
+        }
+        self.written_member_names.as_ref().is_some_and(|written| {
+            written.any
+                || written.names.contains(name)
+                || (written.numeric && crate::prelude::is_numeric_literal_name(name))
+        })
+    }
+
+    /// The declarations of the script's classes that extend another (an
+    /// `extends` clause).
+    fn derived_class_declarations(&self) -> Vec<Node> {
+        let ast = self.ast;
+        let Some(script) = self.library.script() else {
+            return Vec::new();
+        };
+        script
+            .classes()
+            .map(|class| class.declaration)
+            .filter(|declaration| {
+                declaration
+                    .heritage_clauses(ast)
+                    .nodes(ast)
+                    .iter()
+                    .any(|clause| clause.token(ast) == SyntaxKind::ExtendsKeyword)
+            })
+            .collect()
     }
 
     /// The property and element accesses of the script that a write targets

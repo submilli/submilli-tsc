@@ -877,6 +877,20 @@ impl<A: Normalize, B: Normalize, C: Normalize, D: Normalize> Normalize for (A, B
     }
 }
 
+impl<A: Normalize, B: Normalize, C: Normalize, D: Normalize, E: Normalize> Normalize
+    for (A, B, C, D, E)
+{
+    fn normalize(&self) -> Self {
+        (
+            self.0.normalize(),
+            self.1.normalize(),
+            self.2.normalize(),
+            self.3.normalize(),
+            self.4.normalize(),
+        )
+    }
+}
+
 impl Normalize for bool {
     fn normalize(&self) -> Self {
         *self
@@ -1233,6 +1247,7 @@ fn round_trip_entry(
                                 visibility,
                                 has_readonly(ast, member),
                                 member.question_token(ast).is_some(),
+                                has_modifier(ast, member, SyntaxKind::AbstractKeyword),
                             );
                             if is_static {
                                 lowered_static_fields.insert(name(), field);
@@ -1245,7 +1260,7 @@ fn round_trip_entry(
                             if !is_static && member.question_token(ast).is_some() =>
                         {
                             let ty = lowerer.function_type(member);
-                            lowered_fields.insert(name(), (ty, visibility, false, true));
+                            lowered_fields.insert(name(), (ty, visibility, false, true, false));
                         }
                         // An overloaded method's first signature is its
                         // `MethodSig`'s own (the overloads follow it).
@@ -1279,17 +1294,33 @@ fn round_trip_entry(
                     &lowered_constructor,
                     &expected_constructor,
                 );
-                let expected_fields: BTreeMap<String, (Type, Visibility, bool, bool)> = fields
-                    .iter()
-                    .filter(|(name, _)| !accessor_names.contains(&name.as_str()))
-                    .map(|(name, sig)| {
-                        (
-                            name.clone(),
-                            (sig.ty.clone(), sig.visibility, sig.readonly, sig.optional),
-                        )
-                    })
-                    .collect();
+                let expected_fields: BTreeMap<String, (Type, Visibility, bool, bool, bool)> =
+                    fields
+                        .iter()
+                        .filter(|(name, _)| !accessor_names.contains(&name.as_str()))
+                        .map(|(name, sig)| {
+                            (
+                                name.clone(),
+                                (
+                                    sig.ty.clone(),
+                                    sig.visibility,
+                                    sig.readonly,
+                                    sig.optional,
+                                    sig.abstract_property,
+                                ),
+                            )
+                        })
+                        .collect();
                 compare(problems, label, "fields", &lowered_fields, &expected_fields);
+                // A class of an abstract property is declared abstract
+                // (CD-023).
+                compare(
+                    problems,
+                    label,
+                    "abstract",
+                    &has_modifier(ast, declaration, SyntaxKind::AbstractKeyword),
+                    &fields.values().any(|sig| sig.abstract_property),
+                );
                 let visibility = |table: &BTreeMap<String, submilli_front_end::Visibility>,
                                   name: &str| {
                     table.get(name).copied().unwrap_or_default()
@@ -1326,13 +1357,19 @@ fn round_trip_entry(
                     &lowered_statics,
                     &expected_statics,
                 );
-                let expected_static_fields: BTreeMap<String, (Type, Visibility, bool, bool)> =
+                let expected_static_fields: BTreeMap<String, (Type, Visibility, bool, bool, bool)> =
                     static_fields
                         .iter()
                         .map(|(name, sig)| {
                             (
                                 name.clone(),
-                                (sig.ty.clone(), sig.visibility, sig.readonly, sig.optional),
+                                (
+                                    sig.ty.clone(),
+                                    sig.visibility,
+                                    sig.readonly,
+                                    sig.optional,
+                                    sig.abstract_property,
+                                ),
                             )
                         })
                         .collect();
@@ -1529,8 +1566,10 @@ fn round_trip_with(
 /// `3f7ba121` the utility alias `FlatArray` (SUB-2203) and the prelude's
 /// `Function` and `JSON` (SUB-2202), which the global scope holds hidden
 /// (the internal file declares the global ones); `00c48549` none, and
-/// `fe70ef28` the interface `submilli:llm#Prompt`.
-const RUNTIME_ENTRIES: usize = 284;
+/// `fe70ef28` the interface `submilli:llm#Prompt`, and `a9c910fb` the
+/// module `submilli:human` (SUB-2337: `ask` and its eight types) and the
+/// prelude's class `NoAnswerError`.
+const RUNTIME_ENTRIES: usize = 296;
 
 /// The entries of the alias namespaces the kitchen package's aliases add
 /// (`Keys`, bounded, among them).
@@ -1624,6 +1663,8 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
             readonly,
             optional,
             method,
+            over_prototype: false,
+            abstract_property: false,
             doc: None,
         };
     let method = |generics: Vec<&str>, params: Vec<Param>, ret: Type| MethodSig {
@@ -2119,6 +2160,91 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
         ret: Type::Number,
         predicate: None,
     });
+    // An abstract property (CD-023), its class abstract, and a subclass's
+    // field over the base's method (CD-022's `over_prototype`).
+    let describe = Type::Function {
+        generics: GenericParameters::default(),
+        params: Vec::new(),
+        optional: 0,
+        ret: Box::new(Type::String),
+        predicate: None,
+        has_rest: false,
+    };
+    kitchen.types.insert(
+        "Figure".to_string(),
+        TypeSymbol {
+            name: "Figure".to_string(),
+            mangled_name: mangled(KITCHEN, "Figure"),
+            declaration_span: span,
+            kind: TypeKind::Class {
+                generics: GenericParameters::default(),
+                fields: BTreeMap::from([
+                    (
+                        "area".to_string(),
+                        FieldSig {
+                            abstract_property: true,
+                            ..field(Type::Number, Visibility::Public, true, false, false)
+                        },
+                    ),
+                    (
+                        "tag".to_string(),
+                        field(Type::String, Visibility::Public, false, false, false),
+                    ),
+                ]),
+                narrowing_checks: BTreeMap::new(),
+                methods: BTreeMap::from([(
+                    "describe".to_string(),
+                    method(Vec::new(), Vec::new(), Type::String),
+                )]),
+                method_visibility: BTreeMap::new(),
+                accessors: Vec::new(),
+                constructor: Vec::new(),
+                constructor_visibility: Visibility::Public,
+                statics: BTreeMap::new(),
+                static_visibility: BTreeMap::new(),
+                static_fields: BTreeMap::new(),
+                extends: None,
+                implements: Vec::new(),
+                doc: None,
+            },
+        },
+    );
+    kitchen.types.insert(
+        "Square".to_string(),
+        TypeSymbol {
+            name: "Square".to_string(),
+            mangled_name: mangled(KITCHEN, "Square"),
+            declaration_span: span,
+            kind: TypeKind::Class {
+                generics: GenericParameters::default(),
+                fields: BTreeMap::from([
+                    (
+                        "area".to_string(),
+                        field(Type::Number, Visibility::Public, true, false, false),
+                    ),
+                    (
+                        "describe".to_string(),
+                        FieldSig {
+                            over_prototype: true,
+                            ..field(describe, Visibility::Public, false, false, false)
+                        },
+                    ),
+                ]),
+                narrowing_checks: BTreeMap::new(),
+                methods: BTreeMap::new(),
+                method_visibility: BTreeMap::new(),
+                accessors: Vec::new(),
+                constructor: Vec::new(),
+                constructor_visibility: Visibility::Public,
+                statics: BTreeMap::new(),
+                static_visibility: BTreeMap::new(),
+                static_fields: BTreeMap::new(),
+                extends: Some(ClassExtends::plain(mangled(KITCHEN, "Figure"))),
+                implements: Vec::new(),
+                doc: None,
+            },
+        },
+    );
     kitchen.types.insert(
         "Guarded".to_string(),
         TypeSymbol {
@@ -2307,8 +2433,9 @@ fn every_form_of_a_callers_declaration_round_trips_through_the_checker() {
     let mut packages = runtime.packages();
     packages.push(&kitchen);
     let (count, problems) = round_trip_with(&packages, &[&base]);
-    // 18, `pick`, `Keys` and `Ranked` (INT-012), and `Guarded` (CD-006).
-    let kitchen_entries = 22;
+    // 18, `pick`, `Keys` and `Ranked` (INT-012), `Guarded` (CD-006), and
+    // `Figure` and `Square` (CD-022, CD-023).
+    let kitchen_entries = 24;
     assert_eq!(
         count,
         RUNTIME_ENTRIES + kitchen_entries + ALIAS_NAMESPACE_ENTRIES,

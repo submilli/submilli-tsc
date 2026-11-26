@@ -171,8 +171,12 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         let receiver = super::expressions::skip_parentheses(ast, target.expression(ast));
         // A static's class is named, with no value (`classes`): its key
-        // alone is held.
-        if !self.is_static_written(target) && !self.names_class(receiver) {
+        // alone is held. A base's accessor through `super` has no receiver
+        // to hold, its key a literal (`inheritance`'s `super_accessor`).
+        if !self.is_static_written(target)
+            && !self.names_class(receiver)
+            && self.super_accessor(target).is_none()
+        {
             self.hold_operand(receiver, OBJECT_TEMPORARY, stmts)?;
         }
         if target.kind(ast) == SyntaxKind::ElementAccessExpression {

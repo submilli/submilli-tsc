@@ -212,6 +212,12 @@ impl Lowerer<'_, '_> {
             if step.kind(ast) == SyntaxKind::CallExpression && self.is_class_method(value) {
                 continue;
             }
+            // (One a write may replace, I-387.)
+            if step.kind(ast) == SyntaxKind::CallExpression
+                && let Some(stop) = self.refuse_replaceable_method(value)
+            {
+                return Err(stop);
+            }
             let read = self.tested_type(value)?;
             if self.checker.get_non_nullable_type(read) != read {
                 tested.push(value);
