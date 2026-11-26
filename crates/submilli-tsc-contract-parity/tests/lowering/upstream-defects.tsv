@@ -70,3 +70,4 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 627_builtin_push_as_field.ts	SUB-2452	throws	TypeError: Invalid method argument	(nothing)
 628_class_method_read_unbound.ts	SUB-2495	result	11	(nothing)
 629_console_spread.ts	SUB-2496	result	undefined	(nothing)
+651_class_union_pattern.ts	SUB-2500	codegen	was not interned by the string pool

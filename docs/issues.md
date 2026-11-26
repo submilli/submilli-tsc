@@ -6372,9 +6372,11 @@ INT-030.
 - Proposed fix (a runtime change): intern the messages the union field
   read's and write's failure branches emit (or read and write a field of a
   union of classes' instances by name as the loop's pattern does).
-- Upstream issue: to file. Records: row `class-union-pattern` (§12); the
-  parity script (the program above, `// result: 21`) waits for the id
-  (D-219).
+- Upstream issue: SUB-2500 (filed 2026-11-26, the Submilli team's
+  `interpreter` project). Records: row `class-union-pattern` (§12); the
+  parity script `651_class_union_pattern.ts` (the write by name of an
+  `L | number[]`, `// result: 11`; the pattern's read above runs since
+  D-444) and its ledger entry.
 
 ## I-369 — A member of an instance of a refused class below the top level adds an error of its own
 
