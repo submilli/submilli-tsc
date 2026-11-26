@@ -2941,6 +2941,10 @@ INT-030.
 - Fixed in INT-021: a call of the variable itself (`add(1, 2)`), which
   the error covers. The other forms need the type's origin: a type that
   holds an `any` the checker gave for an error is covered by that error.
+- Another form (found by INT-073, 2026-11-26): a default of a nested
+  pattern that reads an earlier name of it, `const [[s], t = id(s)] =
+  id([["x"]])`, has the pin's TS7022 for `s` and `t`'s default, and ours
+  adds "the type `any`" beside it.
 - Owner: INT-076 (D-446; INT-025 before) (the close of the lowering: its audit of the refusals
   beside errors).
 
@@ -3967,31 +3971,6 @@ INT-030.
   first program (`// result: x`) and its ledger entry `<issue>	throws
   cast failure	(nothing)`.
 
-## I-249 — A call of a value of an intersection of a function type and an object type is refused
-
-- Programs (found by INT-050, 2026-11-21): `function f(k: ((x: number)
-  => number) & { tag?: 1 }): number { return k(1); }`, and a value of a
-  generic intersection whose type parameter's bound is a union, which
-  TypeScript reads as its constraint at a call
-  (`getNarrowableTypeForReference`): `h(1)` of an `h: F & { tag?: 1 }`,
-  `F extends ((x: number) => number) | undefined`.
-- TypeScript: accepted; JavaScript `2` for `f((x) => x * 2)`.
-- Ours: STC0025 "a call of a value of type `((x: number) => number) & {
-  tag?: 1 | undefined; }`": the callee is no function type, no union and
-  no generic value; INT-050 calls a generic intersection's value through
-  its base constraint's call signature (`callees`'
-  `intersection_callee_view`), a view the validator admits of a generic
-  value only.
-- Owner: INT-073 (D-446; INT-053 did its part, below): the call of an
-  intersection of two function types (overloads), by the signature the
-  call resolved to.
-- Done by INT-053 (D-355): the callee viewed as its one function part
-  (`callees::view_function_part`, a `Cast` to the intersection's
-  refinement by the part, which the validator admits as a callee's
-  view), of a parameter, an alias's value, a property, an element and
-  under `!` (parity `496_intersection_callees.ts`). An intersection of
-  two function types (overloads) stays refused (INT-073, D-446; INT-025 before).
-
 ## I-250 — A spread into a rest parameter of a union, and a tuple's spread before a generic rest
 
 - Programs (found by INT-050's review, round 11, 2026-11-21, and
@@ -4026,7 +4005,7 @@ INT-030.
   union instance, of `Readonly<T>` and `Parameters<F>` (written
   arguments), and the spread of a value of a subtype of a generic rest's
   type (`f(...xs)` of `xs: U`, `U extends T`). Parity `668`, `669`.
-- Owner: INT-073 (calls; D-456).
+- Owner: INT-080 (D-462; INT-073 before; D-456).
 
 ## I-251 — A matched call's own literal error reads as a failed call where a closure is beside it
 
@@ -4068,25 +4047,6 @@ INT-030.
 - Owner: PRF-002 (row `suppression-directives`: a suppression
   suppresses nothing in `submilli` mode, so the error shows and covers
   the call), or a checker query that tells a failed resolution.
-
-## I-253 — A call of a value of `F | (F & { tag?: 1 })` is refused
-
-- Programs (found by INT-050's review, round 2, 2026-11-21), `F extends
-  (x: number) => number`: `g(1)` of a `g: F | (F & { tag?: 1 })`, and
-  `o.m(1)` of an `o: { m: F; a: 1 } | { m: F & { tag?: 1 }; b: 2 }`.
-- TypeScript: accepted; JavaScript `2` for a `(x) => x * 2`.
-- Ours: STC0025 "a call of a value of type `F | (F & { tag?: 1 |
-  undefined; })`" and "a call of the property `m` of type …": the union
-  of a type parameter and a generic intersection over it has no one
-  signature the lowering casts it to (INT-050 calls `F | G` and `F | (()
-  => R)` through the union signature, and `F & { tag?: 1 }` through its
-  constraint).
-- Owner: INT-073 (D-446; INT-025 before) (the close of the full lowering).
-- Done by INT-053 (D-350 names it with I-249; D-355): the contract's
-  union of `F` and `F & { tag?: 1 }` is `F`, which the call views through
-  its bound at the call's signature (`callees::view_as_signature`), and
-  the property of a union of objects that holds both is called so in
-  each group (parity `496_intersection_callees.ts`).
 
 ## I-254 — A callee of a generic intersection whose constraint's one call signature is generic is refused
 
@@ -4181,25 +4141,6 @@ INT-030.
 - Owner: INT-047 (a generic value run as an erased instance, which needs
   no type arguments).
 
-## I-258 — A method of a generic intersection over an array or an object bound does not load
-
-- Programs (found by INT-050's review, round 13, 2026-11-21; the base
-  writes the same trees): `t!.indexOf(3)`, `t!.push(4)`, `t!.map(…)` of a
-  `t: T`, `T extends number[] | undefined`; `t!.includes("b")` of `T
-  extends string[] | undefined`; `(t as T & {}).indexOf(3)` of `T extends
-  number[]`; `t!.m()` of `T extends M | undefined`, `M` the script's
-  interface.
-- TypeScript: accepted; JavaScript `2`, `4`, `3`, `1`, `2`, `7`.
-- Ours: the receiver is written as it is, with no view
-  (`dispatch::is_primitive_generic_intersection` views only a primitive's
-  generic intersection), so the back end does not load it (`type
-  mismatch: expected (ref $type), found (ref null $type)`) or rejects the
-  method dispatch (`method dispatch was not registered for main#M.m`). A
-  plain `T` receiver (`t.indexOf(3)`) is viewed through its bound and
-  runs.
-- Owner: INT-073 (D-446; INT-025 before) (the close of the full lowering), with I-217's family:
-  a generic intersection's receiver viewed through its constraint.
-
 ## I-259 — STC0036's bound text names a union bound whose generic member takes type arguments
 
 - Program (found by INT-050's review, round 13, 2026-11-21): `function
@@ -4277,7 +4218,7 @@ INT-030.
   fail-safe of row `generic-value-conversions` refuses (D-339). The same
   for the function expression, so the limit is the computed literal's, not
   the method's; the non-computed method is converted (INT-039).
-- Owner: INT-073 (D-446; INT-025 before) (the close of the full lowering): convert each computed
+- Owner: INT-080 (D-462; INT-073 before) (the close of the full lowering): convert each computed
   member's value at the contextual type's member its key names, as a
   property's is.
 
@@ -4430,7 +4371,7 @@ INT-030.
   `keyed::member_key_names` takes only a receiver of a group read by index
   (an array's, a string's, a `Uint8Array`'s keys lower); a literal key
   (`typeof m["get"]`) lowers.
-- Owner: INT-073 (D-446; INT-025 before) (the close of the full lowering: every construct of the
+- Owner: INT-080 (D-462; INT-073 before) (the close of the full lowering: every construct of the
   rows before it lowered or a recorded refusal), unless an earlier row's
   area takes it; the key evaluated for its effect, then the member its
   value names (a union of names decided by the key's value, as INT-033's
@@ -4984,8 +4925,8 @@ INT-030.
   (`typed_facts.rs`); parity `534_pattern_reads_by_index.ts`.
 - **A variant stays refused (INT-061's behavior review, round 2):** a
   default that is itself a generic call, `const [s, t = id(s)] =
-  id(["x"])`, gives "this compiler cannot lower the narrowing of `s`"; its
-  own note is I-301.
+  id(["x"])`, gave "this compiler cannot lower the narrowing of `s`"
+  (I-301); since INT-073 (D-468) the read is the plain read of `s`'s slot.
 - Earlier note (INT-060, D-382): not reproduced at INT-060's
   base (2bddd52b8): the program lowers and runs as node (the fuzz judge),
   and so do a top-level, a `let`, a literal, a call, an object pattern, a
@@ -5212,26 +5153,6 @@ INT-030.
 - Owner: INT-010 (row `missing-value`: the reads a check reaches, listed in
   `widened_missing_reads`).
 
-## I-301 — A generic-call default that reads an earlier name of a pattern whose initializer is a generic call is refused
-
-- Program (found by INT-061's behavior review, round 2, 2026-11-23):
-  `function id<T>(x: T): T { return x; } function main(): number { const
-  [s, t = id(s)] = id(["x"]); console.log(`${t}`); return 0; }`.
-- TypeScript at the pin: no error. JavaScript prints `x`.
-- Ours: "this compiler cannot lower the narrowing of `s` to the runtime's
-  typed AST yet": the read of `s` in the default is recorded at a type
-  other than `s`'s declared one, from the check of the default as a
-  generic call's argument while the pattern's implied type (the outer
-  call's contextual type) is computed, where `s` is circular (I-290's
-  cause, which D-392 settles only for the questions after the check). A
-  default of a call that is no generic one (`t = two(s)`), or an
-  initializer that is no generic call, lowers.
-- An over-refusal (no unsound tree). Owner: INT-073 (D-446; INT-025 before) (the close of the full
-  lowering, whose audit holds every refusal to an owner), which may make
-  the record of a read inside an implied-type pass provisional (an
-  extension of D-392's intervention).
-
-
 ## I-302 — A held key's canonical index is counted a level deeper than it sits
 
 - Found by INT-061's rust review, round 3 (2026-11-23), while fixing the
@@ -5446,6 +5367,10 @@ INT-030.
   reaches it only where the author writes `(T & {}) | undefined`; the
   chain's own view of `T | undefined` (`T & {}` of an unbounded `T`) is
   read through `T`'s members (parity `565`).
+- Done by INT-073 (D-466): this program, a member of a written `T & {}`
+  of a bounded `T`, is read through the value's view as its constraint
+  (`lower_receiver`; parity `682_non_nullable_generic_receivers.ts`). The
+  unbounded `T`'s below stays.
 - A method the value decides, of the same receiver, fails too (INT-062's
   behavior review, round 2): `function f<T>(v: T & {}): string { return
   v.toString(); }` with `f(1)`, and the same after a narrowing, `function
@@ -5453,8 +5378,9 @@ INT-030.
   return undefined; }`: "a cast that is no view of a held receiver"
   (JavaScript `"1"`); a chain reaches it only through `(T & {}) |
   undefined` (`x?.toString()`).
-- Owner: INT-047 (generic values), with I-258 and I-217 of the same
-  family (I-258 records methods only).
+- Owner: INT-047 (generic values), with I-217 of the same family. (I-258,
+  a member of a bounded `T`'s value made non-nullable, `t!.m()`, is done
+  by INT-073, D-466: viewed through the constraint where it has members.)
 
 ## I-313 — `o.m?.()` calls the member's function without its receiver
 
@@ -5872,28 +5798,6 @@ INT-030.
 - Owner: PRF-001 (as I-295: it may propose JavaScript's early error as a
   rule, rule 4).
 
-## I-340 — A member called through a cast to another type than its own is refused
-
-- Program (found by INT-068, 2026-11-25; narrowed by INT-069): `class C {
-  static s = 2; static m(): number { return this.s; } } function main():
-  number { return (C.m as () => unknown)() as number; }` (a cast to a
-  function type TypeScript does not find identical to the member's).
-- TypeScript: accepts it. JavaScript: a cast is erased and the parentheses
-  keep the reference, so the call runs `m` with `this` the class: `2`.
-- Ours: refused, "the static method `C.m`, which reads `this`, read as a
-  value": the callee route reads a cast's operand as a value. Since
-  INT-069 (D-435) a cast to a type identical to the member's own
-  (`(C.m as () => number)()`, `<() => number>C.m`, the checker's
-  `isTypeIdenticalTo`) is the member's call on its receiver, as a
-  `satisfies` is (I-309); a cast to another type changes the call's
-  argument and result types, which the member's call would have to take
-  as TypeScript checked them (arguments of the cast's parameters, a
-  result viewed at the cast's).
-- A `!` between casts (`(((D.m as F) satisfies F)! as F)()`) is refused
-  the same way: the call's route steps through casts and `satisfies` to a
-  member under `!`s, not through a `!` between casts.
-- Owner: INT-073 (D-446; INT-025 before); pick up with that row.
-
 ## I-341 — A member of a value typed `this & { … }` is an internal failure
 
 - Program (found by INT-068, 2026-11-25, probing the review's union
@@ -5969,31 +5873,6 @@ INT-030.
   the second (row `setter-only-read`, O-120, whose rule replaces the
   refusal); pick up with those rows.
 
-## I-346 — A call's `?.` of a member that ends a chain of its own in parentheses passes no receiver
-
-- Program (found by INT-054's probes, 2026-11-25, through upstream's back
-  end at `d9907470`): `type H = { at?: (i: number) => unknown; push(x:
-  number): number }; function t(x: { h: H } | undefined): string { return
-  String((x?.h.at)?.(1)); } function main(): string { const arr: H = [5,
-  6]; return t({ h: arr }) + t(undefined); }`.
-- JavaScript: `"6undefined"` (the parentheses keep the reference, so the
-  call's `this` is `x.h`); TypeScript accepts it.
-- Ours: `TypeError: Cannot read property of null or undefined`. The
-  parenthesized member is a chain of its own (`x?.h.at`), lowered whole as
-  the outer `?.`'s tested value, so its receiver `x?.h` is read inside that
-  chain, where the outer call's hold of the receiver (`chains`'
-  `call_receiver`, D-433) cannot reach it; the call passes no receiver,
-  which only a built-in method held at an object type reads (a script's
-  closure reads no `this`, O-60; the back end binds a class's method where
-  it is read). The same chain without the parentheses (`x?.h.at?.(1)`)
-  passes it.
-- Fix: lower the inner chain with its last member's receiver held where
-  the outer call can read it (the inner chain's own receiver hold, made
-  visible to the outer segment), or route the parenthesized chain as part
-  of the outer one.
-- Owner: INT-073 (D-446; INT-025 before) (the close of the full lowering, whose audit covers the
-  chains' forms).
-
 ## I-347 — Upstream note: a class's method read as a field's value is bound to its instance
 
 - Program (found by INT-054's review, round 2, 2026-11-25, through
@@ -6036,39 +5915,6 @@ INT-030.
   `629_console_spread.ts`, in the ledger. (STC0038's repair says a spread
   of a namespace copies nothing only of `Math`, `JSON` and `Temporal`,
   whose members are not enumerable.)
-
-## I-349 — A field held at an interface with a call signature, of one member, is misread
-
-- Programs (found by INT-054's review, round 2, 2026-11-25; the base's
-  too): `interface AtFn { (i: number): unknown } type H = { at?: AtFn };
-  function t(h: H): string { return String(h.at?.(1)); }` is refused as
-  "the member `h.at` of an object type"; with a second member (`push(x:
-  number): number`) it lowers and runs. `const f = h.at` (of an `h`
-  holding `{ at: (i: number) => i }`) is refused as "the method `h.at`
-  read as a value", with the note of a built-in's unbound method, though
-  the value is the program's own function.
-- TypeScript: accepts both. JavaScript: `h.at?.(1)` calls the function
-  (or gives `undefined`), and `h.at` is the function.
-- Owner: INT-073 (D-446; INT-025 before) (the close of the full lowering: an object type of one
-  member whose type is an interface with a call signature).
-
-## I-350 — Two calls that hold a receiver drop it
-
-- Programs (found by INT-054's rust review, round 2, 2026-11-25): a call's
-  `?.` of a member whose type is a union with an interface's member
-  (`interface AtFn { (i: number): number | undefined } type H = { at?:
-  AtFn | StringConstructor }; function f(x: H) { return x.at?.(1); }`):
-  the chain holds the receiver (`#object_n`), but the call by the value's
-  type is `Object`'s call signature on the value (`callees`'
-  `lower_object_call`, a `MethodCall` that passes no `this`); and a
-  call's `?.` through an interface's call signature where the checker
-  resolved no signature (`calls::lower_value_call_passing`'s `Method`
-  path).
-- JavaScript: the function is called with the receiver as `this`, which
-  only a built-in method held there reads.
-- Owner: INT-073 (D-446; INT-025 before) (the call through `Object`'s call signature would need
-  the value viewed as a function type per member, or a receiver on the
-  contract's `MethodCall`).
 
 ## I-351 — Writes through long chains of `const` aliases check in quadratic time
 
@@ -6232,22 +6078,6 @@ INT-030.
   it; copies reach it too.
 - Owner: PRF-005 (row `getter-narrowing`).
 
-## I-360 — An instantiation expression is refused
-
-- Program (found by INT-064, 2026-11-25): `class C { static s = 1; static
-  m<T>(x: T): number { return this.s; } id<T>(x: T): T { return x; } }`,
-  `(C.m<number>)(1)`, `(new C().id<string>)("a")`; `const Mk =
-  G<number>;` of a generic class; `id<number>` of a generic function.
-- TypeScript: accepts them (an instantiation expression, TS 4.7).
-  JavaScript: the expression without its type arguments: `1`, `"a"`.
-- Ours: "this compiler cannot lower an `ExpressionWithTypeArguments`"
-  (the walk's refusal of a syntax kind it does not lower), for functions
-  as for classes.
-- Owner: INT-073 (D-446; INT-025 before) (the closing audit of every construct): a call of an
-  instantiation expression is the call at those type arguments; a value
-  of one is `InstantiateFunction` of a function (a method's or a class's
-  value is `class-values`', EXT-001).
-
 ## I-361 — A long chain of classes costs the lowering more than linear time
 
 - Program (found by INT-064, 2026-11-25): a chain of 1,000 classes, each
@@ -6272,7 +6102,7 @@ INT-030.
   (the callee's type `I[K]`, whose bound is one function type, has no
   signature the value-call route reads; a bound of two names, `"m" |
   "n"`, is called through its union signature and lowers).
-- Owner: INT-073 (D-446; INT-025 before) (the closing audit): read the callee's signature of the
+- Owner: INT-080 (D-462; INT-073 before) (the closing audit): read the callee's signature of the
   bound (`getBaseConstraintOfType`).
 
 ## I-364 — Arithmetic on an element by a key of a type parameter is refused
@@ -6286,7 +6116,7 @@ INT-030.
 - Ours: "the operator `+` on `this[K]`" (an operand of an indexed access
   type of a type parameter, whose type the operators do not read through
   its constraint).
-- Owner: INT-073 (D-446; INT-025 before) (the closing audit): an operand of a generic indexed
+- Owner: INT-080 (D-462; INT-073 before) (the closing audit): an operand of a generic indexed
   access read at its base constraint, as INT-021's generic operands are.
 
 ## I-365 — `delete` of a class's element by a key of a type parameter is refused
@@ -6298,7 +6128,7 @@ INT-030.
   `undefined` (`"a" in p` false).
 - Ours: "the `delete` of `p[k]`" (`DeleteField` names its field; a key of
   a type parameter names none).
-- Owner: INT-073 (D-446; INT-025 before) (the closing audit): the `delete` of each field the key's
+- Owner: INT-080 (D-462; INT-073 before) (the closing audit): the `delete` of each field the key's
   bound names, by the key's name (`class_keys`' chain), each optional.
 
 ## I-366 — A class of duplicate type parameters has a lowering error of its own
@@ -6357,7 +6187,7 @@ INT-030.
   expected (ref $type), found (ref null $type)`): the spread's source is a
   value of the erased slot (`P[K]`), copied by its fields as the spread of
   an object type's.
-- Owner: INT-073 (D-446; INT-025 before) (the closing audit): decide whether the spread of an
+- Owner: INT-080 (D-462; INT-073 before) (the closing audit): decide whether the spread of an
   erased value needs a view of its bound (the tree) or is the back end's
   (an upstream note, D-190).
 
@@ -6740,4 +6570,111 @@ INT-030.
   & { t?: 1 }` of a `U extends object` lower).
 - Owner: INT-076 (generic types the lowering refuses; a variadic tuple
   needs a contract proposal, which it writes).
+
+## I-394 — A `?.` call its dispatch tests is refused where the chain goes on after it
+
+- Program (found by INT-073, 2026-11-26): `type H = { at?: (i: number)
+  => string | undefined }; function t(h: H): unknown { return
+  h.at?.(1)?.length; }`, of an `h` that may be a string (D-234), whose
+  `at` is a method, or an object that may hold no function there.
+- TypeScript: accepts it. JavaScript: where `h.at` is absent the whole
+  chain gives `undefined` (`t({})`); otherwise the call's result, then
+  `?.length` (`t("abc")` is `1`).
+- Ours: refused, "the call `h.at?.(…)` of a member that some values have
+  as a method, which an optional chain goes on after". INT-073 (D-463)
+  tests the field in the call's dispatch where the call ends its chain
+  (`dispatch`'s `absence_test`); a step after it would have to be skipped
+  where the test finds no function, which the dispatch's `undefined`
+  does not do.
+- Fix: hold the dispatched call as a chain's held form (the rest of the
+  chain under the dispatch's present branch), as `chains`' `segments`
+  holds a tested value.
+- Owner: INT-075 (class dispatch and `?.` calls of members some values of
+  a union have, I-375's family).
+
+## I-395 — A member called through a cast of a generic or several signatures, or passing more arguments, is refused
+
+- Programs (found by INT-073, 2026-11-26): `class C { static s = 2;
+  static g<T>(x: T): number { return this.s; } static n(x: number):
+  number { return this.s + x; } }`, `(C.g as (x: number) => unknown)(1)`
+  and `(C.n as (x: number, y?: string) => number)(1, "a")`; and a
+  built-in method named by a key of a literal type through a cast,
+  `(xs[k] as (x: number) => unknown)(1)` of a `k: "push"` (I-270's).
+- TypeScript: accepts them. JavaScript: the cast is erased and the member
+  called on its receiver, with every argument: `2`, `3`.
+- Ours: refused, "a call of the method `C.g` through a cast to a type of
+  a generic or several call signatures" and "a call through a cast that
+  passes more arguments than `C.n` takes" (INT-073, D-464, which lowers
+  the call through a cast of one plain signature each, the member's own
+  call bound by its signature); the keyed one as I-270's read.
+- More forms (INT-073's review, round 1): a call passing fewer arguments
+  than the member requires (`(C.u as (x?: number) => unknown)()` of a `u(x:
+  number | undefined)`), a spread of an array into its fixed parameters
+  (`(C.n as (...x: number[]) => unknown)(...xs)`), an optional member under
+  a `!` (`(o.m! as F)(1)` of an `o: { m?(x: number): number }`, which the
+  call reads as a value), an instantiation expression of a value that may
+  be `undefined` (`(o.f<number>)?.(4)` of an `o: { f?: typeof id }`), and
+  a call of a value of a type parameter bounded by an intersection of
+  function types: each refused with this owner. So a `?.` call through a
+  cast to `F | undefined` of a class's method or of a member a primitive
+  has as a method (`(c?.m as ((x: 1) => unknown) | undefined)?.(1)`, `(h.at
+  as ((i: number) => unknown) | undefined)?.(1)` of an `h: string | { at?:
+  … }`; the base's too, INT-073's behavior fix check, round 2): the chain
+  holds the cast's value, the method read as a value.
+- Fix: bind a generic member's call at the type arguments the cast's
+  instantiation gives, and evaluate the arguments past the member's
+  parameters unread (`bind_arguments`' held form); pass `undefined` for
+  the ones left out.
+- Owner: INT-080 (calls of keys and rest packing).
+
+## I-396 — A call of a member ending a chain in parentheses under `!` passes no receiver
+
+- Program (found by INT-073's behavior review, round 1; the base has it):
+  `type H = { at?: (i: number) => unknown; push(x: number): number };
+  function t(x: { h: H } | undefined): string { return
+  String((x?.h.at!)?.(1)); }` with `t({ h: [5, 6] })`.
+- TypeScript: accepts it. JavaScript: `"6"` (the parentheses keep the
+  reference; the call's `this` is `x.h`, which the array's `at` reads).
+- Ours: `TypeError: Cannot read property of null or undefined`. The `!`
+  makes the call's `?.` test nothing, so the call is a plain call of the
+  parenthesized chain, lowered as a value of its own (no receiver held);
+  `(x?.h.at!)(1)` is the same. INT-073 (I-346) continues the inner chain
+  only where the call's `?.` tests its value.
+- Another form (INT-073's rust review, round 2): a member that is not
+  optional under a `satisfies` or a cast to its own type, around a chain
+  (`(x?.at satisfies unknown)?.(1)` of an `x: { at: F } | undefined`): the
+  wrapper's record is widened by the inner chain's `undefined` where the
+  member's own read is not, so the inner chain stays its own and the call
+  passes no receiver (which only a built-in method held at an object type
+  reads). The program runs otherwise as JavaScript.
+- Fix: a plain call whose callee is a member ending a chain of its own
+  (under parentheses and `!`) holds that chain's receiver, as `chains`'
+  `call_receiver` does for a testing `?.`; a wrapper's view at the step's
+  own type.
+- Owner: INT-075 (receivers of `?.` calls, with I-394).
+
+## I-397 — An optional field named after a member of `Object` reads `undefined` on a plain object
+
+- Program (found by INT-073's behavior review, round 1; the base has it):
+  `function t(h: { toString?: () => string }) { return h.toString?.(); }`
+  with `t({})`; the same with `valueOf`.
+- TypeScript: accepts it. JavaScript: `"[object Object]"` (the object
+  inherits `Object.prototype.toString`).
+- Ours: `"undefined"`: the field read by name finds no own property. For
+  `valueOf`, TypeScript's own typing is unsound (a rule-4 question, as
+  O-148's).
+- Owner: INT-076 (`Object`'s members, with I-163).
+
+## I-398 — A value of an interface whose method's parameters a class's static method does not take
+
+- Program (found by INT-073's behavior review, round 1; the base has it):
+  `interface I { m(x: string | number): number } class C { m(x: string):
+  number { return x.length; } } const i: I = new C(); i.m(5);`.
+- TypeScript: accepts it (a method's parameters compared both ways).
+  JavaScript: `x.length` of `5`, `undefined`.
+- Ours: `TypeError: Member is not callable`: the tree calls `m` with a
+  number where its parameter is `string`. Row `method-parameter-variance`
+  (O-23) rejects the assignment once PRF-004 builds it.
+- Owner: PRF-004 (row `method-parameter-variance`).
+
 

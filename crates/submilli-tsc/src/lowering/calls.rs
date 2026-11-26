@@ -377,8 +377,14 @@ impl<'l> Lowerer<'l, '_> {
             }) => {
                 if let Some(receiver) = receiver
                     && key == MemberKey::Call
-                    && let Some(signature) = self.resolved_signature(node)
                 {
+                    // A defence: a call the check resolved no signature of
+                    // has no function type to view the value as, through
+                    // which the call passes the receiver (I-350); the
+                    // interface's `MethodCall` would drop it.
+                    let Some(signature) = self.resolved_signature(node) else {
+                        return Err(self.refuse_kind(node));
+                    };
                     return self.lower_signature_view_call(node, callee, signature, receiver);
                 }
                 let method = Method {
@@ -499,7 +505,16 @@ impl<'l> Lowerer<'l, '_> {
     /// CD-015).
     pub(super) fn lower_new(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
-        let callee = node.expression(ast);
+        // An instantiation expression (`new (Map<string, number>)()`, I-360)
+        // is its expression, constructed at those type arguments: the `new`
+        // resolves to the signature it instantiated. Down the source:
+        // bounded by its size.
+        let mut callee = node.expression(ast);
+        while super::expressions::skip_parentheses(ast, callee).kind(ast)
+            == SyntaxKind::ExpressionWithTypeArguments
+        {
+            callee = super::expressions::skip_parentheses(ast, callee).expression(ast);
+        }
         if let Some(class) = self.constructed_class(callee) {
             return self.lower_class_new(node, class);
         }
@@ -560,7 +575,14 @@ impl<'l> Lowerer<'l, '_> {
     /// scope (`Error`) or of the script (`classes`, INT-024), when it names
     /// one: its entry.
     pub(super) fn constructed_class(&mut self, callee: Node) -> Option<&'l TypeSymbol> {
-        let callee = super::expressions::skip_parentheses(self.ast, callee);
+        let mut callee = super::expressions::skip_parentheses(self.ast, callee);
+        // An instantiation expression of the class (`new (G<number>)(3)`,
+        // I-360) constructs the class at those type arguments: the `new`
+        // resolves to the signature it instantiated. Down the source:
+        // bounded by its size.
+        while callee.kind(self.ast) == SyntaxKind::ExpressionWithTypeArguments {
+            callee = super::expressions::skip_parentheses(self.ast, callee.expression(self.ast));
+        }
         if !is_entity_name_expression(self.ast, callee) {
             return None;
         }
@@ -1165,7 +1187,7 @@ impl<'l> Lowerer<'l, '_> {
         // A rest parameter of a union or an intersection: its call packs
         // the member the arguments are of at the instance, where the
         // generic call's array is of the declared elements, which name the
-        // type parameters (owner INT-073, I-250; D-458).
+        // type parameters (owner INT-080, I-250; D-458).
         if signature.has_rest
             && let Some(rest) = signature.params.last()
             && rest_packing_of(rest).is_none()
@@ -1316,12 +1338,19 @@ impl<'l> Lowerer<'l, '_> {
                 .flags
                 .intersects(TypeFlags::TYPE_PARAMETER)
         });
-        // A generic intersection whose values are a primitive's is viewed
-        // through its constraint, as a type parameter's value through its
-        // bound (`x.length` of a `T & { e?: number }`, `T extends string`,
-        // I-173).
-        let generic = generic
-            .or_else(|| recorded.filter(|_| self.is_primitive_generic_intersection(receiver)));
+        // A generic intersection is viewed through its constraint, as a type
+        // parameter's value through its bound: one whose values are a
+        // primitive's (`x.length` of a `T & { e?: number }`, `T extends
+        // string`, I-173), and a type parameter's value made non-nullable
+        // (`t!.indexOf(3)` of a `t: T`, `T extends number[] | undefined`,
+        // whose `t!` is `T & {}`, the prelude's `NonNullable<T>`; `t!.k`,
+        // `t!.m()` of `T extends M | undefined`: I-258).
+        let generic = generic.or_else(|| {
+            recorded.filter(|ty| {
+                self.is_primitive_generic_intersection(receiver)
+                    || self.is_non_nullable_generic(*ty)
+            })
+        });
         let Some(parameter) = generic else {
             return self.lower_expression(receiver);
         };
@@ -1659,7 +1688,7 @@ impl<'l> Lowerer<'l, '_> {
                     // one that names a type parameter of a generic function
                     // value, whose call's array is of the declared elements
                     // while the member is chosen at the instance (owner
-                    // INT-073, D-458).
+                    // INT-080, D-458).
                     None => {
                         let rest = rest.ty.clone();
                         let signature = self.resolved_signature(node);
@@ -1768,7 +1797,7 @@ impl<'l> Lowerer<'l, '_> {
     /// parameter of the union or the intersection `rest`: the generic
     /// call's array is of the declared elements, which name the type
     /// parameters, while the member the arguments are of is chosen at the
-    /// instance (owner INT-073, I-250, D-458). An error the checker reported
+    /// instance (owner INT-080, I-250, D-458). An error the checker reported
     /// in the call covers it (INT-026).
     fn refuse_generic_member_rest(&mut self, node: Node, rest: &Type) -> Stop {
         if let Ok(span) = self.span(node)
@@ -1786,7 +1815,7 @@ impl<'l> Lowerer<'l, '_> {
     /// is of no one member; arguments that are of the union but of no one
     /// member (a discriminated union's, `f(k, 1)` of a `k: "a" | "b"` at
     /// `["a", number] | ["b", number]`), or of none (the pin's TS2345 under
-    /// a suppression directive), each owner INT-073; or, as a defence, a
+    /// a suppression directive), each owner INT-080; or, as a defence, a
     /// member the lowering has no packing for. An error the checker
     /// reported in the call covers it (INT-026).
     fn refuse_member_rest(&mut self, node: Node, rest: &Type, fixed: usize) -> Stop {

@@ -161,6 +161,11 @@ pub(super) struct Externals {
     /// the checker resolved, each viewed at the checker's type
     /// (`static_copies`, INT-069): the value of a `Cast` that is an upcast.
     pub(super) redeclared_reads: BTreeSet<ExprId>,
+    /// The calls of a member through a cast to a type its own is
+    /// assignable to, each viewed as the cast's result (`expressions`'
+    /// `lower_cast_viewed_call`, I-340): the value of a `Cast` that the
+    /// script's cast proves.
+    pub(super) cast_calls: BTreeSet<ExprId>,
 }
 
 /// Where an expression is in its parent, for the nodes the lowering makes
@@ -2487,6 +2492,14 @@ impl<'t> Validator<'t> {
                     {
                         return Err(invalid("a cast that is no upcast of a redeclared static"));
                     }
+                } else if self.externals.cast_calls.contains(value) {
+                    // The result of a member's call through a written cast
+                    // to a type the member's is assignable to, viewed as the
+                    // cast's result, which that assignability proves: with
+                    // no check, of the call's own type, to another.
+                    if check.is_some() || *target_ty != expression.ty || viewed.ty == *target_ty {
+                        return Err(invalid("a cast that is no view of a call through a cast"));
+                    }
                 } else if self.externals.casts.contains(&id) {
                     if *target_ty != expression.ty
                         || check.as_deref().is_some_and(|check| check != target_ty)
@@ -2577,13 +2590,17 @@ impl<'t> Validator<'t> {
                         return Err(invalid("a cast that is no view of an unbound method"));
                     }
                 } else if place == Place::Callee
-                    && matches!(viewed.ty.peel(), Type::InterfaceRef { .. })
+                    && (matches!(viewed.ty.peel(), Type::InterfaceRef { .. })
+                        || is_union_with_interface_member(&viewed.ty))
                 {
                     // The view of a held field function of an interface
                     // with a call signature as that signature's function
                     // type, which a dispatched group's call calls with its
                     // receiver (`dispatch`'s `interface_signature_view`,
                     // CD-020 (b), I-271): with no check, a function type.
+                    // So is a union with such an interface member, viewed as
+                    // its union signature's function type where the call
+                    // passes a receiver (`callees`, I-350).
                     if check.is_some()
                         || *target_ty != expression.ty
                         || !matches!(target_ty, Type::Function { .. })
@@ -6017,6 +6034,19 @@ fn is_union_of_callables(ty: &Type) -> bool {
             || is_generic_value(member)
             || has_function_part(member)
     }))
+}
+
+/// Whether a value of `ty` is a union of interfaces (with a call
+/// signature, which the checker resolved the call through) and function
+/// types, one interface at least: a callee called through its union
+/// signature's function type where the call passes a receiver
+/// (`callees`' `lower_call_by_type`, I-350).
+pub(super) fn is_union_with_interface_member(ty: &Type) -> bool {
+    matches!(ty.peel(), Type::Union(members)
+    if members.iter().any(|member| matches!(member.peel(), Type::InterfaceRef { .. }))
+        && members.iter().all(|member| {
+            matches!(member.peel(), Type::InterfaceRef { .. } | Type::Function { .. })
+        }))
 }
 
 /// Whether `ty`, the type of an element of a class's instance, is the

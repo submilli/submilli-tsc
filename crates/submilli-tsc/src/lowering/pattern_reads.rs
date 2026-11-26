@@ -387,6 +387,7 @@ impl<'l> Lowerer<'l, '_> {
             ty,
             callee: None,
             held: Some(held.clone()),
+            optional: false,
         };
         let (kind, ty) = self.below(at, 1, |lowerer| {
             lowerer.dispatch(&site, &groups, &mut |lowerer, group, viewed| {
@@ -442,6 +443,7 @@ impl<'l> Lowerer<'l, '_> {
             ty: ty.clone(),
             callee: None,
             held: Some(held.clone()),
+            optional: false,
         };
         let (kind, ty) = self.below(at, 1, |lowerer| {
             lowerer.dispatch(&site, &groups, &mut |lowerer, group, viewed| {
@@ -982,6 +984,7 @@ impl<'l> Lowerer<'l, '_> {
             ty,
             callee: None,
             held: Some(held.clone()),
+            optional: false,
         };
         let (kind, ty) = self.below(at, 1, |lowerer| {
             lowerer.dispatch(&site, &groups, &mut |lowerer, group, receiver| {

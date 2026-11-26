@@ -48,7 +48,7 @@ use submilli_front_end::{Dispatch, ExprId, MangledName, Type, TypeKind};
 
 use super::expressions::skip_parentheses;
 use super::script::{Lowerer, Step, Stop};
-use crate::prelude::{Node, SyntaxKind};
+use crate::prelude::{Node, SignatureId, SignatureKind, SymbolFlags, SyntaxKind, TypeId};
 
 impl Lowerer<'_, '_> {
     /// The cast `node` (`x as T`, `<T>x`), at the current level, its
@@ -399,11 +399,236 @@ impl Lowerer<'_, '_> {
             .then_some(operand)
     }
 
+    /// The view of the call through the cast callee `node` of a member
+    /// access (`(C.m as () => unknown)()`, `(<F>c.m)(1)`, under other casts,
+    /// `satisfies` and a `!` around the access too) whose type the checker
+    /// finds assignable to the cast's (`isTypeAssignableTo`, the relation
+    /// that proves a cast, O-40), each of one call signature of no type
+    /// parameters: JavaScript erases the cast and calls the member on its
+    /// receiver, and the cast's signature, whose parameters TypeScript
+    /// checked the arguments against, takes no argument the member's does
+    /// not (contravariant parameters) and gives no result its does not
+    /// (I-340). `None` for any other callee; a cast to a type identical
+    /// to the member's is [`Self::identical_cast_member`]'s.
+    pub(super) fn cast_call_view(&mut self, node: Node) -> Option<CastCallView> {
+        match self.cast_call(node)? {
+            CastCall::View(view) => Some(view),
+            CastCall::Asserted { .. }
+            | CastCall::Unproven { .. }
+            | CastCall::Bivariant { .. }
+            | CastCall::Unbuilt { .. } => None,
+        }
+    }
+
+    /// How the call through the cast callee `node` of a member access is
+    /// lowered ([`CastCall`]); `None` where `node` is no cast of one.
+    fn cast_call(&mut self, node: Node) -> Option<CastCall> {
+        let (access, asserted) = self.cast_callee_access(node)?;
+        // Under a `!`, a method its receiver's values all have (a class's, an
+        // interface's), whose call the route takes as the access's (`D.m!()`,
+        // O-42: present, so the assertion holds); any other the call would
+        // read as a value.
+        if asserted
+            && !(self.is_class_method(access)
+                || self.names_interface_method(access)
+                || self.groups_call_methods(access))
+        {
+            return Some(CastCall::Asserted { access });
+        }
+        let cast = self.expression_facts(node)?.ty;
+        let mut member = self.expression_facts(access)?.ty;
+        if asserted {
+            member = self.checker.get_non_nullable_type(member);
+        }
+        // (A question after the check, with its own instantiation count.)
+        self.checker.begin_query();
+        if !self.checker.is_type_assignable_to(member, cast) {
+            return Some(CastCall::Unproven { access, cast });
+        }
+        let signatures = self
+            .checker
+            .get_signatures_of_type_exported(member, SignatureKind::CALL);
+        let cast_signatures = self
+            .checker
+            .get_signatures_of_type_exported(cast, SignatureKind::CALL);
+        let ([signature], [cast_signature]) = (signatures.as_slice(), cast_signatures.as_slice())
+        else {
+            return Some(CastCall::Unbuilt { access });
+        };
+        let (signature, cast_signature) = (*signature, *cast_signature);
+        if !self.checker.sig(signature).type_parameters.is_empty()
+            || !self.checker.sig(cast_signature).type_parameters.is_empty()
+        {
+            return Some(CastCall::Unbuilt { access });
+        }
+        // Assignability compares a method's parameters both ways (the
+        // cast's signature declared by a method, `relater.go`'s
+        // `strictVariance`): the member must take each of the cast's.
+        if !self.takes_parameters_of(signature, cast_signature) {
+            return Some(CastCall::Bivariant { access });
+        }
+        let ret = self.checker.get_return_type_of_signature(signature);
+        Some(CastCall::View(CastCallView {
+            cast: node,
+            operand: access,
+            signature,
+            ret,
+        }))
+    }
+
+    /// Whether the member's signature `signature` takes every parameter of
+    /// the cast's `cast_signature`: at each of the cast's positions the
+    /// cast's type is assignable to the member's (contravariance, as
+    /// `strictFunctionTypes` compares function types). A position past the
+    /// member's parameters (of no rest) is the arity's question
+    /// (`lower_cast_viewed_call`). As many queries as the cast's parameters.
+    fn takes_parameters_of(&mut self, signature: SignatureId, cast_signature: SignatureId) -> bool {
+        let takes = self.checker.get_parameter_count(signature);
+        let rest = self
+            .checker
+            .has_effective_rest_parameter_exported(signature);
+        let count = self.checker.get_parameter_count(cast_signature);
+        (0..count)
+            .filter(|position| rest || *position < takes)
+            .all(|position| {
+                let given = self.checker.get_type_at_position(cast_signature, position);
+                let taken = self.checker.get_type_at_position(signature, position);
+                self.checker.is_type_assignable_to(given, taken)
+            })
+    }
+
+    /// The member access under the cast callee `node` (`(C.m as F)(…)`),
+    /// through casts, `satisfies` and `!`s in any order (`((C.m satisfies
+    /// F)! as G)`), none of which changes what JavaScript calls or its
+    /// receiver, and whether a `!` is among them; `None` where `node` is no
+    /// cast or the operand under them no member access. Down the source:
+    /// bounded by its size.
+    fn cast_callee_access(&self, node: Node) -> Option<(Node, bool)> {
+        let ast = self.ast;
+        if !matches!(
+            node.kind(ast),
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+        ) {
+            return None;
+        }
+        let mut asserted = false;
+        let mut operand = skip_parentheses(ast, node.expression(ast));
+        loop {
+            match operand.kind(ast) {
+                SyntaxKind::AsExpression
+                | SyntaxKind::TypeAssertionExpression
+                | SyntaxKind::SatisfiesExpression => {}
+                SyntaxKind::NonNullExpression => asserted = true,
+                SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
+                    return Some((operand, asserted));
+                }
+                _ => return None,
+            }
+            operand = skip_parentheses(ast, operand.expression(ast));
+        }
+    }
+
+    /// The refusal of the call through the cast callee `node` of a method
+    /// (`(C.m as F)(…)`) that is neither of a type identical to the
+    /// method's nor viewed as its call ([`Self::cast_call_view`]): where
+    /// the method's type is not assignable to the cast's, the cast is one
+    /// Submilli checks at run time (O-40), whose target the run time tests
+    /// only in part (row `cast-targets`), refused as such a cast is; where
+    /// it is (a generic or an overloaded signature), refused with owner
+    /// INT-080. `None` where the callee is no such cast: a field's function
+    /// through a cast is called as the value it reads.
+    pub(super) fn refuse_cast_method_callee(&mut self, node: Node) -> Option<Stop> {
+        let kind = self.cast_call(node)?;
+        let access = match kind {
+            CastCall::View(_) => return None,
+            CastCall::Asserted { access }
+            | CastCall::Unproven { access, .. }
+            | CastCall::Bivariant { access }
+            | CastCall::Unbuilt { access } => access,
+        };
+        let symbol = self.expression_facts(access)?.symbol?;
+        if !self
+            .checker
+            .sym(symbol)
+            .flags
+            .intersects(SymbolFlags::METHOD)
+        {
+            return None;
+        }
+        let text = self.source_text(access);
+        let (construct, note) = match kind {
+            CastCall::Unproven { cast, .. } => {
+                let target = match self.lower_type_at(cast, node) {
+                    Ok(target) => target,
+                    Err(stop) => return Some(stop),
+                };
+                return Some(self.refuse_untested_cast(node, cast, Untested::Callable(target)));
+            }
+            CastCall::Bivariant { .. } => (
+                format!(
+                    "a call of the method `{text}` through a cast whose parameters it does not take"
+                ),
+                format!(
+                    "TypeScript compares a method's parameters both ways, so the cast lets the call pass `{text}` arguments its parameters do not take, which Submilli rejects once PRF-004 builds row `method-parameter-variance` (the operator's O-23); widen the method's parameters, or cast to a function type of its own"
+                ),
+            ),
+            CastCall::Asserted { .. } => (
+                format!("a call of `{text}!` through a cast"),
+                format!(
+                    "JavaScript erases the cast and the `!` and calls `{text}` on its receiver; the lowering calls a member through a cast as it calls it without one, which reads this optional member as a value here, and a call of it through a cast is not built yet (owner INT-080); call it without the cast"
+                ),
+            ),
+            CastCall::Unbuilt { .. } | CastCall::View(_) => (
+                format!(
+                    "a call of the method `{text}` through a cast to a type of a generic or several call signatures"
+                ),
+                format!(
+                    "JavaScript erases the cast and calls `{text}` on its receiver; the lowering calls a method through a cast to a type of one call signature of no type parameters, and the others are not built yet (owner INT-080); call the method without the cast, or cast its result"
+                ),
+            ),
+        };
+        Some(self.refuse_with_note(node, &construct, note))
+    }
+
     /// Whether the cast `node` is to its operand's own type, by the
     /// checker's records of the two.
     pub(super) fn is_identity_cast(&self, node: Node) -> bool {
         crate::call_like::is_identity_cast(self.checker, self.ast, node)
     }
+}
+
+/// How a call through a cast of a member access is lowered
+/// ([`Lowerer::cast_call`], I-340).
+enum CastCall {
+    /// As the member's own call, its result viewed as the cast's.
+    View(CastCallView),
+    /// A member under a `!` that the call reads as a value (an optional
+    /// member of no class or interface's method): refused, owner INT-080.
+    Asserted { access: Node },
+    /// The member's type is not assignable to the cast's: a cast checked at
+    /// run time (O-40), of a function type (row `cast-targets`).
+    Unproven { access: Node, cast: TypeId },
+    /// Assignable only by a method's parameters compared both ways: the
+    /// member does not take the cast's parameters (O-23, PRF-004).
+    Bivariant { access: Node },
+    /// Of a generic or several signatures: refused, owner INT-080.
+    Unbuilt { access: Node },
+}
+
+/// A call through a cast of a member to a type its own is assignable to
+/// ([`Lowerer::cast_call_view`], I-340): the member's call, whose result
+/// is viewed as the cast's.
+#[derive(Clone, Copy)]
+pub(super) struct CastCallView {
+    /// The cast, the call's callee out of parentheses.
+    pub(super) cast: Node,
+    /// The member access under the casts (any `!` around it stepped
+    /// through, the call's route asserting nothing more of a method).
+    pub(super) operand: Node,
+    /// The member's one call signature, which the call is bound by.
+    pub(super) signature: SignatureId,
+    /// Its return type: the type of the member's call.
+    pub(super) ret: TypeId,
 }
 
 /// What of a checked cast's target the back end cannot test, by the row

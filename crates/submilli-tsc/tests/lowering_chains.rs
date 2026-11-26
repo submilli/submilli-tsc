@@ -632,15 +632,87 @@ fn a_call_question_dot_after_another_holds_the_rest_where_its_receiver_is() {
 }
 
 #[test]
+fn a_call_question_dot_of_a_member_ending_a_chain_in_parentheses_passes_its_receiver() {
+    // `(x?.h.at)?.(1)` (I-346): JavaScript's parentheses keep the
+    // reference, so the call passes `x.h` as `this`; the call's chain
+    // continues the inner one, which holds the receiver before the member,
+    // and where the inner chain finds no value the call's `?.` gives
+    // `undefined`. So under a `satisfies` and a cast to its own type.
+    for callee in [
+        "(x?.h.at)",
+        "((x?.h.at))",
+        "(x?.h.at satisfies unknown)",
+        "(x?.h.at as H[\"at\"])",
+    ] {
+        let source = format!(
+            "{HOLDER}function f(x: {{ h: H }} | undefined): unknown {{\n  return {callee}?.(1);\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        let held = held_receivers(&typed_ast);
+        assert_eq!(held.len(), 1, "{source}");
+        assert_eq!(
+            passed_receivers(&typed_ast),
+            [Some(held[0].clone())],
+            "{source}"
+        );
+    }
+    // A member in parentheses that ends no chain of its own: the receiver
+    // held as for `x.at?.(1)`.
+    let source = format!("{HOLDER}function f(x: H): unknown {{\n  return (x.at)?.(1);\n}}\n");
+    let typed_ast = lowered(&source);
+    let held = held_receivers(&typed_ast);
+    assert_eq!(held.len(), 1, "{source}");
+    assert_eq!(
+        passed_receivers(&typed_ast),
+        [Some(held[0].clone())],
+        "{source}"
+    );
+    // (Review round 2.) A cast to another type is erased too: its member's
+    // receiver is held and passed, in a chain of its own in parentheses or
+    // of none (I-340).
+    for (parameter, callee) in [
+        (
+            "x: { h: H } | undefined",
+            "(x?.h.at as ((i: number) => unknown) | undefined)",
+        ),
+        ("x: H", "(x.at as ((i: number) => unknown) | undefined)"),
+    ] {
+        let source =
+            format!("{HOLDER}function f({parameter}): unknown {{\n  return {callee}?.(1);\n}}\n");
+        let typed_ast = lowered(&source);
+        let held = held_receivers(&typed_ast);
+        assert_eq!(held.len(), 1, "{source}");
+        assert_eq!(
+            passed_receivers(&typed_ast),
+            [Some(held[0].clone())],
+            "{source}"
+        );
+    }
+    // A member that is not optional under a `satisfies`, a cast to its own
+    // type or `<T>`: its own read holds no `undefined`, which TypeScript's
+    // record of the wrapper does, so the inner chain stays its own (I-396).
+    for callee in [
+        "(x?.at satisfies unknown)",
+        "(x?.at as F | undefined)",
+        "(<F | undefined>x?.at)",
+    ] {
+        let source = format!(
+            "type F = (i: number) => number;\nfunction f(x: {{ at: F }} | undefined): unknown {{\n  return {callee}?.(1);\n}}\n"
+        );
+        lowered(&source);
+    }
+    let source = "interface M {\n  m(): number;\n}\nfunction f(x: M | undefined): unknown {\n  return (x?.m satisfies unknown)?.();\n}\n";
+    lowered(source);
+}
+
+#[test]
 fn a_call_question_dot_of_no_member_or_a_named_one_holds_no_receiver() {
-    // A value (no member), a member that ends a chain of its own in
-    // parentheses (I-346), a class's optional method (the plain call), a
+    // A value (no member), a class's optional method (the plain call), a
     // class's static field (the class has no value): no receiver held. (A
     // namespace's member: `lowering_global_scope`'s
     // `a_callers_methods_are_called_under_optional_chains`.)
     for source in [
         "function f(g: ((n: number) => number) | undefined): number | undefined {\n  return g?.(1);\n}\n".to_string(),
-        format!("{HOLDER}function f(x: {{ h: H }} | undefined): unknown {{\n  return (x?.h.at)?.(1);\n}}\n"),
         "class C {\n  m?(): number {\n    return 1;\n  }\n}\nfunction f(c: C): number | undefined {\n  return c.m?.();\n}\n".to_string(),
         "class C {\n  static sf?: (i: number) => number = undefined;\n}\nfunction f(): number | undefined {\n  return C.sf?.(1);\n}\n".to_string(),
     ] {

@@ -623,6 +623,7 @@ impl<'l> Lowerer<'l, '_> {
             ty,
             callee: None,
             held: None,
+            optional: false,
         };
         self.dispatch(&site, &groups, &mut |lowerer, group, viewed| {
             // A defence: a read's branch has its view, and an element's
@@ -1011,6 +1012,7 @@ impl<'l> Lowerer<'l, '_> {
             ty: ty.clone(),
             callee: None,
             held: None,
+            optional: false,
         };
         let span = self.span(node)?;
         self.enter(node)?;
@@ -1210,6 +1212,7 @@ impl<'l> Lowerer<'l, '_> {
             ty: member.ty.clone(),
             callee: None,
             held: None,
+            optional: false,
         };
         let name = member.name.clone();
         let mut branch = |lowerer: &mut Self, group: &Group<'l>, viewed: Option<ExprId>| {
@@ -1238,6 +1241,7 @@ impl<'l> Lowerer<'l, '_> {
             ty: element_ty,
             callee: None,
             held: None,
+            optional: false,
         };
         let key = keyed.key.clone();
         let mut branch = |lowerer: &mut Self, group: &Group<'l>, viewed: Option<ExprId>| {

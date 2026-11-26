@@ -2455,8 +2455,9 @@ impl<'l> Lowerer<'l, '_> {
             // rule of row `static-method-value-this` rejects (O-157,
             // `class_rules`), its error covering the refusal. A call
             // through a cast of it to its own type is its call (`(C.m as
-            // () => number)()`, `expressions`' `lower_call`, I-340); through
-            // a cast to another type it is read here (I-340, INT-073).
+            // () => number)()`, `expressions`' `lower_call`, I-340); so is one
+            // through a cast to a type its own is assignable to, its result
+            // viewed as the cast's (I-340).
             ClassMemberKind::StaticMethod(method, _) => {
                 let symbol = self.expression_facts(node).and_then(|facts| facts.symbol);
                 if let Some(symbol) = symbol

@@ -935,17 +935,16 @@ fn a_call_held_at_a_generic_type_whose_type_parameters_it_infers_is_rejected_wit
         )]
     );
     // An instantiation expression fixes the instance (`pipe(id)<number>`):
-    // no held call; the lowering refuses the construct for its syntax.
-    let program = format!(
-        "{ID}{PIPE}function main(): number {{\n  const f = pipe(id)<number>;\n  return f(3);\n}}\n"
-    );
-    assert_eq!(
-        located_messages(&program),
-        [(
-            "pipe(id)<number>".to_string(),
-            not_lowered("an `ExpressionWithTypeArguments`")
-        )]
-    );
+    // no held call; the call is lowered at that instance (I-360, INT-073),
+    // read as a value and called.
+    for program in [
+        format!(
+            "{ID}{PIPE}function main(): number {{\n  const f = pipe(id)<number>;\n  return f(3);\n}}\n"
+        ),
+        format!("{ID}{PIPE}function main(): number {{\n  return (pipe(id)<number>)(3);\n}}\n"),
+    ] {
+        assert_eq!(located_messages(&program), [], "{program}");
+    }
     // (`wrap(5)` infers `number` from its argument.)
     repair_compiles(
         &format!(

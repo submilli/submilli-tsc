@@ -82,6 +82,19 @@ fn method_value_at(text: &str) -> Located {
     }
 }
 
+/// The refusal of the member `text` read as a value off `receiver`, whose
+/// values may be `primitive`s that have it as a built-in method and objects
+/// that hold it in a field (I-349).
+fn primitive_method_value_at(text: &str, receiver: &str, primitive: &str) -> Located {
+    Located {
+        at: text.to_string(),
+        message: not_lowered(&format!("the method `{text}` read as a value")),
+        notes: vec![format!(
+            "TypeScript lets `{receiver}` hold {primitive}, whose member of this name is a built-in method, which JavaScript reads off the prototype unbound: a call of it runs the built-in on the receiver the call gives, which the runtime's typed AST has no form for yet (the operator's decision on CD-020, owner EXT-001); call the member where it is read, or give `{receiver}` a type no primitive is a value of"
+        )],
+    }
+}
+
 fn expressions(typed_ast: &TypedAst) -> Vec<(ExprId, &TypedExpr)> {
     (0..typed_ast.exprs_len())
         .map(|index| ExprId(u32::try_from(index).unwrap()))
@@ -489,6 +502,42 @@ fn a_method_read_off_a_value_is_refused_where_its_value_is_kept() {
 }
 
 #[test]
+fn a_member_a_primitive_value_has_as_a_method_read_as_a_value_names_the_primitive() {
+    // Of an object type a string or a number is a value of (`{ at: F }`,
+    // D-234): where the value is the primitive, JavaScript reads its
+    // method unbound (CD-020 (a), EXT-001; I-349).
+    for ty in [
+        "{ at: (i: number) => unknown }",
+        "{ at?: (i: number) => unknown }",
+    ] {
+        let source = format!(
+            "function f(h: {ty}): unknown {{\n  const g = h.at;\n  return g;\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
+        );
+        assert_eq!(
+            located(&source),
+            [primitive_method_value_at("h.at", "h", "a string")],
+            "{source}"
+        );
+    }
+    let source = "function f(h: { toFixed: (d: number) => string }): unknown {\n  return h.toFixed;\n}\nfunction main(): number {\n  return 0;\n}\n";
+    assert_eq!(
+        located(source),
+        [primitive_method_value_at("h.toFixed", "h", "a number")]
+    );
+    // A boolean's (`valueOf(): boolean`) and a bigint's.
+    for (ty, primitive) in [("boolean", "a boolean"), ("bigint", "a bigint")] {
+        let source = format!(
+            "function f(h: {{ valueOf: () => {ty} }}): unknown {{\n  return h.valueOf;\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
+        );
+        assert_eq!(
+            located(&source),
+            [primitive_method_value_at("h.valueOf", "h", primitive)],
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn a_method_decided_by_the_value_reads_each_values_own() {
     // `if (x.at)` of a `string | { at?: … }`: the string's built-in (only
     // tested) and the object's field, by the value's tag; the narrowed
@@ -521,14 +570,19 @@ fn a_method_decided_by_the_value_reads_each_values_own() {
         unbound_methods(&typed_ast),
         ["Number.prototype.toFixed called on null or undefined"]
     );
-    // Kept, it is refused as any method read off a value: bare, under a
+    // Kept, it is refused as any method read off a value, its note naming
+    // the primitive the receiver may hold (I-349): bare, under a
     // suppression directive, and beside an unrelated error.
     for prelude in ["", "  // @ts-ignore\n", "  const n: number = \"x\";\n"] {
         let source = format!(
             "function f(x: string | {{ at?: (i: number) => string }}): unknown {{\n{prelude}  return x.at;\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
         );
         let found = located(&source);
-        assert_eq!(found.last(), Some(&method_value_at("x.at")), "{source}");
+        assert_eq!(
+            found.last(),
+            Some(&primitive_method_value_at("x.at", "x", "a string")),
+            "{source}"
+        );
     }
     // Called where its values call it in no one way (a group of no such
     // member, under a suppression directive), the read is the callee: the

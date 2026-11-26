@@ -175,48 +175,89 @@ fn an_intersections_function_part_is_called_through_its_view() {
 }
 
 #[test]
-fn an_intersection_of_two_function_types_is_refused() {
-    // Overloads: the view takes one function part only; the call is refused
-    // as before (INT-073), bare and where a suppression directive hides an
-    // argument's error, and covered by an unrelated error's program too.
-    let callee = "((x: number) => number) & ((x: string) => string)";
-    for source in [
-        format!("function f(k: {callee}): number {{ return k(1); }}"),
-        format!("function f(k: {callee}): number {{\n  // @ts-ignore\n  return k(true);\n}}"),
+fn an_intersection_of_two_function_types_is_called_by_the_part_it_resolved_to() {
+    // Overloads (I-249, INT-073): the callee viewed as the function type
+    // whose signature the checker resolved the call to, `k(1)` the number
+    // one's, `k("a")` the string one's; with an object part beside them, in
+    // parentheses and under `!` too.
+    let string_function = Type::Function {
+        generics: submilli_front_end::GenericParameters::default(),
+        params: vec![Type::String],
+        optional: 0,
+        ret: Box::new(Type::String),
+        predicate: None,
+        has_rest: false,
+    };
+    for callee in [
+        "((x: number) => number) & ((x: string) => string)",
+        "((x: number) => number) & { tag?: 1 } & ((x: string) => string)",
     ] {
-        let found = located(&format!(
-            "{source}\nfunction main(): number {{ return 0; }}"
-        ));
-        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-        assert!(
-            found[0].message.starts_with(
-                &not_lowered("a call of a value of type `")
-                    .replace(" to the runtime's typed AST yet", "")
-            ),
-            "{source}\n{found:#?}"
-        );
-        assert!(found[0].at.starts_with("k("), "{found:#?}");
+        for (call, viewed) in [
+            ("k(1)", number_function()),
+            ("k(\"a\")", string_function.clone()),
+            ("(k)(1)", number_function()),
+            ("(o.k!)(\"a\")", string_function.clone()),
+            // An optional chain's call resolves to the checker's copy of
+            // the part's signature (`getOptionalCallSignature`).
+            ("o.k?.(\"a\")", string_function.clone()),
+        ] {
+            let source = format!(
+                "function f(k: {callee}, o: {{ k?: {callee} }}): unknown {{ return {call}; }}\nfunction main(): number {{ return 0; }}"
+            );
+            let typed_ast = lowered(&source);
+            let callees = closure_callees(&typed_ast);
+            assert_eq!(callees.len(), 1, "{source}");
+            let (original, part) = view(&typed_ast, callees[0].0)
+                .unwrap_or_else(|| panic!("{source}: {:#?}", callees[0].0));
+            assert!(
+                matches!(original.peel(), Type::Intersection(parts) if parts.contains(part)),
+                "{source}: {original:?}"
+            );
+            assert_eq!(*part, viewed, "{source}");
+        }
     }
+    // (Review round 1.) Instances of one generic alias are parts of one
+    // declaration, told apart by the signature the call resolved to.
+    let source = "type G<T> = (x: T) => T;\ntype F = G<number> & G<string>;\nfunction f(k: F): unknown { return k(\"a\"); }\nfunction main(): number { return 0; }";
+    let typed_ast = lowered(source);
+    let callees = closure_callees(&typed_ast);
+    assert_eq!(callees.len(), 1, "{source}");
+    let (_, part) = view(&typed_ast, callees[0].0).expect("the part's view");
+    assert!(
+        matches!(part.peel(), Type::Function { params, .. } if params == &[Type::String]),
+        "{part:?}"
+    );
+    // Where a suppression directive hides an argument that fits no part,
+    // the call is of the part of the candidate the checker reported the
+    // error for, as a call of one function part is (no internal failure,
+    // `a_call_under_a_suppression_directive_or_beside_an_error_is_viewed_as_without`).
+    let callee = "((x: number) => number) & ((x: string) => string)";
+    let source = format!(
+        "function f(k: {callee}): number {{\n  // @ts-ignore\n  return k(true);\n}}\nfunction main(): number {{ return 0; }}"
+    );
+    let typed_ast = lowered(&source);
+    let callees = closure_callees(&typed_ast);
+    assert_eq!(callees.len(), 1, "{source}");
+    assert!(view(&typed_ast, callees[0].0).is_some(), "{source}");
 }
 
 #[test]
 fn an_intersection_with_an_interfaces_call_signature_is_called_by_the_one_it_resolved_to() {
     // Overloads too, which the call takes by its arguments: `k("a")` is
     // the interface's call signature, called on the value as a value of
-    // the interface is; `k(1)` the function type's, which is no
-    // declaration of an interface, so its call is refused where the
-    // callee has more than one signature (INT-073).
+    // the interface is; `k(1)` the function type's, called through the
+    // value viewed as that part (I-249, INT-073).
     let source = "interface StrFn { (s: string): string }\nfunction f(k: ((x: number) => number) & StrFn): string { return k(\"a\"); }\nfunction main(): number { return 0; }";
     let typed_ast = lowered(source);
     assert_eq!(call_signature_calls(&typed_ast), ["local k"]);
     assert!(closure_callees(&typed_ast).is_empty());
     let source = "interface StrFn { (s: string): string }\nfunction f(k: ((x: number) => number) & StrFn): number { return k(1); }\nfunction main(): number { return 0; }";
-    let found = located(source);
-    assert_eq!(found.len(), 1, "{found:#?}");
-    assert!(
-        found[0].message.contains("a call of a value of type `"),
-        "{found:#?}"
-    );
+    let typed_ast = lowered(source);
+    assert!(call_signature_calls(&typed_ast).is_empty());
+    let callees = closure_callees(&typed_ast);
+    assert_eq!(callees.len(), 1);
+    let (_, part) = view(&typed_ast, callees[0].0).expect("the function part's view");
+    assert_eq!(*part, number_function());
 }
 
 #[test]

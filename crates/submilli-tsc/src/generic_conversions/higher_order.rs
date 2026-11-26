@@ -178,6 +178,25 @@ pub(crate) fn instance(
             ty: *ty,
             slot: None,
         }
+    } else if let Some(instantiation) = instantiation_of(ast, node) {
+        // An instantiation expression of the result (`pipe(id)<number>`,
+        // I-360) fixes its instance: the one call signature of its type,
+        // an instance of the result's at its type arguments.
+        let ty = checker.typed_facts().expression(instantiation)?.ty;
+        let signatures = checker.get_signatures_of_type(ty, SignatureKind::CALL);
+        let mut each = signatures.iter();
+        let (Some(signature), None) = (each.next(), each.next()) else {
+            return None;
+        };
+        let signature = *signature;
+        if checker.sig(signature).target != result {
+            return None;
+        }
+        Instance {
+            arguments: checker.resolved_type_arguments(signature)?.to_vec(),
+            ty,
+            slot: None,
+        }
     } else if let Some(call) = call_of_callee(ast, node) {
         let called = checker.typed_facts().expression(call)?.signature?;
         // (The call resolved to an instance of the result's signature.)
@@ -230,6 +249,20 @@ fn branch_instance<'b>(
         }
         at = parent;
     }
+}
+
+/// The instantiation expression whose expression is `node` (in
+/// parentheses), if it is one: `pipe(id)<number>`.
+fn instantiation_of(ast: &Ast, node: Node) -> Option<Node> {
+    let mut child = node;
+    let mut parent = node.parent(ast);
+    // Up the parentheses: bounded by the source's size.
+    while parent.kind(ast) == SyntaxKind::ParenthesizedExpression {
+        child = parent;
+        parent = parent.parent(ast);
+    }
+    (parent.kind(ast) == SyntaxKind::ExpressionWithTypeArguments && parent.expression(ast) == child)
+        .then_some(parent)
 }
 
 /// The call whose callee is `node`, if it is one: its result is called

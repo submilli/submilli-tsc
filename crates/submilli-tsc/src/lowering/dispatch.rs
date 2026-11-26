@@ -52,7 +52,7 @@ use super::patterns::Held;
 use super::script::{Lowerer, Step};
 use super::spreads::GenericDefaults;
 use super::templates::Argument;
-use crate::prelude::{Node, SignatureId, SignatureKind, TypeData, TypeFlags, TypeId};
+use crate::prelude::{Node, SignatureId, SignatureKind, TypeData, TypeFacts, TypeFlags, TypeId};
 
 /// The levels the view of a held receiver takes in the tree (`view`): the
 /// `Cast` and the read under it.
@@ -710,6 +710,54 @@ impl<'l> Lowerer<'l, '_> {
             && matches!(self.lower_type(ty), Ok(Some(lowered)) if super::validate::is_generic_value(&lowered))
     }
 
+    /// Whether a value of the checker's type `ty` is a type parameter's
+    /// value made non-nullable (`T & {}`: the type of `t!` of a `t: T`,
+    /// which lowers to the prelude's `NonNullable<T>` of a generic value, or
+    /// a written `T & {}`, the refinement of `T` by the empty object type)
+    /// whose base constraint has members (not the empty object type of a
+    /// `T` of no bound): its own lowering holds none of them, so a receiver
+    /// of it is viewed through that constraint (`lower_receiver`, I-258).
+    pub(super) fn is_non_nullable_generic(&mut self, ty: TypeId) -> bool {
+        let Some(constraint) = self.non_nullable_generic_constraint(ty) else {
+            return false;
+        };
+        // A constraint a primitive is a value of (`number[] | string`): its
+        // values are told apart by the value (`dispatch`, whose held
+        // receiver is viewed through the bound in each branch).
+        let members = match &self.checker.ty(constraint).data {
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            _ => vec![constraint],
+        };
+        members
+            .iter()
+            .all(|member| self.tag_of(*member) == Tag::Object)
+    }
+
+    /// The base constraint of `ty` where a value of it is a type parameter's
+    /// value made non-nullable ([`Self::is_non_nullable_generic`], of any
+    /// tags): the bound a receiver of it is viewed through, as a held one
+    /// is in a dispatch's branches (`hold_receiver`).
+    pub(super) fn non_nullable_generic_constraint(&mut self, ty: TypeId) -> Option<TypeId> {
+        // (A type parameter's own value is viewed through its bound before
+        // this: `generic_constraint` is of a generic intersection here.)
+        let constraint = self.generic_constraint(ty)?;
+        if self.checker.is_empty_object_type(constraint) {
+            return None;
+        }
+        let non_nullable = match self.lower_type(ty) {
+            Ok(Some(Type::AliasRef { mangled, args, .. })) => {
+                mangled == mangle::prelude("NonNullable")
+                    && matches!(args.as_slice(), [arg] if super::validate::is_generic_value(arg))
+            }
+            Ok(Some(Type::Refined { original, ty })) => {
+                matches!(*original, Type::TypeVar(_))
+                    && matches!(*ty, Type::Object { fields, index: None, more_indexes } if fields.is_empty() && more_indexes.is_empty())
+            }
+            _ => false,
+        };
+        non_nullable.then_some(constraint)
+    }
+
     /// How a value of `ty`, of the tag `tag`, reads the member `name` for
     /// `used`: through the interface of the global scope it is an
     /// instance of that declares it, or, for an object, by name (a field,
@@ -1120,6 +1168,46 @@ impl<'l> Lowerer<'l, '_> {
         self.read_by_groups(node, left, name, Groups(groups), ty)
     }
 
+    /// The call whose callee is `node`, through parentheses, `satisfies`
+    /// and casts to its own type (which the call's route steps through);
+    /// `None` where it is no callee. Up the source: bounded by its size.
+    fn wrapped_callee_call(&self, node: Node) -> Option<Node> {
+        let ast = self.ast;
+        let mut at = node;
+        loop {
+            let parent = at.parent(ast);
+            match parent.kind(ast) {
+                crate::prelude::SyntaxKind::ParenthesizedExpression => at = parent,
+                _ if self.transparent_operand(parent) == Some(at) => at = parent,
+                crate::prelude::SyntaxKind::CallExpression => {
+                    return (parent.expression(ast) == at).then_some(parent);
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// The STC0025 error of the member `node` read as a value off `left`,
+    /// whose values that are `primitive`s have it as a method
+    /// and whose objects hold it in a field: where the value is the
+    /// primitive, JavaScript reads its method off the prototype unbound,
+    /// which the contract has no form of (CD-020 (a), rejected for now,
+    /// D-358: owner EXT-001).
+    fn refuse_primitive_method_value(
+        &mut self,
+        node: Node,
+        left: Node,
+        primitive: &str,
+    ) -> super::script::Stop {
+        let text = self.source_text(node);
+        let receiver = self.source_text(left);
+        let construct = format!("the method `{text}` read as a value");
+        let note = format!(
+            "TypeScript lets `{receiver}` hold {primitive}, whose member of this name is a built-in method, which JavaScript reads off the prototype unbound: a call of it runs the built-in on the receiver the call gives, which the runtime's typed AST has no form for yet (the operator's decision on CD-020, owner EXT-001); call the member where it is read, or give `{receiver}` a type no primitive is a value of"
+        );
+        self.refuse_with_note(node, &construct, note)
+    }
+
     /// The read `node` of the property `name` of the value `left`, whose
     /// values read it as `groups` say, of the type `ty` (`None`: the
     /// checker's): one group's read, or the dispatch over them.
@@ -1142,6 +1230,31 @@ impl<'l> Lowerer<'l, '_> {
             // The callee of a call that is not dispatched as one (`x.m!(…)`
             // whose values call no one way, a group with no such member
             // among them): the member, as its call is refused.
+            // The callee of a `?.` call that its dispatch would test (I-349),
+            // where the chain goes on after the call (`h.at?.(1)?.length`;
+            // in parentheses, under a `satisfies` or a cast to its own type
+            // too): the call's `undefined` would have to skip the rest of the
+            // chain.
+            if let Some(call) = self.wrapped_callee_call(node)
+                && self.is_optional_dispatched_call(call)
+            {
+                // An error the checker reported in the chain covers it
+                // (INT-026).
+                let mut top = call;
+                // Up the chain: bounded by the source's size.
+                while crate::ast::is_optional_chain(self.ast, top.parent(self.ast)) {
+                    top = top.parent(self.ast);
+                }
+                if self.covering().is_within(self.span(top)?) {
+                    return Err(super::script::Stop::Covered);
+                }
+                let text = self.source_text(node);
+                let construct = format!(
+                    "the call `{text}?.(…)` of a member that some values have as a method, which an optional chain goes on after"
+                );
+                let note = "JavaScript's `?.` skips the rest of the chain where the member holds no function; the lowering tests it in the call alone (owner INT-075); end the chain at the call, and read the rest off a `const` of its value".to_string();
+                return Err(self.refuse_with_note(node, &construct, note));
+            }
             if self.is_called(node) {
                 let why = if self.is_union_receiver(left) {
                     NotOneInterface::Union
@@ -1149,6 +1262,17 @@ impl<'l> Lowerer<'l, '_> {
                     NotOneInterface::ObjectType
                 };
                 return Err(self.refuse_member_not_of_one_interface(node, why));
+            }
+            // A primitive's method, where the receiver's other values hold
+            // the member in a field (`const f = h.at` of an `h: { at: F }`,
+            // which a string is a value of, D-234, I-349): JavaScript reads
+            // the string's method unbound (CD-020 (a), owner EXT-001).
+            if let Some(primitive) = groups.iter().find_map(|group| match group.reading {
+                Reading::Method(_) => primitive_name(group.tag),
+                _ => None,
+            }) && groups.iter().any(|group| group.reading.reads_field())
+            {
+                return Err(self.refuse_primitive_method_value(node, left, primitive));
             }
             return Err(self.refuse_method_value(node, None));
         }
@@ -1238,6 +1362,7 @@ impl<'l> Lowerer<'l, '_> {
             ty,
             callee: None,
             held: None,
+            optional: false,
         };
         self.dispatch(&site, groups, &mut |lowerer, group, receiver| {
             lowerer.member_branch(node, name, group, receiver)
@@ -1557,6 +1682,7 @@ impl<'l> Lowerer<'l, '_> {
             ty,
             callee: callee_field,
             held: None,
+            optional: self.chains.is_dispatched(node),
         };
         let callee_node = callee;
         self.dispatch(&site, &groups, &mut |lowerer, group, receiver| {
@@ -1742,6 +1868,33 @@ impl<'l> Lowerer<'l, '_> {
             .all(|group| method(&group.reading) || field(&group.reading))
             && groups.iter().any(|group| method(&group.reading))
             && groups.iter().any(|group| field(&group.reading))
+    }
+
+    /// Whether the call `call` of a `?.` (`h.at?.(1)`) calls a member that
+    /// some values of its receiver have as a method of an interface and
+    /// others hold in a field ([`Self::groups_call_methods_and_fields`]):
+    /// a method is no function a value holds that the `?.` could test, so
+    /// the call's dispatch tests the field where its group reads it
+    /// (`chains`, I-349).
+    pub(super) fn is_optional_dispatched_call(&mut self, call: Node) -> bool {
+        let ast = self.ast;
+        if call.kind(ast) != crate::prelude::SyntaxKind::CallExpression
+            || call.question_dot_token(ast).is_nil()
+        {
+            return false;
+        }
+        let mut callee = super::expressions::skip_parentheses(ast, call.expression(ast));
+        // (Under a `satisfies` or a cast to its own type, which the call's
+        // route steps through. Down the source: bounded by its size.)
+        while let Some(operand) = self.transparent_operand(callee) {
+            callee = super::expressions::skip_parentheses(ast, operand);
+        }
+        let named = match callee.kind(ast) {
+            crate::prelude::SyntaxKind::PropertyAccessExpression => true,
+            crate::prelude::SyntaxKind::ElementAccessExpression => self.names_member_by_key(callee),
+            _ => false,
+        };
+        named && self.groups_call_methods_and_fields(callee)
     }
 
     /// Whether the callee of the call `node` is under a non-null assertion
@@ -2300,18 +2453,169 @@ impl<'l> Lowerer<'l, '_> {
             }
             None => None,
         };
-        let held = self.hold_arguments(&site.arguments, &mut stmts)?;
+        if site.optional {
+            // A call whose `?.` the dispatch tests (I-349): `undefined`
+            // where the value's group holds no function, before the
+            // arguments, which JavaScript then does not evaluate; the held
+            // arguments and the chain of calls otherwise.
+            let Some(held_callee) = callee.clone() else {
+                // A defence: a call with a field's group holds its callee.
+                return Err(self.refuse_kind(site.node));
+            };
+            let result = self.optional_call(site, &receiver, groups, &held_callee, |lowerer| {
+                let mut stmts = Vec::new();
+                let chain =
+                    lowerer.held_call_chain(site, &receiver, groups, callee, &mut stmts, branch)?;
+                let span = lowerer.span(site.node)?;
+                lowerer.push_expr(
+                    TypedExprKind::Sequence {
+                        stmts,
+                        result: chain,
+                    },
+                    span,
+                    site.ty.clone(),
+                )
+            })?;
+            return Ok((stmts, result));
+        }
+        let chain = self.held_call_chain(site, &receiver, groups, callee, &mut stmts, branch)?;
+        Ok((stmts, chain))
+    }
+
+    /// The held arguments of the dispatch `site` after `stmts`, then the
+    /// chain of tests of its groups, at the current level, with `callee`,
+    /// its held field function where it has one.
+    fn held_call_chain(
+        &mut self,
+        site: &Site,
+        receiver: &HeldReceiver,
+        groups: &[Group<'l>],
+        callee: Option<Temporary>,
+        stmts: &mut Vec<StmtId>,
+        branch: &mut dyn FnMut(
+            &mut Self,
+            &Group<'l>,
+            Option<ExprId>,
+        ) -> Step<(TypedExprKind, Type)>,
+    ) -> Step<ExprId> {
+        let held = self.hold_arguments(&site.arguments, stmts)?;
         let saved_held = std::mem::replace(&mut self.dispatch_state.held, held);
         let saved_callee = std::mem::replace(&mut self.dispatch_state.callee, callee);
         let saved_receiver = std::mem::replace(
             &mut self.dispatch_state.receiver,
             Some(receiver.temporary.clone()),
         );
-        let chain = self.chain(site, &receiver, groups, branch);
+        let chain = self.chain(site, receiver, groups, branch);
         self.dispatch_state.held = saved_held;
         self.dispatch_state.callee = saved_callee;
         self.dispatch_state.receiver = saved_receiver;
-        Ok((stmts, chain?))
+        chain
+    }
+
+    /// The value of the call `site` whose `?.` the dispatch tests, at the
+    /// current level: `<absent> ? undefined : <present>`, where `<absent>`
+    /// is whether the value's group holds no function in the held field
+    /// `callee` ([`Self::absence_test`]) and `present` builds the rest a
+    /// level below the `Ternary`.
+    fn optional_call(
+        &mut self,
+        site: &Site,
+        receiver: &HeldReceiver,
+        groups: &[Group<'l>],
+        callee: &Temporary,
+        present: impl FnOnce(&mut Self) -> Step<ExprId>,
+    ) -> Step<ExprId> {
+        let node = site.node;
+        let Some(name) = site.callee.as_ref().map(|name| name.name.clone()) else {
+            // A defence: a call with a field's group names its field.
+            return Err(self.refuse_kind(node));
+        };
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let built = self
+            .absence_test(node, receiver, groups, (callee, &name))
+            .and_then(|test| {
+                let absent = self.push_expr(TypedExprKind::Undefined, span, Type::Undefined)?;
+                self.enter(node)?;
+                let present = present(self);
+                self.leave();
+                Ok((test, absent, present?))
+            });
+        self.leave();
+        let (cond, then_, else_) = built?;
+        self.push_expr(
+            TypedExprKind::Ternary { cond, then_, else_ },
+            span,
+            site.ty.clone(),
+        )
+    }
+
+    /// Whether the values of `receiver` hold no function to call at a call
+    /// whose `?.` the dispatch tests, at the current level: of a group
+    /// that holds the member in a field, whether the held `callee` is
+    /// `null` or `undefined`; of one that has it as a method, `false`; the
+    /// groups told apart as the call's chain tells them (`chain`), a
+    /// `Ternary` per group but the last, as many as the groups. `callee`
+    /// is the held function with the field's name.
+    fn absence_test(
+        &mut self,
+        node: Node,
+        receiver: &HeldReceiver,
+        groups: &[Group<'l>],
+        callee: (&Temporary, &str),
+    ) -> Step<ExprId> {
+        let Some((first, rest)) = groups.split_first() else {
+            // A defence: a dispatch has two groups at least.
+            return Err(self.refuse_kind(node));
+        };
+        if rest.is_empty() {
+            return self.group_absence(node, first, callee);
+        }
+        // A defence: a call its dispatch tests has no group of a class's
+        // instances (`groups_call_methods_and_fields`), which `typeof`
+        // does not tell apart.
+        if first.class.is_some() {
+            return Err(self.refuse_kind(node));
+        }
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let built = self
+            .typeof_test(node, receiver, first.tag)
+            .and_then(|test| {
+                let then = self.group_absence(node, first, callee)?;
+                let otherwise = self.absence_test(node, receiver, rest, callee)?;
+                Ok((test, then, otherwise))
+            });
+        self.leave();
+        let (cond, then_, else_) = built?;
+        self.push_expr(
+            TypedExprKind::Ternary { cond, then_, else_ },
+            span,
+            Type::Boolean,
+        )
+    }
+
+    /// [`Self::absence_test`] of the values of `group`, at the current
+    /// level: of a field's group, the held function tested for `null` too
+    /// where the checker's type of the field may be `null` (a type
+    /// parameter's value whose bound holds it, which the tree's type does
+    /// not name), as a chain's `absent_kinds` asks.
+    fn group_absence(
+        &mut self,
+        node: Node,
+        group: &Group<'l>,
+        (callee, name): (&Temporary, &str),
+    ) -> Step<ExprId> {
+        if group.reading.reads_field() {
+            let field = self.group_member_checker_type(node, &group.types, name)?;
+            let null = self.checker.has_type_facts(field, TypeFacts::EQ_NULL);
+            return self.held_nullish_test(node, callee, null);
+        }
+        // (A defence: no group of such a call lacks the member,
+        // `groups_call_methods_and_fields`; one would give `undefined`.)
+        let absent = matches!(group.reading, Reading::Absent);
+        let span = self.span(node)?;
+        self.push_expr(TypedExprKind::Boolean(absent), span, Type::Boolean)
     }
 
     /// Holds the receiver `site.left` in a temporary, its value a level
@@ -2343,7 +2647,12 @@ impl<'l> Lowerer<'l, '_> {
                 .intersects(TypeFlags::TYPE_PARAMETER)
         });
         let parameter = parameter
-            .or_else(|| checker_ty.filter(|_| self.is_primitive_generic_intersection(left)));
+            .or_else(|| checker_ty.filter(|_| self.is_primitive_generic_intersection(left)))
+            // (So is a type parameter's value made non-nullable, `t!` of a
+            // `T extends number[] | string | undefined`, I-258.)
+            .or_else(|| {
+                checker_ty.filter(|ty| self.non_nullable_generic_constraint(*ty).is_some())
+            });
         let (receiver, receiver_ty, bound_view) = match parameter {
             Some(parameter) => {
                 let written = super::expressions::skip_parentheses(self.ast, left);
@@ -2408,7 +2717,8 @@ impl<'l> Lowerer<'l, '_> {
             .ty(checker_ty)
             .flags
             .intersects(TypeFlags::TYPE_PARAMETER)
-            || self.is_primitive_generic_intersection_type(checker_ty);
+            || self.is_primitive_generic_intersection_type(checker_ty)
+            || self.non_nullable_generic_constraint(checker_ty).is_some();
         // (A level below the declaration, as a written receiver's value.)
         let value = self.below(at, 1, |lowerer| lowerer.read_pattern_value(at, held))?;
         let receiver_ty = held.ty.clone();
@@ -2482,6 +2792,7 @@ impl<'l> Lowerer<'l, '_> {
             ty: ty.clone(),
             callee: None,
             held: None,
+            optional: false,
         };
         // The chain is the declaration's value, two levels below the
         // dispatch.
@@ -3311,6 +3622,22 @@ pub(super) struct Site {
     /// the value a pattern takes apart (`patterns`), read for `left`, which
     /// is then the pattern's element.
     pub(super) held: Option<Held>,
+    /// Of a call whose `?.` the dispatch tests (`chains`'
+    /// `is_dispatched`, I-349): `undefined` where the value's group holds
+    /// no function, before the arguments are held.
+    pub(super) optional: bool,
+}
+
+/// The name of a value of the primitive tag `tag` (`a string`); `None` for
+/// an object.
+fn primitive_name(tag: Tag) -> Option<&'static str> {
+    match tag {
+        Tag::String => Some("a string"),
+        Tag::Number => Some("a number"),
+        Tag::Boolean => Some("a boolean"),
+        Tag::BigInt => Some("a bigint"),
+        Tag::Object => None,
+    }
 }
 
 /// The flags of a primitive type, whose values have its run-time tag.

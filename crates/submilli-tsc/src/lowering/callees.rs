@@ -135,6 +135,14 @@ impl Lowerer<'_, '_> {
             let Some(signature) = lowered else {
                 return Err(self.refuse_union_call(node, callee));
             };
+            // Where the call passes a receiver (a chain's `o.m?.()`), the
+            // value is viewed as the union signature's function type and
+            // called with it, as an interface's value is
+            // ([`Self::lower_signature_view_call`]): `Object`'s
+            // `MethodCall` passes no `this` (I-350).
+            if let (Some(receiver), Some(resolved)) = (receiver, resolved) {
+                return self.lower_signature_view_call(node, callee, resolved, receiver);
+            }
             return self.lower_object_call(node, callee, &signature, ObjectSignature::Call);
         }
         // The callee (a type parameter's viewed through its bound, a level
@@ -419,7 +427,7 @@ impl Lowerer<'_, '_> {
         // A value of an intersection of one function type and object types
         // (a property's, I-249), or of a type parameter viewed through
         // such a bound, is called as its function.
-        if function_part(value_ty.peel()).is_some() {
+        if function_parts(value_ty.peel()).is_some() {
             return self.view_function_part(node, callee, (value, value_ty, reached));
         }
         // (A union with a type parameter's member, `F | G` or `F | (() =>
@@ -487,17 +495,19 @@ impl Lowerer<'_, '_> {
         callee: Node,
         (value, value_ty, reached): (ExprId, Type, u32),
     ) -> Step<(ExprId, Type)> {
-        let Some(function) = function_part(value_ty.peel()) else {
-            return Ok((value, value_ty));
+        let function = match function_part(value_ty.peel()) {
+            Some(function) if self.has_one_call_signature(callee) => function.clone(),
+            // Where the callee's type has several call signatures (overloads:
+            // several function types, `((x: number) => number) & ((x:
+            // string) => string)`, or another part's, an interface's, `F &
+            // StrFn`), TypeScript calls it by the one the arguments fit: the
+            // function type whose signature the checker resolved the call to
+            // (I-249). (One of an interface is called through it, `calls`.)
+            _ => match self.resolved_function_part(node, callee, &value_ty) {
+                Some(function) => function,
+                None => return Ok((value, value_ty)),
+            },
         };
-        let function = function.clone();
-        // TypeScript calls it through that part only where the callee's
-        // type has one call signature: another part with one (an
-        // interface's, `F & StrFn`) makes overloads, called by whichever
-        // the arguments fit (refused, INT-073).
-        if !self.has_one_call_signature(callee) {
-            return Ok((value, value_ty));
-        }
         let viewed = Type::Refined {
             original: Box::new(value_ty.clone()),
             ty: Box::new(function),
@@ -514,6 +524,65 @@ impl Lowerer<'_, '_> {
             viewed.clone(),
         )?;
         Ok((cast, viewed))
+    }
+
+    /// The function part of `value_ty`, the lowered type of the callee
+    /// `callee` of the call `node`, an intersection of function types and
+    /// parts that are not generic values, of several call signatures
+    /// (overloads: `((x: number) => number) & ((x: string) => string)`, `F &
+    /// StrFn`, I-249), through which TypeScript calls it: the part that lowers the
+    /// checker's part of the intersection whose call signatures hold the
+    /// one the call resolved to (`chooseOverload` picks one of
+    /// `getSignaturesOfType`'s, each a part's). `None` where no one part
+    /// does (a signature of another part, an interface's, an instance the
+    /// call made). The intersection has as many parts as the checker made,
+    /// each looked at once.
+    fn resolved_function_part(
+        &mut self,
+        node: Node,
+        callee: Node,
+        value_ty: &Type,
+    ) -> Option<Type> {
+        let parts = function_parts(value_ty.peel())?;
+        let signature = self.resolved_signature(node)?;
+        let callee = super::expressions::skip_parentheses(self.ast, callee);
+        let ty = self.expression_facts(callee)?.ty;
+        let constituents = match &self.checker.ty(ty).data {
+            crate::prelude::TypeData::Intersection(intersection) => {
+                intersection.union_or_intersection.types.to_vec()
+            }
+            _ => return None,
+        };
+        // The part that holds the signature itself; where none does, the part
+        // of its declaration: a call of an optional chain resolves to the
+        // checker's copy of the signature (`getOptionalCallSignature`). Two
+        // parts of one declaration (instances of one generic alias,
+        // `G<number> & G<string>`) are told apart by the signature only.
+        let declaration = self.checker.sig(signature).declaration;
+        let mut held = Vec::new();
+        let mut declared = Vec::new();
+        for constituent in constituents {
+            let signatures = self
+                .checker
+                .get_signatures_of_type(constituent, SignatureKind::CALL);
+            if signatures.contains(&signature) {
+                held.push(constituent);
+            } else if declaration.is_some()
+                && signatures
+                    .iter()
+                    .any(|own| self.checker.sig(*own).declaration == declaration)
+            {
+                declared.push(constituent);
+            }
+        }
+        let found = match (held.as_slice(), declared.as_slice()) {
+            ([one], _) | ([], [one]) => *one,
+            // Several parts of one signature or declaration: no one part.
+            _ => return None,
+        };
+        // (The part was lowered with the callee's type: no refusal here.)
+        let lowered = self.lower_type(found).ok().flatten()?;
+        parts.into_iter().find(|part| **part == lowered).cloned()
     }
 
     /// Whether the checker's type of the callee `callee` (in parentheses
@@ -808,6 +877,25 @@ fn is_union_of_callables(ty: &Type) -> bool {
             || super::validate::is_generic_value(member)
             || function_part(member.peel()).is_some()
     }))
+}
+
+/// The function parts of `ty`, an intersection (aliases' labels aside) of
+/// function types (one at least) and parts that are not generic values: a
+/// value of it is called as its function part ([`function_part`]) or, of
+/// several call signatures, as the part the call resolved to
+/// (`resolved_function_part`, I-249). `None` for any other type.
+fn function_parts(ty: &Type) -> Option<Vec<&Type>> {
+    let Type::Intersection(parts) = super::elements::unlabeled(ty) else {
+        return None;
+    };
+    let functions: Vec<&Type> = parts
+        .iter()
+        .filter(|part| matches!(part.peel(), Type::Function { .. }))
+        .collect();
+    let plain = parts
+        .iter()
+        .all(|part| !super::validate::is_generic_value(part));
+    (!functions.is_empty() && plain).then_some(functions)
 }
 
 /// The function part of `ty`, an intersection (aliases' labels aside) of

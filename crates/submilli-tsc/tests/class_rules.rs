@@ -624,8 +624,8 @@ fn a_static_method_that_reads_this_called_through_a_cast_keeps_its_receiver() {
     // JavaScript calls `C.m` on `C` (no rule's error). Through `satisfies`,
     // which names what its operand names, it is the call of `C.m` (I-309,
     // INT-054); so is it through a cast to a type identical to its own
-    // (I-340, INT-069). Through a cast to another type the lowering reads
-    // the callee as a value, refused (I-340, INT-073).
+    // (I-340, INT-069), and through a cast to a type its own is assignable
+    // to, its result viewed as the cast's (I-340, INT-073).
     lowered(&format!(
         "{STATIC_THIS}function main(): number {{\n  return (C.m satisfies () => number)();\n}}"
     ));
@@ -638,16 +638,9 @@ fn a_static_method_that_reads_this_called_through_a_cast_keeps_its_receiver() {
             "{STATIC_THIS}function main(): number {{\n  return ({cast})();\n}}"
         ));
     }
-    let source = format!(
+    lowered(&format!(
         "{STATIC_THIS}function main(): number {{\n  return (C.m as () => unknown)() as number;\n}}"
-    );
-    assert_eq!(
-        messages(&source),
-        [not_lowered(
-            "the static method `C.m`, which reads `this`, read as a value"
-        )],
-        "{source}"
-    );
+    ));
 }
 
 // O-158, row `this-spread`.

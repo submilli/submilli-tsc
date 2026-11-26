@@ -14104,3 +14104,133 @@ fn a_guard_test_in_a_held_value_sequence_needs_a_held_value() {
         "a sequence declares no temporary"
     );
 }
+
+/// A call's `?.` of a member of a union with an interface's call
+/// signature, which passes its receiver (I-350, INT-073).
+const UNION_SIGNATURE_CHAIN: &str = "interface AtFn { (i: number): number | undefined }\ntype H = { at?: AtFn | StringConstructor };\nfunction f(x: H): unknown { return x.at?.(1); }";
+
+#[test]
+fn a_union_with_an_interfaces_signature_viewed_as_a_callee_is_held_to_its_form() {
+    // `(#chain_n as (i: number) => …)(…)` with the held receiver: the
+    // union signature's function type, with no check, of the view's own
+    // type; a value of a union of no interface is no such view.
+    let (typed_ast, externals) = lowered_tree(UNION_SIGNATURE_CHAIN);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let view = |t: &TypedAst| {
+        let (call, _) = passed_receivers(t)[0];
+        let TypedExprKind::CallClosure { callee, .. } = t.try_expr(call).unwrap().kind else {
+            panic!("a call");
+        };
+        callee
+    };
+    let message = "a cast that is no view of an interface's call signature";
+    assert_eq!(
+        defect_after(UNION_SIGNATURE_CHAIN, |t| {
+            let view = view(t);
+            if let TypedExprKind::Cast { check, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+                *check = Some(Box::new(Type::Number));
+            }
+        }),
+        message
+    );
+    assert_eq!(
+        defect_after(UNION_SIGNATURE_CHAIN, |t| {
+            let view = view(t);
+            if let TypedExprKind::Cast { target_ty, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+                *target_ty = function_type(2);
+            }
+        }),
+        message
+    );
+    assert_eq!(
+        defect_after(UNION_SIGNATURE_CHAIN, |t| {
+            let view = view(t);
+            if let TypedExprKind::Cast { target_ty, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+                *target_ty = Type::Number;
+            }
+            t.try_expr_mut(view).unwrap().ty = Type::Number;
+        }),
+        message
+    );
+    // The viewed value of a union of function types alone (no interface)
+    // is no such view.
+    let found = defect_after(UNION_SIGNATURE_CHAIN, |t| {
+        let view = view(t);
+        let TypedExprKind::Cast { value, .. } = t.try_expr(view).unwrap().kind else {
+            panic!("a view");
+        };
+        t.try_expr_mut(value).unwrap().ty = Type::union(vec![function_type(1), function_type(2)]);
+    });
+    assert_ne!(found, "valid");
+}
+
+/// A static method called through a cast to a type its own is assignable
+/// to (I-340, INT-073).
+const CAST_CALL: &str = "class C {\n  static s = 2;\n  static m(): number {\n    return this.s;\n  }\n}\nfunction f(): unknown {\n  return (C.m as () => unknown)();\n}";
+
+#[test]
+fn a_call_through_a_cast_viewed_as_its_result_is_held_to_its_form() {
+    // The member's call, listed (`Externals::cast_calls`), viewed with no
+    // check as the call's type, which is another than its own.
+    let (typed_ast, externals) = lowered_tree(CAST_CALL);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let view = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(
+                &e.kind,
+                TypedExprKind::Cast {
+                    target_ty: Type::Unknown,
+                    ..
+                }
+            )
+        })[0]
+    };
+    let message = "a cast that is no view of a call through a cast";
+    assert_eq!(
+        defect_after(CAST_CALL, |t| {
+            let view = view(t);
+            if let TypedExprKind::Cast { check, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+                *check = Some(Box::new(Type::Unknown));
+            }
+        }),
+        message
+    );
+    assert_eq!(
+        defect_after(CAST_CALL, |t| {
+            let view = view(t);
+            t.try_expr_mut(view).unwrap().ty = Type::Number;
+        }),
+        message
+    );
+    assert_eq!(
+        defect_after(CAST_CALL, |t| {
+            let view = view(t);
+            if let TypedExprKind::Cast { value, .. } = t.try_expr(view).unwrap().kind {
+                t.try_expr_mut(value).unwrap().ty = Type::Unknown;
+            }
+        }),
+        message
+    );
+    // Unlisted, the same view is no form the lowering makes.
+    let (typed_ast, mut externals) = lowered_tree(CAST_CALL);
+    externals.cast_calls.clear();
+    assert_ne!(defect_with(&typed_ast, &externals), "valid");
+}
+
+#[test]
+fn a_union_viewed_through_its_signature_holds_an_interface_and_callables_only() {
+    // (Review round 1.) The validator's callee view of a union called with
+    // its receiver (I-350): an interface (the checker resolved its call
+    // signature) among function types; no union of function types alone,
+    // nor one with a value of no call.
+    let interface = regexp();
+    assert!(super::validate::is_union_with_interface_member(
+        &Type::union(vec![interface.clone(), function_type(1),])
+    ));
+    assert!(!super::validate::is_union_with_interface_member(
+        &Type::union(vec![function_type(1), function_type(2),])
+    ));
+    assert!(!super::validate::is_union_with_interface_member(
+        &Type::union(vec![interface, Type::Number,])
+    ));
+}

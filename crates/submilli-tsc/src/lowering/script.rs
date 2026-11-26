@@ -251,6 +251,10 @@ pub(super) struct Lowerer<'l, 'a> {
     /// While such a callee is lowered: the type of each of its conditionals,
     /// the union of its branches' instances (`recorded_type`).
     pub(super) retyped: FxHashMap<Node, TypeId>,
+    /// The calls through a cast of a member being lowered as the member's
+    /// own call (`casts`' `cast_call_view`, I-340), whose signature and
+    /// type [`Self::expression_facts`] reads as the member's.
+    pub(super) cast_calls: FxHashMap<Node, super::casts::CastCallView>,
     /// What of each checked cast's target the back end cannot test
     /// (`casts`, INT-023), by the target.
     pub(super) untested_parts: std::collections::BTreeMap<Type, Option<super::casts::Untested>>,
@@ -784,6 +788,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             generic_function_types: FxHashSet::default(),
             callee_instances: FxHashMap::default(),
             retyped: FxHashMap::default(),
+            cast_calls: FxHashMap::default(),
             untested_parts: std::collections::BTreeMap::new(),
             deferred_conversions: FxHashSet::default(),
             lowered_labels: FxHashMap::default(),
@@ -2134,6 +2139,11 @@ impl Lowerer<'_, '_> {
         }
         if let Some(declared) = self.chains.step_declared(node) {
             facts.declared = Some(declared);
+        }
+        // A call through a cast lowered as the member's own call (I-340).
+        if let Some(view) = self.cast_calls.get(&node) {
+            facts.signature = Some(view.signature);
+            facts.ty = view.ret;
         }
         Some(facts)
     }

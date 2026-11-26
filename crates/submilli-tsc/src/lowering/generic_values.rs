@@ -43,6 +43,7 @@
 //!   it is (INT-049).
 
 use rustc_hash::FxHashMap;
+use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{ExprId, GenericParameters, Type};
 
 use super::held_generics::{HeldGenerics, held_generics};
@@ -779,6 +780,83 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_unconverted(operand, cast));
         }
         self.lower_expression(written)
+    }
+
+    /// The instantiation expression `node` (`id<number>`, I-360) read as a
+    /// value: its expression, a value of a generic function type, passed as
+    /// it is (no conversion of its own) to `InstantiateFunction` at the
+    /// type arguments TypeScript instantiated its signature at
+    /// (`getInstantiationExpressionType`: the one call signature of the
+    /// checker's type of `node`, an instance of the expression's, defaults
+    /// filled in), of that type. The expression is a level below. Any
+    /// other (a class, a value of several signatures, a method read as a
+    /// value, refused as its read is) is refused.
+    pub(super) fn lower_instantiation_expression(
+        &mut self,
+        node: Node,
+    ) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
+        let inner = super::expressions::skip_parentheses(ast, node.expression(ast));
+        let instantiated = self.expression_facts(node).map(|facts| facts.ty);
+        let type_arguments = instantiated.and_then(|ty| {
+            let signatures = self.checker.get_signatures_of_type(ty, SignatureKind::CALL);
+            let constructs = self
+                .checker
+                .get_signatures_of_type(ty, SignatureKind::CONSTRUCT);
+            let mut each = signatures.iter();
+            match (each.next(), each.next(), constructs.is_empty()) {
+                (Some(signature), None, true) => self.checker.resolved_type_arguments(*signature),
+                _ => None,
+            }
+        });
+        let generic = self.is_generic_value(inner);
+        let (Some(type_arguments), true) = (type_arguments, generic) else {
+            // An error the checker reported in it (its type arguments' bound
+            // or count, TS2344, TS2635) covers it (INT-026).
+            if self.covering().is_within(self.span(node)?) {
+                return Err(Stop::Covered);
+            }
+            // (A class's value is row `class-values`', EXT-001: its read's
+            // refusal.)
+            self.lower_expression(inner)?;
+            let construct = format!(
+                "an instantiation expression of a value of type `{}`",
+                self.recorded_text(inner)
+            );
+            let note = "an instantiation expression is lowered of a value of one generic call signature, a function's or a class's; of a value of another type (a union with `undefined`, a host's constructor) it is not built yet (owner INT-080)".to_string();
+            return Err(self.refuse_with_note(node, &construct, note));
+        };
+        let target = self.recorded_type(node)?;
+        // The expression flows to the instantiation, which converts it.
+        let deferred = self.deferred_conversions.insert(inner);
+        let lowered = self.lower_expression(inner);
+        if deferred {
+            self.deferred_conversions.remove(&inner);
+        }
+        let (value, value_ty) = lowered?;
+        // A defence: TypeScript instantiates a generic function type's own
+        // type parameters, all of them, into a plain function type.
+        let arity = match value_ty.peel() {
+            Type::Function { generics, .. } => Some(generics.len()),
+            _ => None,
+        };
+        if arity != Some(type_arguments.len())
+            || !matches!(target.peel(), Type::Function { generics, .. } if generics.is_empty())
+        {
+            return Err(self.refuse_kind(node));
+        }
+        let span = self.span(node)?;
+        let mut type_args = Vec::with_capacity(type_arguments.len());
+        for argument in type_arguments.iter() {
+            let lowered = self.lower_type_at(*argument, node)?;
+            self.type_argument_in_scope(node, *argument, &lowered)?;
+            self.record_runtime_type_test(&lowered, span)?;
+            type_args.push(lowered);
+        }
+        Ok((
+            TypedExprKind::InstantiateFunction { value, type_args },
+            target,
+        ))
     }
 
     /// Whether the checker's type of the expression `node` (in parentheses

@@ -847,20 +847,261 @@ fn a_method_called_through_satisfies_or_its_own_type_is_the_methods_call() {
             .count();
         assert_eq!(calls, 1, "{body}");
     }
-    // A cast to another type is a value's: the method read as a value,
-    // refused (EXT-001).
-    let source =
-        "function f(xs: number[]): number {\n  return (xs.push as (x: number) => number)(1);\n}\n";
-    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+}
+
+// ---------------------------------------------------------------------
+// A member called through a cast to another type (I-340, INT-073)
+// ---------------------------------------------------------------------
+
+const CALLED: &str = "class C {\n  static s = 2;\n  static m(): number {\n    return this.s;\n  }\n  static n(x: number): number {\n    return this.s + x;\n  }\n  static g<T>(x: T): number {\n    return this.s;\n  }\n  k = 3;\n  i(x: number): number {\n    return this.k * x;\n  }\n}\n";
+
+#[test]
+fn a_member_called_through_a_cast_its_type_is_assignable_to_is_its_call_viewed() {
+    // JavaScript erases the cast and calls the member on its receiver; the
+    // call is the member's own (bound by its signature, of its result), and
+    // its result is viewed as the cast's, with no check: the member's type
+    // is assignable to the cast's.
+    for (body, view) in [
+        (
+            "return (C.m as () => unknown)() as number;",
+            "(C.m as () => unknown)()",
+        ),
+        (
+            "return (<(x: number) => unknown>C.n)(5) as number;",
+            "(<(x: number) => unknown>C.n)(5)",
+        ),
+        (
+            "return (new C().i as (x: 1) => unknown)(1) as number;",
+            "(new C().i as (x: 1) => unknown)(1)",
+        ),
+        (
+            "const xs = [1];\n  return (xs.push as (x: number) => unknown)(4) as number;",
+            "(xs.push as (x: number) => unknown)(4)",
+        ),
+    ] {
+        let source = format!("{CALLED}function main(): number {{\n  {body}\n}}\n");
+        let found = casts(&source);
+        assert!(
+            found.contains(&cast(view, "unknown", "-")),
+            "{source}\n{found:#?}"
+        );
+        // The result's own cast to `number` (a checked one) is the script's.
+        assert!(
+            found
+                .iter()
+                .any(|(_, target, check)| target == "number" && check == "number"),
+            "{found:#?}"
+        );
+    }
+    // A cast to a type whose result is the member's: the member's call
+    // alone; so through a `satisfies`, a `!` and casts between them, and
+    // under `?.`.
+    for body in [
+        "return (C.n as (x: 1) => number)(1);",
+        "return (((C.m as () => number) satisfies () => number)! as () => number)();",
+        "return (C.m as () => number)?.() ?? 0;",
+        "return (C.m! as () => number)();",
+    ] {
+        let source = format!("{CALLED}function main(): number {{\n  {body}\n}}\n");
+        assert_eq!(casts(&source), [], "{source}");
+    }
+    // Through a `satisfies` around the cast; a spread into the member's
+    // parameters and arguments into its rest parameter, whatever their
+    // count.
+    for (body, view) in [
+        (
+            "return ((C.m as () => unknown) satisfies unknown)() as number;",
+            "((C.m as () => unknown) satisfies unknown)()",
+        ),
+        (
+            "const a: [number] = [3];\n  return (C.n as (...xs: [number]) => unknown)(...a) as number;",
+            "(C.n as (...xs: [number]) => unknown)(...a)",
+        ),
+        (
+            "return (R.r as (a: number, b: number) => unknown)(1, 2) as number;",
+            "(R.r as (a: number, b: number) => unknown)(1, 2)",
+        ),
+    ] {
+        let source = format!(
+            "{CALLED}class R {{\n  static r(...xs: number[]): number {{\n    return xs.length;\n  }}\n}}\nfunction main(): number {{\n  {body}\n}}\n"
+        );
+        let found = casts(&source);
+        assert!(
+            found.contains(&cast(view, "unknown", "-")),
+            "{source}\n{found:#?}"
+        );
+    }
+    // A generic class's instance's method, at the instance's type
+    // arguments.
+    let source = "class G<T> {\n  constructor(public v: T) {}\n  get(): T {\n    return this.v;\n  }\n}\nfunction main(): unknown {\n  return (new G<number>(5).get as () => unknown)();\n}\n";
+    assert_eq!(
+        casts(source),
+        [cast(
+            "(new G<number>(5).get as () => unknown)()",
+            "unknown",
+            "-"
+        )]
+    );
+}
+
+#[test]
+fn a_method_called_through_a_cast_its_type_does_not_prove_is_refused() {
+    // A cast to a type the member's is not assignable to is checked at run
+    // time (O-40), and a function type is tested in part (row
+    // `cast-targets`): refused as such a cast is.
+    let source = format!(
+        "{CALLED}function main(): number {{\n  return (C.n as (x: number | string) => number)(1);\n}}\n"
+    );
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert_eq!(
+        at_texts(&source, &diagnostics),
+        [(
+            "C.n as (x: number | string) => number".to_string(),
+            not_lowered("a cast to `(x: string | number) => number`")
+        )]
+    );
     assert!(
-        diagnostics.iter().any(|diagnostic| {
-            diagnostic.message.contains("read as a value")
-                && diagnostic.notes.iter().any(|(_, note)| {
-                    note.starts_with(
-                        "JavaScript erases the cast and calls `xs.push` on its receiver",
-                    ) && note.contains("(the operator's decision on CD-020, owner EXT-001)")
-                })
-        }),
+        diagnostics[0].help[0].contains("row `cast-targets`"),
         "{diagnostics:#?}"
     );
+    // A generic member: refused, owner INT-080.
+    let source = format!(
+        "{CALLED}function main(): unknown {{\n  return (C.g as (x: number) => unknown)(1);\n}}\n"
+    );
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert_eq!(
+        at_texts(&source, &diagnostics),
+        [(
+            "C.g as (x: number) => unknown".to_string(),
+            not_lowered(
+                "a call of the method `C.g` through a cast to a type of a generic or several call signatures"
+            )
+        )]
+    );
+    assert!(
+        diagnostics[0].notes[0].1.contains("(owner INT-080)"),
+        "{diagnostics:#?}"
+    );
+    // More arguments than the member takes: refused, owner INT-080.
+    let source = format!(
+        "{CALLED}function main(): unknown {{\n  return (C.n as (x: number, y?: string) => number)(1, \"a\");\n}}\n"
+    );
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert_eq!(
+        at_texts(&source, &diagnostics),
+        [(
+            "(C.n as (x: number, y?: string) => number)(1, \"a\")".to_string(),
+            not_lowered("a call through a cast that passes more arguments than `C.n` takes")
+        )]
+    );
+    assert!(
+        diagnostics[0].notes[0].1.contains("(owner INT-080)"),
+        "{diagnostics:#?}"
+    );
+    // A built-in method named by a key of a literal type, which the call
+    // reads as a value with the cast or without (I-270, owner INT-080).
+    let source = "function f(xs: number[], k: \"push\"): unknown {\n  return (xs[k] as (x: number) => unknown)(1);\n}\n";
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert_eq!(
+        at_texts(source, &diagnostics),
+        [(
+            "xs[k]".to_string(),
+            not_lowered("the method `xs[k]` read as a value")
+        )]
+    );
+    assert!(
+        diagnostics[0].notes[0].1.starts_with(
+            "JavaScript erases the cast and calls `xs[k]` on its receiver; the lowering calls a member through a cast as it calls the member without one"
+        ) && diagnostics[0].notes[0].1.contains("owner INT-080"),
+        "{diagnostics:#?}"
+    );
+    // A value that is no member through a cast, and a field asserted present
+    // under a `!` between casts: the cast's value, called.
+    for (source, at) in [
+        (
+            "function main(f: (x: number) => number): unknown {\n  return (f as (x: 1) => unknown)(1);\n}\n",
+            "f as (x: 1) => unknown",
+        ),
+        (
+            "function main(o: { f?: (x: number) => number }): unknown {\n  return (o.f! as (x: 1) => unknown)(1);\n}\n",
+            "o.f! as (x: 1) => unknown",
+        ),
+    ] {
+        let found = casts(source);
+        assert_eq!(found.len(), 1, "{source}");
+        assert_eq!(
+            (found[0].0.as_str(), found[0].2.as_str()),
+            (at, "-"),
+            "{source}"
+        );
+    }
+    // A field's function through a cast is called so too, on its receiver.
+    let source = "type F = { f: (x: number) => number };\nfunction main(o: F): unknown {\n  return (o.f as (x: 1) => unknown)(1);\n}\n";
+    assert_eq!(
+        casts(source),
+        [cast("(o.f as (x: 1) => unknown)(1)", "unknown", "-")]
+    );
+}
+
+#[test]
+fn a_call_through_a_cast_the_members_binding_does_not_take_is_refused_with_its_owner() {
+    // (Review round 1.) A cast whose signature a method declares, which
+    // TypeScript's assignability compares both ways: the member does not
+    // take its parameters (O-23, owner PRF-004). A method under a `!` the
+    // call reads as a value, fewer arguments than the member requires and
+    // a spread into its fixed parameters (owner INT-080).
+    for (call, construct, owner) in [
+        (
+            "(C.n as I[\"m\"])(5)",
+            "a call of the method `C.n` through a cast whose parameters it does not take",
+            "PRF-004",
+        ),
+        (
+            "(o.m! as (x: number) => unknown)(1)",
+            "a call of `o.m!` through a cast",
+            "INT-080",
+        ),
+        (
+            "(U.u as (x?: number) => unknown)()",
+            "a call through a cast that passes fewer arguments than `U.u` requires",
+            "INT-080",
+        ),
+        (
+            "(C.n as (...x: number[]) => unknown)(...o.xs)",
+            "a call through a cast that spreads arguments into `C.n`'s fixed parameters",
+            "INT-080",
+        ),
+    ] {
+        let source = format!(
+            "{CALLED}class U {{\n  static u(x: number | undefined): number {{\n    return x ?? 0;\n  }}\n}}\ninterface I {{\n  m(x: number | string): number;\n}}\nfunction main(o: {{ m?(x: number): number; xs: number[] }}): unknown {{\n  return {call};\n}}\n"
+        );
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
+        assert_eq!(diagnostics[0].message, not_lowered(construct), "{source}");
+        assert!(
+            diagnostics[0].notes[0].1.contains(owner),
+            "{diagnostics:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_call_through_a_cast_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
+    // (INT-026.) Beside an unrelated error, and with an argument the
+    // checker rejects: the checker's errors alone.
+    for (body, error) in [
+        (
+            "const z: number = \"x\";\n  return (C.m as () => unknown)();",
+            "Type 'string' is not assignable to type 'number'.",
+        ),
+        (
+            "return (C.n as (x: number) => unknown)(\"a\");",
+            "Argument of type 'string' is not assignable to parameter of type 'number'.",
+        ),
+    ] {
+        let source = format!("{CALLED}function main(): unknown {{\n  {body}\n}}\n");
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        let messages: Vec<_> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(messages, [error], "{source}");
+    }
 }

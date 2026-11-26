@@ -722,12 +722,13 @@ impl<'l> Lowerer<'l, '_> {
             return self.refuse_with_note(node, &construct, note);
         }
         let construct = format!("the method `{text}` read as a value");
-        // The callee of a call through a cast to another type, which
-        // JavaScript erases, calling the method on its receiver (as I-340
-        // of a class's method).
+        // The callee of a call through a cast, which JavaScript erases,
+        // calling the method on its receiver: the lowering calls it as it
+        // calls the member without the cast (I-340), which reads this one
+        // as a value (a member named by a key of a literal type, I-270).
         if self.is_cast_callee(node) {
             let note = format!(
-                "JavaScript erases the cast and calls `{text}` on its receiver, but the lowering reads a cast's operand as a value, and a built-in method read as a value has no form yet (the operator's decision on CD-020, owner EXT-001); call the method without the cast, or cast its result"
+                "JavaScript erases the cast and calls `{text}` on its receiver; the lowering calls a member through a cast as it calls the member without one, which reads this one as a value (a member named by a key of a literal type is not called yet, owner INT-080), and a built-in method read as a value has no form yet (the operator's decision on CD-020, owner EXT-001); call the method by its name"
             );
             return self.refuse_with_note(node, &construct, note);
         }

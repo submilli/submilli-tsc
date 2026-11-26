@@ -88,6 +88,9 @@ pub(super) struct ChainState {
     /// The held value of each testing `?.` whose rest is being lowered,
     /// innermost last.
     holes: Vec<Hole>,
+    /// The calls that end a chain being lowered whose `?.` the call's
+    /// dispatch tests ([`Lowerer::is_optional_dispatched_call`]).
+    dispatched: FxHashSet<Node>,
 }
 
 impl ChainState {
@@ -101,6 +104,16 @@ impl ChainState {
     /// step `node` of a chain being lowered, where it is not the record's.
     pub(super) fn step_declared(&self, node: Node) -> Option<TypeId> {
         self.declared.get(&node).copied()
+    }
+
+    /// Whether the call `node` ends a chain being lowered and its `?.` is
+    /// tested by the call's dispatch over the receiver's values (`h.at?.(1)`
+    /// of an `h` that may be a string, whose `at` is a method, or an object
+    /// that may hold no function there, I-349): the `?.` gives `undefined`
+    /// where the value's group holds no function, before the arguments
+    /// (`dispatch`'s `call_by_groups`).
+    pub(super) fn is_dispatched(&self, node: Node) -> bool {
+        self.dispatched.contains(&node)
     }
 }
 
@@ -151,11 +164,19 @@ impl Lowerer<'_, '_> {
             ChainEnd::Delete => skip_parentheses(ast, top.expression(ast)),
         };
         // The steps, the first `?.`'s first. A chain nests as deep as the
-        // parser allows: a loop.
+        // parser allows: a loop. A call's `?.` of a member that ends a
+        // chain of its own in parentheses (`(a?.b.m)?.()`) continues that
+        // chain ([`Self::parenthesized_member_chain`]).
         let mut steps = vec![last];
         let mut step = last;
-        while is_optional_chain(ast, step.expression(ast)) {
-            step = step.expression(ast);
+        loop {
+            let next = self
+                .parenthesized_member_chain(step)
+                .unwrap_or(step.expression(ast));
+            if !is_optional_chain(ast, next) {
+                break;
+            }
+            step = next;
             steps.push(step);
         }
         steps.reverse();
@@ -170,6 +191,7 @@ impl Lowerer<'_, '_> {
         let lowered = self.chain_in(top, end, &steps);
         // (A chain's nodes are its own: no other chain routes them.)
         self.chains.routed.remove(&top);
+        self.chains.dispatched.remove(&top);
         for step in &steps {
             self.chains.routed.remove(step);
             self.chains.types.remove(step);
@@ -219,9 +241,20 @@ impl Lowerer<'_, '_> {
                 return Err(stop);
             }
             let read = self.tested_type(value)?;
-            if self.checker.get_non_nullable_type(read) != read {
-                tested.push(value);
+            if self.checker.get_non_nullable_type(read) == read {
+                continue;
             }
+            // A call that ends the chain, of a member some values of the
+            // receiver have as a method and others hold in a field that may
+            // hold no function (`h.at?.(1)` of an `h: { at?: F }`, which a
+            // string is a value of, D-234): no value holds the method as a
+            // function to test, so the call's dispatch tests the field where
+            // its group reads it (I-349).
+            if step == top && self.dispatches_optional_call(step, &tested)? {
+                self.chains.dispatched.insert(step);
+                continue;
+            }
+            tested.push(value);
         }
         if tested.is_empty() {
             // No `?.` tests a value, so TypeScript widens no step by the
@@ -400,11 +433,12 @@ impl Lowerer<'_, '_> {
         if call.kind(ast) != SyntaxKind::CallExpression {
             return None;
         }
-        // A member under a `satisfies` or a cast to its own type is the
-        // member, as for any call (I-309): JavaScript passes its receiver.
+        // A member under a `satisfies` or a cast is the member, as for any
+        // call (I-309, I-340): JavaScript erases them and passes its
+        // receiver.
         let mut member = first;
         // Down the source: bounded by its size.
-        while let Some(operand) = self.transparent_operand(member) {
+        while let Some(operand) = self.callee_wrapper_operand(member) {
             member = skip_parentheses(ast, operand);
         }
         if !matches!(
@@ -424,6 +458,106 @@ impl Lowerer<'_, '_> {
             return None;
         }
         Some(receiver)
+    }
+
+    /// Whether the call `call` that ends a chain is one whose `?.` its
+    /// dispatch tests ([`Lowerer::is_optional_dispatched_call`]), its
+    /// receiver read as the rest of the chain reads it: where an earlier
+    /// `?.` of the chain tests the receiver (`h?.at?.(1)`, `x.h?.at?.(1)`;
+    /// one of `tested`), without its `null` and `undefined`, as the hole
+    /// that holds it reads it (`with_hole`).
+    fn dispatches_optional_call(&mut self, call: Node, tested: &[Node]) -> Step<bool> {
+        let ast = self.ast;
+        let mut callee = skip_parentheses(ast, call.expression(ast));
+        // (Under a `satisfies` or a cast to its own type. Down the source:
+        // bounded by its size.)
+        while let Some(operand) = self.transparent_operand(callee) {
+            callee = skip_parentheses(ast, operand);
+        }
+        let receiver = match callee.kind(ast) {
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
+                skip_parentheses(ast, callee.expression(ast))
+            }
+            _ => return Ok(false),
+        };
+        if !tested.contains(&receiver) {
+            return Ok(self.is_optional_dispatched_call(call));
+        }
+        let read = self.tested_type(receiver)?;
+        let view = self.checker.get_non_nullable_type(read);
+        let before = self.chains.types.insert(receiver, view);
+        let dispatched = self.is_optional_dispatched_call(call);
+        match before {
+            Some(before) => {
+                self.chains.types.insert(receiver, before);
+            }
+            None => {
+                self.chains.types.remove(&receiver);
+            }
+        }
+        Ok(dispatched)
+    }
+
+    /// The member that ends a chain of its own in parentheses, called by
+    /// the `?.` of `step` (`(a?.b.m)?.()`, I-346; under a `satisfies` or a
+    /// cast to its own type too, which the call's route steps through):
+    /// JavaScript's parentheses keep the reference, so the call passes the
+    /// member's receiver as `this`, and where the inner chain finds no
+    /// value its `undefined` makes the call's `?.` give `undefined` too, as
+    /// `a?.b.m?.()` does. The call's chain continues the inner one, whose
+    /// steps and held values it routes, so that the call reads the
+    /// receiver the chain holds for it ([`Self::call_receiver`]). `None`
+    /// for any other step.
+    fn parenthesized_member_chain(&mut self, step: Node) -> Option<Node> {
+        let ast = self.ast;
+        if step.kind(ast) != SyntaxKind::CallExpression || step.question_dot_token(ast).is_nil() {
+            return None;
+        }
+        let callee = step.expression(ast);
+        if callee.kind(ast) != SyntaxKind::ParenthesizedExpression {
+            return None;
+        }
+        let mut member = skip_parentheses(ast, callee);
+        let mut transparent = false;
+        // Down the source: bounded by its size.
+        while let Some(operand) = self.callee_wrapper_operand(member) {
+            transparent = transparent || self.transparent_operand(member).is_some();
+            member = skip_parentheses(ast, operand);
+        }
+        if !matches!(
+            member.kind(ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) || !is_optional_chain(ast, member)
+        {
+            return None;
+        }
+        // A `satisfies` or a cast to its own type is no node of the tree:
+        // the call's `?.` tests the member's own read, which TypeScript's
+        // record of the wrapper widens by the inner chain's `undefined`;
+        // where that read holds no `undefined` of its own (a member that is
+        // not optional) the two differ, and the inner chain stays its own
+        // (no receiver held, I-396).
+        if transparent {
+            let own = self.unnarrowed_step_type(member).ok().flatten()?;
+            if !self.checker.maybe_type_of_kind(own, TypeFlags::UNDEFINED) {
+                return None;
+            }
+        }
+        Some(member)
+    }
+
+    /// The operand of `node` where it wraps a call's callee as JavaScript
+    /// erases it, keeping the member's receiver: a `satisfies`, a cast
+    /// (to its own type, which is no node of the tree, or to another, I-340)
+    /// and parentheses inside them; `None` for any other.
+    fn callee_wrapper_operand(&self, node: Node) -> Option<Node> {
+        let ast = self.ast;
+        match node.kind(ast) {
+            SyntaxKind::SatisfiesExpression
+            | SyntaxKind::AsExpression
+            | SyntaxKind::TypeAssertionExpression => Some(node.expression(ast)),
+            _ => None,
+        }
     }
 
     /// Whether the receiver `receiver` is a namespace's object, by the
@@ -826,7 +960,48 @@ impl Lowerer<'_, '_> {
         absent: Absent,
     ) -> Step<ExprId> {
         self.enter(node)?;
-        let built = match (absent.undefined, absent.null) {
+        let built = self.nullish_test_at(node, span, held, absent);
+        self.leave();
+        built
+    }
+
+    /// Whether the held value `held` is `null` or `undefined`, at the
+    /// current level (its operands below it), by what its type holds, and
+    /// `null` too where `may_be_null` says so (the checker's facts): the
+    /// test of a field's function that a call's dispatch holds where the
+    /// call's `?.` is the dispatch's (`dispatch`'s `absence_test`, I-349).
+    pub(super) fn held_nullish_test(
+        &mut self,
+        node: Node,
+        held: &Temporary,
+        may_be_null: bool,
+    ) -> Step<ExprId> {
+        let members: &[Type] = match held.ty.peel() {
+            Type::Union(members) => members,
+            other => std::slice::from_ref(other),
+        };
+        let absent = Absent {
+            undefined: members
+                .iter()
+                .any(|member| matches!(member.peel(), Type::Undefined | Type::Void)),
+            null: may_be_null
+                || members
+                    .iter()
+                    .any(|member| matches!(member.peel(), Type::Null)),
+        };
+        let span = self.span(node)?;
+        self.nullish_test_at(node, span, held, absent)
+    }
+
+    /// [`Self::chain_nullish_test`] at the current level.
+    fn nullish_test_at(
+        &mut self,
+        node: Node,
+        span: Span,
+        held: &Temporary,
+        absent: Absent,
+    ) -> Step<ExprId> {
+        match (absent.undefined, absent.null) {
             (true, true) => self.enter(node).and_then(|()| {
                 let built = self
                     .equals_absent(node, span, held, TypedExprKind::Undefined, Type::Undefined)
@@ -852,11 +1027,10 @@ impl Lowerer<'_, '_> {
             }
             (false, true) => self.equals_absent(node, span, held, TypedExprKind::Null, Type::Null),
             // A defence: a testing `?.` holds a value `getNonNullableType`
-            // changed, which the checker's facts say may be nullish.
+            // changed, which the checker's facts say may be nullish; a
+            // dispatch's held callee holds `undefined`.
             (false, false) => Err(self.refuse_kind(node)),
-        };
-        self.leave();
-        built
+        }
     }
 
     /// `#chain_n === <absent>` at the current level, its operands a level
