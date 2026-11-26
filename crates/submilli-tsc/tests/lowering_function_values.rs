@@ -217,7 +217,7 @@ fn a_static_method_is_the_function_ref_of_its_interfaces_member() {
         message: not_lowered(&format!(
             "the method `{text}` of a value of the interface `Console` read as a value"
         )),
-        notes: vec!["a value of `Console` may be the built-in or another object that has the method, which the runtime's typed AST cannot tell apart yet (INT-065); read the method off the built-in's own name, or call it where it is read".to_string()],
+        notes: vec!["a value of `Console` may be the built-in or another object that has the method, which the runtime's typed AST cannot tell apart yet (INT-071); read the method off the built-in's own name, or call it where it is read".to_string()],
     }
     };
     for (prelude, at) in [

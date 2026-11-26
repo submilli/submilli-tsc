@@ -158,6 +158,13 @@ INT-067, D-427, D-428),
 `class_keys` (an element of a class's instance or of a class by a key of
 several names: the key's name tested over the members' reads, a write's
 over their stores; INT-066),
+`class_writes` (a member written through a value that holds instances of
+several classes, or a class's beside other objects: a chain of `if`s on
+`instanceof` of each class over the held receiver, each block the field's
+write on the receiver viewed as its class's instance; INT-065, D-444),
+`narrowed_this` (a member of a `this` narrowed to no subclass that its
+class does not declare: the dispatch by class over the subclasses that
+declare it, the rest `undefined`; INT-065, D-444),
 `static_shadows` (a static field written through a subclass, the
 subclass's own property behind a static accessor of its own, and a
 static method a write names, held in a static field; INT-067, D-428;
@@ -237,7 +244,9 @@ object type by its property name; a read the flow walk narrowed, which the
 checker's record tells by the type it asked the walk with, is a
 `Narrowed` around the plain read, of the reference's path, INT-030,
 D-243, D-248), `dispatch` (a member that is not one interface's own for
-every value of the receiver: its values grouped by `typeof` tag, a
+every value of the receiver: its values grouped by `typeof` tag, each
+class's instances a group of their own tested by `instanceof` of the class
+(a subclass's before its bases', INT-065, D-444), a
 primitive at an object type among them, each group's read or call, and,
 for several, the receiver and arguments held in temporaries and a
 `Ternary` chain on the tag; a member of an intersection's part through

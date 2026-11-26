@@ -1423,7 +1423,7 @@ impl Lowerer<'_, '_> {
     /// `k` names: the key as that property's name (a number by
     /// JavaScript's ToPropertyKey, [`Self::lower_property_key`]), the value
     /// as it is, of the checker's type of the test (`boolean`). (A private
-    /// name, `#x in o`, is a class's, refused at its declaration, INT-065.)
+    /// name, `#x in o`, is a class's, refused at its declaration, INT-071.)
     fn lower_in(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let left = node.left(ast);

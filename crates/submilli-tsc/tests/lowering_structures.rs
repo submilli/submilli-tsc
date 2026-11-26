@@ -1279,7 +1279,7 @@ fn a_dispatch_reads_the_scripts_interface_by_name_and_calls_its_function_propert
     // interface has no getter); a property of the script's interface that
     // holds a function is called as the field's value (INT-030); a method
     // that two built-in objects declare is refused, `typeof` tells no two
-    // objects apart (INT-065's test of a value's interface, D-248).
+    // objects apart (INT-071's test of a value's interface, D-248).
     let typed_ast = lowered(
         "interface HasLength { length: number }\n\
          interface Holder { f: (n: number) => number }\n\
@@ -1310,7 +1310,7 @@ fn a_dispatch_reads_the_scripts_interface_by_name_and_calls_its_function_propert
     );
     // A call of a member that the objects reach in two ways (two
     // interfaces of the global scope) waits for a run-time test of a
-    // value's interface, which the contract lacks (INT-065, D-248).
+    // value's interface, which the contract lacks (INT-071, D-248).
     assert_eq!(
         messages(
             "function f(x: string[] | Uint8Array): number { return x.slice(0).length; }\n\
@@ -1671,20 +1671,24 @@ fn a_member_is_read_by_name_only_of_a_value_that_holds_it_by_name() {
             "{source}"
         );
     }
-    for (source, construct) in [
-        (
-            "type Brand = string & { __brand: \"id\" };\nfunction f(b: Brand): string { return b.__brand; }\nfunction main(): number { return 0; }",
-            "the member `b.__brand` of a branded primitive's brand",
-        ),
-        // A union that holds a class's instance beside other values, which
-        // `instanceof` tells apart (INT-065).
-        (
-            "function r(o: Error | { message: string }): string { return o.message; }\nfunction main(): number { return 0; }",
-            "the member `o.message` of a value that may be a class's instance or another value",
-        ),
-    ] {
-        assert_eq!(messages(source), [not_lowered(construct)], "{source}");
-    }
+    let source = "type Brand = string & { __brand: \"id\" };\nfunction f(b: Brand): string { return b.__brand; }\nfunction main(): number { return 0; }";
+    assert_eq!(
+        messages(source),
+        [not_lowered(
+            "the member `b.__brand` of a branded primitive's brand"
+        )],
+        "{source}"
+    );
+    // A union that holds a class's instance beside other values: the
+    // class's by `instanceof`, the objects' by name (INT-065).
+    let typed_ast = lowered(
+        "function r(o: Error | { message: string }): string { return o.message; }\n\
+         function main(): number { return 0; }",
+    );
+    assert!(expressions(&typed_ast).iter().any(|e| matches!(
+        &e.kind,
+        TypedExprKind::InstanceOf { class: Type::ClassRef { name, .. }, .. } if name == "Error"
+    )));
 }
 
 #[test]

@@ -1323,7 +1323,7 @@ fn a_dispatch_calls_a_script_interfaces_field_through_a_constraint() {
     lowered(source);
     // A field's function beside an interface's method, in either order of
     // the union's members (TypeScript's, by the types' creation), is no one
-    // reading of the objects: refused, as at the base (INT-065).
+    // reading of the objects: refused, as at the base (INT-071).
     for declarations in [
         "type O = { m: () => number };\ninterface I {\n  m(): number;\n}\nconst o: O = { m: () => 1 };\n",
         "interface I {\n  m(): number;\n}\nconst i: I = { m: () => 1 };\ntype O = { m: () => number };\n",

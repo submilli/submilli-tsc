@@ -36,7 +36,7 @@
 //! pin traps where the value is a built-in); a method that objects call
 //! through two interfaces, which `typeof` does not tell apart, is refused
 //! as "the member … of a union of types" until the contract has a
-//! run-time test of a value's interface (INT-065, D-248), as is a member
+//! run-time test of a value's interface (INT-071, D-248), as is a member
 //! no value reads in a way the lowering knows.
 
 use submilli_front_end::typed_ast::{
@@ -45,6 +45,7 @@ use submilli_front_end::typed_ast::{
 use submilli_front_end::{ExprId, Ident, Span, StmtId, Type, TypeSymbol, mangle};
 
 use super::calls::{HeldArguments, Method};
+use super::classes::{ClassMember, ClassMemberKind};
 use super::declared::{InterfaceMember, MemberKind};
 use super::members::{NotOneInterface, PropertyRead};
 use super::patterns::Held;
@@ -128,9 +129,32 @@ pub(super) enum Reading<'l> {
     /// the intersection itself does not (`a` of a `T & { extra?: number }`,
     /// `T extends { a: number }`, I-174).
     ConstraintField { part: TypeId },
+    /// A member of the class whose instance the value is (`u.m()` of an
+    /// `A | B`, INT-065, D-443): of its group of that class's instances,
+    /// told apart from the others by `instanceof` of the class, on the
+    /// value viewed as the class's instance (its field or accessor's
+    /// property by `FieldAccess`, its method by its `MethodCall`), as the
+    /// class's route reads a member of one instance (`classes`).
+    Class(ClassMember<'l>),
 }
 
 impl Reading<'_> {
+    /// Whether the group's values hold the member as a field (a
+    /// property): by name, through a constraint's view, or a class's
+    /// property on its instance's view. A call of it calls the function
+    /// the field holds.
+    fn reads_field(&self) -> bool {
+        matches!(
+            self,
+            Reading::Field
+                | Reading::ConstraintField { .. }
+                | Reading::Class(ClassMember {
+                    kind: ClassMemberKind::Field(..),
+                    ..
+                })
+        )
+    }
+
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Reading::Field, Reading::Field) | (Reading::Absent, Reading::Absent) => true,
@@ -153,6 +177,9 @@ impl Reading<'_> {
             }
             (Reading::Method(this), Reading::Method(that)) => {
                 Reading::Interface(*this).same(&Reading::Interface(*that))
+            }
+            (Reading::Class(this), Reading::Class(that)) => {
+                this.owner.mangled_name == that.owner.mangled_name && this.name() == that.name()
             }
             (Reading::Interface(this), Reading::Interface(that)) => {
                 this.owner.mangled_name == that.owner.mangled_name
@@ -183,6 +210,11 @@ pub(super) enum FieldRead<'l> {
 /// member.
 pub(super) struct Group<'l> {
     pub(super) tag: Tag,
+    /// The class whose instances the group holds (and its subclasses'
+    /// that no group before it holds), tested by `instanceof` (INT-065):
+    /// a group of [`Reading::Class`]. `None` for a group told apart by
+    /// its tag alone.
+    pub(super) class: Option<&'l TypeSymbol>,
     /// The checker's types of the values, in the union's order.
     pub(super) types: Vec<TypeId>,
     pub(super) reading: Reading<'l>,
@@ -271,8 +303,44 @@ impl<'l> Lowerer<'l, '_> {
         used: Use,
     ) -> Option<Vec<Group<'l>>> {
         let primitives = self.primitive_tags();
+        // A receiver of several values reads a class's member of each
+        // class's instances through that class (`Reading::Class`), told
+        // apart by `instanceof`; one value is one class's route's
+        // (`classes`), and so are instances of classes that all read the
+        // member from one declaration, viewed as its class's instance
+        // (`classes`' `union_class_view`, `patterns`' `pattern_class_view`).
+        let by_class = values.len() > 1 && !self.one_declaring_class(&values, name);
         let mut groups: Vec<Group<'l>> = Vec::new();
         for (value, tag) in values {
+            if by_class
+                && tag == Tag::Object
+                && let Some((class, member)) = self.class_reading(value, name)
+            {
+                let reading = Reading::Class(member);
+                match groups.iter_mut().find(|group| {
+                    group
+                        .class
+                        .is_some_and(|held| held.mangled_name == class.mangled_name)
+                }) {
+                    None => groups.push(Group {
+                        tag,
+                        class: Some(class),
+                        types: vec![value],
+                        reading,
+                    }),
+                    // Instances of one class at several instantiations (a
+                    // generic class's), which `instanceof` does not tell
+                    // apart: one group, its member read through the
+                    // class's one view of them (`group_view`).
+                    Some(group) => {
+                        if !group.reading.same(&reading) {
+                            return None;
+                        }
+                        group.types.push(value);
+                    }
+                }
+                continue;
+            }
             // A value of a primitive's tag that is no primitive type (a
             // type parameter whose bound is one, a branded primitive
             // `string & { brand: "id" }`) is that primitive at run time,
@@ -321,9 +389,13 @@ impl<'l> Lowerer<'l, '_> {
                 }
                 _ => value,
             };
-            match groups.iter_mut().find(|group| group.tag == tag) {
+            match groups
+                .iter_mut()
+                .find(|group| group.tag == tag && group.class.is_none())
+            {
                 None => groups.push(Group {
                     tag,
+                    class: None,
                     types: vec![value],
                     reading,
                 }),
@@ -359,8 +431,135 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
         }
-        groups.sort_by_key(|group| group.tag);
-        Some(groups)
+        Some(self.in_test_order(groups))
+    }
+
+    /// `groups` in the order of their tests: by tag; within the objects',
+    /// each class's before the objects of no class, a subclass's before
+    /// its bases' (whose `instanceof` its instances pass too), and the
+    /// union's order among the rest.
+    pub(super) fn in_test_order(&mut self, groups: Vec<Group<'l>>) -> Vec<Group<'l>> {
+        let mut keyed: Vec<((Tag, bool, std::cmp::Reverse<usize>), Group<'l>)> = groups
+            .into_iter()
+            .map(|group| {
+                let depth = group.class.map_or(0, |class| self.class_depth(class));
+                (
+                    (group.tag, group.class.is_none(), std::cmp::Reverse(depth)),
+                    group,
+                )
+            })
+            .collect();
+        keyed.sort_by_key(|(key, _)| *key);
+        keyed.into_iter().map(|(_, group)| group).collect()
+    }
+
+    /// Whether `values` are instances of several classes that each read
+    /// their member `name` from one declaration (each extends the class
+    /// that declares it, none redeclares it): the one class's member, read
+    /// through its view. (Instances of one class at several instantiations
+    /// are its group's, `class_group_view`.)
+    fn one_declaring_class(&mut self, values: &[(TypeId, Tag)], name: &str) -> bool {
+        let mut owner: Option<&'l TypeSymbol> = None;
+        let mut first: Option<&'l TypeSymbol> = None;
+        let mut several = false;
+        for (value, tag) in values {
+            if *tag != Tag::Object {
+                return false;
+            }
+            let Some((class, member)) = self.class_reading(*value, name) else {
+                return false;
+            };
+            match first {
+                None => first = Some(class),
+                Some(held) => several |= held.mangled_name != class.mangled_name,
+            }
+            match owner {
+                None => owner = Some(member.owner),
+                Some(held) if held.mangled_name == member.owner.mangled_name => {}
+                Some(_) => return false,
+            }
+        }
+        // Where one instance of the declaring class holds them all (a
+        // generic class's at the instances' type arguments; I-362's
+        // subclasses of different instances have none: each its class's).
+        let parts: Vec<TypeId> = values.iter().map(|(value, _)| *value).collect();
+        let symbol = owner
+            .and_then(|owner| self.library.script()?.of_entry(owner))
+            .map(|script_type| script_type.symbol);
+        several && symbol.is_none_or(|symbol| self.class_view_of_parts(&parts, symbol).is_some())
+    }
+
+    /// The class whose instance the value of the checker's type `ty` is,
+    /// and its member `name` that the instance reads: a property (a
+    /// field, a parameter property, an accessor's) or a method of the
+    /// class or of a class it extends. `None` where `ty` is no class's
+    /// instance, or the member is none of the class's (a method of
+    /// `Object`: the value's interface's).
+    pub(super) fn class_reading(
+        &mut self,
+        ty: TypeId,
+        name: &str,
+    ) -> Option<(&'l TypeSymbol, ClassMember<'l>)> {
+        // (A value the contract writes as no class's instance, an
+        // intersection with one written as one object type, `A & { y:
+        // number }`, whose member is its own field, is read by name with the
+        // objects of no class: `instance_class_entries`.)
+        self.instance_class_entry(ty)?;
+        let property = self.checker.get_property_of_type_exported(ty, name);
+        if property.is_nil() {
+            return None;
+        }
+        let member = self.class_member(property)?;
+        if member.is_static() {
+            return None;
+        }
+        // The class of the part that has the member (of an intersection,
+        // `this & { … }`, `A & B`, the part whose class declares or
+        // inherits it).
+        let part = self.class_part(ty, member.owner)?;
+        let class = self.instance_class_entry(part)?;
+        // A class of the global scope's chain, for the validator.
+        self.note_global_class_of(part);
+        Some((class, member))
+    }
+
+    /// Whether the contract writes a value of the checker's type `ty` as a
+    /// class's instance: a class's (`ClassRef`), one refined (`this & { …
+    /// }`), or an intersection with such a part; not an object type that
+    /// holds the class's members as its own fields.
+    pub(super) fn lowers_to_class_instance(&mut self, ty: TypeId) -> bool {
+        let Ok(Some(lowered)) = self.lower_type(ty) else {
+            return false;
+        };
+        let mut pending = vec![&lowered];
+        // Down the type's labels, refinements and parts: bounded by its size.
+        while let Some(next) = pending.pop() {
+            match next {
+                Type::Alias { ty: inner, .. } | Type::Readonly(inner) => pending.push(inner),
+                // (A refined value is a value of both: `this & { … }`, the
+                // original's; `A & T`, `T` refined by `A`.)
+                Type::Refined { original, ty } => pending.extend([&**original, &**ty]),
+                Type::Intersection(parts) => pending.extend(parts.iter()),
+                Type::ClassRef { .. } => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// The part of `ty` that is the instance of a class that is `owner` or
+    /// extends it: `ty` itself, or a part of its intersection (`this` of
+    /// `this & { … }`); `None` where none is.
+    pub(super) fn class_part(&mut self, ty: TypeId, owner: &TypeSymbol) -> Option<TypeId> {
+        let parts = match &self.checker.ty(ty).data {
+            TypeData::Intersection(intersection) => {
+                intersection.union_or_intersection.types.to_vec()
+            }
+            _ => vec![ty],
+        };
+        parts
+            .into_iter()
+            .find(|part| self.is_instance_extending(*part, owner))
     }
 
     /// The groups of the values of `left` that read the property `name`.
@@ -953,6 +1152,30 @@ impl<'l> Lowerer<'l, '_> {
             }
             return Err(self.refuse_method_value(node, None));
         }
+        // A class's method read as a value: JavaScript's unbound method,
+        // refused as the class's route refuses it (`classes`), whichever
+        // group has it.
+        if let Some((owner, method)) = groups.iter().find_map(|group| match group.reading {
+            Reading::Class(ClassMember {
+                owner,
+                kind: ClassMemberKind::Method(method, _),
+                ..
+            }) => Some((owner, method)),
+            _ => None,
+        }) {
+            // The callee of a `?.` or `!` call that some of the classes
+            // have as a method and others not (a field, a bodyless optional
+            // method, no member): the call by class of a member read as a
+            // value (I-375, INT-025).
+            if self.is_called(node) {
+                let text = self.source_text(node);
+                let construct = format!(
+                    "the method `{text}` of a value whose classes do not all have it as a method, called through `?.` or `!`"
+                );
+                return Err(self.refuse(node, &construct));
+            }
+            return Err(self.refuse_class_method_value(node, &owner.name, method));
+        }
         let ty = self.access_type(node, ty)?;
         if let [group] = groups.as_slice() {
             return match group.reading {
@@ -983,7 +1206,10 @@ impl<'l> Lowerer<'l, '_> {
                 // held for its effect, and the one group's branch.
                 // A method read as a value too: the receiver held for its
                 // effect.
-                Reading::Absent | Reading::Element(_) | Reading::Method(_) => {
+                // Instances of one class at several instantiations (a
+                // generic class's): the receiver held, and viewed as the
+                // class's one view of them.
+                Reading::Absent | Reading::Element(_) | Reading::Method(_) | Reading::Class(_) => {
                     self.read_dispatched(node, left, &name, &groups, ty)
                 }
                 // A defence: an element's groups are `keyed`'s.
@@ -1058,10 +1284,17 @@ impl<'l> Lowerer<'l, '_> {
                     self.unbound_method_of_read(node, &read_ty, &found.owner.name, &name.name)?;
                 return Ok((kind, read_ty));
             }
+            // A class's method read as a value is refused before the
+            // dispatch (`read_by_groups`): a defence.
+            Reading::Class(ClassMember {
+                kind: ClassMemberKind::Method(..),
+                ..
+            }) => return Err(self.refuse_kind(node)),
             Reading::Field
             | Reading::ConstraintField { .. }
             | Reading::Interface(_)
-            | Reading::Part { .. } => {}
+            | Reading::Part { .. }
+            | Reading::Class(_) => {}
             // A defence: an element's groups are `keyed`'s.
             Reading::Indexed(_) => return Err(self.refuse_kind(node)),
         }
@@ -1080,6 +1313,20 @@ impl<'l> Lowerer<'l, '_> {
             }
             Reading::Interface(found) | Reading::Part { member: found, .. } => {
                 self.interface_read(receiver, found.owner, name.clone())
+            }
+            // A property of the group's class (an accessor's too, which the
+            // back end reads through its getter), on the value viewed as
+            // its instance, as the class's route reads it.
+            Reading::Class(_) => {
+                if let Some(class) = group.class {
+                    self.externals
+                        .class_fields
+                        .insert((class.mangled_name.clone(), name.name.clone()));
+                }
+                TypedExprKind::FieldAccess {
+                    receiver,
+                    name: name.clone(),
+                }
             }
             Reading::Absent => TypedExprKind::Undefined,
             Reading::Element(_) | Reading::Indexed(_) | Reading::Method(_) => {
@@ -1129,6 +1376,21 @@ impl<'l> Lowerer<'l, '_> {
                 None => self.refuse(node, "a call of a callee that is not a name"),
             });
         };
+        self.call_by_groups(node, callee, groups)
+    }
+
+    /// The call `node` of the member `callee` of a value whose values call
+    /// it as `groups` say: one group's call, or the dispatch over them.
+    pub(super) fn call_by_groups(
+        &mut self,
+        node: Node,
+        callee: Node,
+        groups: Vec<Group<'l>>,
+    ) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
+        let left = callee.expression(ast);
+        let name_node = self.member_name(callee);
+        let name = self.ident(name_node)?;
         let mut calls = Vec::with_capacity(groups.len());
         for group in &groups {
             calls.push(match group.reading {
@@ -1156,6 +1418,21 @@ impl<'l> Lowerer<'l, '_> {
                 // A field's function, read by name or through the value's
                 // view as its constraint (I-186), as the read reads it.
                 Reading::Field | Reading::ConstraintField { .. } => GroupCall::Field,
+                // A class's method, called on the value viewed as the
+                // class's instance, as the class's route calls it
+                // (`classes`); a class's property that holds a function,
+                // read on that view, then called.
+                Reading::Class(ClassMember {
+                    owner,
+                    kind: ClassMemberKind::Method(method, sig),
+                    ..
+                }) => GroupCall::Method(Method {
+                    owner,
+                    key: submilli_front_end::MemberKey::Named(method),
+                    sig,
+                    at: name_node,
+                }),
+                Reading::Class(_) => GroupCall::Field,
                 Reading::Absent => GroupCall::Absent,
                 // A defence: a call's groups read methods or fields, or
                 // none (`reading_of`).
@@ -1270,12 +1547,7 @@ impl<'l> Lowerer<'l, '_> {
         // as JavaScript reads a callee (`EvaluateCall`): held first.
         let callee_field = groups
             .iter()
-            .any(|group| {
-                matches!(
-                    group.reading,
-                    Reading::Field | Reading::ConstraintField { .. }
-                )
-            })
+            .any(|group| group.reading.reads_field())
             .then(|| name.clone());
         let site = Site {
             node,
@@ -1288,10 +1560,11 @@ impl<'l> Lowerer<'l, '_> {
         };
         let callee_node = callee;
         self.dispatch(&site, &groups, &mut |lowerer, group, receiver| {
-            let found = groups
-                .iter()
-                .zip(&calls)
-                .find(|(candidate, _)| candidate.tag == group.tag);
+            let found = groups.iter().zip(&calls).find(|(candidate, _)| {
+                candidate.tag == group.tag
+                    && candidate.class.map(|class| &class.mangled_name)
+                        == group.class.map(|class| &class.mangled_name)
+            });
             // A defence: each group has its call.
             let Some((_, call)) = found else {
                 return Err(lowerer.refuse_kind(node));
@@ -1410,7 +1683,7 @@ impl<'l> Lowerer<'l, '_> {
     /// does not change (`v.toString!()` of a `string | number`, INT-042).
     pub(super) fn groups_call_methods(&mut self, callee: Node) -> bool {
         let ast = self.ast;
-        // (A private name is a class's, refused at its declaration, INT-065:
+        // (A private name is a class's, refused at its declaration, INT-071:
         // no group reads one.)
         let name = crate::sources::text_of(self.member_name(callee).text(ast));
         let Some(groups) = self.member_groups(callee.expression(ast), &name, Use::Call) else {
@@ -1871,7 +2144,7 @@ impl<'l> Lowerer<'l, '_> {
     /// Whether a value of `ty` may be `undefined` by its type: `undefined`,
     /// `void`, `unknown`, `any`, or a union with one of them (nil: no type,
     /// none).
-    fn admits_undefined(&self, ty: TypeId) -> bool {
+    pub(super) fn admits_undefined(&self, ty: TypeId) -> bool {
         if ty.is_nil() {
             return false;
         }
@@ -2182,20 +2455,18 @@ impl<'l> Lowerer<'l, '_> {
         name: &Ident,
     ) -> Step<(StmtId, Temporary)> {
         let node = site.node;
-        let field_groups: Vec<&Group<'l>> = groups
+        // The values that hold the field: the objects' group, and each
+        // class's whose property it is (`Reading::Class`).
+        let field_types: Vec<TypeId> = groups
             .iter()
-            .filter(|group| {
-                matches!(
-                    group.reading,
-                    Reading::Field | Reading::ConstraintField { .. }
-                )
-            })
+            .filter(|group| group.reading.reads_field())
+            .flat_map(|group| group.types.iter().copied())
             .collect();
-        let [field_group] = field_groups.as_slice() else {
-            // A defence: only the objects' group reads a field.
+        if field_types.is_empty() {
+            // A defence: a held callee is of a field some group reads.
             return Err(self.refuse_kind(node));
-        };
-        let field_ty = self.group_member_type(node, &field_group.types, &name.name)?;
+        }
+        let field_ty = self.group_member_type(node, &field_types, &name.name)?;
         let asserted = self.asserts_callee(node);
         let field_ty = if asserted {
             super::structures::without_undefined(field_ty)
@@ -2221,9 +2492,21 @@ impl<'l> Lowerer<'l, '_> {
             groups,
             &mut |lowerer, group, viewed| {
                 match (group.reading, viewed) {
-                    (Reading::Field | Reading::ConstraintField { .. }, Some(viewed)) => {
+                    (reading, Some(viewed)) if reading.reads_field() => {
                         let read_ty = lowerer.group_member_type(node, &group.types, &name.name)?;
-                        lowerer.externals.fields.insert(name.name.clone());
+                        match group.class {
+                            // A class's property, of the class whose instance
+                            // the view is, as the read's (`member_branch`).
+                            Some(class) => {
+                                lowerer
+                                    .externals
+                                    .class_fields
+                                    .insert((class.mangled_name.clone(), name.name.clone()));
+                            }
+                            None => {
+                                lowerer.externals.fields.insert(name.name.clone());
+                            }
+                        }
                         let read = TypedExprKind::FieldAccess {
                             receiver: viewed,
                             name: name.clone(),
@@ -2465,13 +2748,15 @@ impl<'l> Lowerer<'l, '_> {
             return self.branch(site, receiver, first, branch);
         }
         self.enter(node)?;
-        let built = self
-            .typeof_test(node, receiver, first.tag)
-            .and_then(|test| {
-                let then = self.branch(site, receiver, first, branch)?;
-                let otherwise = self.chain(site, receiver, rest, branch)?;
-                Ok((test, then, otherwise))
-            });
+        let test = match first.class {
+            Some(_) => self.instance_test(node, &receiver.temporary, first),
+            None => self.typeof_test(node, receiver, first.tag),
+        };
+        let built = test.and_then(|test| {
+            let then = self.branch(site, receiver, first, branch)?;
+            let otherwise = self.chain(site, receiver, rest, branch)?;
+            Ok((test, then, otherwise))
+        });
         self.leave();
         let (cond, then_, else_) = built?;
         let span = self.span(node)?;
@@ -2499,6 +2784,100 @@ impl<'l> Lowerer<'l, '_> {
         )
     }
 
+    /// `<temporary> instanceof <class>` at the current level, the read of
+    /// the temporary one below it: the test of `group`, of a class's
+    /// instances (`Reading::Class`), the contract's `InstanceOf` of the
+    /// class's instance type, whatever its type arguments, as `x
+    /// instanceof C` is (`classes`' `lower_instance_of`).
+    pub(super) fn instance_test(
+        &mut self,
+        node: Node,
+        receiver: &Temporary,
+        group: &Group<'l>,
+    ) -> Step<ExprId> {
+        let span = self.span(node)?;
+        let class = self.tested_class(node, group)?;
+        self.enter(node)?;
+        let value = self.read_temporary(span, receiver);
+        self.leave();
+        self.push_expr(
+            TypedExprKind::InstanceOf {
+                value: value?,
+                class,
+            },
+            span,
+            Type::Boolean,
+        )
+    }
+
+    /// The class the test of the class group `group` names: the instance
+    /// type of the class of its values, whatever its type arguments (each
+    /// `unknown`, which the run-time test does not read).
+    pub(super) fn tested_class(&mut self, node: Node, group: &Group<'l>) -> Step<Type> {
+        let (Some(instance), Some(entry)) = (group.types.first().copied(), group.class) else {
+            // A defence: a class's group holds its class's instances.
+            return Err(self.refuse_kind(node));
+        };
+        // (Of an intersection, its class's part: `this` of `this & { … }`.)
+        let Some(instance) = self.class_part(instance, entry) else {
+            return Err(self.refuse_kind(node));
+        };
+        let mut class = self.lower_type_at(instance, node)?;
+        let Type::ClassRef { mangled, args, .. } = &mut class else {
+            // A defence: a class's group holds its instances.
+            return Err(self.refuse_kind(node));
+        };
+        for argument in args.iter_mut() {
+            *argument = Type::Unknown;
+        }
+        self.externals.classes.insert(mangled.clone());
+        Ok(class)
+    }
+
+    /// The type the values of a group of a write's or a read's dispatch by
+    /// class are viewed as (`class_writes`, `branch`): of a class's group,
+    /// its instance; of the objects of no class, their union's type.
+    pub(super) fn class_group_view(&mut self, node: Node, group: &Group<'l>) -> Step<Type> {
+        // Of a class's group of instances at several instantiations (a
+        // generic class's, `C<number> | C<string>`, which `instanceof` does
+        // not tell apart), the one instance of the class they are viewed
+        // as (`generic_classes`' `class_view_of_instances`, I-362).
+        // Each value viewed as its class's part (`this` of `this & { … }`,
+        // I-371): the class's instance.
+        if let Some(entry) = group.class {
+            let mut parts = Vec::with_capacity(group.types.len());
+            for ty in &group.types {
+                let Some(part) = self.class_part(*ty, entry) else {
+                    // A defence: a class's group holds its class's instances.
+                    return Err(self.refuse_kind(node));
+                };
+                if !parts.contains(&part) {
+                    parts.push(part);
+                }
+            }
+            let view = match parts.as_slice() {
+                [one] => *one,
+                [first, ..] => {
+                    let symbol = self.checker.ty(*first).symbol;
+                    match self.class_view_of_instances(&parts, symbol) {
+                        Some(view) => view,
+                        // A defence: a class's group holds its instances.
+                        None => return Err(self.refuse_kind(node)),
+                    }
+                }
+                [] => return Err(self.refuse_kind(node)),
+            };
+            let lowered = self.lower_type_at(view, node)?;
+            // A defence: a class's instance lowers to its class.
+            if !matches!(lowered.peel(), Type::ClassRef { .. }) {
+                return Err(self.refuse_kind(node));
+            }
+            return Ok(lowered);
+        }
+        let union = self.checker.get_union_type(&group.types);
+        self.lower_type_at(union, node)
+    }
+
     /// The branch of `group` at the current level: `branch` on the
     /// temporary viewed as the group's values (a `Cast` with no check: the
     /// group's test proved it; a level below the branch, the temporary's
@@ -2522,10 +2901,7 @@ impl<'l> Lowerer<'l, '_> {
         // view, I-186) and the primitives that have no such member (whose
         // call is of `undefined`, I-184); the callee's read, only those
         // objects.
-        let field = matches!(
-            group.reading,
-            Reading::Field | Reading::ConstraintField { .. }
-        );
+        let field = group.reading.reads_field();
         let absent = matches!(group.reading, Reading::Absent);
         let needs_view = match site.used {
             // A primitive that has no such property gives `undefined` and
@@ -2715,6 +3091,11 @@ impl<'l> Lowerer<'l, '_> {
     /// The type the values of `group` are viewed as, before a part's view
     /// ([`Self::viewed_type`]).
     fn group_view(&mut self, node: Node, receiver: &HeldReceiver, group: &Group<'l>) -> Step<Type> {
+        // Instances of one class at several instantiations (I-362): the
+        // class's one view of them (`class_group_view`).
+        if group.class.is_some() && receiver.bound_view.is_none() {
+            return self.class_group_view(node, group);
+        }
         if receiver
             .checker_ty
             .is_some_and(|ty| group.types.as_slice() == [ty])
@@ -2859,6 +3240,13 @@ enum GroupCall<'l> {
 /// The groups of a receiver's values for a member, in tag order.
 pub(super) struct Groups<'l>(Vec<Group<'l>>);
 
+impl<'l> Groups<'l> {
+    /// The groups `groups`, in the order of their tests.
+    pub(super) fn of(groups: Vec<Group<'l>>) -> Self {
+        Self(groups)
+    }
+}
+
 /// The state of the dispatches of one script.
 #[derive(Default)]
 pub(super) struct DispatchState {
@@ -2881,6 +3269,10 @@ pub(super) struct DispatchState {
     /// The receiver to view as a class every value of it is an instance
     /// of, and the class's instance type (`view_as_class`, `classes`).
     class: Option<(Node, TypeId)>,
+    /// The narrowed `this` a dispatch of a member its class does not
+    /// declare holds (`narrowed_this`), which `receivers`' `lower_this`
+    /// lowers as its class's instance.
+    pub(super) narrowed_this: Option<Node>,
 }
 
 /// A temporary of a dispatch: a `Const` of a `#` name (its receiver, its

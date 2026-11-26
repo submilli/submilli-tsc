@@ -719,6 +719,19 @@ fn expr(typed_ast: &mut TypedAst, kind: TypedExprKind, ty: Type) -> ExprId {
     bare_expr(typed_ast, kind, ty)
 }
 
+/// The runtime test and the shape the lowering records for `ty`.
+fn record_type(typed_ast: &mut TypedAst, ty: &Type) {
+    typed_ast
+        .runtime_type_tests
+        .entry(ty.peel().clone())
+        .or_insert_with(|| FieldNarrowingTest::Shape(ty.peel().clone()));
+    if let Some(shape) = submilli_front_end::Shape::from_type(ty)
+        && !typed_ast.shapes.contains(&shape)
+    {
+        typed_ast.shapes.push(shape);
+    }
+}
+
 /// An expression of `kind` and `ty`, and nothing recorded for its type.
 fn bare_expr(typed_ast: &mut TypedAst, kind: TypedExprKind, ty: Type) -> ExprId {
     typed_ast
@@ -13188,4 +13201,322 @@ fn a_redeclared_statics_view_takes_a_literal_and_a_subclasss_instance() {
             "{source}"
         );
     }
+}
+
+/// A dispatch by class of a read (`f`), a write by class as a value
+/// (`f`'s `u.x = 5`), an assignment pattern's target written by class (a
+/// statement the pattern's walk reaches, `g`), and a write beside the
+/// objects of no class (`h`) (INT-065).
+const CLASS_DISPATCH: &str = "class A {\n  x: number = 1;\n  a = 0;\n}\nclass B {\n  x: number = 2;\n  b = 0;\n}\nclass P {\n  y: number = 1;\n  p = 0;\n}\nclass Q {\n  y: number = 2;\n  q = 0;\n}\nclass E {\n  k: string = \"e\";\n}\nfunction f(u: A | B): number {\n  const r = u.x;\n  return r + (u.x = 5);\n}\nfunction g(v: P | Q): void {\n  [v.y] = [3];\n  ({ y: v.y } = { y: 4 });\n}\nfunction h(r: E | { k: string }): void {\n  r.k = \"w\";\n}\nfunction main(): number {\n  return 0;\n}\n";
+
+/// The `instanceof` test of the class `class` in `typed_ast`, the first.
+fn class_test(typed_ast: &TypedAst, class: &str) -> ExprId {
+    expression_ids(
+        typed_ast,
+        |e| matches!(&e.kind, TypedExprKind::InstanceOf { class: Type::ClassRef { name, .. }, .. } if name == class),
+    )[0]
+}
+
+/// The views with no check of a held value as the class `class`.
+fn class_casts(typed_ast: &TypedAst, class: &str) -> Vec<ExprId> {
+    expression_ids(
+        typed_ast,
+        |e| matches!(&e.kind, TypedExprKind::Cast { target_ty: Type::ClassRef { name, .. }, check: None, .. } if name == class),
+    )
+}
+
+/// The class instance type `ty`'s view, renamed to `to` (its mangled name
+/// too), keeping the package.
+fn renamed_class(ty: &Type, to: &str) -> Type {
+    match ty {
+        Type::ClassRef { package, args, .. } => Type::ClassRef {
+            mangled: name(to),
+            package: package.clone(),
+            name: to.to_string(),
+            args: args.clone(),
+        },
+        other => other.clone(),
+    }
+}
+
+#[test]
+fn the_validators_guards_of_the_dispatch_by_class_hold() {
+    let (typed_ast, externals) = lowered_tree(CLASS_DISPATCH);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    const UNPROVEN: &str = "a cast that is no view of a class's instance its test proved";
+    // Each test of `A` (the read's, the write's) names `B` instead: the
+    // view of `A` its branch reads has no test that proves it.
+    for index in 0..2 {
+        assert_eq!(
+            defect_after(CLASS_DISPATCH, |t| {
+                let tests = expression_ids(
+                    t,
+                    |e| matches!(&e.kind, TypedExprKind::InstanceOf { class: Type::ClassRef { name, .. }, .. } if name == "A"),
+                );
+                let id = tests[index];
+                if let TypedExprKind::InstanceOf { class, .. } =
+                    &mut t.try_expr_mut(id).unwrap().kind
+                {
+                    *class = renamed_class(class, "B");
+                }
+            }),
+            UNPROVEN,
+            "test {index}"
+        );
+    }
+    // A view of `A` with a check, or of another type than its target's.
+    assert_eq!(
+        defect_after(CLASS_DISPATCH, |t| {
+            let id = class_casts(t, "A")[0];
+            if let TypedExprKind::Cast {
+                check, target_ty, ..
+            } = &mut t.try_expr_mut(id).unwrap().kind
+            {
+                *check = Some(Box::new(target_ty.clone()));
+            }
+        }),
+        UNPROVEN
+    );
+    assert_eq!(
+        defect_after(CLASS_DISPATCH, |t| {
+            let id = class_casts(t, "A")[0];
+            let cast = t.try_expr_mut(id).unwrap();
+            cast.ty = renamed_class(&cast.ty, "B");
+        }),
+        UNPROVEN
+    );
+    // The last group's view, which the tests before it prove by excluding
+    // the rest, made a view of a class they excluded.
+    assert_eq!(
+        defect_after(CLASS_DISPATCH, |t| {
+            let id = class_casts(t, "B")[0];
+            let cast = t.try_expr_mut(id).unwrap();
+            if let TypedExprKind::Cast { target_ty, .. } = &mut cast.kind {
+                *target_ty = renamed_class(target_ty, "A");
+                cast.ty = target_ty.clone();
+            }
+        }),
+        UNPROVEN
+    );
+    // The assignment pattern's write by class (a statement of its walk):
+    // its test of `P` made a test of `Q`.
+    assert_eq!(
+        defect_after(CLASS_DISPATCH, |t| {
+            let id = class_test(t, "P");
+            if let TypedExprKind::InstanceOf { class, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+                *class = renamed_class(class, "Q");
+            }
+        }),
+        UNPROVEN
+    );
+    // Under the test of `E`, its view made one of the objects of no class
+    // (`h`'s): a test that proved a class's instance admits no such view.
+    assert_eq!(
+        defect_after(CLASS_DISPATCH, |t| {
+            let id = class_casts(t, "E")[0];
+            let TypedExprKind::Cast { value, .. } = t.try_expr(id).unwrap().kind else {
+                panic!("a view");
+            };
+            let Type::Union(members) = t.try_expr(value).unwrap().ty.clone() else {
+                panic!("a union");
+            };
+            let object = members
+                .into_iter()
+                .find(|member| matches!(member, Type::Object { .. }))
+                .unwrap();
+            let cast = t.try_expr_mut(id).unwrap();
+            if let TypedExprKind::Cast { target_ty, .. } = &mut cast.kind {
+                *target_ty = object.clone();
+            }
+            cast.ty = object;
+        }),
+        "a cast that is no view of a held receiver"
+    );
+    // `f`'s read's held union made `(A & P) | B`, and the view under the
+    // test of `A` made one of `A & P`: a view of several class parts is
+    // proven part by part, and nothing proves the `P` (review round 4).
+    // (The field read through it, by name, as an intersection's is.)
+    let forged = |t: &mut TypedAst| {
+        let view = class_casts(t, "A")[0];
+        let TypedExprKind::Cast {
+            value, target_ty, ..
+        } = t.try_expr(view).unwrap().kind.clone()
+        else {
+            panic!("a view");
+        };
+        let TypedExprKind::LocalRef { ident, .. } = &t.try_expr(value).unwrap().kind else {
+            panic!("a held receiver");
+        };
+        let held = ident.name.clone();
+        let Type::Union(members) = t.try_expr(value).unwrap().ty.clone() else {
+            panic!("a union");
+        };
+        let both = Type::Intersection(vec![target_ty.clone(), renamed_class(&target_ty, "P")]);
+        let union = Type::Union(
+            members
+                .into_iter()
+                .map(|member| {
+                    if member == target_ty {
+                        both.clone()
+                    } else {
+                        member
+                    }
+                })
+                .collect(),
+        );
+        record_type(t, &both);
+        record_type(t, &union);
+        for id in expression_ids(
+            t,
+            |e| matches!(&e.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == held),
+        ) {
+            t.try_expr_mut(id).unwrap().ty = union.clone();
+        }
+        for id in statement_ids(
+            t,
+            |s| matches!(s, TypedStmtKind::Const { name, .. } if name.name == held),
+        ) {
+            if let TypedStmtKind::Const { ty, .. } = &mut t.try_stmt_mut(id).unwrap().kind {
+                *ty = union.clone();
+            }
+        }
+        let cast = t.try_expr_mut(view).unwrap();
+        if let TypedExprKind::Cast { target_ty, .. } = &mut cast.kind {
+            *target_ty = both.clone();
+        }
+        cast.ty = both;
+    };
+    let (mut tree, mut externals) = lowered_tree(CLASS_DISPATCH);
+    forged(&mut tree);
+    externals.fields.insert("x".to_string());
+    assert_eq!(
+        defect_with(&tree, &externals),
+        "a cast that is no view of a held receiver"
+    );
+    // A write's chain whose condition is no test of a class: it writes
+    // nothing a held write knows (as a value, `f`'s; an assignment
+    // pattern's, held), or its views of the held receiver are proven by
+    // nothing (where the walk reaches it as a statement).
+    let writes_of = |class: &str| {
+        let (t, _) = lowered_tree(CLASS_DISPATCH);
+        let tests = expression_ids(
+            &t,
+            |e| matches!(&e.kind, TypedExprKind::InstanceOf { class: Type::ClassRef { name, .. }, .. } if name == class),
+        );
+        statement_ids(
+            &t,
+            |s| matches!(s, TypedStmtKind::If { condition, .. } if tests.contains(condition)),
+        )
+    };
+    for class in ["A", "P", "E"] {
+        let ifs = writes_of(class);
+        assert!(!ifs.is_empty(), "{class}");
+        for at in ifs {
+            let defect = defect_after(CLASS_DISPATCH, |t| {
+                let truth = expr(t, TypedExprKind::Boolean(true), Type::Boolean);
+                if let TypedStmtKind::If { condition, .. } = &mut t.try_stmt_mut(at).unwrap().kind {
+                    *condition = truth;
+                }
+            });
+            assert!(
+                [
+                    "an assignment used as a value writes nothing",
+                    "a cast that is no view through a bound",
+                ]
+                .contains(&defect.as_str()),
+                "{class}: {defect}"
+            );
+        }
+    }
+}
+
+/// A dispatch by class over a generic class's instance beside another
+/// class's (`f`), and over a refined `this` beside an unrelated class (`P`'s
+/// `c`, I-371) (INT-065, review round 1).
+const CLASS_DISPATCH_VIEWS: &str = "class G<T> {\n  constructor(public v: T) {}\n}\nclass D {\n  v: number = 1;\n}\nfunction f(u: G<number> | D): number {\n  return u.v === 1 ? 1 : 0;\n}\nclass P {\n  v = 1;\n  c(o: (this & { extra?: number }) | Q): number {\n    return o.v;\n  }\n}\nclass Q {\n  v = 2;\n}\nfunction main(): number {\n  return 0;\n}\n";
+
+#[test]
+fn the_validators_class_views_read_type_arguments_and_refinements() {
+    let (typed_ast, externals) = lowered_tree(CLASS_DISPATCH_VIEWS);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    // The view of `G<number>` made one of `G<string>`: the held value's
+    // instance holds no such argument.
+    assert_eq!(
+        defect_after(CLASS_DISPATCH_VIEWS, |t| {
+            let id = class_casts(t, "G")[0];
+            let cast = t.try_expr_mut(id).unwrap();
+            if let TypedExprKind::Cast {
+                target_ty: Type::ClassRef { args, .. },
+                ..
+            } = &mut cast.kind
+            {
+                args[0] = Type::String;
+            }
+            if let Type::ClassRef { args, .. } = &mut cast.ty {
+                args[0] = Type::String;
+            }
+            let ty = cast.ty.clone();
+            record_type(t, &ty);
+        }),
+        "a cast that is no view of a class's instance its test proved"
+    );
+    // The view under the test of `Q` made one of the held union's refined
+    // `this`: a view of a class's refinement is held to the tests as a
+    // class's view is (the test proves a `Q`, not a `P`).
+    assert_eq!(
+        defect_after(CLASS_DISPATCH_VIEWS, |t| {
+            let id = class_casts(t, "Q")[0];
+            let TypedExprKind::Cast { value, .. } = t.try_expr(id).unwrap().kind else {
+                panic!("a view");
+            };
+            let Type::Union(members) = t.try_expr(value).unwrap().ty.clone() else {
+                panic!("a union");
+            };
+            let refined = members
+                .into_iter()
+                .find(|member| matches!(member, Type::Refined { .. }))
+                .unwrap();
+            let cast = t.try_expr_mut(id).unwrap();
+            if let TypedExprKind::Cast { target_ty, .. } = &mut cast.kind {
+                *target_ty = refined.clone();
+            }
+            cast.ty = refined;
+        }),
+        "a cast that is no view of a held receiver"
+    );
+}
+
+/// A dispatch by class whose held union holds an intersection of two
+/// classes' instances (`f`), which the contract writes as an intersection
+/// (INT-065, review round 2).
+const CLASS_DISPATCH_PARTS: &str = "class A {\n  x = 1;\n}\nclass C {\n  c = 0;\n}\nclass B {\n  x = 2;\n}\nfunction f(u: (A & C) | B): number {\n  return u.x;\n}\nfunction main(): number {\n  return 0;\n}\n";
+
+#[test]
+fn the_validators_class_views_read_an_intersection_s_class_parts() {
+    let (typed_ast, externals) = lowered_tree(CLASS_DISPATCH_PARTS);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    // The tree is valid only as the intersection's class parts tell: its
+    // member is an `A` (excluded by a failed test of `A`, or proven by
+    // one). The test made one of another class: the view under it is
+    // proven by nothing.
+    let tested = expression_ids(&typed_ast, |e| {
+        matches!(e.kind, TypedExprKind::InstanceOf { .. })
+    });
+    assert_eq!(tested.len(), 1);
+    let defect = defect_after(CLASS_DISPATCH_PARTS, |t| {
+        if let TypedExprKind::InstanceOf { class, .. } =
+            &mut t.try_expr_mut(tested[0]).unwrap().kind
+        {
+            let to = if matches!(class, Type::ClassRef { name, .. } if name == "B") {
+                "C"
+            } else {
+                "B"
+            };
+            *class = renamed_class(class, to);
+        }
+    });
+    assert_eq!(
+        defect,
+        "a cast that is no view of a class's instance its test proved"
+    );
 }

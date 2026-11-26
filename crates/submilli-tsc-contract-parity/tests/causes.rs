@@ -109,7 +109,12 @@ const NAMED: &[(&str, &[&str])] = &[
     // INT-024's defaults script, whose false branch no read of the script
     // narrows; and the class's method `isNamed` of INT-067's narrowed
     // `this` script, a `this is Named` guard whose body tests the member's
-    // name, which tells the truth for each instance it is given.)
+    // name, which tells the truth for each instance it is given; and
+    // `isGreeter` of INT-065's narrowed `this` scripts, which tells the
+    // truth (`this instanceof D`) in the one and returns true for every
+    // instance in the other, whose call of the member the instance lacks
+    // throws JavaScript's `TypeError`, and whose false branch no read of
+    // either narrows.)
     (
         "guard-false-branch",
         &[
@@ -123,6 +128,8 @@ const NAMED: &[(&str, &[&str])] = &[
             "546_narrowing_to_interfaces.ts",
             "581_class_defaults_guards_and_handlers.ts",
             "617_class_narrowed_this_forms.ts",
+            "642_narrowed_this_members.ts",
+            "644_narrowed_this_throws.ts",
         ],
     ),
     // (Its read after `delete o["a"]` is converted by `String(…)`, which

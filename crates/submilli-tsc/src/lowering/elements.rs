@@ -64,6 +64,10 @@ pub(super) enum WriteRoute<'l> {
     /// its name (`c[k] = v`, `k: "x" | "y"`): `class_keys`', of a value
     /// held (`member_writes`).
     ByClassKey(super::class_keys::ClassKeyNames<'l>),
+    /// The store the class of the receiver's value chooses (`u.x = v` of
+    /// an `A | B` that declare `x` apart): `class_writes`', of a value
+    /// held (`member_writes`).
+    ByClass(super::class_writes::ClassWrite<'l>),
 }
 
 /// What an assignment to a field or an element writes.
@@ -326,6 +330,15 @@ impl<'l> Lowerer<'l, '_> {
             && let Some((name, key)) = self.member_key(node)?
         {
             let left = node.expression(ast);
+            // A member of a `this` narrowed to no subclass that its class
+            // does not declare, by a literal key (`this["z"]`), as by name
+            // (`narrowed_this`, INT-065).
+            if key.is_none()
+                && let Some(groups) =
+                    self.narrowed_this_groups(node, left, &name.name, super::dispatch::Use::Read)?
+            {
+                return self.read_narrowed_this(node, left, name, groups);
+            }
             // A member of a class named by a key of one literal (`c["x"]`),
             // read as its property access is (`classes`); the key runs
             // after the receiver where it is no literal.
@@ -985,6 +998,9 @@ impl<'l> Lowerer<'l, '_> {
             && let Some(names) = self.class_key_names(node)?
         {
             return Ok(WriteRoute::ByClassKey(names));
+        }
+        if let Some(write) = self.class_write(node)? {
+            return Ok(WriteRoute::ByClass(write));
         }
         self.lower_written_store(node).map(WriteRoute::Store)
     }

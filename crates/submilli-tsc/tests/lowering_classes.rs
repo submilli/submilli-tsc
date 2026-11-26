@@ -337,7 +337,7 @@ fn a_static_field_is_written_as_its_global_and_a_this_type_is_the_class() {
 
 /// What this part does not lower, each a program, the text its refusal is
 /// at and the construct it names, by owner.
-const REFUSED: [(&str, &str, &str); 34] = [
+const REFUSED: [(&str, &str, &str); 32] = [
     // The operator's decisions (D-430): an abstract property (CD-023), an
     // own property over the prototype's member (CD-022) and `super`'s
     // accessor (CD-021), INT-070's after the re-pin that brings their
@@ -455,21 +455,13 @@ const REFUSED: [(&str, &str, &str); 34] = [
         "@dec",
         "a decorator",
     ),
-    // INT-065.
+    // INT-071, once the operator decides CD-027 to CD-029 (D-443). (A
+    // member of a union of classes' instances, or of one beside other
+    // values, lowers since INT-065: `lowering_class_dispatch.rs`.)
     (
         "class C {\n  #x: number = 1;\n}\nfunction main(): number { return 0; }",
         "#x",
         "the private name `#x` of the class `C`",
-    ),
-    (
-        "class A {\n  m(): number {\n    return 1;\n  }\n}\nclass B {\n  m(): number {\n    return 2;\n  }\n}\nfunction f(u: A | B): number {\n  return u.m();\n}\nfunction main(): number { return 0; }",
-        "u.m",
-        "the member `u.m` of a value that may be an instance of one of several classes",
-    ),
-    (
-        "class E {\n  kind: \"e\" = \"e\";\n}\nfunction f(r: E | { kind: \"ok\" }): string {\n  return r.kind;\n}\nfunction main(): number { return 0; }",
-        "r.kind",
-        "the member `r.kind` of a value that may be a class's instance or another value",
     ),
     (
         "class C {\n  x: number = 1;\n  constructor() {\n    return { x: 2 };\n  }\n}\nfunction main(): number { return new C().x; }",
@@ -829,7 +821,7 @@ fn a_documentation_comment_of_a_member_is_refused() {
 
 #[test]
 fn a_base_classs_member_read_through_a_refused_subclass_is_rooted_at_its_refusal() {
-    // `E` and `B` are refused (a private name, INT-065): the members
+    // `E` and `B` are refused (a private name, INT-071): the members
     // their bases declare, read through their instances, add no error.
     for (source, at) in [
         (

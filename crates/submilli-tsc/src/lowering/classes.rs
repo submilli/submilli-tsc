@@ -57,7 +57,7 @@
 //! What a class does not lower is refused with its owner: at the class,
 //! a decorator (row `decorators`, PRF-001); at
 //! a member, a `#private` name and an auto-accessor, whose storage is a
-//! private name (INT-065: no form of the contract hides a member from the
+//! private name (INT-071: no form of the contract hides a member from the
 //! object's keys), the overloads of a method
 //! or of the constructor (row `overloads`, EXT-001), an index signature
 //! (CD-024, rejected for now, D-430: EXT-001, with the operator's repair),
@@ -1621,7 +1621,7 @@ impl Lowerer<'_, '_> {
 
     /// The refusal of `return` of a value in a constructor (`node`), which
     /// in JavaScript makes the `new` give that value instead of the
-    /// instance: the contract's constructor gives its instance (INT-065).
+    /// instance: the contract's constructor gives its instance (INT-071).
     pub(super) fn refuse_constructor_return(&mut self, node: Node) -> Stop {
         let class = self
             .class_context
@@ -1908,11 +1908,12 @@ fn unlabeled_intersection(ty: &Type) -> Option<&[Type]> {
 
 /// How a value that is no one class's instance may hold one
 /// (`Lowerer::may_hold_class_instance`).
-enum Holding {
+pub(super) enum Holding {
     None,
-    /// A union of instances of several classes (INT-065).
+    /// A union of instances of several classes: decided by the value's
+    /// class (`dispatch`'s `Reading::Class`, INT-065).
     Classes,
-    /// A union of a class's instance with other values (INT-065).
+    /// A union of a class's instance with other values: decided so too.
     Mixed,
     /// An intersection with a class's instance (one of the class that
     /// declares the member is viewed, `view_class_receiver`).
@@ -2039,7 +2040,7 @@ impl<'l> Lowerer<'l, '_> {
     /// of a class of the global scope that extends it: the checker's
     /// apparent type of the value is that class's (no union, no other
     /// type that holds the member).
-    fn is_class_instance(&mut self, receiver: Node, owner: &TypeSymbol) -> bool {
+    pub(super) fn is_class_instance(&mut self, receiver: Node, owner: &TypeSymbol) -> bool {
         let receiver = super::expressions::skip_parentheses(self.ast, receiver);
         let Some(ty) = self.expression_facts(receiver).map(|facts| facts.ty) else {
             return false;
@@ -2337,9 +2338,7 @@ impl<'l> Lowerer<'l, '_> {
                     );
                     return Err(self.refuse(node, &construct));
                 }
-                let construct =
-                    format!("the method `{method}` of the class `{class}` read as a value");
-                Err(self.refuse_with_note(node, &construct, unbound_method_note()))
+                Err(self.refuse_class_method_value(node, &class, method))
             }
             // A static accessor's property is its getter's call (a
             // property of no getter, which JavaScript reads `undefined`
@@ -2411,6 +2410,19 @@ impl<'l> Lowerer<'l, '_> {
                 ))
             }
         }
+    }
+
+    /// The refusal of the method `method` of the class `class` read as a
+    /// value at `node`: JavaScript's unbound method, with the repair (D-433:
+    /// as CD-020 (a), rejected for now, D-358; owner EXT-001).
+    pub(super) fn refuse_class_method_value(
+        &mut self,
+        node: Node,
+        class: &str,
+        method: &str,
+    ) -> Stop {
+        let construct = format!("the method `{method}` of the class `{class}` read as a value");
+        self.refuse_with_note(node, &construct, unbound_method_note())
     }
 
     /// How many arguments the call `node` (in parentheses too) is the callee
@@ -2492,6 +2504,13 @@ impl<'l> Lowerer<'l, '_> {
         else {
             return false;
         };
+        // Of a value that holds instances of several classes, each of which
+        // has the method on its prototype (`dispatch`'s `Reading::Class`).
+        if matches!(member.kind, ClassMemberKind::Method(..))
+            && self.every_class_has_the_method(node)
+        {
+            return true;
+        }
         let sig = match member.kind {
             ClassMemberKind::Method(_, sig) => sig,
             // A static method of a script's class has a body (a bodyless
@@ -2520,6 +2539,59 @@ impl<'l> Lowerer<'l, '_> {
         let tested = node.question_dot_token(ast).is_some();
         (of_script || !sig.optional)
             && self.holds_instances_of(node.expression(ast), member.owner, tested)
+    }
+
+    /// Whether every value of the receiver of the member access `node`
+    /// (past its `?.`, the values it lets pass) is an instance of a class
+    /// that has the member as a method on its prototype: one of the
+    /// script's (a bodyless optional method is a field, `undefined`), or a
+    /// required one of the global scope's; and the values are instances of
+    /// several classes (one class's is [`Self::is_class_method`]'s route).
+    fn every_class_has_the_method(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        let left = super::expressions::skip_parentheses(ast, node.expression(ast));
+        let name = match node.kind(ast) {
+            SyntaxKind::PropertyAccessExpression => {
+                crate::sources::text_of(node.name(ast).text(ast))
+            }
+            _ => match self.member_key(node) {
+                Ok(Some((name, _))) => name.name,
+                _ => return false,
+            },
+        };
+        let Some(ty) = self.expression_facts(left).map(|facts| facts.ty) else {
+            return false;
+        };
+        let ty = if node.question_dot_token(ast).is_some() {
+            self.checker.get_non_nullable_type(ty)
+        } else {
+            ty
+        };
+        let values = self.values_of(ty);
+        if values.len() < 2 {
+            return false;
+        }
+        let mut classes = Vec::with_capacity(values.len());
+        for (value, _) in values {
+            let Some((class, member)) = self.class_reading(value, &name) else {
+                return false;
+            };
+            let ClassMemberKind::Method(_, sig) = member.kind else {
+                return false;
+            };
+            let of_script = self
+                .library
+                .script()
+                .and_then(|script| script.of_entry(member.owner))
+                .is_some();
+            if !of_script && sig.optional {
+                return false;
+            }
+            if !classes.contains(&class.mangled_name) {
+                classes.push(class.mangled_name.clone());
+            }
+        }
+        classes.len() > 1
     }
 
     /// Whether every value of `left` is an instance of the class `owner`
@@ -2621,10 +2693,13 @@ impl<'l> Lowerer<'l, '_> {
     /// method of an instance of the class, a static named through the
     /// class. `None` where `left` holds no class's instance (an object type
     /// a spread of an instance gave, whose property is declared by the
-    /// class): the member is the value's own. A member of a value that
-    /// holds a class's instances among other values, which `instanceof`
-    /// tells apart (INT-065), and a static through a value that holds the
-    /// class (row `class-values`, EXT-001) are refused.
+    /// class): the member is the value's own; and where `left` holds
+    /// instances of several classes, or a class's beside other values, that
+    /// no one class's view reads: the value decides it, each class's
+    /// instances told apart by `instanceof` (`dispatch`'s `Reading::Class`,
+    /// `class_writes`, INT-065). A member of an intersection with a class's
+    /// instance that no part's view reads, and a static through a value that
+    /// holds the class (row `class-values`, EXT-001), are refused.
     pub(super) fn class_member_at(
         &mut self,
         node: Node,
@@ -2678,15 +2753,13 @@ impl<'l> Lowerer<'l, '_> {
                 if let Some(common) = self.common_declaring_class(node, left, member)? {
                     return Ok(Some(common));
                 }
+                // A union of instances of classes that declare it apart, or
+                // of a class's instances beside other values: decided by
+                // the value, each class's instances told apart by
+                // `instanceof` (`dispatch`'s `Reading::Class`, INT-065).
                 let text = self.source_text(node);
                 let construct = match self.may_hold_class_instance(left) {
-                    Holding::None => return Ok(None),
-                    Holding::Classes => format!(
-                        "the member `{text}` of a value that may be an instance of one of several classes"
-                    ),
-                    Holding::Mixed => format!(
-                        "the member `{text}` of a value that may be a class's instance or another value"
-                    ),
+                    Holding::None | Holding::Classes | Holding::Mixed => return Ok(None),
                     Holding::Intersection => {
                         format!("the member `{text}` of an intersection with a class's instance")
                     }
@@ -2742,8 +2815,8 @@ impl<'l> Lowerer<'l, '_> {
     /// extends, with `left` viewed as that class's instance (an upcast,
     /// [`Lowerer::view_as_class`]); `None` where there is no such class
     /// (`left` is no union of class instances, or of classes of no common
-    /// declaring class: INT-065).
-    fn common_declaring_class(
+    /// declaring class, which the value decides: INT-065).
+    pub(super) fn common_declaring_class(
         &mut self,
         access: Node,
         left: Node,
@@ -2789,7 +2862,8 @@ impl<'l> Lowerer<'l, '_> {
             let declared = if is_method {
                 // (Called with more arguments than that class's method
                 // takes, an override's own parameters: the call is of the
-                // overrides, which no one method's call expresses, INT-065.)
+                // overrides, which no one method's call expresses: decided
+                // by the value's class, INT-065.)
                 let arguments = self.argument_count_of_call(access);
                 methods
                     .get_key_value(name)
@@ -2980,7 +3054,7 @@ impl<'l> Lowerer<'l, '_> {
     /// Notes the chain of the class of the global scope whose instance
     /// `ty` is, for the validator (`inheritance`'s `note_global_chain`); a
     /// class of the script's chain is the tree's.
-    fn note_global_class_of(&mut self, ty: crate::prelude::TypeId) {
+    pub(super) fn note_global_class_of(&mut self, ty: crate::prelude::TypeId) {
         let symbol = self.checker.ty(ty).symbol;
         if symbol.is_nil() {
             return;
@@ -3007,6 +3081,57 @@ impl<'l> Lowerer<'l, '_> {
         ty: crate::prelude::TypeId,
         owner: &TypeSymbol,
     ) -> bool {
+        // (Of an intersection, any of its classes' parts: a value of it is
+        // a value of each.)
+        self.instance_class_entries(ty)
+            .into_iter()
+            .any(|class| self.entry_extends(class, owner))
+    }
+
+    /// The entry of the class (of the script or of the global scope) whose
+    /// instance `ty` is: the type's symbol is a class's (a class's `this`
+    /// type's is its class's), or `ty` is an intersection with such a type
+    /// (`this & { extra?: number }`, I-371: a value of it is a value of each
+    /// part). `None` for any other type, and for a class of the script that
+    /// was refused.
+    pub(super) fn instance_class_entry(
+        &mut self,
+        ty: crate::prelude::TypeId,
+    ) -> Option<&'l TypeSymbol> {
+        self.instance_class_entries(ty).into_iter().next()
+    }
+
+    /// The entries of the classes whose instance `ty` is: its class's, or
+    /// of an intersection each class's part's, where the contract writes it
+    /// as a class's instance (`dispatch`'s `lowers_to_class_instance`: an
+    /// intersection it writes as one object type holds the class's members
+    /// as its own fields, and is no class's instance to the tree). The one
+    /// criterion of the class routes (`is_instance_extending`) and of the
+    /// dispatch by class (`class_reading`).
+    pub(super) fn instance_class_entries(
+        &mut self,
+        ty: crate::prelude::TypeId,
+    ) -> Vec<&'l TypeSymbol> {
+        if let crate::prelude::TypeData::Intersection(intersection) = &self.checker.ty(ty).data {
+            let parts = intersection.union_or_intersection.types.to_vec();
+            if !self.lowers_to_class_instance(ty) {
+                return Vec::new();
+            }
+            return parts
+                .into_iter()
+                .filter_map(|part| self.instance_class_entry_of_symbol(part))
+                .collect();
+        }
+        self.instance_class_entry_of_symbol(ty)
+            .into_iter()
+            .collect()
+    }
+
+    /// [`Self::instance_class_entry`] of a type that is no intersection.
+    fn instance_class_entry_of_symbol(
+        &mut self,
+        ty: crate::prelude::TypeId,
+    ) -> Option<&'l TypeSymbol> {
         let symbol = self.checker.ty(ty).symbol;
         if symbol.is_nil()
             || !self
@@ -3015,13 +3140,36 @@ impl<'l> Lowerer<'l, '_> {
                 .flags
                 .intersects(crate::prelude::SymbolFlags::CLASS)
         {
-            return false;
+            return None;
         }
-        let super::declared::TypeDeclaration::Declared(class, _) = self.type_declaration(symbol)
-        else {
-            return false;
-        };
-        self.entry_extends(class, owner)
+        match self.type_declaration(symbol) {
+            super::declared::TypeDeclaration::Declared(class, _) => Some(class),
+            _ => None,
+        }
+    }
+
+    /// How many classes the class `class` extends, up its `extends` chain
+    /// (each class once): a subclass is deeper than each of its bases.
+    pub(super) fn class_depth(&mut self, mut class: &'l TypeSymbol) -> usize {
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut depth = 0usize;
+        while let TypeKind::Class {
+            extends: Some(extends),
+            ..
+        } = &class.kind
+        {
+            if !seen.insert(&class.mangled_name) {
+                break;
+            }
+            match self.library.type_by_mangled(&extends.parent) {
+                Some((parent, _)) => {
+                    class = parent;
+                    depth = depth.saturating_add(1);
+                }
+                None => break,
+            }
+        }
+        depth
     }
 
     /// Whether the class `class` is `owner` or extends it, up its
@@ -3052,7 +3200,7 @@ impl<'l> Lowerer<'l, '_> {
     /// How a value of the checker's type of `left` may be an instance of a
     /// class: a part of its apparent type's union (or the type itself), or
     /// a part of its intersection, is one.
-    fn may_hold_class_instance(&mut self, left: Node) -> Holding {
+    pub(super) fn may_hold_class_instance(&mut self, left: Node) -> Holding {
         let left = super::expressions::skip_parentheses(self.ast, left);
         let Some(ty) = self.expression_facts(left).map(|facts| facts.ty) else {
             return Holding::None;
@@ -3275,7 +3423,7 @@ impl Lowerer<'_, '_> {
     /// The value runs first; the class is named, with no effect. Any
     /// other right operand (a value that is no class, `Map`'s constructor
     /// of the global scope, a function) needs the run-time test of a
-    /// value's interface (INT-065, I-067).
+    /// value's interface (INT-071, I-067).
     pub(super) fn lower_instance_of(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let right = super::expressions::skip_parentheses(ast, node.right(ast));

@@ -216,6 +216,9 @@ impl<'l> Lowerer<'l, '_> {
             WriteRoute::ByClassKey(names) => {
                 self.write_by_class_key(target, &names, assigned, span, stmts)
             }
+            WriteRoute::ByClass(write) => {
+                self.write_by_class(target, &write, assigned, span, stmts)
+            }
             WriteRoute::Store(Written::Static(written)) => {
                 let statement = self.write_static(target, written, assigned, span)?;
                 stmts.push(statement);

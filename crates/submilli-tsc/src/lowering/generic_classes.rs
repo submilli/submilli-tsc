@@ -180,6 +180,54 @@ impl Lowerer<'_, '_> {
         assignable.then_some(view)
     }
 
+    /// The instance of the class `class` (a symbol) that a group of values
+    /// of its instances `parts`, which `instanceof` does not tell apart, is
+    /// viewed as by a dispatch by class (`dispatch`'s `Reading::Class`,
+    /// INT-065): [`Self::class_view_of_parts`], or where the checker proves
+    /// no part assignable to the instance of the union of their type
+    /// arguments (a parameter read in a contravariant place, I-362), that
+    /// instance all the same. TypeScript checks a call of the union's
+    /// member against every part (an argument against the intersection of
+    /// the parts' parameters) and types a read as the union of the parts':
+    /// the view reads the value each part holds. A write's value it checks
+    /// against the union of the parts' properties, which row
+    /// `union-member-write` (O-25) rejects; the view writes what JavaScript
+    /// writes. `None` where the parts are no instances of it (a
+    /// defence).
+    pub(super) fn class_view_of_instances(
+        &mut self,
+        parts: &[TypeId],
+        class: SymbolId,
+    ) -> Option<TypeId> {
+        if let Some(view) = self.class_view_of_parts(parts, class) {
+            return Some(view);
+        }
+        let declared = self.checker.get_declared_type_of_symbol(class);
+        let count = self
+            .checker
+            .ty(declared)
+            .data
+            .as_interface_type()?
+            .type_parameters()
+            .len();
+        if count == 0 {
+            return None;
+        }
+        let mut instances = Vec::with_capacity(parts.len());
+        for part in parts {
+            instances.push(self.instance_of_class(*part, declared)?);
+        }
+        let mut arguments = Vec::with_capacity(count);
+        for position in 0..count {
+            let mut at = Vec::with_capacity(instances.len());
+            for instance in &instances {
+                at.push(*self.checker.type_arguments_of(*instance).get(position)?);
+            }
+            arguments.push(self.checker.get_union_type_exported(&at));
+        }
+        Some(self.checker.create_type_reference(declared, &arguments))
+    }
+
     /// Whether the element access `node` reads an instance of a class by
     /// a key of a type parameter (row `class-generic-key`): the checker's
     /// apparent type of the receiver is a class's instance (not the class
@@ -411,11 +459,11 @@ impl Lowerer<'_, '_> {
     /// (at `at`), where the tree types it as a union of classes'
     /// instances: the read by name's (`classes`' `union_class_view`), the
     /// field noted of the view's class for the validator, as the read by
-    /// name notes it. `None` for any other value, or a union of classes
-    /// that do not all extend the
-    /// declaring class (read as the base read it, by name of the union);
-    /// refused where they all do but no one instance holds them (I-362),
-    /// as the read by name is.
+    /// name notes it. `None` for any other value. (A union of classes
+    /// reaches the plain read only where they read the field from one
+    /// declaration that one instance of its class holds, `dispatch`'s
+    /// `one_declaring_class`; any other is decided by the value's class,
+    /// INT-065. The rest is a defence.)
     pub(super) fn pattern_class_view(
         &mut self,
         at: Node,
@@ -447,8 +495,8 @@ impl Lowerer<'_, '_> {
             .iter()
             .all(|part| self.is_instance_extending(*part, member.owner));
         let Some(view) = self.union_class_view(&parts, property, member.owner) else {
-            // Every part extends the class but no one instance holds them
-            // (I-362): refused as the read by name is (INT-065).
+            // A defence: such a union is decided by the value's class
+            // (`dispatch`'s `one_declaring_class`, I-362).
             if extending {
                 let construct = format!(
                     "the member `{name}` of a value that may be an instance of one of several classes"

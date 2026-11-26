@@ -562,9 +562,10 @@ fn a_static_written_through_this_of_a_subclasss_static_method_is_its_own_propert
 
 /// The refusals at each guard's edge of INT-067's forms: a computed name
 /// the checker does not bind (EXT-001, with the rejected CD-024, D-430),
-/// `super.toString()` of a static member (the class as a value, EXT-001),
-/// and a member a union of classes declare apart with no class that
-/// declares it for both (INT-065). (A static method that calls through
+/// and `super.toString()` of a static member (the class as a value,
+/// EXT-001). (A member a union of classes declare apart with no class that
+/// declares it for both lowers since INT-065, by `instanceof` of each:
+/// `lowering_class_dispatch.rs`. A static method that calls through
 /// `super` read as a value is the rule of row `static-method-value-this`'s
 /// error: `class_rules`.)
 #[test]
@@ -579,16 +580,6 @@ fn the_forms_past_each_guard_are_refused_with_their_owners() {
             "class A {}\nclass B extends A {\n  static t(): string {\n    return super.toString();\n  }\n}\nfunction main(): number { return 0; }",
             "super.toString",
             "the call of `super.toString`, a method no class of the chain declares",
-        ),
-        (
-            "class A {\n  m(x: number): number {\n    return x;\n  }\n}\nclass B extends A {\n  override m(x: number, y?: number): number {\n    return x + (y ?? 100);\n  }\n}\nclass C extends A {\n  override m(x: number, y?: number): number {\n    return x * (y ?? 10);\n  }\n}\nfunction f(u: B | C): number {\n  return u.m(2, 3);\n}\nfunction main(): number { return 0; }",
-            "u.m",
-            "the member `u.m` of a value that may be an instance of one of several classes",
-        ),
-        (
-            "class B {\n  m(): number {\n    return 2;\n  }\n}\nclass C {\n  m(): number {\n    return 3;\n  }\n}\nfunction f(u: B | C): number {\n  return u.m();\n}\nfunction main(): number { return 0; }",
-            "u.m",
-            "the member `u.m` of a value that may be an instance of one of several classes",
         ),
     ] {
         let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);

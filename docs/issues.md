@@ -685,12 +685,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   a `ref.test` of its struct), so a function that is no class cannot be
   tested; the spec's `instanceof` names classes (§1.8, §2.2). A runtime
   gap, not a front-end difference.
-- Owner: INT-065 (D-412; was INT-024, D-227, and INT-006) (the lowering of `instanceof` of
+- Owner: INT-071 (CD-027, D-443; was INT-065, D-412, INT-024, D-227, and INT-006) (the lowering of `instanceof` of
   what is no class; INT-024 lowers `instanceof` of a class, D-414): TypeScript's meaning
-  needs a shape the contract lacks, so INT-065 proposes the `TypedAst`
-  extension (a `Proposed` row of `docs/contract-divergences.md`), and the
-  construct is `not-lowered` until it is approved and built; no checker
-  rule (D-173, D-190).
+  needs a shape the contract lacks, so INT-065 proposed the `TypedAst`
+  extension (CD-027, `Proposed`), and the construct is `not-lowered` until
+  it is approved and built; no checker rule (D-173, D-190).
 
 ## I-066 — TS2614's hint names a default import, which binds a namespace
 
@@ -2456,7 +2455,7 @@ INT-030.
   name tested and the member or the element read, on every route by index
   (parity 292); a key of a method lowers where the read is only tested since INT-052 (D-353), and is refused where its value is kept, owner EXT-001 (I-266, D-358); a write by such a
   key is I-181's (INT-034, D-273), a key of no literals beside an index signature
-  I-185's (INT-065).
+  I-185's (INT-071, CD-027).
 
 ## I-168 — An element of a union whose objects read elements in two ways
 
@@ -2471,12 +2470,12 @@ INT-030.
   name (`indexes_by_name`), and `typeof`, its only run-time test of a
   value's type (D-248), gives `"object"` for both values. A test of the
   value's interface (`Array.isArray`, a type guard INT-036 lowers, or the
-  run-time test INT-065 proposes, I-067) tells them apart. The same
+  run-time test CD-027 proposes, I-067) tells them apart. The same
   refusal covers objects read by index beside objects read by name:
   `x[i]` and `x[0]` of a `string[] | { [k: number]: string }`, `x[i]` of
   a `[string] | { 0: string }`, the write `x[0] = 3` of a `[number] | {
   0: number }`.
-- Owner: INT-065 (D-412; was INT-024, D-262), with I-067's test of a value's interface. Pick
+- Owner: INT-071 (CD-027, D-443; was INT-065, D-412, and INT-024, D-262), with I-067's test of a value's interface. Pick
   up there.
 
 ## I-169 — An element of a union whose member is an intersection with an array part
@@ -2674,7 +2673,7 @@ INT-030.
   `union-built-in-field`'s class at the pin); and `${string}` beside such a
   part names its methods too, read as the signature's `number`, a type the
   value does not have.
-- Owner: INT-065 (D-412; was INT-024) (the members of a built-in's instance and the run-time
+- Owner: INT-071 (CD-027, D-443; was INT-065, D-412, and INT-024) (the members of a built-in's instance and the run-time
   test of a value's interface), with a `Proposed` row for the method's
   type if its lowering reads one.
 
@@ -2697,7 +2696,7 @@ INT-030.
   lowers since INT-042's review round 3: the objects read the function the
   field holds two ways (through the constraint's view, and by name), which
   a call merges to by name, as a read does.
-- Owner: INT-065 (D-412; was INT-024) (the run-time test of a value's interface, by which a
+- Owner: INT-071 (CD-027, D-443; was INT-065, D-412, and INT-024) (the run-time test of a value's interface, by which a
   group's values are told apart and each viewed as its own), or a view of
   such a group the validator admits.
 
@@ -3190,7 +3189,7 @@ INT-030.
   by a literal that names such a property has no route. No program of it
   runs at the pin: the back end fails on every such interface (SUB-2390,
   I-204).
-- Owner: INT-065 (D-412; was INT-024) (the elements an interface's values read in two ways,
+- Owner: INT-071 (CD-027, D-443; was INT-065, D-412, and INT-024) (the elements an interface's values read in two ways,
   with I-168); its plan row names it.
 
 ## I-209 — TypeScript's `FlatArray<A, -1>` is the array, not its element
@@ -4345,7 +4344,7 @@ INT-030.
   closure that reads `this` could be built; what no form expresses is
   running the built-in method on whatever receiver the call passes, which
   for a receiver of another interface (`Array.prototype.push` on an
-  array-like, `Map#get`'s receiver test) needs INT-065's run-time test of
+  array-like, `Map#get`'s receiver test) needs CD-027's run-time test of
   a value's interface or a new shape. (`String(this).charAt(…)` alone
   could be built.)
 - Owner: EXT-001 (D-358, D-433; INT-054 by D-353, D-357): CD-020's part
@@ -4377,7 +4376,7 @@ INT-030.
   for functions.
 - Ours: the call form as above (the base's too); the value read of such a
   member (`const l = c.log`) is refused, "the method `c.log` of a value
-  of the interface `Console` read as a value" (D-353, owner INT-065; was INT-024, D-412).
+  of the interface `Console` read as a value" (D-353, owner INT-071, CD-027; was INT-065 and INT-024, D-412, D-443).
 - Upstream issue: SUB-2450 (filed 2026-11-23, the Submilli team's `interpreter` project).
   Records: row `static-interface-object` (§12). The parity script waits
   for the issue's id (D-219): `tests/lowering/<n>_static_interface_object.ts`
@@ -5227,7 +5226,7 @@ INT-030.
   object type's dictionary, and the value is an array, which reads
   elements by index (`keyed`'s two readings of objects, which `typeof`
   does not tell apart: I-168's class).
-- Owner: INT-065 (D-412; was INT-024) (a run-time test of a value's interface, I-168).
+- Owner: INT-071 (CD-027, D-443; was INT-065, D-412, and INT-024) (a run-time test of a value's interface, I-168).
 
 ## I-300 — A defaulted element of a match array whose group took no part throws
 
@@ -5588,7 +5587,7 @@ INT-030.
 - Proposed fix (a runtime change): let `in` and `JSON.stringify` see a
   `private` field as an own property, as the key enumeration does;
   `Visibility` stays the compiler's check (a `#private` name, which
-  JavaScript does hide, is INT-065's).
+  JavaScript does hide, is CD-028's, INT-071).
 - Upstream issue: SUB-2484 (filed 2026-11-25, the Submilli team's `interpreter` project). Records: row `private-field-visibility`
   (§12); the parity script waits for the issue's id (D-219).
 
@@ -5656,6 +5655,14 @@ INT-030.
   a name along the chain), `2`. Under a suppression directive (TS2612)
   the redeclaration alone reads `A`'s value where JavaScript reads
   `undefined`.
+- A variant through `in` (found by INT-065's review, round 4,
+  2026-11-26): `class P { constructor() { console.log("z" in this); } }
+  class Q extends P { z = 5; }`, `new Q()`: JavaScript prints `false` (the
+  subclass's field is defined after the base's constructor returns); the
+  back end's instance has the field's slot already, `true`; and where
+  `"z" in this` narrows a read (`this.z`, INT-065's dispatch by class,
+  D-444), the read gives the slot's default where JavaScript reads
+  nothing.
 - A soundness hole of TypeScript's: row `instance-field-early-read`
   (`Proposed`, rule 4), whose decision picks the meaning (the back end's
   default, a run-time check, or a rejection). Owner: PRF-008 (the
@@ -5811,7 +5818,7 @@ INT-030.
   `N & Extra`", row `cast-targets`). Whether a class's instance passes
   the test of an intersection with another class is the run-time test of
   a value's interface.
-- Owner: INT-065 (the run-time test of a value's interface, I-067).
+- Owner: INT-071 (the run-time test of a value's interface, CD-027, I-067; was INT-065, D-443).
 
 ## I-334 — A value of another type under a suppression directive gives a module that does not load, or a trap
 
@@ -6318,19 +6325,6 @@ INT-030.
 - Owner: HRD-002 (work the lowering does that grows faster than the
   source, D-204): one pass over the classes for every class's subclasses.
 
-## I-362 — A union of instances of a generic class that no one instance holds is refused
-
-- Program (found by INT-064, 2026-11-25): `class C<T> { constructor(public
-  v: T, public f: (t: T) => number) {} }`, `function u(c: C<number> |
-  C<string>): number { return c.v === 1 ? 1 : 2; }`.
-- TypeScript: accepts it. JavaScript: reads `c.v`.
-- Ours: refused, "the member `c.v` of a value that may be an instance of
-  one of several classes": the parameter is read in a contravariant place,
-  so the checker proves no part assignable to `C<number | string>`, the
-  one instance a view could name.
-- Owner: INT-065 (members of a union of classes): read the member of
-  each part by its class.
-
 ## I-363 — A call of an element by a key of one name's bound is refused
 
 - Program (found by INT-064, 2026-11-25): `interface I { x: number; m():
@@ -6408,16 +6402,27 @@ INT-030.
   x` of `S1 | S2`.
 - JavaScript: `21`.
 - The tree: the pattern's `FieldAccess { receiver, name: "x" }` of the
-  union-typed value, as an object's field by name (the read by name of
-  such a union is refused, INT-065; a union every part of which extends
+  union-typed value, as an object's field by name (since INT-065, D-444,
+  such a union is read and written by class, `instanceof` of each: this
+  compiler's trees no longer hold the read by name, nor the write of a
+  union of classes' instances and objects; a write where a value beside
+  the classes' is of another reading (an array's `length`, `u.length = 1`
+  of an `L | number[]`, `u.length += 1` of an `L | string[]`; a type
+  parameter's field, `r.kind = …` of an `E | T`, `T extends { kind:
+  string }`; found by INT-065's review, round 2) is still written by name,
+  the base's tree, which fails the same way; a union every part of which extends
   the declaring class is viewed as it, D-439). The same tree in a `for…of`
   pattern (`for (const { x } of us)`) runs and gives `21`.
 - The back end (`d9907470`): `Internal { stage: Codegen, message:
   "`Value is not callable` was not interned by the string pool" }`: its
   codegen of the read emits a message no analysis pass interned.
-- Proposed fix (a runtime change): intern the message the union field
-  read's failure branch emits (or read a field of a union of classes'
-  instances by name as the loop's pattern does).
+- The write by name of such a union (`u.x = 7`, the base's tree too)
+  fails the same way: "`cannot assign to a property backed by a getter
+  with no setter` was not interned by the string pool" (INT-065's evidence
+  at the base, recorded by its review, round 1).
+- Proposed fix (a runtime change): intern the messages the union field
+  read's and write's failure branches emit (or read and write a field of a
+  union of classes' instances by name as the loop's pattern does).
 - Upstream issue: to file. Records: row `class-union-pattern` (§12); the
   parity script (the program above, `// result: 21`) waits for the id
   (D-219).
@@ -6455,19 +6460,6 @@ INT-030.
   erased value needs a view of its bound (the tree) or is the back end's
   (an upstream note, D-190).
 
-## I-371 — A union of a refined `this` with a class's instance is refused
-
-- Program (found by INT-064's rust review, round 5, 2026-11-25): `class P
-  { v = 1; c(o: (this & { extra?: number }) | P): number { const { v } =
-  o; return v + o.v; } }`, and `(this & { … }) | Q` of a `Q extends P`.
-- TypeScript: accepts it. JavaScript: reads `v`.
-- Ours: refused ("a value that may be a class's instance or another
-  value", and the pattern's read of `v`), by name and by pattern alike:
-  the union's parts are a refined instance and an instance, which no one
-  view of the declaring class reads yet.
-- Owner: INT-065 (members of unions of classes' values): view such a
-  union as the declaring class's instance.
-
 ## I-372 — A rest of an object pattern of `this` is refused with no owner
 
 - Program (found by INT-064's rust review, round 6, 2026-11-25; no generic
@@ -6480,4 +6472,142 @@ INT-030.
 - Owner: INT-025 (the closing audit): lower the rest of a class's
   instance as a rest of an object's (`pattern_rests`), or refuse it by
   its construct with an owner.
+
+## I-373 — A member of a narrowed `this` that a guard asserts and no subclass may hold is refused
+
+- Program (found by INT-065, 2026-11-26): `interface Tagged { tag: string
+  } class C { isTagged(): this is Tagged { return this instanceof D; }
+  t(): string { if (this.isTagged()) { return this.tag; } return "none";
+  } } class D extends C { tag = "d"; }`.
+- TypeScript: accepted; `this.tag` is a `string`. JavaScript: the `tag` of
+  whatever object `this` is: `"d"` for a `D`; for an instance of `C` that
+  no subclass declaring `tag` is, `undefined`, which only a guard that
+  lies reaches.
+- Ours: refused, "the member `this.tag` of `this` narrowed, which an
+  instance of `C` that no subclass declaring it is reads as `undefined`"
+  (`narrowed_this`, D-444): no tree is both a `string` and `undefined`. A
+  member whose type holds `undefined` (`"z" in this`, `unknown`) lowers.
+- Owner: PRF-006 (row `user-predicates`, O-43): once a guard's body must
+  prove its predicate, a guard of `this` returns true only for instances of
+  classes that have the member, and the rest's branch is never taken; the
+  lowering may then read it so.
+
+## I-374 — A member of a narrowed `this` that a generic subclass declares is refused
+
+- Program (found by INT-065, 2026-11-26): `class C { t(): unknown { if
+  ("z" in this) { return this.z; } return 0; } } class D<T> extends C {
+  z = 4; }`.
+- TypeScript: accepted. JavaScript: reads `z` of a `D`.
+- Ours: refused, "the member `z` of `this` narrowed, which the generic
+  class `D` declares" (`narrowed_this`): the dispatch views the value as
+  the subclass's instance, which outside the subclass has no type
+  arguments.
+- Owner: INT-025 (the close of the full lowering): view it at its
+  instance of `unknown` arguments, where its member's type allows.
+
+## I-375 — A `?.` or `!` call of a member some classes have as a method and others not is refused
+
+- Program (found by INT-065, 2026-11-26; the field forms by its review,
+  round 1): `class A { m?(): number { return 1; } } class B { m?(): number;
+  } function f(u: A | B): number { return u.m?.() ?? 9; }`; the same of a
+  `class A { m?: () => number }` beside `B`'s method, and `u.m!()`; and of
+  a narrowed `this` whose subclasses declare the method (`this.greet?.()`,
+  `this.greet!()` after a `this is G` guard).
+- TypeScript: accepted. JavaScript: `1` for an `A`, `9` for a `B` (its
+  bodyless optional method defines nothing); the field's function or the
+  method of whichever object the value is.
+- Ours: refused, "the method `u.m` of a value whose classes do not all
+  have it as a method, called through `?.` or `!`": the `?.` and the `!`
+  read the member as a value, which a class's method is not (D-433); a
+  union every class of which has it as a method lowers (the plain call).
+  Of a narrowed `this` under `?.` (`this.greet?.()`), the refusal is
+  "`this` of the class `C` narrowed": the optional chain holds its
+  receiver before the member's route takes it (review round 2).
+- Owner: INT-025: dispatch the call by class, each class's branch its
+  method's call or its field's `?.` call.
+
+## I-376 — An element of a union of classes' instances by a key of several names is refused
+
+- Program (found by INT-065, 2026-11-26; the base refuses it the same
+  way): `class A { x = 1; y = 2; a = 0; } class B { x = 3; y = 4; b = 0; }
+  function f(u: A | B, k: "x" | "y"): number { return u[k]; }`.
+- TypeScript: accepted. JavaScript: the property of the key's name.
+- Ours: refused, "the element `u[k]` of a union of types" (`keyed`): a key
+  of several names is `class_keys`' route for one class's instance, and
+  `keyed`'s for objects read by name.
+- Owner: INT-025: the key's chain of names (`class_keys`) over the
+  dispatch by class (`dispatch`'s `Reading::Class`).
+
+## I-377 — A member of a narrowed `this` its class does not declare is refused where written or under `!`
+
+- Program (found by INT-065's review, round 1, 2026-11-26): `class C {
+  t(): void { if ("z" in this) { this.z = 1; this.z += 1; } } } class D
+  extends C { z = 4; }`.
+- TypeScript: accepted. JavaScript: writes `z` of whatever object `this`
+  is: a `D`'s field; on an instance of `C` that is no `D`, an own property
+  no class declares.
+- Ours: refused, "`this` of the class `C` narrowed": the dispatch by class
+  of a narrowed `this` (`narrowed_this`, D-444) reads and calls; a write's
+  route takes no such receiver.
+- Owner: INT-025 for the subclasses' writes (`class_writes`' chain over
+  `narrowed_this`'s groups); the rest's write, an own property no class
+  declares, is CD-022's (INT-070).
+
+## I-378 — A member of a `this` narrowed by `instanceof` of an unrelated class is refused
+
+- Program (found by INT-065's review, round 1, 2026-11-26): `class Other {
+  k = 1; } class C { t(): number { if (this instanceof Other) { return
+  this.k; } return 2; } }`.
+- TypeScript: accepted (`this & Other`). JavaScript: the branch is never
+  taken (no instance of `C` or of a subclass is an `Other`): `2`.
+- Ours: refused, "the member `this.k` of `this` narrowed, which an
+  instance of `C` that no subclass declaring it is reads as `undefined`"
+  (I-373's): no subclass declares `k`, and the rest's `undefined` is no
+  `number`.
+- Owner: INT-025: a branch no value reaches, whose read may be any tree of
+  the type (TypeScript's `never` reasoning does not apply: the type is
+  `this & Other`).
+
+## I-379 — A dispatched read through an index signature ignores the `??` that checks it
+
+- Program (found by INT-065's review, round 1, 2026-11-26; the base's route
+  for `string | Record<string, number>`): `function f(u: string |
+  Record<string, number>): number { return u.length ?? -1; }` of a `{}`;
+  through INT-065's dispatch, `(A | Record<string, number>).x ?? -1` of a
+  record without `x`.
+- TypeScript: accepted. JavaScript: `-1`.
+- Ours: the back end throws "MissingValueError: key … is missing": the
+  read sits inside the dispatch's branch, where row `missing-value`'s check
+  (which reads the `??`) does not reach it.
+- Owner: INT-010 (row `missing-value`): the dispatch's branch read as the
+  plain read is under `??`.
+
+## I-380 — A member of a narrowed `this` read through a comma expression is refused with another construct's text
+
+- Program (found by INT-065's review, round 2, 2026-11-26): `class C { t():
+  unknown { if ("z" in this) { return (log += "x", this).z; } return "n";
+  } } class D extends C { z = 4; }`.
+- TypeScript: accepted. JavaScript: runs the comma's left operand, then
+  reads `z` of whatever object `this` is.
+- Ours: refused, "the member `(log += "x", this).z` of an instance of a
+  class" (`elements`' refusal of a member no class declares, whose owner is
+  PRF-002 for a suppression directive's program): the dispatch of a
+  narrowed `this`'s member (`narrowed_this`) takes a written `this` only.
+  `const self = this; self.z` lowers.
+- Owner: INT-025: the receiver's effects before the dispatch, as a named
+  receiver's are (`after_receiver_effects`).
+
+## I-381 — A dispatch by class over a wide union writes the union's type at every branch's read
+
+- Measured (INT-065's review, round 4, 2026-11-26): a union of 100
+  classes read and written 1,000 times passed 8.5 GB before it ended; 200
+  classes and 100 reads peaked at 3.2 GB; a 450-class chain and 100 reads
+  about 5 GB in the lowering and the validator.
+- Cause: each branch of a dispatch by class (`dispatch`'s `Reading::Class`,
+  D-444) reads the held receiver at its declared type, the whole union of
+  N classes, so an access writes N reads of an N-member type: work and
+  memory grow with N² per access. The work ends; D-204 holds it no finding
+  until HRD-002.
+- Owner: HRD-002 (budgets and adversarial closure): a budget on the
+  lowered tree's size, or a shared type the reads name.
 

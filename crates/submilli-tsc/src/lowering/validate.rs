@@ -336,6 +336,7 @@ pub(super) fn validate(
         temporaries: BTreeMap::new(),
         held_operands: BTreeMap::new(),
         proven_tags: Vec::new(),
+        proven_classes: Vec::new(),
         chain_tests: BTreeSet::new(),
         present_chains: Vec::new(),
         narrow_bindings: BTreeSet::new(),
@@ -1083,6 +1084,13 @@ struct Validator<'t> {
     /// test's `then`), or that it is not (its `else`). A view in a branch
     /// is of the values its tests admit.
     proven_tags: Vec<(&'t str, TypeofTagKind, bool)>,
+    /// What the enclosing branches of dispatches and writes by class
+    /// proved of their held receivers' classes (`dispatch`'s
+    /// `Reading::Class`, `class_writes`, INT-065), innermost last: that it
+    /// is an instance of the class (an `instanceof` test's `then`), or
+    /// that it is not (its `else`). A view of the held receiver as a
+    /// class's instance is of the values those tests admit.
+    proven_classes: Vec<(&'t str, &'t MangledName, bool)>,
     /// The `Ternary`s of the held forms of optional chains (`chains`,
     /// INT-062) whose `Sequence` was walked and their `Ternary` not yet.
     chain_tests: BTreeSet<ExprId>,
@@ -1254,9 +1262,28 @@ impl<'t> Validator<'t> {
                 else_block,
             } => {
                 self.expression(*condition, None)?;
-                self.statement(*then_block, Some(id))?;
+                // A write by class whose blocks a pattern's walk reaches as
+                // statements (`class_writes`, `assignment_patterns`): its
+                // `then` holds the tested class's instances, its `else` the
+                // others (the held receiver is a `const`).
+                let tested = self.held_class_test(*condition)?;
+                if let Some((held, class)) = tested {
+                    self.proven_classes.push((held, class, true));
+                }
+                let then_valid = self.statement(*then_block, Some(id));
+                if tested.is_some() {
+                    self.proven_classes.pop();
+                }
+                then_valid?;
                 if let Some(otherwise) = else_block {
-                    self.statement(*otherwise, Some(id))?;
+                    if let Some((held, class)) = tested {
+                        self.proven_classes.push((held, class, false));
+                    }
+                    let else_valid = self.statement(*otherwise, Some(id));
+                    if tested.is_some() {
+                        self.proven_classes.pop();
+                    }
+                    else_valid?;
                 }
             }
             TypedStmtKind::While { condition, body } => {
@@ -1475,6 +1502,26 @@ impl<'t> Validator<'t> {
                     self.write_of_held(then_store, assigned, None)?;
                     kind = self.one_in_block(*else_block)?;
                     continue;
+                }
+                // A write the held receiver's class decides (`class_writes`,
+                // INT-065): its `then` writes the instances of the tested
+                // class, its `else` the others.
+                TypedStmtKind::If {
+                    condition,
+                    then_block,
+                    else_block: Some(else_block),
+                } if let Some((held, class)) = self.held_class_test(*condition)? => {
+                    self.expression(*condition, None)?;
+                    let then_store = self.one_in_block(*then_block)?;
+                    self.proven_classes.push((held, class, true));
+                    let then_valid = self.write_of_held(then_store, assigned, held_key);
+                    self.proven_classes.pop();
+                    then_valid?;
+                    let else_store = self.one_in_block(*else_block)?;
+                    self.proven_classes.push((held, class, false));
+                    let else_valid = self.write_of_held(else_store, assigned, held_key);
+                    self.proven_classes.pop();
+                    return else_valid;
                 }
                 _ => return Err(invalid("an assignment used as a value writes nothing")),
             };
@@ -2446,6 +2493,29 @@ impl<'t> Validator<'t> {
                         value_place = Place::Callee;
                     }
                 } else if let Type::ClassRef { mangled, .. } = target_ty
+                    && let TypedExprKind::LocalRef { ident, .. } = &viewed.kind
+                    && (is_held_receiver(&ident.name)
+                        || (is_role(&ident.name, super::member_writes::OBJECT_TEMPORARY)
+                            && self
+                                .proven_classes
+                                .iter()
+                                .any(|(held, _, _)| *held == ident.name.as_str())))
+                    && !self.every_instance_extends(&viewed.ty, mangled)
+                {
+                    // The view of a dispatch's or a write's held receiver as
+                    // the instance of a class (`dispatch`'s `Reading::Class`,
+                    // `class_writes`, INT-065): with no check, as one of the
+                    // values the enclosing tests admit, each an instance of
+                    // the class.
+                    if check.is_some()
+                        || *target_ty != expression.ty
+                        || !self.proves_instance(&ident.name, &viewed.ty, target_ty)
+                    {
+                        return Err(invalid(
+                            "a cast that is no view of a class's instance its test proved",
+                        ));
+                    }
+                } else if let Type::ClassRef { mangled, .. } = target_ty
                     && self.every_instance_extends(&viewed.ty, mangled)
                 {
                     // The view of a union of instances of classes that each
@@ -2459,23 +2529,56 @@ impl<'t> Validator<'t> {
                 } else if place != Place::Receiver {
                     return Err(invalid("a cast that is no receiver's view"));
                 } else if let TypedExprKind::LocalRef { ident, .. } = &viewed.kind
-                    && is_held_receiver(&ident.name)
+                    && (is_held_receiver(&ident.name)
+                        || (is_role(&ident.name, super::member_writes::OBJECT_TEMPORARY)
+                            && self
+                                .proven_classes
+                                .iter()
+                                .any(|(held, _, _)| *held == ident.name.as_str())))
                 {
                     // The view of a dispatch's held receiver as the values
                     // of one of its groups (`dispatch`, INT-030): with no
                     // check, as a type the receiver's union holds. Its
                     // branch's test proved the view's tag (the final
-                    // branch, the objects').
+                    // branch, the objects'). A write's by class views its
+                    // held receiver as the objects of no class so too
+                    // (`class_writes`, INT-065).
                     let viewed_tag = typeof_tag_of(target_ty);
                     let admitted = self
                         .proven_tags
                         .iter()
                         .filter(|(held, _, _)| *held == ident.name.as_str())
                         .all(|(_, tag, is)| (*tag == viewed_tag) == *is);
+                    // Under a test of the held receiver's class, a view of a
+                    // class's instance (refined, `this & { … }`) is held to
+                    // the tests as a class's view is.
+                    let under_class_test = self
+                        .proven_classes
+                        .iter()
+                        .any(|(held, _, _)| *held == ident.name.as_str());
+                    let parts = class_parts(target_ty);
+                    let class_unproven = under_class_test
+                        && !parts.is_empty()
+                        && !self.proves_instance(&ident.name, &viewed.ty, target_ty);
+                    // A test that proved a class's instance admits no view as
+                    // what is no class of its chain (an object type).
+                    let tested_otherwise = self
+                        .proven_classes
+                        .iter()
+                        .filter(|(held, _, is)| *is && *held == ident.name.as_str())
+                        .any(|(_, tested, _)| {
+                            !parts.iter().any(|(part, _)| {
+                                part == tested
+                                    || self.is_ancestor(part, tested)
+                                    || self.is_ancestor(tested, part)
+                            })
+                        });
                     if check.is_some()
                         || *target_ty != expression.ty
                         || !holds(&viewed.ty, target_ty)
                         || !admitted
+                        || class_unproven
+                        || tested_otherwise
                     {
                         return Err(invalid("a cast that is no view of a held receiver"));
                     }
@@ -2526,6 +2629,7 @@ impl<'t> Validator<'t> {
                 // A dispatch's branch on a held receiver's tag (`dispatch`):
                 // its `then` holds the tested values, its `else` the others
                 // (INT-030).
+                let class_test = self.held_class_test(*cond)?;
                 match self.held_tag_test(*cond)? {
                     _ if let Some(held) = chain => {
                         self.expression(*then_, Some(id))?;
@@ -2542,6 +2646,18 @@ impl<'t> Validator<'t> {
                         self.proven_tags.push((held, tag, false));
                         let else_valid = self.expression(*else_, Some(id));
                         self.proven_tags.pop();
+                        else_valid?;
+                    }
+                    // A dispatch's branch on a held receiver's class
+                    // (`dispatch`'s `Reading::Class`, INT-065).
+                    None if let Some((held, class)) = class_test => {
+                        self.proven_classes.push((held, class, true));
+                        let then_valid = self.expression(*then_, Some(id));
+                        self.proven_classes.pop();
+                        then_valid?;
+                        self.proven_classes.push((held, class, false));
+                        let else_valid = self.expression(*else_, Some(id));
+                        self.proven_classes.pop();
                         else_valid?;
                     }
                     None => {
@@ -4200,9 +4316,12 @@ impl<'t> Validator<'t> {
         let Type::Union(members) = ty.peel() else {
             return false;
         };
+        // (A member of a class's instance refined, `this & { … }`, is its
+        // class's, I-371.)
         members.iter().all(|member| {
-            matches!(member.peel(), Type::ClassRef { mangled, .. }
-                if mangled == owner || self.is_ancestor(mangled, owner))
+            class_parts(member)
+                .into_iter()
+                .any(|(mangled, _)| mangled == owner || self.is_ancestor(mangled, owner))
         })
     }
 
@@ -4348,6 +4467,148 @@ impl<'t> Validator<'t> {
             }
             _ => None,
         })
+    }
+
+    /// The held receiver and the class the test `cond` tests it for, where
+    /// it is a dispatch's or a write's by class (`#member_n instanceof C`,
+    /// `#object_n instanceof C`: `InstanceOf` of a held value).
+    fn held_class_test(
+        &self,
+        cond: ExprId,
+    ) -> Result<Option<(&'t str, &'t MangledName)>, CompilerFailure> {
+        let test = self.typed_ast.try_expr(cond).map_err(arena)?;
+        let TypedExprKind::InstanceOf { value, class } = &test.kind else {
+            return Ok(None);
+        };
+        let Type::ClassRef { mangled, .. } = class else {
+            return Ok(None);
+        };
+        let value = self.typed_ast.try_expr(*value).map_err(arena)?;
+        Ok(match &value.kind {
+            TypedExprKind::LocalRef { ident, .. }
+                if is_held_receiver(&ident.name)
+                    || is_role(&ident.name, super::member_writes::OBJECT_TEMPORARY) =>
+            {
+                Some((ident.name.as_str(), mangled))
+            }
+            _ => None,
+        })
+    }
+
+    /// Whether the enclosing tests (`proven_classes`, `proven_tags`) prove
+    /// every value the held receiver `held`, of the type `held_ty`, may
+    /// hold where it is read an instance of the class of `target` (a class's
+    /// instance, or one refined, `this & { … }`): a test of it (or of a
+    /// class that extends it) holds, or every member of its union that no
+    /// test excludes is an instance of it or of a class that extends it;
+    /// and every such member of the class itself holds what its type
+    /// arguments are in `target`'s (`unknown` holds any).
+    fn proves_instance(&self, held: &str, held_ty: &Type, target: &Type) -> bool {
+        // (Of a view of several class parts, `A & C`, each part proven.)
+        let parts = class_parts(target);
+        !parts.is_empty()
+            && parts
+                .into_iter()
+                .all(|(class, target_args)| self.proves_class(held, held_ty, class, target_args))
+    }
+
+    /// [`Self::proves_instance`] of one class part of the view, the class
+    /// `class` at the type arguments `target_args`.
+    fn proves_class(
+        &self,
+        held: &str,
+        held_ty: &Type,
+        class: &MangledName,
+        target_args: &[Type],
+    ) -> bool {
+        let members: Vec<&Type> = match held_ty.peel() {
+            Type::Union(members) => members.iter().collect(),
+            other => vec![other],
+        };
+        // Each member of the class itself holds what its type arguments are
+        // in `target`'s (`unknown` holds any).
+        let arguments_held = |member: &&Type| {
+            class_parts(member)
+                .into_iter()
+                .filter(|(mangled, _)| *mangled == class)
+                .all(|(_, args)| {
+                    args.len() == target_args.len()
+                        && target_args
+                            .iter()
+                            .zip(args)
+                            .all(|(view, arg)| *view == Type::Unknown || holds(view, arg))
+                })
+        };
+        let tests: Vec<(&MangledName, bool)> = self
+            .proven_classes
+            .iter()
+            .filter(|(tested, _, _)| *tested == held)
+            .map(|(_, tested, is)| (*tested, *is))
+            .collect();
+        // A test of the class itself (each class's branch's), then of a class
+        // that extends it.
+        let tested = tests.iter().any(|(tested, is)| *is && *tested == class)
+            || tests
+                .iter()
+                .any(|(tested, is)| *is && self.is_ancestor(tested, class));
+        if tested {
+            return members.iter().all(arguments_held);
+        }
+        // Else every member no test excludes is an instance of the class: the
+        // failed tests as a set, each member's ancestry walked once. (A member
+        // of several class parts, `A & B`, is excluded by a failed test of a
+        // class any of them extends, and is an instance of the class where
+        // any of them extends it.)
+        let failed: BTreeSet<&MangledName> = tests
+            .iter()
+            .filter(|(_, is)| !*is)
+            .map(|(tested, _)| *tested)
+            .collect();
+        let mut any = false;
+        for member in members {
+            let parts = class_parts(member);
+            let excluded_by_class = parts
+                .iter()
+                .any(|(mangled, _)| self.ancestry_meets(mangled, &failed));
+            let tag = typeof_tag_of(member);
+            let excluded_by_tag = self
+                .proven_tags
+                .iter()
+                .filter(|(tested, _, _)| *tested == held)
+                .any(|(_, tested, is)| (*tested == tag) != *is);
+            if excluded_by_class || excluded_by_tag {
+                continue;
+            }
+            any = true;
+            let instance = parts
+                .iter()
+                .any(|(mangled, _)| *mangled == class || self.is_ancestor(mangled, class));
+            if !instance || !arguments_held(&member) {
+                return false;
+            }
+        }
+        any
+    }
+
+    /// Whether the class `class`, or a class it extends, is one of `set`:
+    /// its chain walked once, bounded as [`Self::is_ancestor`]'s.
+    fn ancestry_meets(&self, class: &MangledName, set: &BTreeSet<&MangledName>) -> bool {
+        if set.is_empty() {
+            return false;
+        }
+        let mut next = Some(class);
+        let mut steps = 0usize;
+        while let Some(current) = next {
+            if set.contains(current) {
+                return true;
+            }
+            if steps > self.chain_bound() {
+                return false;
+            }
+            steps = steps.saturating_add(1);
+            next = self.parent_of(current);
+        }
+        false
     }
 
     /// The `Ternary` of the held form of an optional chain (`chains`,
@@ -5688,6 +5949,29 @@ pub(super) fn is_upcast(
                 _ => false,
             }
     })
+}
+
+/// The classes whose instance `ty` is, each with its type arguments: of a
+/// class's instance (`ClassRef`), of one refined (`this & { … }`, the
+/// refinement's original; `A & T`, its refinement), and of each class's part of an intersection
+/// (`A & { y: number }`, a brand, `A & B`: a value of it is a value of each
+/// part), past aliases' labels. Empty for a type that is no class's
+/// instance. A work list over the type's parts.
+fn class_parts(ty: &Type) -> Vec<(&MangledName, &[Type])> {
+    let mut found = Vec::new();
+    let mut pending = vec![ty];
+    while let Some(next) = pending.pop() {
+        match next {
+            Type::Alias { ty: inner, .. } | Type::Readonly(inner) => pending.push(inner),
+            // (A refined value is a value of both: `this & { … }`, the
+            // original's; `A & T`, `T` refined by `A`.)
+            Type::Refined { original, ty } => pending.extend([&**ty, &**original]),
+            Type::Intersection(parts) => pending.extend(parts.iter().rev()),
+            Type::ClassRef { mangled, args, .. } => found.push((mangled, args.as_slice())),
+            _ => {}
+        }
+    }
+    found
 }
 
 /// Whether `part`, the view of a dispatch's held receiver of the type

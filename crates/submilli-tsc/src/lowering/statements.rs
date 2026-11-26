@@ -333,7 +333,11 @@ impl Lowerer<'_, '_> {
                     // A key whose values may name a member chooses the
                     // write by its name, which needs the value held: the
                     // write as a value (`member_writes`).
-                    Some(WriteRoute::ByKeyName(_) | WriteRoute::ByClassKey(_)) => {
+                    Some(
+                        WriteRoute::ByKeyName(_)
+                        | WriteRoute::ByClassKey(_)
+                        | WriteRoute::ByClass(_),
+                    ) => {
                         let (value, _) = self.lower_expression(expression)?;
                         return self.push_stmt(TypedStmtKind::Expr(value), span);
                     }

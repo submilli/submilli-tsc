@@ -98,6 +98,19 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(meta) = self.import_meta_receiver(left) {
             return Err(self.refuse_import_meta(meta));
         }
+        // A method of a `this` narrowed to what is no subclass of its class
+        // that the class does not declare, decided by the value's class
+        // (`narrowed_this`, INT-065).
+        if callee.kind(ast) == SyntaxKind::PropertyAccessExpression
+            && callee.name(ast).kind(ast) == SyntaxKind::Identifier
+        {
+            let text = text_of(callee.name(ast).text(ast));
+            if let Some(groups) =
+                self.narrowed_this_groups(callee, left, &text, super::dispatch::Use::Call)?
+            {
+                return self.call_narrowed_this(node, callee, groups);
+            }
+        }
         let member = self.expression_facts(callee).and_then(|facts| facts.symbol);
         let Some(member) = member else {
             // A member of a value the checker reads as `never` is none.

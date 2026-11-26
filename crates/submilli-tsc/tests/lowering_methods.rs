@@ -367,7 +367,7 @@ fn a_method_of_the_script_interface_is_written_by_name() {
     assert_eq!(written, ["m", "n", "[k]", "m"]);
     // A method of a union of two interfaces is written by name as any
     // property of a union's objects is (D-248); its call stays refused, as
-    // its read is: a run-time test of a value's interface (INT-065).
+    // its read is: a run-time test of a value's interface (INT-071).
     let union = "interface I {\n  m(): number;\n  i: number;\n}\ninterface J {\n  m(): number;\n  j: number;\n}\nfunction pick(b: boolean): I | J {\n  return b ? { i: 1, m() { return 1; } } : { j: 2, m() { return 2; } };\n}\nfunction main(): number {\n  const v = pick(true);\n  v.m = () => 9;\n  return 0;\n}\n";
     lowered(union);
     assert_eq!(

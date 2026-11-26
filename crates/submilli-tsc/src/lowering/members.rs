@@ -376,6 +376,18 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(meta) = self.import_meta_receiver(left) {
             return Err(self.refuse_import_meta(meta));
         }
+        // A member of a `this` narrowed to what is no subclass of its class
+        // that the class does not declare, decided by the value's class
+        // (`narrowed_this`, INT-065).
+        if name.kind(ast) == SyntaxKind::Identifier {
+            let text = crate::sources::text_of(name.text(ast));
+            if let Some(groups) =
+                self.narrowed_this_groups(node, left, &text, super::dispatch::Use::Read)?
+            {
+                let name = self.ident(name)?;
+                return self.read_narrowed_this(node, left, name, groups);
+            }
+        }
         let member = self.expression_facts(node).and_then(|facts| facts.symbol);
         // A read through an index signature has no member. (The name's kind
         // is a defence: a private name is a class's, which the lowering

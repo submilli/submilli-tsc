@@ -339,17 +339,19 @@ fn a_union_of_instances_of_one_generic_class_is_viewed_as_one_instance() {
         TypedExprKind::Cast { target_ty, check: None, .. }
             if *target_ty == instance("Base", vec![Type::Number])
     )));
-    // A union no one instance holds (the parameter is read in a
-    // contravariant place: the checker proves no part assignable to the
-    // union's instance) is refused with the members of several classes
-    // (INT-065).
+    // A union no one instance holds by assignability (the parameter is
+    // read in a contravariant place: the checker proves no part assignable
+    // to the union's instance) is one class's group of a dispatch by class
+    // (INT-065, I-362), viewed as the instance at the union of the
+    // arguments, against which TypeScript has checked each use part by
+    // part.
     let source = "class C<T> {\n  constructor(public v: T, public f: (t: T) => number) {}\n}\nfunction u(c: C<number> | C<string>): number {\n  return c.v === 1 ? 1 : 2;\n}\nfunction main(): number {\n  return u(new C<number>(1, (x) => x));\n}\n";
-    assert_eq!(
-        messages(source),
-        [not_lowered(
-            "the member `c.v` of a value that may be an instance of one of several classes"
-        )]
-    );
+    let typed_ast = lowered(source);
+    assert!(exprs(&typed_ast).into_iter().any(|e| matches!(
+        &e.kind,
+        TypedExprKind::Cast { target_ty, check: None, .. }
+            if *target_ty == instance("C", vec![Type::union(vec![Type::Number, Type::String])])
+    )));
 }
 
 #[test]
@@ -568,14 +570,16 @@ fn a_pattern_of_a_union_of_class_instances_reads_through_the_declaring_class() {
         })
         .count();
     assert_eq!(views, 3);
-    // A union no one instance holds is refused as the read by name is.
+    // A union no one instance holds by assignability is read as by name
+    // (I-362, INT-065): viewed as the instance at the union of the
+    // arguments.
     let source = "class C<T> {\n  constructor(public v: T, public f: (t: T) => number) {}\n}\nfunction u(c: C<number> | C<string>): number {\n  const { v } = c;\n  return v === 1 ? 1 : 2;\n}\nfunction main(): number {\n  return u(new C<number>(1, (x) => x));\n}\n";
-    assert_eq!(
-        messages(source),
-        [not_lowered(
-            "the member `v` of a value that may be an instance of one of several classes"
-        )]
-    );
+    let typed_ast = lowered(source);
+    assert!(exprs(&typed_ast).into_iter().any(|e| matches!(
+        &e.kind,
+        TypedExprKind::Cast { target_ty, check: None, .. }
+            if *target_ty == instance("C", vec![Type::union(vec![Type::Number, Type::String])])
+    )));
 }
 
 #[test]
@@ -682,14 +686,31 @@ fn a_pattern_of_a_union_the_read_by_name_views_not_is_read_as_before() {
     // Classes that do not all extend the declaring class (unrelated,
     // siblings each declaring the field), a class and another's `this`,
     // and a field a class of the global scope declares: as the read by
-    // name, through the view only where every part extends the declaring
-    // class. (Upstream's codegen fails on some pattern reads by name of a
-    // union, where JavaScript runs them: I-368, row `class-union-pattern`;
-    // this test holds the tree.)
+    // name, through the declaring class's view where every part reads the
+    // field from one declaration, and by class otherwise (`instanceof` of
+    // each, INT-065, D-444; the base read those by name of the union,
+    // which upstream's codegen fails on: I-368, row `class-union-pattern`).
     let source = "class A {\n  s = 1;\n  a = 0;\n}\nclass B {\n  s = 2;\n  b = 0;\n}\nclass Base0 {\n  v = 0;\n}\nclass S1 extends Base0 {\n  s = 1;\n}\nclass S2 extends Base0 {\n  s = 2;\n}\nclass E1 extends Error {\n  a = 1;\n}\nclass E2 extends Error {\n  b = 2;\n}\nclass Q {\n  v = 2;\n  q = 0;\n}\nclass P {\n  v = 1;\n  pick(o: Q | this): number {\n    const { v } = o;\n    return v;\n  }\n}\nfunction g(xs: (A | B)[]): number {\n  let t = 0;\n  for (const { s } of xs) {\n    t += s;\n  }\n  return t;\n}\nfunction h(x: S1 | S2): number {\n  const { s, v } = x;\n  return s + v;\n}\nfunction e(x: E1 | E2): number {\n  const { message } = x;\n  return message.length;\n}\nfunction main(): number {\n  return g([new A(), new B()]) + h(new S1()) + e(new E1(\"m\")) + new P().pick(new Q());\n}\n";
     let typed_ast = lowered(source);
     // `v` of `S1 | S2` and `message` of `E1 | E2` through their declaring
-    // classes' views; `s` of the siblings and of `A | B` by name.
+    // classes' views; `s` of the siblings and of `A | B`, and `v` of `Q |
+    // this`, by class: an `instanceof` of each class but the last (`this`,
+    // `P`'s instance, is the checker's first part of `Q | this`).
+    let tests: Vec<&Type> = exprs(&typed_ast)
+        .into_iter()
+        .filter_map(|e| match &e.kind {
+            TypedExprKind::InstanceOf { class, .. } => Some(class),
+            _ => None,
+        })
+        .collect();
+    for class in ["A", "S1", "P"] {
+        assert!(
+            tests
+                .iter()
+                .any(|ty| matches!(ty, Type::ClassRef { name, .. } if name == class)),
+            "{class}: {tests:#?}"
+        );
+    }
     let views: Vec<&Type> = exprs(&typed_ast)
         .into_iter()
         .filter_map(|e| match &e.kind {
@@ -711,7 +732,13 @@ fn a_pattern_of_a_union_the_read_by_name_views_not_is_read_as_before() {
             .any(|ty| matches!(ty, Type::ClassRef { name, .. } if name == "Error")),
         "{views:#?}"
     );
-    assert_eq!(views.len(), 2, "{views:#?}");
+    // (No read by name of a union of classes' instances is left.)
+    assert!(!exprs(&typed_ast).into_iter().any(|e| matches!(
+        &e.kind,
+        TypedExprKind::FieldAccess { receiver, .. }
+            if matches!(&typed_ast.try_expr(*receiver).unwrap().ty, Type::Union(members)
+                if members.iter().all(|member| matches!(member, Type::ClassRef { .. })))
+    )));
 }
 
 #[test]

@@ -392,9 +392,10 @@ fn super_written_of_a_field_writes_the_instance_and_super_in_a_loops_head_runs()
 /// error only a suppression directive lets run (PRF-002), a rule's form
 /// (PRF-008), the overloads (EXT-001), a class as a value (EXT-001: a held
 /// static method's `this`, which its field's function runs on the class
-/// it is read through, D-435), and what only the value's own class
-/// decides (INT-065).
-const REFUSED: [(&str, &str, &str); 17] = [
+/// it is read through, D-435). (A `this` narrowed to no subclass, as a
+/// value and for a member its class does not declare, lowers since
+/// INT-065: `lowering_class_dispatch.rs`.)
+const REFUSED: [(&str, &str, &str); 15] = [
     (
         "class C {}\nfunction main(): number {\n  // @ts-ignore\n  C[\"nope\"] = 1;\n  return 0;\n}",
         "C[\"nope\"]",
@@ -454,16 +455,6 @@ const REFUSED: [(&str, &str, &str); 17] = [
         "class P {\n  x: number = 1;\n  m(): number {\n    return 2;\n  }\n}\nfunction f(p: P, k: \"x\" | \"m\"): unknown {\n  return p[k];\n}\nfunction main(): number { return 0; }",
         "p[k]",
         "the method `m` of the class `P` read as a value",
-    ),
-    (
-        "class C {\n  x: number = 1;\n  m(): number {\n    if (\"z\" in this) {\n      const t = this;\n      return t.x;\n    }\n    return 0;\n  }\n}\nfunction main(): number { return new C().m(); }",
-        "this",
-        "`this` of the class `C` narrowed",
-    ),
-    (
-        "class C {\n  x: number = 1;\n  m(): number {\n    if (\"z\" in this) {\n      return this.z === undefined ? 1 : 0;\n    }\n    return 0;\n  }\n}\nfunction main(): number { return new C().m(); }",
-        "this",
-        "`this` of the class `C` narrowed",
     ),
     (
         "class B {\n  static s: number = 1;\n  static m(): number {\n    return this.s;\n  }\n}\nclass D extends B {\n  static s: number = 2;\n}\nfunction main(): number {\n  B.m = (): number => 7;\n  return D.m();\n}",
