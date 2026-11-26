@@ -535,7 +535,7 @@ impl Lowerer<'_, '_> {
     /// Submilli checks at run time (O-40), whose target the run time tests
     /// only in part (row `cast-targets`), refused as such a cast is; where
     /// it is (a generic or an overloaded signature), refused with owner
-    /// INT-080. `None` where the callee is no such cast: a field's function
+    /// INT-081. `None` where the callee is no such cast: a field's function
     /// through a cast is called as the value it reads.
     pub(super) fn refuse_cast_method_callee(&mut self, node: Node) -> Option<Stop> {
         let kind = self.cast_call(node)?;
@@ -575,7 +575,7 @@ impl Lowerer<'_, '_> {
             CastCall::Asserted { .. } => (
                 format!("a call of `{text}!` through a cast"),
                 format!(
-                    "JavaScript erases the cast and the `!` and calls `{text}` on its receiver; the lowering calls a member through a cast as it calls it without one, which reads this optional member as a value here, and a call of it through a cast is not built yet (owner INT-080); call it without the cast"
+                    "JavaScript erases the cast and the `!` and calls `{text}` on its receiver; the lowering calls a member through a cast as it calls it without one, which reads this optional member as a value here, and a call of it through a cast is not built yet (owner INT-081); call it without the cast"
                 ),
             ),
             CastCall::Unbuilt { .. } | CastCall::View(_) => (
@@ -583,7 +583,7 @@ impl Lowerer<'_, '_> {
                     "a call of the method `{text}` through a cast to a type of a generic or several call signatures"
                 ),
                 format!(
-                    "JavaScript erases the cast and calls `{text}` on its receiver; the lowering calls a method through a cast to a type of one call signature of no type parameters, and the others are not built yet (owner INT-080); call the method without the cast, or cast its result"
+                    "JavaScript erases the cast and calls `{text}` on its receiver; the lowering calls a method through a cast to a type of one call signature of no type parameters, and the others are not built yet (owner INT-081); call the method without the cast, or cast its result"
                 ),
             ),
         };
@@ -603,7 +603,7 @@ enum CastCall {
     /// As the member's own call, its result viewed as the cast's.
     View(CastCallView),
     /// A member under a `!` that the call reads as a value (an optional
-    /// member of no class or interface's method): refused, owner INT-080.
+    /// member of no class or interface's method): refused, owner INT-081.
     Asserted { access: Node },
     /// The member's type is not assignable to the cast's: a cast checked at
     /// run time (O-40), of a function type (row `cast-targets`).
@@ -611,7 +611,7 @@ enum CastCall {
     /// Assignable only by a method's parameters compared both ways: the
     /// member does not take the cast's parameters (O-23, PRF-004).
     Bivariant { access: Node },
-    /// Of a generic or several signatures: refused, owner INT-080.
+    /// Of a generic or several signatures: refused, owner INT-081.
     Unbuilt { access: Node },
 }
 

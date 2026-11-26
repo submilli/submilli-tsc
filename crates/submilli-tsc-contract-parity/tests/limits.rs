@@ -460,6 +460,88 @@ fn nested_tuple_rest(k: usize) -> String {
     )
 }
 
+/// A function `f`, after `prelude`, whose result is `inner` below `k`
+/// additions, called by `main` as `call`, whose result is `result`
+/// (INT-080's shapes).
+fn nested_called(
+    prelude: &str,
+    header: &str,
+    k: usize,
+    (inner, call, result): (&str, &str, &str),
+) -> String {
+    format!(
+        "// result: {result}\n{prelude}{header} {{\n  return {}{inner}{};\n}}\nfunction main(): number {{\n  return {call};\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A member of a name of the global scope by a key of several names
+/// (`key_names`, INT-080): the key held, the test chain and the call.
+fn nested_named_key_call(k: usize) -> String {
+    nested_called(
+        "",
+        "function f(j: \"abs\" | \"sign\"): number",
+        k,
+        ("Math[j](-1)", "f(\"abs\")", "1"),
+    )
+}
+
+/// A member of a name by a key of one literal type: the key for its
+/// effect, then the call.
+fn nested_literal_type_key_call(k: usize) -> String {
+    nested_called(
+        "const key = \"abs\";\n",
+        "function f(): number",
+        k,
+        ("Math[key](-1)", "f()", "1"),
+    )
+}
+
+/// A value's method by a key of one literal type: the receiver held while
+/// the key runs.
+fn nested_keyed_method_call(k: usize) -> String {
+    nested_called(
+        "",
+        "function f(xs: number[], p: \"push\"): number",
+        k,
+        ("xs[p](4)", "f([1], \"push\")", "2"),
+    )
+}
+
+/// A `delete` by a key of several names: the receiver and the key held,
+/// the test chain.
+fn nested_key_delete(k: usize) -> String {
+    nested_called(
+        "class P {\n  a?: number = 1;\n  b?: number = 2;\n}\n",
+        "function f(p: P, k: \"a\" | \"b\"): number",
+        k,
+        ("(delete p[k] ? 1 : 0)", "f(new P(), \"b\")", "1"),
+    )
+}
+
+/// A call of an element by a key of a type parameter, viewed through its
+/// constraint.
+fn nested_generic_element_call(k: usize) -> String {
+    nested_called(
+        "interface I {\n  m(): number;\n}\nclass D implements I {\n  m(): number {\n    return 5;\n  }\n}\n",
+        "function f<K extends \"m\">(c: I, k: K): number",
+        k,
+        ("c[k]()", "f(new D(), \"m\")", "5"),
+    )
+}
+
+/// An operand of an element by a key of a type parameter, viewed through
+/// its constraint.
+fn nested_generic_element_operand(k: usize) -> String {
+    nested_called(
+        "interface I {\n  x: number;\n}\n",
+        "function f<K extends \"x\">(i: I, k: K): number",
+        k,
+        ("(i[k] + 1)", "f({ x: 2 }, \"x\")", "3"),
+    )
+}
+
 /// A limit: its name, a script of size `k`, the largest size within it, and
 /// what one size more gives.
 type Limit<'a> = (&'a str, fn(usize) -> String, usize, &'a str);
@@ -2319,7 +2401,7 @@ fn a_switch_is_within_the_contracts_height_and_runs_at_it() {
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 104] = [
+    let limits: [Limit<'_>; 110] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -2893,6 +2975,42 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             "typed height, a let without an initializer",
             nested_unassigned_let,
             1020,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a name's member by a key of several names",
+            nested_named_key_call,
+            1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a name's member by a key of a literal type",
+            nested_literal_type_key_call,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a method by a key of a literal type",
+            nested_keyed_method_call,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a delete by a key of several names",
+            nested_key_delete,
+            1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a generic element's call",
+            nested_generic_element_call,
+            1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a generic element's operand",
+            nested_generic_element_operand,
+            1017,
             TYPED_HEIGHT,
         ),
         ("type nodes, shared", typeof_chain, 9, TYPE_NODES),

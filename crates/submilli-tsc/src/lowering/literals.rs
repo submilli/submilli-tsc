@@ -750,7 +750,9 @@ impl Lowerer<'_, '_> {
         ty: Type,
     ) -> Step<(TypedExprKind, Type)> {
         if matches!(ty, Type::Object { .. }) {
+            let names = self.written_names(&written);
             let members = self.members_by_name(written)?;
+            let ty = self.converted_by_name(ty, &names, &members)?;
             return Ok((
                 TypedExprKind::ObjectLiteral {
                     members,
@@ -776,6 +778,7 @@ impl Lowerer<'_, '_> {
             let text = self.recorded_text(node);
             return Err(self.refuse(node, &format!("an object literal of type `{text}`")));
         }
+        self.refuse_generic_instance_spread(&written)?;
         let span = self.span(node)?;
         self.enter(node)?;
         let built = self.members_by_name(written).and_then(|members| {
@@ -797,6 +800,127 @@ impl Lowerer<'_, '_> {
             },
             ty,
         ))
+    }
+
+    /// Refuses a spread among `written`, the members of a literal of a
+    /// generic type, of a value of a type parameter, of a generic indexed
+    /// access or of an intersection with one (`{ ...v }` of a `v: T`, `T
+    /// extends Q`; `{ ...p[k] }` of a `P[K]`, I-370; `{ ...v! }`, `T & {}`)
+    /// whose base constraint holds a class's instance:
+    /// TypeScript types the copy as the generic type, whose members are the
+    /// class's, though JavaScript's copy is a plain object of the value's
+    /// own fields, with no method or accessor of its class's prototype, so
+    /// no view of it as the class (the reads of its members) holds it, and
+    /// the back end traps there (`cast failure`). Row
+    /// `generic-instance-spread` (`Proposed`, rule 4, D-472), owner PRF-009;
+    /// a bound of object types and interfaces is lowered.
+    fn refuse_generic_instance_spread(&mut self, written: &[Written]) -> Step<()> {
+        for member in written {
+            let Written::Spread(spread) = member else {
+                continue;
+            };
+            let operand = super::expressions::skip_parentheses(self.ast, *spread);
+            let Some(ty) = self.expression_facts(operand).map(|facts| facts.ty) else {
+                continue;
+            };
+            // (Narrowed or asserted present too, `T & {}`: any generic
+            // object type, by its base constraint; review round 1.)
+            let generic = self
+                .checker
+                .ty(ty)
+                .flags
+                .intersects(crate::prelude::TypeFlags::TYPE_PARAMETER)
+                || self.checker.is_generic_object_type(ty);
+            if !generic {
+                continue;
+            }
+            let bound = self.checker.get_base_constraint_of_type(ty);
+            if bound.is_nil() {
+                continue;
+            }
+            // (A bound of no lowering is refused where the copy is read.)
+            let holds = matches!(self.lower_type(bound), Ok(Some(lowered)) if holds_class_instance(&lowered));
+            if !holds {
+                continue;
+            }
+            let text = self.recorded_text(operand);
+            let note = format!(
+                "JavaScript's copy of a class's instance is a plain object of its own fields, with no method or accessor of the class, while TypeScript types the copy as `{text}` (row `generic-instance-spread`, `Proposed`, owner PRF-009); spread a value of an object type of the fields, or copy the fields by name"
+            );
+            let construct = format!("the spread of a value of type `{text}`");
+            return Err(self.refuse_with_note(*spread, &construct, note));
+        }
+        Ok(())
+    }
+
+    /// The name each of `written`, the members of a literal built by name,
+    /// writes where it is known before the run: a property's, a computed
+    /// key's of one string or number literal type (the checker's name of
+    /// it, `getPropertyNameFromType`); `None` for a spread and any other
+    /// key.
+    fn written_names(&mut self, written: &[Written]) -> Vec<Option<String>> {
+        written
+            .iter()
+            .map(|member| match member {
+                Written::Property { name, .. } => Some(name.name.clone()),
+                Written::Computed { key, .. } => {
+                    let key = super::expressions::skip_parentheses(self.ast, *key);
+                    let ty = self.expression_facts(key)?.ty;
+                    let literal = crate::prelude::TypeFlags::STRING_LITERAL
+                        | crate::prelude::TypeFlags::NUMBER_LITERAL;
+                    self.checker
+                        .ty(ty)
+                        .flags
+                        .intersects(literal)
+                        .then(|| self.checker.get_property_name_from_type_exported(ty))
+                }
+                Written::Spread(_) => None,
+            })
+            .collect()
+    }
+
+    /// The type of a literal built by name of the checker's object type
+    /// `ty`, with the members `members` that write the names `names`: each
+    /// field that holds a generic function type, of the type of the last
+    /// member's value that writes its name, which converts a generic value
+    /// where it flows (`InstantiateFunction` at its contextual type, the
+    /// member its key names), as a property's of a literal built by its
+    /// fields ([`Self::converted_field_type`], I-263); `ty` otherwise.
+    fn converted_by_name(
+        &mut self,
+        ty: Type,
+        names: &[Option<String>],
+        members: &[TypedObjectMember],
+    ) -> Step<Type> {
+        let Type::Object {
+            mut fields,
+            index,
+            more_indexes,
+        } = ty
+        else {
+            return Ok(ty);
+        };
+        let generic: std::collections::BTreeSet<String> = fields
+            .iter()
+            .filter(|(_, field)| holds_generic_function(&field.ty))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for (name, member) in names.iter().zip(members) {
+            let (Some(name), TypedObjectMember::Computed { value, .. }) = (name, member) else {
+                continue;
+            };
+            if !generic.contains(name) {
+                continue;
+            }
+            if let Some(field) = fields.get_mut(name) {
+                field.ty = self.expression_type(*value)?;
+            }
+        }
+        Ok(Type::Object {
+            fields,
+            index,
+            more_indexes,
+        })
     }
 
     /// The members of an object literal built by name: a property is a

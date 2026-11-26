@@ -894,13 +894,27 @@ impl<'l> Lowerer<'l, '_> {
         let Some(names) = self.key_names(key) else {
             return Ok(None);
         };
-        let Some(groups) = self.element_groups(node.expression(ast))? else {
-            return Ok(None);
-        };
-        let by_index = groups
-            .iter()
-            .any(|group| matches!(group.reading, Reading::Indexed(Indexing::ByElement)));
-        Ok(by_index.then_some(names))
+        if let Some(groups) = self.element_groups(node.expression(ast))?
+            && groups
+                .iter()
+                .any(|group| matches!(group.reading, Reading::Indexed(Indexing::ByElement)))
+        {
+            return Ok(Some(names));
+        }
+        // Names of members alone, each read through the interface of the
+        // global scope its values are of (a built-in's: `typeof m[k]` of a
+        // `Map`, `k: "get" | "has"`, I-270), which no value reads by name.
+        let left = node.expression(ast);
+        let through_interfaces = names.elements.is_empty()
+            && names.members.iter().all(|(name, _)| {
+                self.member_groups(left, name, Use::Read)
+                    .is_some_and(|groups| {
+                        groups.iter().all(|group| {
+                            matches!(group.reading, Reading::Interface(_) | Reading::Method(_))
+                        })
+                    })
+            });
+        Ok(through_interfaces.then_some(names))
     }
 
     /// The names of the values of the key `key` (by the checker's type of
@@ -960,8 +974,14 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         let left = node.expression(ast);
         let key = node.argument_expression(ast);
-        let Some(element_groups) = self.element_groups(left)? else {
-            return Err(self.refuse_union_element(node));
+        // (Names of members alone read no element, I-270.)
+        let element_groups = if names.elements.is_empty() {
+            Vec::new()
+        } else {
+            match self.element_groups(left)? {
+                Some(groups) => groups,
+                None => return Err(self.refuse_union_element(node)),
+            }
         };
         let receiver_ty = self
             .expression_facts(super::expressions::skip_parentheses(ast, left))

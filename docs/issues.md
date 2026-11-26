@@ -4005,7 +4005,7 @@ INT-030.
   union instance, of `Readonly<T>` and `Parameters<F>` (written
   arguments), and the spread of a value of a subtype of a generic rest's
   type (`f(...xs)` of `xs: U`, `U extends T`). Parity `668`, `669`.
-- Owner: INT-080 (D-462; INT-073 before; D-456).
+- Owner: INT-081 (D-470; INT-080, INT-073 before; D-456).
 
 ## I-251 — A matched call's own literal error reads as a failed call where a closure is beside it
 
@@ -4205,23 +4205,6 @@ INT-030.
   `Object.prototype`'s member through the receiver, or a contract
   proposal) and gives the refusal a phrase of its own until then.
 
-## I-263 — A computed generic method at a plain member is refused
-
-- Program (found by INT-039's review, round 3, 2026-11-22): `const k =
-  "z"; const o: { z(x: number): number } = { [k]<T>(x: T): T { return x;
-  } };`, and the same with `[k]: function <T>(x: T): T { … }`.
-- TypeScript: accepted; JavaScript holds the function at `z`.
-- Ours: STC0025 "a value of the type `{ z<T>(x: T): T; }` used as `{ z(x:
-  number): number; }`": a literal of a computed key is built by name
-  (`literals::lower_object_by_name`), with no field of its own to convert,
-  so its generic member reaches the plain slot unconverted, which the
-  fail-safe of row `generic-value-conversions` refuses (D-339). The same
-  for the function expression, so the limit is the computed literal's, not
-  the method's; the non-computed method is converted (INT-039).
-- Owner: INT-080 (D-462; INT-073 before) (the close of the full lowering): convert each computed
-  member's value at the contextual type's member its key names, as a
-  property's is.
-
 ## I-264 — A read of a literal whose arrow function declares `this` gives a lowering error beside TS2730
 
 - Program (found by INT-039's review, round 3, 2026-11-22): `const o = { f:
@@ -4345,37 +4328,6 @@ INT-030.
   program (`// result: 12`) and its ledger entry `<issue>	unloaded	type
   mismatch`.
 
-
-## I-270 — A key of a literal type that names a static method, a namespace's function or a host object's member
-
-- Programs (found by INT-052's review, round 2, 2026-11-22): `function
-  main(): string { const n = "isInteger"; const f = Number[n]; return
-  String(f(2)); }`; `function g(k: "isInteger" | "isFinite"): boolean {
-  return Number[k](2.5); }`; `const l = "log"; typeof console[l]`; `const
-  k = "abs"; Math[k]`, `JSON[k]`.
-- TypeScript: accepted (`"true"`, `false`, `"function"`).
-- Ours (the base's too): STC0025 "an `ElementAccessExpression`", or "the
-  reference to `Math`" (`JSON`). INT-052 reads a member of the global
-  scope named by a written literal key as its property access
-  (`elements::element_read`, `key.is_none()`); a key expression of a
-  literal type or a union of them, whose value the read evaluates, is not
-  taken (`typeof s[k]` of a `const k = "charAt"` lowers, as the key's
-  route of a value's member does).
-- Also (INT-052's review, round 4; the base's too): a key of a union of
-  literal names of a host interface's members that reads no element by
-  index, `typeof m[k]` of a `m: Map<string, number>`, `k: "get" | "has"`
-  (node `"function"`), `"size" | "clear"`, a `Set`'s `"size" | "has"`, a
-  `RegExp`'s `"test" | "source"`, a `Temporal.PlainDate`'s `"add" |
-  "year"`, and kept (`const v = m[k]`): STC0025 "an
-  `ElementAccessExpression`" (a defence's phrase), as
-  `keyed::member_key_names` takes only a receiver of a group read by index
-  (an array's, a string's, a `Uint8Array`'s keys lower); a literal key
-  (`typeof m["get"]`) lowers.
-- Owner: INT-080 (D-462; INT-073 before) (the close of the full lowering: every construct of the
-  rows before it lowered or a recorded refusal), unless an earlier row's
-  area takes it; the key evaluated for its effect, then the member its
-  value names (a union of names decided by the key's value, as INT-033's
-  keys are).
 
 ## I-271 — A built-in method held at an object type, called as the field's function
 
@@ -5410,6 +5362,11 @@ INT-030.
   `undefined` (the contract's `missing_reads_undefined`, row
   `missing-value`).
 - Owner: INT-010, which lowers the missing reads and their side tables.
+- INT-080 (2026-11-26): the same of an interface's value by a key of a
+  type parameter of one name's bound, `i[k] === undefined` and `i[k]?.()`
+  of an `i: { f?: () => number }`, `K extends "f"`, given `{}` (the
+  read is the element by the key's name, `I[K]`, viewed through its
+  constraint where it is called, D-471).
 - INT-064 (2026-11-25): the same of a class's instance by a key of a
   type parameter (row `class-generic-key`): `class P { m(): number {
   return 1; } n?(): number; }`, `p[k]?.()` and `p[k] !== undefined` of a
@@ -6091,46 +6048,6 @@ INT-030.
 - Owner: HRD-002 (work the lowering does that grows faster than the
   source, D-204): one pass over the classes for every class's subclasses.
 
-## I-363 — A call of an element by a key of one name's bound is refused
-
-- Program (found by INT-064, 2026-11-25): `interface I { x: number; m():
-  number }`, `function call<K extends "m">(c: I, k: K): number { return
-  c[k](); }`; the same of a class's instance (`class C { m(): number {
-  return 9; } }`).
-- TypeScript: accepts it. JavaScript: calls `c.m` on `c`: `11`, `9`.
-- Ours: "this compiler cannot lower a call of a value of type `I[K]`"
-  (the callee's type `I[K]`, whose bound is one function type, has no
-  signature the value-call route reads; a bound of two names, `"m" |
-  "n"`, is called through its union signature and lowers).
-- Owner: INT-080 (D-462; INT-073 before) (the closing audit): read the callee's signature of the
-  bound (`getBaseConstraintOfType`).
-
-## I-364 — Arithmetic on an element by a key of a type parameter is refused
-
-- Program (found by INT-064's behavior review, round 1, 2026-11-25; the
-  base's): `class S { x = 1; add<K extends "x">(k: K): number { return
-  this[k] + 10; } }`, and `this[k] += 5`; the same of an interface's value
-  (`I[K]`).
-- TypeScript: accepts it (the operand's constraint is `number`).
-  JavaScript: `11`.
-- Ours: "the operator `+` on `this[K]`" (an operand of an indexed access
-  type of a type parameter, whose type the operators do not read through
-  its constraint).
-- Owner: INT-080 (D-462; INT-073 before) (the closing audit): an operand of a generic indexed
-  access read at its base constraint, as INT-021's generic operands are.
-
-## I-365 — `delete` of a class's element by a key of a type parameter is refused
-
-- Program (found by INT-064's behavior review, round 2, 2026-11-25):
-  `class P { a?: number = 1; }`, `function d<K extends "a">(p: P, k: K):
-  boolean { return delete p[k]; }`.
-- TypeScript: accepts it. JavaScript: `true`, and `p.a` is then
-  `undefined` (`"a" in p` false).
-- Ours: "the `delete` of `p[k]`" (`DeleteField` names its field; a key of
-  a type parameter names none).
-- Owner: INT-080 (D-462; INT-073 before) (the closing audit): the `delete` of each field the key's
-  bound names, by the key's name (`class_keys`' chain), each optional.
-
 ## I-366 — A class of duplicate type parameters has a lowering error of its own
 
 - Program (found by INT-064's rust review, round 2, 2026-11-25): `class
@@ -6173,23 +6090,6 @@ INT-030.
   class declared below the top level).
 - Owner: INT-076 (D-446; INT-025 before) (the closing audit of a refusal's uses): root a member
   of a value of a refused nested class at its refusal.
-
-## I-370 — A spread of an element by a key of a type parameter does not load
-
-- Program (found by INT-064's rust review, round 4, 2026-11-25): `class Q
-  { x = 1; } class P { a = new Q(); b = new Q(); }`, `function t<K extends
-  "a" | "b">(p: P, k: K): number { const o = { ...p[k] }; return o.x; }`;
-  the same of an interface's value (the base's), and a spread of a value
-  of a type parameter (`{ ...v }` of a `v: T`, the base's: `cast
-  failure`).
-- TypeScript: accepts it. JavaScript: `1`.
-- Ours: upstream's back end does not load the module (`type mismatch:
-  expected (ref $type), found (ref null $type)`): the spread's source is a
-  value of the erased slot (`P[K]`), copied by its fields as the spread of
-  an object type's.
-- Owner: INT-080 (D-462; INT-073 before) (the closing audit): decide whether the spread of an
-  erased value needs a view of its bound (the tree) or is the back end's
-  (an upstream note, D-190).
 
 ## I-372 — A rest of an object pattern of `this` is refused with no owner
 
@@ -6254,6 +6154,11 @@ INT-030.
   Of a narrowed `this` under `?.` (`this.greet?.()`), the refusal is
   "`this` of the class `C` narrowed": the optional chain holds its
   receiver before the member's route takes it (review round 2).
+- Also (INT-080's rust review, round 2 fix check): a call by a key of one
+  literal type of a union of an object type and a class, `o[k]()` of an
+  `o: { m(): number } | A`, `const k = "m"` (and `o[key()]()`): the call
+  reads the member as a value (its key run once, D-477) and is refused
+  with this wording, though it has neither `?.` nor `!`; `o.m()` lowers.
 - Owner: INT-075 (D-446; INT-025 before): dispatch the call by class, each class's branch its
   method's call or its field's `?.` call.
 
@@ -6599,7 +6504,8 @@ INT-030.
   number { return this.s + x; } }`, `(C.g as (x: number) => unknown)(1)`
   and `(C.n as (x: number, y?: string) => number)(1, "a")`; and a
   built-in method named by a key of a literal type through a cast,
-  `(xs[k] as (x: number) => unknown)(1)` of a `k: "push"` (I-270's).
+  `(xs[k] as (x: number) => unknown)(1)` of a `k: "push"` (I-270's,
+  lowered by INT-080, D-473).
 - TypeScript: accepts them. JavaScript: the cast is erased and the member
   called on its receiver, with every argument: `2`, `3`.
 - Ours: refused, "a call of the method `C.g` through a cast to a type of
@@ -6625,7 +6531,8 @@ INT-030.
   instantiation gives, and evaluate the arguments past the member's
   parameters unread (`bind_arguments`' held form); pass `undefined` for
   the ones left out.
-- Owner: INT-080 (calls of keys and rest packing).
+- Owner: INT-081 (D-470; INT-080 before). The keyed call through a cast
+  (`(xs[k] as F)(1)`) is done by INT-080 (D-473).
 
 ## I-396 — A call of a member ending a chain in parentheses under `!` passes no receiver
 
@@ -6677,4 +6584,135 @@ INT-030.
   (O-23) rejects the assignment once PRF-004 builds it.
 - Owner: PRF-004 (row `method-parameter-variance`).
 
+## I-399 — A spread of a value held at an interface whose method a class's instance has copies the method
 
+- Program (found by INT-080's behavior review, round 1; the base has it):
+  `class Q { x = 1; m(): number { return 2; } } interface I { x: number;
+  m(): number }`, `function s<T extends I>(v: T): number { const o = {
+  ...v }; try { return o.m(); } catch (e) { return -1; } }` with `s(new
+  Q())`; and the plain form, `const v: I = new Q(); const o = { ...v };
+  o.m()`.
+- TypeScript: accepts both and keeps `m` in the spread's type.
+  JavaScript: `-1` (`o.m is not a function`: a spread copies own
+  enumerable fields, and `m` is the prototype's).
+- Ours: `2`: the tree copies the field `m` TypeScript's type names, which
+  the back end reads off the instance. No tree is both TypeScript's type
+  and JavaScript's copy: row `interface-instance-spread` (`Proposed`, rule
+  4, D-476).
+- Owner: PRF-009 (rows `spread-built-in`, `generic-instance-spread`,
+  `interface-instance-spread`), once the operator decides.
+
+## I-400 — A call of a union of classes' method by a key of a type parameter is refused
+
+- Program (found by INT-080's behavior review, round 1): `class A { v = 1;
+  m(): number { return this.v; } } class B { w = 2; m(): number { return
+  this.w * 10; } }`, `function f<K extends "m">(c: A | B, k: K): number {
+  return c[k](); }` with `f(new A(), "m") + f(new B(), "m")`.
+- TypeScript: accepts it. JavaScript: `21`.
+- Ours: STC0025 "the element `c[k]` of a union of types" (no owner named):
+  a key of a type parameter of a union of classes' instances reads no
+  member the dispatch decides (`c[k]()` of a `const k = "m"` lowers since
+  INT-080, D-473).
+- Owner: INT-075 (class dispatch, with I-376).
+
+## I-401 — A call of a value's method by a key of several names is refused as a method read as a value
+
+- Program (found by INT-080's behavior review, round 1; the base has it):
+  `function f(s: string, k: "toUpperCase" | "toLowerCase"): string {
+  return s[k](); }`, `function g(xs: number[], k: "push" | "unshift"):
+  number { return xs[k](3); }`.
+- TypeScript: accepts them. JavaScript: the method of the key's name
+  called on the receiver.
+- Ours: STC0025 "the method `s[k]` read as a value" with CD-020's note
+  (owner EXT-001), though the program calls the method where it reads
+  it: the call reads its callee as a value (`keyed`'s chain), where a test
+  of the key's name with one method call per branch needs no unbound
+  method.
+- Owner: INT-081 (the callees of I-395).
+
+## I-402 — An operand of a union of a literal and a generic element is refused with no owner
+
+- Program (found by INT-080's behavior review, round 1; the base has the
+  type parameter's form): `interface P { a: number; b: string }`,
+  `function g<K extends "a">(p: P, k: K): number { return (p[k] || 5) +
+  (p[k] ?? 6); }`; `(t || 5) + (t ?? 6)` of a `t: T`, `T extends number`.
+- TypeScript: accepts them. JavaScript: `5` for `p.a = 0`.
+- Ours: STC0025 "the operator `+` on `5 | P[K]` and `P[K]`": an operand
+  of a union with a generic member is not read through the member's
+  bound.
+- Owner: INT-076 (operators a type parameter's bound decides, with I-214
+  to I-217).
+
+## I-403 — `super[k]()` by a key that is no literal drops the key's evaluation
+
+- Program (found by INT-080's rust review, round 1; the base has it): `let
+  log = ""; function key<T extends string>(k: T): T { log += "k"; return
+  k; } class C { m(): number { return 1; } } class D extends C { m():
+  number { return super[key("m")](); } }`.
+- TypeScript: accepts it. JavaScript: `key` runs before the call (`log`
+  holds `k`).
+- Ours: `SuperMethodCall` of `C.m` with no lowering of the key: its effect
+  is lost.
+- Owner: INT-075 (members through `super`, with the class dispatch).
+
+## I-404 — A spread of a generic value a caller instantiates with a class's instance traps at the caller
+
+- Programs (found by INT-080's behavior review, round 2): `class Q { x =
+  1; m(): number { return 2; } }`, `function u<T extends { x: number
+  }>(v: T): T { return { ...v }; }` with `try { return u(new Q()).m(); }
+  catch (e) { return -1; }` (the base's); and, newly lowered by INT-080,
+  `interface J { a: { x: number } }`, `function u<P extends J, K extends
+  "a">(p: P, k: K): P[K] { return { ...p[k] }; }` with `u({ a: new Q() },
+  "a").x`.
+- TypeScript: accepts them, typing the copy as `T` (`Q` at the caller).
+  JavaScript: `-1` (the copy has no `m`) and `1`.
+- Ours: `cast failure`: the caller views the plain copy as `Q`. No tree is
+  both for such an instantiation; for an instantiation by an object type
+  the tree is right, so the lowering keeps TypeScript's behavior.
+- Owner: PRF-009, with row `generic-instance-spread`'s second part
+  (`Proposed`, D-477), once the operator decides.
+
+## I-405 — A method of a generic element whose constraint is an object type literal is refused with no owner
+
+- Programs (found by INT-080's behavior review, round 2): `interface I {
+  o: { x: number; m(): number } }`, `function g<K extends "o">(i: I, k:
+  K): number { return i[k].m(); }`, and a field's function, `i[k].f()`.
+- TypeScript: accepts them. JavaScript: the method called on `i.o`.
+- Ours: STC0025 "a call of a callee that is not a name": the dispatch's
+  groups of a receiver of `I[K]` read no member of an object type literal
+  (an interface's or a class's constraint lowers, and so does `t.m()` of a
+  `T extends { m(): number }`; `i[k].x` lowers).
+- Also (INT-080's rust review, round 2): a member of a held one, `const v =
+  i[k]; v.n()`, and the `length` of a tuple constraint, `i[k].length` of
+  an `interface I { t: [number, string] }`, `K extends "t"` (STC0025 "a
+  `PropertyAccessExpression`"; `t.length` of a `T extends [number,
+  string]` and `i[k][0]` lower).
+- Owner: INT-077 (the audit that closes the full lowering): read the
+  receiver's groups through its constraint, as a type parameter's.
+
+## I-406 — A call the pin rejects for a union callee's generic member gets a second diagnostic
+
+- Programs (found by INT-080's rust review, round 2): `function g(k:
+  "from" | "of"): number[] { return Array[k]([1, 2] as number[]); }`; the
+  base's `const f = b ? Array.from : Array.of; f([1, 2] as number[])`.
+- TypeScript: TS2349 ("This expression is not callable") at the callee
+  alone.
+- Ours: TS2349 and the lowering's STC0025 "a call of a value of the union
+  type … which has the generic member …" at the whole call: the error at
+  the callee does not cover the call's refusal (INT-026's criterion).
+- Owner: INT-076 (the lowering's own errors beside the checker's).
+
+## I-407 — A member of a name of the global scope in parentheses after a comma, by a key, is refused with no owner
+
+- Programs (found by INT-080's rust review, round 2 fix check): `(n++,
+  Number)[k]` of a `k: "MAX_SAFE_INTEGER" | "EPSILON"`; the base's
+  `(Number)["EPSILON"]` and `const k = "EPSILON"; (Number)[k]` (a constant
+  of the built-in's interface by a key, its name in parentheses or after
+  a comma).
+- TypeScript: accepts them. JavaScript: the constant (after `n++`).
+- Ours: STC0025 "an `ElementAccessExpression`" (a defence's phrase): the
+  element route reads a constant of an interface of static dispatch only
+  by its name (`Number.EPSILON`) or, by a key of several names, off a
+  name with no comma around it (`key_names`; `(Number)[k]` of a union key
+  lowers since INT-080).
+- Owner: INT-077 (the audit that closes the full lowering).

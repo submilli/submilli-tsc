@@ -1052,7 +1052,7 @@ fn a_rest_parameter_of_an_intersection_or_a_generic_type_packs_by_its_part_or_in
 
 #[test]
 fn a_rest_parameter_of_a_union_that_no_member_packs_for_is_refused() {
-    // A spread into it: its value is of no one member (owner INT-080).
+    // A spread into it: its value is of no one member (owner INT-081).
     let source = "function u(...xs: [number] | [string, string]): number { return xs.length; }\nfunction main(): number { const t: [number] = [1]; return u(...t); }\n";
     assert_eq!(
         located(source),
@@ -1073,7 +1073,7 @@ fn a_rest_parameter_of_a_union_that_no_member_packs_for_is_refused() {
     );
     // A tagged template's object among the packed arguments (a rest
     // parameter from the first position), which the arguments' tuple does
-    // not hold (I-250, owner INT-080).
+    // not hold (I-250, owner INT-081).
     let source = "function tag(...xs: [readonly string[]] | [readonly string[], number]): number { return xs.length; }\nfunction main(): number { return tag`a${1}b`; }\n";
     assert_eq!(
         located(source),
@@ -1112,7 +1112,7 @@ fn rest_parameters_of_unions_in_a_program_with_errors_add_no_error_of_the_loweri
 fn a_generic_functions_union_or_intersection_rest_and_a_covered_call_are_refused_or_covered() {
     // (INT-072, review round 2.) A generic call's array is of the declared
     // elements, which name the type parameters: a rest of a union or an
-    // intersection is refused there (owner INT-080); a call the checker's
+    // intersection is refused there (owner INT-081); a call the checker's
     // error covers is that error's alone (INT-026).
     for (source, at, rest) in [
         (
@@ -1148,7 +1148,7 @@ fn a_generic_functions_union_or_intersection_rest_and_a_covered_call_are_refused
         "{found:#?}"
     );
     // A discriminated union's arguments, of no one member: refused (owner
-    // INT-080).
+    // INT-081).
     let source = "function f(...xs: [\"a\", number] | [\"b\", number]): string { return xs[0] + xs[1]; }\nfunction main(): string { const k: \"a\" | \"b\" = \"b\"; return f(k as \"a\" | \"b\", 1); }\n";
     let found = located(source);
     assert_eq!(found.len(), 1, "{found:#?}");
@@ -1162,7 +1162,7 @@ fn a_generic_functions_union_or_intersection_rest_and_a_covered_call_are_refused
 fn a_generic_function_values_union_or_intersection_rest_is_refused() {
     // (INT-072, review round 2.) A generic closure, a value of a generic
     // function type and a generic function held in a `const`: the call's
-    // array is of the declared slots (owner INT-080); a closure of the
+    // array is of the declared slots (owner INT-081); a closure of the
     // class's type parameter is no generic function and packs.
     for source in [
         "function main(): number { const f = <S>(...xs: [S] | [S, S, S]): number => xs.length; return f(true); }\n",

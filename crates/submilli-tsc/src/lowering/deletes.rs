@@ -29,6 +29,13 @@
 //! (`delete o?.p`) is `true` where a `?.` finds no value, and this
 //! `DeleteField` on the value the chain holds otherwise (`chains`,
 //! INT-062).
+//!
+//! A key of a type parameter or of a union of names (`delete p[k]` of a
+//! `K extends "a"`, a `k: "a" | "b"`), for which TypeScript resolves no
+//! property and checks none, removes the property of the key's name where
+//! each of its names (its bound's) is an optional property (I-365): one
+//! name as a key of one literal type does, several by the key's name
+//! tested over the held receiver ([`Lowerer::deleted_key_names`]).
 
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{Ident, Type};
@@ -60,14 +67,29 @@ impl Lowerer<'_, '_> {
         if self.starts_optional_chain(operand) {
             return self.lower_optional_chain(node, super::chains::ChainEnd::Delete);
         }
-        let Some((name, key)) = self.deleted_name(operand)? else {
+        // A key of a type parameter, or of a union of literals, whose names
+        // each name an optional property (I-365): the property of the
+        // key's name removed (one name: as a key of one literal type's;
+        // several: the key's name tested, `class_keys`' chain).
+        let names = self.deleted_key_names(operand)?;
+        let named = match self.deleted_name(operand)? {
+            Some(named) => Some(named),
+            None => match names {
+                Some(mut names) if names.len() == 1 => names
+                    .pop()
+                    .map(|name| (name, Some(operand.argument_expression(ast)))),
+                Some(names) => return self.lower_delete_by_key_name(node, operand, &names),
+                None => None,
+            },
+        };
+        let Some((name, key)) = named else {
             let text = self.source_text(operand);
             let note = if self.is_key_of_no_one_literal(operand) {
                 format!(
                     "`delete` removes only an optional property (`p?: T`, the operator's \
-                     O-77), which its key names: the key of `{text}` may name more than one \
-                     property or none; delete each property by a literal key, or keep the \
-                     keys in a `Map` and call `map.delete(key)`"
+                     O-77), which its key names: the key of `{text}` may name a property \
+                     that is not optional, an element or none; delete each property by a \
+                     literal key, or keep the keys in a `Map` and call `map.delete(key)`"
                 )
             } else {
                 format!(
@@ -138,6 +160,192 @@ impl Lowerer<'_, '_> {
             return Ok(None);
         }
         Ok(Some((name, key)))
+    }
+
+    /// The names of the properties the key of the element access
+    /// `operand` may name, where the key is of a type parameter (its base
+    /// constraint's) or of a union, each a string or a number literal that
+    /// names a property of the receiver's apparent type declared optional,
+    /// none of them an element of a receiver that may hold elements, in the
+    /// key's order (I-365); `None` for any other key, refused by its route.
+    /// TypeScript resolves no property for such a key, so checks none of
+    /// them (`checkDeleteExpressionMustBeOptional`); O-77 allows the
+    /// optional ones only (row `delete`).
+    fn deleted_key_names(&mut self, operand: Node) -> Step<Option<Vec<Ident>>> {
+        let ast = self.ast;
+        if operand.kind(ast) != SyntaxKind::ElementAccessExpression
+            || self
+                .expression_facts(operand)
+                .is_some_and(|facts| facts.symbol.is_some())
+        {
+            return Ok(None);
+        }
+        let left = super::expressions::skip_parentheses(ast, operand.expression(ast));
+        let key = super::expressions::skip_parentheses(ast, operand.argument_expression(ast));
+        let (Some(receiver_ty), Some(key_ty)) = (
+            self.expression_facts(left).map(|facts| facts.ty),
+            self.expression_facts(key).map(|facts| facts.ty),
+        ) else {
+            return Ok(None);
+        };
+        let key_ty = if self.checker.is_generic_index_type(key_ty) {
+            self.checker.get_base_constraint_of_type(key_ty)
+        } else {
+            key_ty
+        };
+        // (A circular bound, the pin's TS2313 under a directive, has none.)
+        if key_ty.is_nil() {
+            return Ok(None);
+        }
+        let parts = match &self.checker.ty(key_ty).data {
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            _ => vec![key_ty],
+        };
+        let literal =
+            crate::prelude::TypeFlags::STRING_LITERAL | crate::prelude::TypeFlags::NUMBER_LITERAL;
+        let apparent = self.checker.get_apparent_type_exported(receiver_ty);
+        let span = self.span(key)?;
+        let mut names = Vec::with_capacity(parts.len());
+        // Linear in the key's names, each looked up once.
+        let mut seen = std::collections::BTreeSet::new();
+        for part in parts {
+            if !self.checker.ty(part).flags.intersects(literal) {
+                return Ok(None);
+            }
+            let name = self.checker.get_property_name_from_type_exported(part);
+            let property = self.checker.get_property_of_type_exported(apparent, &name);
+            if property.is_nil()
+                || !self
+                    .checker
+                    .sym(property)
+                    .flags
+                    .intersects(SymbolFlags::OPTIONAL)
+            {
+                return Ok(None);
+            }
+            if seen.insert(name.clone()) {
+                names.push(Ident { name, span });
+            }
+        }
+        if names.is_empty()
+            || (names
+                .iter()
+                .any(|name| super::elements::array_index(&name.name).is_some())
+                && self.may_hold_elements(left))
+        {
+            return Ok(None);
+        }
+        Ok(Some(names))
+    }
+
+    /// The `delete` `node` of the element `operand` by a key of the names
+    /// `names` (two at least, [`Self::deleted_key_names`]): JavaScript
+    /// evaluates the receiver, then the key, and removes the property of
+    /// the key's name, so the receiver is held, then the key by its name,
+    /// and the name tested: `Sequence { const #member_n = o; const #key_n =
+    /// k; } #key_n === "a" ? <delete o.a> : <delete o.b>`, the last name
+    /// removed untested (the key's type holds the names), each branch a
+    /// `DeleteField` of the held receiver.
+    fn lower_delete_by_key_name(
+        &mut self,
+        node: Node,
+        operand: Node,
+        names: &[Ident],
+    ) -> Step<(TypedExprKind, Type)> {
+        let ty = self.recorded_type(node)?;
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let mark = self.held_operands.len();
+        let built = self.delete_by_key_name_in(operand, names, &ty, span);
+        self.held_operands.truncate(mark);
+        self.leave();
+        let (stmts, result) = built?;
+        Ok((TypedExprKind::Sequence { stmts, result }, ty))
+    }
+
+    /// The statements and the value of [`Self::lower_delete_by_key_name`],
+    /// at the statements' level.
+    fn delete_by_key_name_in(
+        &mut self,
+        operand: Node,
+        names: &[Ident],
+        ty: &Type,
+        span: submilli_front_end::Span,
+    ) -> Step<(Vec<submilli_front_end::StmtId>, submilli_front_end::ExprId)> {
+        let ast = self.ast;
+        let left = super::expressions::skip_parentheses(ast, operand.expression(ast));
+        let key = super::expressions::skip_parentheses(ast, operand.argument_expression(ast));
+        let mut stmts = Vec::with_capacity(2);
+        self.hold_operand(left, super::dispatch::MEMBER_TEMPORARY, &mut stmts)?;
+        let value = self.lower_property_key(key)?;
+        let held_key = self.declare_temporary(
+            super::dispatch::KEY_TEMPORARY,
+            value,
+            Type::String,
+            span,
+            &mut stmts,
+        )?;
+        self.held_operands.push((key, held_key.clone()));
+        let result = self.delete_key_chain(operand, names, &held_key, ty, span)?;
+        Ok((stmts, result))
+    }
+
+    /// The chain of the tests of the held key's name over `names`, at the
+    /// current level, each test two levels of the tree deeper than the one
+    /// before (`enter`): one call a name.
+    fn delete_key_chain(
+        &mut self,
+        operand: Node,
+        names: &[Ident],
+        key: &super::dispatch::Temporary,
+        ty: &Type,
+        span: submilli_front_end::Span,
+    ) -> Step<submilli_front_end::ExprId> {
+        let Some((first, rest)) = names.split_first() else {
+            return Err(self.refuse_kind(operand));
+        };
+        if rest.is_empty() {
+            return self.deleted_key_field(operand, first, ty, span);
+        }
+        self.enter(operand)?;
+        let built = self
+            .key_test(operand, span, key, &first.name)
+            .and_then(|cond| {
+                let then_ = self.deleted_key_field(operand, first, ty, span)?;
+                let else_ = self.delete_key_chain(operand, rest, key, ty, span)?;
+                Ok((cond, then_, else_))
+            });
+        self.leave();
+        let (cond, then_, else_) = built?;
+        self.push_expr(
+            TypedExprKind::Ternary { cond, then_, else_ },
+            span,
+            ty.clone(),
+        )
+    }
+
+    /// The `DeleteField` of `name` from the held receiver of `operand`, at
+    /// the current level, the receiver's read a level below it.
+    fn deleted_key_field(
+        &mut self,
+        operand: Node,
+        name: &Ident,
+        ty: &Type,
+        span: submilli_front_end::Span,
+    ) -> Step<submilli_front_end::ExprId> {
+        let left = super::expressions::skip_parentheses(self.ast, operand.expression(self.ast));
+        self.enter(operand)?;
+        let receiver = self.lower_expression(left);
+        self.leave();
+        let (receiver, _) = receiver?;
+        self.push_expr(
+            TypedExprKind::DeleteField {
+                receiver,
+                name: name.clone(),
+            },
+            span,
+            ty.clone(),
+        )
     }
 
     /// Whether the operand `operand` is an element access whose key is

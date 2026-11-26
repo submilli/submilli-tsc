@@ -964,7 +964,7 @@ fn a_method_called_through_a_cast_its_type_does_not_prove_is_refused() {
         diagnostics[0].help[0].contains("row `cast-targets`"),
         "{diagnostics:#?}"
     );
-    // A generic member: refused, owner INT-080.
+    // A generic member: refused, owner INT-081.
     let source = format!(
         "{CALLED}function main(): unknown {{\n  return (C.g as (x: number) => unknown)(1);\n}}\n"
     );
@@ -979,10 +979,10 @@ fn a_method_called_through_a_cast_its_type_does_not_prove_is_refused() {
         )]
     );
     assert!(
-        diagnostics[0].notes[0].1.contains("(owner INT-080)"),
+        diagnostics[0].notes[0].1.contains("(owner INT-081)"),
         "{diagnostics:#?}"
     );
-    // More arguments than the member takes: refused, owner INT-080.
+    // More arguments than the member takes: refused, owner INT-081.
     let source = format!(
         "{CALLED}function main(): unknown {{\n  return (C.n as (x: number, y?: string) => number)(1, \"a\");\n}}\n"
     );
@@ -995,24 +995,37 @@ fn a_method_called_through_a_cast_its_type_does_not_prove_is_refused() {
         )]
     );
     assert!(
-        diagnostics[0].notes[0].1.contains("(owner INT-080)"),
+        diagnostics[0].notes[0].1.contains("(owner INT-081)"),
         "{diagnostics:#?}"
     );
-    // A built-in method named by a key of a literal type, which the call
-    // reads as a value with the cast or without (I-270, owner INT-080).
+    // A built-in method named by a key of a literal type (I-270, INT-080):
+    // the member's call, the key run after the receiver, its result viewed
+    // as the cast's.
     let source = "function f(xs: number[], k: \"push\"): unknown {\n  return (xs[k] as (x: number) => unknown)(1);\n}\n";
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    assert!(
+        (0..typed_ast.exprs_len()).any(|index| {
+            let expr = typed_ast.try_expr(ExprId(u32::try_from(index).unwrap())).unwrap();
+            matches!(&expr.kind, TypedExprKind::Cast { value, check: None, .. }
+                if matches!(typed_ast.try_expr(*value).unwrap().kind, TypedExprKind::MethodCall { .. } | TypedExprKind::GenericMethodCall { .. }))
+        }),
+        "{source}"
+    );
+    // By a key of several names, read as a value (CD-020, EXT-001).
+    let source = "function f(m: Map<string, number>, k: \"get\" | \"has\"): unknown {\n  return (m[k] as (x: string) => unknown)(\"a\");\n}\n";
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(
         at_texts(source, &diagnostics),
         [(
-            "xs[k]".to_string(),
-            not_lowered("the method `xs[k]` read as a value")
+            "m[k]".to_string(),
+            not_lowered("the method `m[k]` read as a value")
         )]
     );
     assert!(
         diagnostics[0].notes[0].1.starts_with(
-            "JavaScript erases the cast and calls `xs[k]` on its receiver; the lowering calls a member through a cast as it calls the member without one"
-        ) && diagnostics[0].notes[0].1.contains("owner INT-080"),
+            "JavaScript erases the cast and calls `m[k]` on its receiver; the lowering calls a member through a cast as it calls the member without one"
+        ) && diagnostics[0].notes[0].1.contains("owner EXT-001"),
         "{diagnostics:#?}"
     );
     // A value that is no member through a cast, and a field asserted present
@@ -1049,7 +1062,7 @@ fn a_call_through_a_cast_the_members_binding_does_not_take_is_refused_with_its_o
     // TypeScript's assignability compares both ways: the member does not
     // take its parameters (O-23, owner PRF-004). A method under a `!` the
     // call reads as a value, fewer arguments than the member requires and
-    // a spread into its fixed parameters (owner INT-080).
+    // a spread into its fixed parameters (owner INT-081).
     for (call, construct, owner) in [
         (
             "(C.n as I[\"m\"])(5)",
@@ -1059,17 +1072,17 @@ fn a_call_through_a_cast_the_members_binding_does_not_take_is_refused_with_its_o
         (
             "(o.m! as (x: number) => unknown)(1)",
             "a call of `o.m!` through a cast",
-            "INT-080",
+            "INT-081",
         ),
         (
             "(U.u as (x?: number) => unknown)()",
             "a call through a cast that passes fewer arguments than `U.u` requires",
-            "INT-080",
+            "INT-081",
         ),
         (
             "(C.n as (...x: number[]) => unknown)(...o.xs)",
             "a call through a cast that spreads arguments into `C.n`'s fixed parameters",
-            "INT-080",
+            "INT-081",
         ),
     ] {
         let source = format!(

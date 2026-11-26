@@ -107,6 +107,14 @@ fn reads_its_receiver(owner: &TypeSymbol, name: &str) -> bool {
     owner.mangled_name == mangle::prelude("Uint8ArrayConstructor") && name == "of"
 }
 
+/// Whether the method `name` of the interface `owner` is read as a value
+/// off the built-in itself as its function: a method of an interface of
+/// static dispatch that does not read its receiver
+/// ([`Lowerer::lower_method_read`]).
+pub(super) fn is_static_method(owner: &TypeSymbol, name: &str) -> bool {
+    PropertyRead::of(owner) == Some(PropertyRead::Constant) && !reads_its_receiver(owner, name)
+}
+
 /// The global function JavaScript's built-in for the method `name` of the
 /// interface `owner` of static dispatch is (ECMA-262 21.1.2.12 and
 /// 21.1.2.13: the initial value of `Number.parseFloat` is `%parseFloat%`,
@@ -186,17 +194,19 @@ impl<'l> Lowerer<'l, '_> {
         left: Node,
         owner: &'l TypeSymbol,
         name: Ident,
+        key: Option<Node>,
     ) -> Step<(TypedExprKind, Type)> {
         // (Named inside parentheses or after commas too, after the commas'
         // operands: `(g(), console).log`, INT-054.)
         let named = self.named_receiver(left);
-        let Some(named) = named.filter(|_| {
-            PropertyRead::of(owner) == Some(PropertyRead::Constant)
-                && !reads_its_receiver(owner, &name.name)
-        }) else {
-            return self.lower_method_value(node, left, owner, &name.name);
+        let Some(named) = named.filter(|_| is_static_method(owner, &name.name)) else {
+            return self.lower_method_value(node, left, owner, &name.name, key);
         };
-        self.after_receiver_effects(node, &named.effects, |lowerer| {
+        // A key that is no literal (`console[l]`, I-270) runs after the
+        // receiver's effects.
+        let mut effects = named.effects;
+        effects.extend(key);
+        self.after_receiver_effects(node, &effects, |lowerer| {
             lowerer.lower_static_method_value(node, owner, name)
         })
     }
@@ -210,17 +220,39 @@ impl<'l> Lowerer<'l, '_> {
         owner: &'l TypeSymbol,
         name: Ident,
     ) -> Step<(TypedExprKind, Type)> {
+        self.lower_static_method_value_at(node, owner, name, None)
+    }
+
+    /// [`Self::lower_static_method_value`], of the type `declared` where
+    /// the caller gives it (a branch of a key of several names,
+    /// `key_names`; `None`: the read's own).
+    pub(super) fn lower_static_method_value_at(
+        &mut self,
+        node: Node,
+        owner: &'l TypeSymbol,
+        name: Ident,
+        declared: Option<Type>,
+    ) -> Step<(TypedExprKind, Type)> {
         if is_big_int_from_string(owner, &name.name) {
-            return self.lower_intrinsic_value(node, name, Intrinsic::BigIntFromString);
+            return match declared {
+                Some(declared) => {
+                    self.intrinsic_value_at(node, name, Intrinsic::BigIntFromString, Some(declared))
+                }
+                None => self.lower_intrinsic_value(node, name, Intrinsic::BigIntFromString),
+            };
         }
         if let Some(global) = global_function_of(owner, &name.name)
             && let Some(value) = self.library.prelude_value(global)
         {
-            return self.lower_function_value(node, name, value);
+            return self.lower_function_value_at(node, name, value, declared);
         }
         let mangled = mangle::extend(&owner.mangled_name, &name.name);
         self.externals.function_values.insert(mangled.clone());
-        self.callable_read(node, TypedExprKind::FunctionRef { mangled, name })
+        let reference = TypedExprKind::FunctionRef { mangled, name };
+        match declared {
+            Some(declared) => Ok((reference, declared)),
+            None => self.callable_read(node, reference),
+        }
     }
 
     /// The read `node` of a function or a static method of the global
@@ -635,6 +667,7 @@ impl<'l> Lowerer<'l, '_> {
         left: Node,
         owner: &TypeSymbol,
         name: &str,
+        key: Option<Node>,
     ) -> Step<(TypedExprKind, Type)> {
         if !self.is_only_tested(node) {
             let of_a_static_value = PropertyRead::of(owner) == Some(PropertyRead::Constant)
@@ -642,6 +675,16 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse_method_value(node, of_a_static_value.then_some(owner)));
         }
         let ty = self.recorded_type(node)?;
+        // A key that is no literal (`typeof s[k]` of a `const k =
+        // "charAt"`, I-270): the receiver and the key for their effects, in
+        // that order, then the function.
+        if let Some(key) = key {
+            let receiver = super::expressions::skip_parentheses(self.ast, left);
+            return self.after_receiver_effects(node, &[receiver, key], |lowerer| {
+                let read = lowerer.unbound_method_of_read(node, &ty, &owner.name, name)?;
+                Ok((read, ty.clone()))
+            });
+        }
         // The receiver for its effect, as it is (no view: nothing reads a
         // member of it).
         let (effect, _) =
@@ -725,10 +768,10 @@ impl<'l> Lowerer<'l, '_> {
         // The callee of a call through a cast, which JavaScript erases,
         // calling the method on its receiver: the lowering calls it as it
         // calls the member without the cast (I-340), which reads this one
-        // as a value (a member named by a key of a literal type, I-270).
+        // as a value (a method named by a key of several names, I-270).
         if self.is_cast_callee(node) {
             let note = format!(
-                "JavaScript erases the cast and calls `{text}` on its receiver; the lowering calls a member through a cast as it calls the member without one, which reads this one as a value (a member named by a key of a literal type is not called yet, owner INT-080), and a built-in method read as a value has no form yet (the operator's decision on CD-020, owner EXT-001); call the method by its name"
+                "JavaScript erases the cast and calls `{text}` on its receiver; the lowering calls a member through a cast as it calls the member without one, which reads this one as a value (a method named by a key of several names is called as its value is read), and a built-in method read as a value has no form yet (the operator's decision on CD-020, owner EXT-001); call the method by its name"
             );
             return self.refuse_with_note(node, &construct, note);
         }

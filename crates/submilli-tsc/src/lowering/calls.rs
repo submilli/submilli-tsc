@@ -131,10 +131,15 @@ impl<'l> Lowerer<'l, '_> {
         // `j: typeof JSON`) is the value's own field, called below (INT-052).
         // Named inside parentheses or after commas too (`(Math).floor(x)`,
         // `(g(), Math).floor(x)`): after the commas' operands (INT-054).
+        // (A key of one literal type that is no literal runs after their
+        // operands, where the member is named: `Math[k](-2)`, I-270,
+        // `lower_keyed_member_call`.)
         let named = self.named_receiver(left);
         if let Some(intrinsic) = self.intrinsic(member) {
-            if let Some(named) = &named {
-                return self.after_receiver_effects(node, &named.effects, |lowerer| {
+            if let Some(named) = named {
+                let mut effects = named.effects;
+                effects.extend(self.take_held_key(left));
+                return self.after_receiver_effects(node, &effects, |lowerer| {
                     lowerer.lower_intrinsic_call(node, intrinsic)
                 });
             }
@@ -146,7 +151,9 @@ impl<'l> Lowerer<'l, '_> {
             if let Some(named) = &named {
                 return match value.kind {
                     ValueKind::Function { .. } => {
-                        self.after_receiver_effects(node, &named.effects, |lowerer| {
+                        let mut effects = named.effects.clone();
+                        effects.extend(self.take_held_key(left));
+                        self.after_receiver_effects(node, &effects, |lowerer| {
                             lowerer.lower_function_call(node, value)
                         })
                     }
@@ -247,6 +254,83 @@ impl<'l> Lowerer<'l, '_> {
             && self
                 .expression_facts(callee)
                 .is_some_and(|facts| facts.symbol.is_some())
+    }
+
+    /// Whether the callee `callee` is an element access by a key of one
+    /// literal type that is no literal (`xs[k]` of a `k: "push"`, `Math[k]`
+    /// of a `const k = "abs"`) that names a method the checker resolved, or
+    /// a member of a name of the global scope (a namespace's function, an
+    /// intrinsic, a built-in's static method): called as its property
+    /// access is, the key evaluated after the receiver, as JavaScript
+    /// evaluates it before it reads the member (I-270). A key that names an
+    /// element, a class's member (`classes`) and any other member (a
+    /// field's function, called as its value is read) are not.
+    pub(super) fn names_member_by_key_name(&mut self, callee: Node) -> bool {
+        let ast = self.ast;
+        let key = super::expressions::skip_parentheses(ast, callee.argument_expression(ast));
+        if super::elements::is_literal_key(ast, key) || !self.is_key_of_one_literal(key) {
+            return false;
+        }
+        let Some(member) = self.expression_facts(callee).and_then(|facts| facts.symbol) else {
+            return false;
+        };
+        let name = text_of(self.ast.names.text(&self.checker.sym(member).name));
+        if super::elements::array_index(&name).is_some() {
+            return false;
+        }
+        let left = callee.expression(ast);
+        // (A union's property is the checker's synthetic one, of each
+        // member's method declarations: `c[k]()` of an `A | B`, review
+        // round 1.)
+        let symbol = self.checker.sym(member);
+        let methods_only = !symbol.declarations.is_empty()
+            && symbol.declarations.iter().all(|declaration| {
+                matches!(
+                    declaration.kind(ast),
+                    SyntaxKind::MethodDeclaration | SyntaxKind::MethodSignature
+                )
+            });
+        let is_method =
+            symbol.flags.intersects(crate::prelude::SymbolFlags::METHOD) || methods_only;
+        // Only a method the member's route calls by its name on the held
+        // receiver (an interface's, a class's, the dispatch's groups): any
+        // other (an object type's, called as the value its read reads)
+        // reads the element by its key, which runs the key itself (review
+        // round 2: the held key ran a second time).
+        (is_method
+            && (self.names_interface_method(callee)
+                || self.is_class_method(callee)
+                || self.groups_call_methods(callee)
+                || self.groups_call_class_methods(callee)))
+            // (A method some values have and a field others hold, which the
+            // dispatch holds by its name, I-211.)
+            || self.groups_call_methods_and_fields(callee)
+            || (self.named_receiver(left).is_some()
+                && (self.intrinsic(member).is_some()
+                    || self
+                        .declared_value(member)
+                        .is_some_and(|value| matches!(value.kind, ValueKind::Function { .. }))))
+    }
+
+    /// The call `node` of the member `callee` by a key of one literal type
+    /// ([`Self::names_member_by_key_name`]): the member's call, the key run
+    /// after the receiver (`held_key`; of a name of the global scope, after
+    /// its effects). A call that lowered no receiver would skip the key: a
+    /// defence refuses it.
+    pub(super) fn lower_keyed_member_call(
+        &mut self,
+        node: Node,
+        callee: Node,
+    ) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
+        let key = callee.argument_expression(ast);
+        self.held_key(callee.expression(ast), key);
+        let call = self.lower_member_call(node, callee);
+        let left_behind = self.drop_held_key();
+        match call {
+            Ok(_) if left_behind => Err(self.refuse_kind(key)),
+            call => call,
+        }
     }
 
     /// Whether the checker recorded `never` for `node`.
@@ -1187,7 +1271,7 @@ impl<'l> Lowerer<'l, '_> {
         // A rest parameter of a union or an intersection: its call packs
         // the member the arguments are of at the instance, where the
         // generic call's array is of the declared elements, which name the
-        // type parameters (owner INT-080, I-250; D-458).
+        // type parameters (owner INT-081, I-250; D-458).
         if signature.has_rest
             && let Some(rest) = signature.params.last()
             && rest_packing_of(rest).is_none()
@@ -1260,6 +1344,8 @@ impl<'l> Lowerer<'l, '_> {
             return viewed;
         }
         let part = self.take_part_view(receiver);
+        // (A generic indexed access is viewed through its constraint so,
+        // I-370.)
         let parameter = self
             .expression_facts(receiver)
             .map(|facts| facts.ty)
@@ -1268,6 +1354,7 @@ impl<'l> Lowerer<'l, '_> {
                     .ty(*ty)
                     .flags
                     .intersects(TypeFlags::TYPE_PARAMETER)
+                    || self.is_bounded_indexed_access(*ty)
             });
         if part.is_none() && parameter.is_none() {
             return self.lower_held_receiver(receiver, key);
@@ -1345,10 +1432,15 @@ impl<'l> Lowerer<'l, '_> {
         // (`t!.indexOf(3)` of a `t: T`, `T extends number[] | undefined`,
         // whose `t!` is `T & {}`, the prelude's `NonNullable<T>`; `t!.k`,
         // `t!.m()` of `T extends M | undefined`: I-258).
+        // A generic indexed access (`p[k].x` of a `P[K]`, `K extends "a" |
+        // "b"`; a copy of one, `{ ...p[k] }`, is of its type) is viewed
+        // through its constraint, as TypeScript reads its members through
+        // its apparent type (I-370).
         let generic = generic.or_else(|| {
             recorded.filter(|ty| {
                 self.is_primitive_generic_intersection(receiver)
                     || self.is_non_nullable_generic(*ty)
+                    || self.is_bounded_indexed_access(*ty)
             })
         });
         let Some(parameter) = generic else {
@@ -1471,6 +1563,37 @@ impl<'l> Lowerer<'l, '_> {
             ));
         }
         Ok(refined)
+    }
+
+    /// Whether the checker's type `ty` is a generic indexed access (`I[K]`,
+    /// `this[K]`, `P[K]` of a key of a type parameter, an erased slot of
+    /// the tree) whose base constraint is no type parameter: TypeScript
+    /// reads such a value through that constraint (`getBaseConstraintOfType`;
+    /// `getApparentType` for a member or a signature, the constraint for an
+    /// operator), so the lowering views it through it as a type parameter's
+    /// value through its bound (I-363, I-364, I-370). (The checker defers
+    /// only a generic access: any other is resolved when it is made.) Only
+    /// one the tree holds as its own type, the erased slot: a class's
+    /// statics by such a key (`(typeof C)[K]`, of the class's value, which
+    /// no type of the tree is) are read at the constraint already
+    /// (`class_keys`).
+    pub(super) fn is_bounded_indexed_access(&mut self, ty: TypeId) -> bool {
+        if !self
+            .checker
+            .ty(ty)
+            .flags
+            .intersects(TypeFlags::INDEXED_ACCESS)
+        {
+            return false;
+        }
+        let bound = self.checker.get_base_constraint_of_type(ty);
+        !bound.is_nil()
+            && !self
+                .checker
+                .ty(bound)
+                .flags
+                .intersects(TypeFlags::TYPE_PARAMETER)
+            && matches!(self.lower_type(ty), Ok(Some(Type::IndexedAccess { .. })))
     }
 
     /// A defence: the pin rejects type arguments to a callee of no type
@@ -1688,7 +1811,7 @@ impl<'l> Lowerer<'l, '_> {
                     // one that names a type parameter of a generic function
                     // value, whose call's array is of the declared elements
                     // while the member is chosen at the instance (owner
-                    // INT-080, D-458).
+                    // INT-081, D-458).
                     None => {
                         let rest = rest.ty.clone();
                         let signature = self.resolved_signature(node);
@@ -1797,7 +1920,7 @@ impl<'l> Lowerer<'l, '_> {
     /// parameter of the union or the intersection `rest`: the generic
     /// call's array is of the declared elements, which name the type
     /// parameters, while the member the arguments are of is chosen at the
-    /// instance (owner INT-080, I-250, D-458). An error the checker reported
+    /// instance (owner INT-081, I-250, D-458). An error the checker reported
     /// in the call covers it (INT-026).
     fn refuse_generic_member_rest(&mut self, node: Node, rest: &Type) -> Stop {
         if let Ok(span) = self.span(node)
@@ -1815,7 +1938,7 @@ impl<'l> Lowerer<'l, '_> {
     /// is of no one member; arguments that are of the union but of no one
     /// member (a discriminated union's, `f(k, 1)` of a `k: "a" | "b"` at
     /// `["a", number] | ["b", number]`), or of none (the pin's TS2345 under
-    /// a suppression directive), each owner INT-080; or, as a defence, a
+    /// a suppression directive), each owner INT-081; or, as a defence, a
     /// member the lowering has no packing for. An error the checker
     /// reported in the call covers it (INT-026).
     fn refuse_member_rest(&mut self, node: Node, rest: &Type, fixed: usize) -> Stop {

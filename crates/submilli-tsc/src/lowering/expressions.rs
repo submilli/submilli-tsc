@@ -299,11 +299,17 @@ impl Lowerer<'_, '_> {
                 }
                 // (A step of an optional chain is searched as the access it
                 // is, INT-062.)
-                // (A static's class is named, with no value: `classes`.)
+                // (A static's class is named, with no value: `classes`; so
+                // is a namespace's object, `Math[k]`, whose member the walk
+                // reads by its declaration: INT-080's review, round 1.)
                 SyntaxKind::ElementAccessExpression => {
                     pending.push((next.argument_expression(ast), true));
                     let receiver = next.expression(ast);
-                    let value = !self.names_class(receiver);
+                    let namespace = self
+                        .expression_facts(skip_parentheses(ast, receiver))
+                        .and_then(|facts| facts.symbol)
+                        .is_some_and(|symbol| self.is_namespace_object(symbol));
+                    let value = !self.names_class(receiver) && !namespace;
                     pending.push((receiver, value));
                     None
                 }
@@ -1462,7 +1468,12 @@ impl Lowerer<'_, '_> {
             .ty(recorded)
             .flags
             .intersects(TypeFlags::TYPE_PARAMETER);
-        if !parameter && !self.is_primitive_generic_intersection(operand) {
+        // (A generic indexed access too, `this[k] + 10` of a `K extends
+        // "x"`, whose constraint is `number`: I-364.)
+        if !parameter
+            && !self.is_primitive_generic_intersection(operand)
+            && !self.is_bounded_indexed_access(recorded)
+        {
             return None;
         }
         let bound = self.checker.get_base_constraint_of_type(recorded);
@@ -1514,7 +1525,7 @@ impl Lowerer<'_, '_> {
     /// assignability of the member's type to the cast's proves (no
     /// `check`); the member's call itself where the two lower alike.
     /// JavaScript passes every argument, and a call the member's binding
-    /// would not take as written is refused (owner INT-080, I-395): more
+    /// would not take as written is refused (owner INT-081, I-395): more
     /// arguments than the member takes, fewer than it requires (the cast's
     /// optional parameters), or a spread into its fixed parameters.
     fn lower_cast_viewed_call(
@@ -1547,18 +1558,18 @@ impl Lowerer<'_, '_> {
             (untupled && !rest).then(|| {
                 (
                     format!("a call through a cast that spreads arguments into `{text}`'s fixed parameters"),
-                    "JavaScript spreads the arguments into the member's parameters, which the lowering does not build for a member's call through a cast yet (owner INT-080); pass the arguments one by one",
+                    "JavaScript spreads the arguments into the member's parameters, which the lowering does not build for a member's call through a cast yet (owner INT-081); pass the arguments one by one",
                 )
             })
         } else if !rest && usize::try_from(takes).is_ok_and(|takes| arguments.len() > takes) {
             Some((
                 format!("a call through a cast that passes more arguments than `{text}` takes"),
-                "JavaScript evaluates the arguments past the member's parameters and passes them unread, which the lowering does not build for a member's call yet (owner INT-080); pass only the arguments the member takes",
+                "JavaScript evaluates the arguments past the member's parameters and passes them unread, which the lowering does not build for a member's call yet (owner INT-081); pass only the arguments the member takes",
             ))
         } else if usize::try_from(requires).is_ok_and(|requires| arguments.len() < requires) {
             Some((
                 format!("a call through a cast that passes fewer arguments than `{text}` requires"),
-                "JavaScript passes `undefined` for the parameters the call leaves out, which the lowering does not build for a member's call yet (owner INT-080); pass every argument the member requires",
+                "JavaScript passes `undefined` for the parameters the call leaves out, which the lowering does not build for a member's call yet (owner INT-081); pass every argument the member requires",
             ))
         } else {
             None
@@ -1685,6 +1696,13 @@ impl Lowerer<'_, '_> {
             SyntaxKind::ElementAccessExpression if self.names_member_by_key(callee) => {
                 return self.lower_member_call(node, callee);
             }
+            // So is a method, or a member of a name of the global scope,
+            // named by a key of one literal type that is no literal
+            // (`xs[k](4)` of a `k: "push"`, `Math[k](-2)`, I-270), the key
+            // run after the receiver.
+            SyntaxKind::ElementAccessExpression if self.names_member_by_key_name(callee) => {
+                return self.lower_keyed_member_call(node, callee);
+            }
             // A method under non-null assertions is the method (`o.m!()`,
             // an optional method TypeScript is told is present):
             // JavaScript calls it with its receiver, and the call of an
@@ -1711,13 +1729,21 @@ impl Lowerer<'_, '_> {
                 let named = member.kind(ast) == SyntaxKind::PropertyAccessExpression
                     || (member.kind(ast) == SyntaxKind::ElementAccessExpression
                         && self.names_member_by_key(member));
-                if named
+                // (By a key of one literal type that is no literal too,
+                // `xs[k]!(4)`, I-270: the key run after the receiver.)
+                let keyed = member.kind(ast) == SyntaxKind::ElementAccessExpression
+                    && self.names_member_by_key_name(member);
+                if (named || keyed)
                     && (self.names_interface_method(member)
                         || self.is_class_method(member)
                         || self.groups_call_methods(member)
                         || self.groups_call_methods_and_fields(member))
                 {
-                    return self.lower_member_call(node, member);
+                    return if keyed {
+                        self.lower_keyed_member_call(node, member)
+                    } else {
+                        self.lower_member_call(node, member)
+                    };
                 }
                 // (A class's optional method a write may replace, I-387.)
                 if named && let Some(stop) = self.refuse_replaceable_method(member) {

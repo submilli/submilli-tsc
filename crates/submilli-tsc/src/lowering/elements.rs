@@ -273,6 +273,31 @@ impl<'l> Lowerer<'l, '_> {
                 None => self.lower_class_key_read(node, &names, None),
             };
         }
+        // A member of a name of the global scope by a key of several names
+        // (`Number[k]` of a `k: "isInteger" | "isFinite"`, I-270) is a held
+        // form too (`key_names`).
+        // (The checker may resolve a symbol of such a key through its error
+        // recovery: the key's names decide.)
+        if let Some(read) = self.lower_named_key_access(node)? {
+            return Ok(read);
+        }
+        // So is an element by a key whose names may name members of a value
+        // read by index or through its interfaces (`keyed`), whose chain no
+        // `Narrowed` holds as its source (INT-080's review, round 1).
+        let left = node.expression(self.ast);
+        if property.is_none()
+            && !self.is_generic_element_receiver(left)
+            && let Some(names) = self.member_key_names(node)?
+        {
+            return match self.access_narrowing(node)? {
+                Some((declared, narrowed)) => {
+                    self.narrow_held(node, declared, narrowed, |lowerer, ty| {
+                        lowerer.lower_member_or_element(node, names, ty)
+                    })
+                }
+                None => self.lower_member_or_element(node, names, None),
+            };
+        }
         self.lower_narrowable_access(node, |lowerer, ty| lowerer.element_read(node, ty))
     }
 
@@ -371,16 +396,17 @@ impl<'l> Lowerer<'l, '_> {
             // (`function_values`, INT-052), a value as itself.
             // (Named inside parentheses or after commas too, after the
             // commas' operands: `(g(), Math)["abs"]`, INT-054.)
-            if key.is_none()
-                && let Some(named) = self.named_receiver(left)
-            {
+            // A key of one literal type that is no literal (`Math[k]` of a
+            // `const k = "abs"`, I-270) runs after the receiver's effects,
+            // as JavaScript evaluates it before it reads the member.
+            if let Some(named) = self.named_receiver(left) {
+                let mut effects = named.effects;
+                effects.extend(key);
                 // (Of the type `ty` where the access is narrowed: the
                 // read is held and narrowed around this one, I-269.)
                 if let Some(value) = self.declared_value(property) {
-                    return self.after_receiver_effects(
-                        node,
-                        &named.effects,
-                        |lowerer| match &value.kind {
+                    return self.after_receiver_effects(node, &effects, |lowerer| {
+                        match &value.kind {
                             ValueKind::Function { .. } => {
                                 lowerer.lower_function_value_at(node, name, value, ty)
                             }
@@ -388,11 +414,11 @@ impl<'l> Lowerer<'l, '_> {
                             | ValueKind::Const { ty: declared, .. } => {
                                 lowerer.lower_value_read(node, name, property, value, declared)
                             }
-                        },
-                    );
+                        }
+                    });
                 }
                 if let Some(intrinsic) = self.intrinsic(property) {
-                    return self.after_receiver_effects(node, &named.effects, |lowerer| {
+                    return self.after_receiver_effects(node, &effects, |lowerer| {
                         lowerer.intrinsic_value_at(node, name, intrinsic, ty)
                     });
                 }
@@ -429,12 +455,13 @@ impl<'l> Lowerer<'l, '_> {
             }
             // A method named by a literal key (`console["log"]`,
             // `s["charAt"]`), read as a value as its property access is
-            // (`function_values`, INT-052).
-            if key.is_none()
-                && let Ok(Some(InterfaceMember {
-                    owner,
-                    kind: MemberKind::Method(MemberKey::Named(_), _),
-                })) = self.member_of_one_interface(left, property)
+            // (`function_values`, INT-052); by a key of one literal type
+            // that is no literal (`console[l]`, `Number[n]`, I-270), the
+            // key run after the receiver.
+            if let Ok(Some(InterfaceMember {
+                owner,
+                kind: MemberKind::Method(MemberKey::Named(_), _),
+            })) = self.member_of_one_interface(left, property)
             {
                 // Of the script's interface or a caller's: the function its
                 // object holds, by name (no primitive is a value of the
@@ -442,12 +469,14 @@ impl<'l> Lowerer<'l, '_> {
                 if PropertyRead::of(owner) == Some(PropertyRead::Field)
                     && !mangle::is_builtin(&owner.mangled_name)
                 {
-                    let ty = self.access_type(node, ty)?;
-                    let (receiver, _) = self.lower_receiver(left)?;
-                    self.externals.fields.insert(name.name.clone());
-                    return Ok((TypedExprKind::FieldAccess { receiver, name }, ty));
+                    return self.holding_key(left, key, |lowerer| {
+                        let ty = lowerer.access_type(node, ty)?;
+                        let (receiver, _) = lowerer.lower_receiver(left)?;
+                        lowerer.externals.fields.insert(name.name.clone());
+                        Ok((TypedExprKind::FieldAccess { receiver, name }, ty))
+                    });
                 }
-                return self.lower_method_read(node, left, owner, name);
+                return self.lower_method_read(node, left, owner, name, key);
             }
         }
         // A literal key a union's values read through an index signature
@@ -466,8 +495,9 @@ impl<'l> Lowerer<'l, '_> {
             return self.lower_generic_element(node, ty);
         }
         // An element by a key whose values may name a member as well as an
-        // element of a value read by index (`xs[k]`, `k: "length" | 0`):
-        // the key's name tested (`keyed`, I-167).
+        // element of a value read by index (`xs[k]`, `k: "length" | 0`), or
+        // name members alone of a built-in's value (`m[k]` of a `Map`, `k:
+        // "get" | "has"`, I-270): the key's name tested (`keyed`, I-167).
         if let Some(names) = self.member_key_names(node)? {
             return self.lower_member_or_element(node, names, ty);
         }

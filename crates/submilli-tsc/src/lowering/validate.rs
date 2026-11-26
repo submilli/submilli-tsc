@@ -6067,21 +6067,28 @@ fn is_generic_element(ty: &Type) -> bool {
 /// Whether a value of `ty` is a type parameter's or a generic
 /// intersection's (`T & { extra?: number }`, which the tree holds as the
 /// type parameter's refinement by the object type, or an intersection
-/// with a type parameter part), without its aliases' labels: its members
-/// are read through a view by its bound, a type the validator does not
-/// know.
+/// with a type parameter part), or a generic indexed access's (`I[K]`,
+/// I-363, or an intersection with one, `I[K] & {}` narrowed), without its
+/// aliases' labels: its members are read through a view by its bound, a
+/// type the validator does not know.
 pub(super) fn is_generic_value(ty: &Type) -> bool {
     match unlabeled(ty) {
-        Type::TypeVar(_) => true,
+        Type::TypeVar(_) | Type::IndexedAccess { .. } => true,
         // The prelude's `NonNullable<T>` (`T & {}`) of a generic value: the
         // type of `t!` of a `T` (I-213).
         Type::AliasRef { mangled, args, .. } if *mangled == mangle::prelude("NonNullable") => {
             matches!(args.as_slice(), [arg] if is_generic_value(arg))
         }
-        Type::Refined { original, .. } => matches!(unlabeled(original), Type::TypeVar(_)),
-        Type::Intersection(parts) => parts
-            .iter()
-            .any(|part| matches!(unlabeled(part), Type::TypeVar(_))),
+        Type::Refined { original, .. } => matches!(
+            unlabeled(original),
+            Type::TypeVar(_) | Type::IndexedAccess { .. }
+        ),
+        Type::Intersection(parts) => parts.iter().any(|part| {
+            matches!(
+                unlabeled(part),
+                Type::TypeVar(_) | Type::IndexedAccess { .. }
+            )
+        }),
         _ => false,
     }
 }

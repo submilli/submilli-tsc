@@ -480,7 +480,7 @@ impl<'l> Lowerer<'l, '_> {
                 kind: MemberKind::Method(MemberKey::Named(_), _),
             }) => {
                 let ident = self.ident(name)?;
-                self.lower_method_read(node, left, owner, ident)
+                self.lower_method_read(node, left, owner, ident, None)
             }
             // A defence: the member a name reads is a named one.
             Some(InterfaceMember {

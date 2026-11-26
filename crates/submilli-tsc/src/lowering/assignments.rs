@@ -571,9 +571,20 @@ impl Lowerer<'_, '_> {
             WriteKind::Compound { value, .. } => {
                 // The value, of a type parameter, through its bound (I-193).
                 // (A target of one takes no number: the pin rejects the
-                // write, TS2322, whose statement is a placeholder.)
-                let (lhs, target_ty) = self.lower_expression(target)?;
-                let target_ty = self.read_type(target, target_ty)?;
+                // write, TS2322, whose statement is a placeholder.) A target
+                // of a generic indexed access is read through its constraint
+                // (`this[k] += 5` of a `K extends "x"`, I-364), which the
+                // pin writes back as it relates a value to the constraint
+                // for writing (`structuredTypeRelatedTo`'s indexed access).
+                let indexed = self
+                    .expression_facts(skip_parentheses(self.ast, target))
+                    .is_some_and(|facts| self.is_bounded_indexed_access(facts.ty));
+                let (lhs, target_ty) = if indexed {
+                    self.lower_viewed_operand(target)?
+                } else {
+                    let (lhs, target_ty) = self.lower_expression(target)?;
+                    (lhs, self.read_type(target, target_ty)?)
+                };
                 let (rhs, value_ty) = self.lower_viewed_operand(value)?;
                 // A defence: the pin rejects the operator on other
                 // operands (TS2362, TS2363, TS2365).

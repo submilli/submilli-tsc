@@ -302,7 +302,7 @@ fn a_delete_of_what_is_no_optional_property_is_refused() {
     // reads; an element of an array or a tuple, an optional one too; a key
     // of no one literal type), which O-77 does not allow: PRF-001 rejects
     // them (row `delete`).
-    let cases: [(&str, &str); 12] = [
+    let cases: [(&str, &str); 13] = [
         ("{ a: number | undefined }", "delete o.a"),
         ("{ a: unknown }", "delete o.a"),
         ("Record<string, number>", "delete o.a"),
@@ -316,11 +316,16 @@ fn a_delete_of_what_is_no_optional_property_is_refused() {
         ("{ 1?: number } | number[]", "delete o[1]"),
         ("readonly number[] & { 0?: number }", "delete o[0]"),
         ("string & { 0?: string }", "delete o[0]"),
-        ("{ a?: number; b?: number }", "delete o[k]"),
+        // A key of several names, one a required property's or an
+        // element's (INT-080, I-365; of names of optional properties alone,
+        // it lowers).
+        ("{ a?: number; b: number }", "delete o[k]"),
+        ("{ a?: number; 0?: number } & number[]", "delete o[n]"),
     ];
     for (ty, statement) in cases {
-        let source =
-            format!("function f(o: {ty}, k: \"a\" | \"b\"): void {{\n  {statement};\n}}\n");
+        let source = format!(
+            "function f(o: {ty}, k: \"a\" | \"b\", n: \"a\" | \"0\"): void {{\n  {statement};\n}}\n"
+        );
         assert_eq!(
             located(&source),
             [(
@@ -350,7 +355,7 @@ fn a_refusals_note_says_why_and_the_repairs() {
     );
     // A key of no one literal type, whose properties may be optional, has
     // its own (INT-035's review, round 3).
-    let source = "interface O { a?: number; b?: number }\nfunction f(o: O, k: \"a\" | \"b\"): boolean {\n  return delete o[k];\n}\n";
+    let source = "interface O { a?: number; b: number }\nfunction f(o: O, k: \"a\" | \"b\"): boolean {\n  return delete o[k];\n}\n";
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     let notes: Vec<&str> = diagnostics[0]
@@ -361,7 +366,7 @@ fn a_refusals_note_says_why_and_the_repairs() {
     assert_eq!(
         notes,
         [
-            "`delete` removes only an optional property (`p?: T`, the operator's O-77), which its key names: the key of `o[k]` may name more than one property or none; delete each property by a literal key, or keep the keys in a `Map` and call `map.delete(key)`"
+            "`delete` removes only an optional property (`p?: T`, the operator's O-77), which its key names: the key of `o[k]` may name a property that is not optional, an element or none; delete each property by a literal key, or keep the keys in a `Map` and call `map.delete(key)`"
         ]
     );
 }

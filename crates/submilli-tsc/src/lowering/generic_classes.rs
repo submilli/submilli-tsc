@@ -285,7 +285,17 @@ impl Lowerer<'_, '_> {
         let Some((method, class)) = self.method_a_generic_key_names(node) else {
             return Ok(());
         };
-        if self.is_callee(node) || self.is_only_tested(node) {
+        // (Called under `!` too, `p[k]!()`: the assertion keeps the call's
+        // receiver; INT-080's review, round 2.)
+        let mut called = node;
+        while matches!(
+            called.parent(ast).kind(ast),
+            crate::prelude::SyntaxKind::NonNullExpression
+                | crate::prelude::SyntaxKind::ParenthesizedExpression
+        ) {
+            called = called.parent(ast);
+        }
+        if self.is_callee(node) || self.is_callee(called) || self.is_only_tested(node) {
             return Ok(());
         }
         let construct = format!("the method `{method}` of the class `{class}` read as a value");

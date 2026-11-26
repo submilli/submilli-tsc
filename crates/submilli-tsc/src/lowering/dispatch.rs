@@ -52,7 +52,9 @@ use super::patterns::Held;
 use super::script::{Lowerer, Step};
 use super::spreads::GenericDefaults;
 use super::templates::Argument;
-use crate::prelude::{Node, SignatureId, SignatureKind, TypeData, TypeFacts, TypeFlags, TypeId};
+use crate::prelude::{
+    Node, SignatureId, SignatureKind, SyntaxKind, TypeData, TypeFacts, TypeFlags, TypeId,
+};
 
 /// The levels the view of a held receiver takes in the tree (`view`): the
 /// `Cast` and the read under it.
@@ -616,7 +618,7 @@ impl<'l> Lowerer<'l, '_> {
     /// hold a primitive that calls it through its own interface (D-234):
     /// its values' groups are not the one group of objects.
     pub(super) fn holds_primitive_values(&mut self, left: Node, callee: Node) -> bool {
-        let name = crate::sources::text_of(self.member_name(callee).text(self.ast));
+        let name = self.callee_member_text(callee);
         self.member_groups(left, &name, Use::Call)
             .is_some_and(|groups| groups.iter().any(|group| group.tag != Tag::Object))
     }
@@ -1493,8 +1495,7 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let left = callee.expression(ast);
-        let name_node = self.member_name(callee);
-        let name = self.ident(name_node)?;
+        let name = self.callee_member_ident(callee)?;
         let Some(groups) = self.member_groups(left, &name.name, Use::Call) else {
             return Err(match why {
                 Some(why) => self.refuse_member_not_of_one_interface(callee, why),
@@ -1502,6 +1503,30 @@ impl<'l> Lowerer<'l, '_> {
             });
         };
         self.call_by_groups(node, callee, groups)
+    }
+
+    /// The name of the member the callee `callee` reads, at the node that
+    /// names it ([`Self::member_name`]): a property access's name, or of an
+    /// element access the property its key names (`elements`'
+    /// `member_key`: a literal's, or one of one literal type that is no
+    /// literal, `o[k]` of a `const k = "m"`, I-270), where it names one.
+    pub(super) fn callee_member_ident(&mut self, callee: Node) -> Step<Ident> {
+        if callee.kind(self.ast) == SyntaxKind::ElementAccessExpression
+            && let Some((name, _)) = self.member_key(callee)?
+        {
+            return Ok(name);
+        }
+        self.ident(self.member_name(callee))
+    }
+
+    /// The text of [`Self::callee_member_ident`], the one criterion of the
+    /// member a callee names; the node's own text where its span is past
+    /// the source's (a defence: a callee's node is the source's).
+    pub(super) fn callee_member_text(&mut self, callee: Node) -> String {
+        match self.callee_member_ident(callee) {
+            Ok(name) => name.name,
+            Err(_) => crate::sources::text_of(self.member_name(callee).text(self.ast)),
+        }
     }
 
     /// The call `node` of the member `callee` of a value whose values call
@@ -1515,7 +1540,7 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         let left = callee.expression(ast);
         let name_node = self.member_name(callee);
-        let name = self.ident(name_node)?;
+        let name = self.callee_member_ident(callee)?;
         let mut calls = Vec::with_capacity(groups.len());
         for group in &groups {
             calls.push(match group.reading {
@@ -1811,7 +1836,7 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         // (A private name is a class's, refused at its declaration, INT-071:
         // no group reads one.)
-        let name = crate::sources::text_of(self.member_name(callee).text(ast));
+        let name = self.callee_member_text(callee);
         let Some(groups) = self.member_groups(callee.expression(ast), &name, Use::Call) else {
             return false;
         };
@@ -1832,6 +1857,28 @@ impl<'l> Lowerer<'l, '_> {
         })
     }
 
+    /// Whether the values of the receiver of the member `callee` are
+    /// instances of classes that each have it as a method (`c.m()` of an
+    /// `A | B`, INT-065): the dispatch calls each class's method on the
+    /// held receiver, by its name.
+    pub(super) fn groups_call_class_methods(&mut self, callee: Node) -> bool {
+        let ast = self.ast;
+        let name = self.callee_member_text(callee);
+        let Some(groups) = self.member_groups(callee.expression(ast), &name, Use::Call) else {
+            return false;
+        };
+        !groups.is_empty()
+            && groups.iter().all(|group| {
+                matches!(
+                    group.reading,
+                    Reading::Class(ClassMember {
+                        kind: ClassMemberKind::Method(..),
+                        ..
+                    })
+                )
+            })
+    }
+
     /// Whether the values of the receiver of the member `callee` (`x.m`)
     /// call it as a method of an interface (one group at least) or as the
     /// function a field holds (one group at least), by the groups a call of
@@ -1841,7 +1888,7 @@ impl<'l> Lowerer<'l, '_> {
     /// asserts present where it reads it (`hold_callee`).
     pub(super) fn groups_call_methods_and_fields(&mut self, callee: Node) -> bool {
         let ast = self.ast;
-        let name = crate::sources::text_of(self.member_name(callee).text(ast));
+        let name = self.callee_member_text(callee);
         let Some(groups) = self.member_groups(callee.expression(ast), &name, Use::Call) else {
             return false;
         };
