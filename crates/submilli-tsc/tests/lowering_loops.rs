@@ -725,7 +725,7 @@ fn a_narrowed_generic_value_is_viewed_and_an_intersection_of_several_iterables_r
         "{}",
         body_of(&typed_ast, "f")
     );
-    // An intersection of two parts that iterate is refused (INT-025), and
+    // An intersection of two parts that iterate is refused (INT-072), and
     // so is a bound's, named by the bound.
     let source = "function f(xs: number[] & string[]): number {\n  let n = 0;\n  for (const x of xs) n = n + 1;\n  return n;\n}\n";
     assert_eq!(

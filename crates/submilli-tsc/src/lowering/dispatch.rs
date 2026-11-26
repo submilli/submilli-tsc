@@ -1166,7 +1166,7 @@ impl<'l> Lowerer<'l, '_> {
             // The callee of a `?.` or `!` call that some of the classes
             // have as a method and others not (a field, a bodyless optional
             // method, no member): the call by class of a member read as a
-            // value (I-375, INT-025).
+            // value (I-375, INT-075).
             if self.is_called(node) {
                 let text = self.source_text(node);
                 let construct = format!(

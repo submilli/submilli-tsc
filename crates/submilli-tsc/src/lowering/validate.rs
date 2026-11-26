@@ -59,9 +59,10 @@ use submilli_front_end::narrowing::{
     BindingId, LiteralValue, PathElem, ReferencePath, cast_info_for,
 };
 use submilli_front_end::typed_ast::{
-    ClosureBody, Intrinsic, PostfixTarget, TypedArrayElement, TypedClassAccessor, TypedClassDecl,
-    TypedExprKind, TypedInterfaceMember, TypedObjectFieldOrigin, TypedObjectFieldSource,
-    TypedObjectMember, TypedParam, TypedStmtKind, TypedTypeDecl, TypeofTagKind,
+    ClosureBody, ExportKind, Intrinsic, PostfixTarget, TypedArrayElement, TypedClassAccessor,
+    TypedClassDecl, TypedExprKind, TypedInterfaceMember, TypedObjectFieldOrigin,
+    TypedObjectFieldSource, TypedObjectMember, TypedParam, TypedStmtKind, TypedTypeDecl,
+    TypeofTagKind,
 };
 use submilli_front_end::types::{EnumValue, LiteralF64};
 use submilli_front_end::{
@@ -262,6 +263,7 @@ pub(super) fn validate(
     if globals.len() != typed_ast.globals.len() || functions.len() != typed_ast.functions.len() {
         return Err(invalid("two globals or two functions share a mangled name"));
     }
+    exports_are_held(typed_ast, &globals, &functions)?;
     let generic_rest = typed_ast
         .functions
         .iter()
@@ -502,6 +504,61 @@ pub(super) fn validate(
         }
     }
     Ok(())
+}
+
+/// Whether each entry of the tree's `exports` (`exports`) names what the
+/// tree holds: a function's entry a function of the tree, a global's a
+/// global, each under a public name of the tree's package (codegen exports
+/// them by it, and fails on a target it lacks); a type's entry a
+/// declaration of the tree, under its own mangled name (a type is never
+/// rebranded).
+fn exports_are_held(
+    typed_ast: &TypedAst,
+    globals: &BTreeSet<&MangledName>,
+    functions: &BTreeMap<&MangledName, Callee>,
+) -> Result<(), CompilerFailure> {
+    if typed_ast.exports.is_empty() {
+        return Ok(());
+    }
+    let package = typed_ast.package_name.as_str();
+    let types: BTreeSet<MangledName> = typed_ast
+        .types
+        .iter()
+        .map(|declaration| declared_name(package, declaration))
+        .collect();
+    let prefix = format!("{package}#");
+    // A function's and a global's entries share the module's export names.
+    let mut public: BTreeSet<(bool, &MangledName)> = BTreeSet::new();
+    for entry in &typed_ast.exports {
+        if !public.insert((entry.kind == ExportKind::Type, &entry.public_name)) {
+            return Err(invalid("two exports share a public name"));
+        }
+        let held = match entry.kind {
+            ExportKind::Function => functions.contains_key(&entry.target),
+            ExportKind::Global => globals.contains(&entry.target),
+            ExportKind::Type => types.contains(&entry.target) && entry.public_name == entry.target,
+        };
+        if !held || !entry.public_name.as_str().starts_with(&prefix) {
+            return Err(invalid(
+                "an export's target is no declaration of the tree of its kind, or its public name no name of the tree's package",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The mangled name of the type declaration `declaration` of `package`:
+/// a class's own, any other's its name's, a key of the package (the back
+/// end's `mangle::package_symbol`).
+pub(super) fn declared_name(package: &str, declaration: &TypedTypeDecl) -> MangledName {
+    let name = match declaration {
+        TypedTypeDecl::Class(declaration) => return declaration.mangled_name.clone(),
+        TypedTypeDecl::Interface(declaration) => &declaration.name.name,
+        TypedTypeDecl::NumberEnum(declaration) => &declaration.name.name,
+        TypedTypeDecl::StringEnum(declaration) => &declaration.name.name,
+        TypedTypeDecl::Alias(declaration) => &declaration.name.name,
+    };
+    mangle::package_symbol(package, name)
 }
 
 /// The members of each enum `typed_ast` declares, by the enum's mangled

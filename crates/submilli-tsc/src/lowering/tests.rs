@@ -13520,3 +13520,73 @@ fn the_validators_class_views_read_an_intersection_s_class_parts() {
         "a cast that is no view of a class's instance its test proved"
     );
 }
+
+/// A script that exports a function, a global, a class with a static
+/// method and field, an interface, and a function under another name.
+const EXPORTS: &str = "export function f(): number {\n  return 1;\n}\nexport const x = 2;\nexport class C {\n  static s = 3;\n  static m(): number {\n    return 4;\n  }\n}\nexport interface I {\n  a: number;\n}\nexport { f as g };\n";
+
+#[test]
+fn the_validators_guards_of_the_exports_hold() {
+    use submilli_front_end::typed_ast::ExportKind;
+    let (typed_ast, externals) = lowered_tree(EXPORTS);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let entries: Vec<(&str, &str, ExportKind)> = typed_ast
+        .exports
+        .iter()
+        .map(|entry| {
+            (
+                entry.public_name.as_str(),
+                entry.target.as_str(),
+                entry.kind,
+            )
+        })
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            ("main#f", "main#f", ExportKind::Function),
+            ("main#x", "main#x", ExportKind::Global),
+            ("main#C#static#m", "main#C#static#m", ExportKind::Function),
+            ("main#C#static#s", "main#C#static#s", ExportKind::Global),
+            ("main#C", "main#C", ExportKind::Type),
+            ("main#I", "main#I", ExportKind::Type),
+            ("main#g", "main#f", ExportKind::Function),
+        ]
+    );
+    const NOT_HELD: &str = "an export's target is no declaration of the tree of its kind, or its public name no name of the tree's package";
+    let retarget = |index: usize, target: &'static str| {
+        move |t: &mut TypedAst| {
+            t.exports[index].target = submilli_front_end::mangle::package_symbol("main", target);
+        }
+    };
+    // A function's, a global's and a type's entry of a target the tree
+    // does not hold, or holds as another kind.
+    assert_eq!(defect_after(EXPORTS, retarget(0, "h")), NOT_HELD);
+    assert_eq!(defect_after(EXPORTS, retarget(0, "x")), NOT_HELD);
+    assert_eq!(defect_after(EXPORTS, retarget(1, "y")), NOT_HELD);
+    assert_eq!(defect_after(EXPORTS, retarget(1, "f")), NOT_HELD);
+    assert_eq!(defect_after(EXPORTS, retarget(5, "J")), NOT_HELD);
+    assert_eq!(defect_after(EXPORTS, retarget(5, "f")), NOT_HELD);
+    // A type's entry under another public name than its own.
+    assert_eq!(
+        defect_after(EXPORTS, |t| {
+            t.exports[5].public_name = name("J");
+        }),
+        NOT_HELD
+    );
+    // Two entries of one public name (a function's and a global's share
+    // the module's export names).
+    assert_eq!(
+        defect_after(EXPORTS, |t| {
+            t.exports[6].public_name = name("x");
+        }),
+        "two exports share a public name"
+    );
+    // A value's entry under a public name of another package.
+    assert_eq!(
+        defect_after(EXPORTS, |t| {
+            t.exports[6].public_name = submilli_front_end::mangle::package_symbol("other", "g");
+        }),
+        NOT_HELD
+    );
+}

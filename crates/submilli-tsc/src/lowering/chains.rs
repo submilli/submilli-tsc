@@ -218,6 +218,13 @@ impl Lowerer<'_, '_> {
             }
         }
         if tested.is_empty() {
+            // No `?.` tests a value, so TypeScript widens no step by the
+            // chain's `undefined` (`propagateOptionalTypeMarker` of a
+            // `wasOptional` that is false): the type the flow walk was
+            // asked with is a step's own (I-320).
+            for step in steps {
+                self.chains.declared.remove(step);
+            }
             return self.lower_chain_end(top, end);
         }
         self.segments(top, end, &tested)

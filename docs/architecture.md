@@ -120,6 +120,12 @@ of a clause's name outside it refused, and `exhaustive_switches` and
 `exceptions` (`throw` of a value of any type and `try` with its catch
 clause, its variable of the checker's type in a scope around its block or
 a temporary `#catch_<n>`, and its `finally`; INT-056, D-370),
+`exports` (a script's module forms: an export-marked declaration lowered
+as the declaration with upstream's entry in `exports`, a class's public
+statics' first; an `export { … }` of the script's own names as upstream's
+root-module specifiers; re-exports and side-effect imports of a package as
+`imported_packages`; `export default` refused as O-74's rejection;
+INT-025, D-447),
 `labels` (labels and jumps, by the checker's targets: a labeled construct
 a `break` names in a frame `switch (0)`, a jump that leaves no frame as
 `Break` or `Continue`, any other by a flag `#break_<n>` or
@@ -453,7 +459,9 @@ bases as written, and in its entry every member the checker resolves
 through them, CD-005, INT-017); `declared`'s
 `Library` answers a script's symbol or mangled name with its entry, so
 `named`, `interfaces`, `runtime_tests`, `members` and `calls` read it as
-one of the global scope. A type declared in a block is lifted under
+one of the global scope. An interface declared more than once is one
+entry and declaration, the first's, whose parts give their members and
+bases in the source's order (O-73, INT-025, D-447). A type declared in a block is lifted under
 upstream's key (`Name%<block start>[%<lifted>]`), with the function's
 type parameters it lifts first in its declaration; a type of a lifted
 alias is the type it names at its instantiation, unlabelled, as the

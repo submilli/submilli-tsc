@@ -2007,7 +2007,7 @@ fn offset(source: &str, needle: &str) -> u64 {
 
 #[test]
 fn a_documentation_comment_before_a_closure_is_no_refusal() {
-    // A nested function's is its declaration's (INT-025); an arrow
+    // A nested function's is its declaration's (INT-007, D-446); an arrow
     // function or a function expression has none.
     lowered(
         "function main(): number { const h = /** d */ (): number => 1; const k = [/** e */ function (): number { return 2; }]; return h() + k[0](); }",

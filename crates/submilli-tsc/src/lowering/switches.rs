@@ -28,7 +28,7 @@
 //!   bodies are a scope each, in which the back end binds what a clause
 //!   declares. A use of a name one clause declares from another clause,
 //!   or from a label, is refused ([`Lowerer::note_clause_scopes`], owner
-//!   INT-025): a variable's use may run before its declaration (a jump to
+//!   INT-072): a variable's use may run before its declaration (a jump to
 //!   a later clause skips it), and a function, which JavaScript creates
 //!   where the case block starts, is bound in its clause alone; a member
 //!   of an enum a clause declares read outside it too (I-127, owner
@@ -1005,7 +1005,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// Where `node` uses `symbol`, a name a `case` clause declares, from
-    /// outside the clause's statements: the refusal (owner INT-025), which
+    /// outside the clause's statements: the refusal (owner INT-072), which
     /// for a member of an enum `member` names (I-127) is EXT-001's, the
     /// owner of an enum's variable.
     pub(super) fn check_clause_scope(

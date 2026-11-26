@@ -1214,6 +1214,56 @@ fn a_class_whose_parent_no_package_declares_is_an_internal_failure() {
     }
 }
 
+#[test]
+fn a_class_or_an_interface_of_a_package_that_is_not_supplied_fails_as_a_compile() {
+    // I-048 (INT-025's acceptance): a value of a class or an interface of
+    // `@t/absent`, which the compile is not given, read, passed on, a
+    // member read and called: the compile fails (an error, or an internal
+    // failure with nothing published), never a panic.
+    let absent = |name: &str, class: bool| {
+        let mangled = mangle::package_symbol("@t/absent", name);
+        let package = Package("@t/absent".to_string());
+        if class {
+            Type::ClassRef {
+                mangled,
+                package,
+                name: name.to_string(),
+                args: Vec::new(),
+            }
+        } else {
+            Type::InterfaceRef {
+                mangled,
+                package,
+                name: name.to_string(),
+                args: Vec::new(),
+            }
+        }
+    };
+    let mut declaration = PackageDeclaration::with_package(KIT);
+    declaration.values.extend([
+        constant("stranger", absent("Stranger", false)),
+        constant("visitor", absent("Visitor", true)),
+    ]);
+    for statements in [
+        "const s = kit.stranger;\n",
+        "const v = kit.visitor;\n",
+        "function f(): number {\n  const s = kit.stranger;\n  return s === kit.stranger ? 1 : 0;\n}\n",
+        "function f(): string {\n  // @ts-ignore\n  return kit.stranger.name + kit.visitor.go();\n}\n",
+    ] {
+        let source = format!("{IMPORT}{statements}");
+        match try_inferred_with(&source, std::slice::from_ref(&declaration)) {
+            Ok((_, diagnostics)) => assert!(
+                diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.severity == submilli_front_end::Severity::Error),
+                "{source}\n{diagnostics:#?}"
+            ),
+            Err(CompilerFailure::Internal { .. } | CompilerFailure::Limit { .. }) => {}
+            Err(other) => panic!("{source}\n{other:#?}"),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------
 // Shapes
 // ---------------------------------------------------------------------

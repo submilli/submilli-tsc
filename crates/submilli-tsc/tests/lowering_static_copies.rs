@@ -370,7 +370,7 @@ fn super_of_a_static_accessor_of_no_getter_read_is_refused() {
 
 #[test]
 fn a_super_write_over_a_running_classs_static_of_another_kind_is_refused() {
-    // I-352 (INT-025): the running class's own accessor of the name.
+    // I-352 (INT-074): the running class's own accessor of the name.
     let found = messages(
         "class A {\n  static s: number = 1;\n}\nclass B extends A {\n  static get s(): number {\n    return 2;\n  }\n  static set s(v: number) {}\n  static w(): void {\n    super.s = 3;\n  }\n}\nfunction main(): number {\n  B.w();\n  return 0;\n}\n",
     );
@@ -462,7 +462,7 @@ fn a_redeclared_field_written_at_a_narrower_type_is_refused_and_at_its_own_writt
 
 #[test]
 fn a_redeclared_function_value_of_another_type_is_refused() {
-    // I-352 (INT-025).
+    // I-352 (INT-074).
     assert_eq!(
         messages(
             "class B {\n  static k: () => string | number = (): string | number => \"x\";\n  static m(): string | number {\n    return this.k();\n  }\n}\nclass D extends B {\n  static k = (): number => 2;\n}\nfunction main(): number {\n  D.m();\n  return 0;\n}\n"
@@ -648,7 +648,7 @@ fn a_copy_calls_a_static_of_another_kind_of_one_type() {
     );
     assert_eq!(calls_of(&typed_ast, &static_of("D", "k")), 1);
     // Written: JavaScript gives the class an own property over its method
-    // (I-352, INT-025).
+    // (I-352, INT-074).
     assert_eq!(
         messages(
             "class B {\n  static k: () => number = (): number => 1;\n  static put(): void {\n    this.k = (): number => 5;\n  }\n}\nclass D extends B {\n  static k(): number {\n    return 2;\n  }\n}\nfunction main(): number {\n  D.put();\n  return 0;\n}\n"
@@ -675,7 +675,7 @@ fn a_redeclared_methods_narrower_result_is_viewed_at_the_calls_type() {
 
 #[test]
 fn a_redeclared_static_of_a_type_no_upcast_holds_is_refused() {
-    // An object type, an array, an interface's instance (I-352, INT-025).
+    // An object type, an array, an interface's instance (I-352, INT-074).
     for (base, redeclared, read) in [
         (
             "{ a: number; b?: string }",
@@ -761,7 +761,7 @@ fn super_in_a_held_static_method_is_refused_where_it_depends_on_the_class() {
 
 #[test]
 fn a_new_of_this_in_a_static_member_is_refused() {
-    // I-353 (INT-025; row `static-this-construct`, `Proposed`).
+    // I-353 (INT-074; row `static-this-construct`, `Proposed`).
     assert_eq!(
         messages(
             "class B {\n  static make(): B {\n    return new this();\n  }\n}\nclass D extends B {}\nfunction main(): number {\n  D.make();\n  return 0;\n}\n"
@@ -862,7 +862,7 @@ fn a_logical_compound_or_update_write_is_checked_by_its_value() {
             "the static `w`, which the class `D` redeclares at a narrower type than `B.w`, written through `this` of a static member run on it"
         )]
     );
-    // A pattern's target: checked by the base's type (I-356, INT-025).
+    // A pattern's target: checked by the base's type (I-356, INT-074).
     assert_eq!(
         messages(
             "class B {\n  static v: number | string = 1;\n  static put(): void {\n    [this.v] = [7];\n  }\n}\nclass D extends B {\n  static v: number = 2;\n}\nfunction main(): number {\n  D.put();\n  return D.v;\n}\n"
@@ -911,7 +911,7 @@ fn a_member_called_through_an_identical_cast_is_its_call() {
 
 #[test]
 fn a_redeclared_field_its_class_may_read_before_its_initializer_is_refused() {
-    // I-354 (INT-025): JavaScript reads the base's until the subclass's
+    // I-354 (INT-074): JavaScript reads the base's until the subclass's
     // own initializer has run.
     for early in [
         "static x: number = this.read();",

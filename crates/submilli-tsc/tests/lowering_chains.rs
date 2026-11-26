@@ -719,3 +719,41 @@ fn a_call_question_dot_through_a_transparent_cast_or_of_a_static_this_holds_what
         assert!(held_receivers(&typed_ast).is_empty(), "{member}");
     }
 }
+
+#[test]
+fn a_chain_that_tests_nothing_reads_a_step_by_key_at_its_own_type() {
+    // I-320 (INT-025): `?.` of a value TypeScript types as never nullish
+    // tests nothing, so no step is widened by the chain's `undefined`; the
+    // method read by a literal key under `typeof` was a narrowed read of a
+    // held value, an internal failure.
+    for source in [
+        "const c = { f: 1 };\nfunction main(): string {\n  return typeof c?.[\"toString\"];\n}\n",
+        "const c = { f: 1 };\nfunction main(): string {\n  return typeof c?.[\"f\"];\n}\n",
+        "interface I {\n  m(): number;\n}\nfunction f(i: I): string {\n  return typeof i?.[\"m\"];\n}\n",
+    ] {
+        let typed_ast = lowered(source);
+        // No narrowed read: the read is the plain access.
+        assert!(
+            !exprs(&typed_ast)
+                .iter()
+                .any(|e| matches!(e.kind, TypedExprKind::Narrowed { .. })),
+            "{source}"
+        );
+    }
+    // A step the flow walk narrowed is still narrowed, by its own type.
+    let source = "function f(o: { k?: number }): number {\n  if (o?.[\"k\"] !== undefined) {\n    return o?.[\"k\"] + 1;\n  }\n  return 0;\n}\n";
+    let typed_ast = lowered(source);
+    let narrowed: Vec<(String, String)> = exprs(&typed_ast)
+        .iter()
+        .filter_map(|e| match &e.kind {
+            TypedExprKind::Narrowed { cast_info, .. } => {
+                Some((cast_info.from_ty.to_string(), cast_info.to_ty.to_string()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        narrowed,
+        [("number | undefined".to_string(), "number".to_string())]
+    );
+}

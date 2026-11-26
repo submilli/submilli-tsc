@@ -443,13 +443,20 @@ impl Rules<'_, '_, '_> {
         Some((members, generic))
     }
 
-    /// The symbol the checker resolved the expression `node` to.
+    /// The symbol the checker resolved the expression `node` to: of a
+    /// reference to an exported declaration, the declaration's (the
+    /// recorded symbol is its local one, as `checkIdentifier` reads it
+    /// through `getExportSymbolOfValueSymbolIfExported`; INT-025, I-197).
     fn symbol_of(&mut self, node: Node) -> Option<SymbolId> {
         self.checker
             .typed_facts()
             .expression(node)
             .and_then(|facts| facts.symbol)
             .filter(|symbol| !symbol.is_nil())
+            .map(|symbol| {
+                self.checker
+                    .get_export_symbol_of_value_symbol_if_exported(symbol)
+            })
     }
 
     /// Whether `callee` is the global `Object`'s `assign`: the member

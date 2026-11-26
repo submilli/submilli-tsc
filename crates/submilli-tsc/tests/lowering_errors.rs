@@ -1453,11 +1453,13 @@ const ROUND_1: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "export interface I {\n  x: Nope;\n}\ninterface J {\n  new (x: Nope): J;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        // (A syntax the lowering does not take: a documentation comment,
+        // INT-007; `export` lowers since INT-025.)
+        "/** An I. */\ninterface I {\n  x: Nope;\n}\ninterface J {\n  new (x: Nope): J;\n}\nfunction main(): number {\n  return 0;\n}\n",
         &[
             "Cannot find name 'Nope'.",
             "Cannot find name 'Nope'.",
-            "this compiler cannot lower an `InterfaceDeclaration` to the runtime's typed AST yet",
+            "this compiler cannot lower a documentation comment to the runtime's typed AST yet",
             "this compiler cannot lower a `ConstructSignature` to the runtime's typed AST yet",
         ],
     ),

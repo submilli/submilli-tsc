@@ -943,11 +943,8 @@ const GUARDS: [(&str, &str, &str); 60] = [
         "",
         "",
     ),
-    (
-        "export function f(): number {\n  return 1;\n}\n",
-        "export function f(): number {\n  return 1;\n}",
-        "a `FunctionDeclaration`",
-    ),
+    // A script's `export` of a declaration (INT-025).
+    ("export function f(): number {\n  return 1;\n}\n", "", ""),
     // An optional call of a function that is never absent is the call
     // (INT-062).
     (
@@ -994,16 +991,10 @@ const GUARDS: [(&str, &str, &str); 60] = [
     ),
     // An empty pattern takes nothing apart (INT-057).
     ("function f({}: number): number {\n  return 1;\n}\n", "", ""),
-    (
-        "export const x = 1;\n",
-        "export const x = 1;",
-        "a `VariableStatement`",
-    ),
-    (
-        "export let x = 1;\n",
-        "export let x = 1;",
-        "a `VariableStatement`",
-    ),
+    // A script's `export` of a declaration (INT-025).
+    ("export const x = 1;\n", "", ""),
+    // A script's `export` of a declaration (INT-025).
+    ("export let x = 1;\n", "", ""),
     ("const {} = 1;\n", "", ""),
     (
         "function f(): number {\n  const {} = 1;\n  return 1;\n}\n",
@@ -1239,19 +1230,26 @@ fn a_call_or_copy_of_a_refused_declaration_is_no_new_error() {
 #[test]
 fn an_import_that_binds_nothing_imports_its_package() {
     // An import of a package lowers (INT-014; `tests/lowering_global_scope.rs`),
-    // in either form that binds nothing too: the package is among the
-    // tree's imported packages. A refused import of a relative module,
-    // whose bindings are then no new error, is a package test's
+    // a side-effect import too: the package is among the tree's imported
+    // packages. `import {} from`, whose empty list TypeScript's import
+    // elision drops with the statement (`importelision.go`), loads nothing
+    // (INT-025, D-447). A refused import of a relative module, whose
+    // bindings are then no new error, is a package test's
     // (`typechecker::infer::tests`).
-    for import in [
-        "import \"submilli:uuid\";",
-        "import {} from \"submilli:uuid\";",
+    for (import, loads) in [
+        ("import \"submilli:uuid\";", true),
+        ("import {} from \"submilli:uuid\";", false),
     ] {
         let source = format!("{import}\nfunction main(): number {{\n  return 1;\n}}\n");
         let typed_ast = lowered(&source);
+        let expected: &[&str] = if loads { &["submilli:uuid"] } else { &[] };
         assert_eq!(
-            typed_ast.imported_packages.iter().collect::<Vec<_>>(),
-            ["submilli:uuid"],
+            typed_ast
+                .imported_packages
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            expected,
             "{import}"
         );
         assert!(typed_ast.top_level_statements.is_empty(), "{import}");

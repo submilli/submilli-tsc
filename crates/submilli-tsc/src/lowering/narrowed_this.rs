@@ -25,7 +25,7 @@
 //! (I-373, owner PRF-006, row `user-predicates`: a guard whose body proves
 //! its predicate never returns true for such a value). A subclass of type
 //! parameters that declares the member is viewed at no instance: refused
-//! (I-374, owner INT-025).
+//! (I-374, owner INT-075).
 
 use submilli_front_end::{Type, TypeKind};
 

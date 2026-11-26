@@ -14,6 +14,10 @@
 //! it, an interface's runtime test, a member read or call and an enum's
 //! test need nothing of their own.
 //!
+//! An interface declared more than once is one entry and one declaration,
+//! the first's, of the members and bases of each declaration in the
+//! source's order (repeated interfaces merge, O-73; INT-025).
+//!
 //! A type declared in a block is lifted to the script's types under a key
 //! of its own, as upstream's `lower_local_types` keys one: its name, `%`,
 //! the start of its block, and, where it lifts the type parameters of the
@@ -23,7 +27,8 @@
 //! A declaration the lowering cannot express is one STC0025 error at the
 //! declaration, and a type that names it is refused without an error of
 //! its own: an interface that extends another (CD-005, approved: INT-017), merged
-//! declarations (INT-025), a member of no lowering, an enum of number and
+//! declarations but an interface's (an enum's, INT-072; a class merged with
+//! an interface, the operator's rejection O-73), a member of no lowering, an enum of number and
 //! string members (row `enum-forms`) or of a member computed at run time.
 
 use std::cell::{Cell, OnceCell};
@@ -128,9 +133,16 @@ pub(super) struct ScriptType {
     /// Their names as the function names them, which a type that names
     /// the declaration inside the function passes.
     lifted_names: Vec<String>,
-    /// Whether another declaration of the script has its name (merged
-    /// declarations).
-    merged: bool,
+    /// How it merges with another declaration of the script of its name.
+    merged: Merged,
+    /// An interface's later declarations, which merge with this first one
+    /// (repeated interfaces merge, O-73): its members, bases and
+    /// documentation are theirs too, in the source's order.
+    parts: Vec<Node>,
+    /// The declaration whose type parameters are its own: of an
+    /// interface, its part of the most (each other part's are a start of
+    /// them); of any other, its declaration.
+    generic_declaration: Node,
     form: Form,
     /// What a type that names it reads before it is built: its key,
     /// mangled name, type parameters and an enum's members.
@@ -153,6 +165,20 @@ pub(super) struct ScriptType {
     /// (`static_copies`), each with its key among the class's statics:
     /// noted once for every class, before any static is lowered.
     static_copies: OnceCell<std::collections::BTreeMap<super::static_copies::Copied, String>>,
+}
+
+/// How a declaration of the script merges with another of its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Merged {
+    /// It merges with none (an interface's later declarations are its
+    /// parts, no other declaration).
+    No,
+    /// A class merged with an interface: the operator's rejection (O-73,
+    /// row `interface-merging`), reported at the interface.
+    ClassWithInterface,
+    /// Any other merge: an enum's (owner INT-072), or one the pin rejects
+    /// (an interface beside an alias, TS2300), refused.
+    Other,
 }
 
 /// A class's own property over a static field of a class of its chain
@@ -437,7 +463,19 @@ impl ScriptTypes {
         // is as long as its author wrote, and a block declares any number
         // of types.
         let mut scope_starts: FxHashMap<Node, u32> = FxHashMap::default();
-        for (declaration, block) in type_declarations(ast, root) {
+        let declarations = type_declarations(ast, root);
+        // The declarations of each interface, in the source's order: the
+        // first is its entry, the rest its parts (O-73).
+        let mut interfaces: FxHashMap<SymbolId, Vec<Node>> = FxHashMap::default();
+        for (declaration, _) in &declarations {
+            if declaration.kind(ast) == SyntaxKind::InterfaceDeclaration {
+                let symbol = checker.get_symbol_of_declaration(*declaration);
+                if symbol.is_some() {
+                    interfaces.entry(symbol).or_default().push(*declaration);
+                }
+            }
+        }
+        for (declaration, block) in declarations {
             let kind = match declaration.kind(ast) {
                 SyntaxKind::InterfaceDeclaration => DeclarationKind::Interface,
                 SyntaxKind::TypeAliasDeclaration => DeclarationKind::Alias,
@@ -456,6 +494,26 @@ impl ScriptTypes {
             if symbol.is_nil() {
                 continue;
             }
+            // A later declaration of an interface of the script is a part
+            // of its first (`parts`).
+            let parts: Vec<Node> = match interfaces.get(&symbol) {
+                Some(all) if kind == DeclarationKind::Interface => {
+                    if all.first() != Some(&declaration) {
+                        if let Some(first) = found.by_symbol.get(&symbol).copied() {
+                            found.by_declaration.insert(declaration, first);
+                            continue;
+                        }
+                    }
+                    // The declarations after this one (its first, unless
+                    // a defence below left an earlier one out).
+                    all.iter()
+                        .skip_while(|part| **part != declaration)
+                        .skip(1)
+                        .copied()
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
             let lifted = match (block, kind) {
                 (None, _) | (_, DeclarationKind::Enum | DeclarationKind::Class) => Vec::new(),
                 (Some(_), DeclarationKind::Interface) => {
@@ -499,7 +557,18 @@ impl ScriptTypes {
             else {
                 continue;
             };
-            let own: Vec<String> = declaration
+            // An interface's type parameters are its declaration's of the
+            // most (a later part may add some, each of a default:
+            // TypeScript's `getLocalTypeParametersOfClassOrInterfaceOrTypeAlias`
+            // takes each name once, in order).
+            let generic_declaration = parts.iter().fold(declaration, |most, part| {
+                if part.type_parameters(ast).len() > most.type_parameters(ast).len() {
+                    *part
+                } else {
+                    most
+                }
+            });
+            let own: Vec<String> = generic_declaration
                 .type_parameters(ast)
                 .iter()
                 .map(|parameter| text_of(parameter.name(ast).text(ast)))
@@ -512,7 +581,10 @@ impl ScriptTypes {
             let declared = if lifted_names.is_empty() {
                 Vec::new()
             } else {
-                declared_type_parameters(ast, declaration)
+                std::iter::once(declaration)
+                    .chain(parts.iter().copied())
+                    .flat_map(|declaration| declared_type_parameters(ast, declaration))
+                    .collect()
             };
             let mut names: Vec<String> = lifted_names
                 .iter()
@@ -610,14 +682,25 @@ impl ScriptTypes {
             )?;
             let merged = match found.by_symbol.get(&symbol) {
                 Some(first) => {
-                    if let Some(first) = found.types.get_mut(*first) {
-                        first.merged = true;
+                    let merged = match found.types.get(*first).map(ScriptType::kind) {
+                        Some(DeclarationKind::Class) if kind == DeclarationKind::Interface => {
+                            Merged::ClassWithInterface
+                        }
+                        Some(DeclarationKind::Interface) if kind == DeclarationKind::Class => {
+                            Merged::ClassWithInterface
+                        }
+                        _ => Merged::Other,
+                    };
+                    if let Some(first) = found.types.get_mut(*first)
+                        && first.merged != Merged::ClassWithInterface
+                    {
+                        first.merged = merged;
                     }
-                    true
+                    merged
                 }
                 None => {
                     found.by_symbol.insert(symbol, index);
-                    false
+                    Merged::No
                 }
             };
             found.by_declaration.insert(declaration, index);
@@ -630,6 +713,8 @@ impl ScriptTypes {
                 lifted,
                 lifted_names,
                 merged,
+                parts,
+                generic_declaration,
                 form,
                 stub: TypeSymbol {
                     name: key,
@@ -723,7 +808,10 @@ impl ScriptTypes {
                     .and_then(|symbol| self.by_symbol.get(&symbol).copied());
             }
             let mut named = Vec::new();
-            let mut pending = vec![script_type.declaration];
+            // (Each declaration of a merged interface names types.)
+            let mut pending: Vec<Node> = std::iter::once(script_type.declaration)
+                .chain(script_type.parts.iter().copied())
+                .collect();
             while let Some(node) = pending.pop() {
                 if matches!(
                     node.kind(ast),
@@ -1608,7 +1696,12 @@ impl Lowerer<'_, '_> {
             // is its root (INT-026); what of it the build refuses for its
             // syntax is reported beside.
             Err(Stop::Covered) => {
-                self.report_in_left_out_type(script_type.declaration)?;
+                // (Each declaration of a merged interface.)
+                for declaration in std::iter::once(script_type.declaration)
+                    .chain(script_type.parts.iter().copied())
+                {
+                    self.report_in_left_out_type(declaration)?;
+                }
                 Ok(Some(Refusal {
                     script_type,
                     index,
@@ -1832,19 +1925,61 @@ impl Lowerer<'_, '_> {
         if script_type.kind() == DeclarationKind::Class {
             self.refuse_decorators(declaration)?;
         }
+        self.refuse_default_export_of(declaration)?;
         let flags = declaration.modifier_flags(ast);
-        // (`abstract` is a class's: `classes`, INT-063.)
-        let allowed = match script_type.kind() {
-            DeclarationKind::Enum => ModifierFlags::CONST,
-            DeclarationKind::Class => ModifierFlags::ABSTRACT,
-            DeclarationKind::Interface | DeclarationKind::Alias => ModifierFlags::NONE,
+        // (`abstract` is a class's: `classes`, INT-063.) `export` is a
+        // script's module form at its top level (`exports`).
+        let exported = if declaration.parent(ast) == self.root {
+            ModifierFlags::EXPORT
+        } else {
+            ModifierFlags::NONE
         };
+        let allowed = exported
+            | match script_type.kind() {
+                DeclarationKind::Enum => ModifierFlags::CONST,
+                DeclarationKind::Class => ModifierFlags::ABSTRACT,
+                DeclarationKind::Interface | DeclarationKind::Alias => ModifierFlags::NONE,
+            };
         if !(flags & !allowed).is_empty() {
             return Err(self.refuse_syntax_kind(declaration));
         }
-        if script_type.merged {
-            let construct = format!("the merged declarations of `{}`", script_type.name);
-            return Err(self.refuse(declaration, &construct));
+        match script_type.merged {
+            Merged::No => {}
+            // The class merged with an interface: the interface's error is
+            // the root.
+            Merged::ClassWithInterface if script_type.kind() == DeclarationKind::Class => {
+                return Err(self.refused_elsewhere());
+            }
+            Merged::ClassWithInterface => {
+                return Err(self.refuse_merged_with_class(script_type));
+            }
+            Merged::Other => {
+                let construct = format!("the merged declarations of `{}`", script_type.name);
+                return Err(self.refuse(declaration, &construct));
+            }
+        }
+        // Each declaration names a start of the interface's type parameters
+        // (the pin's TS2428 otherwise, which covers the refusal): its
+        // members' types name them.
+        let parameter_names = |declaration: Node| -> Vec<String> {
+            declaration
+                .type_parameters(ast)
+                .iter()
+                .map(|parameter| text_of(parameter.name(ast).text(ast)))
+                .collect()
+        };
+        let own_names = parameter_names(script_type.generic_declaration);
+        for part in std::iter::once(&declaration).chain(&script_type.parts) {
+            if *part != declaration {
+                self.refuse_documented(*part)?;
+                if !(part.modifier_flags(ast) & !allowed).is_empty() {
+                    return Err(self.refuse_syntax_kind(*part));
+                }
+            }
+            if !own_names.starts_with(&parameter_names(*part)) {
+                let construct = format!("the merged declarations of `{}`", script_type.name);
+                return Err(self.refuse(declaration, &construct));
+            }
         }
         let built = match script_type.kind() {
             DeclarationKind::Interface => self.build_interface(script_type),
@@ -1853,6 +1988,29 @@ impl Lowerer<'_, '_> {
             DeclarationKind::Class => return Ok((self.build_class(script_type)?, None)),
         };
         built.map(|(entry, declaration)| (entry, Some(declaration)))
+    }
+
+    /// The STC0025 error of the interface `script_type` merged with a class
+    /// of its name: the operator rejects such a merge in `submilli` mode
+    /// (O-73, row `interface-merging`: the interface's members are the
+    /// class's instance's by type, which no class member gives them), until
+    /// PRF-008's rule reports the row's diagnostic. The class is refused
+    /// with no error of its own (`build_type_in_order`).
+    fn refuse_merged_with_class(&mut self, script_type: &ScriptType) -> Stop {
+        let declaration = script_type.declaration;
+        let note_at = match self.span(declaration) {
+            Ok(span) => span,
+            Err(stop) => return stop,
+        };
+        let name = script_type.name();
+        let construct = format!("an interface merged with the class `{name}`");
+        let help = "Submilli rejects a class merged with an interface (the operator's O-73, row \
+                    `interface-merging`): the program must change, as the note says"
+            .to_string();
+        let note = format!(
+            "declare the interface's members in the class `{name}`, or give the interface another name and have the class implement it, declaring its members"
+        );
+        self.refuse_rejected_syntax(declaration, &construct, help, (note_at, note))
     }
 
     /// The name of `script_type` as its declaration's `Ident`: its key, at
@@ -1895,9 +2053,32 @@ impl Lowerer<'_, '_> {
             }
             generics.names.push(name);
         }
-        let own = self.type_parameters_of(script_type.declaration)?;
+        let own = self.type_parameters_of(script_type.generic_declaration)?;
         generics.names.extend(own.names);
         generics.constraints.extend(*own.constraints);
+        // A merged interface's type parameter takes the first constraint
+        // any of its declarations writes (TypeScript's
+        // `getConstraintDeclaration` over the parameter's declarations).
+        let ast = self.ast;
+        let mut constrained: Vec<(String, Node, Node)> = Vec::new();
+        for declaration in
+            std::iter::once(script_type.declaration).chain(script_type.parts.iter().copied())
+        {
+            for parameter in declaration.type_parameters(ast).iter() {
+                let name = self.type_parameter_name(parameter);
+                if let Some(constraint) = present(parameter.constraint(ast))
+                    && !generics.constraints.contains_key(&name)
+                    && !constrained.iter().any(|(seen, _, _)| *seen == name)
+                {
+                    constrained.push((name, parameter, constraint));
+                }
+            }
+        }
+        for (name, parameter, constraint) in constrained {
+            let bound_id = self.checker.get_type_from_type_node(constraint);
+            let bound = self.lower_annotated_type_at(bound_id, parameter, Some(constraint))?;
+            generics.constraints.insert(name, bound);
+        }
         Ok(generics)
     }
 
@@ -1932,12 +2113,24 @@ impl Lowerer<'_, '_> {
         let mut properties: BTreeMap<String, PropertySig> = BTreeMap::new();
         let mut members = Vec::new();
         let mut first_index = None;
-        for member in declaration.members(ast).iter() {
+        // Its own members, of each of its declarations in the source's
+        // order (O-73).
+        let members_of: Vec<Node> = std::iter::once(declaration)
+            .chain(script_type.parts.iter().copied())
+            .flat_map(|declaration| declaration.members(ast).iter())
+            .collect();
+        for member in members_of {
             match member.kind(ast) {
                 SyntaxKind::PropertySignature => {
                     let Some(name) = self.declared_member_name(member) else {
                         return Err(self.refuse_syntax_kind(member));
                     };
+                    // A property a later declaration declares again, of
+                    // the same type (the pin's TS2717 otherwise), is the
+                    // one property of the merged symbol.
+                    if properties.contains_key(&name) {
+                        continue;
+                    }
                     let symbol = self.checker.get_symbol_of_declaration(member);
                     let declared = self.checker.get_type_of_symbol(symbol);
                     let ty =
@@ -2109,13 +2302,15 @@ impl Lowerer<'_, '_> {
     fn interface_bases(&mut self, script_type: &ScriptType) -> Step<(Vec<Type>, Option<Node>)> {
         let ast = self.ast;
         let mut extends = Vec::new();
+        let mut seen: std::collections::BTreeSet<Type> = std::collections::BTreeSet::new();
         let mut first = None;
-        for clause in script_type
-            .declaration
-            .heritage_clauses(ast)
-            .nodes(ast)
-            .iter()
-        {
+        // The bases of each of its declarations, in the source's order
+        // (TypeScript's `resolveBaseTypesOfInterface`).
+        let clauses: Vec<Node> = std::iter::once(script_type.declaration)
+            .chain(script_type.parts.iter().copied())
+            .flat_map(|declaration| declaration.heritage_clauses(ast).nodes(ast).iter())
+            .collect();
+        for clause in clauses {
             first.get_or_insert(clause);
             for base in clause.types(ast).nodes(ast).iter() {
                 let base_type = self.checker.get_type_from_type_node(base);
@@ -2123,7 +2318,9 @@ impl Lowerer<'_, '_> {
                 // A class is no base CD-005 holds (its row leaves it out,
                 // D-220): its members are the interface's, as every base's
                 // were before CD-005, and `extends` names none (D-420).
-                if !matches!(lowered, Type::ClassRef { .. }) {
+                // (A base two declarations name is one base: TypeScript
+                // reads its members once.)
+                if !matches!(lowered, Type::ClassRef { .. }) && seen.insert(lowered.clone()) {
                     extends.push(lowered);
                 }
             }

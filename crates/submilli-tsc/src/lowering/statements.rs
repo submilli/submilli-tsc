@@ -220,6 +220,11 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let list = statement.declaration_list(ast);
         let kind = binding_kind(ast, list).ok_or_else(|| self.refuse_syntax_kind(statement))?;
+        // A modifier of a local is the pin's error (TS1184), which a
+        // directive may hide: `export` in a block is no JavaScript.
+        if !statement.modifiers(ast).nodes(ast).is_empty() {
+            return Err(self.refuse_syntax_kind(statement));
+        }
         // The contract carries a local's documentation comment as its `doc`.
         self.refuse_documented(statement)?;
         let declarations = list.declarations(ast).nodes(ast);
@@ -561,7 +566,9 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let list = statement.declaration_list(ast);
         let kind = binding_kind(ast, list);
-        if kind.is_none() || !statement.modifiers(ast).nodes(ast).is_empty() {
+        // (`export` alone is a top-level statement's module form, which
+        // `lower_globals` takes: `only_exported`.)
+        if kind.is_none() || !self.only_exported(statement) {
             return self.report_unlowered(statement, &super::kind_phrase(statement.kind(ast)));
         }
         if self.is_documented(statement)? {

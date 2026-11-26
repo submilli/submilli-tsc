@@ -403,6 +403,22 @@ impl Rules<'_, '_, '_> {
         }
     }
 
+    /// Whether a class (a declaration or an expression) declares the
+    /// member `symbol` by a declaration of the kind `kind` (a getter, a
+    /// setter): its symbol's flags count an interface's merged with the
+    /// class too, which defines nothing (I-345).
+    fn class_declares(&self, symbol: SymbolId, kind: SyntaxKind) -> bool {
+        let ast = self.ast;
+        self.checker
+            .sym(symbol)
+            .declarations
+            .iter()
+            .any(|declaration| {
+                declaration.kind(ast) == kind
+                    && crate::ast::is_class_like(ast, declaration.parent(ast))
+            })
+    }
+
     /// O-156: the setter `setter`, which its class declares with no getter
     /// of its name, where the member of that name the class inherits (from
     /// its base's instance type, or for a static from its base's
@@ -413,11 +429,12 @@ impl Rules<'_, '_, '_> {
         if symbol.is_nil() {
             return None;
         }
-        let flags = self.checker.sym(symbol).flags;
+        // A getter of an interface merged with the class (I-345) defines
+        // nothing either: only the class's own declarations count.
         // An abstract setter defines nothing (JavaScript's class has no
         // property of it), so it hides no getter.
-        if flags.intersects(SymbolFlags::GET_ACCESSOR)
-            || !flags.intersects(SymbolFlags::SET_ACCESSOR)
+        if self.class_declares(symbol, SyntaxKind::GetAccessor)
+            || !self.class_declares(symbol, SyntaxKind::SetAccessor)
             || setter
                 .modifier_flags(ast)
                 .intersects(ModifierFlags::ABSTRACT)
@@ -434,8 +451,9 @@ impl Rules<'_, '_, '_> {
         let (base, inherited) = self.inherited_past_abstract(class, &name, is_static)?;
         // A pair: the getter and the setter (the approved form; a setter
         // over a getter alone is row `setter-over-getter`'s, `Proposed`).
-        let flags = self.checker.sym(inherited).flags;
-        if !flags.contains(SymbolFlags::GET_ACCESSOR | SymbolFlags::SET_ACCESSOR) {
+        if !self.class_declares(inherited, SyntaxKind::GetAccessor)
+            || !self.class_declares(inherited, SyntaxKind::SetAccessor)
+        {
             return None;
         }
         let getter = self.checker.get_type_of_symbol(inherited);

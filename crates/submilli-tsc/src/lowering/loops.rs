@@ -329,7 +329,7 @@ impl<'l> Lowerer<'l, '_> {
     /// bound ([`Self::iteration_bound`]); then an intersection, or a union
     /// that holds one, viewed as the parts TypeScript iterates it by
     /// ([`iterated_parts`]: `number[] & { tag?: 1 }` as its array), an
-    /// intersection of more than one such part refused (INT-025, D-361).
+    /// intersection of more than one such part refused (INT-072, D-361).
     fn lower_iterated(&mut self, expression: Node) -> Step<(ExprId, Type)> {
         let ((mut value, mut value_ty), mut reached) =
             self.reach(|lowerer| lowerer.lower_expression(expression))?;
@@ -370,7 +370,7 @@ impl<'l> Lowerer<'l, '_> {
     /// generic mapped type's `Readonly<T>` of a `T extends number[]` is a
     /// `readonly number[]`); a generic mapped type the bound is or holds as
     /// a union member is taken as its apparent type too (D-364). One the
-    /// contract still keeps in the erased slot is refused (INT-025).
+    /// contract still keeps in the erased slot is refused (INT-072).
     fn iteration_bound(
         &mut self,
         expression: Node,

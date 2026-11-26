@@ -295,6 +295,20 @@ fn a_const_alias_of_the_namespace_is_the_namespace() {
             "console",
             "log",
         ),
+        // An exported alias, whose reads resolve to its local symbol
+        // (INT-025, I-197).
+        (
+            "export const m = Math;\nm.floor = f;\n",
+            "m.floor",
+            "Math",
+            "floor",
+        ),
+        (
+            "export const a = Math;\nexport const b = a;\nb.floor = f;\n",
+            "b.floor",
+            "Math",
+            "floor",
+        ),
     ] {
         let source = format!("{F}{source}");
         assert_eq!(

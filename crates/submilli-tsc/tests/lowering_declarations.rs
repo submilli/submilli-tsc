@@ -758,15 +758,15 @@ fn a_base_the_contract_does_not_hold_is_refused_at_it() {
 }
 
 #[test]
-fn merged_declarations_wait_for_int_025() {
+fn repeated_interfaces_merge_into_one_declaration() {
+    // INT-025 (O-73): `lowering_modules` holds the edges.
     let source = "interface I {\n  a: number;\n}\ninterface I {\n  b: string;\n}\nfunction f(x: I): void {}\n";
-    assert_eq!(
-        refused(source),
-        [
-            not_lowered("the merged declarations of `I`"),
-            not_lowered("the merged declarations of `I`")
-        ]
-    );
+    let typed_ast = lowered(source);
+    assert_eq!(typed_ast.types.len(), 1);
+    assert!(matches!(
+        declaration(&typed_ast, "I"),
+        TypedTypeDecl::Interface(i) if i.members.len() == 2
+    ));
 }
 
 #[test]
@@ -817,20 +817,20 @@ fn a_number_literal_type_of_an_enum_member_is_the_member() {
 
 #[test]
 fn a_declaration_with_a_modifier_or_a_doc_comment_is_refused() {
+    // `export` at the top level is a script's module form (INT-025,
+    // `lowering_modules`); in a block it is the pin's error (TS1184).
+    lowered("export interface I {\n  a: number;\n}\n");
+    lowered("export type A = number;\n");
+    // A documentation comment is INT-007's (D-446).
     for (source, needle, construct) in [
-        (
-            "export interface I {\n  a: number;\n}\n",
-            "export interface I {\n  a: number;\n}",
-            "an `InterfaceDeclaration`",
-        ),
-        (
-            "export type A = number;\n",
-            "export type A = number;",
-            "a `TypeAliasDeclaration`",
-        ),
         (
             "/** An id. */\ntype A = number;\n",
             "type A = number;",
+            "a documentation comment",
+        ),
+        (
+            "/** An id. */\nexport interface I {\n  a: number;\n}\n",
+            "export interface I {\n  a: number;\n}",
             "a documentation comment",
         ),
     ] {
@@ -2407,15 +2407,19 @@ fn a_second_declaration_of_a_name_that_does_not_merge_has_an_entry_of_its_own() 
     assert_eq!(found, ["Duplicate identifier 'Box'."; 3]);
     let names: BTreeSet<&str> = typed_ast.types.iter().map(declaration_name).collect();
     assert_eq!(names.len(), 3, "{names:?}");
-    // Declarations that merge stay one name (and are refused as before,
-    // each where it is).
+    // Declarations that merge stay one name: repeated interfaces are one
+    // declaration (INT-025), merged enums are refused, each where it is
+    // (INT-072).
+    let typed_ast = lowered(
+        "interface I { a: number }\ninterface I { b: number }\nfunction main(): number { return 0; }",
+    );
+    let names: Vec<&str> = typed_ast.types.iter().map(declaration_name).collect();
+    assert_eq!(names, ["I"]);
     assert_eq!(
-        refused(
-            "interface I { a: number }\ninterface I { b: number }\nfunction main(): number { return 0; }"
-        ),
+        refused("enum E { A }\nenum E { B = 1 }\nfunction main(): number { return 0; }"),
         [
-            not_lowered("the merged declarations of `I`"),
-            not_lowered("the merged declarations of `I`")
+            not_lowered("the merged declarations of `E`"),
+            not_lowered("the merged declarations of `E`")
         ]
     );
 }

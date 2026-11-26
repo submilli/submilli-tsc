@@ -494,7 +494,7 @@ impl Lowerer<'_, '_> {
         // TypeScript calls it through that part only where the callee's
         // type has one call signature: another part with one (an
         // interface's, `F & StrFn`) makes overloads, called by whichever
-        // the arguments fit (refused, INT-025).
+        // the arguments fit (refused, INT-073).
         if !self.has_one_call_signature(callee) {
             return Ok((value, value_ty));
         }

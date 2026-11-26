@@ -521,7 +521,7 @@ impl<'l> Lowerer<'l, '_> {
     ///   redeclaration's as it is; one of another type is viewed at the
     ///   checker's where the view is an upcast the tree holds
     ///   (`validate::is_upcast`: a union's member, a literal's primitive, a
-    ///   subclass's instance), and refused otherwise (I-352, INT-025).
+    ///   subclass's instance), and refused otherwise (I-352, INT-074).
     /// - A write of a value TypeScript assigns to the redeclared static is
     ///   its (the back end converts it); another is refused, row
     ///   `field-redeclaration-narrowing` (`Proposed`, PRF-008), as an
@@ -531,7 +531,7 @@ impl<'l> Lowerer<'l, '_> {
     ///   TypeScript does not assign the base's argument to (method
     ///   bivariance), refused, row `method-parameter-variance` (O-23,
     ///   PRF-004); of a static of another kind, the redeclaration's where it
-    ///   is of the same type, refused otherwise (I-352, INT-025); its result
+    ///   is of the same type, refused otherwise (I-352, INT-074); its result
     ///   viewed at the checker's as a read's.
     pub(super) fn redeclared_static(
         &mut self,
@@ -929,7 +929,7 @@ impl<'l> Lowerer<'l, '_> {
     /// The checker's type of the value the write whose target is `node`
     /// (out of its parentheses) writes: an assignment's right operand, a
     /// compound assignment's or an update's result; `None` for a pattern's
-    /// or a loop's target (I-356, INT-025).
+    /// or a loop's target (I-356, INT-074).
     fn written_value_type(&mut self, node: Node) -> Option<crate::prelude::TypeId> {
         let ast = self.ast;
         let mut target = node;
@@ -1003,7 +1003,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The refusal of a use of the static `member` that a copy's `this`
     /// reached below `declared_owner`'s, at another type it does not read
-    /// as (INT-025).
+    /// as (INT-074).
     pub(super) fn refuse_redeclared(&mut self, node: Node, member: ClassMember<'l>) -> Stop {
         let name = member.name();
         let declared = member

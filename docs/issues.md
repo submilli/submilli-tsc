@@ -784,7 +784,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   the API's `typecheck_checked` (upstream's `submilli check`) also reports
   the lowering's errors.
 - Pin behavior: not applicable (the lowering is the product's).
-- Owner: INT-025 (the close of the full lowering, D-227; was INT-006): once the lowering expresses what the check
+- Owner: INT-077 (D-446; INT-025 before) (the close of the full lowering, D-227; was INT-006): once the lowering expresses what the check
   accepts, the command line runs it and prints its errors, so that `check`
   rejects what the runtime cannot compile.
 
@@ -2361,7 +2361,7 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Observed in `submilli` mode: TS2339; the pin with `lib` es2022 accepts
   both (the members are `Object`'s, which a primitive's apparent type
   reaches through its interface's base).
-- Owner: INT-025 (the prelude's global scope against the pin's `lib`),
+- Owner: INT-076 (D-446; INT-025 before) (the prelude's global scope against the pin's `lib`),
   which decides whether the prelude's primitive interfaces declare
   `Object`'s members or the checker reads them through `Object`.
 
@@ -2891,20 +2891,6 @@ INT-030.
   closure is assigned when its block starts; the ledger holds no script
   of SUB-2380.
 
-## I-197 — A read of an exported variable of a script is a second error
-
-- Program: `export const e = 1; function main(): number { return e; }`
-  (found by INT-021's tests, 2026-11-17; the base gives the same).
-- Ours: two STC0025 errors, "a `VariableStatement`" at the declaration
-  (an exported declaration waits for INT-025) and "the reference to `e`"
-  at the read. D-159 gives a read of a name that a refused declaration
-  declares no error of its own; the read resolves to the export's symbol,
-  and `refuse_declarations` notes the declaration's local one.
-- Fix: note (and bind) by the symbol a reference resolves to, the
-  export's. Owner: INT-025 (modules: `export` in a script).
-
-
-
 ## I-198 — Two declarations of one type name that do not merge shared one entry (fixed in INT-021)
 
 - Program: `function make<T>(v: T): T[] { type Box = { items: T[] };
@@ -2965,7 +2951,7 @@ INT-030.
 - Fixed in INT-021: a call of the variable itself (`add(1, 2)`), which
   the error covers. The other forms need the type's origin: a type that
   holds an `any` the checker gave for an error is covered by that error.
-- Owner: INT-025 (the close of the lowering: its audit of the refusals
+- Owner: INT-076 (D-446; INT-025 before) (the close of the lowering: its audit of the refusals
   beside errors).
 
 ## I-201 — A time-bound test of wall clock fails under load
@@ -3168,9 +3154,9 @@ INT-030.
 - Both errors are true and name their constructs; one root would do.
 - The program above lowers since INT-054 (a predicate of `this` is none
   the tree writes, D-357), with no error; so does the call signature's.
-- Owner: INT-025 (D-357; INT-054 before): the general case, a refused
+- Owner: INT-076 (D-446; INT-025 before) (D-357; INT-054 before): the general case, a refused
   member inherited through such a cycle (the second program, `x is
-  symbol`), ends as its constructs lower, and INT-025's audit lists what
+  symbol`), ends as its constructs lower, and INT-077's audit lists what
   is left.
 
 ## I-207 — An element by a literal index of an interface whose base is a tuple is refused
@@ -3263,7 +3249,7 @@ INT-030.
   bound is `number | bigint`, which no one kind of the operator takes; the
   operation needs each operand's kind decided at run time (as an update's
   is, I-189's `typeof` test) and JavaScript's `TypeError` where they differ.
-- Owner: INT-025 (the close of the full lowering: an operator whose
+- Owner: INT-076 (D-446; INT-025 before) (the close of the full lowering: an operator whose
   operands' kind the run decides).
 
 ## I-216 — An operand of a union holding a type parameter's value is refused
@@ -3278,7 +3264,7 @@ INT-030.
   the operand's view through a bound is of a type parameter's value only;
   a union's members would each be viewed by their bound (as an update's
   `step_views` does since INT-042), a view the validator would admit too.
-- Owner: INT-025 (the close of the full lowering: operators on values a
+- Owner: INT-076 (D-446; INT-025 before) (the close of the full lowering: operators on values a
   type parameter's bound decides), with I-214.
 
 ## I-217 — A concatenation of a generic intersection's value does not load
@@ -3293,7 +3279,7 @@ INT-030.
   $type)`); a template or a `<` of the same values runs. A view of such a
   value through its constraint (an intersection's part, its alias) is the
   view the receiver's path writes for a primitive generic intersection only.
-- Owner: INT-025 (operators on values a type parameter's bound decides),
+- Owner: INT-076 (D-446; INT-025 before) (operators on values a type parameter's bound decides),
   with I-216.
 
 ## I-219 — Upstream note: a function of fixed parameters held at a rest parameter's function type gets the packed array
@@ -3999,15 +3985,15 @@ INT-030.
   its base constraint's call signature (`callees`'
   `intersection_callee_view`), a view the validator admits of a generic
   value only.
-- Owner: INT-053 (D-350; INT-039 before) (functions as objects, with I-131's interface of a
-  call signature): the call through the intersection's one call
-  signature, a view of a plain value.
+- Owner: INT-073 (D-446; INT-053 did its part, below): the call of an
+  intersection of two function types (overloads), by the signature the
+  call resolved to.
 - Done by INT-053 (D-355): the callee viewed as its one function part
   (`callees::view_function_part`, a `Cast` to the intersection's
   refinement by the part, which the validator admits as a callee's
   view), of a parameter, an alias's value, a property, an element and
   under `!` (parity `496_intersection_callees.ts`). An intersection of
-  two function types (overloads) stays refused (INT-025).
+  two function types (overloads) stays refused (INT-073, D-446; INT-025 before).
 
 ## I-250 — A rest parameter of `Readonly<T>`, `Parameters<F>`, or of a type parameter whose instance is no array or tuple
 
@@ -4033,7 +4019,7 @@ INT-030.
   refused "a call that packs its arguments into `T`" (the defence takes
   a spread of the rest's own type only), and so is a tuple's spread at a
   fixed position before such a rest (`f(...pair, ...xs)`).
-- Owner: INT-025 (the close of the full lowering).
+- Owner: INT-072 (D-446; INT-025 before) (the close of the full lowering).
 
 ## I-251 — A matched call's own literal error reads as a failed call where a closure is beside it
 
@@ -4056,7 +4042,7 @@ INT-030.
 - Proposed fix: tell an elaborated assignability error from the
   literal's own by its code (the covering keeps the errors' spans only),
   or ask the checker whether the call's resolution failed.
-- Owner: INT-025 (the close of the full lowering).
+- Owner: INT-076 (D-446; INT-025 before) (the close of the full lowering).
 
 ## I-252 — I-212's failed call under a suppression directive is an internal failure
 
@@ -4088,7 +4074,7 @@ INT-030.
   signature the lowering casts it to (INT-050 calls `F | G` and `F | (()
   => R)` through the union signature, and `F & { tag?: 1 }` through its
   constraint).
-- Owner: INT-025 (the close of the full lowering).
+- Owner: INT-073 (D-446; INT-025 before) (the close of the full lowering).
 - Done by INT-053 (D-350 names it with I-249; D-355): the contract's
   union of `F` and `F & { tag?: 1 }` is `F`, which the call views through
   its bound at the call's signature (`callees::view_as_signature`), and
@@ -4204,7 +4190,7 @@ INT-030.
   method dispatch (`method dispatch was not registered for main#M.m`). A
   plain `T` receiver (`t.indexOf(3)`) is viewed through its bound and
   runs.
-- Owner: INT-025 (the close of the full lowering), with I-217's family:
+- Owner: INT-073 (D-446; INT-025 before) (the close of the full lowering), with I-217's family:
   a generic intersection's receiver viewed through its constraint.
 
 ## I-259 — STC0036's bound text names a union bound whose generic member takes type arguments
@@ -4284,7 +4270,7 @@ INT-030.
   fail-safe of row `generic-value-conversions` refuses (D-339). The same
   for the function expression, so the limit is the computed literal's, not
   the method's; the non-computed method is converted (INT-039).
-- Owner: INT-025 (the close of the full lowering): convert each computed
+- Owner: INT-073 (D-446; INT-025 before) (the close of the full lowering): convert each computed
   member's value at the contextual type's member its key names, as a
   property's is.
 
@@ -4300,7 +4286,7 @@ INT-030.
   a `this` parameter, which has no lowering, and the read of it is no
   error the checker reports there (INT-026's reading of a value of a type
   the error made).
-- Owner: INT-025 (the close of the full lowering, with INT-026's
+- Owner: INT-076 (D-446; INT-025 before) (the close of the full lowering, with INT-026's
   placeholders): a read of a binding whose declaration is covered is
   covered too.
 
@@ -4437,7 +4423,7 @@ INT-030.
   `keyed::member_key_names` takes only a receiver of a group read by index
   (an array's, a string's, a `Uint8Array`'s keys lower); a literal key
   (`typeof m["get"]`) lowers.
-- Owner: INT-025 (the close of the full lowering: every construct of the
+- Owner: INT-073 (D-446; INT-025 before) (the close of the full lowering: every construct of the
   rows before it lowered or a recorded refusal), unless an earlier row's
   area takes it; the key evaluated for its effect, then the member its
   value names (a union of names decided by the key's value, as INT-033's
@@ -4822,7 +4808,7 @@ INT-030.
   loop's scope after the object (or the iterated value) is lowered, and no
   closure of it reads the name ahead (`closures`' pending names are a
   block's and a `for`'s head's, D-363).
-- Owner: INT-025 (the close of the full lowering's audit); the fix notes
+- Owner: INT-072 (D-446; INT-025 before) (the close of the full lowering's audit); the fix notes
   the head's name as pending in the loop's scope before its object is
   lowered.
 
@@ -4842,7 +4828,7 @@ INT-030.
   intersection of more than one part that is no object type, or one the
   contract keeps in the erased slot, or a type the lowering does not
   express.
-- Owner: INT-025 (its row names both refusals, D-361, D-362).
+- Owner: INT-072 (D-446; INT-025 before) (its row names both refusals, D-361, D-362).
 
 ## I-285 — Upstream note: a `case null` of a `switch` on a number fails its module's load
 
@@ -5257,7 +5243,7 @@ INT-030.
   cause, which D-392 settles only for the questions after the check). A
   default of a call that is no generic one (`t = two(s)`), or an
   initializer that is no generic call, lowers.
-- An over-refusal (no unsound tree). Owner: INT-025 (the close of the full
+- An over-refusal (no unsound tree). Owner: INT-073 (D-446; INT-025 before) (the close of the full
   lowering, whose audit holds every refusal to an owner), which may make
   the record of a read inside an implied-type pass provisional (an
   extension of D-392's intervention).
@@ -5591,27 +5577,6 @@ INT-030.
 - Upstream issue: SUB-2484 (filed 2026-11-25, the Submilli team's `interpreter` project). Records: row `private-field-visibility`
   (§12); the parity script waits for the issue's id (D-219).
 
-## I-320 — `typeof` of an optional chain's method read by a literal key: an internal failure
-
-- Program (found by INT-024's implementer's sweep, 2026-11-24; the base
-  `dafd17440` fails the same, so it is no class's): `const c = { f: 1 };
-  function main(): void { console.log(typeof c?.["toString"]); }` (an
-  interface's value, a class's instance too).
-- TypeScript accepts it; JavaScript prints `function`.
-- Ours: the validator rejects the tree ("a narrowed read's path is not
-  the reference its source reads"), one internal diagnostic, nothing
-  published. `typeof c["toString"]`, `typeof c?.toString` and
-  `typeof c?.["f"]` lower; `const t = c?.["toString"]` is refused (the
-  method read as a value).
-- Where: the `typeof` of a method's read in an optional chain by a
-  literal key (`chains`, INT-062, with the method's read by its key,
-  INT-042): the `Narrowed` read's path names the access by key where
-  its source reads the chain's held value.
-- Owner: INT-025 (the close of the full lowering, whose audit sweeps the
-  lowered forms for internal failures); picked up before it by any row
-  that touches optional chains' reads by key.
-
-
 ## I-322 — An interface whose base is a class renders without its base
 
 - Program (INT-063, D-420): `class P { x = 1 } interface Q extends P { z:
@@ -5944,7 +5909,7 @@ INT-030.
 - A `!` between casts (`(((D.m as F) satisfies F)! as F)()`) is refused
   the same way: the call's route steps through casts and `satisfies` to a
   member under `!`s, not through a `!` between casts.
-- Owner: INT-025; pick up with that row.
+- Owner: INT-073 (D-446; INT-025 before); pick up with that row.
 
 ## I-341 — A member of a value typed `this & { … }` is an internal failure
 
@@ -6021,22 +5986,6 @@ INT-030.
   the second (row `setter-only-read`, O-120, whose rule replaces the
   refusal); pick up with those rows.
 
-## I-345 — O-156 does not see a getter that an interface merged with the class declares
-
-- Program (found by INT-068's rust review, round 7, 2026-11-25): `class B
-  { v = 1; get x(): number { return this.v; } set x(n: number) { this.v =
-  n; } } class D extends B { set x(n: number) { this.v = n * 10; } }
-  interface D { get x(): number; }`, then `const b: B = new D(); b.x`.
-- TypeScript: accepts it. JavaScript: `undefined` (the class defines the
-  setter alone; the interface defines nothing).
-- Ours: the class's merged declarations are refused ("the merged
-  declarations of `D`", INT-025), so nothing is published; the rule of row
-  `accessor-half-redefinition` (O-156, `class_rules`) reads the merged
-  symbol's flags, which the interface's getter fills.
-- Owner: INT-025 (interface merging): when it lowers a class merged with
-  an interface, O-156 must read the class's own accessor declarations,
-  as the lowering's `refuse_half_accessor` does.
-
 ## I-346 — A call's `?.` of a member that ends a chain of its own in parentheses passes no receiver
 
 - Program (found by INT-054's probes, 2026-11-25, through upstream's back
@@ -6059,7 +6008,7 @@ INT-030.
   the outer call can read it (the inner chain's own receiver hold, made
   visible to the outer segment), or route the parenthesized chain as part
   of the outer one.
-- Owner: INT-025 (the close of the full lowering, whose audit covers the
+- Owner: INT-073 (D-446; INT-025 before) (the close of the full lowering, whose audit covers the
   chains' forms).
 
 ## I-347 — Upstream note: a class's method read as a field's value is bound to its instance
@@ -6113,7 +6062,7 @@ INT-030.
   the value is the program's own function.
 - TypeScript: accepts both. JavaScript: `h.at?.(1)` calls the function
   (or gives `undefined`), and `h.at` is the function.
-- Owner: INT-025 (the close of the full lowering: an object type of one
+- Owner: INT-073 (D-446; INT-025 before) (the close of the full lowering: an object type of one
   member whose type is an interface with a call signature).
 
 ## I-350 — Two calls that hold a receiver drop it
@@ -6130,7 +6079,7 @@ INT-030.
   path).
 - JavaScript: the function is called with the receiver as `this`, which
   only a built-in method held there reads.
-- Owner: INT-025 (the call through `Object`'s call signature would need
+- Owner: INT-073 (D-446; INT-025 before) (the call through `Object`'s call signature would need
   the value viewed as a function type per member, or a receiver on the
   contract's `MethodCall`).
 
@@ -6177,7 +6126,7 @@ INT-030.
   an upcast the tree holds (`validate::is_upcast`: a union's member, a
   literal's primitive, a subclass's instance) is viewed; an own property
   over an accessor reads the chain's fields alone (`static_shadows`).
-- Owner: INT-025; pick up with that row (a view that converts a value's
+- Owner: INT-074 (D-446; INT-025 before); pick up with that row (a view that converts a value's
   representation, as a call's argument does, or a contract form for it).
 
 ## I-353 — `new this(…)` in a static member is refused
@@ -6189,7 +6138,7 @@ INT-030.
   on, `D`: `true`.
 - Ours: refused, "a `new` of `this` in a static member" (was a defence's
   "a `new` of a value of type `typeof B`").
-- Owner: INT-025: `new` of the class each copy runs on (`static_copies`),
+- Owner: INT-074 (D-446; INT-025 before): `new` of the class each copy runs on (`static_copies`),
   its arguments bound to that class's constructor where its parameters
   take the base's; row `static-this-construct` (`Proposed`) for the rest.
 
@@ -6222,7 +6171,7 @@ INT-030.
   class `D` redeclares, through `this` of a static member that its class's
   static initializers may run before the field's"); the by-name form
   still lowers and throws.
-- Owner: INT-025 (a redeclared static field read where its initializer may
+- Owner: INT-074 (D-446; INT-025 before) (a redeclared static field read where its initializer may
   not have run, as an own property of its class absent until it runs); the
   by-name form is the base's (INT-024's lowering).
 
@@ -6251,7 +6200,7 @@ INT-030.
   operand, a compound one's or an update's result), and a pattern's
   element's or a loop's value falls back to the base's type, which `D.v`
   does not take.
-- Owner: INT-025 (the element's or the loop's value type at the target).
+- Owner: INT-074 (D-446; INT-025 before) (the element's or the loop's value type at the target).
 
 ## I-357 — The copies of statics see the script's classes only
 
@@ -6266,7 +6215,7 @@ INT-030.
   lower, a subclass elsewhere would run the base's own function, and a
   package's `D.m()` would miss `D`'s copy (no copy is a `TypeSymbol`'s
   static).
-- Owner: INT-025 (modules): carry the copies across modules and packages
+- Owner: INT-074 (D-446; INT-025 before) (modules): carry the copies across modules and packages
   when classes lower there.
 
 ## I-358 — `super.s` read after a write through `super` is narrowed to what the write gave the running class
@@ -6307,7 +6256,7 @@ INT-030.
 - Ours: "this compiler cannot lower an `ExpressionWithTypeArguments`"
   (the walk's refusal of a syntax kind it does not lower), for functions
   as for classes.
-- Owner: INT-025 (the closing audit of every construct): a call of an
+- Owner: INT-073 (D-446; INT-025 before) (the closing audit of every construct): a call of an
   instantiation expression is the call at those type arguments; a value
   of one is `InstantiateFunction` of a function (a method's or a class's
   value is `class-values`', EXT-001).
@@ -6336,7 +6285,7 @@ INT-030.
   (the callee's type `I[K]`, whose bound is one function type, has no
   signature the value-call route reads; a bound of two names, `"m" |
   "n"`, is called through its union signature and lowers).
-- Owner: INT-025 (the closing audit): read the callee's signature of the
+- Owner: INT-073 (D-446; INT-025 before) (the closing audit): read the callee's signature of the
   bound (`getBaseConstraintOfType`).
 
 ## I-364 — Arithmetic on an element by a key of a type parameter is refused
@@ -6350,7 +6299,7 @@ INT-030.
 - Ours: "the operator `+` on `this[K]`" (an operand of an indexed access
   type of a type parameter, whose type the operators do not read through
   its constraint).
-- Owner: INT-025 (the closing audit): an operand of a generic indexed
+- Owner: INT-073 (D-446; INT-025 before) (the closing audit): an operand of a generic indexed
   access read at its base constraint, as INT-021's generic operands are.
 
 ## I-365 — `delete` of a class's element by a key of a type parameter is refused
@@ -6362,7 +6311,7 @@ INT-030.
   `undefined` (`"a" in p` false).
 - Ours: "the `delete` of `p[k]`" (`DeleteField` names its field; a key of
   a type parameter names none).
-- Owner: INT-025 (the closing audit): the `delete` of each field the key's
+- Owner: INT-073 (D-446; INT-025 before) (the closing audit): the `delete` of each field the key's
   bound names, by the key's name (`class_keys`' chain), each optional.
 
 ## I-366 — A class of duplicate type parameters has a lowering error of its own
@@ -6376,7 +6325,7 @@ INT-030.
   `I<T, T>` gives "cannot lower the type `I<number>`" at the base), and of
   the method "cannot lower a `CallExpression`": a lowering error of its
   own in a program with errors (INT-026's criterion).
-- Owner: INT-025 (the closing audit of programs with errors): root such a
+- Owner: INT-076 (D-446; INT-025 before) (the closing audit of programs with errors): root such a
   declaration at the checker's error.
 
 ## I-367 — A value of the type `(typeof C)[K]` is refused
@@ -6440,7 +6389,7 @@ INT-030.
   one of several classes": the read through `L`'s instance is not rooted
   at `L`'s refusal (`may_hold_refused_class` takes no `new` of a refused
   class declared below the top level).
-- Owner: INT-025 (the closing audit of a refusal's uses): root a member
+- Owner: INT-076 (D-446; INT-025 before) (the closing audit of a refusal's uses): root a member
   of a value of a refused nested class at its refusal.
 
 ## I-370 — A spread of an element by a key of a type parameter does not load
@@ -6456,7 +6405,7 @@ INT-030.
   expected (ref $type), found (ref null $type)`): the spread's source is a
   value of the erased slot (`P[K]`), copied by its fields as the spread of
   an object type's.
-- Owner: INT-025 (the closing audit): decide whether the spread of an
+- Owner: INT-073 (D-446; INT-025 before) (the closing audit): decide whether the spread of an
   erased value needs a view of its bound (the tree) or is the back end's
   (an upstream note, D-190).
 
@@ -6469,7 +6418,7 @@ INT-030.
 - TypeScript: accepts it. JavaScript: `3`.
 - Ours: "this compiler cannot lower a `PropertyAccessExpression`" (the
   walk's refusal of a node kind, naming no construct nor owner).
-- Owner: INT-025 (the closing audit): lower the rest of a class's
+- Owner: INT-075 (D-446; INT-025 before) (the closing audit): lower the rest of a class's
   instance as a rest of an object's (`pattern_rests`), or refuse it by
   its construct with an owner.
 
@@ -6502,7 +6451,7 @@ INT-030.
   class `D` declares" (`narrowed_this`): the dispatch views the value as
   the subclass's instance, which outside the subclass has no type
   arguments.
-- Owner: INT-025 (the close of the full lowering): view it at its
+- Owner: INT-075 (D-446; INT-025 before) (the close of the full lowering): view it at its
   instance of `unknown` arguments, where its member's type allows.
 
 ## I-375 — A `?.` or `!` call of a member some classes have as a method and others not is refused
@@ -6523,7 +6472,7 @@ INT-030.
   Of a narrowed `this` under `?.` (`this.greet?.()`), the refusal is
   "`this` of the class `C` narrowed": the optional chain holds its
   receiver before the member's route takes it (review round 2).
-- Owner: INT-025: dispatch the call by class, each class's branch its
+- Owner: INT-075 (D-446; INT-025 before): dispatch the call by class, each class's branch its
   method's call or its field's `?.` call.
 
 ## I-376 — An element of a union of classes' instances by a key of several names is refused
@@ -6535,7 +6484,7 @@ INT-030.
 - Ours: refused, "the element `u[k]` of a union of types" (`keyed`): a key
   of several names is `class_keys`' route for one class's instance, and
   `keyed`'s for objects read by name.
-- Owner: INT-025: the key's chain of names (`class_keys`) over the
+- Owner: INT-075 (D-446; INT-025 before): the key's chain of names (`class_keys`) over the
   dispatch by class (`dispatch`'s `Reading::Class`).
 
 ## I-377 — A member of a narrowed `this` its class does not declare is refused where written or under `!`
@@ -6549,7 +6498,7 @@ INT-030.
 - Ours: refused, "`this` of the class `C` narrowed": the dispatch by class
   of a narrowed `this` (`narrowed_this`, D-444) reads and calls; a write's
   route takes no such receiver.
-- Owner: INT-025 for the subclasses' writes (`class_writes`' chain over
+- Owner: INT-075 (D-446; INT-025 before) for the subclasses' writes (`class_writes`' chain over
   `narrowed_this`'s groups); the rest's write, an own property no class
   declares, is CD-022's (INT-070).
 
@@ -6564,7 +6513,7 @@ INT-030.
   instance of `C` that no subclass declaring it is reads as `undefined`"
   (I-373's): no subclass declares `k`, and the rest's `undefined` is no
   `number`.
-- Owner: INT-025: a branch no value reaches, whose read may be any tree of
+- Owner: INT-075 (D-446; INT-025 before): a branch no value reaches, whose read may be any tree of
   the type (TypeScript's `never` reasoning does not apply: the type is
   `this & Other`).
 
@@ -6594,7 +6543,7 @@ INT-030.
   PRF-002 for a suppression directive's program): the dispatch of a
   narrowed `this`'s member (`narrowed_this`) takes a written `this` only.
   `const self = this; self.z` lowers.
-- Owner: INT-025: the receiver's effects before the dispatch, as a named
+- Owner: INT-075 (D-446; INT-025 before): the receiver's effects before the dispatch, as a named
   receiver's are (`after_receiver_effects`).
 
 ## I-381 — A dispatch by class over a wide union writes the union's type at every branch's read
@@ -6611,3 +6560,75 @@ INT-030.
 - Owner: HRD-002 (budgets and adversarial closure): a budget on the
   lowered tree's size, or a shared type the reads name.
 
+
+## I-382 — An interface that extends itself under a suppression directive gives a tree codegen cannot load
+
+- Programs (found by INT-025's rust review, round 2, 2026-11-26; the
+  single-interface forms are the base's, `interface_bases` without parts):
+  `// @ts-ignore\ninterface I extends I { a: number }\nfunction main(): void
+  { const i = { a: 1 } as I; console.log(i.a); }`; `A extends B` with `B
+  extends A`; the merged form `interface I { a: number } // @ts-ignore
+  interface I extends I { b: number }`.
+- TypeScript: TS2310 ("Type 'I' recursively references itself as a base
+  type"), hidden by the directive; the checker resolves no base for a
+  circular interface (`resolveBaseTypesOfInterface`), and JavaScript prints
+  `1`.
+- Ours: the tree's `extends` names the interface itself; the validator
+  accepts it (it checks "a class extends itself", no interface
+  counterpart) and upstream's codegen stops at its limit ("type nesting
+  exceeds the compiler limit of 512 levels").
+- Fix: write the bases the checker resolves (none for a circular
+  interface), or refuse an `extends` cycle with the pin's TS2310 as its
+  root, and add the validator's clause "an interface extends itself".
+- Owner: INT-076 (errors left of the full lowering: programs whose pin
+  error a directive hides).
+
+## I-383 — `export declare` gives a lowering error beside STC0032
+
+- Program (found by INT-025's behavior review, round 2, 2026-11-26; the
+  base gives the same, as it refused any modifier there):
+  `export declare const d: number; function main(): number { return 1; }`.
+- Expected: STC0032 "`declare` is not allowed in a script" alone, as
+  `declare const d: number;` gives.
+- Ours: STC0032 and STC0025 "a `VariableStatement`": the gate's error is
+  at the `declare` keyword, which no longer starts the statement, so the
+  refusal of the modifier is not covered (`is_reported_at_construct`).
+- Fix: cover a modifier's refusal by an error at that modifier.
+- Owner: INT-076 (the lowering's own errors beside the checker's and the
+  gates').
+
+## I-384 — An import or a re-export of a module no package is, under a suppression directive, loads nothing
+
+- Programs (found by INT-025's rust review, round 3, 2026-11-26; the
+  import is the base's, the re-export reaches the same path since
+  INT-025): `// @ts-ignore\nexport * from "nope";` (and `export { zz } from
+  "nope2"`, `import "nope"`) with `function main(): number { return 1; }`.
+- TypeScript: TS2307, hidden by the directive; JavaScript fails to load the
+  module.
+- Ours: the program lowers and runs (`1`): `note_dependency` records an
+  edge only for a package of the global scope, and a module none is gives
+  no refusal.
+- Fix: refuse an import or a re-export of a module no package of the
+  compile is, with the pin's TS2307 as its root where it is reported.
+- Owner: INT-076 (the programs whose pin error a directive hides).
+
+## I-385 — An import or a re-export whose names TypeScript's import elision drops still loads its package
+
+- Programs (found by INT-025's rust review, round 5, 2026-11-26; the
+  import half is the base's): `import { decodeQuery } from
+  "submilli:url"` that nothing reads; `export { URL } from "submilli:url"`
+  of a name that is a type, written with no `type` keyword.
+- TypeScript: with the options the product sets (no
+  `verbatimModuleSyntax`), the pin's emitter elides every import or export
+  specifier that is no referenced value alias
+  (`transformers/tstransforms/importelision.go`), and a statement left
+  empty with it: JavaScript loads no module.
+- Ours: the package is in `imported_packages` (since INT-025, a list of
+  `type` specifiers alone, `import type`, `export type` and an empty list
+  load nothing; the elision by reference does not run).
+- Observable only where a package's initialization has an effect (a
+  caller's package; the host's are host-backed).
+- Fix: decide `Load` by the pin's criterion (`isValueAliasDeclaration`,
+  `isReferencedAliasDeclaration`) in `exports`' and `lower_import`'s one
+  place.
+- Owner: INT-007 (packages' modules and their initialization).

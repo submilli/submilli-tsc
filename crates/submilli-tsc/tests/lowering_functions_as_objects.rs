@@ -177,7 +177,7 @@ fn an_intersections_function_part_is_called_through_its_view() {
 #[test]
 fn an_intersection_of_two_function_types_is_refused() {
     // Overloads: the view takes one function part only; the call is refused
-    // as before (INT-025), bare and where a suppression directive hides an
+    // as before (INT-073), bare and where a suppression directive hides an
     // argument's error, and covered by an unrelated error's program too.
     let callee = "((x: number) => number) & ((x: string) => string)";
     for source in [
@@ -205,7 +205,7 @@ fn an_intersection_with_an_interfaces_call_signature_is_called_by_the_one_it_res
     // the interface's call signature, called on the value as a value of
     // the interface is; `k(1)` the function type's, which is no
     // declaration of an interface, so its call is refused where the
-    // callee has more than one signature (INT-025).
+    // callee has more than one signature (INT-073).
     let source = "interface StrFn { (s: string): string }\nfunction f(k: ((x: number) => number) & StrFn): string { return k(\"a\"); }\nfunction main(): number { return 0; }";
     let typed_ast = lowered(source);
     assert_eq!(call_signature_calls(&typed_ast), ["local k"]);

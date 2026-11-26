@@ -601,6 +601,9 @@ impl Lowerer<'_, '_> {
         // The functions of the intrinsics read as values, after the
         // script's own, and before the runtime tests of their types.
         self.go_on(Lowerer::declare_intrinsic_values)?;
+        // The entries of what the script exports, once every declaration
+        // is lowered (`exports`).
+        self.go_on(Lowerer::collect_exports)?;
         if self.left_out_main
             && !self
                 .typed_ast
@@ -1118,8 +1121,9 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// Whether the function `declaration` has a name, a body, and no
-    /// modifier or `*`, and each of its type parameters is a name. (The
+    /// Whether the function `declaration` has a name, a body, no modifier
+    /// but `export` alone at the top level (`exports::only_exported`) and
+    /// no `*`, and each of its type parameters is a name. (The
     /// `*` is a defence: a generator does not check without the iterator
     /// types the prelude lacks.)
     fn header_is_lowerable(&self, declaration: Node) -> bool {
@@ -1127,7 +1131,7 @@ impl Lowerer<'_, '_> {
         // A defence: a function declaration has a name at the top level.
         declaration.name(ast).is_some()
             && declaration.body(ast).is_some()
-            && declaration.modifiers(ast).nodes(ast).is_empty()
+            && self.only_exported(declaration)
             && declaration.asterisk_token(ast).is_nil()
             && declaration
                 .type_parameters(ast)
@@ -1167,6 +1171,8 @@ impl Lowerer<'_, '_> {
         match statement.kind(ast) {
             SyntaxKind::VariableStatement => self.lower_globals(statement),
             SyntaxKind::ImportDeclaration => self.lower_import(statement),
+            SyntaxKind::ExportDeclaration => self.lower_export_declaration(statement),
+            SyntaxKind::ExportAssignment => self.lower_export_assignment(statement),
             SyntaxKind::InterfaceDeclaration
             | SyntaxKind::TypeAliasDeclaration
             | SyntaxKind::EnumDeclaration => self.lower_type_declaration(statement),
@@ -1193,6 +1199,7 @@ impl Lowerer<'_, '_> {
         {
             return Err(self.redeclared(name, first));
         }
+        self.refuse_default_export_of(declaration)?;
         if !self.header_is_lowerable(declaration) {
             return Err(self.refuse_syntax_kind(declaration));
         }
@@ -1299,7 +1306,7 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let list = statement.declaration_list(ast);
         let kind = binding_kind(ast, list).ok_or_else(|| self.refuse_syntax_kind(statement))?;
-        if !statement.modifiers(ast).nodes(ast).is_empty() {
+        if !self.only_exported(statement) {
             return Err(self.refuse_syntax_kind(statement));
         }
         self.refuse_documented(statement)?;
@@ -1550,20 +1557,28 @@ impl Lowerer<'_, '_> {
     /// (INT-007).
     fn lower_import(&mut self, statement: Node) -> Step<()> {
         let ast = self.ast;
+        // `import type …`, or an import of `type` specifiers alone (of
+        // none, `import {} from`, too: TypeScript's import elision drops a
+        // list left empty), which TypeScript erases, loads no module (as
+        // `exports`' type-only re-export).
+        let erased = present(statement.import_clause(ast)).is_some_and(|clause| {
+            clause.is_type_only(ast)
+                || (clause.name(ast).is_nil()
+                    && present(clause.named_bindings(ast)).is_some_and(|named| {
+                        named.kind(ast) == SyntaxKind::NamedImports
+                            && named
+                                .elements(ast)
+                                .iter()
+                                .all(|element| element.is_type_only(ast))
+                    }))
+        });
+        let load = if erased {
+            super::exports::Load::Erased
+        } else {
+            super::exports::Load::Loads
+        };
         let specifier = statement.module_specifier(ast);
-        // A defence: the pin reports import attributes (TS2823) and a
-        // specifier that is no string (TS1141).
-        if statement.attributes(ast).is_some() || specifier.kind(ast) != SyntaxKind::StringLiteral {
-            return Err(self.refuse_kind(statement));
-        }
-        let package = crate::sources::literal_text(specifier.text(ast));
-        if submilli_front_end::source::is_relative_specifier(&package) {
-            return Err(self.refuse_syntax(statement, "an import of a relative module"));
-        }
-        if self.library.is_package(&package) {
-            self.typed_ast.imported_packages.insert(package);
-        }
-        Ok(())
+        self.note_dependency(statement, specifier, load)
     }
 
     /// The script's package.
@@ -2083,6 +2098,14 @@ impl Lowerer<'_, '_> {
     /// the chain's `undefined`); the facts as recorded everywhere else.
     pub(super) fn expression_facts(&self, node: Node) -> Option<ExpressionFacts> {
         let mut facts = self.checker.typed_facts().expression(node).copied()?;
+        // A reference to an exported declaration resolves to its local
+        // symbol, whose export symbol is the declaration's (the symbol the
+        // lowering binds it by): TypeScript's `checkIdentifier` reads the
+        // export symbol (`getExportSymbolOfValueSymbolIfExported`; I-197).
+        facts.symbol = facts.symbol.map(|symbol| {
+            self.checker
+                .get_export_symbol_of_value_symbol_if_exported(symbol)
+        });
         // A class's `this` type is the class (`classes`).
         if let Some(class) = self.class_this_types.get(&facts.ty) {
             facts.ty = *class;
@@ -2462,6 +2485,34 @@ impl Lowerer<'_, '_> {
         self.refuse_noted(node, construct, Some(help), (Some(note_at), note))
     }
 
+    /// [`refuse_rejected`](Self::refuse_rejected) of a construct the
+    /// operator rejects for its syntax alone (a default export, a class
+    /// merged with an interface): as [`refuse_syntax`](Self::refuse_syntax),
+    /// reported beside the program's errors, covered only by one reported
+    /// at the construct itself.
+    pub(super) fn refuse_rejected_syntax(
+        &mut self,
+        node: Node,
+        construct: &str,
+        help: String,
+        (note_at, note): (Span, String),
+    ) -> Stop {
+        match self.is_reported_at_construct(node) {
+            Ok(true) => return Stop::Covered,
+            Ok(false) => {}
+            Err(failure) => return Stop::Failed(failure),
+        }
+        match super::not_lowered(self.files, self.root, node, construct, self.checked()) {
+            Ok(mut diagnostic) => {
+                diagnostic.help = vec![help];
+                diagnostic.notes.push((note_at, note));
+                self.refusals.push(diagnostic);
+                Stop::Refused
+            }
+            Err(failure) => Stop::Failed(failure),
+        }
+    }
+
     /// [`refuse`](Self::refuse) naming `node`'s syntax kind.
     pub(super) fn refuse_kind(&mut self, node: Node) -> Stop {
         let construct = super::kind_phrase(node.kind(self.ast));
@@ -2610,7 +2661,7 @@ impl Lowerer<'_, '_> {
     /// Stops at a declaration with a documentation comment (`/** … */`,
     /// not `/**/`) among the comments before it: the contract carries it as
     /// the declaration's `doc`, which the lowering does not fill yet
-    /// (INT-025). A `/**` inside another comment is none.
+    /// (INT-007, D-446). A `/**` inside another comment is none.
     pub(super) fn refuse_documented(&mut self, declaration: Node) -> Step<()> {
         if self.is_documented(declaration)? {
             return Err(self.refuse_syntax(declaration, "a documentation comment"));

@@ -417,14 +417,14 @@ fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
             "this.tag",
             "the member `this.tag` of `this` narrowed, which an instance of `C` that no subclass declaring it is reads as `undefined`",
         ),
-        // A generic subclass's (I-374, INT-025).
+        // A generic subclass's (I-374, INT-075).
         (
             "class C {\n  t(): unknown {\n    if (\"z\" in this) {\n      return this.z;\n    }\n    return 0;\n  }\n}\nclass D<T> extends C {\n  z = 4;\n}\nfunction main(): number { return 0; }",
             "this.z",
             "the member `z` of `this` narrowed, which the generic class `D` declares",
         ),
         // A `?.` call of a method some classes have and others not (I-375,
-        // INT-025).
+        // INT-075).
         (
             "class A {\n  m?(): number {\n    return 1;\n  }\n}\nclass B {\n  m?(): number;\n}\nfunction f(u: A | B): number {\n  return u.m?.() ?? 9;\n}\nfunction main(): number { return 0; }",
             "u.m",
@@ -444,7 +444,7 @@ fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
             "`this` of the class `C` narrowed",
         ),
         // A field's function beside a method, read as a value or called
-        // through `?.` (whichever class comes first; I-375, INT-025).
+        // through `?.` (whichever class comes first; I-375, INT-075).
         (
             "class A {\n  m: () => number = () => 1;\n}\nclass B {\n  m(): number {\n    return 2;\n  }\n}\nfunction f(u: A | B): () => number {\n  return u.m;\n}\nfunction main(): number { return 0; }",
             "u.m",
@@ -468,7 +468,7 @@ fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
             "u.x",
             "the property `x` of the class `A` that only a getter declares, written",
         ),
-        // A key of several names (I-376, INT-025): the base's refusal.
+        // A key of several names (I-376, INT-075): the base's refusal.
         (
             "class A {\n  x = 1;\n  y = 2;\n  a = 0;\n}\nclass B {\n  x = 3;\n  y = 4;\n  b = 0;\n}\nfunction f(u: A | B, k: \"x\" | \"y\"): number {\n  return u[k];\n}\nfunction main(): number { return 0; }",
             "u[k]",

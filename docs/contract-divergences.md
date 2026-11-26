@@ -164,7 +164,7 @@ owner issue when it knows the exact shape, not before.
   value (CD-029); INT-071 builds what the operator approves.
 - A constraint of an `infer` name in `Type::Conditional` (`infer U extends
   string`), whose `infers` are names only: refused until then (INT-017,
-  D-222; owner INT-025, D-227). And, if a case needs it, a conditional type's
+  D-222; owner INT-072, D-446). And, if a case needs it, a conditional type's
   distributivity (I-130).
 - Any difference INT-004 to INT-007 find between our output and upstream's
   for the same program.

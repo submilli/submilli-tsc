@@ -916,8 +916,10 @@ impl Lowerer<'_, '_> {
             .script()
             .and_then(|script| script.of_declaration(statement))
         else {
-            // A defence: the walk of the script's types reaches every class
-            // of the top level.
+            // A class of no name: a default export's (O-74), the only
+            // class of the top level the walk of the script's types does
+            // not reach (a defence otherwise).
+            self.refuse_default_export_of(statement)?;
             return Err(self.refuse_kind(statement));
         };
         if script_type.is_refused() {
@@ -2373,7 +2375,7 @@ impl<'l> Lowerer<'l, '_> {
             // `class_rules`), its error covering the refusal. A call
             // through a cast of it to its own type is its call (`(C.m as
             // () => number)()`, `expressions`' `lower_call`, I-340); through
-            // a cast to another type it is read here (I-340, INT-025).
+            // a cast to another type it is read here (I-340, INT-073).
             ClassMemberKind::StaticMethod(method, _) => {
                 let symbol = self.expression_facts(node).and_then(|facts| facts.symbol);
                 if let Some(symbol) = symbol
@@ -3972,7 +3974,7 @@ impl<'l> Lowerer<'l, '_> {
             }
             // A method a copy's `this` reached over the checker's field:
             // JavaScript gives the class it runs on an own property over
-            // its method, which no form holds (I-352, INT-025).
+            // its method, which no form holds (I-352, INT-074).
             ClassMemberKind::StaticMethod(..) if member.declared.is_some() => {
                 Err(self.refuse_redeclared(node, member))
             }

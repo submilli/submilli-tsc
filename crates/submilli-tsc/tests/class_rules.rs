@@ -354,6 +354,35 @@ fn a_setter_alone_over_a_base_s_getter_is_rejected() {
 }
 
 #[test]
+fn a_getter_an_interface_merged_with_the_class_declares_defines_nothing() {
+    // I-345: the interface's getter is the merged symbol's, but JavaScript's
+    // class defines the setter alone; the merge itself is O-73's rejection
+    // (INT-025), reported beside the rule's error.
+    let message = "the setter `x` hides the getter `x` of `B`: a read of `x` gives `undefined`";
+    let source = "class B {\n  v = 1;\n  get x(): number {\n    return this.v;\n  }\n  set x(n: number) {\n    this.v = n;\n  }\n}\nclass D extends B {\n  override set x(n: number) {\n    this.v = n * 10;\n  }\n}\ninterface D {\n  get x(): number;\n}\nfunction main(): number {\n  const b: B = new D();\n  return b.x;\n}";
+    let found = found(source);
+    assert!(
+        found
+            .iter()
+            .any(|(at, found, _)| at == "x" && found == message),
+        "{found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|(_, found, _)| found == &not_lowered("an interface merged with the class `D`")),
+        "{found:?}"
+    );
+    // A base whose getter only an interface merged with it declares has no
+    // pair of the class's: no finding of the rule.
+    let source = "class B {\n  v = 1;\n  set x(n: number) {\n    this.v = n;\n  }\n}\ninterface B {\n  get x(): number;\n}\nclass D extends B {\n  override set x(n: number) {\n    this.v = n * 10;\n  }\n}\nfunction main(): number {\n  return new D().v;\n}";
+    assert_eq!(
+        messages(source),
+        [not_lowered("an interface merged with the class `B`")]
+    );
+}
+
+#[test]
 fn a_setter_alone_over_a_getter_alone_is_refused_for_its_row() {
     // Not the approved pair: row `setter-over-getter` (`Proposed`), the
     // lowering's refusal, owner PRF-008.
@@ -596,7 +625,7 @@ fn a_static_method_that_reads_this_called_through_a_cast_keeps_its_receiver() {
     // which names what its operand names, it is the call of `C.m` (I-309,
     // INT-054); so is it through a cast to a type identical to its own
     // (I-340, INT-069). Through a cast to another type the lowering reads
-    // the callee as a value, refused (I-340, INT-025).
+    // the callee as a value, refused (I-340, INT-073).
     lowered(&format!(
         "{STATIC_THIS}function main(): number {{\n  return (C.m satisfies () => number)();\n}}"
     ));

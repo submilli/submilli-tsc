@@ -537,7 +537,7 @@ impl<'l> Lowerer<'l, '_> {
             // `new this(…)` in a static member: the class it runs on
             // (`static_copies`), whose constructor TypeScript does not
             // check against the base's on the static side (row
-            // `static-this-construct`, `Proposed`): INT-025 (I-353).
+            // `static-this-construct`, `Proposed`): INT-074 (I-353).
             if self.static_this_class(callee).is_some() {
                 return Err(self.refuse(node, "a `new` of `this` in a static member"));
             }
