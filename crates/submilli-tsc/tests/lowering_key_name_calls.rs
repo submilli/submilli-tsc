@@ -198,7 +198,7 @@ fn a_call_by_a_key_that_names_a_method_and_a_fields_function_is_refused_with_its
         )
     );
     assert!(
-        diagnostics[0].notes[0].1.contains("owner INT-075, I-413"),
+        diagnostics[0].notes[0].1.contains("owner INT-085, I-413"),
         "{diagnostics:#?}"
     );
 }

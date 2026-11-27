@@ -382,7 +382,7 @@ impl<'l> Lowerer<'l, '_> {
         if name.kind(ast) == SyntaxKind::Identifier {
             let text = crate::sources::text_of(name.text(ast));
             if let Some(groups) =
-                self.narrowed_this_groups(node, left, &text, super::dispatch::Use::Read)?
+                self.narrowed_this_groups(node, left, &text, super::narrowed_this::ThisUse::Read)?
             {
                 let name = self.ident(name)?;
                 return self.read_narrowed_this(node, left, name, groups);

@@ -23,7 +23,7 @@
 //! names an element is not this module's, nor one whose names are all
 //! fields (a function a property holds), called as the value its read
 //! reads (`keyed`); one that names a method and a field, whose function the
-//! call reads before the arguments, is refused (owner INT-075, I-413).
+//! call reads before the arguments, is refused (owner INT-085, I-413).
 
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{ExprId, Span, StmtId, Type};
@@ -225,7 +225,7 @@ impl<'l> Lowerer<'l, '_> {
                     "a call of `{text}` by a key of several names, some of which name a function a field holds"
                 );
                 let note = format!(
-                    "JavaScript reads the member of the key's name, a field's function before the arguments are evaluated; the lowering calls the method each name names on the held receiver with the held arguments, and a field's function read before them is not built yet (owner INT-075, I-413): call each name's member in its own branch (`k === \"a\" ? {left}.a() : {left}.b()`)",
+                    "JavaScript reads the member of the key's name, a field's function before the arguments are evaluated; the lowering calls the method each name names on the held receiver with the held arguments, and a field's function read before them is not built yet (owner INT-085, I-413): call each name's member in its own branch (`k === \"a\" ? {left}.a() : {left}.b()`)",
                     left = self.source_text(callee.expression(self.ast)),
                 );
                 return Err(self.refuse_with_note(node, &construct, note));

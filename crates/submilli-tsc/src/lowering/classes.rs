@@ -2704,7 +2704,7 @@ impl<'l> Lowerer<'l, '_> {
     /// the instance an own property over the prototype's method, which may
     /// be `undefined` (CD-022 (2)), so the call tests the property's value,
     /// which no form of the contract reads off the instance with its
-    /// receiver (I-387, owner INT-075). `None` for any other access.
+    /// receiver (I-387, owner INT-084). `None` for any other access.
     pub(super) fn refuse_replaceable_method(&mut self, node: Node) -> Option<Stop> {
         let member = self
             .expression_facts(node)

@@ -108,10 +108,22 @@ impl<'l> Lowerer<'l, '_> {
         {
             let text = text_of(callee.name(ast).text(ast));
             if let Some(groups) =
-                self.narrowed_this_groups(callee, left, &text, super::dispatch::Use::Call)?
+                self.narrowed_this_groups(callee, left, &text, super::narrowed_this::ThisUse::Call)?
             {
                 return self.call_narrowed_this(node, callee, groups);
             }
+        }
+        // By a literal key too (`this["go"]()`), as by name.
+        if callee.kind(ast) == SyntaxKind::ElementAccessExpression
+            && let Some((name, None)) = self.member_key(callee)?
+            && let Some(groups) = self.narrowed_this_groups(
+                callee,
+                left,
+                &name.name,
+                super::narrowed_this::ThisUse::Call,
+            )?
+        {
+            return self.call_narrowed_this(node, callee, groups);
         }
         let member = self.expression_facts(callee).and_then(|facts| facts.symbol);
         let Some(member) = member else {
@@ -759,7 +771,9 @@ impl<'l> Lowerer<'l, '_> {
     /// D-450, whose rule INT-078 builds after the check), and refused
     /// until then; one of fewer parameters than the call passes takes the
     /// ones it declares, every argument evaluated (held), as JavaScript
-    /// evaluates and drops the rest.
+    /// evaluates and drops the rest. A generic class is constructed at the
+    /// type arguments its base's decide (`subclass_type_arguments`,
+    /// I-421).
     fn lower_this_new(&mut self, node: Node, class: &'l TypeSymbol) -> Step<(TypedExprKind, Type)> {
         let declaring = self
             .class_context
@@ -771,8 +785,6 @@ impl<'l> Lowerer<'l, '_> {
         if declaring.is_none_or(|own| own.mangled_name == class.mangled_name) {
             return self.lower_class_new(node, class);
         }
-        // A generic class extending the member's: TypeScript decides no
-        // type arguments of it for the `new` (I-421, owner INT-075).
         let (TypeKind::Class { generics, .. }, Some(script_type)) = (
             &class.kind,
             self.library
@@ -781,19 +793,52 @@ impl<'l> Lowerer<'l, '_> {
         ) else {
             return Err(self.refuse_kind(node));
         };
-        if !generics.is_empty() {
-            let construct = format!(
-                "a `new` of `this` in a static member run on the generic class `{}`",
-                class.name
-            );
-            let note = format!(
-                "`this` is the class `{}` here, whose type arguments TypeScript does not decide for the `new` (it checks the `new` against the base's constructor): not built yet (I-421, owner INT-075); construct the class by name",
-                class.name
-            );
-            return Err(self.refuse_with_note(node, &construct, note));
-        }
+        // A generic class extending the member's: its type arguments, which
+        // TypeScript does not decide (it checks the `new` against the
+        // base's constructor), decided from the base's (I-421).
+        let decided = match (generics.is_empty(), declaring) {
+            (true, _) => None,
+            (false, Some(declaring)) => {
+                let base = self
+                    .library
+                    .script()
+                    .and_then(|script| script.of_entry(declaring))
+                    .map(|base| base.symbol);
+                let decision = match base {
+                    Some(base) => self.subclass_type_arguments(node, script_type.symbol, base),
+                    None => SubclassArguments::Undecided,
+                };
+                match decision {
+                    SubclassArguments::Decided(decided) => Some(decided),
+                    SubclassArguments::Undecided => {
+                        let construct = format!(
+                            "a `new` of `this` in a static member run on the generic class `{}`, whose type arguments its base's do not decide",
+                            class.name
+                        );
+                        let note = format!(
+                            "`this` is the class `{}` here, whose type arguments TypeScript does not decide for the `new` (it checks the `new` against the base's constructor); the lowering takes each from the base's where the class's `extends` names its type parameter alone, and this one's names it inside another type: not built (I-428, from I-421, a rare form, owner EXT-001); construct the class by name",
+                            class.name
+                        );
+                        return Err(self.refuse_with_note(node, &construct, note));
+                    }
+                    SubclassArguments::Unsound => {
+                        let construct = format!(
+                            "a `new` of `this` in a static member run on the generic class `{}`, of no instance of the type TypeScript checked it at",
+                            class.name
+                        );
+                        let note = format!(
+                            "`this` is the class `{}` here, and TypeScript checks the `new` against its base's constructor, but no instance of the class is of the type it gives the `new` (its `extends` and its type parameters' constraints decide other arguments): Submilli rejects a subclass a static member constructs as `this` where it does not take its base's (row `static-this-construct`, O-160, built by INT-078); construct the class by name",
+                            class.name
+                        );
+                        return Err(self.refuse_with_note(node, &construct, note));
+                    }
+                }
+            }
+            // A defence: `declaring` is the member's class (above).
+            (false, None) => return Err(self.refuse_kind(node)),
+        };
         let written = self.call_arguments(node).len();
-        let takes = self.takes_base_arguments(node, class, written);
+        let takes = self.takes_base_arguments(node, class, written, decided.as_deref());
         if let ThisArguments::Not = takes {
             let construct = format!(
                 "a `new` of `this` in a static member run on the class `{}`, whose constructor does not take the arguments TypeScript checked against its base's",
@@ -805,13 +850,23 @@ impl<'l> Lowerer<'l, '_> {
             );
             return Err(self.refuse_with_note(node, &construct, note));
         }
-        // The class's instance, viewed at the checker's type of the `new`
-        // (the base's), as a redeclared static's read is.
-        let instance = self.class_instance_type(script_type)?;
+        // The class's instance (of a generic class's, at its decided type
+        // arguments), viewed at the checker's type of the `new` (the
+        // base's), as a redeclared static's read is.
+        let instance = match &decided {
+            Some(decided) => {
+                let declared = self.checker.get_declared_type_of_symbol(script_type.symbol);
+                let reference = self.checker.create_type_reference(declared, decided);
+                self.lower_type_at(reference, node)?
+            }
+            None => self.class_instance_type(script_type)?,
+        };
         self.view_redeclared(node, |lowerer| {
             let ty = lowerer.recorded_type(node)?;
             let kind = match takes {
-                ThisArguments::Fewer => lowerer.lower_class_new_dropping(node, class, &instance)?,
+                ThisArguments::Fewer => {
+                    lowerer.lower_class_new_dropping(node, class, &instance, decided.as_deref())?
+                }
                 _ => {
                     let TypeKind::Class { constructor, .. } = &class.kind else {
                         return Err(lowerer.refuse_kind(node));
@@ -825,12 +880,19 @@ impl<'l> Lowerer<'l, '_> {
                     // are bodies that throw a `TypeError`, as JavaScript's
                     // absent ones do when called, row
                     // `abstract-this-construct`, `Proposed`.)
+                    let (generics, type_arguments) = match &decided {
+                        Some(decided) => (
+                            &generics.names[..],
+                            WrittenTypeArguments::Decided(Rc::from(decided.as_slice())),
+                        ),
+                        None => (&[][..], WrittenTypeArguments::Base),
+                    };
                     let callee = Callable {
                         mangled: mangle::extend(&class.mangled_name, "constructor"),
-                        generics: &[],
+                        generics,
                         params: constructor,
                         ret: None,
-                        type_arguments: WrittenTypeArguments::Base,
+                        type_arguments,
                         rest_slots: RestSlots::Declared,
                     };
                     lowerer.function_call(node, &callee, &facts)?.0
@@ -838,6 +900,149 @@ impl<'l> Lowerer<'l, '_> {
             };
             Ok(((kind, instance.clone()), ty))
         })
+    }
+
+    /// The type arguments of the generic class of the script `symbol` at
+    /// the `new` `node` of `this` in a static member of its base `base` (a
+    /// class it extends, through others or not), which constructs it
+    /// (I-421): TypeScript checks the `new` against the base's constructor
+    /// and decides none of the class's. The base's, the checker's type of
+    /// the `new`, are mapped through the class's `extends` (the base's
+    /// instance as the class's type parameters write it,
+    /// `instance_of_class`): a type parameter the base's instance names as
+    /// an argument alone takes the base's argument there; one it names
+    /// nowhere its constraint at the other arguments, else `unknown`, the
+    /// widest it may be (no value the base reads is of it). Undecided
+    /// ([`SubclassArguments::Undecided`], I-428) where an argument names a
+    /// type parameter inside another type (`Box<U[]>`). No instance of the
+    /// class is of the `new`'s type ([`SubclassArguments::Unsound`],
+    /// TypeScript's static side, row `static-this-construct`, O-160) where
+    /// two positions give one parameter two types (`Twin<U> extends
+    /// Pair<U, U>` at `Pair<number, string>`), a decided argument is
+    /// outside its parameter's constraint at the decided arguments (`G<U
+    /// extends string>` at `number`), or the instance so decided is not of
+    /// the `new`'s type (a base's argument the class's `extends` writes
+    /// otherwise).
+    fn subclass_type_arguments(
+        &mut self,
+        node: Node,
+        symbol: crate::prelude::SymbolId,
+        base: crate::prelude::SymbolId,
+    ) -> SubclassArguments {
+        let declared = self.checker.get_declared_type_of_symbol(symbol);
+        let base_declared = self.checker.get_declared_type_of_symbol(base);
+        let parameters_of = |lowerer: &mut Self, declared: TypeId| {
+            lowerer
+                .checker
+                .ty(declared)
+                .data
+                .as_interface_type()
+                .map(|interface| interface.type_parameters().to_vec())
+        };
+        let (Some(parameters), Some(base_parameters)) = (
+            parameters_of(self, declared),
+            parameters_of(self, base_declared),
+        ) else {
+            // A defence: a class's declared type is an interface type.
+            return SubclassArguments::Undecided;
+        };
+        let base_count = base_parameters.len();
+        let Some(constructed) = self.expression_facts(node).map(|facts| facts.ty) else {
+            return SubclassArguments::Undecided;
+        };
+        let Some(through) = self.instance_of_class(declared, base_declared) else {
+            return SubclassArguments::Undecided;
+        };
+        let through_arguments = self.checker.type_arguments_of(through).to_vec();
+        let base_arguments = match base_count {
+            0 => Vec::new(),
+            _ => match self.instance_of_class(constructed, base_declared) {
+                Some(instance) => self.checker.type_arguments_of(instance).to_vec(),
+                None => return SubclassArguments::Undecided,
+            },
+        };
+        let mut decided: Vec<Option<TypeId>> = vec![None; parameters.len()];
+        for (position, argument) in through_arguments.iter().take(base_count).enumerate() {
+            if let Some(index) = parameters
+                .iter()
+                .position(|parameter| parameter == argument)
+            {
+                let (Some(value), Some(slot)) = (
+                    base_arguments.get(position).copied(),
+                    decided.get_mut(index),
+                ) else {
+                    return SubclassArguments::Undecided;
+                };
+                match slot {
+                    None => *slot = Some(value),
+                    Some(already) if *already == value => {}
+                    Some(_) => return SubclassArguments::Unsound,
+                }
+            } else if self.checker.could_contain_type_variables(*argument) {
+                return SubclassArguments::Undecided;
+            }
+        }
+        // A type parameter `extends` names nowhere: its constraint at the
+        // other arguments, the widest it may be (not its default, which may
+        // be narrower than a value its class's members give it); `unknown`
+        // where it has none. A constraint may name a parameter declared
+        // after it: the passes repeat until no argument changes, at most
+        // once per type parameter (a chain of constraints is no longer).
+        let unknown = self.checker.get_unknown_type();
+        let named: Vec<bool> = decided.iter().map(Option::is_some).collect();
+        let mut arguments: Vec<TypeId> = decided
+            .iter()
+            .map(|argument| argument.unwrap_or(unknown))
+            .collect();
+        for _ in 0..parameters.len() {
+            let mut changed = false;
+            for (index, parameter) in parameters.iter().enumerate() {
+                if named.get(index).copied().unwrap_or(true) {
+                    continue;
+                }
+                let constraint = self.checker.get_constraint_of_type_parameter(*parameter);
+                if constraint.is_nil() {
+                    continue;
+                }
+                let mapper = self.checker.new_type_mapper(&parameters, &arguments);
+                let argument = self.checker.instantiate_type(constraint, mapper);
+                if let Some(slot) = arguments.get_mut(index)
+                    && *slot != argument
+                {
+                    *slot = argument;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        // Each argument within its parameter's constraint at the decided
+        // arguments, as TypeScript checks a reference's arguments
+        // (`checkTypeArgumentConstraints`).
+        let mapper = self.checker.new_type_mapper(&parameters, &arguments);
+        for (parameter, argument) in parameters.iter().zip(&arguments) {
+            let constraint = self.checker.get_constraint_of_type_parameter(*parameter);
+            if constraint.is_nil() {
+                continue;
+            }
+            let constraint = self.checker.instantiate_type(constraint, mapper);
+            if !self
+                .checker
+                .is_type_assignable_to_exported(*argument, constraint)
+            {
+                return SubclassArguments::Unsound;
+            }
+        }
+        let instance = self.checker.create_type_reference(declared, &arguments);
+        if self
+            .checker
+            .is_type_assignable_to_exported(instance, constructed)
+        {
+            SubclassArguments::Decided(arguments)
+        } else {
+            SubclassArguments::Unsound
+        }
     }
 
     /// How the constructor of the class `class` takes the arguments of the
@@ -853,6 +1058,7 @@ impl<'l> Lowerer<'l, '_> {
         node: Node,
         class: &'l TypeSymbol,
         written: usize,
+        decided: Option<&[TypeId]>,
     ) -> ThisArguments {
         let Some(expected) = self.resolved_signature(node) else {
             return ThisArguments::Not;
@@ -875,6 +1081,13 @@ impl<'l> Lowerer<'l, '_> {
         // (A class has one construct signature of its own, or its base's.)
         let [found] = found[..] else {
             return ThisArguments::Not;
+        };
+        // (A generic class's at its decided type arguments, I-421.)
+        let found = match decided {
+            Some(decided) => self
+                .checker
+                .get_signature_instantiation(found, decided, &[], 0),
+            None => found,
         };
         if self.checker.get_min_argument_count(found)
             > self.checker.get_min_argument_count(expected)
@@ -920,6 +1133,7 @@ impl<'l> Lowerer<'l, '_> {
         node: Node,
         class: &'l TypeSymbol,
         instance: &Type,
+        decided: Option<&[TypeId]>,
     ) -> Step<TypedExprKind> {
         let TypeKind::Class {
             generics,
@@ -930,11 +1144,19 @@ impl<'l> Lowerer<'l, '_> {
             // A defence: the caller passes a class.
             return Err(self.refuse_kind(node));
         };
-        // (A generic class's constructor takes its type arguments: not
-        // dropped here.)
-        if !generics.is_empty() {
-            return Err(self.refuse_kind(node));
-        }
+        // (A generic class's constructor takes its type arguments, the
+        // decided ones, I-421.)
+        let decided = match (generics.is_empty(), decided) {
+            (true, _) => None,
+            (false, Some(decided)) => Some(decided),
+            // A defence: `lower_this_new` decides a generic class's.
+            (false, None) => return Err(self.refuse_kind(node)),
+        };
+        let generic_defaults = if decided.is_some() {
+            GenericDefaults::Spliced
+        } else {
+            GenericDefaults::Refused
+        };
         let facts = self.parameter_facts(constructor);
         let mangled = mangle::extend(&class.mangled_name, "constructor");
         let span = self.span(node)?;
@@ -957,7 +1179,7 @@ impl<'l> Lowerer<'l, '_> {
                     temps: &held,
                     signature,
                 }),
-                GenericDefaults::Refused,
+                generic_defaults,
             )?;
             // (No written arguments kept: every one is held and evaluated
             // before the call, and a list of reads of the held ones under
@@ -968,16 +1190,26 @@ impl<'l> Lowerer<'l, '_> {
                 .functions
                 .entry(mangled.clone())
                 .or_default()
-                .insert(facts.arity(constructor, 0, false));
-            let call = self.push_expr(
-                TypedExprKind::Call {
+                .insert(facts.arity(constructor, generics.names.len(), false));
+            let kind = match decided {
+                Some(decided) => TypedExprKind::GenericCall {
+                    mangled: mangled.clone(),
+                    type_args: self.decided_type_arguments(node, decided)?,
+                    args: args
+                        .into_iter()
+                        .zip(facts.erased.iter().copied())
+                        .map(|(expr, is_generic)| GenericArgument { expr, is_generic })
+                        .collect(),
+                    return_cast: None,
+                    type_predicate: None,
+                },
+                None => TypedExprKind::Call {
                     mangled: mangled.clone(),
                     args,
                     type_predicate: None,
                 },
-                callee_span,
-                instance.clone(),
-            )?;
+            };
+            let call = self.push_expr(kind, callee_span, instance.clone())?;
             Ok((stmts, call))
         })();
         self.leave();
@@ -1041,9 +1273,22 @@ impl<'l> Lowerer<'l, '_> {
         let args = if callee.rest_slots == RestSlots::Declared && facts.rest != RestParameter::None
         {
             let signature = self.resolved_signature(node);
-            let packing = self.declared_packing(node, callee.params, facts, callee.generics)?;
+            // (A generic class's constructor at its decided type arguments,
+            // I-421: its declared slots at them, which name no type
+            // parameter of the class outside it.)
+            let decided = match &callee.type_arguments {
+                WrittenTypeArguments::Decided(decided) => {
+                    Some(self.params_at_decided(node, callee.generics, callee.params, decided)?)
+                }
+                _ => None,
+            };
+            let (params, generics) = match &decided {
+                Some(params) => (params.as_slice(), &[][..]),
+                None => (callee.params, callee.generics),
+            };
+            let packing = self.declared_packing(node, params, facts, generics)?;
             let declared = Callee {
-                params: callee.params,
+                params,
                 facts,
                 packing,
                 signature,
@@ -1056,9 +1301,12 @@ impl<'l> Lowerer<'l, '_> {
             self.bind_arguments(node, callee.params, facts, None, generic_defaults)?
         };
         let signature = self.resolved_signature(node);
-        let type_args = match callee.generics.len() {
-            0 => Vec::new(),
-            count => self.call_type_arguments(node, signature, count)?,
+        let type_args = match (callee.generics.len(), &callee.type_arguments) {
+            (0, _) => Vec::new(),
+            (_, WrittenTypeArguments::Decided(decided)) => {
+                self.decided_type_arguments(node, decided)?
+            }
+            (count, _) => self.call_type_arguments(node, signature, count)?,
         };
         let ty = self.recorded_type(node)?;
         let ty = match callee.ret {
@@ -1163,6 +1411,54 @@ impl<'l> Lowerer<'l, '_> {
             let lowered = self.lower_type_at(*type_argument, node)?;
             self.type_argument_in_scope(node, *type_argument, &lowered)?;
             // Tested where the callee asks.
+            self.record_runtime_type_test(&lowered, span)?;
+            type_args.push(lowered);
+        }
+        Ok(type_args)
+    }
+
+    /// The parameters `params` of a callee of the type parameters
+    /// `generics`, each of its declared type with the type arguments
+    /// `decided` (the checker's, lowered at the call `node`) for them.
+    fn params_at_decided(
+        &mut self,
+        node: Node,
+        generics: &[String],
+        params: &[Param],
+        decided: &[TypeId],
+    ) -> Step<Vec<Param>> {
+        let mut lowered = Vec::with_capacity(decided.len());
+        for argument in decided {
+            lowered.push(self.lower_type_at(*argument, node)?);
+        }
+        let bindings: BTreeMap<&str, &Type> = generics
+            .iter()
+            .map(String::as_str)
+            .zip(lowered.iter())
+            .collect();
+        let span = self.span(node)?;
+        let mut substituted = Vec::with_capacity(params.len());
+        for param in params {
+            let ty = self
+                .substituted(&param.ty, &bindings)
+                .map_err(|limit| Stop::Failed(limit.into_failure(Some(span))))?;
+            substituted.push(Param {
+                ty,
+                ..param.clone()
+            });
+        }
+        Ok(substituted)
+    }
+
+    /// The type arguments `decided` (the checker's) of the call `node`,
+    /// lowered each in its turn with its runtime test, as
+    /// [`Self::call_type_arguments`] lowers the ones the check resolved.
+    fn decided_type_arguments(&mut self, node: Node, decided: &[TypeId]) -> Step<Vec<Type>> {
+        let span = self.span(node)?;
+        let mut type_args = Vec::with_capacity(decided.len());
+        for type_argument in decided {
+            let lowered = self.lower_type_at(*type_argument, node)?;
+            self.type_argument_in_scope(node, *type_argument, &lowered)?;
             self.record_runtime_type_test(&lowered, span)?;
             type_args.push(lowered);
         }
@@ -3520,7 +3816,7 @@ enum RestSlots {
 }
 
 /// Whose a call's written type arguments are (`Callable`).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum WrittenTypeArguments {
     /// The callee's own: refused where it has no type parameters (the
     /// pin's TS2558 under a suppression directive).
@@ -3529,6 +3825,22 @@ enum WrittenTypeArguments {
     /// `this` constructing a class of no type parameters that extends it
     /// (I-353), which JavaScript's `new` passes none of.
     Base,
+    /// A base's, which TypeScript checked a `new` of `this` against, run on
+    /// a generic class that extends it: the class's type arguments decided
+    /// from the base's (`subclass_type_arguments`, I-421), the checker's.
+    Decided(Rc<[TypeId]>),
+}
+
+/// The type arguments of a generic subclass a `new` of `this` run on it
+/// constructs (`Lowerer::subclass_type_arguments`, I-421).
+enum SubclassArguments {
+    /// Decided from the base's, the checker's types.
+    Decided(Vec<TypeId>),
+    /// Not decided: its `extends` names a type parameter inside another
+    /// type (I-428).
+    Undecided,
+    /// No instance is of the `new`'s type (row `static-this-construct`).
+    Unsound,
 }
 
 /// How a subclass's constructor takes the arguments of a `new` of `this`

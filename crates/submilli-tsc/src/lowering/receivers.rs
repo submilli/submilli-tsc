@@ -46,10 +46,13 @@ enum ThisNarrowing {
     /// To a subclass's instance (`this instanceof D`), or twice along one
     /// chain: the most derived's, refined from the class's.
     Subclass(Type),
-    /// To what is no subclass (`"z" in this`, a `this is I` guard,
-    /// `instanceof` of an unrelated class), or, where it is one, to the
-    /// union of subclasses' instances it holds.
+    /// To what is no subclass (`"z" in this`, a `this is I` guard), or,
+    /// where it is one, to the union of subclasses' instances it holds.
     NoSubclass(Option<Type>),
+    /// To the instance of a class that neither the class nor a subclass
+    /// extends (`this instanceof Other`, I-378): its instance, of a branch
+    /// no value reaches.
+    Unrelated(Type),
 }
 
 /// The construct a `this` is outside a class's members.
@@ -74,17 +77,16 @@ impl<'l> Lowerer<'l, '_> {
                 // argument), the narrowing of `this` itself, at the
                 // subclass's instance. Narrowed twice, it is the most
                 // derived class's; narrowed to what is no subclass of its
-                // class (`"z" in this`, a `this is I` guard, `instanceof`
-                // of an unrelated class), the instance as it is: as a
-                // value, and as the receiver of its class's member; a
-                // member its class does not declare is decided by the
-                // value's own class (`narrowed_this`, INT-065).
+                // class (`"z" in this`, a `this is I` guard), the instance
+                // as it is: as a value, and as the receiver of its class's
+                // member; a member its class does not declare is decided by
+                // the value's own class (`narrowed_this`, INT-065); to an
+                // unrelated class's instance, that instance (I-378).
                 match self.this_narrowing(node, &instance)? {
                     ThisNarrowing::None => {}
                     // Narrowed to what is no subclass (`"z" in this`, a
-                    // `this is I` guard, `instanceof` of an unrelated
-                    // class), or to a union of subclasses (`this
-                    // instanceof B || this instanceof C`).
+                    // `this is I` guard), or to a union of subclasses
+                    // (`this instanceof B || this instanceof C`).
                     ThisNarrowing::NoSubclass(union) => {
                         // The receiver of a member its class declares, or
                         // inherits, is the instance as it is (the narrowing
@@ -130,6 +132,27 @@ impl<'l> Lowerer<'l, '_> {
                         };
                         let construct = format!("`this` of the class `{class}` narrowed");
                         return Err(self.refuse(node, &construct));
+                    }
+                    // To an unrelated class's instance (I-378), a branch no
+                    // value reaches (`instanceof` reads the prototype chain,
+                    // which no instance of the class has the other class
+                    // in): the receiver of its class's own member, the
+                    // instance as it is; any other use, `this` narrowed to
+                    // the other class's instance, as a narrowed variable is
+                    // (upstream's path of `this`), whose members read as
+                    // TypeScript types them.
+                    ThisNarrowing::Unrelated(other) => {
+                        if self.receives_own_class_member(node, &instance) {
+                            return Ok((TypedExprKind::This, instance));
+                        }
+                        let path = submilli_front_end::narrowing::ReferencePath::root(
+                            submilli_front_end::narrowing::BindingId::This,
+                        );
+                        self.enter(node)?;
+                        let wrapped =
+                            self.wrap_narrowed(node, TypedExprKind::This, instance, other, path);
+                        self.leave();
+                        return wrapped;
                     }
                     ThisNarrowing::Subclass(recorded) => {
                         // As a member's receiver, held; as a value (a
@@ -194,10 +217,10 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The class's instance, where the `this` `node` of an instance's
     /// member is narrowed to what is no subclass of its class (`"z" in
-    /// this`, a `this is I` guard, `instanceof` of an unrelated class), as
-    /// [`Self::lower_this`] tells it: not to a subclass's instance, nor
-    /// twice along one chain, nor to a union of subclasses. `None` for any
-    /// other `this`.
+    /// this`, a `this is I` guard), as [`Self::lower_this`] tells it: not
+    /// to a subclass's instance, nor to an unrelated class's, nor twice
+    /// along one chain, nor to a union of subclasses. `None` for any other
+    /// `this`.
     pub(super) fn this_narrowed_to_no_subclass(&mut self, node: Node) -> Step<Option<Type>> {
         let Some(Ok(instance)) = self.this_of_class(node) else {
             return Ok(None);
@@ -206,7 +229,8 @@ impl<'l> Lowerer<'l, '_> {
             ThisNarrowing::NoSubclass(None) => Some(instance),
             ThisNarrowing::None
             | ThisNarrowing::NoSubclass(Some(_))
-            | ThisNarrowing::Subclass(_) => None,
+            | ThisNarrowing::Subclass(_)
+            | ThisNarrowing::Unrelated(_) => None,
         })
     }
 
@@ -231,6 +255,15 @@ impl<'l> Lowerer<'l, '_> {
         if self.narrows_to_subclass(&recorded) {
             return Ok(ThisNarrowing::Subclass(recorded));
         }
+        // To a class no instance of the class or of its subclasses is
+        // (`this instanceof Other` of a class neither extends, I-378).
+        if self.narrows_to_unrelated_class(&recorded) {
+            let other = match recorded {
+                Type::Refined { ty, .. } => *ty,
+                other => other,
+            };
+            return Ok(ThisNarrowing::Unrelated(other));
+        }
         Ok(ThisNarrowing::NoSubclass(
             self.union_of_subclasses(&recorded),
         ))
@@ -250,9 +283,9 @@ impl<'l> Lowerer<'l, '_> {
     /// The checker's type of the subclass's instance that the `this`
     /// `value` (in parentheses or under `!`) is narrowed to where it is a
     /// narrowed `this` of a class's member (`this instanceof B`: the
-    /// checker's `this & B`, whose `B` part it is), at which a pattern
-    /// reads it as a narrowed variable's (a `B`); `None` for any other
-    /// value.
+    /// checker's `this & B`, whose `B` part it is), or of a class neither
+    /// extends (I-378), at which a pattern reads it as a narrowed
+    /// variable's (a `B`); `None` for any other value.
     pub(super) fn narrowed_this_part(&mut self, value: Node) -> Option<crate::prelude::TypeId> {
         let ast = self.ast;
         let value = super::classes::skip_parentheses_and_assertions(ast, value);
@@ -260,7 +293,8 @@ impl<'l> Lowerer<'l, '_> {
             return None;
         }
         let recorded = self.recorded_type(value).ok()?;
-        if !self.narrows_to_subclass(&recorded) {
+        // (Or of a class neither extends, `this instanceof Other`, I-378.)
+        if !self.narrows_to_subclass(&recorded) && !self.narrows_to_unrelated_class(&recorded) {
             return None;
         }
         let checked = self.expression_facts(value)?.ty;
@@ -400,6 +434,32 @@ impl<'l> Lowerer<'l, '_> {
             return false;
         };
         self.entry_extends(narrowed, own)
+    }
+
+    /// Whether `narrowed`, the lowered type of a narrowed `this`, is an
+    /// instance of a class that neither is of the tree's chain nor a base
+    /// of it (`this instanceof Other`, the checker's `this & Other`, I-378):
+    /// no instance of the class or of a subclass is one, as JavaScript's
+    /// `instanceof` reads the prototype chain.
+    fn narrows_to_unrelated_class(&mut self, narrowed: &Type) -> bool {
+        let Type::ClassRef { mangled, .. } = narrowed.peel() else {
+            return false;
+        };
+        let Some(context) = self.class_context.as_ref() else {
+            return false;
+        };
+        let Type::ClassRef { mangled: own, .. } = context.instance.peel() else {
+            return false;
+        };
+        let (Some((narrowed, _)), Some((own, _))) = (
+            self.library.type_by_mangled(mangled),
+            self.library.type_by_mangled(own),
+        ) else {
+            return false;
+        };
+        matches!(narrowed.kind, TypeKind::Class { .. })
+            && !self.entry_extends(narrowed, own)
+            && !self.entry_extends(own, narrowed)
     }
 
     /// The receiver `super` (`node`) of a base's field written

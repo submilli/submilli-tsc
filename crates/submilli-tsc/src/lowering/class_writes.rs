@@ -59,6 +59,11 @@ impl<'l> Lowerer<'l, '_> {
         ) {
             return Ok(None);
         }
+        // A member of a `this` narrowed to no subclass that its class does
+        // not declare (`narrowed_this`, I-377): its groups.
+        if let Some(write) = self.narrowed_this_write(node)? {
+            return Ok(Some(write));
+        }
         let Some(symbol) = self.expression_facts(node).and_then(|facts| facts.symbol) else {
             return Ok(None);
         };
@@ -115,6 +120,118 @@ impl<'l> Lowerer<'l, '_> {
             return Ok(None);
         }
         Ok(Some(ClassWrite { name, groups }))
+    }
+
+    /// The write of the member of a narrowed `this` that its class does
+    /// not declare, the target `node` (by its name or a literal key):
+    /// `narrowed_this`'s groups, each subclass's that declares it and the
+    /// rest's own property (I-377). A value a subclass's declaration does
+    /// not hold, which TypeScript lets the write give it (the member of
+    /// `"z" in this` is `unknown`), is refused: row
+    /// `narrowed-this-member-write` (`Proposed`, rule 4, owner PRF-005).
+    /// `None` for any other target.
+    pub(super) fn narrowed_this_write(&mut self, node: Node) -> Step<Option<ClassWrite<'l>>> {
+        let Some(write) = self.narrowed_this_write_groups(node)? else {
+            return Ok(None);
+        };
+        let class = self.narrowed_this_class(node.expression(self.ast))?;
+        for group in &write.groups {
+            self.refuse_narrowed_write_value(node, group, &write.name.name, class)?;
+        }
+        Ok(Some(write))
+    }
+
+    /// The groups of [`Self::narrowed_this_write`], its values unchecked:
+    /// what holds the receiver asks, before an assignment pattern's target
+    /// knows the value it writes (`assignment_patterns`).
+    pub(super) fn narrowed_this_write_groups(
+        &mut self,
+        node: Node,
+    ) -> Step<Option<ClassWrite<'l>>> {
+        let ast = self.ast;
+        // (Of a receiver that is `this`, in parentheses or after commas,
+        // alone.)
+        if !super::narrowed_this::is_this_through_commas(ast, node.expression(ast)) {
+            return Ok(None);
+        }
+        let name = match node.kind(ast) {
+            SyntaxKind::PropertyAccessExpression
+                if node.name(ast).kind(ast) == SyntaxKind::Identifier =>
+            {
+                self.ident(node.name(ast))?
+            }
+            SyntaxKind::ElementAccessExpression => match self.member_key(node)? {
+                Some((name, None)) => name,
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let left = node.expression(ast);
+        let Some(groups) = self.narrowed_this_groups(
+            node,
+            left,
+            &name.name,
+            super::narrowed_this::ThisUse::Write,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(ClassWrite { name, groups }))
+    }
+
+    /// The refusal of the write `node` of the member `name` of a narrowed
+    /// `this` of the class whose declared type is `narrowed` where `group` is
+    /// a subclass's whose declaration of it does not hold the written value
+    /// (at the subclass's instance as the class's own type parameters map
+    /// it, `subclass_at_class_parameters`, its other type parameters its
+    /// own: a value of the class's `T` fits a `z: V` of an `E<V> extends
+    /// C<V>`, and a value of no type parameter fits no `z: V`; `static_copies`'
+    /// `written_value_type`, a pattern's element's and a loop head's too),
+    /// or the value's type is not known (row `narrowed-this-member-write`,
+    /// `Proposed`).
+    fn refuse_narrowed_write_value(
+        &mut self,
+        node: Node,
+        group: &Group<'l>,
+        name: &str,
+        narrowed: Option<crate::prelude::TypeId>,
+    ) -> Step<()> {
+        let Some(class) = group.class else {
+            return Ok(());
+        };
+        let Some(declared) = self
+            .library
+            .script()
+            .and_then(|script| script.of_entry(class))
+            .map(|script_type| script_type.symbol)
+            .map(|symbol| self.checker.get_declared_type_of_symbol(symbol))
+        else {
+            // A defence: a group's class is the script's.
+            return Err(self.refuse_kind(node));
+        };
+        let declared = match narrowed {
+            Some(narrowed) => self.subclass_at_class_parameters(declared, narrowed),
+            None => declared,
+        };
+        let member = self
+            .checker
+            .get_type_of_property_of_type_exported(declared, name);
+        let fits = self.written_value_type(node).is_some_and(|value| {
+            !member.is_nil() && self.checker.is_type_assignable_to_exported(value, member)
+        });
+        if fits {
+            return Ok(());
+        }
+        let text = self.source_text(node);
+        let construct = format!(
+            "a write of `{text}` of `this` narrowed, of a value the class `{}` that declares it does not hold",
+            class.name
+        );
+        let note = format!(
+            "TypeScript types the member of a `this` narrowed to no subclass by its narrowing (`unknown` after `\"{name}\" in this`) and lets the write give the class `{}`'s instance a value its declaration excludes, which a read of it then gives at the declared type: Submilli's decision on row `narrowed-this-member-write` is pending (owner PRF-005); write through the class's instance after `this instanceof {}`, or a value of the declared type",
+            class.name, class.name
+        );
+        Err(self.refuse_with_note(node, &construct, note))
     }
 
     /// The write `write` of the value held in `assigned` to the target
@@ -215,6 +332,9 @@ impl<'l> Lowerer<'l, '_> {
         assigned: &Temporary,
         span: Span,
     ) -> Step<StmtId> {
+        if let Reading::Own { ty } = group.reading {
+            return self.own_property_write(target, write, ty, receiver, assigned, span);
+        }
         let view = self.class_group_view(target, group)?;
         // What one class's instance refuses of the write (a property only a
         // getter declares, `classes`), refused so of its group.
@@ -249,6 +369,37 @@ impl<'l> Lowerer<'l, '_> {
         });
         self.leave();
         let (viewed, value) = built?;
+        self.push_stmt(
+            TypedStmtKind::AssignField {
+                receiver: viewed,
+                name: write.name.clone(),
+                value,
+            },
+            span,
+        )
+    }
+
+    /// The write of the held value to the own property of the held
+    /// receiver, the rest of a narrowed `this` (`Reading::Own`, I-377), at
+    /// the current level: `AssignField` on the receiver held at an object
+    /// type of the property alone (`own_view`), as JavaScript defines it on
+    /// an instance whose class does not declare it; the view and the value
+    /// a level below it.
+    fn own_property_write(
+        &mut self,
+        target: Node,
+        write: &ClassWrite<'l>,
+        ty: crate::prelude::TypeId,
+        receiver: &Temporary,
+        assigned: &Temporary,
+        span: Span,
+    ) -> Step<StmtId> {
+        self.externals.fields.insert(write.name.name.clone());
+        let viewed = self.own_view(target, span, receiver, ty)?;
+        self.enter(target)?;
+        let value = self.read_temporary(span, assigned);
+        self.leave();
+        let value = value?;
         self.push_stmt(
             TypedStmtKind::AssignField {
                 receiver: viewed,

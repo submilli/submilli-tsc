@@ -138,6 +138,14 @@ pub(super) enum Reading<'l> {
     /// property by `FieldAccess`, its method by its `MethodCall`), as the
     /// class's route reads a member of one instance (`classes`).
     Class(ClassMember<'l>),
+    /// An own property no class of the value declares, of an instance of
+    /// a class (the rest of a narrowed `this`'s values, `narrowed_this`,
+    /// I-377): by name, on the value held at an object type of the member
+    /// alone (`{ z?: T }`, `T` the checker's type `ty` of the access
+    /// without its `undefined`), which the back end converts it to
+    /// keeping the object, as JavaScript reads the property a write gave
+    /// it, or `undefined`.
+    Own { ty: TypeId },
 }
 
 impl Reading<'_> {
@@ -150,6 +158,7 @@ impl Reading<'_> {
             self,
             Reading::Field
                 | Reading::ConstraintField { .. }
+                | Reading::Own { .. }
                 | Reading::Class(ClassMember {
                     kind: ClassMemberKind::Field(..),
                     ..
@@ -160,6 +169,7 @@ impl Reading<'_> {
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Reading::Field, Reading::Field) | (Reading::Absent, Reading::Absent) => true,
+            (Reading::Own { ty: this }, Reading::Own { ty: that }) => this == that,
             (Reading::ConstraintField { part: this }, Reading::ConstraintField { part: that }) => {
                 this == that
             }
@@ -1254,7 +1264,7 @@ impl<'l> Lowerer<'l, '_> {
                 let construct = format!(
                     "the call `{text}?.(…)` of a member that some values have as a method, which an optional chain goes on after"
                 );
-                let note = "JavaScript's `?.` skips the rest of the chain where the member holds no function; the lowering tests it in the call alone (owner INT-075); end the chain at the call, and read the rest off a `const` of its value".to_string();
+                let note = "JavaScript's `?.` skips the rest of the chain where the member holds no function; the lowering tests it in the call alone (owner INT-084); end the chain at the call, and read the rest off a `const` of its value".to_string();
                 return Err(self.refuse_with_note(node, &construct, note));
             }
             if self.is_called(node) {
@@ -1292,7 +1302,7 @@ impl<'l> Lowerer<'l, '_> {
             // The callee of a `?.` or `!` call that some of the classes
             // have as a method and others not (a field, a bodyless optional
             // method, no member): the call by class of a member read as a
-            // value (I-375, INT-075).
+            // value (I-375, INT-084).
             if self.is_called(node) {
                 let text = self.source_text(node);
                 let construct = format!(
@@ -1335,9 +1345,13 @@ impl<'l> Lowerer<'l, '_> {
                 // Instances of one class at several instantiations (a
                 // generic class's): the receiver held, and viewed as the
                 // class's one view of them.
-                Reading::Absent | Reading::Element(_) | Reading::Method(_) | Reading::Class(_) => {
-                    self.read_dispatched(node, left, &name, &groups, ty)
-                }
+                // A narrowed `this` of no subclass declaring the member: its
+                // own property, held (`narrowed_this`).
+                Reading::Absent
+                | Reading::Own { .. }
+                | Reading::Element(_)
+                | Reading::Method(_)
+                | Reading::Class(_) => self.read_dispatched(node, left, &name, &groups, ty),
                 // A defence: an element's groups are `keyed`'s.
                 Reading::Indexed(_) => Err(self.refuse_kind(node)),
             };
@@ -1417,6 +1431,23 @@ impl<'l> Lowerer<'l, '_> {
                 kind: ClassMemberKind::Method(..),
                 ..
             }) => return Err(self.refuse_kind(node)),
+            // An own property by name on its view (`own_view`): the
+            // view's field, of the access's type.
+            Reading::Own { ty } => {
+                // A defence: a read's branch has its view.
+                let Some(receiver) = receiver else {
+                    return Err(self.refuse_kind(node));
+                };
+                self.externals.fields.insert(name.name.clone());
+                let read_ty = self.own_property_type(node, ty)?.read();
+                return Ok((
+                    TypedExprKind::FieldAccess {
+                        receiver,
+                        name: name.clone(),
+                    },
+                    read_ty,
+                ));
+            }
             Reading::Field
             | Reading::ConstraintField { .. }
             | Reading::Interface(_)
@@ -1456,7 +1487,10 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
             Reading::Absent => TypedExprKind::Undefined,
-            Reading::Element(_) | Reading::Indexed(_) | Reading::Method(_) => {
+            Reading::Own { .. }
+            | Reading::Element(_)
+            | Reading::Indexed(_)
+            | Reading::Method(_) => {
                 return Err(self.refuse_kind(node));
             }
         };
@@ -1555,8 +1589,9 @@ impl<'l> Lowerer<'l, '_> {
                 // view as its constraint (I-186), as the read reads it.
                 Reading::Field | Reading::ConstraintField { .. } => GroupCall::Field,
                 // A class's property that holds a function, read on the
-                // value viewed as the class's instance, then called.
-                Reading::Class(_) => GroupCall::Field,
+                // value viewed as the class's instance, then called; so is
+                // a narrowed `this`'s own property, on its view.
+                Reading::Class(_) | Reading::Own { .. } => GroupCall::Field,
                 Reading::Absent => GroupCall::Absent,
                 // A defence: a call's groups read methods or fields, or
                 // none (`reading_of`).
@@ -1583,9 +1618,11 @@ impl<'l> Lowerer<'l, '_> {
         // One group: its call, the receiver first (a value whose type is
         // a declaration refused elsewhere is that error's). A group that
         // has no such member is dispatched, as its read is: the receiver
-        // and the arguments held, then its branch.
+        // and the arguments held, then its branch; so is a narrowed
+        // `this`'s own property alone (`narrowed_this`), read on its view.
         if let ([group], [call]) = (groups.as_slice(), calls.as_slice())
             && !matches!(call, GroupCall::Absent)
+            && !matches!(group.reading, Reading::Own { .. })
         {
             return match call {
                 GroupCall::Method(method) => {
@@ -2845,7 +2882,11 @@ impl<'l> Lowerer<'l, '_> {
             &mut |lowerer, group, viewed| {
                 match (group.reading, viewed) {
                     (reading, Some(viewed)) if reading.reads_field() => {
-                        let read_ty = lowerer.group_member_type(node, &group.types, &name.name)?;
+                        // (An own property's, of its view, `own_view`.)
+                        let read_ty = match reading {
+                            Reading::Own { ty } => lowerer.own_property_type(node, ty)?.read(),
+                            _ => lowerer.group_member_type(node, &group.types, &name.name)?,
+                        };
                         match group.class {
                             // A class's property, of the class whose instance
                             // the view is, as the read's (`member_branch`).
@@ -3263,7 +3304,9 @@ impl<'l> Lowerer<'l, '_> {
             Use::Call => !field && !absent,
             Use::Callee => field,
         };
-        let viewed = if needs_view {
+        let viewed = if let (true, Reading::Own { ty }) = (needs_view, group.reading) {
+            Some(self.own_view(node, span, &receiver.temporary, ty)?)
+        } else if needs_view {
             let viewed_ty = self.viewed_type(node, receiver, group)?;
             Some(self.view(node, span, receiver, viewed_ty)?)
         } else {
@@ -3709,6 +3752,7 @@ pub(super) fn group_method(reading: Reading<'_>, at: Node) -> Option<Method<'_>>
         | Reading::Field
         | Reading::ConstraintField { .. }
         | Reading::Absent
+        | Reading::Own { .. }
         | Reading::Element(_)
         | Reading::Indexed(_)
         | Reading::Method(_) => None,

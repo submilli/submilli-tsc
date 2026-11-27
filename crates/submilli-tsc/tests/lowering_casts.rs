@@ -1308,7 +1308,7 @@ fn a_union_member_of_methods_and_properties_called_past_its_parameters_is_refuse
     // (Review round 2.) A method of some values and a property of others
     // (a class's and an object type's, a string's and an object's), called
     // through a cast past the member's parameters: refused (I-416, owner
-    // INT-075); within them, the dispatch's call.
+    // INT-085); within them, the dispatch's call.
     for (source, at) in [
         (
             "class A {\n  k = 1;\n  m(x: 1): number {\n    return this.k + x;\n  }\n}\ntype B = { m: (x: 1) => number };\nfunction main(u: A | B): number {\n  return (u.m as (x: 1, y: string) => number)(1, \"q\");\n}\n",
@@ -1329,7 +1329,7 @@ fn a_union_member_of_methods_and_properties_called_past_its_parameters_is_refuse
             "{source}"
         );
         assert!(
-            diagnostics[0].notes[0].1.contains("owner INT-075, I-416"),
+            diagnostics[0].notes[0].1.contains("owner INT-085, I-416"),
             "{diagnostics:#?}"
         );
     }

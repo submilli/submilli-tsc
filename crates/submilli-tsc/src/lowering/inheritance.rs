@@ -504,11 +504,36 @@ impl<'l> Lowerer<'l, '_> {
     /// method, in a static member, the `Call` of the base's function; any
     /// other member is refused as its read is
     /// ([`Self::refuse_super_member`]).
+    ///
+    /// A key that is no literal (`super[key("m")](…)`, whose literal type
+    /// names the member) is evaluated first, as JavaScript evaluates it
+    /// before the member's read and the arguments: the key's
+    /// `EffectThen` the call (I-403).
     pub(super) fn lower_super_method_call(
         &mut self,
         node: Node,
         callee: Node,
     ) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
+        if callee.kind(ast) != SyntaxKind::ElementAccessExpression
+            || super::elements::is_literal_key(ast, callee.argument_expression(ast))
+        {
+            return self.lower_super_named_call(node, callee);
+        }
+        let (effect, _) = self.lower_expression(callee.argument_expression(ast))?;
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let call = self
+            .lower_super_named_call(node, callee)
+            .and_then(|(kind, ty)| Ok((self.push_expr(kind, span, ty.clone())?, ty)));
+        self.leave();
+        let (result, ty) = call?;
+        Ok((TypedExprKind::EffectThen { effect, result }, ty))
+    }
+
+    /// [`Self::lower_super_method_call`] of the member the callee names,
+    /// its key's evaluation aside.
+    fn lower_super_named_call(&mut self, node: Node, callee: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         // An object literal's method's `super` is its prototype's, in a
         // class's member too.

@@ -227,6 +227,16 @@ impl<'l> Lowerer<'l, '_> {
         };
         let below = depth.saturating_add(1);
         let utility = Utility::of(entry, package);
+        // An application to a class's `this` (`Omit<this, "v">`, the rest
+        // of a pattern of `this`, I-372), which the tree writes as the
+        // class's instance: the application at the instance, whose body
+        // is known.
+        if utility.is_some()
+            && self.is_deferred(t)
+            && let Some(resolved) = self.at_class_instances(t, &alias.type_arguments)
+        {
+            return self.lower_type_within(resolved, depth, walk);
+        }
         if utility.is_some() && self.is_deferred(t) {
             self.charge_nodes(walk, 1)?;
             let args = self.lower_types_within(&alias.type_arguments, below, walk)?;
@@ -308,6 +318,30 @@ impl<'l> Lowerer<'l, '_> {
             args,
             Box::new(body),
         ))
+    }
+
+    /// `t`, an application of an alias to `arguments`, with each argument
+    /// that is the `this` type of a class of the script (which lowers to
+    /// the class's instance, `types`' `class_of_this_type`) instantiated as
+    /// that instance; `None` where no argument is one, or the application
+    /// is still deferred.
+    fn at_class_instances(&mut self, t: TypeId, arguments: &[TypeId]) -> Option<TypeId> {
+        let mut sources = Vec::new();
+        let mut targets = Vec::new();
+        for argument in arguments {
+            if let Some(class) = self.class_of_this_type(*argument)
+                && !sources.contains(argument)
+            {
+                sources.push(*argument);
+                targets.push(class);
+            }
+        }
+        if sources.is_empty() {
+            return None;
+        }
+        let mapper = self.checker.new_type_mapper(&sources, &targets);
+        let resolved = self.checker.instantiate_type(t, mapper);
+        (!self.is_deferred(resolved)).then_some(resolved)
     }
 
     /// Whether the checker left `t` unevaluated: a type operator over a

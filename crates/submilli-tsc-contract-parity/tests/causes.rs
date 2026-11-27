@@ -77,11 +77,15 @@ const NAMED: &[(&str, &[&str])] = &[
     // fields of INT-062 (a chain's test narrows its path), read a path
     // after a call of `check`, which writes nothing the path holds: they
     // run as JavaScript.)
+    // (So does INT-075's narrowed `this` writes script: `o.z`, narrowed to
+    // `number` by its write, is read after a call that writes it through
+    // `this`, another `number`: it runs as JavaScript.)
     (
         "path-narrowing-across-calls",
         &[
             "547_non_null_write_targets.ts",
             "554_optional_chain_fields.ts",
+            "741_narrowed_this_writes.ts",
         ],
     ),
     ("array-invariance", &["121_generic_operators.ts"]),
@@ -114,7 +118,14 @@ const NAMED: &[(&str, &[&str])] = &[
     // truth (`this instanceof D`) in the one and returns true for every
     // instance in the other, whose call of the member the instance lacks
     // throws JavaScript's `TypeError`, and whose false branch no read of
-    // either narrows.)
+    // either narrows; and INT-075's (D-499): `isGreeter` of the generic and
+    // own-property script (`"greet" in this`, which tells the truth), `isZ`
+    // of the writes script and `isGreeter` of the throwing script, which
+    // return true for every instance (a member of `undefined` in the one;
+    // the call JavaScript's `TypeError` in the other), and the guards of
+    // the more-forms script (`isZ`, `isN`, true for every instance, of
+    // members of `undefined`; `isG`, `"greet" in this`), whose false
+    // branches no read narrows.)
     (
         "guard-false-branch",
         &[
@@ -130,6 +141,10 @@ const NAMED: &[(&str, &[&str])] = &[
             "617_class_narrowed_this_forms.ts",
             "642_narrowed_this_members.ts",
             "644_narrowed_this_throws.ts",
+            "740_narrowed_this_generic_and_own.ts",
+            "741_narrowed_this_writes.ts",
+            "744_narrowed_this_own_call_throws.ts",
+            "745_narrowed_this_more_forms.ts",
         ],
     ),
     // (Its read after `delete o["a"]` is converted by `String(…)`, which

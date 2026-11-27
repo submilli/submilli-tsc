@@ -6684,6 +6684,7 @@ fn is_temporary(name: &str) -> bool {
         super::narrowing::NARROWED_TEMPORARY,
         super::chains::CHAIN_TEMPORARY,
         super::static_copies::REDECLARED_TEMPORARY,
+        super::narrowed_this::OWN_TEMPORARY,
     ]
     .iter()
     .any(|role| is_role(name, role))

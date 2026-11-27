@@ -249,6 +249,23 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(meta) = self.import_meta_receiver(node.expression(self.ast)) {
             return Err(self.refuse_import_meta(meta));
         }
+        // A member of a `this` narrowed to no subclass that its class does
+        // not declare, by a literal key (`this["z"]`, `this[0]`), as by name
+        // (`narrowed_this`, INT-065), before the routes of a type
+        // parameter's elements take `this` (INT-075's review, round 1).
+        if super::narrowed_this::is_this_through_commas(self.ast, node.expression(self.ast))
+            && let Some((name, None)) = self.member_key(node)?
+        {
+            let left = node.expression(self.ast);
+            if let Some(groups) = self.narrowed_this_groups(
+                node,
+                left,
+                &name.name,
+                super::narrowed_this::ThisUse::Read,
+            )? {
+                return self.read_narrowed_this(node, left, name, groups);
+            }
+        }
         // An element of a class or of its instance by a key of several
         // names is a held form (`class_keys`), whose read the flow walk
         // narrowed is held and narrowed in turn (`narrow_held`).
@@ -363,15 +380,8 @@ impl<'l> Lowerer<'l, '_> {
             && let Some((name, key)) = self.member_key(node)?
         {
             let left = node.expression(ast);
-            // A member of a `this` narrowed to no subclass that its class
-            // does not declare, by a literal key (`this["z"]`), as by name
-            // (`narrowed_this`, INT-065).
-            if key.is_none()
-                && let Some(groups) =
-                    self.narrowed_this_groups(node, left, &name.name, super::dispatch::Use::Read)?
-            {
-                return self.read_narrowed_this(node, left, name, groups);
-            }
+            // (A member of a narrowed `this` by a literal key is read before,
+            // `lower_element_access`.)
             // A member of a class named by a key of one literal (`c["x"]`),
             // read as its property access is (`classes`); the key runs
             // after the receiver where it is no literal.

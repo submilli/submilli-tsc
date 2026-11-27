@@ -360,7 +360,7 @@ fn an_optional_field_implements_an_abstract_member() {
 /// through `super`, which no form of the contract calls on the prototype
 /// (CD-021 (c), EXT-001), a bodyless optional method over a base's
 /// optional method (I-386, EXT-001), an optional method a write may
-/// replace called through `?.` or `!` (I-387, INT-075).
+/// replace called through `?.` or `!` (I-387, INT-084).
 const REFUSED: [(&str, &str, &str); 28] = [
     (
         // A bodyless optional method over an abstract method (the pin's

@@ -410,9 +410,11 @@ const NARROWED: &str = "interface Greeter {\n  greet(): string;\n}\nclass C {\n 
 fn a_this_narrowed_to_no_subclass_is_its_class_s_instance() {
     let typed_ast = lowered(NARROWED);
     // `this.z` and `this.greet()`: by the subclass that declares each (`E`,
-    // which redeclares `greet`, before `D`), the rest `undefined`, its call
-    // throwing. (The guard's own `this instanceof D` is the first test.)
-    assert_eq!(tested(&typed_ast), ["D", "D", "E", "D"]);
+    // which redeclares `greet`, before `D`), the rest its own property, its
+    // call the function the property holds (INT-075: held before the
+    // arguments, whose chain tests too). (The guard's own `this instanceof
+    // D` is the first test.)
+    assert_eq!(tested(&typed_ast), ["D", "D", "E", "D", "E", "D"]);
     assert_eq!(class_views(&typed_ast), ["D", "E", "D"]);
     // By a literal key, as by name.
     let typed_ast = lowered(
@@ -436,14 +438,16 @@ fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
             "this.tag",
             "the member `this.tag` of `this` narrowed, which an instance of `C` that no subclass declaring it is reads as `undefined`",
         ),
-        // A generic subclass's (I-374, INT-075).
+        // A generic subclass's at a type of its type parameters that is
+        // not the access's (only a guard that lies reaches it; I-373,
+        // PRF-006; the member of `unknown` lowers since INT-075).
         (
-            "class C {\n  t(): unknown {\n    if (\"z\" in this) {\n      return this.z;\n    }\n    return 0;\n  }\n}\nclass D<T> extends C {\n  z = 4;\n}\nfunction main(): number { return 0; }",
+            "interface N {\n  z: number;\n}\nclass C {\n  isN(): this is N {\n    return this instanceof D;\n  }\n  t(): number {\n    if (this.isN()) {\n      return this.z;\n    }\n    return 0;\n  }\n}\nclass D<T> extends C {\n  z!: T;\n}\nfunction main(): number { return 0; }",
             "this.z",
-            "the member `z` of `this` narrowed, which the generic class `D` declares",
+            "the member `z` of `this` narrowed, which the generic class `D` declares at a type of its type parameters that is not the access's",
         ),
         // A `?.` call of a method some classes have and others not (I-375,
-        // INT-075).
+        // INT-084).
         (
             "class A {\n  m?(): number {\n    return 1;\n  }\n}\nclass B {\n  m?(): number;\n}\nfunction f(u: A | B): number {\n  return u.m?.() ?? 9;\n}\nfunction main(): number { return 0; }",
             "u.m",
@@ -455,15 +459,17 @@ fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
             "u.m",
             "the method `m` of the class `A` read as a value",
         ),
-        // A write of a member a narrowed `this`'s class does not declare
-        // (an own property no class declares, I-377, INT-075).
+        // A write of a member a narrowed `this`'s class does not declare, of
+        // a value a subclass's declaration does not hold (row
+        // `narrowed-this-member-write`, `Proposed`, PRF-005; the write
+        // lowers since INT-075).
         (
-            "class C {\n  t(): void {\n    if (\"z\" in this) {\n      this.z = 1;\n    }\n  }\n}\nclass D extends C {\n  z = 4;\n}\nfunction main(): number { return 0; }",
-            "this",
-            "`this` of the class `C` narrowed",
+            "class C {\n  t(): void {\n    if (\"z\" in this) {\n      this.z = \"s\";\n    }\n  }\n}\nclass D extends C {\n  z = 4;\n}\nfunction main(): number { return 0; }",
+            "this.z",
+            "a write of `this.z` of `this` narrowed, of a value the class `D` that declares it does not hold",
         ),
         // A field's function beside a method, read as a value or called
-        // through `?.` (whichever class comes first; I-375, INT-075).
+        // through `?.` (whichever class comes first; I-375, INT-084).
         (
             "class A {\n  m: () => number = () => 1;\n}\nclass B {\n  m(): number {\n    return 2;\n  }\n}\nfunction f(u: A | B): () => number {\n  return u.m;\n}\nfunction main(): number { return 0; }",
             "u.m",
@@ -481,7 +487,7 @@ fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
             "u.x",
             "the property `x` of the class `A` that only a getter declares, written",
         ),
-        // A key of several names (I-376, INT-075): the base's refusal.
+        // A key of several names (I-376, INT-085): the base's refusal.
         (
             "class A {\n  x = 1;\n  y = 2;\n  a = 0;\n}\nclass B {\n  x = 3;\n  y = 4;\n  b = 0;\n}\nfunction f(u: A | B, k: \"x\" | \"y\"): number {\n  return u[k];\n}\nfunction main(): number { return 0; }",
             "u[k]",

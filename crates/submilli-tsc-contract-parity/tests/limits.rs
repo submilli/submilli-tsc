@@ -554,6 +554,50 @@ fn nested_generic_element_operand(k: usize) -> String {
     )
 }
 
+/// A narrowed `this`'s member read below `k` additions: its own property,
+/// by its view (`Sequence { const #own_n = #member_n } #own_n.z`), in a
+/// dispatch by class (INT-075).
+fn nested_own_read(k: usize) -> String {
+    nested_narrowed_this(k, "(this.z ?? 1)", "new C().t()", "1")
+}
+
+/// A narrowed `this`'s member written as a value below `k` additions, the
+/// own property's write on its view (INT-075).
+fn nested_own_write(k: usize) -> String {
+    nested_narrowed_this(k, "(this.z = 2)", "new C().t()", "2")
+}
+
+/// The script of `nested_own_read` and `nested_own_write`: a guard of a
+/// member of `undefined`, `inner` below `k` additions, `call` the run.
+fn nested_narrowed_this(k: usize, inner: &str, call: &str, result: &str) -> String {
+    format!(
+        "// result: {result}\nclass C {{\n  isZ(): this is {{ z?: number }} {{\n    return true;\n  }}\n  t(): number {{\n    if (this.isZ()) {{\n      return {}{inner}{};\n    }}\n    return 0;\n  }}\n}}\nclass D extends C {{\n  z?: number = 5;\n}}\nfunction main(): number {{\n  return {call};\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A guard's method of a narrowed `this` called below `k` additions: the
+/// own property's function held before the call, the subclass's method
+/// (INT-075).
+fn nested_own_call(k: usize) -> String {
+    format!(
+        "// result: 3\ninterface G {{\n  g(): number;\n}}\nclass C {{\n  isG(): this is G {{\n    return \"g\" in this;\n  }}\n  t(): number {{\n    if (this.isG()) {{\n      return {}this.g(){};\n    }}\n    return 0;\n  }}\n}}\nclass D extends C {{\n  g(): number {{\n    return 3;\n  }}\n}}\nfunction main(): number {{\n  return new D().t();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A call through `super` by a key that is no literal below `k`
+/// additions: the key's `EffectThen` the call (INT-075, I-403).
+fn nested_super_key_call(k: usize) -> String {
+    format!(
+        "// result: 1\nfunction key<T extends string>(k: T): T {{\n  return k;\n}}\nclass A {{\n  m(): number {{\n    return 1;\n  }}\n}}\nclass B extends A {{\n  override m(): number {{\n    return {}super[key(\"m\")](){};\n  }}\n}}\nfunction main(): number {{\n  return new B().m();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
 /// A limit: its name, a script of size `k`, the largest size within it, and
 /// what one size more gives.
 type Limit<'a> = (&'a str, fn(usize) -> String, usize, &'a str);
@@ -2413,7 +2457,7 @@ fn a_switch_is_within_the_contracts_height_and_runs_at_it() {
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 111] = [
+    let limits: [Limit<'_>; 115] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -3029,6 +3073,30 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             "typed height, a generic element's operand",
             nested_generic_element_operand,
             1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a narrowed this's own property read",
+            nested_own_read,
+            1013,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a narrowed this's own property written",
+            nested_own_write,
+            1013,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a narrowed this's member called",
+            nested_own_call,
+            1013,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a call through super by a key of no literal",
+            nested_super_key_call,
+            1019,
             TYPED_HEIGHT,
         ),
         ("type nodes, shared", typeof_chain, 9, TYPE_NODES),

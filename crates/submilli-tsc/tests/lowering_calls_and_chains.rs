@@ -302,7 +302,7 @@ fn a_question_dot_call_its_dispatch_tests_under_satisfies_is_dispatched() {
 #[test]
 fn a_question_dot_call_its_dispatch_would_test_is_refused_where_the_chain_goes_on() {
     // `h.at?.(1)?.length`: the call's `undefined` would have to skip the
-    // rest of the chain (owner INT-075).
+    // rest of the chain (owner INT-084).
     // So in parentheses and under a `satisfies` (review round 3).
     for call in ["h.at?.(1)", "(h.at)?.(1)", "(h.at satisfies unknown)?.(1)"] {
         let source = format!(
@@ -318,7 +318,7 @@ fn a_question_dot_call_its_dispatch_would_test_is_refused_where_the_chain_goes_o
             "{source}"
         );
         assert!(
-            found[0].notes[0].1.contains("(owner INT-075)"),
+            found[0].notes[0].1.contains("(owner INT-084)"),
             "{found:#?}"
         );
     }

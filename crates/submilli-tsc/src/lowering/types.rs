@@ -676,7 +676,7 @@ impl Lowerer<'_, '_> {
 
     /// The declared type of the class whose `this` type `t` is, where `t`
     /// is the `this` type of a class of the script that was built.
-    fn class_of_this_type(&mut self, t: TypeId) -> Option<TypeId> {
+    pub(super) fn class_of_this_type(&mut self, t: TypeId) -> Option<TypeId> {
         let data = self.checker.ty(t);
         let TypeData::TypeParameter(parameter) = &data.data else {
             return None;

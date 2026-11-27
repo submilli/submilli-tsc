@@ -938,8 +938,10 @@ fn a_new_of_this_left_is_refused_with_its_owner() {
             .unwrap_or_default();
         assert!(note.contains("O-160") && note.contains("INT-078"), "{note}");
     }
-    // A generic class extending the base: I-421, INT-075.
-    let source = "class Box<T> {\n  static empty(): Box<number> {\n    return new this();\n  }\n}\nclass G<U> extends Box<U> {}\nfunction main(): number {\n  G.empty();\n  return 0;\n}\n";
+    // A generic class whose `extends` names its type parameter inside
+    // another type: its type arguments are not decided (I-428, EXT-001; one
+    // that names it alone is constructed since INT-075, I-421).
+    let source = "class Box<T> {\n  static empty(): Box<number[]> {\n    return new this();\n  }\n}\nclass G<U> extends Box<U[]> {}\nfunction main(): number {\n  G.empty();\n  return 0;\n}\n";
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(
         diagnostics
@@ -947,7 +949,7 @@ fn a_new_of_this_left_is_refused_with_its_owner() {
             .map(|d| d.message.clone())
             .collect::<Vec<_>>(),
         [not_lowered(
-            "a `new` of `this` in a static member run on the generic class `G`"
+            "a `new` of `this` in a static member run on the generic class `G`, whose type arguments its base's do not decide"
         )]
     );
     let note = diagnostics[0]
@@ -955,7 +957,7 @@ fn a_new_of_this_left_is_refused_with_its_owner() {
         .first()
         .map(|note| note.1.clone())
         .unwrap_or_default();
-    assert!(note.contains("I-421") && note.contains("INT-075"), "{note}");
+    assert!(note.contains("I-421") && note.contains("EXT-001"), "{note}");
 }
 
 #[test]
@@ -1751,5 +1753,15 @@ fn generic_redeclarations_lower_where_identical_and_are_refused_otherwise() {
             .iter()
             .any(|message| message.contains("incorrectly extends")),
         "{found:?}"
+    );
+}
+
+#[test]
+fn a_static_copy_s_write_through_an_assertion_or_satisfies_finds_its_value() {
+    // A redeclared static written through `!` and `satisfies` in a copied
+    // member: its value's type found out of them (INT-075's review, round
+    // 2), so the write lowers where the value fits the redeclaration.
+    lowered(
+        "class C {\n  static s: number | string = \"c\";\n  static w(): string {\n    this.s! = 2;\n    (this.s satisfies number | string) = 3;\n    return String(this.s);\n  }\n}\nclass D extends C {\n  static s: number = 4;\n}\nfunction main(): number {\n  C.w();\n  D.w();\n  return 0;\n}\n",
     );
 }

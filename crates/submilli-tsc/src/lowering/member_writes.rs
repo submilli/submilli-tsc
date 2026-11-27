@@ -177,7 +177,15 @@ impl<'l> Lowerer<'l, '_> {
             && !self.names_class(receiver)
             && self.super_accessor(target).is_none()
         {
-            self.hold_operand(receiver, OBJECT_TEMPORARY, stmts)?;
+            // A narrowed `this` whose member its class does not declare is
+            // held as its class's instance, which the write's groups view
+            // (`class_writes`, `narrowed_this`, I-377).
+            match self.narrowed_this_receiver(target)? {
+                Some(this) => self.holding_narrowed_this(this, |lowerer| {
+                    lowerer.hold_operand(receiver, OBJECT_TEMPORARY, stmts)
+                })?,
+                None => self.hold_operand(receiver, OBJECT_TEMPORARY, stmts)?,
+            }
         }
         if target.kind(ast) == SyntaxKind::ElementAccessExpression {
             let key = target.argument_expression(ast);

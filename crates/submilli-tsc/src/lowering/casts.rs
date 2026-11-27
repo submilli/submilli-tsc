@@ -734,7 +734,7 @@ impl Lowerer<'_, '_> {
                     "a call of `{text}` through a cast that passes arguments past its parameters, of values that have it as a method and values that hold it in a property"
                 );
                 let note = format!(
-                    "JavaScript passes every argument to the function each value has; the lowering calls a method through a cast by its declaration and a property's function as the cast's value, and a member that is both by its values is not built yet (owner INT-075, I-416); pass only the arguments `{text}` takes"
+                    "JavaScript passes every argument to the function each value has; the lowering calls a method through a cast by its declaration and a property's function as the cast's value, and a member that is both by its values is not built yet (owner INT-085, I-416); pass only the arguments `{text}` takes"
                 );
                 return Some(self.refuse_with_note(node, &construct, note));
             }
@@ -795,7 +795,7 @@ enum CastCall {
     Value,
     /// A union's member that is a method of some values and a property of
     /// others, called with arguments past its declared parameters:
-    /// refused, owner INT-075 (I-416).
+    /// refused, owner INT-085 (I-416).
     Mixed { access: Node },
     /// The member's type is not assignable to the cast's: a cast checked at
     /// run time (O-40), of a function type (row `cast-targets`).

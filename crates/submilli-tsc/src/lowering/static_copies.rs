@@ -946,12 +946,13 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The checker's type of the value the write whose target is `node`
-    /// (out of its parentheses) writes: an assignment's right operand, a
-    /// compound assignment's or an update's result; an assignment
+    /// (out of its parentheses, `!`s and `satisfies`) writes: an
+    /// assignment's right operand, a compound assignment's or an update's
+    /// result; an assignment
     /// pattern's element's, TypeScript's type of what the element writes
     /// (`assignment_patterns`' `element_written_type`), with its default's
     /// where it has one; a `for…of`'s head's, the type it iterates (I-356).
-    fn written_value_type(&mut self, node: Node) -> Option<crate::prelude::TypeId> {
+    pub(super) fn written_value_type(&mut self, node: Node) -> Option<crate::prelude::TypeId> {
         let ast = self.ast;
         if let Some(&(element, read)) = self.pattern_targets.get(&node) {
             let written = self.element_written_type(&element, read);
@@ -963,8 +964,15 @@ impl<'l> Lowerer<'l, '_> {
             self.checker.begin_query();
             return Some(self.checker.get_union_type(&[written, default.ty]));
         }
+        // (Out of the parentheses, `!`s and `satisfies` a target may be
+        // written through, `assignments`' `written_reference`.)
         let mut target = node;
-        while target.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+        while matches!(
+            target.parent(ast).kind(ast),
+            SyntaxKind::ParenthesizedExpression
+                | SyntaxKind::NonNullExpression
+                | SyntaxKind::SatisfiesExpression
+        ) {
             target = target.parent(ast);
         }
         let write = target.parent(ast);
