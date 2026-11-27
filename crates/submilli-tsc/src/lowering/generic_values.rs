@@ -263,7 +263,7 @@ impl Lowerer<'_, '_> {
                     self.recorded_text(node),
                     self.type_text(slot),
                 );
-                let note = "JavaScript passes the function itself; the lowering converts a generic function value to the one member of the union it fits, and a value that fits more than one is not built yet (owner INT-083, I-412); convert it to one member first, by a typed `const`".to_string();
+                let note = "JavaScript passes the function itself, which the callee may call through each member it fits, at other types: the lowering converts a generic function value to one instance, and a value TypeScript instantiates at other type arguments at each member it fits has none that is what the program means until generic values run with their type arguments (row `generic-value-conversions`, owner INT-047); convert it to one member first, by a typed `const`".to_string();
                 Err(self.refuse_with_note(node, &construct, note))
             }
             Conversion::Refused(slot) => {
@@ -291,12 +291,28 @@ impl Lowerer<'_, '_> {
         if self.deferred_conversions.contains(&node) {
             return Ok(Conversion::None);
         }
-        match crate::generic_conversions::root_conversion(
-            self.checker,
-            self.ast,
-            &mut self.argument_positions,
-            node,
-        ) {
+        // (An argument packed into a member of a rest parameter's union
+        // flows into that member's element, where TypeScript's relation of
+        // the arguments' tuple to the member instantiates it, I-412.)
+        // (Taken: the call notes it again where it packs it again.)
+        let root = match self.packed_argument_slots.remove(&node) {
+            Some(slot) => {
+                self.checker.begin_query();
+                crate::generic_conversions::root_conversion_at(
+                    self.checker,
+                    self.ast,
+                    &mut self.argument_positions,
+                    (node, slot),
+                )
+            }
+            None => crate::generic_conversions::root_conversion(
+                self.checker,
+                self.ast,
+                &mut self.argument_positions,
+                node,
+            ),
+        };
+        match root {
             // Passed as it is, or nowhere, only at a flow the lowering
             // recognizes (D-339): at any other, refused.
             RootConversion::None => Ok(
@@ -337,10 +353,10 @@ impl Lowerer<'_, '_> {
             } else {
                 Conversion::Refused(slot)
             }),
-            // A union of function types the value fits more than once: no
-            // one instance is what the program means (INT-047, which runs a
-            // generic value as an erased instance).
-            RootConversion::Ambiguous { slot } => Ok(Conversion::Ambiguous(slot)),
+            // A union of function types the value fits more than once: the
+            // one instance it is at each (I-412), else none is what the
+            // program means (INT-047).
+            RootConversion::Ambiguous { slot } => self.common_instantiation(node, slot),
         }
     }
 
@@ -1065,6 +1081,68 @@ impl Lowerer<'_, '_> {
             }
             _ => None,
         }
+    }
+
+    /// The conversion of the value of the expression `node`, of a generic
+    /// function type, to the union `slot` of function types, more than one
+    /// member of which it fits (`generic_conversions`' `Ambiguous`): where
+    /// TypeScript's relation instantiates it at each member it fits (each
+    /// of one plain call signature) at the same type arguments
+    /// ([`Self::instantiation`], `instantiateSignatureInContextOf`), that
+    /// one instance, of its own function type, a value of each such member
+    /// (I-412, D-485): JavaScript passes the function itself, which every
+    /// member the callee may call it through calls at those types. Where
+    /// the instances differ (`(x: number) => number` and `(x: string) =>
+    /// string` of `<T>(x: T) => T`), no one instance is what the program
+    /// means: refused, owner INT-047 (row `generic-value-conversions`).
+    fn common_instantiation(&mut self, node: Node, slot: TypeId) -> Step<Conversion> {
+        let ambiguous = Ok(Conversion::Ambiguous(slot));
+        let Some(source) = self.sole_call_signature(node) else {
+            return ambiguous;
+        };
+        if !self.root_walk_is_clean(node) {
+            return ambiguous;
+        }
+        let Some(own) = crate::generic_conversions::value_type_of(self.checker, self.ast, node)
+        else {
+            return ambiguous;
+        };
+        let fitting = crate::generic_conversions::fitting_members(self.checker, own, slot);
+        let mut common: Option<(Vec<Type>, SignatureId)> = None;
+        for (member, signatures) in fitting {
+            let [target] = signatures.as_slice() else {
+                return ambiguous;
+            };
+            if !self.checker.sig(*target).type_parameters.is_empty() {
+                return ambiguous;
+            }
+            let Conversion::Instantiate { type_args, .. } =
+                self.instantiation(node, source, (member, *target))?
+            else {
+                return ambiguous;
+            };
+            match &common {
+                Some((first, _)) if *first != type_args => return ambiguous,
+                Some(_) => {}
+                None => common = Some((type_args, *target)),
+            }
+        }
+        let Some((type_args, target)) = common else {
+            return ambiguous;
+        };
+        // The instance's own function type.
+        let instantiated = self.checker.instantiate_signature_in_context_of(
+            source,
+            target,
+            crate::prelude::InferenceContextId::NIL,
+            None,
+        );
+        let instance = self.checker.get_or_create_type_from_signature(instantiated);
+        let target = self.lower_type_at(instance, node)?;
+        if !matches!(target.peel(), Type::Function { generics, .. } if generics.is_empty()) {
+            return ambiguous;
+        }
+        Ok(Conversion::Instantiate { type_args, target })
     }
 
     /// The conversion of a value of the generic signature `source` to the

@@ -14317,6 +14317,513 @@ fn a_packed_rest_tuple_viewed_as_its_union_is_held_to_its_form() {
     assert_ne!(defect_with(&typed_ast, &externals), "valid");
 }
 
+/// Calls whose arguments are of no one member of a rest parameter's union
+/// (INT-083, I-408, I-409, D-485): a spread of a value of a union of
+/// tuples (its array viewed), after a spread at a fixed position (the tail
+/// viewed), a generic function's (its declared slots viewed; at a generic
+/// call, the array and the tail too).
+const COPY_VIEW: &str = "function u(...xs: [number] | [string, string]): number {\n  return xs.length;\n}\nfunction main(v: [number] | [string, string]): number {\n  return u(...v);\n}";
+const TAIL_VIEW: &str = "function f(a: number, ...xs: [\"a\", number] | [\"b\", number]): string {\n  return xs[0];\n}\nfunction main(one: [number], k: \"a\" | \"b\"): string {\n  return f(...one, k, 2);\n}";
+const GENERIC_VIEW: &str = "function g<T>(...xs: [\"a\", T] | [\"b\", T]): string {\n  return xs[0];\n}\nfunction main(k: \"a\" | \"b\"): string {\n  return g(k, 1);\n}";
+const GENERIC_COPY_VIEW: &str = "function g<T>(...xs: [T] | [string, string]): number {\n  return xs.length;\n}\nfunction main(v: [number] | [string, string]): number {\n  return g(...v);\n}";
+const GENERIC_TAIL_VIEW: &str = "function h<T>(a: T, ...xs: [\"a\", T] | [\"b\", T]): string {\n  return xs[0];\n}\nfunction main(one: [number], k: \"a\" | \"b\"): string {\n  return h(...one, k, 2);\n}";
+
+/// The views with no check of `t`, in order.
+fn rest_views(t: &TypedAst) -> Vec<ExprId> {
+    expression_ids(t, |e| {
+        matches!(&e.kind, TypedExprKind::Cast { check: None, target_ty, .. }
+            if matches!(target_ty.peel(), Type::Union(_)))
+    })
+}
+
+/// The value the view `view` of `t` views.
+fn viewed_value(t: &TypedAst, view: ExprId) -> ExprId {
+    match t.try_expr(view).unwrap().kind {
+        TypedExprKind::Cast { value, .. } => value,
+        _ => panic!("a view"),
+    }
+}
+
+#[test]
+fn a_viewed_copy_or_tail_of_a_calls_arguments_is_held_to_its_form() {
+    let message = "a cast that is no view of a packed rest tuple";
+    for source in [COPY_VIEW, TAIL_VIEW, GENERIC_COPY_VIEW, GENERIC_TAIL_VIEW] {
+        let (typed_ast, externals) = lowered_tree(source);
+        assert_eq!(defect_with(&typed_ast, &externals), "valid", "{source}");
+        assert_eq!(rest_views(&typed_ast).len(), 1, "{source}");
+        // Unlisted, the same view is no form the lowering makes.
+        let (typed_ast, mut externals) = lowered_tree(source);
+        externals.packed_views.clear();
+        assert_ne!(defect_with(&typed_ast, &externals), "valid", "{source}");
+        // A view with a check, or of another type than its target.
+        assert_eq!(
+            defect_after(source, |t| {
+                let view = rest_views(t)[0];
+                if let TypedExprKind::Cast { check, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+                    *check = Some(Box::new(Type::Unknown));
+                }
+            }),
+            message,
+            "{source}"
+        );
+    }
+    // The array of a copy: of `unknown` elements, with a spread.
+    for source in [COPY_VIEW, GENERIC_COPY_VIEW] {
+        assert_eq!(
+            defect_after(source, |t| {
+                let value = viewed_value(t, rest_views(t)[0]);
+                let expression = t.try_expr_mut(value).unwrap();
+                expression.ty = Type::Array(Box::new(Type::Number));
+                if let TypedExprKind::ArrayLiteral { element_ty, .. } = &mut expression.kind {
+                    *element_ty = Type::Number;
+                }
+            }),
+            message,
+            "{source}"
+        );
+        assert_eq!(
+            defect_after(source, |t| {
+                let value = viewed_value(t, rest_views(t)[0]);
+                if let TypedExprKind::ArrayLiteral { elements, .. } =
+                    &mut t.try_expr_mut(value).unwrap().kind
+                {
+                    let only = elements[0].expr_id();
+                    elements[0] = TypedArrayElement::Value(only);
+                }
+            }),
+            message,
+            "{source}"
+        );
+    }
+    // A copy's array of other elements than `unknown` (its type kept).
+    assert_eq!(
+        defect_after(COPY_VIEW, |t| {
+            let value = viewed_value(t, rest_views(t)[0]);
+            if let TypedExprKind::ArrayLiteral { element_ty, .. } =
+                &mut t.try_expr_mut(value).unwrap().kind
+            {
+                *element_ty = Type::Number;
+            }
+        }),
+        message
+    );
+    // The tail: of the arguments' tuple, or an array of `unknown`.
+    for source in [TAIL_VIEW, GENERIC_TAIL_VIEW] {
+        assert_eq!(
+            defect_after(source, |t| {
+                let value = viewed_value(t, rest_views(t)[0]);
+                t.try_expr_mut(value).unwrap().ty = Type::Number;
+            }),
+            message,
+            "{source}"
+        );
+    }
+    // A copy's spread the tree does not list, at a generic call.
+    assert_eq!(
+        defect_after(GENERIC_COPY_VIEW, |t| {
+            let value = viewed_value(t, rest_views(t)[0]);
+            if let TypedExprKind::ArrayLiteral { elements, .. } = &t.try_expr(value).unwrap().kind {
+                let source = elements[0].expr_id();
+                t.call_spread_values.remove(&source);
+            }
+        }),
+        "a packed rest argument holds a spread"
+    );
+}
+
+#[test]
+fn a_generic_calls_viewed_tuple_of_its_declared_slots_is_held_to_its_form() {
+    let message = "a cast that is no view of a packed rest tuple";
+    let (typed_ast, externals) = lowered_tree(GENERIC_VIEW);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    assert_eq!(rest_views(&typed_ast).len(), 1);
+    // A view with a check, of another type than its target, or to another
+    // type than the callee's rest's.
+    assert_eq!(
+        defect_after(GENERIC_VIEW, |t| {
+            let view = rest_views(t)[0];
+            if let TypedExprKind::Cast { check, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+                *check = Some(Box::new(Type::Unknown));
+            }
+        }),
+        message
+    );
+    assert_eq!(
+        defect_after(GENERIC_VIEW, |t| {
+            let view = rest_views(t)[0];
+            t.try_expr_mut(view).unwrap().ty = Type::Number;
+        }),
+        message
+    );
+    assert_eq!(
+        defect_after(GENERIC_VIEW, |t| {
+            let view = rest_views(t)[0];
+            let other = Type::union(vec![Type::Number, Type::String]);
+            t.try_expr_mut(view).unwrap().ty = other.clone();
+            if let TypedExprKind::Cast { target_ty, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+                *target_ty = other;
+            }
+        }),
+        message
+    );
+    // A packed tuple longer than any member, one of other element types
+    // than its own type's, and a value that is no packed literal.
+    assert_eq!(
+        defect_after(GENERIC_VIEW, |t| {
+            let value = viewed_value(t, rest_views(t)[0]);
+            let expression = t.try_expr_mut(value).unwrap();
+            if let Type::Tuple(tuple) = &mut expression.ty {
+                tuple.elements.push(Type::Number);
+            }
+            if let TypedExprKind::TupleLiteral { element_types, .. } = &mut expression.kind {
+                element_types.push(Type::Number);
+            }
+        }),
+        message
+    );
+    assert_eq!(
+        defect_after(GENERIC_VIEW, |t| {
+            let value = viewed_value(t, rest_views(t)[0]);
+            if let TypedExprKind::TupleLiteral { element_types, .. } =
+                &mut t.try_expr_mut(value).unwrap().kind
+            {
+                element_types[1] = Type::Number;
+            }
+        }),
+        message
+    );
+    assert_eq!(
+        defect_after(GENERIC_VIEW, |t| {
+            let value = viewed_value(t, rest_views(t)[0]);
+            t.try_expr_mut(value).unwrap().kind = TypedExprKind::Undefined;
+        }),
+        message
+    );
+    // A packed tuple of other types than the declared slots (`"a" | "b"`,
+    // `T`), with their runtime tests, of fewer element types than
+    // elements, or of optional elements (review round 1).
+    use submilli_front_end::types::TupleType;
+    let tuple = |elements: Vec<Type>| {
+        Type::Tuple(TupleType {
+            elements,
+            optional: 0,
+        })
+    };
+    for (source, types, literal) in [
+        (GENERIC_VIEW, vec![Type::Number, Type::Number], true),
+        (GENERIC_VIEW, vec![Type::String, Type::Boolean], true),
+        (GENERIC_VIEW, vec![Type::String], true),
+        // (`[string]` is a slot of `[T] | [string, string]`; `[boolean]` none.)
+        (GENERIC_COPY_VIEW, vec![Type::Boolean], false),
+    ] {
+        assert_eq!(
+            defect_after(source, |t| {
+                let value = viewed_value(t, rest_views(t)[0]);
+                retype_with_test(
+                    t,
+                    value,
+                    tuple(types.clone()),
+                    literal.then(|| types.clone()),
+                );
+            }),
+            message,
+            "{types:?}"
+        );
+    }
+    assert_eq!(
+        defect_after(GENERIC_VIEW, |t| {
+            let value = viewed_value(t, rest_views(t)[0]);
+            if let Type::Tuple(tuple) = &mut t.try_expr_mut(value).unwrap().ty {
+                tuple.optional = 1;
+            }
+        }),
+        message
+    );
+    // A literal of fewer elements than its types, and a tuple shorter than
+    // any member requires (review round 2).
+    assert_eq!(
+        defect_after(GENERIC_VIEW, |t| {
+            let value = viewed_value(t, rest_views(t)[0]);
+            if let TypedExprKind::TupleLiteral { elements, .. } =
+                &mut t.try_expr_mut(value).unwrap().kind
+            {
+                elements.pop();
+            }
+        }),
+        message
+    );
+    assert_eq!(
+        defect_after(GENERIC_VIEW, |t| {
+            let value = viewed_value(t, rest_views(t)[0]);
+            let first = match &t.try_expr(value).unwrap().ty {
+                Type::Tuple(tuple) => tuple.elements[0].clone(),
+                other => panic!("a tuple: {other}"),
+            };
+            retype_with_test(t, value, tuple(vec![first.clone()]), Some(vec![first]));
+            if let TypedExprKind::TupleLiteral { elements, .. } =
+                &mut t.try_expr_mut(value).unwrap().kind
+            {
+                elements.pop();
+            }
+        }),
+        message
+    );
+    // A packed tuple of a type with no runtime test.
+    assert_eq!(
+        defect_after(GENERIC_VIEW, |t| {
+            let value = viewed_value(t, rest_views(t)[0]);
+            let ty = t.try_expr(value).unwrap().ty.peel().clone();
+            t.runtime_type_tests.remove(&ty);
+        }),
+        "an expression's type has no runtime test"
+    );
+}
+
+#[test]
+fn a_generic_view_holds_a_slot_whose_union_folds() {
+    // (INT-083's reviews, round 2.) `true | false` is `boolean` and an
+    // enum's members the enum, as the contract's union folds them: the
+    // declared slot `boolean` of `[true, T] | [false, T]`; `string` none.
+    let source = "function g<T>(...xs: [true, T] | [false, T]): number {\n  return xs.length;\n}\nfunction main(b: boolean): number {\n  return g(b, 1);\n}";
+    let (typed_ast, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let value = viewed_value(&typed_ast, rest_views(&typed_ast)[0]);
+    assert!(
+        matches!(&typed_ast.try_expr(value).unwrap().ty, Type::Tuple(tuple) if tuple.elements[0] == Type::Boolean),
+        "{}",
+        typed_ast.try_expr(value).unwrap().ty
+    );
+    assert!(super::validate::is_declared_slot(
+        &Type::union(vec![
+            Type::Tuple(submilli_front_end::types::TupleType {
+                elements: vec![Type::BooleanLiteral(true)],
+                optional: 0,
+            }),
+            Type::Tuple(submilli_front_end::types::TupleType {
+                elements: vec![Type::BooleanLiteral(false)],
+                optional: 0,
+            }),
+        ]),
+        0,
+        &Type::Boolean
+    ));
+    assert!(!super::validate::is_declared_slot(
+        &Type::union(vec![Type::Tuple(submilli_front_end::types::TupleType {
+            elements: vec![Type::BooleanLiteral(true)],
+            optional: 0,
+        })]),
+        0,
+        &Type::Boolean
+    ));
+    assert_eq!(
+        defect_after(source, |t| {
+            let value = viewed_value(t, rest_views(t)[0]);
+            let types = match &t.try_expr(value).unwrap().ty {
+                Type::Tuple(tuple) => vec![Type::String, tuple.elements[1].clone()],
+                other => panic!("a tuple: {other}"),
+            };
+            retype_with_test(
+                t,
+                value,
+                Type::Tuple(submilli_front_end::types::TupleType {
+                    elements: types.clone(),
+                    optional: 0,
+                }),
+                Some(types),
+            );
+        }),
+        "a cast that is no view of a packed rest tuple"
+    );
+}
+
+/// The expression `value` of `t` given the type `ty` (and a tuple
+/// literal's element types `element_types`), with its old type's runtime
+/// test, so that check is not what finds it.
+fn retype_with_test(t: &mut TypedAst, value: ExprId, ty: Type, element_types: Option<Vec<Type>>) {
+    let old = t.try_expr(value).unwrap().ty.peel().clone();
+    let test = t.runtime_type_tests.get(&old).cloned();
+    let expression = t.try_expr_mut(value).unwrap();
+    expression.ty = ty.clone();
+    if let (Some(types), TypedExprKind::TupleLiteral { element_types, .. }) =
+        (element_types, &mut expression.kind)
+    {
+        *element_types = types;
+    }
+    if let Some(test) = test {
+        t.runtime_type_tests.insert(ty, test);
+    }
+}
+
+/// A generic call's spread of a tuple into its rest union, viewed as its
+/// declared slots: an array literal of `unknown` elements with a spread, of
+/// the slots' tuple type.
+const GENERIC_SPREAD_VIEW: &str = "function g<T>(...xs: [\"a\", T] | [\"b\", T]): string {\n  return xs[0];\n}\nfunction main(pair: [\"a\" | \"b\", number]): string {\n  return g(...pair);\n}";
+
+/// A generic call whose rest union has a shorter member: the declared slot
+/// past it holds `undefined` (`getTypeAtPosition`).
+const GENERIC_SHORT_MEMBER_VIEW: &str = "function g<T>(...xs: [\"a\", T] | [\"b\", T] | [\"c\"]): string {\n  return xs[0];\n}\nfunction main(k: \"a\" | \"b\"): string {\n  return g(k, 1);\n}";
+
+#[test]
+fn a_generic_views_other_guards_hold_on_their_own() {
+    // (INT-083's rust review, round 4.) Each guard isolated.
+    let message = "a cast that is no view of a packed rest tuple";
+    // The view's value pushed after the view.
+    let (mut typed_ast, mut externals) = lowered_tree(GENERIC_VIEW);
+    let view = rest_views(&typed_ast)[0];
+    let old = typed_ast
+        .try_expr(viewed_value(&typed_ast, view))
+        .unwrap()
+        .clone();
+    let late = expr(&mut typed_ast, old.kind.clone(), old.ty);
+    if let TypedExprKind::Cast { value, .. } = &mut typed_ast.try_expr_mut(view).unwrap().kind {
+        *value = late;
+    }
+    externals.packed_views.insert(late);
+    assert_eq!(
+        defect_with(&typed_ast, &externals),
+        "an expression does not come before its parent"
+    );
+    // A spread's array of the slots' tuple type: of `unknown` elements and
+    // with a spread.
+    let (typed_ast, externals) = lowered_tree(GENERIC_SPREAD_VIEW);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    assert_eq!(
+        defect_after(GENERIC_SPREAD_VIEW, |t| {
+            let value = viewed_value(t, rest_views(t)[0]);
+            if let TypedExprKind::ArrayLiteral { elements, .. } =
+                &mut t.try_expr_mut(value).unwrap().kind
+            {
+                for element in elements.iter_mut() {
+                    *element = TypedArrayElement::Value(element.expr_id());
+                }
+            }
+        }),
+        message
+    );
+    assert_eq!(
+        defect_after(GENERIC_SPREAD_VIEW, |t| {
+            let value = viewed_value(t, rest_views(t)[0]);
+            if let TypedExprKind::ArrayLiteral { element_ty, .. } =
+                &mut t.try_expr_mut(value).unwrap().kind
+            {
+                *element_ty = Type::Number;
+            }
+        }),
+        message
+    );
+    // A copy's array of another type than `unknown[]` (its elements kept).
+    assert_eq!(
+        defect_after(COPY_VIEW, |t| {
+            let value = viewed_value(t, rest_views(t)[0]);
+            retype_with_test(t, value, Type::Array(Box::new(Type::Number)), None);
+        }),
+        message
+    );
+    // A slot past a shorter member holds `undefined`; elsewhere none.
+    let (typed_ast, externals) = lowered_tree(GENERIC_SHORT_MEMBER_VIEW);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let tuple = |elements: Vec<Type>| {
+        Type::Tuple(submilli_front_end::types::TupleType {
+            elements,
+            optional: 0,
+        })
+    };
+    let rest = Type::union(vec![
+        tuple(vec![
+            Type::StringLiteral("a".into()),
+            Type::TypeVar("T".into()),
+        ]),
+        tuple(vec![Type::StringLiteral("c".into())]),
+    ]);
+    let slot = Type::union(vec![Type::TypeVar("T".into()), Type::Undefined]);
+    assert!(super::validate::is_declared_slot(&rest, 1, &slot));
+    assert!(!super::validate::is_declared_slot(
+        &Type::union(vec![tuple(vec![
+            Type::StringLiteral("a".into()),
+            Type::TypeVar("T".into())
+        ])]),
+        1,
+        &slot
+    ));
+}
+
+#[test]
+fn a_views_receiver_rest_and_once_hold_on_their_own() {
+    // (INT-083's rust review, round 5.) A viewed tail of another array
+    // than the call's arguments'.
+    let message = "a cast that is no view of a packed rest tuple";
+    assert_eq!(
+        defect_after(TAIL_VIEW, |t| {
+            let tail = viewed_value(t, rest_views(t)[0]);
+            let other = expression_ids(
+                t,
+                |e| matches!(&e.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == "one"),
+            )[0];
+            if let TypedExprKind::MethodCall { receiver, .. } =
+                &mut t.try_expr_mut(tail).unwrap().kind
+            {
+                *receiver = other;
+            }
+        }),
+        message
+    );
+    // A generic call's view to a rest of no union (`T[]`), with its
+    // callee's declaration.
+    assert_eq!(
+        defect_after(GENERIC_COPY_VIEW, |t| {
+            let array = Type::Array(Box::new(Type::TypeVar("T".into())));
+            record_type(t, &array);
+            let view = rest_views(t)[0];
+            t.try_expr_mut(view).unwrap().ty = array.clone();
+            if let TypedExprKind::Cast { target_ty, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+                *target_ty = array.clone();
+            }
+            let callee = t
+                .functions
+                .iter_mut()
+                .find(|function| function.name.name == "g")
+                .unwrap();
+            if let Some(last) = callee.params.last_mut() {
+                last.ty = array;
+            }
+        }),
+        message
+    );
+    // Two generic views of one packed tuple.
+    let twice = "function g<T>(...xs: [\"a\", T] | [\"b\", T]): string {\n  return xs[0];\n}\nfunction main(k: \"a\" | \"b\"): string {\n  return g(k, 1) + g(k, 2);\n}";
+    let found = defect_after(twice, |t| {
+        let views = rest_views(t);
+        let first = viewed_value(t, views[0]);
+        if let TypedExprKind::Cast { value, .. } = &mut t.try_expr_mut(views[1]).unwrap().kind {
+            *value = first;
+        }
+    });
+    // (The walk's own parent check finds it first: the arm's `once` is
+    // the base arm's defence, as of its packed array.)
+    assert_eq!(found, "a node has two parents");
+}
+
+#[test]
+fn a_viewed_tail_is_read_after_its_calls_fixed_arguments() {
+    // (INT-083's review, round 1.) The view of a tail is the call's
+    // argument the array of its arguments is read through, after the fixed
+    // parameters' reads.
+    assert_eq!(
+        defect_after(TAIL_VIEW, |t| {
+            let view = rest_views(t)[0];
+            let call = expression_ids(
+                t,
+                |e| matches!(&e.kind, TypedExprKind::Call { args, .. } if args.contains(&view)),
+            )[0];
+            if let TypedExprKind::Call { args, .. } = &mut t.try_expr_mut(call).unwrap().kind {
+                let last = args.len() - 1;
+                args.swap(0, last);
+            }
+        }),
+        "a call's rest arguments are read before its fixed ones"
+    );
+}
+
 /// A generic function's call into a rest parameter of a union (I-250,
 /// INT-081, D-479): its array is of the declared member `[T]`.
 const GENERIC_UNION_REST: &str = "function g<T>(...xs: [T] | [T, T]): number {\n  return xs.length;\n}\nfunction main(): number {\n  return g(1);\n}";

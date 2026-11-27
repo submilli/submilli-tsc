@@ -248,6 +248,12 @@ pub(super) struct Lowerer<'l, 'a> {
     /// arguments and the checker's instance of its signature at them, at
     /// which it is instantiated (`generic_values`).
     pub(super) callee_instances: FxHashMap<Node, (Vec<TypeId>, TypeId)>,
+    /// Each written argument a call packs into the member of its rest
+    /// parameter's union that the arguments are of (`calls`'
+    /// `member_packing`), by its expression (in no parentheses): the
+    /// checker's type of that member's element it flows into, where a
+    /// generic function value is converted (I-412, D-485).
+    pub(super) packed_argument_slots: FxHashMap<Node, TypeId>,
     /// While such a callee is lowered: the type of each of its conditionals,
     /// the union of its branches' instances (`recorded_type`).
     pub(super) retyped: FxHashMap<Node, TypeId>,
@@ -787,6 +793,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             lowered_types: FxHashMap::default(),
             generic_function_types: FxHashSet::default(),
             callee_instances: FxHashMap::default(),
+            packed_argument_slots: FxHashMap::default(),
             retyped: FxHashMap::default(),
             cast_calls: FxHashMap::default(),
             untested_parts: std::collections::BTreeMap::new(),

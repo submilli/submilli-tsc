@@ -49,7 +49,7 @@ use super::declared::{
 };
 use super::members::shortened;
 use super::script::{GenericSignature, Lowerer, Step, Stop};
-use super::spreads::{Callee, GenericDefaults, Packing};
+use super::spreads::{Callee, GenericDefaults, Packing, Width};
 use super::structures::SignaturePredicate;
 use super::templates::Argument;
 use super::types::TypeLimit;
@@ -786,6 +786,11 @@ impl<'l> Lowerer<'l, '_> {
             GenericDefaults::Refused
         };
         let args = self.bind_arguments(node, callee.params, facts, None, generic_defaults)?;
+        // (A generic class's constructor takes the view: its declared
+        // slots are the class's, which the instance's view is of.)
+        if callee.type_parameters > 0 && callee.ret.is_some() {
+            self.refuse_instance_view(node, &args)?;
+        }
         let signature = self.resolved_signature(node);
         let type_args = match callee.type_parameters {
             0 => Vec::new(),
@@ -854,6 +859,40 @@ impl<'l> Lowerer<'l, '_> {
             type_predicate,
         };
         Ok((call, ty))
+    }
+
+    /// The refusal of the call `node` of a generic function of a package
+    /// or a generic static method (`function_call`; not a generic class's
+    /// constructor, whose declared slots are its class's, which the view
+    /// is of), bound by its declared parameters at the instance
+    /// (`bind_arguments`, the checker's types of the call's signature),
+    /// whose arguments `args` end in a packed view
+    /// of its rest's union (arguments of no one member, D-485): the view
+    /// is of the instance's union, where a generic call's array is of the
+    /// declared slots, which this route does not build (the static
+    /// method's packed member fails the same way, I-411, owner INT-074;
+    /// INT-083's review, round 1). A view of the tail of the arguments'
+    /// array is the caller's type of the rest slot, which a generic call
+    /// takes.
+    fn refuse_instance_view(&mut self, node: Node, args: &[ExprId]) -> Step<()> {
+        let Some(last) = args.last() else {
+            return Ok(());
+        };
+        let TypedExprKind::Cast { value, .. } = self.expression(*last)?.kind else {
+            return Ok(());
+        };
+        if !self.externals.packed_views.contains(&value)
+            || matches!(
+                self.expression(value)?.kind,
+                TypedExprKind::MethodCall { .. }
+            )
+        {
+            return Ok(());
+        }
+        let rest = self.expression_type(*last)?;
+        let construct = format!("a call that packs its arguments into `{rest}`");
+        let note = "the call of a generic static method or of a package's generic function packs its rest argument at its instance, where a generic call's array is of the declared slots, and arguments of no one member of the rest's union are viewed as its union there: not built yet (a static method's I-411, owner INT-074); pass arguments of one member".to_string();
+        Err(self.refuse_with_note(node, &construct, note))
     }
 
     /// The type arguments of the call `node`, which resolved to
@@ -1647,7 +1686,9 @@ impl<'l> Lowerer<'l, '_> {
             signature,
             generic_defaults,
         };
-        self.bind_packing(node, &callee, held.map(|held| held.temps))
+        let bound = self.bind_packing(node, &callee, held.map(|held| held.temps));
+        self.forget_packed_argument_slots(node);
+        bound
     }
 
     /// [`Self::bind_arguments`] of a call whose rest parameter, if it has
@@ -1765,6 +1806,12 @@ impl<'l> Lowerer<'l, '_> {
                 )?;
                 args.push(array);
             }
+            // A defence no program reaches: written arguments make a tuple
+            // (`create_tuple_type` of required elements), never `never` nor
+            // a union of tuples, which only a spread's operand makes, so
+            // `member_packing` views them as a tuple, and a call with a
+            // spread is bound by `bind_spread` above.
+            Packing::ViewedArray { .. } => return Err(self.refuse_kind(node)),
             // The tuple of the written ones, each of its position's type
             // (a `[number]` of a `[number, string?]`, which holds it); a
             // dispatched call's past the tuple's, which a group's callee
@@ -1774,6 +1821,17 @@ impl<'l> Lowerer<'l, '_> {
             Packing::Tuple(tuple) | Packing::Viewed { tuple, .. } => {
                 args.truncate(fixed);
                 let mut written = super::spreads::written_tuple(&tuple, rest.len());
+                // A generic function value among a viewed tuple's
+                // arguments, the checker's type of which is its generic
+                // type, is its instance where it flows (I-412, D-485): of
+                // the instance's type in the tuple.
+                if matches!(packing, Packing::Viewed { .. }) {
+                    for (slot, value) in written.elements.iter_mut().zip(&rest) {
+                        if super::literals::holds_generic_function(slot) {
+                            *slot = self.expression_type(*value)?;
+                        }
+                    }
+                }
                 for extra in rest.iter().skip(tuple.elements.len()) {
                     written.elements.push(self.expression_type(*extra)?);
                 }
@@ -1876,7 +1934,9 @@ impl<'l> Lowerer<'l, '_> {
             signature: self.resolved_signature(node),
             generic_defaults: GenericDefaults::Refused,
         };
-        self.bind_packing(node, &callee, held)
+        let bound = self.bind_packing(node, &callee, held);
+        self.forget_packed_argument_slots(node);
+        bound
     }
 
     /// The stop of the call `node`, of an arity the pin rejects: its error
@@ -1943,18 +2003,18 @@ impl<'l> Lowerer<'l, '_> {
     /// The refusal of the call `node` of a rest parameter of the union or
     /// the intersection `rest`, the parameter `fixed`, whose packing no
     /// member gives ([`Self::member_packing`],
-    /// [`Self::declared_member_packing`]): arguments of no member and not
-    /// of the union (the pin's TS2345 under a suppression directive, row
+    /// [`Self::declared_member_packing`]): arguments not of the union (the
+    /// pin's TS2345 under a suppression directive, row
     /// `suppression-directives`: PRF-002's, which shows the error, D-479);
-    /// a spread of a value of a union of tuples, whose copy is of no one
-    /// member (owner INT-083, I-409), or a spread at a fixed position
-    /// before them, whose elements shift the positions; the arguments of
-    /// a generic function's union of no one member (owner INT-083, I-408);
-    /// or, as a defence, a member the lowering has no packing for. An error
-    /// the checker reported in the call covers it (INT-026). The note names
-    /// the owner: PRF-002 where the checker's tuple of the arguments is not
-    /// of the rest's type (at `signature`, the signature the call resolved
-    /// to), INT-083 otherwise.
+    /// a tagged template's object, of the pin's `TemplateStringsArray`,
+    /// where the arguments are of the union with it and not with the
+    /// contract's `readonly string[]` (a member of an element of an object
+    /// type holding `raw`): the contract has no type of an array that holds
+    /// a property (CD-016), owner EXT-001 (D-341, D-485); or, as a defence,
+    /// a member the lowering has no packing for, or arguments the checker
+    /// has no tuple of. An error the checker reported in the call covers
+    /// it (INT-026). The tuples are the checker's at `signature`, the
+    /// signature the call resolved to.
     fn refuse_member_rest(
         &mut self,
         node: Node,
@@ -1972,24 +2032,35 @@ impl<'l> Lowerer<'l, '_> {
         }
         let parameter = signature
             .and_then(|signature| self.checker.sig(signature).parameters.get(fixed).copied());
-        // (Not of a tagged template, whose object the tuple holds as the
-        // contract's `readonly string[]`, where the pin's is
-        // `TemplateStringsArray`.)
+        // (A tagged template's object as the pin types it,
+        // `TemplateStringsArray`, which the checker related.)
         let template = node.kind(self.ast) == SyntaxKind::TaggedTemplateExpression;
-        let hidden_error = match (parameter, self.arguments_tuple(node, fixed)) {
-            (Some(parameter), Some(arguments)) if !template => {
+        let object = if template {
+            TemplateObject::Pin
+        } else {
+            TemplateObject::Contract
+        };
+        // (No tuple: a spread before the rest's position of a value of no
+        // tuple, or whose rest begins before it, the pin's TS2556.)
+        let hidden_error = match (parameter, self.arguments_tuple_of(node, fixed, object)) {
+            (Some(parameter), Some(arguments)) => {
                 self.checker.begin_query();
                 let rest_type = self.checker.get_type_of_symbol(parameter);
-                !self
-                    .checker
-                    .is_type_assignable_to(arguments.tuple, rest_type)
+                !self.checker.is_type_assignable_to(arguments, rest_type)
             }
-            _ => false,
+            (Some(_), None) => true,
+            (None, _) => false,
         };
         let note = if hidden_error {
             "TypeScript rejects these arguments, which no member of the rest parameter's type holds, with the error a suppression directive hides here; Submilli's directives suppress nothing (row `suppression-directives`, PRF-002): pass arguments of one member"
+        } else if template {
+            "the tag gets the template object, an array with a property `raw`, which TypeScript types `TemplateStringsArray`; the runtime's typed AST types it `readonly string[]` and has no type of an array that holds a property (CD-016), so no member of the rest parameter's type holds it (EXT-001 proposes one): declare the member's element `readonly string[]`"
         } else {
-            "JavaScript packs the arguments into one array; the lowering packs them as the rest parameter's member they are of, and arguments of no one member it builds (a spread of a union's value, of `never` or across the fixed parameters, a tagged template's object at a member of the pin's `TemplateStringsArray`, a generic function's union) are not built yet (owner INT-083); pass arguments of one member, each written"
+            // (A defence: every other argument the checker has a tuple of
+            // is of a member or viewed as the union, `member_packing`, and
+            // a call has the parameter it resolved to.)
+            let construct = format!("a call that packs its arguments into `{rest}`");
+            return self.refuse(node, &construct);
         };
         let ast = self.ast;
         let spread = self
@@ -2018,13 +2089,19 @@ impl<'l> Lowerer<'l, '_> {
     /// types ([`Self::arguments_tuple`], `getSpreadArgumentType`'s, which
     /// `checkApplicableSignature` relates to the rest's type) assignable to
     /// it. The call packs that member, whose value the parameter holds as
-    /// its type. Where the tuple is of no one member but of the union (a
-    /// discriminated union's, `f(k, 1)` of a `k: "a" | "b"` at `["a",
-    /// number] | ["b", number]`), the arguments' own tuple viewed as the
-    /// union ([`Packing::Viewed`]). `None` where none does: a member the
-    /// lowering has no packing for, arguments the checker has no tuple of,
-    /// or arguments not of the union (the pin's error under a directive),
-    /// refused by the caller.
+    /// its type; each written argument flows into that member's element
+    /// (`note_packed_argument_slots`). Where the tuple is of no one member
+    /// but of the union (a discriminated union's, `f(k, 1)` of a `k: "a" |
+    /// "b"` at `["a", number] | ["b", number]`), the arguments' own tuple
+    /// viewed as the union ([`Packing::Viewed`]), or, of no one tuple (a
+    /// spread of a value of a union of tuples, `u(...v)`, or of `never`,
+    /// which is of no member, I-409, D-485), their array
+    /// ([`Packing::ViewedArray`]); after a spread before the rest's
+    /// position, the tail of the arguments' array is viewed (`spreads`'
+    /// `collect_spread`). `None` where none does: a member the lowering has
+    /// no packing for, arguments the checker has no tuple of, or arguments
+    /// not of the union (the pin's error under a directive), refused by
+    /// the caller.
     fn member_packing(
         &mut self,
         node: Node,
@@ -2043,11 +2120,7 @@ impl<'l> Lowerer<'l, '_> {
         let Some(parameter) = parameter else {
             return Ok(None);
         };
-        let Some(ArgumentsTuple {
-            tuple: arguments,
-            shifted,
-        }) = self.arguments_tuple(node, index)
-        else {
+        let Some(arguments) = self.arguments_tuple(node, index) else {
             return Ok(None);
         };
         self.checker.begin_query();
@@ -2056,25 +2129,113 @@ impl<'l> Lowerer<'l, '_> {
             crate::prelude::TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
             _ => return Ok(None),
         };
-        for member in members {
-            if self.checker.is_type_assignable_to(arguments, member) {
-                let lowered = self.lower_type_at(member, node)?;
+        // (A spread of `never` passes no arguments the call could count,
+        // and the call never runs: of no member, I-409.)
+        let never = is_never_type(self.checker, arguments);
+        if !never {
+            let fitting: Vec<TypeId> = members
+                .into_iter()
+                .filter(|member| self.checker.is_type_assignable_to(arguments, *member))
+                .collect();
+            if let Some(first) = fitting.first().copied() {
+                let lowered = self.lower_type_at(first, node)?;
+                self.note_packed_argument_slots(node, index, &fitting);
                 return Ok(rest_packing_of(&lowered).or_else(|| intersection_packing_of(&lowered)));
             }
         }
-        // (Of no spread before the rest's position: a view's tuple is a
-        // literal of its own, no tail of the arguments' array, `spreads`,
-        // owner INT-083, I-409.)
-        if shifted || !self.checker.is_type_assignable_to(arguments, rest_type) {
+        if !self.checker.is_type_assignable_to(arguments, rest_type) {
             return Ok(None);
+        }
+        let view = rest.clone();
+        // Arguments of no one tuple (a spread of a value of a union of
+        // tuples, whose copy the call packs, or of `never`): their array,
+        // viewed (I-409, D-485). (After a spread before the rest's
+        // position, the tail of the arguments' array, `spreads`.)
+        if never || !self.checker.is_tuple_type(arguments) {
+            return Ok(Some(Packing::ViewedArray { view }));
         }
         let Type::Tuple(tuple) = self.lower_type_at(arguments, node)? else {
             return Ok(None);
         };
-        Ok(Some(Packing::Viewed {
-            tuple,
-            view: rest.clone(),
-        }))
+        Ok(Some(Packing::Viewed { tuple, view }))
+    }
+
+    /// Notes, for each argument the call `node` writes at a position past
+    /// its first `index` parameters, the element there of the members of
+    /// the rest's union the arguments' tuple is of (`fitting`, the
+    /// checker's, in the union's order), where every one of them has the
+    /// same element there: a generic function value among them is
+    /// converted at it (`generic_values`, I-412, D-485), as TypeScript's
+    /// relation of the tuple to any of them instantiates it. Where they
+    /// differ, the union's order is no fact of the program, and the value
+    /// is converted at its own slot, the union of the elements (review
+    /// round 1). The positions are the pin's (`getEffectiveCallArguments`):
+    /// a spread of a tuple of no rest element its elements; past a spread
+    /// of another value none is known.
+    fn note_packed_argument_slots(&mut self, node: Node, index: usize, fitting: &[TypeId]) {
+        let ast = self.ast;
+        let mut element_lists = Vec::with_capacity(fitting.len());
+        for member in fitting {
+            if !self.checker.is_tuple_type(*member) {
+                return;
+            }
+            self.checker.begin_query();
+            element_lists.push(self.checker.get_element_types(*member));
+        }
+        let arguments = self.call_arguments(node);
+        let mut position = 0usize;
+        for argument in &arguments {
+            let written = argument.written();
+            if let Some(spread) =
+                written.filter(|written| written.kind(ast) == SyntaxKind::SpreadElement)
+            {
+                let Some(width) = self.closed_spread_width(spread.expression(ast)) else {
+                    return;
+                };
+                position = position.saturating_add(width);
+                continue;
+            }
+            // (Only a generic function value is converted at it.)
+            let generic = written.is_some_and(|written| {
+                let written = super::expressions::skip_parentheses(ast, written);
+                self.expression_facts(written).is_some_and(|facts| {
+                    crate::generic_conversions::is_generic_function_type(self.checker, facts.ty)
+                })
+            });
+            if let (Some(written), Some(offset), true) =
+                (written, position.checked_sub(index), generic)
+            {
+                let mut elements = element_lists
+                    .iter()
+                    .map(|elements| elements.get(offset).copied());
+                if let Some(Some(first)) = elements.next()
+                    && elements.all(|element| element == Some(first))
+                {
+                    let written = super::expressions::skip_parentheses(ast, written);
+                    self.packed_argument_slots.insert(written, first);
+                }
+            }
+            position = position.saturating_add(1);
+        }
+    }
+
+    /// Forgets the slots noted for the written arguments of the call
+    /// `node` ([`Self::note_packed_argument_slots`]) once the call is
+    /// bound: an argument converted before its call noted them (a held
+    /// one) or noted again after (a spread's call reads its packing twice)
+    /// leaves none to a later lowering of the node (INT-083's rust review,
+    /// round 3).
+    fn forget_packed_argument_slots(&mut self, node: Node) {
+        if self.packed_argument_slots.is_empty() {
+            return;
+        }
+        let ast = self.ast;
+        for argument in self.call_arguments(node) {
+            if let Some(written) = argument.written() {
+                let written = super::expressions::skip_parentheses(ast, written);
+                self.packed_argument_slots.remove(&written);
+            }
+        }
     }
 
     /// What a rest parameter of the union or the intersection `rest`, the
@@ -2089,12 +2250,15 @@ impl<'l> Lowerer<'l, '_> {
     /// of the checker's declared union, instantiated by the call's mapper,
     /// that the arguments' tuple ([`Self::arguments_tuple`]) is assignable
     /// to (or of a later one). The packed value is of that instance, which
-    /// is the declared member's at the call's type arguments. `None` where
-    /// none is: arguments of no one member (a discriminated union's,
-    /// refused by the caller, owner INT-083, I-408), a member whose
-    /// instance no declared member gives (a type argument the lowering has
-    /// no type of), or, as a defence, type arguments of another count than
-    /// `generics`.
+    /// is the declared member's at the call's type arguments; each written
+    /// argument flows into that instance's element
+    /// (`note_packed_argument_slots`). Arguments of no one member (a
+    /// discriminated union's, a spread of a union's value or of `never`),
+    /// or of a member whose instance no declared member gives, are viewed
+    /// as the declared union ([`Self::declared_view_packing`], I-408,
+    /// I-409, D-485). `None` where none is (arguments not of the union,
+    /// the pin's error under a directive), or, as a defence, type
+    /// arguments of another count than `generics`.
     fn declared_member_packing(
         &mut self,
         node: Node,
@@ -2144,10 +2308,7 @@ impl<'l> Lowerer<'l, '_> {
         let Some(parameter) = self.checker.sig(declaration).parameters.get(index).copied() else {
             return Ok(None);
         };
-        let Some(ArgumentsTuple {
-            tuple: arguments, ..
-        }) = self.arguments_tuple(node, index)
-        else {
+        let Some(arguments) = self.arguments_tuple(node, index) else {
             return Ok(None);
         };
         self.checker.begin_query();
@@ -2167,16 +2328,23 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
         }
-        for member in members {
-            let instance = if mapper.is_nil() {
-                member
-            } else {
-                self.checker.instantiate_type(member, mapper)
-            };
-            if !self.checker.is_type_assignable_to(arguments, instance) {
-                continue;
+        // The members whose instance the arguments are of (none for a
+        // spread of `never`, `member_packing`).
+        let mut fitting = Vec::new();
+        if !is_never_type(self.checker, arguments) {
+            for member in members {
+                let instance = if mapper.is_nil() {
+                    member
+                } else {
+                    self.checker.instantiate_type(member, mapper)
+                };
+                if self.checker.is_type_assignable_to(arguments, instance) {
+                    fitting.push(instance);
+                }
             }
-            let Ok(Some(instance)) = self.lower_type(instance) else {
+        }
+        for checked in fitting.iter().copied() {
+            let Ok(Some(instance)) = self.lower_type(checked) else {
                 continue;
             };
             let found = instances
@@ -2184,10 +2352,113 @@ impl<'l> Lowerer<'l, '_> {
                 .find(|(_, candidate)| *candidate == instance)
                 .map(|(declared, _)| *declared);
             if let Some(declared) = found {
+                self.note_packed_argument_slots(node, index, &fitting);
                 return Ok(rest_packing_of(declared).or_else(|| intersection_packing_of(declared)));
             }
         }
-        Ok(None)
+        self.declared_view_packing(node, (declaration, index), arguments, rest, generics)
+    }
+
+    /// What a generic function's call (the parameter `index` of
+    /// `declaration`, as declared, of the union `rest`, whose own type
+    /// parameters it names `generics`) packs arguments of no one member of
+    /// its union at the instance but of the union as (I-408, D-485), viewed
+    /// as the declared union, which TypeScript's assignability of the
+    /// arguments' tuple `arguments` to the union at the instance proves:
+    /// of a discriminated union's (`g(k, 1)` of a `k: "a" | "b"` at `["a",
+    /// T] | ["b", T]`), the tuple of the declared slots, each argument of
+    /// its declared position's type (`getTypeAtPosition` of the
+    /// declaration: `"a" | "b"`, `T`), which the call's array holds as a
+    /// generic call's does ([`Packing::Viewed`]); of no one tuple (a
+    /// spread of a union's value, of `never`), the array of the arguments
+    /// ([`Packing::ViewedArray`], I-409). `None` where the arguments are
+    /// not of the union at the instance (the pin's error under a
+    /// directive), are of a tuple of other than required elements (a
+    /// spread of an array), or a slot names a type parameter not the
+    /// callee's own.
+    fn declared_view_packing(
+        &mut self,
+        node: Node,
+        (declaration, index): (SignatureId, usize),
+        arguments: TypeId,
+        rest: &Type,
+        generics: &[String],
+    ) -> Step<Option<Packing>> {
+        let Some(signature) = self.resolved_signature(node) else {
+            return Ok(None);
+        };
+        let mapper = self.checker.sig(signature).mapper;
+        let Some(parameter) = self.checker.sig(declaration).parameters.get(index).copied() else {
+            return Ok(None);
+        };
+        self.checker.begin_query();
+        let declared = self.checker.get_type_of_symbol(parameter);
+        let instance = if mapper.is_nil() {
+            declared
+        } else {
+            self.checker.instantiate_type(declared, mapper)
+        };
+        // (A defence: the view is of the declared union itself.)
+        if !matches!(rest.peel(), Type::Union(_))
+            || !self.checker.is_type_assignable_to(arguments, instance)
+        {
+            return Ok(None);
+        }
+        // The declared slots, written by the names the callee's type
+        // gives its own type parameters (a generic value's are renamed,
+        // D-479 (3)).
+        let type_parameters: Vec<TypeId> = self
+            .checker
+            .sig(declaration)
+            .type_parameters
+            .iter()
+            .copied()
+            .collect();
+        if type_parameters.len() != generics.len() {
+            return Ok(None);
+        }
+        let positions = match self.tuple_type_flags(arguments) {
+            Some((_, flags)) if !is_never_type(self.checker, arguments) => {
+                if flags.iter().any(|flags| *flags != ElementFlags::REQUIRED) {
+                    return Ok(None);
+                }
+                Some(flags.len())
+            }
+            _ => None,
+        };
+        let slots = self.with_named_type_parameters(&type_parameters, generics, |lowerer| {
+            let mut slots = Vec::with_capacity(positions.unwrap_or(0));
+            for offset in 0..positions.unwrap_or(0) {
+                let Ok(position) = i32::try_from(index.saturating_add(offset)) else {
+                    return Ok(None);
+                };
+                lowerer.checker.begin_query();
+                let slot = lowerer.checker.get_type_at_position(declaration, position);
+                slots.push(lowerer.lower_type_at(slot, node)?);
+            }
+            Ok::<_, Stop>(Some(slots))
+        })?;
+        let Some(positions) = positions else {
+            return Ok(Some(Packing::ViewedArray { view: rest.clone() }));
+        };
+        let Some(elements) = slots.filter(|slots| slots.len() == positions) else {
+            return Ok(None);
+        };
+        // A slot of a generic function type, which a generic function
+        // value among the arguments may be converted from (I-412): the
+        // generic call's array holds the slot's type, no instance's.
+        if elements.iter().any(super::literals::holds_generic_function) {
+            let construct = format!("a call that packs its arguments into `{rest}`");
+            let note = "a slot of the rest parameter's union holds a generic function type, and the arguments, of no one member, are viewed as the tuple of the declared slots, which holds no converted instance: not built until generic values run with their type arguments (row `generic-value-conversions`, owner INT-047); pass arguments of one member".to_string();
+            return Err(self.refuse_with_note(node, &construct, note));
+        }
+        Ok(Some(Packing::Viewed {
+            tuple: submilli_front_end::types::TupleType {
+                elements,
+                optional: 0,
+            },
+            view: rest.clone(),
+        }))
     }
 
     /// The names the lowering gives the own type parameters of the
@@ -2219,39 +2490,85 @@ impl<'l> Lowerer<'l, '_> {
     /// tuple holds as the contract's, CD-016), and the spread
     /// of an array's or a tuple's value a variadic element of its type,
     /// of another iterable's a rest element of the type it iterates.
-    /// The arguments are counted as the pin counts them: a spread before
-    /// the `index`th position its tuple's elements, which must be required
-    /// ones alone (so many whatever the run) and end at that position
-    /// (I-250, D-479; `shifted` then). `None` where the checker has none
-    /// the lowering reads: a spread before the position of another value,
-    /// or one across it (owner INT-083, I-409), and, as a defence, an
-    /// argument the check records no type of or a spread of no iterable
-    /// (the pin's TS2488).
-    fn arguments_tuple(&mut self, node: Node, index: usize) -> Option<ArgumentsTuple> {
+    /// The arguments are counted as the pin counts them
+    /// (`getEffectiveCallArguments`): a spread before the `index`th
+    /// position its tuple's elements up to a rest one, an optional one an
+    /// argument (the run time's positions may differ, TypeScript's own
+    /// unsoundness, row `optional-spread-generic-rest`, kept as
+    /// TypeScript's, D-481, D-485); a spread across the position its
+    /// elements past it, a rest one's too (I-409, D-485). `None` where the
+    /// checker has none the lowering reads: a spread before the position
+    /// whose rest begins before it, or of a value of no tuple (the pin's
+    /// TS2556), and, as a defence, an argument the check records no type
+    /// of or a spread of no iterable (the pin's TS2488).
+    fn arguments_tuple(&mut self, node: Node, index: usize) -> Option<TypeId> {
+        self.arguments_tuple_of(node, index, TemplateObject::Contract)
+    }
+
+    /// [`Self::arguments_tuple`], a tagged template's object of the type
+    /// `template` says.
+    fn arguments_tuple_of(
+        &mut self,
+        node: Node,
+        index: usize,
+        template: TemplateObject,
+    ) -> Option<TypeId> {
         let ast = self.ast;
         let arguments = self.call_arguments(node);
         let mut position = 0usize;
         let mut first = 0usize;
-        let mut shifted = false;
+        // A spread across the position: its operand and how many of its
+        // elements are before the position.
+        let mut across = None;
         for argument in &arguments {
             if position >= index {
                 break;
             }
             let width = match argument.written() {
                 Some(written) if written.kind(ast) == SyntaxKind::SpreadElement => {
-                    shifted = true;
-                    self.exact_spread_width(written.expression(ast))?
+                    let operand = written.expression(ast);
+                    let Width { leading, open } = self.spread_width(operand);
+                    let end = position.saturating_add(leading);
+                    // (One whose elements, a rest one's too, reach past the
+                    // position, or whose rest begins at it; of a spread of
+                    // a value of no tuple, or a rest before the position,
+                    // the pin's error, TS2556.)
+                    if end > index || (open && end == index) {
+                        across = Some((operand, index.saturating_sub(position)));
+                    } else if open {
+                        return None;
+                    }
+                    leading
                 }
                 _ => 1,
             };
             position = position.saturating_add(width);
             first = first.saturating_add(1);
         }
-        if position != index {
-            return None;
+        // (Fewer arguments than the fixed parameters, each a written one or
+        // a spread of a tuple of no rest element, leave optional ones out:
+        // the rest is the empty tuple, as the pin's.)
+        if position < index {
+            self.checker.begin_query();
+            return Some(self.checker.create_tuple_type_ex(&[], &[], false));
         }
         let mut types = Vec::with_capacity(arguments.len().saturating_sub(first));
         let mut infos = Vec::with_capacity(types.capacity());
+        // (The elements of a spread across the position past it, each a
+        // required one, I-409, D-485.)
+        if let Some((operand, before)) = across {
+            for (ty, flags) in self
+                .spread_tuple_elements(operand)?
+                .into_iter()
+                .skip(before)
+            {
+                types.push(ty);
+                infos.push(TupleElementInfo {
+                    flags,
+                    labeled_declaration: Node::NIL,
+                });
+            }
+        }
         for argument in arguments.iter().skip(first) {
             // A spread of a tuple is its elements, as the pin's
             // `getEffectiveCallArguments` makes them: a required or an
@@ -2274,24 +2591,27 @@ impl<'l> Lowerer<'l, '_> {
             let (ty, flags) = match *argument {
                 // (`readonly string[]`, the contract's template object's
                 // type, `templates`, which the packed member must hold.)
-                Argument::TemplateObject(_) => {
-                    let string = self.checker.string_type;
-                    (
-                        self.checker.create_array_type_ex(string, true),
+                Argument::TemplateObject(_) => match template {
+                    TemplateObject::Contract => {
+                        let string = self.checker.string_type;
+                        (
+                            self.checker.create_array_type_ex(string, true),
+                            ElementFlags::REQUIRED,
+                        )
+                    }
+                    TemplateObject::Pin => (
+                        self.checker.get_global_template_strings_array_type(),
                         ElementFlags::REQUIRED,
-                    )
-                }
+                    ),
+                },
                 // (A spread of another iterable, a rest element of the
                 // type TypeScript iterates it by, as the pin writes it.)
                 Argument::Written(written) if written.kind(ast) == SyntaxKind::SpreadElement => {
                     let operand =
                         super::expressions::skip_parentheses(ast, written.expression(ast));
                     let ty = self.expression_facts(operand)?.ty;
-                    // (A spread of `never`, of no elements the call could
-                    // count: none, I-409.)
-                    if self.checker.ty(ty).flags.intersects(TypeFlags::NEVER) {
-                        return None;
-                    }
+                    // (A spread of `never` makes the tuple `never`, as the
+                    // pin normalizes a variadic `never`.)
                     if self.checker.is_array_like_type(ty) {
                         (ty, ElementFlags::VARIADIC)
                     } else {
@@ -2321,8 +2641,7 @@ impl<'l> Lowerer<'l, '_> {
             });
         }
         self.checker.begin_query();
-        let tuple = self.checker.create_tuple_type_ex(&types, &infos, false);
-        Some(ArgumentsTuple { tuple, shifted })
+        Some(self.checker.create_tuple_type_ex(&types, &infos, false))
     }
 
     /// Whether the call `node` passes past its `fixed` arguments, as
@@ -2790,12 +3109,21 @@ fn intersection_packing_of(ty: &Type) -> Option<Packing> {
         .then_some(packing)
 }
 
-/// The checker's tuple of the arguments a rest parameter takes
-/// (`Lowerer::arguments_tuple`), and whether a spread before them shifted
-/// their position.
-struct ArgumentsTuple {
-    tuple: TypeId,
-    shifted: bool,
+/// The type a tagged template's object is of in the checker's tuple of a
+/// call's arguments (`Lowerer::arguments_tuple_of`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TemplateObject {
+    /// The contract's, `readonly string[]` (CD-016), which the packed
+    /// tuple holds.
+    Contract,
+    /// The pin's, `TemplateStringsArray`, which the checker relates.
+    Pin,
+}
+
+/// Whether the checker's type `ty` is `never` (the arguments' tuple of a
+/// spread of `never`, which the pin normalizes to it).
+fn is_never_type(checker: &crate::prelude::Checker<'_>, ty: TypeId) -> bool {
+    checker.ty(ty).flags.intersects(TypeFlags::NEVER)
 }
 
 /// Whether `ty` names a type variable anywhere in it (a work list over

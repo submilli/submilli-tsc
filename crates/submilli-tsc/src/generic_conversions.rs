@@ -2033,6 +2033,33 @@ fn conversion_at(checker: &mut Checker<'_>, own: TypeId, slot: TypeId) -> RootCo
     }
 }
 
+/// The members of the union `slot` a value of the generic function type
+/// `own` fits where [`conversion_at`] finds it fits more than one
+/// (`RootConversion::Ambiguous`): each callable member it is assignable
+/// to, with its call signatures, in the union's order.
+pub(crate) fn fitting_members(
+    checker: &mut Checker<'_>,
+    own: TypeId,
+    slot: TypeId,
+) -> Vec<(TypeId, Vec<SignatureId>)> {
+    let members = if checker.ty(slot).flags.intersects(TypeFlags::UNION) {
+        union_members(checker, slot)
+    } else {
+        vec![slot]
+    };
+    // (The same filter as `conversion_at`'s, callable then assignable,
+    // which is kept as the rule's own: a change there is one here.)
+    let mut fitting = Vec::new();
+    for member in members {
+        let apparent = checker.get_apparent_type(member);
+        let signatures = checker.get_signatures_of_type(apparent, SignatureKind::CALL);
+        if !signatures.is_empty() && checker.is_type_assignable_to(own, member) {
+            fitting.push((member, signatures.to_vec()));
+        }
+    }
+    fitting
+}
+
 /// How the value of the expression `node`, of a generic function type,
 /// flows where it is ([`slot_type`]).
 pub(crate) fn root_conversion(
@@ -2042,10 +2069,29 @@ pub(crate) fn root_conversion(
     node: Node,
 ) -> RootConversion {
     checker.begin_query();
-    let Some(own) = value_type_of(checker, ast, node) else {
+    // (Its own type first, then the slot, as before `root_conversion_at`
+    // split off, which reads the own type again from the facts.)
+    if value_type_of(checker, ast, node).is_none() {
+        return RootConversion::None;
+    }
+    let Some(slot) = slot_type(checker, ast, node) else {
         return RootConversion::None;
     };
-    let Some(slot) = slot_type(checker, ast, node) else {
+    root_conversion_at(checker, ast, positions, (node, slot))
+}
+
+/// [`root_conversion`] of the expression `node` at the slot `slot`: its
+/// own, or (the lowering's) the member of a rest parameter's union that
+/// TypeScript's relation relates the call's arguments to, an element of
+/// which the argument flows into (I-412, D-485).
+pub(crate) fn root_conversion_at(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    positions: &mut ArgumentPositions,
+    (node, slot): (Node, TypeId),
+) -> RootConversion {
+    // (The caller begins the query: the rule's reads the slot in it.)
+    let Some(own) = value_type_of(checker, ast, node) else {
         return RootConversion::None;
     };
     let conversion = conversion_at(checker, own, slot);

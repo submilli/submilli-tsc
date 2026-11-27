@@ -730,6 +730,159 @@ fn a_generic_value_at_a_union_of_function_types_is_instantiated_at_the_member_it
             "a conversion of a value of the generic function type `<T>(x: T) => T` to the union type `((x: string) => string) | ((x: number) => number)`, more than one member of which it fits"
         )]
     );
+    let (_, diagnostics) = typecheck_to_typed_ast(
+        &format!(
+            "{ID}function main(): number {{\n  const g: ((x: string) => string) | ((x: number) => number) = id;\n  return 0;\n}}\n"
+        ),
+        FileId(4),
+    );
+    let note = diagnostics[0]
+        .notes
+        .first()
+        .map(|note| note.1.clone())
+        .unwrap_or_default();
+    assert!(note.contains("INT-047"), "{note}");
+}
+
+#[test]
+fn a_generic_value_that_fits_several_members_at_one_instance_is_that_instance() {
+    // (INT-083, I-412, D-485.) Where TypeScript instantiates the value at
+    // the same type arguments at each member it fits, that instance, of
+    // its own function type: a parameter's union, a rest union's view, two
+    // equal members (distinct types), and an argument packed into one
+    // member of a rest union, at that member's element.
+    for (declarations, call, own) in [
+        (
+            "function h(f: ((x: number) => number) | ((x: number) => number | string)): number { return 0; }\n",
+            "h(id)",
+            plain(vec![Type::Number], Type::Number),
+        ),
+        (
+            "function v(...xs: [\"a\", (x: number) => number] | [\"b\", (x: number) => number | string]): number { return 0; }\nfunction key(): \"a\" | \"b\" { return \"a\"; }\n",
+            "v(key(), id)",
+            plain(vec![Type::Number], Type::Number),
+        ),
+        (
+            "function eq(...xs: [\"a\", (x: number) => number] | [\"b\", (x: number) => number]): number { return 0; }\nfunction key(): \"a\" | \"b\" { return \"a\"; }\n",
+            "eq(key(), id)",
+            plain(vec![Type::Number], Type::Number),
+        ),
+        (
+            "function one(...xs: [\"a\", (x: number) => number] | [\"b\", (x: string) => string]): number { return 0; }\n",
+            "one(\"b\", id)",
+            plain(vec![Type::String], Type::String),
+        ),
+        (
+            "function gen<U>(...xs: [\"a\", (x: number) => number, U] | [\"b\", (x: string) => string, U]): number { return 0; }\n",
+            "gen(\"a\", (id), 1)",
+            plain(vec![Type::Number], Type::Number),
+        ),
+    ] {
+        let typed_ast = lowered(&format!(
+            "{ID}{declarations}function main(): number {{\n  return {call};\n}}\n"
+        ));
+        let found = instantiations(&typed_ast);
+        assert_eq!(found.len(), 1, "{call}: {found:?}");
+        assert_eq!(found[0].2, own, "{call}");
+    }
+    // The viewed tuple holds the instance, of its own type.
+    let typed_ast = lowered(&format!(
+        "{ID}function v(...xs: [\"a\", (x: number) => number] | [\"b\", (x: number) => number | string]): number {{ return 0; }}\nfunction main(k: \"a\" | \"b\"): number {{\n  return v(k, id);\n}}\n"
+    ));
+    let tuples: Vec<String> = expressions(&typed_ast)
+        .into_iter()
+        .filter(|(_, e)| matches!(e.kind, TypedExprKind::TupleLiteral { .. }))
+        .map(|(_, e)| e.ty.to_string())
+        .collect();
+    assert_eq!(tuples, ["[\"a\" | \"b\", (arg0: number) => number]"]);
+    // A member it fits at another instance (`(x: string) => string`)
+    // besides: no one instance; at the member a call packs, of another
+    // instance than another member's, the member's.
+    let found = messages(&format!(
+        "{ID}function k(f: ((x: number) => number) | ((x: string) => string) | ((x: number) => number | string)): number {{ return 0; }}\nfunction main(): number {{\n  return k(id);\n}}\n"
+    ));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains("more than one member of which it fits"),
+        "{found:?}"
+    );
+    // An argument after a spread at a fixed position is at the member's
+    // element too (review round 1).
+    let typed_ast = lowered(&format!(
+        "{ID}function one(a: number, ...xs: [\"a\", (x: number) => number] | [\"b\", (x: string) => string]): number {{ return a; }}\nfunction main(p: [number]): number {{\n  return one(...p, \"a\", id);\n}}\n"
+    ));
+    let found = instantiations(&typed_ast);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].2, plain(vec![Type::Number], Type::Number));
+}
+
+#[test]
+fn a_generic_value_at_several_members_a_call_fits_is_no_members_instance_by_order() {
+    // (INT-083's review, round 1.) Where the arguments are of more than one
+    // member of the rest's union, whose elements differ, the union's order
+    // is no fact of the program: the value is converted at the union of
+    // the elements, at no instance here (owner INT-047), in either order,
+    // at a generic callee too.
+    let pass = "const pass = <T,>(x: T, y: unknown): T => y as T;\n";
+    for members in [
+        "[\"a\", (x: number, y: unknown) => unknown] | [\"a\", (x: number | string, y: unknown) => unknown]",
+        "[\"a\", (x: number | string, y: unknown) => unknown] | [\"a\", (x: number, y: unknown) => unknown]",
+    ] {
+        for (declaration, call) in [
+            (
+                format!("function two(...xs: {members}): number {{ return 0; }}\n"),
+                "two(\"a\", pass)",
+            ),
+            (
+                format!("function two<U>(u: U, ...xs: {members}): number {{ return 0; }}\n"),
+                "two(1, \"a\", pass)",
+            ),
+        ] {
+            let source =
+                format!("{pass}{declaration}function main(): number {{\n  return {call};\n}}\n");
+            let (_, diagnostics) = typecheck_to_typed_ast(&source, FileId(4));
+            assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
+            assert!(
+                diagnostics[0]
+                    .message
+                    .contains("more than one member of which it fits"),
+                "{source}\n{diagnostics:#?}"
+            );
+            let note = diagnostics[0]
+                .notes
+                .first()
+                .map(|note| note.1.clone())
+                .unwrap_or_default();
+            assert!(note.contains("INT-047"), "{note}");
+        }
+    }
+}
+
+#[test]
+fn many_members_a_generic_value_fits_lower_in_linear_work() {
+    // (INT-083, D-485.) Each conversion instantiates the value once per
+    // member it fits.
+    let time = |count: usize| {
+        let mut members = Vec::new();
+        for i in 0..count {
+            members.push(format!("((x: number) => number | {{ k{i}: number }})"));
+        }
+        let union = members.join(" | ");
+        let source = format!(
+            "{ID}function h(f: {union}): number {{\n  return 0;\n}}\nfunction main(): number {{\n  return h(id) + h(id);\n}}\n"
+        );
+        let started = std::time::Instant::now();
+        let typed_ast = lowered(&source);
+        let elapsed = started.elapsed();
+        assert_eq!(instantiations(&typed_ast).len(), 2);
+        elapsed
+    };
+    let small = time(50);
+    let large = time(200);
+    assert!(
+        large < small * 20 + std::time::Duration::from_millis(500),
+        "{small:?} -> {large:?}"
+    );
 }
 
 #[test]

@@ -1117,10 +1117,25 @@ impl Lowerer<'_, '_> {
             Node::NIL,
             false,
         );
-        if iterated.is_nil() {
+        // A spread of `never` iterates no type TypeScript knows, though
+        // TypeScript's own unsoundness may put any value there (row
+        // `optional-spread-generic-rest`, O-23's bivariance): collected as
+        // JavaScript iterates whatever it holds, of `unknown` elements
+        // (I-409, D-487). (A pattern's, which the pin rejects, TS2488, keeps
+        // its refusal: INT-083's rust review, round 6.)
+        let never = use_ == crate::prelude::IterationUse::SPREAD
+            && self
+                .checker
+                .ty(recorded)
+                .flags
+                .intersects(crate::prelude::TypeFlags::NEVER);
+        let (iterated, element) = if iterated.is_nil() && never {
+            (self.checker.unknown_type, Type::Unknown)
+        } else if iterated.is_nil() {
             return Ok(None);
-        }
-        let element = self.lower_type_at(iterated, at)?;
+        } else {
+            (iterated, self.lower_type_at(iterated, at)?)
+        };
         let (Some(constructor), Some(array)) = (
             self.library.prelude_type("ArrayConstructor"),
             self.library.prelude_value("Array"),
@@ -1278,7 +1293,7 @@ fn value_levels(
 }
 
 /// Whether `ty` holds a function type of its own type parameters. Iterative.
-fn holds_generic_function(ty: &Type) -> bool {
+pub(super) fn holds_generic_function(ty: &Type) -> bool {
     submilli_front_end::type_size::any_node(ty, &Type::is_generic_function)
 }
 

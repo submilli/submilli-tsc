@@ -70,6 +70,17 @@ pub(super) enum Packing {
     /// number]`; I-250, D-479): the packed tuple is a `Cast` to `view` with
     /// no check, which TypeScript's assignability proves.
     Viewed { tuple: TupleType, view: Type },
+    /// The array of the arguments, of `unknown` elements, viewed as the
+    /// rest parameter's union `view`, where the arguments are of the union
+    /// and of no one member, and of no one tuple either: a spread of a
+    /// value of a union of tuples (`u(...v)` of a `v: [number] | [string,
+    /// string]` at that union) or of `never`, whose copy the array is
+    /// (I-409, D-485). The packed array is a `Cast` to `view` with no
+    /// check, which TypeScript's assignability of the arguments' tuple to
+    /// the union proves, as of [`Packing::Viewed`]'s; the back end's
+    /// arrays and tuples are one representation, each element boxed as it
+    /// is.
+    ViewedArray { view: Type },
 }
 
 impl Packing {
@@ -83,7 +94,7 @@ impl Packing {
     fn rest_arity(&self) -> (usize, Option<usize>) {
         match self {
             Packing::None => (0, Some(0)),
-            Packing::Array(_) | Packing::Generic(_) => (0, None),
+            Packing::Array(_) | Packing::Generic(_) | Packing::ViewedArray { .. } => (0, None),
             Packing::Tuple(tuple) | Packing::Viewed { tuple, .. } => {
                 (tuple.required_len(), Some(tuple.elements.len()))
             }
@@ -103,6 +114,18 @@ impl Packing {
                 Some((Type::Unknown, Type::Tuple(tuple.clone())))
             }
             Packing::Generic(ty) => Some((Type::Unknown, ty.clone())),
+            Packing::ViewedArray { .. } => {
+                Some((Type::Unknown, Type::Array(Box::new(Type::Unknown))))
+            }
+        }
+    }
+
+    /// The rest parameter's union the packed arguments are viewed as
+    /// ([`Packing::Viewed`], [`Packing::ViewedArray`]).
+    pub(super) fn view(&self) -> Option<&Type> {
+        match self {
+            Packing::Viewed { view, .. } | Packing::ViewedArray { view } => Some(view),
+            Packing::None | Packing::Array(_) | Packing::Tuple(_) | Packing::Generic(_) => None,
         }
     }
 }
@@ -120,13 +143,9 @@ pub(super) fn written_tuple(tuple: &TupleType, count: usize) -> TupleType {
 
 /// How many levels below the call an argument packed into the rest
 /// parameter's value is: one below its array, and one more where the array
-/// is viewed as the rest's union ([`Packing::Viewed`]).
+/// is viewed as the rest's union ([`Packing::view`]).
 pub(super) fn packed_levels(packing: &Packing) -> u32 {
-    if matches!(packing, Packing::Viewed { .. }) {
-        2
-    } else {
-        1
-    }
+    if packing.view().is_some() { 2 } else { 1 }
 }
 
 /// The callee a call binds its arguments to (`calls`' `bind_packing`):
@@ -156,9 +175,9 @@ pub(super) enum GenericDefaults {
 /// (`getEffectiveCallArguments`): a tuple's elements before its first
 /// rest or variadic element, each one argument, and whether any number
 /// follow (an element of the kind, or a value of no tuple type).
-struct Width {
-    leading: usize,
-    open: bool,
+pub(super) struct Width {
+    pub(super) leading: usize,
+    pub(super) open: bool,
 }
 
 /// The arguments TypeScript reads a call's written arguments as.
@@ -389,7 +408,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// How many arguments the spread of `operand` passes, as TypeScript
     /// reads it: the checker's type of the operand.
-    fn spread_width(&mut self, operand: Node) -> Width {
+    pub(super) fn spread_width(&mut self, operand: Node) -> Width {
         let unknown = Width {
             leading: 0,
             open: true,
@@ -412,6 +431,12 @@ impl<'l> Lowerer<'l, '_> {
     fn spread_tuple(&mut self, operand: Node) -> Option<(TypeId, Vec<ElementFlags>)> {
         let operand = super::expressions::skip_parentheses(self.ast, operand);
         let ty = self.expression_facts(operand)?.ty;
+        self.tuple_type_flags(ty)
+    }
+
+    /// The checker's tuple type `ty` and the flags of its elements; `None`
+    /// for a type of no tuple.
+    pub(super) fn tuple_type_flags(&mut self, ty: TypeId) -> Option<(TypeId, Vec<ElementFlags>)> {
         if !self.checker.is_tuple_type(ty) {
             return None;
         }
@@ -565,7 +590,7 @@ impl<'l> Lowerer<'l, '_> {
         array: ExprId,
         packing: &Packing,
     ) -> Step<ExprId> {
-        let Packing::Viewed { view, .. } = packing else {
+        let Some(view) = packing.view() else {
             return Ok(array);
         };
         self.externals.packed_views.insert(array);
@@ -632,16 +657,19 @@ impl<'l> Lowerer<'l, '_> {
                 Some(signature) => self.rest_packing(node, Some(signature), fixed)?,
                 None => callee.packing.clone(),
             };
-            // A defence: the rest parameter's type is the callee's kind,
-            // and of no view (the arguments' tuple past a spread at a fixed
-            // position is none, `calls`' `arguments_tuple`).
-            let (Some((_, ty)), false) = (
-                packing.spread_array(),
-                matches!(packing, Packing::Viewed { .. }),
-            ) else {
+            // A defence: the rest parameter's type is the callee's kind.
+            let Some((_, ty)) = packing.spread_array() else {
                 return Err(self.refuse_kind(node));
             };
-            args.push(self.spread_tail(node, collected, fixed, ty)?);
+            // The tail, of the arguments' tuple, viewed as the rest's union
+            // where they are of no one member (after a spread at a fixed
+            // position, `f(...one, k, 2)`, I-409, D-485): a level below its
+            // view.
+            let levels = packed_levels(&packing).saturating_sub(1);
+            let tail = self.below(node, levels, |lowerer| {
+                lowerer.spread_tail(node, collected, fixed, ty)
+            })?;
+            args.push(self.view_packed(node, tail, &packing)?);
         }
         Ok(args)
     }
