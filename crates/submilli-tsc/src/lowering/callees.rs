@@ -551,6 +551,19 @@ impl Lowerer<'_, '_> {
         let signature = self.resolved_signature(node)?;
         let callee = super::expressions::skip_parentheses(self.ast, callee);
         let ty = self.expression_facts(callee)?.ty;
+        // (A value of a type parameter is called through its bound, which
+        // its view holds: `f(1)` of an `F extends ((x: number) => number) &
+        // ((x: string) => number)`, I-395.)
+        let ty = if self
+            .checker
+            .ty(ty)
+            .flags
+            .intersects(crate::prelude::TypeFlags::TYPE_PARAMETER)
+        {
+            self.generic_constraint(ty)?
+        } else {
+            ty
+        };
         let constituents = match &self.checker.ty(ty).data {
             crate::prelude::TypeData::Intersection(intersection) => {
                 intersection.union_or_intersection.types.to_vec()

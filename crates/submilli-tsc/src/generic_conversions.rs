@@ -2905,6 +2905,11 @@ pub(crate) fn flow_place(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Fl
         SyntaxKind::ConditionalExpression => parent.condition(ast) == child,
         SyntaxKind::CallExpression | SyntaxKind::NewExpression => parent.expression(ast) == child,
         SyntaxKind::TaggedTemplateExpression => parent.tag(ast) == child,
+        // An instantiation expression's operand: instantiated there, at the
+        // type arguments it writes (`generic_values`' instantiation, which
+        // refuses a value it does not instantiate), or, as a call's callee
+        // (`(o.f<number>)(4)`, `(o.f<number>)?.(4)`), called at them (I-395).
+        SyntaxKind::ExpressionWithTypeArguments => parent.expression(ast) == child,
         SyntaxKind::BinaryExpression => match parent.operator_token(ast).kind(ast) {
             // (The parts of a value that flows on: at their slots.)
             SyntaxKind::AmpersandAmpersandToken

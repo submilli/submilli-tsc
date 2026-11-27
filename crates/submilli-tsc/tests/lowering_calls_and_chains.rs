@@ -524,6 +524,119 @@ fn a_call_of_an_instantiation_expression_is_the_call_at_its_type_arguments() {
 }
 
 #[test]
+fn a_call_of_an_instantiation_expression_of_a_value_calls_it_at_its_type_arguments() {
+    // (INT-082, I-395.) Of a property's or a parameter's generic function
+    // value, and of one that may be `undefined` through `?.` (JavaScript's
+    // `(o.h)?.(4)`, the receiver passed): the value's call at the
+    // instantiation's type arguments, a `CallClosure` of them.
+    for body in [
+        "return (o.f<number>)(4);",
+        "return (g<number>)(4);",
+        "return (o.h<number>)?.(4) ?? 0;",
+        "return (k?.id<string>)?.(\"s\") ?? \"\";",
+    ] {
+        let source = format!(
+            "{GENERICS}function main(o: {{ f: typeof id; h?: typeof id }}, g: typeof id, k: C | undefined): unknown {{\n  {body}\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        let called: Vec<Vec<String>> = exprs(&typed_ast)
+            .into_iter()
+            .filter_map(|e| match &e.kind {
+                TypedExprKind::CallClosure { type_args, .. }
+                | TypedExprKind::GenericMethodCall { type_args, .. } => {
+                    Some(type_args.iter().map(ToString::to_string).collect())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            called
+                .iter()
+                .any(|args| args == &["number"] || args == &["string"]),
+            "{source}\n{called:?}"
+        );
+    }
+    // Read as a value, of one that may be `undefined`: held, `undefined`
+    // where it is, its instance otherwise; of one that may be `null`,
+    // refused with its owner (I-414).
+    let source = format!(
+        "{GENERICS}function main(o: {{ h?: typeof id }}): unknown {{\n  const g = o.h<number>;\n  return g === undefined ? 0 : g(4);\n}}\n"
+    );
+    let typed_ast = lowered(&source);
+    assert_eq!(
+        type_arguments(&typed_ast),
+        [args("instance", &["number"])],
+        "{source}"
+    );
+    assert!(
+        exprs(&typed_ast).into_iter().any(|e| matches!(
+            &e.kind,
+            TypedExprKind::Ternary { else_, .. }
+                if matches!(expr(&typed_ast, *else_).kind, TypedExprKind::InstantiateFunction { .. })
+        )),
+        "{source}"
+    );
+    let source = format!(
+        "{GENERICS}function main(o: {{ h: typeof id | null }}): unknown {{\n  return o.h<number>;\n}}\n"
+    );
+    let found = diagnostics(&source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        found[0].message,
+        not_lowered("an instantiation expression of a value of type `(<T>(x: T) => T) | null`")
+    );
+    assert!(
+        found[0].notes[0].1.contains("owner INT-076, I-414"),
+        "{found:#?}"
+    );
+    // (Review rounds 1 and 2.) So too of one that may be `void`, of a type
+    // parameter's value whose bound is a generic function type, and of a
+    // union of generic function types.
+    for parameters in [
+        "h: typeof id | void",
+        "h: F | undefined",
+        "h: typeof id | (<T>(x: T) => T[])",
+    ] {
+        let source = format!(
+            "{GENERICS}function main<F extends typeof id>({parameters}): unknown {{\n  const g = h<number>;\n  return g;\n}}\n"
+        );
+        let found = diagnostics(&source);
+        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
+        assert!(
+            found[0].notes[0].1.contains("owner INT-076, I-414"),
+            "{source}\n{found:#?}"
+        );
+    }
+    // (INT-026.) In a program with errors: the checker's alone.
+    let source = format!(
+        "{GENERICS}function main(o: {{ h?: typeof id }}): unknown {{\n  const z: number = \"x\";\n  const g = o.h<number>;\n  return (o.h<number>)?.(4) ?? g;\n}}\n"
+    );
+    let messages: Vec<String> = diagnostics(&source)
+        .into_iter()
+        .map(|diagnostic| diagnostic.message)
+        .collect();
+    assert_eq!(
+        messages,
+        ["Type 'string' is not assignable to type 'number'."],
+        "{source}"
+    );
+    // An optional chain's call of the generic value itself at the type
+    // arguments it writes stays the rule's (STC0036, row
+    // `generic-value-conversions`, O-141).
+    let source = format!(
+        "{GENERICS}function main(o: {{ h?: typeof id }}): unknown {{\n  return o.h?.<number>(4) ?? 0;\n}}\n"
+    );
+    let messages: Vec<String> = diagnostics(&source)
+        .into_iter()
+        .map(|diagnostic| diagnostic.message)
+        .collect();
+    assert_eq!(
+        messages,
+        ["a call in an optional chain of a value of the generic function type `<T>(x: T) => T`"]
+    );
+}
+
+#[test]
 fn an_instantiation_expression_read_as_a_value_instantiates_its_function() {
     // `InstantiateFunction` of the generic value at the type arguments the
     // checker instantiated its signature at (a default filled in), of the

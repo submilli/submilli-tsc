@@ -1543,45 +1543,19 @@ impl<'l> Lowerer<'l, '_> {
         let name = self.callee_member_ident(callee)?;
         let mut calls = Vec::with_capacity(groups.len());
         for group in &groups {
-            calls.push(match group.reading {
-                Reading::Interface(InterfaceMember {
-                    owner,
-                    kind: MemberKind::Method(key, sig),
-                })
-                | Reading::Part {
-                    member:
-                        InterfaceMember {
-                            owner,
-                            kind: MemberKind::Method(key, sig),
-                        },
-                    ..
-                } => {
-                    let method = Method {
-                        owner,
-                        key,
-                        sig,
-                        at: name_node,
-                    };
+            if let Some(method) = group_method(group.reading, name_node) {
+                if matches!(group.reading, Reading::Interface(_) | Reading::Part { .. }) {
                     self.refuse_overloaded_method(node, &method)?;
-                    GroupCall::Method(method)
                 }
+                calls.push(GroupCall::Method(method));
+                continue;
+            }
+            calls.push(match group.reading {
                 // A field's function, read by name or through the value's
                 // view as its constraint (I-186), as the read reads it.
                 Reading::Field | Reading::ConstraintField { .. } => GroupCall::Field,
-                // A class's method, called on the value viewed as the
-                // class's instance, as the class's route calls it
-                // (`classes`); a class's property that holds a function,
-                // read on that view, then called.
-                Reading::Class(ClassMember {
-                    owner,
-                    kind: ClassMemberKind::Method(method, sig),
-                    ..
-                }) => GroupCall::Method(Method {
-                    owner,
-                    key: submilli_front_end::MemberKey::Named(method),
-                    sig,
-                    at: name_node,
-                }),
+                // A class's property that holds a function, read on the
+                // value viewed as the class's instance, then called.
                 Reading::Class(_) => GroupCall::Field,
                 Reading::Absent => GroupCall::Absent,
                 // A defence: a call's groups read methods or fields, or
@@ -1722,39 +1696,13 @@ impl<'l> Lowerer<'l, '_> {
             };
             let held = lowerer.dispatch_state.held.clone();
             match (call, receiver) {
-                (GroupCall::Method(method), Some(receiver)) => {
-                    let signature = lowerer.group_signature(
-                        node,
-                        &group.types,
-                        &name.name,
-                        type_arguments.as_deref(),
-                    )?;
-                    let held = HeldArguments {
-                        temps: &held,
-                        signature,
-                    };
-                    let facts = lowerer.parameter_facts(&method.sig.params);
-                    let args = lowerer.bind_arguments(
-                        node,
-                        &method.sig.params,
-                        &facts,
-                        Some(&held),
-                        GenericDefaults::Refused,
-                    )?;
-                    let type_args = lowerer.method_type_arguments(node, method, Some(signature))?;
-                    let call_ty = lowerer.checker.get_return_type_of_signature(signature);
-                    let call_ty = lowerer.lower_type_at(call_ty, node)?;
-                    let call = lowerer.method_call(
-                        node,
-                        method,
-                        Some(signature),
-                        receiver,
-                        args,
-                        &facts,
-                        (type_args, call_ty.clone()),
-                    )?;
-                    Ok((call, call_ty))
-                }
+                (GroupCall::Method(method), Some(receiver)) => lowerer.held_method_call(
+                    node,
+                    (method, &group.types, &name.name),
+                    type_arguments.as_deref(),
+                    receiver,
+                    &held,
+                ),
                 (GroupCall::Field, None) => {
                     // An optional field's function, which TypeScript is
                     // told is present (`x.m!(…)`, a narrowed `x.m(…)`;
@@ -1825,6 +1773,47 @@ impl<'l> Lowerer<'l, '_> {
                 _ => Err(lowerer.refuse_kind(node)),
             }
         })
+    }
+
+    /// The call `node` of the method `method`, the member `name` of the
+    /// values of `types` (a dispatch's group), on the held receiver's view
+    /// `receiver`, with the held arguments `held`, bound by the group's
+    /// signature of the method (a generic one's at `type_arguments`, the
+    /// call's), of that signature's result.
+    pub(super) fn held_method_call(
+        &mut self,
+        node: Node,
+        (method, types, name): (&Method<'l>, &[TypeId], &str),
+        type_arguments: Option<&[TypeId]>,
+        receiver: ExprId,
+        held: &[Temporary],
+    ) -> Step<(TypedExprKind, Type)> {
+        let signature = self.group_signature(node, types, name, type_arguments)?;
+        let held = HeldArguments {
+            temps: held,
+            signature,
+        };
+        let facts = self.parameter_facts(&method.sig.params);
+        let args = self.bind_arguments(
+            node,
+            &method.sig.params,
+            &facts,
+            Some(&held),
+            GenericDefaults::Refused,
+        )?;
+        let type_args = self.method_type_arguments(node, method, Some(signature))?;
+        let call_ty = self.checker.get_return_type_of_signature(signature);
+        let call_ty = self.lower_type_at(call_ty, node)?;
+        let call = self.method_call(
+            node,
+            method,
+            Some(signature),
+            receiver,
+            args,
+            &facts,
+            (type_args, call_ty.clone()),
+        )?;
+        Ok((call, call_ty))
     }
 
     /// Whether every value of the receiver of the member `callee` (`x.m`)
@@ -1931,9 +1920,13 @@ impl<'l> Lowerer<'l, '_> {
             return false;
         }
         let mut callee = super::expressions::skip_parentheses(ast, call.expression(ast));
-        // (Under a `satisfies` or a cast to its own type, which the call's
+        // (Under a `satisfies` or a cast to its own type, or a cast to
+        // another whose call is the member's (I-395), which the call's
         // route steps through. Down the source: bounded by its size.)
-        while let Some(operand) = self.transparent_operand(callee) {
+        while let Some(operand) = self
+            .transparent_operand(callee)
+            .or_else(|| self.viewed_cast_member(callee))
+        {
             callee = super::expressions::skip_parentheses(ast, operand);
         }
         let named = match callee.kind(ast) {
@@ -2908,7 +2901,7 @@ impl<'l> Lowerer<'l, '_> {
     /// Holds each of `arguments` in a temporary after `stmts`, each lowered
     /// a level below its declaration (a spread's source, INT-044): each
     /// argument's temporary and type.
-    fn hold_arguments(
+    pub(super) fn hold_arguments(
         &mut self,
         arguments: &[Argument],
         stmts: &mut Vec<StmtId>,
@@ -3674,6 +3667,52 @@ pub(super) struct Site {
     /// `is_dispatched`, I-349): `undefined` where the value's group holds
     /// no function, before the arguments are held.
     pub(super) optional: bool,
+}
+
+/// The method a group whose values read a member as `reading` calls, named
+/// at `at`: an interface's method (or a part's of the value's
+/// intersection), or a class's, called on the value viewed as the class's
+/// instance, as the class's route calls it (`classes`). `None` for any
+/// other reading.
+pub(super) fn group_method(reading: Reading<'_>, at: Node) -> Option<Method<'_>> {
+    match reading {
+        Reading::Interface(InterfaceMember {
+            owner,
+            kind: MemberKind::Method(key, sig),
+        })
+        | Reading::Part {
+            member:
+                InterfaceMember {
+                    owner,
+                    kind: MemberKind::Method(key, sig),
+                },
+            ..
+        } => Some(Method {
+            owner,
+            key,
+            sig,
+            at,
+        }),
+        Reading::Class(ClassMember {
+            owner,
+            kind: ClassMemberKind::Method(method, sig),
+            ..
+        }) => Some(Method {
+            owner,
+            key: submilli_front_end::MemberKey::Named(method),
+            sig,
+            at,
+        }),
+        Reading::Interface(_)
+        | Reading::Part { .. }
+        | Reading::Class(_)
+        | Reading::Field
+        | Reading::ConstraintField { .. }
+        | Reading::Absent
+        | Reading::Element(_)
+        | Reading::Indexed(_)
+        | Reading::Method(_) => None,
+    }
 }
 
 /// The name of a value of the primitive tag `tag` (`a string`); `None` for

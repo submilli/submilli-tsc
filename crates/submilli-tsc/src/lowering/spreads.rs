@@ -41,6 +41,7 @@ use submilli_front_end::{ExprId, Ident, Member, ObjectField, Param, Type};
 use super::declared::ParameterFacts;
 use super::dispatch::Temporary;
 use super::script::{Lowerer, Step, Stop};
+use super::templates::Argument;
 use super::validate::{Arity, MethodKey};
 use crate::prelude::{ElementFlags, Node, SignatureId, SyntaxKind, TypeData, TypeId};
 
@@ -225,7 +226,8 @@ impl<'l> Lowerer<'l, '_> {
         if callee.packing.has_rest() && first >= callee.facts.fixed && !generic_tail {
             self.pack_spread(node, callee, held, &arguments)
         } else {
-            self.collect_spread(node, callee, held, &arguments)
+            let written: Vec<Argument> = arguments.iter().copied().map(Argument::Written).collect();
+            self.collect_spread(node, callee, held, &written)
         }
     }
 
@@ -246,15 +248,120 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<()> {
         let required = fewest_arguments(callee.facts, &callee.packing);
         let most = most_arguments(callee.facts, &callee.packing, held);
-        let fits = match self.effective_arguments(arguments) {
+        let effective = self.effective_arguments(arguments);
+        let fits = match effective {
             Effective::OpenFrom(at) => at >= required && most.is_none_or(|most| at < most),
             Effective::Exact(count) => count >= required && most.is_none_or(|most| count <= most),
         };
         if fits {
-            Ok(())
-        } else {
-            Err(self.refuse_arity(node))
+            return Ok(());
         }
+        // A member's call through a cast passes the arguments the cast's
+        // signature takes (I-395): bound as JavaScript binds them, every
+        // argument in the arguments' array (`collect_spread`), the ones
+        // past the parameters not read, a parameter they may not reach
+        // `undefined`, which its type must hold
+        // ([`Self::refuse_cast_call_unreached`]).
+        if self.is_cast_call(node) {
+            // (Every argument that is no spread fills a position whatever the
+            // spreads hold: `f(1, ...xs, 3)` reaches two at least.)
+            let written = arguments
+                .iter()
+                .filter(|argument| argument.kind(self.ast) != SyntaxKind::SpreadElement)
+                .count();
+            let reached = match effective {
+                Effective::OpenFrom(at) => at.max(written),
+                Effective::Exact(count) => count,
+            };
+            return self.refuse_cast_call_unreached(node, callee, reached);
+        }
+        Err(self.refuse_arity(node))
+    }
+
+    /// Whether the call `node` is a member's call through a cast, lowered
+    /// as the member's own call (`casts`' view, `lower_cast_viewed_call`,
+    /// I-340).
+    pub(super) fn is_cast_call(&self, node: Node) -> bool {
+        self.cast_calls.contains_key(&node)
+    }
+
+    /// The arguments of the call `node` of a member through a cast that
+    /// passes more arguments than the member takes or fewer than it
+    /// requires, as the cast's signature lets it (I-395): bound as
+    /// JavaScript binds them, every written argument evaluated in order
+    /// into the arguments' array and each fixed parameter the read of its
+    /// position ([`Self::collect_spread`]): an argument past the
+    /// parameters evaluated and not read, a parameter left out reading
+    /// `undefined` (its default where it has one). Of a member of no
+    /// parameter, nothing is passed, and the back end evaluates the
+    /// written arguments after the callee (`authored_arguments`). A
+    /// dispatched call reads its held arguments (`held`), which the
+    /// dispatch evaluated in order. A parameter left out must be of a type
+    /// that holds `undefined` ([`Self::refuse_cast_call_unreached`]). A
+    /// tagged template's arguments are its template object and its
+    /// substitutions (`templates`).
+    pub(super) fn bind_cast_call_arguments(
+        &mut self,
+        node: Node,
+        callee: &Callee<'_>,
+        held: Option<&[Temporary]>,
+    ) -> Step<Vec<ExprId>> {
+        let arguments = self.call_arguments(node);
+        self.refuse_cast_call_unreached(node, callee, arguments.len())?;
+        self.collect_spread(node, callee, held, &arguments)
+    }
+
+    /// The refusal of the call `node` of a member through a cast whose
+    /// arguments reach its parameters up to the position `reached` (a
+    /// spread of no tuple may reach none past it), where a parameter past
+    /// it that is not omittable is of a type that does not hold
+    /// `undefined`: TypeScript's assignability takes a function of more
+    /// required parameters at a cast to a type that passes fewer (a rest
+    /// parameter's, `(...x: number[]) => number`), and JavaScript passes
+    /// `undefined` there, a value of no type of the parameter's, which the
+    /// body then reads by its type (`??`, `?.`). No tree is both
+    /// TypeScript's type and JavaScript's value: row
+    /// `cast-call-missing-argument`'s question (`Proposed`, rule 4, owner
+    /// PRF-004), until whose decision such a call stays refused, with the
+    /// row's note (D-271's form). The types are the member's at the call
+    /// (its signature's, at the cast's instance).
+    fn refuse_cast_call_unreached(
+        &mut self,
+        node: Node,
+        callee: &Callee<'_>,
+        reached: usize,
+    ) -> Step<()> {
+        for (position, param) in callee
+            .params
+            .iter()
+            .enumerate()
+            .take(callee.facts.fixed)
+            .skip(reached)
+        {
+            if param.is_omittable() {
+                continue;
+            }
+            let ty = match (callee.signature, i32::try_from(position)) {
+                (Some(signature), Ok(position)) => {
+                    self.checker.begin_query();
+                    self.checker.get_type_at_position(signature, position)
+                }
+                _ => TypeId::NIL,
+            };
+            if self.admits_undefined(ty) {
+                continue;
+            }
+            let construct = format!(
+                "a call through a cast that may leave out the argument `{}`, of a type that holds no `undefined`",
+                param.name
+            );
+            let note = format!(
+                "TypeScript lets the cast pass fewer arguments than the member requires, and JavaScript then passes `undefined` for `{}`, which its type does not hold; which one Submilli keeps is row `cast-call-missing-argument`'s question (`Proposed`, owner PRF-004): pass every argument the member requires, or call it without the cast",
+                param.name
+            );
+            return Err(self.refuse_with_note(node, &construct, note));
+        }
+        Ok(())
     }
 
     /// The arguments TypeScript reads `arguments` as
@@ -484,7 +591,7 @@ impl<'l> Lowerer<'l, '_> {
         node: Node,
         callee: &Callee<'_>,
         held: Option<&[Temporary]>,
-        arguments: &[Node],
+        arguments: &[Argument],
     ) -> Step<Vec<ExprId>> {
         let fixed = callee.facts.fixed;
         let reads = fixed.saturating_add(usize::from(callee.packing.has_rest()));
@@ -567,7 +674,7 @@ impl<'l> Lowerer<'l, '_> {
         &mut self,
         node: Node,
         held: Option<&[Temporary]>,
-        arguments: &[Node],
+        arguments: &[Argument],
     ) -> Step<ExprId> {
         // The reads' level, then the array's.
         self.enter(node)?;
@@ -596,12 +703,20 @@ impl<'l> Lowerer<'l, '_> {
     /// bound into, each at the current level ([`Self::call_element`]).
     fn call_elements(
         &mut self,
-        arguments: &[Node],
+        arguments: &[Argument],
         held: Option<&[Temporary]>,
     ) -> Step<Vec<TypedArrayElement>> {
         let mut elements = Vec::with_capacity(arguments.len());
         for (index, argument) in arguments.iter().enumerate() {
-            elements.push(self.call_element(*argument, index, held)?);
+            elements.push(match argument {
+                Argument::Written(written) => self.call_element(*written, index, held)?,
+                // A tagged template's template object (a member's call
+                // through a cast, `bind_cast_call_arguments`).
+                Argument::TemplateObject(template) => TypedArrayElement::Value(match held {
+                    Some(held) => self.read_held(*template, held.get(index))?,
+                    None => self.lower_argument(*argument)?.0,
+                }),
+            });
         }
         Ok(elements)
     }
@@ -622,7 +737,8 @@ impl<'l> Lowerer<'l, '_> {
             Effective::Exact(count) if (1..=3).contains(&count) => count,
             _ => return Err(self.refuse_arity(node)),
         };
-        let collected = self.collected_arguments(node, None, &arguments)?;
+        let written: Vec<Argument> = arguments.iter().copied().map(Argument::Written).collect();
+        let collected = self.collected_arguments(node, None, &written)?;
         let value = self.first_argument_type(collected)?;
         let mut args = Vec::with_capacity(reaches);
         for position in 0..reaches {

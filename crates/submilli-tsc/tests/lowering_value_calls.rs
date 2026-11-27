@@ -1340,3 +1340,31 @@ fn a_dispatch_calls_a_script_interfaces_field_through_a_constraint() {
         );
     }
 }
+
+#[test]
+fn a_value_of_a_type_parameter_bounded_by_an_intersection_of_function_types_is_called_by_its_overload()
+ {
+    // (INT-082, I-395.) Viewed through its bound, as the part whose
+    // signature the call resolved to (`resolved_function_part`): directly,
+    // through `?.`, and as a property.
+    let source = "type Both = ((x: number) => number) & ((x: string) => number);\nfunction call<F extends Both>(f: F): number {\n  return f(1) + f(\"ab\");\n}\nfunction opt<F extends Both>(f: F | undefined): number {\n  return (f?.(1) ?? 100) + (f?.(\"ab\") ?? 100);\n}\nfunction prop<F extends Both>(o: { f: F }): number {\n  return o.f(1) + o.f(\"ab\");\n}\n";
+    let typed_ast = lowered(source);
+    let parts: Vec<String> = ids(&typed_ast)
+        .into_iter()
+        .filter_map(|id| match &expr(&typed_ast, id).kind {
+            TypedExprKind::Cast {
+                target_ty: Type::Refined { ty, .. },
+                check: None,
+                ..
+            } if matches!(**ty, Type::Function { .. }) => Some(ty.to_string()),
+            _ => None,
+        })
+        .collect();
+    for part in ["(arg0: number) => number", "(arg0: string) => number"] {
+        assert_eq!(
+            parts.iter().filter(|found| found.as_str() == part).count(),
+            3,
+            "{part}: {parts:#?}"
+        );
+    }
+}

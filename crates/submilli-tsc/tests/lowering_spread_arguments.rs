@@ -1412,7 +1412,7 @@ fn rest_unions_left_are_refused_with_their_owners() {
     // A spread of a union's value, one across the rest's position, a view
     // after a shifting spread (I-409), a generic function's arguments of
     // no one member (I-408), a spread of `never` (review round 2):
-    // INT-082's.
+    // INT-083's.
     for (source, at, construct) in [
         (
             "function u(...xs: [number] | [string, string]): number { return xs.length; }\nfunction main(v: [number] | [string, string]): number { return u(...v); }\n",
@@ -1446,7 +1446,7 @@ fn rest_unions_left_are_refused_with_their_owners() {
             (at, not_lowered(construct)),
             "{source}"
         );
-        assert!(note.contains("owner INT-082"), "{source}\n{note}");
+        assert!(note.contains("owner INT-083"), "{source}\n{note}");
     }
     // A tagged template's object, of a member the pin's
     // `TemplateStringsArray` is of and the contract's `readonly string[]`

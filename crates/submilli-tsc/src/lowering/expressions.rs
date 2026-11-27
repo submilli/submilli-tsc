@@ -1524,59 +1524,14 @@ impl Lowerer<'_, '_> {
     /// type of the call, the cast's signature's result, which TypeScript's
     /// assignability of the member's type to the cast's proves (no
     /// `check`); the member's call itself where the two lower alike.
-    /// JavaScript passes every argument, and a call the member's binding
-    /// would not take as written is refused (owner INT-082, I-395): more
-    /// arguments than the member takes, fewer than it requires (the cast's
-    /// optional parameters), or a spread into its fixed parameters.
+    /// JavaScript passes every argument: the member's binding takes the
+    /// call's arguments as JavaScript binds them where their count is
+    /// not the member's (`calls`' `bind_packing`, I-395).
     fn lower_cast_viewed_call(
         &mut self,
         node: Node,
         view: super::casts::CastCallView,
     ) -> Step<(TypedExprKind, Type)> {
-        let ast = self.ast;
-        let arguments = self.call_arguments(node);
-        // (A spread of a tuple binds by its elements' positions, `spreads`;
-        // one of an array of no length the member's fixed parameters do not
-        // bind.)
-        let spreads: Vec<Node> = arguments
-            .iter()
-            .filter_map(|argument| argument.written())
-            .filter(|written| written.kind(ast) == SyntaxKind::SpreadElement)
-            .collect();
-        let spread = !spreads.is_empty();
-        let untupled = spreads.iter().any(|written| {
-            self.expression_facts(skip_parentheses(ast, written.expression(ast)))
-                .is_none_or(|facts| !self.checker.is_tuple_type_exported(facts.ty))
-        });
-        let takes = self.checker.get_parameter_count(view.signature);
-        let requires = self.checker.get_min_argument_count(view.signature);
-        let rest = self
-            .checker
-            .has_effective_rest_parameter_exported(view.signature);
-        let text = self.source_text(view.operand);
-        let unbound = if spread {
-            (untupled && !rest).then(|| {
-                (
-                    format!("a call through a cast that spreads arguments into `{text}`'s fixed parameters"),
-                    "JavaScript spreads the arguments into the member's parameters, which the lowering does not build for a member's call through a cast yet (owner INT-082); pass the arguments one by one",
-                )
-            })
-        } else if !rest && usize::try_from(takes).is_ok_and(|takes| arguments.len() > takes) {
-            Some((
-                format!("a call through a cast that passes more arguments than `{text}` takes"),
-                "JavaScript evaluates the arguments past the member's parameters and passes them unread, which the lowering does not build for a member's call yet (owner INT-082); pass only the arguments the member takes",
-            ))
-        } else if usize::try_from(requires).is_ok_and(|requires| arguments.len() < requires) {
-            Some((
-                format!("a call through a cast that passes fewer arguments than `{text}` requires"),
-                "JavaScript passes `undefined` for the parameters the call leaves out, which the lowering does not build for a member's call yet (owner INT-082); pass every argument the member requires",
-            ))
-        } else {
-            None
-        };
-        if let Some((construct, note)) = unbound {
-            return Err(self.refuse_with_note(node, &construct, note.to_string()));
-        }
         let target = self.recorded_type(node)?;
         let own = self.lower_type_at(view.ret, node)?;
         self.cast_calls.insert(node, view);
@@ -1601,6 +1556,36 @@ impl Lowerer<'_, '_> {
             },
             target,
         ))
+    }
+
+    /// The cast under the non-null assertion `node` (in parentheses and
+    /// under more `!`s too)
+    /// where the cast's call is its member's (`casts`' view) and the cast's
+    /// type, or the member's own, holds no `null` or `undefined`, so the
+    /// assertion holds of the value the call calls; `None` otherwise.
+    fn unasserting_cast(&mut self, node: Node) -> Option<Node> {
+        let ast = self.ast;
+        // (Through every `!` and parenthesis above it, `(c.n as F)!!`. Down
+        // the source: bounded by its size.)
+        let mut cast = skip_parentheses(ast, node.expression(ast));
+        while cast.kind(ast) == SyntaxKind::NonNullExpression {
+            cast = skip_parentheses(ast, cast.expression(ast));
+        }
+        if !matches!(
+            cast.kind(ast),
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+        ) {
+            return None;
+        }
+        let view = self.cast_call_view(cast)?;
+        // (Or of a member whose own value holds neither: a method, present,
+        // so the assertion holds, `((C.n as F | undefined)!)(1)`.)
+        let ty = self.expression_facts(cast)?.ty;
+        let own = self.expression_facts(view.operand)?.ty;
+        let tested = [ty, own]
+            .iter()
+            .all(|ty| self.checker.get_non_nullable_type(*ty) != *ty);
+        (!tested).then_some(cast)
     }
 
     /// A call: of a script's function (`Call`, or `GenericCall` for a
@@ -1628,6 +1613,15 @@ impl Lowerer<'_, '_> {
             // call resolves to the signature it instantiated.
             if callee.kind(ast) == SyntaxKind::ExpressionWithTypeArguments {
                 callee = skip_parentheses(ast, callee.expression(ast));
+                continue;
+            }
+            // A `!` around a cast whose call is its member's, of a type that
+            // holds no `null` or `undefined`, asserts nothing (`((C.n as
+            // F)!)(1)`): the cast (I-395).
+            if callee.kind(ast) == SyntaxKind::NonNullExpression
+                && let Some(cast) = self.unasserting_cast(callee)
+            {
+                callee = cast;
                 continue;
             }
             // (The cast of the call being lowered as its member's.)
@@ -1667,9 +1661,11 @@ impl Lowerer<'_, '_> {
         // Of a member, it passes the receiver the chain held as `this`
         // (`chains`' `call_receiver`; CD-020 (b)).
         // (The chain holds the callee as written, `(o.m satisfies F)?.()`.)
-        if node.question_dot_token(ast).is_some() && self.is_chain_hole(written) {
-            let receiver = self.chain_hole_receiver(written);
-            return self.lower_value_call_passing(node, written, receiver.as_ref());
+        // (Under an instantiation expression, its expression, I-395.)
+        let held = super::chains::skip_instantiations(ast, written);
+        if node.question_dot_token(ast).is_some() && self.is_chain_hole(held) {
+            let receiver = self.chain_hole_receiver(held);
+            return self.lower_value_call_passing(node, held, receiver.as_ref());
         }
         // `super(…)` and a member called through `super` (`inheritance`).
         if callee.kind(ast) == SyntaxKind::SuperKeyword {
@@ -1680,6 +1676,12 @@ impl Lowerer<'_, '_> {
         let inner = super::classes::skip_parentheses_and_assertions(ast, callee);
         if crate::class_rules::is_super_access(ast, inner) {
             return self.lower_super_method_call(node, inner);
+        }
+        // A method by a key of several names (`keyed_calls`, I-401).
+        if callee.kind(ast) == SyntaxKind::ElementAccessExpression
+            && self.calls_by_key_names(node, callee)
+        {
+            return self.lower_call_by_key_names(node, callee);
         }
         // A method of a class by a key that is no string literal
         // (`classes`).

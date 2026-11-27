@@ -115,6 +115,7 @@ mod inheritance;
 mod interfaces;
 mod key_names;
 mod keyed;
+mod keyed_calls;
 mod labels;
 mod literals;
 mod loops;

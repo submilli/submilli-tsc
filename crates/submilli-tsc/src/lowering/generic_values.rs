@@ -263,7 +263,8 @@ impl Lowerer<'_, '_> {
                     self.recorded_text(node),
                     self.type_text(slot),
                 );
-                Err(self.refuse(node, &construct))
+                let note = "JavaScript passes the function itself; the lowering converts a generic function value to the one member of the union it fits, and a value that fits more than one is not built yet (owner INT-083, I-412); convert it to one member first, by a typed `const`".to_string();
+                Err(self.refuse_with_note(node, &construct, note))
             }
             Conversion::Refused(slot) => {
                 let construct = format!(
@@ -797,8 +798,11 @@ impl Lowerer<'_, '_> {
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let inner = super::expressions::skip_parentheses(ast, node.expression(ast));
+        // (Of a value that may be `undefined`, the instance it holds where
+        // it holds a function, I-395.)
         let instantiated = self.expression_facts(node).map(|facts| facts.ty);
-        let type_arguments = instantiated.and_then(|ty| {
+        let instance = instantiated.map(|ty| self.checker.get_non_nullable_type(ty));
+        let type_arguments = instance.and_then(|ty| {
             let signatures = self.checker.get_signatures_of_type(ty, SignatureKind::CALL);
             let constructs = self
                 .checker
@@ -809,8 +813,30 @@ impl Lowerer<'_, '_> {
                 _ => None,
             }
         });
-        let generic = self.is_generic_value(inner);
-        let (Some(type_arguments), true) = (type_arguments, generic) else {
+        let inner_ty = self.expression_facts(inner).map(|facts| facts.ty);
+        let generic = inner_ty.is_some_and(|ty| {
+            let present = self.checker.get_non_nullable_type(ty);
+            self.is_generic_function_type(present)
+        });
+        let nullable = inner_ty.is_some_and(|ty| self.checker.get_non_nullable_type(ty) != ty);
+        // (Of absent values `undefined` alone: `null` and `void`, which the
+        // held form's absent branch does not give, are I-414's.)
+        let null = inner_ty.is_some_and(|ty| {
+            self.checker.maybe_type_of_kind(
+                ty,
+                crate::prelude::TypeFlags::NULL | crate::prelude::TypeFlags::VOID,
+            )
+        });
+        let parameter = inner_ty.is_some_and(|ty| {
+            let present = self.checker.get_non_nullable_type(ty);
+            self.checker
+                .ty(present)
+                .flags
+                .intersects(crate::prelude::TypeFlags::TYPE_PARAMETER)
+        });
+        let (Some(type_arguments), Some(instance), true, false) =
+            (type_arguments, instance, generic, null)
+        else {
             // An error the checker reported in it (its type arguments' bound
             // or count, TS2344, TS2635) covers it (INT-026).
             if self.covering().is_within(self.span(node)?) {
@@ -823,19 +849,84 @@ impl Lowerer<'_, '_> {
                 "an instantiation expression of a value of type `{}`",
                 self.recorded_text(inner)
             );
-            let note = "an instantiation expression is lowered of a value of one generic call signature, a function's or a class's; of a value of another type (a union with `undefined`, a host's constructor) it is not built yet (owner INT-082)".to_string();
-            return Err(self.refuse_with_note(node, &construct, note));
+            let note = if null {
+                "an instantiation expression is lowered of a value of one generic call signature, or one that may be `undefined`; of one that may be `null` or `void`, whose value JavaScript gives as it is, it is not built yet (owner INT-076, I-414)"
+            } else if inner_ty.is_some_and(|ty| {
+                let present = self.checker.get_non_nullable_type(ty);
+                matches!(
+                    self.checker.ty(present).data,
+                    crate::prelude::TypeData::Union(_)
+                )
+            }) {
+                "an instantiation expression is lowered of a value of one generic call signature; of a union of generic function types, each member instantiated, it is not built yet (owner INT-076, I-414)"
+            } else if parameter {
+                "an instantiation expression is lowered of a value of one generic call signature; of a value of a type parameter whose bound is one it is not built yet (owner INT-076, I-414)"
+            } else {
+                "an instantiation expression is lowered of a value of one generic call signature, a function's or a class's; a host's constructor is a class's value (row `class-values`, EXT-001)"
+            };
+            return Err(self.refuse_with_note(node, &construct, note.to_string()));
         };
         let target = self.recorded_type(node)?;
         // The expression flows to the instantiation, which converts it.
         let deferred = self.deferred_conversions.insert(inner);
-        let lowered = self.lower_expression(inner);
+        let lowered = if nullable {
+            let instance = self.lower_type_at(instance, node);
+            instance.and_then(|instance| {
+                self.lower_held_present(node, inner, target, |lowerer| {
+                    lowerer.instantiate_held(node, inner, &type_arguments, instance)
+                })
+            })
+        } else {
+            self.lower_expression(inner).and_then(|(value, value_ty)| {
+                let kind =
+                    self.instantiation_of(node, (value, &value_ty), &type_arguments, &target)?;
+                Ok((kind, target))
+            })
+        };
         if deferred {
             self.deferred_conversions.remove(&inner);
         }
-        let (value, value_ty) = lowered?;
-        // A defence: TypeScript instantiates a generic function type's own
-        // type parameters, all of them, into a plain function type.
+        lowered
+    }
+
+    /// The instance of the held value of `inner` (a generic function value
+    /// that may be `undefined`, [`Self::lower_instantiation_expression`])
+    /// where it holds one, at the current level: `InstantiateFunction` of
+    /// its held read (`chains`' `chain_hole_read`, a level below) at
+    /// `type_arguments`, of the type `instance`.
+    fn instantiate_held(
+        &mut self,
+        node: Node,
+        inner: Node,
+        type_arguments: &[TypeId],
+        instance: Type,
+    ) -> Step<(ExprId, Type)> {
+        self.enter(node)?;
+        let read = self.chain_hole_read(inner);
+        self.leave();
+        // A defence: the value is held while its present branch is built.
+        let Some(read) = read else {
+            return Err(self.refuse_kind(node));
+        };
+        let (value, value_ty) = read?;
+        let kind = self.instantiation_of(node, (value, &value_ty), type_arguments, &instance)?;
+        let span = self.span(node)?;
+        let id = self.push_expr(kind, span, instance.clone())?;
+        Ok((id, instance))
+    }
+
+    /// `InstantiateFunction` of `value`, of the generic function type
+    /// `value_ty`, at the lowered `type_arguments` (each with its runtime
+    /// test), of the plain function type `target`. A defence: TypeScript
+    /// instantiates a generic function type's own type parameters, all of
+    /// them, into a plain function type.
+    fn instantiation_of(
+        &mut self,
+        node: Node,
+        (value, value_ty): (ExprId, &Type),
+        type_arguments: &[TypeId],
+        target: &Type,
+    ) -> Step<TypedExprKind> {
         let arity = match value_ty.peel() {
             Type::Function { generics, .. } => Some(generics.len()),
             _ => None,
@@ -847,16 +938,13 @@ impl Lowerer<'_, '_> {
         }
         let span = self.span(node)?;
         let mut type_args = Vec::with_capacity(type_arguments.len());
-        for argument in type_arguments.iter() {
+        for argument in type_arguments {
             let lowered = self.lower_type_at(*argument, node)?;
             self.type_argument_in_scope(node, *argument, &lowered)?;
             self.record_runtime_type_test(&lowered, span)?;
             type_args.push(lowered);
         }
-        Ok((
-            TypedExprKind::InstantiateFunction { value, type_args },
-            target,
-        ))
+        Ok(TypedExprKind::InstantiateFunction { value, type_args })
     }
 
     /// Whether the checker's type of the expression `node` (in parentheses

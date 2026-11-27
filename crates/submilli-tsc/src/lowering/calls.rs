@@ -1708,6 +1708,12 @@ impl<'l> Lowerer<'l, '_> {
                 .is_some_and(|most| count > most),
         };
         if too_few || too_many {
+            // A member's call through a cast passes the arguments the cast's
+            // signature takes (I-395): bound as JavaScript binds them.
+            // (A dispatched call's from its held arguments.)
+            if self.is_cast_call(node) {
+                return self.bind_cast_call_arguments(node, callee, held);
+            }
             return Err(self.refuse_arity(node));
         }
         let mut args = Vec::with_capacity(count);
@@ -1941,14 +1947,14 @@ impl<'l> Lowerer<'l, '_> {
     /// of the union (the pin's TS2345 under a suppression directive, row
     /// `suppression-directives`: PRF-002's, which shows the error, D-479);
     /// a spread of a value of a union of tuples, whose copy is of no one
-    /// member (owner INT-082, I-409), or a spread at a fixed position
+    /// member (owner INT-083, I-409), or a spread at a fixed position
     /// before them, whose elements shift the positions; the arguments of
-    /// a generic function's union of no one member (owner INT-082, I-408);
+    /// a generic function's union of no one member (owner INT-083, I-408);
     /// or, as a defence, a member the lowering has no packing for. An error
     /// the checker reported in the call covers it (INT-026). The note names
     /// the owner: PRF-002 where the checker's tuple of the arguments is not
     /// of the rest's type (at `signature`, the signature the call resolved
-    /// to), INT-082 otherwise.
+    /// to), INT-083 otherwise.
     fn refuse_member_rest(
         &mut self,
         node: Node,
@@ -1983,7 +1989,7 @@ impl<'l> Lowerer<'l, '_> {
         let note = if hidden_error {
             "TypeScript rejects these arguments, which no member of the rest parameter's type holds, with the error a suppression directive hides here; Submilli's directives suppress nothing (row `suppression-directives`, PRF-002): pass arguments of one member"
         } else {
-            "JavaScript packs the arguments into one array; the lowering packs them as the rest parameter's member they are of, and arguments of no one member it builds (a spread of a union's value, of `never` or across the fixed parameters, a tagged template's object at a member of the pin's `TemplateStringsArray`, a generic function's union) are not built yet (owner INT-082); pass arguments of one member, each written"
+            "JavaScript packs the arguments into one array; the lowering packs them as the rest parameter's member they are of, and arguments of no one member it builds (a spread of a union's value, of `never` or across the fixed parameters, a tagged template's object at a member of the pin's `TemplateStringsArray`, a generic function's union) are not built yet (owner INT-083); pass arguments of one member, each written"
         };
         let ast = self.ast;
         let spread = self
@@ -2058,7 +2064,7 @@ impl<'l> Lowerer<'l, '_> {
         }
         // (Of no spread before the rest's position: a view's tuple is a
         // literal of its own, no tail of the arguments' array, `spreads`,
-        // owner INT-082, I-409.)
+        // owner INT-083, I-409.)
         if shifted || !self.checker.is_type_assignable_to(arguments, rest_type) {
             return Ok(None);
         }
@@ -2085,7 +2091,7 @@ impl<'l> Lowerer<'l, '_> {
     /// to (or of a later one). The packed value is of that instance, which
     /// is the declared member's at the call's type arguments. `None` where
     /// none is: arguments of no one member (a discriminated union's,
-    /// refused by the caller, owner INT-082, I-408), a member whose
+    /// refused by the caller, owner INT-083, I-408), a member whose
     /// instance no declared member gives (a type argument the lowering has
     /// no type of), or, as a defence, type arguments of another count than
     /// `generics`.
@@ -2218,7 +2224,7 @@ impl<'l> Lowerer<'l, '_> {
     /// ones alone (so many whatever the run) and end at that position
     /// (I-250, D-479; `shifted` then). `None` where the checker has none
     /// the lowering reads: a spread before the position of another value,
-    /// or one across it (owner INT-082, I-409), and, as a defence, an
+    /// or one across it (owner INT-083, I-409), and, as a defence, an
     /// argument the check records no type of or a spread of no iterable
     /// (the pin's TS2488).
     fn arguments_tuple(&mut self, node: Node, index: usize) -> Option<ArgumentsTuple> {

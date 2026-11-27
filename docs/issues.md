@@ -6461,43 +6461,6 @@ INT-030.
 - Owner: INT-075 (class dispatch and `?.` calls of members some values of
   a union have, I-375's family).
 
-## I-395 — A member called through a cast of a generic or several signatures, or passing more arguments, is refused
-
-- Programs (found by INT-073, 2026-11-26): `class C { static s = 2;
-  static g<T>(x: T): number { return this.s; } static n(x: number):
-  number { return this.s + x; } }`, `(C.g as (x: number) => unknown)(1)`
-  and `(C.n as (x: number, y?: string) => number)(1, "a")`; and a
-  built-in method named by a key of a literal type through a cast,
-  `(xs[k] as (x: number) => unknown)(1)` of a `k: "push"` (I-270's,
-  lowered by INT-080, D-473).
-- TypeScript: accepts them. JavaScript: the cast is erased and the member
-  called on its receiver, with every argument: `2`, `3`.
-- Ours: refused, "a call of the method `C.g` through a cast to a type of
-  a generic or several call signatures" and "a call through a cast that
-  passes more arguments than `C.n` takes" (INT-073, D-464, which lowers
-  the call through a cast of one plain signature each, the member's own
-  call bound by its signature); the keyed one as I-270's read.
-- More forms (INT-073's review, round 1): a call passing fewer arguments
-  than the member requires (`(C.u as (x?: number) => unknown)()` of a `u(x:
-  number | undefined)`), a spread of an array into its fixed parameters
-  (`(C.n as (...x: number[]) => unknown)(...xs)`), an optional member under
-  a `!` (`(o.m! as F)(1)` of an `o: { m?(x: number): number }`, which the
-  call reads as a value), an instantiation expression of a value that may
-  be `undefined` (`(o.f<number>)?.(4)` of an `o: { f?: typeof id }`), and
-  a call of a value of a type parameter bounded by an intersection of
-  function types: each refused with this owner. So a `?.` call through a
-  cast to `F | undefined` of a class's method or of a member a primitive
-  has as a method (`(c?.m as ((x: 1) => unknown) | undefined)?.(1)`, `(h.at
-  as ((i: number) => unknown) | undefined)?.(1)` of an `h: string | { at?:
-  … }`; the base's too, INT-073's behavior fix check, round 2): the chain
-  holds the cast's value, the method read as a value.
-- Fix: bind a generic member's call at the type arguments the cast's
-  instantiation gives, and evaluate the arguments past the member's
-  parameters unread (`bind_arguments`' held form); pass `undefined` for
-  the ones left out.
-- Owner: INT-082 (D-478; INT-081, INT-080 before). The keyed call through a cast
-  (`(xs[k] as F)(1)`) is done by INT-080 (D-473).
-
 ## I-396 — A call of a member ending a chain in parentheses under `!` passes no receiver
 
 - Program (found by INT-073's behavior review, round 1; the base has it):
@@ -6578,21 +6541,6 @@ INT-030.
   member the dispatch decides (`c[k]()` of a `const k = "m"` lowers since
   INT-080, D-473).
 - Owner: INT-075 (class dispatch, with I-376).
-
-## I-401 — A call of a value's method by a key of several names is refused as a method read as a value
-
-- Program (found by INT-080's behavior review, round 1; the base has it):
-  `function f(s: string, k: "toUpperCase" | "toLowerCase"): string {
-  return s[k](); }`, `function g(xs: number[], k: "push" | "unshift"):
-  number { return xs[k](3); }`.
-- TypeScript: accepts them. JavaScript: the method of the key's name
-  called on the receiver.
-- Ours: STC0025 "the method `s[k]` read as a value" with CD-020's note
-  (owner EXT-001), though the program calls the method where it reads
-  it: the call reads its callee as a value (`keyed`'s chain), where a test
-  of the key's name with one method call per branch needs no unbound
-  method.
-- Owner: INT-082 (the callees of I-395; D-478).
 
 ## I-402 — An operand of a union of a literal and a generic element is refused with no owner
 
@@ -6697,7 +6645,7 @@ INT-030.
 - Fix: view the arguments' tuple of the declared slots (each element of
   its declared position's type) as the declared union, with the
   validator's rule for it.
-- Owner: INT-082 (D-481; the calls left of the full lowering).
+- Owner: INT-083 (D-482; D-481 named INT-082).
 
 ## I-409 — A spread into a union's rest parameter whose copy is of no one member is refused
 
@@ -6729,7 +6677,7 @@ INT-030.
 - Fix: a copy dispatched over the value's member (`dispatch`'s tests of a
   tuple's length), and a tail of the arguments' array viewed as the
   member its elements are of.
-- Owner: INT-082 (D-481; the calls left of the full lowering).
+- Owner: INT-083 (D-482; D-481 named INT-082).
 
 ## I-410 — A spread of a tuple of optional elements before a rest parameter of a tuple's type shifts the rest off its type
 
@@ -6788,5 +6736,101 @@ INT-030.
 - TypeScript: accepts it. JavaScript: the callee calls `id`.
 - Ours: STC0025 "a conversion of a value of the generic function type …
   more than one member of which it fits" with no note or owner
-  (`generic_values`' `Conversion::Ambiguous`).
-- Owner: INT-082 (the calls left of the full lowering).
+  (`generic_values`' `Conversion::Ambiguous`); since INT-082 its note names
+  this owner.
+- Owner: INT-083 (D-482; D-481 named INT-082).
+## I-413 — A call by a key of several names that name a method and a field's function is refused
+
+- Program (found by INT-082, 2026-11-27): `class P { v = 1; a(): number {
+  return this.v; } b = () => 7; }` with `function f(o: P, k: "a" | "b"):
+  number { return o[k](); }`; and a union whose values have the name as a
+  method and as a field (`v[k]()` of a `v: string | { padStart: F; padEnd:
+  F }`). More forms (INT-082's rust review, round 1; the base refuses them
+  too): a union of a string and an object of fields' functions, `v[k]()` of
+  a `v: string | { toUpperCase: () => string; toLowerCase: () => string }`
+  ("the method `v[k]` read as a value"), and a class's bodyless optional
+  method beside a method, `o[k]?.()` of a `class P { a?(): number; b():
+  number { … } }` (the class route's "called by a key that is no string
+  literal").
+- TypeScript: accepts it. JavaScript: the member of the key's name, `1`
+  and `7`.
+- Ours: STC0025 "a call of `o[k]` by a key of several names, some of which
+  name a function a field holds", with this owner's note: INT-082 calls a
+  method per name on the held receiver with the held arguments
+  (`keyed_calls`, D-483); a field's function JavaScript reads before the
+  arguments, so it would be held first (`const #callee_n = #key_n === "b" ?
+  #member_n.b : undefined`, as `dispatch`'s `hold_callee` holds one).
+- Fix: hold each field's read by its name's test before the arguments, and
+  call it in its branch with the receiver as `this`.
+- Owner: INT-075 (keys of several names on class values, with I-376).
+
+## I-414 — An instantiation expression of a generic function value that may be `null`, read as a value, is refused
+
+- Program (found by INT-082, 2026-11-27): `function id<T>(x: T): T {
+  return x; }` with `function f(o: { h: typeof id | null }): number { const
+  g = o.h<number>; return g === null ? -1 : g(4); }`. More forms
+  (INT-082's rust review, round 1): of a value that may be `void`, `function
+  f(h: typeof id | void) { const g = h<number>; … }`, and of a value of a
+  type parameter whose bound is a generic function type, `function f<F
+  extends typeof id>(h: F | undefined) { const g = h<number>; … }` (and of
+  an `F` alone, as the base refused it), each refused with this owner's
+  note And of a union of generic function types
+  (INT-082's behavior review, round 2), `const f: (<T>(x: T) => T) | (<T>(x:
+  T) => T[]) = …; const g = f<number>;`, which TypeScript instantiates
+  member by member.
+- TypeScript: accepts it (the instantiation's type is `((x: number) =>
+  number) | null`). JavaScript: the value itself, `null` or the function:
+  `4`, `-1`.
+- Ours: STC0025 "an instantiation expression of a value of type `(<T>(x:
+  T) => T) | null`", with this owner's note: INT-082 lowers one that may be
+  `undefined` as a chain's `?.` holds its value (`chains`'
+  `lower_held_present`: `undefined` where it is, the instance otherwise,
+  D-483); a `null` the tree would give as it is, which that form's absent
+  branch (`undefined`) does not.
+- Fix: the absent branch the held value viewed as its `null` or
+  `undefined`, or one test of each.
+- Owner: INT-076 (the forms left of the generic values, beside I-214).
+
+## I-415 — A `?.` call through a cast of an interface's optional method is refused with the cast's row
+
+- Program (found by INT-082's behavior review, round 1; the base has it):
+  `interface I { m?(x: number): number }` with `(a.m as ((x: number) =>
+  number) | undefined)?.(3)` of an `a: I = { m(x) { return x * 2; } }`, and
+  of a `b: I = {}`.
+- TypeScript: accepts it (the member's type is assignable to the cast's).
+  JavaScript: `6`, and `undefined`.
+- Ours: STC0025 "a cast to `(x: number) => number`" with row
+  `cast-targets`' note: the member's own read holds `undefined`, so the
+  chain tests the cast's value (`chains::chain_in`), and the cast of the
+  hole's view is lowered as a checked cast of a function type; without the
+  cast (`a.m?.(3)`) it lowers. INT-082 takes a viewed cast's call as the
+  member's where the member's read holds no `undefined` (D-483 (4)).
+- Fix: hold the member as the tested value and call it through the cast's
+  view, as `a.m?.(3)` is called.
+- Owner: INT-075 (the `?.` calls of optional methods, beside I-375).
+
+## I-416 — A union's member of methods and properties called through a cast past its parameters is refused
+
+- Programs (found by INT-082's behavior review, round 2; the base refused
+  them with INT-082's owner): `class A { k = 1; m(x: 1): number { return
+  this.k + x; } }`, `type B = { m: (x: 1) => number }`, `(u.m as (x: 1, y:
+  string) => number)(1, "q")` of a `u: A | B`; `(u.charAt as (i: number, j:
+  number) => string)(1, 2)` of a `u: string | { charAt: … }`; and a union of
+  a script interface's method and a property, `interface I { m(x: number):
+  number }`, `type B = { m: (x: number) => number }`, `(u.m as (x: number, y:
+  number) => number)(1, 2)` of a `u: I | B` (INT-082's behavior fix check,
+  round 2: the round-2 candidate called the cast's value, which passes no
+  receiver to a class instance's method held at `I`).
+- TypeScript: accepts them. JavaScript: the function each value has,
+  called with every argument (`2` and `101`; `"b"` and `"z1"`; `2` and
+  `3`).
+- Ours: STC0025 "a call of `u.m` through a cast that passes arguments past
+  its parameters, of values that have it as a method and values that hold
+  it in a property", with this owner's note: INT-082 calls a method
+  through a cast by its declaration and a property's function as the
+  cast's value with every argument (D-483, D-484); a union of both has no
+  one route.
+- Fix: dispatch by the values' groups: the method's view for the method's
+  group, the field's function called with every argument for the field's.
+- Owner: INT-075 (class dispatch, beside I-375 and I-413).
+

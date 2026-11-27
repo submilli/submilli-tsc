@@ -920,7 +920,7 @@ impl<'l> Lowerer<'l, '_> {
     /// The names of the values of the key `key` (by the checker's type of
     /// it), where it is a union of names of elements and of members, one
     /// member's at least ([`Self::member_key_names`]).
-    fn key_names(&mut self, key: Node) -> Option<KeyNames> {
+    pub(super) fn key_names(&mut self, key: Node) -> Option<KeyNames> {
         let ty = self.key_value_type(key)?;
         let TypeData::Union(union) = &self.checker.ty(ty).data else {
             return None;
@@ -1114,6 +1114,23 @@ impl<'l> Lowerer<'l, '_> {
         element_groups: &[Group<'l>],
     ) -> Step<(Vec<StmtId>, ExprId)> {
         let (mut stmts, receiver) = self.hold_receiver(site, span)?;
+        let (held, held_key) = self.hold_key_name(key, span)?;
+        stmts.push(held);
+        let keyed = Keyed {
+            site,
+            receiver: &receiver,
+            key: &held_key,
+            element,
+            element_groups,
+        };
+        let chain = self.key_chain(&keyed, members)?;
+        Ok((stmts, chain))
+    }
+
+    /// The key `key` held by its name (`const #key_n = ToString(k)`, the
+    /// key itself where it is a string), at the current level, the key a
+    /// level below its declaration: the declaration and the temporary.
+    pub(super) fn hold_key_name(&mut self, key: Node, span: Span) -> Step<(StmtId, Temporary)> {
         let written = super::expressions::skip_parentheses(self.ast, key);
         let key_ty = self.recorded_type(written)?;
         let value = if is_string_key(&key_ty) {
@@ -1138,7 +1155,7 @@ impl<'l> Lowerer<'l, '_> {
             name: self.key_temporary(span),
             ty: Type::String,
         };
-        stmts.push(self.push_stmt(
+        let held = self.push_stmt(
             TypedStmtKind::Const {
                 name: held_key.name.clone(),
                 ty: Type::String,
@@ -1146,16 +1163,8 @@ impl<'l> Lowerer<'l, '_> {
                 doc: None,
             },
             span,
-        )?);
-        let keyed = Keyed {
-            site,
-            receiver: &receiver,
-            key: &held_key,
-            element,
-            element_groups,
-        };
-        let chain = self.key_chain(&keyed, members)?;
-        Ok((stmts, chain))
+        )?;
+        Ok((held, held_key))
     }
 
     /// The chain of the tests of the held key's name, at the current
@@ -1648,10 +1657,10 @@ pub(super) fn is_string_key(ty: &Type) -> bool {
 pub(super) struct KeyNames {
     /// The members' names, each once, in the key's order, with the
     /// checker's type of the key's value that names it.
-    members: Vec<(String, TypeId)>,
+    pub(super) members: Vec<(String, TypeId)>,
     /// The key's values that name elements (numbers, numbers' canonical
     /// names, `${number}`), as the checker's types.
-    elements: Vec<TypeId>,
+    pub(super) elements: Vec<TypeId>,
 }
 
 /// A member a key may name, and how the receiver's values read it.

@@ -228,11 +228,37 @@ impl Lowerer<'_, '_> {
                 continue;
             }
             let value = skip_parentheses(ast, step.expression(ast));
+            // (A call's callee under an instantiation expression is its
+            // expression, which JavaScript calls, with its receiver:
+            // `(o.f<number>)?.(4)`, I-395. Down the source: bounded by its
+            // size.)
+            let value = if step.kind(ast) == SyntaxKind::CallExpression {
+                skip_instantiations(ast, value)
+            } else {
+                value
+            };
             // An optional method of a class called (`c.m?.()` of an `m?()
             // { … }`), which TypeScript types with `undefined`, is on the
             // class's prototype, so the `?.` finds it: the plain call.
             if step.kind(ast) == SyntaxKind::CallExpression && self.is_class_method(value) {
                 continue;
+            }
+            // So is a call through a cast of a member, which calls the member
+            // (`casts`' view, I-340): of a class's method, or of a member
+            // whose own read holds no `undefined` (a primitive's method
+            // through a cast to `F | undefined`, I-395), the `?.` tests
+            // nothing a value the member reads may be.
+            if step.kind(ast) == SyntaxKind::CallExpression
+                && let Some(member) = self.viewed_cast_member(value)
+            {
+                let member = skip_parentheses(ast, member);
+                if self.is_class_method(member) {
+                    continue;
+                }
+                let own = self.tested_type(member)?;
+                if self.checker.get_non_nullable_type(own) == own {
+                    continue;
+                }
             }
             // (One a write may replace, I-387.)
             if step.kind(ast) == SyntaxKind::CallExpression
@@ -422,9 +448,18 @@ impl Lowerer<'_, '_> {
     fn call_receiver(&mut self, first: Node) -> Option<Node> {
         let ast = self.ast;
         let mut written = first;
-        // Up the parentheses around it: bounded by the source's size.
-        while written.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
-            written = written.parent(ast);
+        // Up the parentheses and instantiation expressions around it
+        // (`(o.f<number>)?.(4)`, which JavaScript calls as `(o.f)?.(4)`):
+        // bounded by the source's size.
+        loop {
+            let parent = written.parent(ast);
+            match parent.kind(ast) {
+                SyntaxKind::ParenthesizedExpression => written = parent,
+                SyntaxKind::ExpressionWithTypeArguments if parent.expression(ast) == written => {
+                    written = parent;
+                }
+                _ => break,
+            }
         }
         // A tested value whose parent (out of parentheses) is a call is that
         // `?.` call's callee (`chain_in`); its other parents are a member's
@@ -469,9 +504,13 @@ impl Lowerer<'_, '_> {
     fn dispatches_optional_call(&mut self, call: Node, tested: &[Node]) -> Step<bool> {
         let ast = self.ast;
         let mut callee = skip_parentheses(ast, call.expression(ast));
-        // (Under a `satisfies` or a cast to its own type. Down the source:
+        // (Under a `satisfies` or a cast to its own type, or a cast the
+        // call steps through to its member, I-395. Down the source:
         // bounded by its size.)
-        while let Some(operand) = self.transparent_operand(callee) {
+        while let Some(operand) = self
+            .transparent_operand(callee)
+            .or_else(|| self.viewed_cast_member(callee))
+        {
             callee = skip_parentheses(ast, operand);
         }
         let receiver = match callee.kind(ast) {
@@ -555,7 +594,10 @@ impl Lowerer<'_, '_> {
         match node.kind(ast) {
             SyntaxKind::SatisfiesExpression
             | SyntaxKind::AsExpression
-            | SyntaxKind::TypeAssertionExpression => Some(node.expression(ast)),
+            | SyntaxKind::TypeAssertionExpression
+            // (An instantiation expression too, `(o?.g<string>)?.("s")`,
+            // I-395.)
+            | SyntaxKind::ExpressionWithTypeArguments => Some(node.expression(ast)),
             _ => None,
         }
     }
@@ -661,6 +703,27 @@ impl Lowerer<'_, '_> {
             None => vec![declared],
         };
         Ok((TypedExprKind::Sequence { stmts, result }, ty))
+    }
+
+    /// The value of `tested`, of a type that may be `undefined` and holds
+    /// no `null`, held as a chain's `?.` holds the value it tests
+    /// ([`Self::held_segment`]), at the level of `node`: `undefined` where
+    /// it is, and otherwise `present`, built of the held read
+    /// ([`Self::chain_hole_read`] of `tested`) a level below the `Ternary`;
+    /// of the type `ty` (an instantiation expression of a generic function
+    /// value that may be `undefined`, `generic_values`, I-395). `tested` is
+    /// lowered two levels below `node`, as a held form's value is.
+    pub(super) fn lower_held_present(
+        &mut self,
+        node: Node,
+        tested: Node,
+        ty: Type,
+        present: impl FnOnce(&mut Self) -> Step<(ExprId, Type)>,
+    ) -> Step<(TypedExprKind, Type)> {
+        let value = self.descend(node, SEGMENT_LEVELS, |lowerer| {
+            lowerer.lower_expression(tested)
+        })?;
+        self.held_segment(node, ChainEnd::Value, tested, (value, None), ty, present)
     }
 
     /// `rest`, at the current level, with `tested`'s value held
@@ -1152,4 +1215,15 @@ fn holds_undefined(ty: &Type) -> bool {
             .any(|member| matches!(member, Type::Undefined)),
         _ => false,
     }
+}
+
+/// `node` out of the parentheses and the instantiation expressions around
+/// its expression (`(o.f<number>)` is `o.f`), which JavaScript erases. Down
+/// the source: bounded by its size.
+pub(super) fn skip_instantiations(ast: &crate::prelude::Ast, node: Node) -> Node {
+    let mut node = skip_parentheses(ast, node);
+    while node.kind(ast) == SyntaxKind::ExpressionWithTypeArguments {
+        node = skip_parentheses(ast, node.expression(ast));
+    }
+    node
 }
