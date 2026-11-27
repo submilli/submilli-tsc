@@ -226,12 +226,20 @@ fn an_optional_method_is_called_and_a_bodyless_one_is_a_field_no_initializer_set
             .collect::<Vec<_>>(),
         ["area"]
     );
-    // `s.area?.()` and `s.area!()` are the method's calls, no chain's test.
+    // `s.area?.()` and `s.area!()` read the property's value, which a write
+    // may have replaced (`own_calls`, I-387, INT-084), and call it with the
+    // receiver: no call of the method by name.
     let area_calls = exprs(&typed_ast)
         .iter()
         .filter(|e| matches!(&e.kind, TypedExprKind::MethodCall { member: submilli_front_end::Member::Named(name), .. } if name.name == "area"))
         .count();
-    assert_eq!(area_calls, 2);
+    let area_reads = exprs(&typed_ast)
+        .iter()
+        .filter(
+            |e| matches!(&e.kind, TypedExprKind::FieldAccess { name, .. } if name.name == "area"),
+        )
+        .count();
+    assert_eq!((area_calls, area_reads), (0, 2));
 }
 
 #[test]
@@ -644,7 +652,10 @@ fn a_narrowed_read_through_a_static_this_a_narrowed_this_and_a_union_of_global_c
 }
 
 #[test]
-fn an_optional_method_a_union_of_subclasses_inherits_is_called_through_its_view() {
+fn an_optional_method_a_union_of_subclasses_inherits_is_read_as_its_property() {
+    // Through `?.` or `!`, its property's value off the receiver's object
+    // view (`own_calls`, I-387, INT-084), not the method of the class's
+    // view.
     let typed_ast = lowered(
         "class C {\n  m?(): number {\n    return 1;\n  }\n}\nclass D extends C {}\nclass E extends C {}\nfunction main(): void {\n  const u: D | E = Math.random() < 2 ? new D() : new E();\n  console.log(u.m?.(), u.m!());\n}\n",
     );
@@ -652,5 +663,9 @@ fn an_optional_method_a_union_of_subclasses_inherits_is_called_through_its_view(
         .iter()
         .filter(|e| matches!(&e.kind, TypedExprKind::MethodCall { iface, .. } if *iface == main_of("C")))
         .count();
-    assert_eq!(calls, 2);
+    let reads = exprs(&typed_ast)
+        .iter()
+        .filter(|e| matches!(&e.kind, TypedExprKind::FieldAccess { name, .. } if name.name == "m"))
+        .count();
+    assert_eq!((calls, reads), (0, 2));
 }

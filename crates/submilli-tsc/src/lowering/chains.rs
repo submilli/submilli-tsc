@@ -58,6 +58,14 @@ use crate::prelude::{Node, SignatureId, SyntaxKind, TypeFacts, TypeFlags, TypeId
 /// (the validator tells them by it).
 pub(super) const CHAIN_TEMPORARY: &str = "chain";
 
+/// The role of the value of a dispatched call a chain goes on after
+/// (`#called_<n>`, [`Lowerer::continue_after_call`], I-394).
+pub(super) const CALLED_TEMPORARY: &str = "called";
+
+/// The role of the `undefined` an asserted chain's `!` finds where a `?.`
+/// found no value (`#absent_<n>`, [`ChainEnd::Asserted`]).
+pub(super) const ABSENT_TEMPORARY: &str = "absent";
+
 /// The levels a held form takes in the tree above the rest of its chain:
 /// the `Sequence`, and the `Ternary` its value is (the held value's
 /// `Const` and its value sit at the same two levels).
@@ -70,6 +78,12 @@ pub(super) enum ChainEnd {
     Value,
     /// A `delete` of the chain's last member (`delete a?.b`): `true`.
     Delete,
+    /// The call of a member ending a chain of its own in parentheses
+    /// under `!` (`(x?.h.at!)(0)`, `(x?.h.at!)?.(1)`, I-396), which
+    /// continues that chain: where a `?.` found no value, the `!` finds
+    /// `undefined` and throws JavaScript's `TypeError` (O-42), before the
+    /// call evaluates its arguments.
+    Asserted,
 }
 
 /// The state of the optional chains being lowered.
@@ -88,9 +102,44 @@ pub(super) struct ChainState {
     /// The held value of each testing `?.` whose rest is being lowered,
     /// innermost last.
     holes: Vec<Hole>,
-    /// The calls that end a chain being lowered whose `?.` the call's
-    /// dispatch tests ([`Lowerer::is_optional_dispatched_call`]).
+    /// The calls of a chain being lowered whose `?.` the call's dispatch
+    /// tests ([`Lowerer::is_optional_dispatched_call`], `own_calls`).
     dispatched: FxHashSet<Node>,
+    /// Of each such call the chain goes on after (`h.at?.(1)?.length`,
+    /// I-394), the rest of the chain, which the call's dispatch builds
+    /// where it finds a function to call ([`Lowerer::continue_after_call`]).
+    links: FxHashMap<Node, Link>,
+}
+
+/// The rest of a chain after a dispatched call (`ChainState::links`).
+#[derive(Clone)]
+pub(super) struct Link {
+    top: Node,
+    end: ChainEnd,
+    /// The values the rest's `?.`s test.
+    tail: Vec<Tested>,
+    /// The chain's type.
+    ty: Type,
+}
+
+impl Link {
+    /// What the chain ends in, which gives the dispatch's value where no
+    /// group holds a function.
+    pub(super) fn end(&self) -> ChainEnd {
+        self.end
+    }
+}
+
+/// What a `?.` of a chain tests.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tested {
+    /// The value it holds and tests for `null` and `undefined` (the step
+    /// before it, read at its own type).
+    Value(Node),
+    /// A call whose dispatch tests the function its receiver's values hold
+    /// (`dispatched`), which the chain goes on after: the rest of the chain
+    /// is built in the dispatch's branch that calls it ([`Link`]).
+    Dispatched(Node),
 }
 
 impl ChainState {
@@ -115,6 +164,18 @@ impl ChainState {
     pub(super) fn is_dispatched(&self, node: Node) -> bool {
         self.dispatched.contains(&node)
     }
+
+    /// The type of the chain whose rest the dispatched call `node` builds
+    /// ([`Link`]): the dispatch's own type; `None` where the call ends its
+    /// chain.
+    pub(super) fn link_type(&self, node: Node) -> Option<Type> {
+        self.links.get(&node).map(|link| link.ty.clone())
+    }
+
+    /// Takes the rest of the chain the dispatched call `node` builds.
+    pub(super) fn take_link(&mut self, node: Node) -> Option<Link> {
+        self.links.remove(&node)
+    }
 }
 
 /// The value a testing `?.` holds, which its rest reads.
@@ -134,6 +195,10 @@ struct Hole {
     /// member was read off (`#object_n`), which the call passes as `this`
     /// ([`Lowerer::chain_hole_receiver`]).
     receiver: Option<Temporary>,
+    /// Whether the rest reads the held value as it is: a dispatched call's
+    /// value, which no `?.` tested (`continue_after_call`); otherwise
+    /// narrowed to `view`.
+    plain: bool,
 }
 
 /// The receiver of a call's `?.` of a member, held before the member is
@@ -146,8 +211,20 @@ impl Lowerer<'_, '_> {
     /// lowered routes: the end of a chain ([`Self::lower_optional_chain`]),
     /// or, met outside its chain's walk (a search under a placeholder), the
     /// end of the part of the chain it ends.
-    pub(super) fn starts_optional_chain(&self, node: Node) -> bool {
-        is_optional_chain(self.ast, node) && !self.chains.routed.contains(&node)
+    pub(super) fn starts_optional_chain(&mut self, node: Node) -> bool {
+        (is_optional_chain(self.ast, node) || self.calls_asserted_member_chain(node))
+            && !self.chains.routed.contains(&node)
+    }
+
+    /// Whether `node` is a call with no `?.` of its own whose callee is a
+    /// member ending a chain of its own in parentheses under `!`
+    /// (`(x?.h.at!)(0)`, I-396): the call continues that chain
+    /// ([`Self::parenthesized_member_chain`], [`ChainEnd::Asserted`]).
+    fn calls_asserted_member_chain(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        node.kind(ast) == SyntaxKind::CallExpression
+            && node.question_dot_token(ast).is_nil()
+            && matches!(self.parenthesized_member_chain(node, true), Some((_, true)))
     }
 
     /// The optional chain that ends at `top` (`end` [`ChainEnd::Value`]),
@@ -160,19 +237,24 @@ impl Lowerer<'_, '_> {
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let last = match end {
-            ChainEnd::Value => top,
+            ChainEnd::Value | ChainEnd::Asserted => top,
             ChainEnd::Delete => skip_parentheses(ast, top.expression(ast)),
         };
         // The steps, the first `?.`'s first. A chain nests as deep as the
         // parser allows: a loop. A call's `?.` of a member that ends a
         // chain of its own in parentheses (`(a?.b.m)?.()`) continues that
-        // chain ([`Self::parenthesized_member_chain`]).
+        // chain ([`Self::parenthesized_member_chain`]); a call of one under
+        // `!` (`(a?.b.m!)(…)`, the chain's end) asserts the chain's value
+        // ([`ChainEnd::Asserted`]).
+        let mut end = end;
         let mut steps = vec![last];
         let mut step = last;
         loop {
-            let next = self
-                .parenthesized_member_chain(step)
-                .unwrap_or(step.expression(ast));
+            let link = self.parenthesized_member_chain(step, step == top && end == ChainEnd::Value);
+            if let Some((_, true)) = link {
+                end = ChainEnd::Asserted;
+            }
+            let next = link.map_or(step.expression(ast), |(member, _)| member);
             if !is_optional_chain(ast, next) {
                 break;
             }
@@ -193,6 +275,8 @@ impl Lowerer<'_, '_> {
         self.chains.routed.remove(&top);
         self.chains.dispatched.remove(&top);
         for step in &steps {
+            self.chains.dispatched.remove(step);
+            self.chains.links.remove(step);
             self.chains.routed.remove(step);
             self.chains.types.remove(step);
             self.chains.declared.remove(step);
@@ -237,9 +321,37 @@ impl Lowerer<'_, '_> {
             } else {
                 value
             };
-            // An optional method of a class called (`c.m?.()` of an `m?()
-            // { … }`), which TypeScript types with `undefined`, is on the
-            // class's prototype, so the `?.` finds it: the plain call.
+            // (A call's callee under a `satisfies` or a cast to its own type
+            // around a step of this chain, `(x?.at satisfies unknown)?.(1)`,
+            // is read at that step's own type, which TypeScript's record of
+            // the wrapper widens by the chain's `undefined`, I-396: the
+            // wrapper is no node of the tree.)
+            let read_at = match step.kind(ast) {
+                SyntaxKind::CallExpression => self.wrapped_step(value, steps),
+                _ => value,
+            };
+            // A call of a member its receiver's values read as its
+            // property's value (`own_calls`: a class's optional method, which
+            // a write may replace by an own property, maybe `undefined`; a
+            // member some classes have as a method and other values not;
+            // I-375, I-387; through a cast whose call is the member's too):
+            // the call's dispatch tests the function it holds, and builds the
+            // rest of the chain where it calls one (I-394).
+            if step.kind(ast) == SyntaxKind::CallExpression
+                && let Some(member) = self.own_call_tested(step)?
+            {
+                let read = self.tested_type(member)?;
+                if self.checker.get_non_nullable_type(read) == read {
+                    continue;
+                }
+                self.chains.dispatched.insert(step);
+                if step != top {
+                    tested.push(Tested::Dispatched(step));
+                }
+                continue;
+            }
+            // A method of a class called (`c.m?.()` of an `m() { … }`) is on
+            // the class's prototype, so the `?.` finds it: the plain call.
             if step.kind(ast) == SyntaxKind::CallExpression && self.is_class_method(value) {
                 continue;
             }
@@ -248,6 +360,12 @@ impl Lowerer<'_, '_> {
             // whose own read holds no `undefined` (a primitive's method
             // through a cast to `F | undefined`, I-395), the `?.` tests
             // nothing a value the member reads may be.
+            // One whose own read may be `undefined` (an interface's optional
+            // method, `(a.m as F | undefined)?.(3)`, I-415) is tested as the
+            // member's `?.` is (`a.m?.(3)`): the member's value held, and
+            // called through the cast's view (`lower_call`'s held callee).
+            let mut value = value;
+            let mut read_at = read_at;
             if step.kind(ast) == SyntaxKind::CallExpression
                 && let Some(member) = self.viewed_cast_member(value)
             {
@@ -259,28 +377,42 @@ impl Lowerer<'_, '_> {
                 if self.checker.get_non_nullable_type(own) == own {
                     continue;
                 }
+                // (Under a `!` inside the cast, `(d.m! as F)?.()`, the `!`
+                // asserts the member's value, which the `?.` then finds:
+                // the cast's call tests nothing, read at the cast's type.)
+                if !self.cast_asserts_member(value) {
+                    value = member;
+                    read_at = member;
+                }
             }
-            // (One a write may replace, I-387.)
-            if step.kind(ast) == SyntaxKind::CallExpression
-                && let Some(stop) = self.refuse_replaceable_method(value)
-            {
-                return Err(stop);
-            }
-            let read = self.tested_type(value)?;
+            let read = self.tested_type(read_at)?;
             if self.checker.get_non_nullable_type(read) == read {
                 continue;
             }
-            // A call that ends the chain, of a member some values of the
-            // receiver have as a method and others hold in a field that may
-            // hold no function (`h.at?.(1)` of an `h: { at?: F }`, which a
-            // string is a value of, D-234): no value holds the method as a
-            // function to test, so the call's dispatch tests the field where
-            // its group reads it (I-349).
-            if step == top && self.dispatches_optional_call(step, &tested)? {
+            // A call of a member some values of the receiver have as a
+            // method and others hold in a field that may hold no function
+            // (`h.at?.(1)` of an `h: { at?: F }`, which a string is a value
+            // of, D-234): no value holds the method as a function to test,
+            // so the call's dispatch tests the field where its group reads it
+            // (I-349), and builds the rest of the chain where it calls one
+            // (I-394).
+            let values: Vec<Node> = tested
+                .iter()
+                .filter_map(|tested| match tested {
+                    Tested::Value(value) => Some(*value),
+                    Tested::Dispatched(_) => None,
+                })
+                .collect();
+            if step.kind(ast) == SyntaxKind::CallExpression
+                && self.dispatches_optional_call(step, &values)?
+            {
                 self.chains.dispatched.insert(step);
+                if step != top {
+                    tested.push(Tested::Dispatched(step));
+                }
                 continue;
             }
-            tested.push(value);
+            tested.push(Tested::Value(value));
         }
         if tested.is_empty() {
             // No `?.` tests a value, so TypeScript widens no step by the
@@ -309,14 +441,24 @@ impl Lowerer<'_, '_> {
         &mut self,
         top: Node,
         end: ChainEnd,
-        tested: &[Node],
+        tested: &[Tested],
     ) -> Step<(TypedExprKind, Type)> {
-        // (The first value's receiver is held with it, below.)
+        // A dispatched call the chain goes on after: its dispatch, which
+        // builds the rest (I-394).
+        if let Some((&Tested::Dispatched(call), tail)) = tested.split_first() {
+            return self.dispatched_link(top, end, call, tail);
+        }
+        // (The first value's receiver is held with it, below; a dispatched
+        // call is held inside the rest of the `?.` before it, as the chain
+        // from a call's `?.` that passes a receiver is.)
         let split = tested
             .iter()
             .enumerate()
             .skip(1)
-            .find(|(_, value)| self.call_receiver(**value).is_some())
+            .find(|(_, tested)| match tested {
+                Tested::Value(value) => self.call_receiver(*value).is_some(),
+                Tested::Dispatched(_) => true,
+            })
             .map(|(at, _)| at);
         let (head, tail) = match split {
             Some(at) => (
@@ -325,8 +467,15 @@ impl Lowerer<'_, '_> {
             ),
             None => (tested, &[][..]),
         };
+        let head: Vec<Node> = head
+            .iter()
+            .filter_map(|tested| match tested {
+                Tested::Value(value) => Some(*value),
+                Tested::Dispatched(_) => None,
+            })
+            .collect();
         // A defence: `tested` is not empty (`chain_in`), and a split is
-        // after its first value.
+        // after its first value, the dispatched calls taken above.
         let (Some(&first), Some(&last_tested)) = (head.first(), head.last()) else {
             return Err(self.refuse_kind(top));
         };
@@ -339,6 +488,7 @@ impl Lowerer<'_, '_> {
         // is held first, and the member read off the held value
         // ([`Self::call_receiver`]).
         let receiver_node = self.call_receiver(first);
+        let head = head.as_slice();
         // The value the first `?.` tests sits below every held form (the
         // receiver it reads off beside it).
         let (mut value, mut receiver) = self.descend(top, levels.saturating_sub(1), |lowerer| {
@@ -373,7 +523,7 @@ impl Lowerer<'_, '_> {
             return self.absent_chain(top, end, value);
         }
         let ty = match end {
-            ChainEnd::Value => {
+            ChainEnd::Value | ChainEnd::Asserted => {
                 let recorded = self.raw_type(top)?;
                 self.lower_type_at(recorded, top)?
             }
@@ -392,6 +542,110 @@ impl Lowerer<'_, '_> {
             let span = lowerer.span(top)?;
             Ok((lowerer.push_expr(kind, span, ty.clone())?, ty))
         })
+    }
+
+    /// The dispatched call `call` of a chain ending at `top` that the chain
+    /// goes on after (I-394), at the current level: the call's dispatch,
+    /// whose branch that calls a function holds the call's value and builds
+    /// the rest of the chain, whose `?.`s test `tail`, on it
+    /// ([`Self::continue_after_call`]); where no group holds a function the
+    /// dispatch gives `undefined`, as JavaScript skips the rest of the
+    /// chain. The dispatch is of the chain's type.
+    fn dispatched_link(
+        &mut self,
+        top: Node,
+        end: ChainEnd,
+        call: Node,
+        tail: &[Tested],
+    ) -> Step<(TypedExprKind, Type)> {
+        let ty = match end {
+            ChainEnd::Value | ChainEnd::Asserted => {
+                let recorded = self.raw_type(top)?;
+                self.lower_type_at(recorded, top)?
+            }
+            ChainEnd::Delete => Type::Boolean,
+        };
+        self.chains.links.insert(
+            call,
+            Link {
+                top,
+                end,
+                tail: tail.to_vec(),
+                ty,
+            },
+        );
+        let lowered = self.lower_chain_step(call);
+        let left = self.chains.links.remove(&call);
+        let lowered = lowered?;
+        // A defence: a dispatched call's route is its dispatch, which takes
+        // the rest.
+        if left.is_some() {
+            return Err(self.refuse_kind(call));
+        }
+        Ok(lowered)
+    }
+
+    /// The rest of the chain after the dispatched call `call` (`link`), in
+    /// its dispatch's branch that calls a function, at the current level:
+    /// the call's value `value` (of its type `call_ty`) held after `stmts`
+    /// (`#called_n`), then the rest, which reads it as it is where its route
+    /// reads `call` (a level below), as a chain's held value is read: the
+    /// rest's value and type.
+    pub(super) fn continue_after_call(
+        &mut self,
+        call: Node,
+        (value, call_ty): (ExprId, &Type),
+        stmts: &mut Vec<StmtId>,
+        link: Link,
+    ) -> Step<(ExprId, Type)> {
+        let span = self.span(call)?;
+        let name = self.temporary(CALLED_TEMPORARY, span);
+        stmts.push(self.push_stmt(
+            TypedStmtKind::Const {
+                name: name.clone(),
+                ty: call_ty.clone(),
+                value,
+                doc: None,
+            },
+            span,
+        )?);
+        let scope = self.current_scope();
+        self.chains.holes.push(Hole {
+            node: call,
+            temporary: Temporary {
+                name,
+                ty: call_ty.clone(),
+            },
+            scope,
+            view: call_ty.clone(),
+            reads: 0,
+            receiver: None,
+            plain: true,
+        });
+        let Link { top, end, tail, .. } = link;
+        let built = if tail.is_empty() {
+            self.lower_chain_end_value(top, end)
+        } else {
+            self.enter(top).and_then(|()| {
+                let nested = self.segments(top, end, &tail);
+                self.leave();
+                let (kind, ty) = nested?;
+                Ok((self.push_expr(kind, span, ty.clone())?, ty))
+            })
+        };
+        let hole = self.chains.holes.pop();
+        let rest = built?;
+        // (Read once, as a held value is; one never read is a placeholder's,
+        // an error inside the rest covering it: `with_hole`.)
+        let reads = hole.map_or(0, |hole| hole.reads);
+        if reads == 0 && self.covering().is_within(self.span(top)?) {
+            return Err(Stop::Covered);
+        }
+        // A defence: no route reads it twice, nor never with no error.
+        if reads != 1 {
+            return Err(self.refuse_kind(call));
+        }
+        Ok(rest)
     }
 
     /// The value `first` a chain's first `?.` tests, at the current level:
@@ -449,13 +703,19 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let mut written = first;
         // Up the parentheses and instantiation expressions around it
-        // (`(o.f<number>)?.(4)`, which JavaScript calls as `(o.f)?.(4)`):
-        // bounded by the source's size.
+        // (`(o.f<number>)?.(4)`, which JavaScript calls as `(o.f)?.(4)`),
+        // and the casts of a member a call through them tests (`(a.m as F |
+        // undefined)?.(3)`, I-415, `chain_in`): bounded by the source's size.
         loop {
             let parent = written.parent(ast);
             match parent.kind(ast) {
                 SyntaxKind::ParenthesizedExpression => written = parent,
-                SyntaxKind::ExpressionWithTypeArguments if parent.expression(ast) == written => {
+                SyntaxKind::ExpressionWithTypeArguments
+                | SyntaxKind::AsExpression
+                | SyntaxKind::TypeAssertionExpression
+                | SyntaxKind::SatisfiesExpression
+                    if parent.expression(ast) == written =>
+                {
                     written = parent;
                 }
                 _ => break,
@@ -539,17 +799,27 @@ impl Lowerer<'_, '_> {
 
     /// The member that ends a chain of its own in parentheses, called by
     /// the `?.` of `step` (`(a?.b.m)?.()`, I-346; under a `satisfies` or a
-    /// cast to its own type too, which the call's route steps through):
-    /// JavaScript's parentheses keep the reference, so the call passes the
-    /// member's receiver as `this`, and where the inner chain finds no
-    /// value its `undefined` makes the call's `?.` give `undefined` too, as
+    /// cast, which the call's route steps through, too): JavaScript's
+    /// parentheses keep the reference, so the call passes the member's
+    /// receiver as `this`, and where the inner chain finds no value its
+    /// `undefined` makes the call's `?.` give `undefined` too, as
     /// `a?.b.m?.()` does. The call's chain continues the inner one, whose
     /// steps and held values it routes, so that the call reads the
-    /// receiver the chain holds for it ([`Self::call_receiver`]). `None`
-    /// for any other step.
-    fn parenthesized_member_chain(&mut self, step: Node) -> Option<Node> {
+    /// receiver the chain holds for it ([`Self::call_receiver`]). Where
+    /// `asserting` (the chain's end), the member under `!` too, whose
+    /// call, `?.` or plain (`(a?.b.m!)(…)`), continues the chain the same
+    /// way, its member read as the call's property read, and where the
+    /// inner chain finds no value the `!` throws (O-42, I-396): the member
+    /// and `true` then ([`ChainEnd::Asserted`]). A `satisfies` or a cast to
+    /// its own type is no node of the tree: the call's `?.` tests the
+    /// member's own read, at its step's type (`wrapped_step`), not
+    /// TypeScript's record of the wrapper, which the inner chain's
+    /// `undefined` widens. `None` for any other step.
+    fn parenthesized_member_chain(&mut self, step: Node, asserting: bool) -> Option<(Node, bool)> {
         let ast = self.ast;
-        if step.kind(ast) != SyntaxKind::CallExpression || step.question_dot_token(ast).is_nil() {
+        if step.kind(ast) != SyntaxKind::CallExpression
+            || (step.question_dot_token(ast).is_nil() && !asserting)
+        {
             return None;
         }
         let callee = step.expression(ast);
@@ -557,11 +827,22 @@ impl Lowerer<'_, '_> {
             return None;
         }
         let mut member = skip_parentheses(ast, callee);
-        let mut transparent = false;
+        let mut asserted = false;
         // Down the source: bounded by its size.
-        while let Some(operand) = self.callee_wrapper_operand(member) {
-            transparent = transparent || self.transparent_operand(member).is_some();
-            member = skip_parentheses(ast, operand);
+        loop {
+            if let Some(operand) = self.callee_wrapper_operand(member) {
+                member = skip_parentheses(ast, operand);
+                continue;
+            }
+            if asserting
+                && member.kind(ast) == SyntaxKind::NonNullExpression
+                && !is_optional_chain(ast, member)
+            {
+                asserted = true;
+                member = skip_parentheses(ast, member.expression(ast));
+                continue;
+            }
+            break;
         }
         if !matches!(
             member.kind(ast),
@@ -570,19 +851,12 @@ impl Lowerer<'_, '_> {
         {
             return None;
         }
-        // A `satisfies` or a cast to its own type is no node of the tree:
-        // the call's `?.` tests the member's own read, which TypeScript's
-        // record of the wrapper widens by the inner chain's `undefined`;
-        // where that read holds no `undefined` of its own (a member that is
-        // not optional) the two differ, and the inner chain stays its own
-        // (no receiver held, I-396).
-        if transparent {
-            let own = self.unnarrowed_step_type(member).ok().flatten()?;
-            if !self.checker.maybe_type_of_kind(own, TypeFlags::UNDEFINED) {
-                return None;
-            }
+        // (A plain call of a chain of no `!`, `(a?.b.m)(…)`, is the pin's
+        // TS2722 error: no chain of its own.)
+        if step.question_dot_token(ast).is_nil() && !asserted {
+            return None;
         }
-        Some(member)
+        Some((member, asserted))
     }
 
     /// The operand of `node` where it wraps a call's callee as JavaScript
@@ -748,6 +1022,7 @@ impl Lowerer<'_, '_> {
             view,
             reads: 0,
             receiver,
+            plain: false,
         });
         let built = rest(self);
         let hole = self.chains.holes.pop();
@@ -796,6 +1071,14 @@ impl Lowerer<'_, '_> {
         hole.reads = hole.reads.saturating_add(1);
         let temporary = hole.temporary.clone();
         let view = hole.view.clone();
+        if hole.plain {
+            return Some(self.span(node).and_then(|span| {
+                self.enter(node)?;
+                let read = self.read_temporary(span, &temporary);
+                self.leave();
+                Ok((read?, temporary.ty))
+            }));
+        }
         let path = ReferencePath::root(BindingId::Local {
             name: temporary.name.name.clone(),
             decl_scope: hole.scope,
@@ -958,6 +1241,24 @@ impl Lowerer<'_, '_> {
         let (absent, ty) = match end {
             ChainEnd::Value => (TypedExprKind::Undefined, Type::Undefined),
             ChainEnd::Delete => (TypedExprKind::Boolean(true), Type::Boolean),
+            // The `!` of the chain's `undefined`, which throws (O-42), of
+            // the call's type. (Reached under a suppression directive alone:
+            // the `!` of a value only ever nullish is `never`, whose call is
+            // the pin's TS2349, of the type `any`, which row `any-ban`
+            // refuses, PRF-002.)
+            ChainEnd::Asserted => {
+                let recorded = self.raw_type(top)?;
+                let ty = self.lower_type_at(recorded, top)?;
+                let result =
+                    self.below(top, 1, |lowerer| lowerer.asserted_absent(top, span, &ty))?;
+                return Ok((
+                    TypedExprKind::EffectThen {
+                        effect: value,
+                        result,
+                    },
+                    ty,
+                ));
+            }
         };
         // A defence: TypeScript types such a chain as that value alone.
         if end == ChainEnd::Value {
@@ -1124,6 +1425,24 @@ impl Lowerer<'_, '_> {
         )
     }
 
+    /// The value of the chain of type `ty` that ends in `end` where a
+    /// dispatched call's `?.` finds no function, at the current level
+    /// (`dispatch`'s `optional_call`, a chain's [`Link`]): `undefined`,
+    /// `true` for a `delete`, the `!` of `undefined` for an asserted chain.
+    pub(super) fn chain_absent(
+        &mut self,
+        node: Node,
+        span: Span,
+        ty: &Type,
+        end: ChainEnd,
+    ) -> Step<ExprId> {
+        match end {
+            ChainEnd::Value => self.push_expr(TypedExprKind::Undefined, span, Type::Undefined),
+            ChainEnd::Delete => self.push_expr(TypedExprKind::Boolean(true), span, Type::Boolean),
+            ChainEnd::Asserted => self.asserted_absent(node, span, ty),
+        }
+    }
+
     /// The value of the chain of type `ty` where a `?.` found no value, a
     /// level below the current one: `undefined`, or `true` for a `delete`
     /// (`end`'s; an inner held form of a `delete`'s chain is a value).
@@ -1133,6 +1452,7 @@ impl Lowerer<'_, '_> {
             ChainEnd::Delete if *ty == Type::Boolean => {
                 self.push_expr(TypedExprKind::Boolean(true), span, Type::Boolean)
             }
+            ChainEnd::Asserted => self.asserted_absent(node, span, ty),
             _ if holds_undefined(ty) => {
                 self.push_expr(TypedExprKind::Undefined, span, Type::Undefined)
             }
@@ -1148,8 +1468,77 @@ impl Lowerer<'_, '_> {
     /// the current level.
     fn lower_chain_end(&mut self, top: Node, end: ChainEnd) -> Step<(TypedExprKind, Type)> {
         match end {
-            ChainEnd::Value => self.lower_chain_step(top),
+            ChainEnd::Value | ChainEnd::Asserted => self.lower_chain_step(top),
             ChainEnd::Delete => self.lower_delete(top),
+        }
+    }
+
+    /// What an asserted chain gives where a `?.` found no value
+    /// ([`ChainEnd::Asserted`]), at the current level, of the call's type
+    /// `ty`: the `!` of the chain's `undefined`, which throws JavaScript's
+    /// `TypeError` (O-42), `undefined` held at `ty` or `undefined` so that
+    /// the assertion is of a value of the call's type: `NonNullAssert {
+    /// Sequence { const #absent_n: T | undefined = undefined } #absent_n }`,
+    /// the sequence a level below, its declaration's value and read two.
+    fn asserted_absent(&mut self, node: Node, span: Span, ty: &Type) -> Step<ExprId> {
+        let held_ty = Type::union(vec![ty.clone(), Type::Undefined]);
+        self.enter(node)?;
+        let held = self.enter(node).and_then(|()| {
+            let built = self
+                .push_expr(TypedExprKind::Undefined, span, Type::Undefined)
+                .and_then(|undefined| {
+                    let name = self.temporary(ABSENT_TEMPORARY, span);
+                    let stmt = self.push_stmt(
+                        TypedStmtKind::Const {
+                            name: name.clone(),
+                            ty: held_ty.clone(),
+                            value: undefined,
+                            doc: None,
+                        },
+                        span,
+                    )?;
+                    let read = self.read_temporary(
+                        span,
+                        &Temporary {
+                            name,
+                            ty: held_ty.clone(),
+                        },
+                    )?;
+                    Ok((stmt, read))
+                });
+            self.leave();
+            let (stmt, read) = built?;
+            self.push_expr(
+                TypedExprKind::Sequence {
+                    stmts: vec![stmt],
+                    result: read,
+                },
+                span,
+                held_ty.clone(),
+            )
+        });
+        self.leave();
+        self.push_expr(
+            TypedExprKind::NonNullAssert { value: held? },
+            span,
+            ty.clone(),
+        )
+    }
+
+    /// The step of `steps` the call's callee `value` wraps in `satisfies`
+    /// and casts to its own type (and parentheses), which name what their
+    /// operand names; `value` itself where it wraps none. Down the source:
+    /// bounded by its size.
+    fn wrapped_step(&mut self, value: Node, steps: &[Node]) -> Node {
+        let ast = self.ast;
+        let mut inner = value;
+        while let Some(operand) = self.transparent_operand(inner) {
+            inner = skip_parentheses(ast, operand);
+        }
+        if inner != value && steps.contains(&inner) {
+            inner
+        } else {
+            value
         }
     }
 

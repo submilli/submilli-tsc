@@ -125,6 +125,7 @@ mod named;
 mod narrowed_this;
 mod narrowing;
 mod operators;
+mod own_calls;
 mod parameters;
 mod pattern_reads;
 mod pattern_rests;

@@ -382,11 +382,6 @@ pub(super) struct Lowerer<'l, 'a> {
     /// first time a class is built (`static_shadows`): each is held in a
     /// static field of its own.
     pub(super) written_static_methods: Option<rustc_hash::FxHashSet<Node>>,
-    /// The names of the properties a write of the script may name, found
-    /// by the same walk the first time it is asked (`static_shadows`'
-    /// `is_written_member_name`): an instance's optional method of one of
-    /// them may hold `undefined` (CD-022 (2)).
-    pub(super) written_member_names: Option<super::static_shadows::WrittenNames>,
     /// The classes of the script that extend each class, by its mangled
     /// name, as `receivers` asks of a static's `this`, found once each.
     pub(super) script_subclasses: FxHashMap<MangledName, Vec<&'l submilli_front_end::TypeSymbol>>,
@@ -840,7 +835,6 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             in_constructor: false,
             class_this_types: FxHashMap::default(),
             written_static_methods: None,
-            written_member_names: None,
             script_subclasses: FxHashMap::default(),
             static_methods_reading_this: FxHashMap::default(),
             copied_declarations: FxHashSet::default(),
@@ -1887,6 +1881,19 @@ impl Lowerer<'_, '_> {
         Ok(())
     }
 
+    /// How many refusals have been reported ([`Self::take_back_refusals`]'s
+    /// mark).
+    pub(super) fn refusal_mark(&self) -> usize {
+        self.refusals.len()
+    }
+
+    /// Takes back the refusals reported since `mark`, the errors of a walk
+    /// made to answer a question (`own_calls`), which the route's own walk
+    /// reports where it is taken.
+    pub(super) fn take_back_refusals(&mut self, mark: usize) {
+        self.refusals.truncate(mark);
+    }
+
     /// How much the side tables keyed by span were given so far: where a
     /// walk that a placeholder may replace starts.
     pub(super) fn kept_mark(&self) -> usize {
@@ -2179,8 +2186,12 @@ impl Lowerer<'_, '_> {
         if let Some(declared) = self.chains.step_declared(node) {
             facts.declared = Some(declared);
         }
-        // A call through a cast lowered as the member's own call (I-340).
-        if let Some(view) = self.cast_calls.get(&node) {
+        // A call through a cast lowered as the member's own call (I-340),
+        // while it is (not where the rest of its chain reads its held
+        // value, a chain's hole, I-394).
+        if let Some(view) = self.cast_calls.get(&node)
+            && !self.is_chain_hole(node)
+        {
             facts.signature = Some(view.signature);
             facts.ty = view.ret;
         }

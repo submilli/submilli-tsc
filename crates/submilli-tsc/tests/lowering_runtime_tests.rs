@@ -2153,3 +2153,42 @@ fn a_script_with_an_error_builds_its_runtime_tests_and_meets_their_limit() {
         "{failed:#?}"
     );
 }
+
+/// `@acme/kit` with a class of a method `m` and a value of it (INT-084).
+fn methods_class() -> PackageDeclaration {
+    let mut declaration = PackageDeclaration::with_package(KIT);
+    let (name, mut symbol) = class("Tooled", Vec::new(), Vec::new(), None);
+    if let TypeKind::Class { methods, .. } = &mut symbol.kind {
+        methods.insert("m".to_string(), method(Vec::new(), Type::Number));
+    }
+    declaration.types.extend([(name, symbol)]);
+    declaration
+        .values
+        .extend([constant("tooled", class_ref("Tooled", Vec::new()))]);
+    declaration
+}
+
+#[test]
+fn a_packages_class_method_beside_other_values_through_question_dot_is_refused_with_its_owner() {
+    // `own_calls` reads the property of the script's classes (I-375); a
+    // package's class, whose prototype no parity run reaches, keeps the
+    // refusal, owned by INT-085 (I-437).
+    let source = format!(
+        "{IMPORT}type B = {{ m?: () => number }};\nfunction f(u: kit.Tooled | B): number {{\n  return u.m?.() ?? 9;\n}}\n"
+    );
+    let (_, diagnostics) = inferred_with(&source, &[methods_class()]);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert_eq!(
+        diagnostics[0].message,
+        "this compiler cannot lower the method `u.m` of a value whose classes do not all have it as a method, called through `?.` or `!` to the runtime's typed AST yet"
+    );
+    assert!(
+        diagnostics[0].notes[0].1.contains("(owner INT-085)"),
+        "{diagnostics:#?}"
+    );
+    // Its plain call is the dispatch by class (the guard's other edge).
+    let source = format!(
+        "{IMPORT}type B = {{ m: () => number }};\nfunction f(u: kit.Tooled | B): number {{\n  return u.m();\n}}\n"
+    );
+    lowered_with(&source, &[methods_class()]);
+}

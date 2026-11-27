@@ -361,7 +361,7 @@ fn an_optional_field_implements_an_abstract_member() {
 /// (CD-021 (c), EXT-001), a bodyless optional method over a base's
 /// optional method (I-386, EXT-001), an optional method a write may
 /// replace called through `?.` or `!` (I-387, INT-084).
-const REFUSED: [(&str, &str, &str); 28] = [
+const REFUSED: [(&str, &str, &str); 20] = [
     (
         // A bodyless optional method over an abstract method (the pin's
         // TS2416, PRF-002): its own refusal, not the abstract member's.
@@ -402,35 +402,6 @@ const REFUSED: [(&str, &str, &str); 28] = [
         "the field `m` of the class `C` over the abstract method `m` of `S`",
     ),
     (
-        // Through a union whose class's optional method a write replaces.
-        "class A {\n  m?(): number {\n    return 1;\n  }\n  a = 0;\n}\nclass B {\n  m?(): number {\n    return 2;\n  }\n  b = 0;\n}\nfunction clear(a: A): void {\n  a.m = undefined;\n}\nfunction f(u: A | B): number {\n  return u.m?.() ?? 9;\n}\nfunction main(): number { return 0; }",
-        "u.m",
-        "the optional method `u.m`, which a write of the script may replace, called through `?.` or `!`",
-    ),
-    (
-        "class A {\n  m?(): number {\n    return 1;\n  }\n  a = 0;\n}\nclass B {\n  m?(): number {\n    return 2;\n  }\n  b = 0;\n}\nfunction clear(a: A): void {\n  a.m = undefined;\n}\nfunction f(u: A | B): number {\n  return u.m!();\n}\nfunction main(): number { return 0; }",
-        "u.m",
-        "the optional method `u.m`, which a write of the script may replace, called through `?.` or `!`",
-    ),
-    (
-        // A number-like key names a numeric name: a method of one.
-        "class C {\n  0?(): number {\n    return 1;\n  }\n}\nfunction put(xs: number[], i: number): void {\n  xs[i] = 1;\n}\nfunction main(): number {\n  return new C()[0]?.() ?? 9;\n}",
-        "new C()[0]",
-        "the optional method `new C()[0]`, which a write of the script may replace, called through `?.` or `!`",
-    ),
-    (
-        // A subclass's field over the optional method: its own property,
-        // which may be `undefined` (CD-022 (1)).
-        "class B {\n  m?(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  override m?: () => number;\n}\nfunction main(): number {\n  const b: B = new D();\n  return b.m?.() ?? 9;\n}",
-        "b.m",
-        "the optional method `b.m`, which a write of the script may replace, called through `?.` or `!`",
-    ),
-    (
-        "class B {\n  m?(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  constructor(public override m: (() => number) | undefined) {\n    super();\n  }\n}\nfunction main(): number {\n  const b: B = new D(undefined);\n  return b.m?.() ?? 9;\n}",
-        "b.m",
-        "the optional method `b.m`, which a write of the script may replace, called through `?.` or `!`",
-    ),
-    (
         // `toString` through `super` in a static member is the base's
         // constructor's (CD-021 (c) is of an instance).
         "class E extends Error {\n  static s(): string {\n    return super.toString();\n  }\n}\nfunction main(): number { return 0; }",
@@ -453,22 +424,6 @@ const REFUSED: [(&str, &str, &str); 28] = [
         "class B {\n  x = 1;\n}\nclass D extends B {\n  q(): number {\n    // @ts-ignore\n    return super.x;\n  }\n}\nfunction main(): number { return 0; }",
         "super.x",
         "the member `super.x` of a base read through `super`",
-    ),
-    (
-        // A write by a key of no literals may name any property.
-        "class C {\n  m?(): number {\n    return 1;\n  }\n}\nfunction put(r: Record<string, number>, k: string): void {\n  r[k] = 1;\n}\nfunction main(): number {\n  return new C().m?.() ?? 9;\n}",
-        "new C().m",
-        "the optional method `new C().m`, which a write of the script may replace, called through `?.` or `!`",
-    ),
-    (
-        "class C {\n  m?(): number {\n    return 1;\n  }\n}\nfunction clear(c: C): void {\n  c.m = undefined;\n}\nfunction main(): number {\n  const c = new C();\n  clear(c);\n  return c.m?.() ?? 9;\n}",
-        "c.m",
-        "the optional method `c.m`, which a write of the script may replace, called through `?.` or `!`",
-    ),
-    (
-        "class C {\n  m?(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  const c = new C();\n  const i: { m?: () => number } = c;\n  i[\"m\"] = undefined;\n  return c.m!();\n}",
-        "c.m",
-        "the optional method `c.m`, which a write of the script may replace, called through `?.` or `!`",
     ),
     (
         "class A {\n  m?(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  m?(): number;\n}\nfunction main(): number { return 0; }",
@@ -586,10 +541,13 @@ fn a_long_chain_of_overrides_lowers_in_bounded_time() {
 }
 
 #[test]
-fn an_optional_method_no_write_may_replace_is_called_as_the_prototype_s() {
-    // (The prototype has it, so `?.` and `!` find it: the plain call, as
-    // before INT-070; a write of another name replaces nothing.)
-    // (Nor a number-like key, which names numeric names alone, I-387.)
+fn an_optional_method_is_read_as_its_property_whatever_the_script_writes() {
+    // Through `?.` or `!`, the property's value, which a write of the
+    // script or of the library (`Object.assign`, I-347) may have replaced
+    // (`own_calls`, I-387, INT-084): no walk of the script's writes decides
+    // it, so a write of another name, a number-like key, a static field of
+    // the name, a constructor's plain parameter or a field of a class that
+    // extends none change nothing.
     let typed_ast = lowered(
         "class C {\n  m?(): number {\n    return 1;\n  }\n  n = 0;\n}\nfunction main(): number {\n  const c = new C();\n  c.n = 2;\n  const xs: number[] = [0];\n  for (let i = 0; i < xs.length; i++) {\n    xs[i] = i;\n  }\n  return (c.m?.() ?? 9) + c.m!();\n}\n",
     );
@@ -597,10 +555,11 @@ fn an_optional_method_no_write_may_replace_is_called_as_the_prototype_s() {
         .into_iter()
         .filter(|e| matches!(e.kind, TypedExprKind::MethodCall { .. }))
         .count();
-    assert_eq!(calls, 2);
-    // Nor a static field of the name, a constructor's plain parameter of
-    // it, or a field of it of a class that extends none (no prototype's
-    // method under it).
+    let reads = exprs(&typed_ast)
+        .into_iter()
+        .filter(|e| matches!(&e.kind, TypedExprKind::FieldAccess { name, .. } if name.name == "m"))
+        .count();
+    assert_eq!((calls, reads), (0, 2));
     for others in [
         "class D extends C {\n  static m = 5;\n}",
         "class D extends C {\n  constructor(m: number) {\n    super();\n  }\n}",
@@ -611,14 +570,13 @@ fn an_optional_method_no_write_may_replace_is_called_as_the_prototype_s() {
         );
         let typed_ast = lowered(&source);
         assert!(
-            exprs(&typed_ast)
-                .into_iter()
-                .any(|e| matches!(e.kind, TypedExprKind::MethodCall { .. })),
+            exprs(&typed_ast).into_iter().any(
+                |e| matches!(&e.kind, TypedExprKind::FieldAccess { name, .. } if name.name == "m")
+            ),
             "{source}"
         );
     }
 }
-
 #[test]
 fn a_member_of_every_object_written_through_super_is_the_instance_s_own() {
     // `super.toString = f`: `[[Set]]` from the base's prototype finds

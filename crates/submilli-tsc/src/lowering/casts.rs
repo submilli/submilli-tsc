@@ -431,11 +431,16 @@ impl Lowerer<'_, '_> {
         // member, which the call reads as a value) is called as the call of
         // the asserted member is (`o.m!(…)`, I-395): through the `!`s
         // around the access.
-        let operand = if asserted
-            && !(self.is_class_method(access)
-                || self.names_interface_method(access)
-                || self.groups_call_methods(access))
-        {
+        // (A class's optional method its call reads as its property's
+        // value, which a write may have made `undefined` (`own_calls`,
+        // I-387), is no method the `!` proves present: through the `!`s.)
+        // (A failure of the question, `Err`, is the route's walk's again,
+        // which raises it: no method proven present, the `!` kept.)
+        let present_method = (self.is_class_method(access)
+            && matches!(self.reads_own_property(access), Ok(false)))
+            || self.names_interface_method(access)
+            || self.groups_call_methods(access);
+        let operand = if asserted && !present_method {
             self.asserted_access(access)
         } else {
             access
@@ -492,6 +497,14 @@ impl Lowerer<'_, '_> {
             signature,
             ret,
         }))
+    }
+
+    /// Whether a `!` stands between the cast `node` and the member access
+    /// its call calls (`(d.m! as F)?.()`), which asserts the member's value
+    /// present (O-42).
+    pub(super) fn cast_asserts_member(&self, node: Node) -> bool {
+        self.cast_callee_access(node)
+            .is_some_and(|(_, asserted)| asserted)
     }
 
     /// The member access a call through the cast `node` calls, where the

@@ -1662,10 +1662,23 @@ impl Lowerer<'_, '_> {
         // (`chains`' `call_receiver`; CD-020 (b)).
         // (The chain holds the callee as written, `(o.m satisfies F)?.()`.)
         // (Under an instantiation expression, its expression, I-395.)
+        // (Of a member under a cast whose call is the member's, the member,
+        // which the chain tests and holds: `(a.m as F | undefined)?.(3)`,
+        // I-415.)
         let held = super::chains::skip_instantiations(ast, written);
+        let held = if self.is_chain_hole(held) || !self.is_chain_hole(callee) {
+            held
+        } else {
+            callee
+        };
         if node.question_dot_token(ast).is_some() && self.is_chain_hole(held) {
             let receiver = self.chain_hole_receiver(held);
             return self.lower_value_call_passing(node, held, receiver.as_ref());
+        }
+        // A member its receiver's values read as its property's value,
+        // called through `?.` or `!` (`own_calls`, I-375, I-387).
+        if let Some(member) = self.own_call_member(node, callee)? {
+            return self.lower_own_property_call(node, member);
         }
         // `super(…)` and a member called through `super` (`inheritance`).
         if callee.kind(ast) == SyntaxKind::SuperKeyword {
@@ -1746,10 +1759,6 @@ impl Lowerer<'_, '_> {
                     } else {
                         self.lower_member_call(node, member)
                     };
-                }
-                // (A class's optional method a write may replace, I-387.)
-                if named && let Some(stop) = self.refuse_replaceable_method(member) {
-                    return Err(stop);
                 }
                 return self.lower_value_call(node, callee);
             }

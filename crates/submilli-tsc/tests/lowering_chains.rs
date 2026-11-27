@@ -690,7 +690,8 @@ fn a_call_question_dot_of_a_member_ending_a_chain_in_parentheses_passes_its_rece
     }
     // A member that is not optional under a `satisfies`, a cast to its own
     // type or `<T>`: its own read holds no `undefined`, which TypeScript's
-    // record of the wrapper does, so the inner chain stays its own (I-396).
+    // record of the wrapper does; the call continues the inner chain, its
+    // `?.` testing the member's own read (I-396, INT-084).
     for callee in [
         "(x?.at satisfies unknown)",
         "(x?.at as F | undefined)",
@@ -707,8 +708,10 @@ fn a_call_question_dot_of_a_member_ending_a_chain_in_parentheses_passes_its_rece
 
 #[test]
 fn a_call_question_dot_of_no_member_or_a_named_one_holds_no_receiver() {
-    // A value (no member), a class's optional method (the plain call), a
-    // class's static field (the class has no value): no receiver held. (A
+    // A value (no member), a class's optional method (its property read by
+    // the call's dispatch, which holds the receiver itself, `own_calls`), a
+    // class's static field (the class has no value): no chain's receiver
+    // held. (A
     // namespace's member: `lowering_global_scope`'s
     // `a_callers_methods_are_called_under_optional_chains`.)
     for source in [

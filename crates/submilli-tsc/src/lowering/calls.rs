@@ -317,8 +317,9 @@ impl<'l> Lowerer<'l, '_> {
                 || self.groups_call_methods(callee)
                 || self.groups_call_class_methods(callee)))
             // (A method some values have and a field others hold, which the
-            // dispatch holds by its name, I-211.)
+            // dispatch holds by its name, I-211; of classes too, I-375.)
             || self.groups_call_methods_and_fields(callee)
+            || self.groups_call_class_methods_and_fields(callee)
             || (self.named_receiver(left).is_some()
                 && (self.intrinsic(member).is_some()
                     || self

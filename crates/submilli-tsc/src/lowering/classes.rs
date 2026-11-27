@@ -48,9 +48,9 @@
 //! Since INT-070 (D-451): a method's name written on an instance, or a
 //! member every object has (`c.toString = f`, `e.toString = f` of an
 //! `Error`), is the instance's own property over the prototype's member,
-//! the `AssignField` of the name (CD-022 (2)); an optional method a write
-//! of the script may name is no longer called as the prototype's through
-//! `?.` or `!` (I-387).
+//! the `AssignField` of the name (CD-022 (2)); since INT-084 (D-502) an
+//! optional method called through `?.` or `!` is its property's value read
+//! off the instance (`own_calls`, I-387), which such a write may replace.
 //!
 //! Since INT-067 (D-428): an optional static method is a static method
 //! (a bodyless one a static field that holds `undefined`); a computed name
@@ -2634,10 +2634,11 @@ impl<'l> Lowerer<'l, '_> {
     /// Whether `node` reads a method of a class off an instance of it
     /// (`c.m`, `c["m"]`), which the class's prototype holds whatever its
     /// type says: one of a body (an optional method's of the script, `m?()
-    /// { … }`, whose type has `undefined`, where no write of the script may
-    /// name it: a write gives the instance an own property over it, which
-    /// may be `undefined`, CD-022 (2)); or a static method of a script's
-    /// class through its class. Not off a value of another type that names
+    /// { … }`, whose type has `undefined`: its call by name finds an own
+    /// property a write gave the instance first, CD-022 (1); its call
+    /// through `?.` or `!` reads the property's value, `own_calls`, I-387,
+    /// before this is asked); or a static method of a script's class
+    /// through its class. Not off a value of another type that names
     /// the method's declaration (`Partial<C>`'s `m`, which may be absent),
     /// nor a caller's optional method.
     pub(super) fn is_class_method(&mut self, node: Node) -> bool {
@@ -2668,8 +2669,8 @@ impl<'l> Lowerer<'l, '_> {
         {
             return true;
         }
-        let (name, sig) = match member.kind {
-            ClassMemberKind::Method(name, sig) => (name, sig),
+        let sig = match member.kind {
+            ClassMemberKind::Method(_, sig) => sig,
             // A static method of a script's class has a body (a bodyless
             // optional one is a static field): it is defined where the
             // class is, through the class or a subclass of it.
@@ -2694,38 +2695,8 @@ impl<'l> Lowerer<'l, '_> {
         // (Past a `?.` of the access itself, `w?.m?.()` of a `w: A |
         // undefined`, the receiver is no nullish value.)
         let tested = node.question_dot_token(ast).is_some();
-        (!sig.optional || (of_script && !self.is_written_member_name(name)))
+        (!sig.optional || of_script)
             && self.holds_instances_of(node.expression(ast), member.owner, tested)
-    }
-
-    /// The refusal of the call through `?.` or `!` of the member access
-    /// `node` where it reads an optional method of a class of the script
-    /// (`m?() { … }`) that a write of the script may name: the write gives
-    /// the instance an own property over the prototype's method, which may
-    /// be `undefined` (CD-022 (2)), so the call tests the property's value,
-    /// which no form of the contract reads off the instance with its
-    /// receiver (I-387, owner INT-084). `None` for any other access.
-    pub(super) fn refuse_replaceable_method(&mut self, node: Node) -> Option<Stop> {
-        let member = self
-            .expression_facts(node)
-            .and_then(|facts| facts.symbol)
-            .and_then(|symbol| self.class_member(symbol))?;
-        let ClassMemberKind::Method(name, sig) = member.kind else {
-            return None;
-        };
-        let of_script = self
-            .library
-            .script()
-            .and_then(|script| script.of_entry(member.owner))
-            .is_some();
-        if !sig.optional || !of_script || !self.is_written_member_name(name) {
-            return None;
-        }
-        let text = self.source_text(node);
-        let construct = format!(
-            "the optional method `{text}`, which a write of the script may replace, called through `?.` or `!`"
-        );
-        Some(self.refuse(node, &construct))
     }
 
     /// Whether every value of the receiver of the member access `node`
@@ -2771,7 +2742,7 @@ impl<'l> Lowerer<'l, '_> {
                 .script()
                 .and_then(|script| script.of_entry(member.owner))
                 .is_some();
-            if sig.optional && (!of_script || self.is_written_member_name(&name)) {
+            if sig.optional && !of_script {
                 return false;
             }
             if !classes.contains(&class.mangled_name) {

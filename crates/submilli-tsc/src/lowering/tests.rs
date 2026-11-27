@@ -11818,6 +11818,129 @@ fn an_optional_chains_held_form_is_valid_and_each_defect_found() {
     );
 }
 
+/// The asserted chain's absent value of `typed_ast` (`chains`'
+/// `asserted_absent`, I-396): the `!`, the sequence it asserts, the
+/// sequence's declaration and its read.
+fn asserted_absent_parts(typed_ast: &TypedAst) -> (ExprId, ExprId, StmtId, ExprId) {
+    let asserted = expression_ids(typed_ast, |e| {
+        matches!(&e.kind, TypedExprKind::NonNullAssert { value }
+            if matches!(&typed_ast.try_expr(*value).unwrap().kind,
+                TypedExprKind::Sequence { stmts, .. } if stmts.iter().any(|s|
+                    matches!(&typed_ast.try_stmt(*s).unwrap().kind,
+                        TypedStmtKind::Const { name, .. } if of_role(&name.name, "absent")))))
+    })[0];
+    let TypedExprKind::NonNullAssert { value } = typed_ast.try_expr(asserted).unwrap().kind else {
+        panic!("the assertion")
+    };
+    let TypedExprKind::Sequence { ref stmts, result } = typed_ast.try_expr(value).unwrap().kind
+    else {
+        panic!("the held `undefined`")
+    };
+    (asserted, value, stmts[0], result)
+}
+
+#[test]
+fn each_clause_of_an_asserted_chains_absent_value_is_held() {
+    // `(x?.g!)(4)` (INT-084, I-396): where the `?.` finds no value, the `!`
+    // of `undefined` held at the chain's type or `undefined`.
+    let source =
+        "function f(x: { g?: (i: number) => number } | undefined): number { return (x?.g!)(4); }";
+    let not_tested = "an optional chain's held value is not tested";
+    // Of the chain's type.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (asserted, ..) = asserted_absent_parts(t);
+            t.try_expr_mut(asserted).unwrap().ty = Type::String;
+        }),
+        not_tested
+    );
+    // Of a held value, not any other expression.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (asserted, ..) = asserted_absent_parts(t);
+            let undefined = expr(t, TypedExprKind::Undefined, Type::Undefined);
+            if let TypedExprKind::NonNullAssert { value } =
+                &mut t.try_expr_mut(asserted).unwrap().kind
+            {
+                *value = undefined;
+            }
+        }),
+        not_tested
+    );
+    // One declaration, of the absent role, of the chain's type or
+    // `undefined`, whose value is `undefined`.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, held, declared, _) = asserted_absent_parts(t);
+            if let TypedExprKind::Sequence { stmts, .. } = &mut t.try_expr_mut(held).unwrap().kind {
+                stmts.push(declared);
+            }
+        }),
+        not_tested
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, _, declared, read) = asserted_absent_parts(t);
+            if let TypedStmtKind::Const { name, .. } = &mut t.try_stmt_mut(declared).unwrap().kind {
+                name.name = "#own_9".to_string();
+            }
+            if let TypedExprKind::LocalRef { ident, .. } = &mut t.try_expr_mut(read).unwrap().kind {
+                ident.name = "#own_9".to_string();
+            }
+        }),
+        not_tested
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, _, declared, _) = asserted_absent_parts(t);
+            if let TypedStmtKind::Const { ty, .. } = &mut t.try_stmt_mut(declared).unwrap().kind {
+                *ty = Type::union(vec![Type::String, Type::Undefined]);
+            }
+        }),
+        not_tested
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, held, ..) = asserted_absent_parts(t);
+            t.try_expr_mut(held).unwrap().ty = Type::Number;
+        }),
+        not_tested
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, _, declared, _) = asserted_absent_parts(t);
+            let one = expr(t, TypedExprKind::Number(1.0), Type::Number);
+            if let TypedStmtKind::Const { value, .. } = &mut t.try_stmt_mut(declared).unwrap().kind
+            {
+                *value = one;
+            }
+        }),
+        not_tested
+    );
+    // The sequence's value is the read of its declaration, by its name
+    // (rust review, round 1).
+    assert_eq!(
+        defect_after(source, |t| {
+            let (.., read) = asserted_absent_parts(t);
+            if let TypedExprKind::LocalRef { ident, .. } = &mut t.try_expr_mut(read).unwrap().kind {
+                ident.name = "#chain_0".to_string();
+            }
+        }),
+        not_tested
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, held, ..) = asserted_absent_parts(t);
+            let undefined = expr(t, TypedExprKind::Undefined, Type::Undefined);
+            if let TypedExprKind::Sequence { result, .. } = &mut t.try_expr_mut(held).unwrap().kind
+            {
+                *result = undefined;
+            }
+        }),
+        not_tested
+    );
+}
+
 #[test]
 fn each_clause_of_an_optional_chains_held_form_is_held() {
     let source = "function f(o: { p: number } | undefined): number | undefined { return o?.p; }";

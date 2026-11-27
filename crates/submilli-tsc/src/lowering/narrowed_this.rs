@@ -55,6 +55,11 @@ use crate::prelude::{Node, SyntaxKind, TypeId};
 /// property alone (`#own_<n>`, [`Lowerer::own_view`]).
 pub(super) const OWN_TEMPORARY: &str = "own";
 
+/// The levels an own property's view takes in the tree (`own_view`): the
+/// `Sequence`, its declaration's value and the held receiver's read under
+/// it.
+pub(super) const OWN_VIEW_LEVELS: u32 = 3;
+
 /// The field type of an own property no class declares
 /// ([`Lowerer::own_property_type`]): its type without `undefined`, the
 /// field optional.
@@ -363,14 +368,14 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The name of the member the access `node` names (or the callee of
-    /// the call `node`, a dispatch's site): its name, or its literal key's
-    /// text.
+    /// the call `node`, a dispatch's site, through the `!`s, the
+    /// `satisfies` and the casts whose call is the member's, `own_calls`):
+    /// its name, or its literal key's text.
     fn own_property_name(&mut self, node: Node) -> Option<String> {
         let ast = self.ast;
         let node = match node.kind(ast) {
-            SyntaxKind::CallExpression => {
-                super::classes::skip_parentheses_and_assertions(ast, node.expression(ast))
-            }
+            SyntaxKind::CallExpression => self
+                .member_under_wrappers(node.expression(ast), super::own_calls::Assertions::Through),
             _ => node,
         };
         match node.kind(ast) {
@@ -521,7 +526,7 @@ impl<'l> Lowerer<'l, '_> {
 /// operand of commas (`(log += "x", this).z`, I-380), whose left operands
 /// the held receiver evaluates first, as JavaScript does; `None` for any
 /// other receiver. Down the source, one step per parenthesis or comma.
-fn this_through_commas(ast: &crate::ast::Ast, left: Node) -> Option<Node> {
+pub(super) fn this_through_commas(ast: &crate::ast::Ast, left: Node) -> Option<Node> {
     let mut at = left;
     loop {
         match at.kind(ast) {

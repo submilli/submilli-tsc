@@ -289,12 +289,28 @@ fn a_pattern_and_an_optional_chain_take_the_member_by_its_class() {
     );
     let typed_ast = lowered(&source);
     assert_eq!(tested(&typed_ast), ["A", "A", "A", "A"]);
-    // An optional method every class has on its prototype: the plain
-    // call, through `?.` or `!`.
+    // An optional method every class has on its prototype, through `?.`
+    // or `!`: read as its property's value, which a write may have
+    // replaced (`own_calls`, I-387, INT-084), whatever the class: no test
+    // of the class, each call of the property's function with its
+    // receiver.
     let typed_ast = lowered(
         "class A {\n  m?(): number {\n    return 1;\n  }\n}\nclass B {\n  m?(): number {\n    return 2;\n  }\n}\nfunction f(u: A | B, w: A | B | undefined): number {\n  return (u.m?.() ?? 9) + u.m!() + (w?.m?.() ?? 5);\n}\nfunction main(): number {\n  return f(new A(), undefined) + f(new B(), new A());\n}\n",
     );
-    assert_eq!(tested(&typed_ast), ["A", "A", "A"]);
+    assert!(tested(&typed_ast).is_empty());
+    let passed = exprs(&typed_ast)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e.kind,
+                TypedExprKind::CallClosure {
+                    receiver: Some(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(passed, 3);
     // A field that holds a function: held first (the callee), then called
     // with its receiver.
     let typed_ast = lowered(
@@ -446,13 +462,6 @@ fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
             "this.z",
             "the member `z` of `this` narrowed, which the generic class `D` declares at a type of its type parameters that is not the access's",
         ),
-        // A `?.` call of a method some classes have and others not (I-375,
-        // INT-084).
-        (
-            "class A {\n  m?(): number {\n    return 1;\n  }\n}\nclass B {\n  m?(): number;\n}\nfunction f(u: A | B): number {\n  return u.m?.() ?? 9;\n}\nfunction main(): number { return 0; }",
-            "u.m",
-            "the method `u.m` of a value whose classes do not all have it as a method, called through `?.` or `!`",
-        ),
         // A class's method read as a value (D-433, EXT-001), of a union too.
         (
             "class A {\n  m(): number {\n    return 1;\n  }\n}\nclass B {\n  m(): number {\n    return 2;\n  }\n}\nfunction f(u: A | B): () => number {\n  return u.m;\n}\nfunction main(): number { return 0; }",
@@ -468,17 +477,13 @@ fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
             "this.z",
             "a write of `this.z` of `this` narrowed, of a value the class `D` that declares it does not hold",
         ),
-        // A field's function beside a method, read as a value or called
-        // through `?.` (whichever class comes first; I-375, INT-084).
+        // A field's function beside a method, read as a value (D-433,
+        // EXT-001). (Called through `?.` or `!`, it is the property's value,
+        // I-375, INT-084: `lowering_optional_calls`.)
         (
             "class A {\n  m: () => number = () => 1;\n}\nclass B {\n  m(): number {\n    return 2;\n  }\n}\nfunction f(u: A | B): () => number {\n  return u.m;\n}\nfunction main(): number { return 0; }",
             "u.m",
             "the method `m` of the class `B` read as a value",
-        ),
-        (
-            "class A {\n  m: (() => number) | undefined = () => 1;\n}\nclass B {\n  m(): number {\n    return 2;\n  }\n}\nfunction f(u: A | B): number {\n  return u.m?.() ?? 9;\n}\nfunction main(): number { return 0; }",
-            "u.m",
-            "the method `u.m` of a value whose classes do not all have it as a method, called through `?.` or `!`",
         ),
         // A class of the union whose property only a getter declares
         // (PRF-002, under a suppression directive).

@@ -598,6 +598,91 @@ fn nested_super_key_call(k: usize) -> String {
     )
 }
 
+/// A class's optional method called through `?.` below `k` additions: the
+/// property's value read off the receiver's object view, held, tested and
+/// called with the receiver (INT-084, I-387).
+fn nested_own_property_call(k: usize) -> String {
+    format!(
+        "// result: 3\nclass C {{\n  m?(): number {{\n    return 3;\n  }}\n}}\nfunction main(): number {{\n  const c = new C();\n  return {}(c.m?.() ?? 1){};\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A call of a member ending a chain in parentheses under `!` below `k`
+/// additions: the call in the chain's branch that found a value, the `!`
+/// of `undefined` in the other (INT-084, I-396).
+fn nested_asserted_chain_call(k: usize) -> String {
+    format!(
+        "// result: 4\nfunction f(x: {{ g?: (i: number) => number }} | undefined): number {{\n  return {}(x?.g!)(4){};\n}}\nfunction main(): number {{\n  return f({{ g: (i: number) => i }});\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A dispatched call a chain goes on after below `k` additions: the rest
+/// of the chain in the dispatch's branch that calls, on the held value
+/// (INT-084, I-394).
+fn nested_dispatched_link(k: usize) -> String {
+    format!(
+        "// result: 2\ntype H = {{ at?: (i: number) => string | undefined }};\nfunction f(h: H): number {{\n  return {}(h.at?.(1)?.length ?? 1){};\n}}\nfunction main(): number {{\n  return f({{ at: (i: number) => \"ab\" }});\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A `?.` call through a cast of an interface's optional method below `k`
+/// additions: the member held and called through the cast's view
+/// (INT-084, I-415).
+fn nested_cast_optional_call(k: usize) -> String {
+    format!(
+        "// result: 6\ninterface I {{\n  m?(x: number): number;\n}}\nfunction f(a: I): number {{\n  return {}((a.m as ((x: number) => number) | undefined)?.(3) ?? 1){};\n}}\nfunction main(): number {{\n  return f({{ m: (x: number) => x * 2 }});\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A `!` call of a member some classes have as a method and others not
+/// below `k` additions: the property read off the object view, asserted
+/// present and called with the receiver (INT-084, I-375).
+fn nested_own_asserted_union_call(k: usize) -> String {
+    format!(
+        "// result: 1\nclass A {{\n  m?(): number {{\n    return 1;\n  }}\n}}\nclass B {{\n  m?: () => number;\n}}\nfunction f(u: A | B): number {{\n  return {}u.m!(){};\n}}\nfunction main(): number {{\n  return f(new A());\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A `!` call of a class's optional method below `k` additions (INT-084,
+/// I-387).
+fn nested_own_asserted_call(k: usize) -> String {
+    format!(
+        "// result: 3\nclass C {{\n  m?(): number {{\n    return 3;\n  }}\n}}\nfunction main(): number {{\n  const c = new C();\n  return {}c.m!(){};\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A `!` call of a narrowed `this`'s member below `k` additions (INT-084,
+/// I-375).
+fn nested_own_asserted_this_call(k: usize) -> String {
+    format!(
+        "// result: 4\ninterface G {{\n  g?(): number;\n}}\nclass C {{\n  isG(): this is G {{\n    return true;\n  }}\n  t(): number {{\n    if (this.isG()) {{\n      return {}this.g!(){};\n    }}\n    return 0;\n  }}\n}}\nclass D extends C {{\n  g(): number {{\n    return 4;\n  }}\n}}\nfunction main(): number {{\n  return new D().t();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A `delete` through a dispatched call of the property read below `k`
+/// additions: `true` where no value holds a function (INT-084, I-394).
+fn nested_own_delete_link(k: usize) -> String {
+    format!(
+        "// result: 1\nclass N {{\n  p?: number = 3;\n}}\nclass A {{\n  n = new N();\n  k?(): N {{\n    return this.n;\n  }}\n}}\nclass B {{\n  k?: () => N;\n}}\nfunction f(u: A | B): number {{\n  return {}(delete u.k?.().p ? 1 : 0){};\n}}\nfunction main(): number {{\n  return f(new A());\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
 /// A limit: its name, a script of size `k`, the largest size within it, and
 /// what one size more gives.
 type Limit<'a> = (&'a str, fn(usize) -> String, usize, &'a str);
@@ -2457,7 +2542,7 @@ fn a_switch_is_within_the_contracts_height_and_runs_at_it() {
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 115] = [
+    let limits: [Limit<'_>; 123] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -3097,6 +3182,54 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             "typed height, a call through super by a key of no literal",
             nested_super_key_call,
             1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an optional method's property called",
+            nested_own_property_call,
+            1015,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an asserted chain's call",
+            nested_asserted_chain_call,
+            1015,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a dispatched call a chain goes on after",
+            nested_dispatched_link,
+            1012,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a cast's optional method called",
+            nested_cast_optional_call,
+            1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a union's member's property asserted and called",
+            nested_own_asserted_union_call,
+            1015,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an optional method's property asserted and called",
+            nested_own_asserted_call,
+            1015,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a narrowed this's property asserted and called",
+            nested_own_asserted_this_call,
+            1013,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a delete through a dispatched call's link",
+            nested_own_delete_link,
+            1014,
             TYPED_HEIGHT,
         ),
         ("type nodes, shared", typeof_chain, 9, TYPE_NODES),

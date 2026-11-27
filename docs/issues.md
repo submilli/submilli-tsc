@@ -5815,8 +5815,9 @@ INT-030.
   receiver). Not seen by the scan, and so still the prototype's call (the
   base's defect, found by INT-070's review, round 1): a write the library
   makes, `Object.assign(c, { m: undefined })` (JavaScript `undefined`, the
-  back end `TypeError: Value is not callable`); INT-084 takes it with the
-  rest (the value's read and test make the scan unneeded). The back end: `"11"` (bound to the instance where it is
+  back end `TypeError: Value is not callable`); lowered since INT-084
+  (D-502): a `?.` or `!` call of a class's optional method reads the
+  property's value off the instance, whatever writes made it, with no scan. The back end: `"11"` (bound to the instance where it is
   read); `(0, o.m)?.()` the same.
 - Our tree: the field's `FieldAccess`, then a `CallClosure` with no
   receiver (a local's or a comma's value). INT-054's receivers (D-433)
@@ -6002,32 +6003,6 @@ INT-030.
   classes that have the member, and the rest's branch is never taken; the
   lowering may then read it so.
 
-## I-375 — A `?.` or `!` call of a member some classes have as a method and others not is refused
-
-- Program (found by INT-065, 2026-11-26; the field forms by its review,
-  round 1): `class A { m?(): number { return 1; } } class B { m?(): number;
-  } function f(u: A | B): number { return u.m?.() ?? 9; }`; the same of a
-  `class A { m?: () => number }` beside `B`'s method, and `u.m!()`; and of
-  a narrowed `this` whose subclasses declare the method (`this.greet?.()`,
-  `this.greet!()` after a `this is G` guard).
-- TypeScript: accepted. JavaScript: `1` for an `A`, `9` for a `B` (its
-  bodyless optional method defines nothing); the field's function or the
-  method of whichever object the value is.
-- Ours: refused, "the method `u.m` of a value whose classes do not all
-  have it as a method, called through `?.` or `!`": the `?.` and the `!`
-  read the member as a value, which a class's method is not (D-433); a
-  union every class of which has it as a method lowers (the plain call).
-  Of a narrowed `this` under `?.` (`this.greet?.()`), the refusal is
-  "`this` of the class `C` narrowed": the optional chain holds its
-  receiver before the member's route takes it (review round 2).
-- Also (INT-080's rust review, round 2 fix check): a call by a key of one
-  literal type of a union of an object type and a class, `o[k]()` of an
-  `o: { m(): number } | A`, `const k = "m"` (and `o[key()]()`): the call
-  reads the member as a value (its key run once, D-477) and is refused
-  with this wording, though it has neither `?.` nor `!`; `o.m()` lowers.
-- Owner: INT-084 (D-498; INT-075, D-446, and INT-025 before): dispatch the call by class, each class's branch its
-  method's call or its field's `?.` call.
-
 ## I-376 — An element of a union of classes' instances by a key of several names is refused
 
 - Program (found by INT-065, 2026-11-26; the base refuses it the same
@@ -6159,39 +6134,6 @@ INT-030.
   either) or leaving the declaration out of the tree, with the checker's
   type of `B`'s `m` (`T | undefined`) read where the base's method is.
 
-## I-387 — An optional method a write may replace, called through `?.` or `!`, is refused
-
-- Program (found by INT-070, 2026-11-26): `class C { m?(): number {
-  return 1; } } function clear(c: C): void { c.m = undefined; } function
-  main(): number { const c = new C(); clear(c); return c.m?.() ?? 9; }`;
-  also `c.m!()`, a write through an alias (`const i: { m?: () => number }
-  = c; i.m = undefined`, `Partial<C>`), and a write by a key of no
-  literals anywhere in the script.
-- TypeScript: accepted. JavaScript: the write gives `c` an own property
-  `m` over the prototype's method; `c.m?.()` reads it, `undefined`, and
-  gives `9` (`c.m!()` throws `TypeError`).
-- Ours: refused, "the optional method `c.m`, which a write of the script
-  may replace, called through `?.` or `!`" (`classes`'
-  `refuse_replaceable_method`), wherever a write of the script may name
-  `m` (by its name, a literal key, or a key of no literals) or a class of
-  the script that extends another declares a field or a parameter
-  property `m` (`override m?: () => number`, over the base's method its
-  own property, which may be `undefined`: INT-070's review, round 1).
-  Since INT-067
-  such a call was the plain call of the prototype's method, sound only
-  while no write replaced it; INT-070 lowers the writes (CD-022 (2)), so
-  the call needs the property's value read off the instance and called
-  with it as the receiver, which the class routes do not lower (a
-  method's value is refused, D-433). Before INT-070 an alias's write
-  reached the same wrong call (the base's: `TypeError: Value is not
-  callable` at `a9c910fb`, where JavaScript gives `9`).
-- Owner: INT-084 (beside I-375's `?.` call of a method some classes have
-  and others not): the read of the property's value on the instance,
-  tested and called with its receiver (`CallClosure.receiver`, CD-020
-  (b)). Over-refusal: a write of an unrelated object's property of the
-  name refuses the call too (a name's writes are not told apart by
-  receiver).
-
 ## I-388 — `super[k]` by a key of no literal in the source is refused
 
 - Program (found by INT-070's review, round 1, 2026-11-26): `class B {
@@ -6293,53 +6235,6 @@ INT-030.
   & { t?: 1 }` of a `U extends object` lower).
 - Owner: INT-076 (generic types the lowering refuses; a variadic tuple
   needs a contract proposal, which it writes).
-
-## I-394 — A `?.` call its dispatch tests is refused where the chain goes on after it
-
-- Program (found by INT-073, 2026-11-26): `type H = { at?: (i: number)
-  => string | undefined }; function t(h: H): unknown { return
-  h.at?.(1)?.length; }`, of an `h` that may be a string (D-234), whose
-  `at` is a method, or an object that may hold no function there.
-- TypeScript: accepts it. JavaScript: where `h.at` is absent the whole
-  chain gives `undefined` (`t({})`); otherwise the call's result, then
-  `?.length` (`t("abc")` is `1`).
-- Ours: refused, "the call `h.at?.(…)` of a member that some values have
-  as a method, which an optional chain goes on after". INT-073 (D-463)
-  tests the field in the call's dispatch where the call ends its chain
-  (`dispatch`'s `absence_test`); a step after it would have to be skipped
-  where the test finds no function, which the dispatch's `undefined`
-  does not do.
-- Fix: hold the dispatched call as a chain's held form (the rest of the
-  chain under the dispatch's present branch), as `chains`' `segments`
-  holds a tested value.
-- Owner: INT-084 (class dispatch and `?.` calls of members some values of
-  a union have, I-375's family).
-
-## I-396 — A call of a member ending a chain in parentheses under `!` passes no receiver
-
-- Program (found by INT-073's behavior review, round 1; the base has it):
-  `type H = { at?: (i: number) => unknown; push(x: number): number };
-  function t(x: { h: H } | undefined): string { return
-  String((x?.h.at!)?.(1)); }` with `t({ h: [5, 6] })`.
-- TypeScript: accepts it. JavaScript: `"6"` (the parentheses keep the
-  reference; the call's `this` is `x.h`, which the array's `at` reads).
-- Ours: `TypeError: Cannot read property of null or undefined`. The `!`
-  makes the call's `?.` test nothing, so the call is a plain call of the
-  parenthesized chain, lowered as a value of its own (no receiver held);
-  `(x?.h.at!)(1)` is the same. INT-073 (I-346) continues the inner chain
-  only where the call's `?.` tests its value.
-- Another form (INT-073's rust review, round 2): a member that is not
-  optional under a `satisfies` or a cast to its own type, around a chain
-  (`(x?.at satisfies unknown)?.(1)` of an `x: { at: F } | undefined`): the
-  wrapper's record is widened by the inner chain's `undefined` where the
-  member's own read is not, so the inner chain stays its own and the call
-  passes no receiver (which only a built-in method held at an object type
-  reads). The program runs otherwise as JavaScript.
-- Fix: a plain call whose callee is a member ending a chain of its own
-  (under parentheses and `!`) holds that chain's receiver, as `chains`'
-  `call_receiver` does for a testing `?.`; a wrapper's view at the step's
-  own type.
-- Owner: INT-084 (receivers of `?.` calls, with I-394).
 
 ## I-397 — An optional field named after a member of `Object` reads `undefined` on a plain object
 
@@ -6589,24 +6484,6 @@ INT-030.
   `undefined`, or one test of each.
 - Owner: INT-076 (the forms left of the generic values, beside I-214).
 
-## I-415 — A `?.` call through a cast of an interface's optional method is refused with the cast's row
-
-- Program (found by INT-082's behavior review, round 1; the base has it):
-  `interface I { m?(x: number): number }` with `(a.m as ((x: number) =>
-  number) | undefined)?.(3)` of an `a: I = { m(x) { return x * 2; } }`, and
-  of a `b: I = {}`.
-- TypeScript: accepts it (the member's type is assignable to the cast's).
-  JavaScript: `6`, and `undefined`.
-- Ours: STC0025 "a cast to `(x: number) => number`" with row
-  `cast-targets`' note: the member's own read holds `undefined`, so the
-  chain tests the cast's value (`chains::chain_in`), and the cast of the
-  hole's view is lowered as a checked cast of a function type; without the
-  cast (`a.m?.(3)`) it lowers. INT-082 takes a viewed cast's call as the
-  member's where the member's read holds no `undefined` (D-483 (4)).
-- Fix: hold the member as the tested value and call it through the cast's
-  view, as `a.m?.(3)` is called.
-- Owner: INT-084 (the `?.` calls of optional methods, beside I-375).
-
 ## I-416 — A union's member of methods and properties called through a cast past its parameters is refused
 
 - Programs (found by INT-082's behavior review, round 2; the base refused
@@ -6630,7 +6507,7 @@ INT-030.
   one route.
 - Fix: dispatch by the values' groups: the method's view for the method's
   group, the field's function called with every argument for the field's.
-- Owner: INT-085 (class dispatch, beside I-375 and I-413).
+- Owner: INT-085 (class dispatch, beside I-413 and I-437).
 
 ## I-417 — A tagged template's object at a rest member of an element that holds `raw` is refused
 
@@ -6972,4 +6849,82 @@ INT-030.
   it (`subclass_at_class_parameters`), which maps `V` to the first, `T`.
 - Owner: INT-085: compare at each position a type parameter is named at
   (sound: they are all one), or record the form.
+
+## I-436 — A plain call of a member ending a chain in parentheses, of no `!`, adds a refusal beside TS2722
+
+- Program (found by INT-084, 2026-11-27; the base `c2f9eb67e` gives the
+  same): `type H = { at?: (i: number) => unknown }; function t(x: { h: H }
+  | undefined): unknown { return (x?.h.at)(1); }`.
+- TypeScript: TS2722 ("Cannot invoke an object which is possibly
+  'undefined'") at `(x?.h.at)`. JavaScript (under a suppression
+  directive): `TypeError` where `x` is `undefined`, else the call.
+- Ours: the checker's error, and beside it STC0025 "the member `x?.h.at`
+  of a union of types" inside its span: the call's member route reads the
+  receiver `x?.h` at the chain's type with `undefined` and refuses its
+  values, and that refusal does not ask the checker's errors (INT-026).
+- Owner: INT-076 (the lowering's own errors beside the checker's): the
+  route's refusal covered by the error at the callee, or the call lowered
+  as INT-084's asserted chain is, its absent branch JavaScript's call of
+  `undefined`.
+
+## I-437 — A `?.` or `!` call of a package's class's method beside other values is refused
+
+- Program (found by INT-084, 2026-11-27, at the base too): a package
+  `@acme/kit` with `class Tooled { m(): number }`, and `function f(u:
+  kit.Tooled | { m?: () => number }): number { return u.m?.() ?? 9; }`;
+  also `u.m!()`.
+- TypeScript: accepted. JavaScript: the property `m` off whatever object
+  the value is (the package's method on an instance of `Tooled`), called
+  with the receiver.
+- Ours: refused, "the method `u.m` of a value whose classes do not all
+  have it as a method, called through `?.` or `!`". INT-084 reads such a
+  member as its property's value for the script's classes (`own_calls`,
+  D-502), checked by runs of the parity crate; a package's class has no
+  implementation there (a script over a package of values is loaded and
+  not run, `callers.rs`), so its object view's read is unverified, and the
+  call keeps the refusal.
+- Owner: INT-085 (dispatched calls of class values): the same read for a
+  package's class, with a run that reaches one.
+
+## I-438 — A call of a member ending a chain in parentheses under `!` that the chain goes on after is refused
+
+- Program (found by INT-084's rust review, round 1, 2026-11-27; the base
+  refuses it the same way): `function f(x: { h: string } | undefined):
+  unknown { return (x?.h.at!)?.(0)?.length; }`.
+- TypeScript: accepted. JavaScript: `x.h.at(0)`'s length, `undefined`
+  where the call gives none; where `x` is `undefined`, O-42's `!` throws.
+- Ours: refused, "the method `x?.h.at` read as a value": INT-084 continues
+  the inner chain through the `!` only where the call ends its chain
+  (`chains`' `parenthesized_member_chain` asserting at the chain's end,
+  D-502 (3)); where a later step follows, the inner chain is its own and
+  the call reads the member as a value.
+- Owner: INT-085: the asserted link at any step, the `!`'s throw in the
+  branch of the inner chain's last tested value, `undefined` in the later
+  ones.
+
+## I-439 — An unproven cast of a class's method called is refused with the unbound method's note
+
+- Programs (found by INT-084's behavior review, round 2, 2026-11-27; the
+  base gives the same): `class C { v = 1; m?(): number { return this.v; }
+  }` with `(c.m as (() => number))!()`; `(c.m as ((x: string) => number) |
+  undefined)?.("s")`; the union `(u.m as (() => number))!()` of an `A | B`.
+- TypeScript: accepted (a cast TypeScript permits). JavaScript: the call
+  of the member with its receiver.
+- Ours: refused, "the method `m` of the class `C` read as a value", whose
+  note is the unbound method's (D-433, EXT-001), though the call passes
+  the receiver; the plain call `(c.m as (() => number))()` is refused as
+  "a cast to `() => number`" (row `cast-targets`, O-40), the right
+  refusal.
+- Owner: INT-085 (calls of class values through casts, beside I-416): the
+  cast's refusal (or its lowering where the cast is proven) for each form.
+
+## I-440 — A class's method called through a cast TypeScript rejects adds the lowering's refusal beside TS2352
+
+- Program (found by INT-084's behavior review, round 2, 2026-11-27; the
+  base gives the same): `class C { m(): number { return 1; } }` with `(c.m
+  as ((x: string) => number))("s")`.
+- TypeScript: TS2352 (the conversion may be a mistake). Ours: the
+  checker's error and, beside it, STC0025 "the method `m` of the class `C`
+  read as a value" (INT-026: none of the lowering's own).
+- Owner: INT-076 (the lowering's own errors beside the checker's).
 

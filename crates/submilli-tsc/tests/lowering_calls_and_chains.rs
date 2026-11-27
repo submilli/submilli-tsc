@@ -300,26 +300,33 @@ fn a_question_dot_call_its_dispatch_tests_under_satisfies_is_dispatched() {
 }
 
 #[test]
-fn a_question_dot_call_its_dispatch_would_test_is_refused_where_the_chain_goes_on() {
-    // `h.at?.(1)?.length`: the call's `undefined` would have to skip the
-    // rest of the chain (owner INT-084).
-    // So in parentheses and under a `satisfies` (review round 3).
+fn a_question_dot_call_its_dispatch_tests_holds_its_value_where_the_chain_goes_on() {
+    // `h.at?.(1)?.length` (I-394, INT-084): the call's dispatch gives
+    // `undefined` where no group holds a function, and holds the call's
+    // value (`#called_n`) and builds the rest of the chain on it where one
+    // does. So in parentheses and under a `satisfies` (INT-073's review,
+    // round 3).
     for call in ["h.at?.(1)", "(h.at)?.(1)", "(h.at satisfies unknown)?.(1)"] {
         let source = format!(
             "type H = {{ at?: (i: number) => string | undefined }};\nfunction t(h: H): unknown {{\n  return {call}?.length;\n}}\n"
         );
-        let found = diagnostics(&source);
-        assert_eq!(found.len(), 1, "{found:#?}");
-        assert_eq!(
-            found[0].message,
-            not_lowered(
-                "the call `h.at?.(…)` of a member that some values have as a method, which an optional chain goes on after"
-            ),
-            "{source}"
-        );
+        let typed_ast = lowered(&source);
+        let called = (0..typed_ast.stmts_len()).any(|index| {
+            matches!(
+                &typed_ast.try_stmt(StmtId(u32::try_from(index).unwrap())).unwrap().kind,
+                TypedStmtKind::Const { name, .. } if name.name.starts_with("#called_")
+            )
+        });
+        assert!(called, "{source}");
         assert!(
-            found[0].notes[0].1.contains("(owner INT-084)"),
-            "{found:#?}"
+            exprs(&typed_ast).iter().any(|e| matches!(
+                &e.kind,
+                TypedExprKind::CallClosure {
+                    receiver: Some(_),
+                    ..
+                }
+            )),
+            "{source}"
         );
     }
 }

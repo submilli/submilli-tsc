@@ -5104,6 +5104,11 @@ impl<'t> Validator<'t> {
                     && (*ty == Type::Unknown || holds(ty, &Type::Undefined))
             }
             TypedExprKind::Boolean(true) => absent.ty == Type::Boolean && *ty == Type::Boolean,
+            // An asserted chain's `!` of its `undefined`, which throws
+            // (`chains`' `ChainEnd::Asserted`, I-396), of the chain's type.
+            TypedExprKind::NonNullAssert { value } => {
+                absent.ty == *ty && self.is_asserted_absent(*value, ty)?
+            }
             _ => false,
         };
         let tested = self.chain_test(*cond)?;
@@ -5115,6 +5120,37 @@ impl<'t> Validator<'t> {
             return Err(invalid("an optional chain's held value is not tested"));
         }
         Ok(Some(result))
+    }
+
+    /// Whether `value` is the `undefined` an asserted chain's `!` asserts
+    /// where a `?.` found no value (`chains`' `asserted_absent`): `Sequence
+    /// { const #absent_n: T | undefined = undefined } #absent_n`, `T` the
+    /// chain's type `ty`.
+    fn is_asserted_absent(&self, value: ExprId, ty: &Type) -> Result<bool, CompilerFailure> {
+        let held = self.typed_ast.try_expr(value).map_err(arena)?;
+        let TypedExprKind::Sequence { stmts, result } = &held.kind else {
+            return Ok(false);
+        };
+        let [declared] = stmts.as_slice() else {
+            return Ok(false);
+        };
+        let TypedStmtKind::Const {
+            name,
+            ty: declared_ty,
+            value: undefined,
+            ..
+        } = &self.typed_ast.try_stmt(*declared).map_err(arena)?.kind
+        else {
+            return Ok(false);
+        };
+        let held_ty = Type::union(vec![ty.clone(), Type::Undefined]);
+        let undefined = self.typed_ast.try_expr(*undefined).map_err(arena)?;
+        let read = self.typed_ast.try_expr(*result).map_err(arena)?;
+        Ok(is_role(&name.name, super::chains::ABSENT_TEMPORARY)
+            && *declared_ty == held_ty
+            && held.ty == held_ty
+            && matches!(undefined.kind, TypedExprKind::Undefined)
+            && matches!(&read.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == name.name))
     }
 
     /// The held value of an optional chain the test `cond` tests (`chains`):
@@ -6683,6 +6719,8 @@ fn is_temporary(name: &str) -> bool {
         super::member_writes::PROPERTY_TEMPORARY,
         super::narrowing::NARROWED_TEMPORARY,
         super::chains::CHAIN_TEMPORARY,
+        super::chains::ABSENT_TEMPORARY,
+        super::chains::CALLED_TEMPORARY,
         super::static_copies::REDECLARED_TEMPORARY,
         super::narrowed_this::OWN_TEMPORARY,
     ]

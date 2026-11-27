@@ -308,7 +308,7 @@ impl<'l> Lowerer<'l, '_> {
         self.groups_of_values(values, name, used)
     }
 
-    fn groups_of_values(
+    pub(super) fn groups_of_values(
         &mut self,
         values: Vec<(TypeId, Tag)>,
         name: &str,
@@ -774,7 +774,13 @@ impl<'l> Lowerer<'l, '_> {
     /// `used`: through the interface of the global scope it is an
     /// instance of that declares it, or, for an object, by name (a field,
     /// or the function a field holds).
-    fn reading_of(&mut self, ty: TypeId, name: &str, tag: Tag, used: Use) -> Option<Reading<'l>> {
+    pub(super) fn reading_of(
+        &mut self,
+        ty: TypeId,
+        name: &str,
+        tag: Tag,
+        used: Use,
+    ) -> Option<Reading<'l>> {
         let apparent = self.checker.get_apparent_type_exported(ty);
         let property = self.checker.get_property_of_type_exported(apparent, name);
         if property.is_nil() {
@@ -1180,25 +1186,6 @@ impl<'l> Lowerer<'l, '_> {
         self.read_by_groups(node, left, name, Groups(groups), ty)
     }
 
-    /// The call whose callee is `node`, through parentheses, `satisfies`
-    /// and casts to its own type (which the call's route steps through);
-    /// `None` where it is no callee. Up the source: bounded by its size.
-    fn wrapped_callee_call(&self, node: Node) -> Option<Node> {
-        let ast = self.ast;
-        let mut at = node;
-        loop {
-            let parent = at.parent(ast);
-            match parent.kind(ast) {
-                crate::prelude::SyntaxKind::ParenthesizedExpression => at = parent,
-                _ if self.transparent_operand(parent) == Some(at) => at = parent,
-                crate::prelude::SyntaxKind::CallExpression => {
-                    return (parent.expression(ast) == at).then_some(parent);
-                }
-                _ => return None,
-            }
-        }
-    }
-
     /// The STC0025 error of the member `node` read as a value off `left`,
     /// whose values that are `primitive`s have it as a method
     /// and whose objects hold it in a field: where the value is the
@@ -1241,32 +1228,10 @@ impl<'l> Lowerer<'l, '_> {
         {
             // The callee of a call that is not dispatched as one (`x.m!(…)`
             // whose values call no one way, a group with no such member
-            // among them): the member, as its call is refused.
-            // The callee of a `?.` call that its dispatch would test (I-349),
-            // where the chain goes on after the call (`h.at?.(1)?.length`;
-            // in parentheses, under a `satisfies` or a cast to its own type
-            // too): the call's `undefined` would have to skip the rest of the
-            // chain.
-            if let Some(call) = self.wrapped_callee_call(node)
-                && self.is_optional_dispatched_call(call)
-            {
-                // An error the checker reported in the chain covers it
-                // (INT-026).
-                let mut top = call;
-                // Up the chain: bounded by the source's size.
-                while crate::ast::is_optional_chain(self.ast, top.parent(self.ast)) {
-                    top = top.parent(self.ast);
-                }
-                if self.covering().is_within(self.span(top)?) {
-                    return Err(super::script::Stop::Covered);
-                }
-                let text = self.source_text(node);
-                let construct = format!(
-                    "the call `{text}?.(…)` of a member that some values have as a method, which an optional chain goes on after"
-                );
-                let note = "JavaScript's `?.` skips the rest of the chain where the member holds no function; the lowering tests it in the call alone (owner INT-084); end the chain at the call, and read the rest off a `const` of its value".to_string();
-                return Err(self.refuse_with_note(node, &construct, note));
-            }
+            // among them): the member, as its call is refused. (A `?.` call
+            // its dispatch tests is the chain's, which leaves the call to the
+            // dispatch wherever it is in the chain, I-394: no such callee is
+            // read as a value.)
             if self.is_called(node) {
                 let why = if self.is_union_receiver(left) {
                     NotOneInterface::Union
@@ -1300,15 +1265,17 @@ impl<'l> Lowerer<'l, '_> {
             _ => None,
         }) {
             // The callee of a `?.` or `!` call that some of the classes
-            // have as a method and others not (a field, a bodyless optional
-            // method, no member): the call by class of a member read as a
-            // value (I-375, INT-084).
+            // have as a method and others not, which `own_calls` reads as
+            // the property's value for the script's classes (I-375): a
+            // package's class beside them, whose prototype no run of the
+            // parity crate reaches (owner INT-085).
             if self.is_called(node) {
                 let text = self.source_text(node);
                 let construct = format!(
                     "the method `{text}` of a value whose classes do not all have it as a method, called through `?.` or `!`"
                 );
-                return Err(self.refuse(node, &construct));
+                let note = "JavaScript reads the property off whatever object the value is and calls it; the lowering reads it so for the script's classes, not yet for a package's class beside other values (owner INT-085); call the method on a value of one class, or test the class first (`instanceof`)".to_string();
+                return Err(self.refuse_with_note(node, &construct, note));
             }
             return Err(self.refuse_class_method_value(node, &owner.name, method));
         }
@@ -1943,6 +1910,36 @@ impl<'l> Lowerer<'l, '_> {
             && groups.iter().any(|group| field(&group.reading))
     }
 
+    /// Whether the values of the receiver of the member `callee` are
+    /// objects that call it as a class's method (one group at least) or as
+    /// the function a field holds (one group at least: an object type's
+    /// method or property, a class's field), by the groups a call of it is
+    /// dispatched over (`o.m()` of an `{ m(): number } | A`): the dispatch
+    /// holds the member by its name, so a key of one literal type that is
+    /// no literal (`o[k]()`, I-375) is run after the receiver, as `o.m()`'s
+    /// route takes it.
+    pub(super) fn groups_call_class_methods_and_fields(&mut self, callee: Node) -> bool {
+        let ast = self.ast;
+        let name = self.callee_member_text(callee);
+        let Some(groups) = self.member_groups(callee.expression(ast), &name, Use::Call) else {
+            return false;
+        };
+        let class_method = |reading: &Reading<'l>| {
+            matches!(
+                reading,
+                Reading::Class(ClassMember {
+                    kind: ClassMemberKind::Method(..),
+                    ..
+                })
+            )
+        };
+        groups
+            .iter()
+            .all(|group| class_method(&group.reading) || group.reading.reads_field())
+            && groups.iter().any(|group| class_method(&group.reading))
+            && groups.iter().any(|group| group.reading.reads_field())
+    }
+
     /// Whether the call `call` of a `?.` (`h.at?.(1)`) calls a member that
     /// some values of its receiver have as a method of an interface and
     /// others hold in a field ([`Self::groups_call_methods_and_fields`]):
@@ -1975,11 +1972,27 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// Whether the callee of the call `node` is under a non-null assertion
-    /// (`x.m!(…)`), which asserts the field it reads present, where it reads
-    /// it (O-42).
-    fn asserts_callee(&self, node: Node) -> bool {
-        let callee = super::expressions::skip_parentheses(self.ast, self.callee_of(node));
-        callee.kind(self.ast) == crate::prelude::SyntaxKind::NonNullExpression
+    /// (`x.m!(…)`, inside the wrappers its route steps through too), which
+    /// asserts the field it reads present, where it reads it (O-42).
+    fn asserts_callee(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut callee = super::expressions::skip_parentheses(ast, self.callee_of(node));
+        // (Through a `satisfies`, a cast to its own type and a cast whose
+        // call is the member's, which the call's route steps through, to a
+        // `!` inside them: `(d.m! as F)?.()`. Down the source: bounded by
+        // its size.)
+        loop {
+            if callee.kind(ast) == crate::prelude::SyntaxKind::NonNullExpression {
+                return true;
+            }
+            match self
+                .transparent_operand(callee)
+                .or_else(|| self.viewed_cast_member(callee))
+            {
+                Some(operand) => callee = super::expressions::skip_parentheses(ast, operand),
+                None => return false,
+            }
+        }
     }
 
     /// The branch of the call `node` of the member `name` for the values
@@ -2503,11 +2516,17 @@ impl<'l> Lowerer<'l, '_> {
         ) -> Step<(TypedExprKind, Type)>,
     ) -> Step<(TypedExprKind, Type)> {
         let node = site.node;
+        // (Of the chain whose rest a dispatched call builds, I-394: the
+        // chain's type.)
+        let ty = self
+            .chains
+            .link_type(node)
+            .unwrap_or_else(|| site.ty.clone());
         self.enter(node)?;
         let built = self.dispatch_in(site, groups, branch);
         self.leave();
         let (stmts, result) = built?;
-        Ok((TypedExprKind::Sequence { stmts, result }, site.ty.clone()))
+        Ok((TypedExprKind::Sequence { stmts, result }, ty))
     }
 
     /// The held values and the chain of a dispatch, a level below it.
@@ -2540,20 +2559,45 @@ impl<'l> Lowerer<'l, '_> {
                 // A defence: a call with a field's group holds its callee.
                 return Err(self.refuse_kind(site.node));
             };
-            let result = self.optional_call(site, &receiver, groups, &held_callee, |lowerer| {
-                let mut stmts = Vec::new();
-                let chain =
-                    lowerer.held_call_chain(site, &receiver, groups, callee, &mut stmts, branch)?;
-                let span = lowerer.span(site.node)?;
-                lowerer.push_expr(
-                    TypedExprKind::Sequence {
-                        stmts,
-                        result: chain,
-                    },
-                    span,
-                    site.ty.clone(),
-                )
-            })?;
+            // The rest of the chain the call's `?.` skips where no group
+            // holds a function, built where one does (I-394): of the chain's
+            // type.
+            let ty = self
+                .chains
+                .link_type(site.node)
+                .unwrap_or_else(|| site.ty.clone());
+            let link = self.chains.take_link(site.node);
+            let end = link
+                .as_ref()
+                .map_or(super::chains::ChainEnd::Value, super::chains::Link::end);
+            let result = self.optional_call(
+                site,
+                (&ty, end),
+                &receiver,
+                groups,
+                &held_callee,
+                |lowerer| {
+                    let mut stmts = Vec::new();
+                    // (Where the rest of a chain follows, the call's value is
+                    // the value of its held declaration, `#called_n`, a level
+                    // below where it would be the sequence's result.)
+                    let below = u32::from(link.is_some());
+                    let chain = lowerer.below(site.node, below, |lowerer| {
+                        lowerer.held_call_chain(site, &receiver, groups, callee, &mut stmts, branch)
+                    })?;
+                    let span = lowerer.span(site.node)?;
+                    let (result, ty) = match link {
+                        Some(link) => lowerer.continue_after_call(
+                            site.node,
+                            (chain, &site.ty),
+                            &mut stmts,
+                            link,
+                        )?,
+                        None => (chain, site.ty.clone()),
+                    };
+                    lowerer.push_expr(TypedExprKind::Sequence { stmts, result }, span, ty)
+                },
+            )?;
             return Ok((stmts, result));
         }
         let chain = self.held_call_chain(site, &receiver, groups, callee, &mut stmts, branch)?;
@@ -2598,6 +2642,7 @@ impl<'l> Lowerer<'l, '_> {
     fn optional_call(
         &mut self,
         site: &Site,
+        (ty, end): (&Type, super::chains::ChainEnd),
         receiver: &HeldReceiver,
         groups: &[Group<'l>],
         callee: &Temporary,
@@ -2613,7 +2658,7 @@ impl<'l> Lowerer<'l, '_> {
         let built = self
             .absence_test(node, receiver, groups, (callee, &name))
             .and_then(|test| {
-                let absent = self.push_expr(TypedExprKind::Undefined, span, Type::Undefined)?;
+                let absent = self.chain_absent(node, span, ty, end)?;
                 self.enter(node)?;
                 let present = present(self);
                 self.leave();
@@ -2624,7 +2669,7 @@ impl<'l> Lowerer<'l, '_> {
         self.push_expr(
             TypedExprKind::Ternary { cond, then_, else_ },
             span,
-            site.ty.clone(),
+            ty.clone(),
         )
     }
 
@@ -2910,9 +2955,14 @@ impl<'l> Lowerer<'l, '_> {
                         // Under `x.m!(…)`, asserted present where it is
                         // read, before the arguments (O-42, I-211). The
                         // view `branch` built for a read at this level
-                        // (`view`'s levels) sits a level deeper, under the
+                        // (`view`'s levels; an own property's view, its
+                        // own, `own_view`) sits a level deeper, under the
                         // assertion.
-                        lowerer.sink(node, VIEW_LEVELS, 1)?;
+                        let viewed = match reading {
+                            Reading::Own { .. } => super::narrowed_this::OWN_VIEW_LEVELS,
+                            _ => VIEW_LEVELS,
+                        };
+                        lowerer.sink(node, viewed, 1)?;
                         let span = lowerer.span(node)?;
                         lowerer.enter(node)?;
                         let read = lowerer.push_expr(read, span, read_ty.clone());

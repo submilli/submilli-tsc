@@ -125,7 +125,9 @@ const NAMED: &[(&str, &[&str])] = &[
     // the call JavaScript's `TypeError` in the other), and the guards of
     // the more-forms script (`isZ`, `isN`, true for every instance, of
     // members of `undefined`; `isG`, `"greet" in this`), whose false
-    // branches no read narrows.)
+    // branches no read narrows; and INT-084's (D-502): `isG` of the union
+    // members script, true for every instance, whose member of `undefined`
+    // its `?.` reads, and whose false branch no read narrows.)
     (
         "guard-false-branch",
         &[
@@ -145,6 +147,7 @@ const NAMED: &[(&str, &[&str])] = &[
             "741_narrowed_this_writes.ts",
             "744_narrowed_this_own_call_throws.ts",
             "745_narrowed_this_more_forms.ts",
+            "747_union_member_property_calls.ts",
         ],
     ),
     // (Its read after `delete o["a"]` is converted by `String(…)`, which

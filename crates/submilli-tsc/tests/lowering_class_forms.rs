@@ -418,29 +418,35 @@ fn a_narrowed_this_is_a_value_twice_narrowed_and_narrowed_to_no_subclass() {
 }
 
 #[test]
-fn a_classs_optional_method_is_called_off_a_narrowed_this_or_a_tested_receiver() {
+fn a_classs_optional_method_is_read_as_its_property_off_a_narrowed_this_or_a_tested_receiver() {
+    // Through `?.` or `!`, the property's value, which a write may have
+    // replaced (`own_calls`, I-387, INT-084): read by name off the
+    // receiver's object view, and called with the receiver.
     let typed_ast = lowered(
         "class A {\n  m?(): number {\n    return 1;\n  }\n  t(): number {\n    if (this instanceof B) {\n      return (this.m?.() ?? 0) + this.m!();\n    }\n    return 0;\n  }\n}\nclass B extends A {}\nfunction f(w: A | undefined): number {\n  return (w?.m?.() ?? -1) + (w?.m!() ?? -2);\n}\nfunction main(): number { return new B().t() + f(new A()); }\n",
     );
     let calls = exprs(&typed_ast)
         .iter()
-        .filter(|e| matches!(&e.kind, TypedExprKind::MethodCall { iface, .. } if *iface == main_of("A")))
+        .filter(|e| matches!(&e.kind, TypedExprKind::MethodCall { iface, member: submilli_front_end::Member::Named(name), .. } if *iface == main_of("A") && name.name == "m"))
         .count();
-    let chained = exprs(&typed_ast)
+    assert_eq!(calls, 0);
+    let reads = exprs(&typed_ast)
         .iter()
-        .filter_map(|e| match &e.kind {
-            TypedExprKind::OptionalChain { parts, .. } => Some(parts),
-            _ => None,
-        })
-        .flatten()
-        .filter(|part| matches!(part, submilli_front_end::typed_ast::TypedChainPart::MethodCall { iface, .. } if *iface == main_of("A")))
+        .filter(|e| matches!(&e.kind, TypedExprKind::FieldAccess { name, .. } if name.name == "m"))
         .count();
-    assert!(calls + chained >= 4, "{calls} {chained}");
-    assert!(
-        !exprs(&typed_ast).iter().any(
-            |e| matches!(&e.kind, TypedExprKind::FieldAccess { name, .. } if name.name == "m")
-        )
-    );
+    let passed = exprs(&typed_ast)
+        .iter()
+        .filter(|e| {
+            matches!(
+                &e.kind,
+                TypedExprKind::CallClosure {
+                    receiver: Some(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!((reads, passed), (4, 4));
 }
 
 #[test]
