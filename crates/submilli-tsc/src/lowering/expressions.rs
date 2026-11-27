@@ -1734,6 +1734,13 @@ impl Lowerer<'_, '_> {
                 while member.kind(ast) == SyntaxKind::NonNullExpression {
                     member = skip_parentheses(ast, member.expression(ast));
                 }
+                // A method by a key of several names (`c[k]!()`,
+                // `keyed_calls`): the assertion keeps the call's receiver.
+                if member.kind(ast) == SyntaxKind::ElementAccessExpression
+                    && self.calls_by_key_names(node, member)
+                {
+                    return self.lower_call_by_key_names(node, member);
+                }
                 // A class's method by a key that is no string literal
                 // (`c[k]!()`, `classes`).
                 if member.kind(ast) == SyntaxKind::ElementAccessExpression

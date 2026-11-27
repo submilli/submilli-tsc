@@ -261,6 +261,12 @@ pub(super) struct Lowerer<'l, 'a> {
     /// own call (`casts`' `cast_call_view`, I-340), whose signature and
     /// type [`Self::expression_facts`] reads as the member's.
     pub(super) cast_calls: FxHashMap<Node, super::casts::CastCallView>,
+    /// Whether a static member's body is being lowered (`classes`'
+    /// `lower_static_function`): its own function and each copy
+    /// (`static_copies`) name a held call's arguments by their place in
+    /// the source (`dispatch`'s `hold_arguments`), the names the call's
+    /// authored list, kept under the span they share, reads (I-424).
+    pub(super) in_static_member: bool,
     /// What of each checked cast's target the back end cannot test
     /// (`casts`, INT-023), by the target.
     pub(super) untested_parts: std::collections::BTreeMap<Type, Option<super::casts::Untested>>,
@@ -797,6 +803,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             packed_argument_slots: FxHashMap::default(),
             retyped: FxHashMap::default(),
             cast_calls: FxHashMap::default(),
+            in_static_member: false,
             untested_parts: std::collections::BTreeMap::new(),
             deferred_conversions: FxHashSet::default(),
             lowered_labels: FxHashMap::default(),

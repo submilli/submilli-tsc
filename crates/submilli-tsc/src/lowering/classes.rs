@@ -1855,7 +1855,14 @@ impl Lowerer<'_, '_> {
     ) -> Step<submilli_front_end::typed_ast::TypedFunction> {
         let ast = self.ast;
         let name = self.member_ident(member)?;
-        let (params, return_type, body) = self.lower_member_body(member)?;
+        // Each lowering of the member (its own function and each copy,
+        // `static_copies`) names a held call's arguments by their place in
+        // the source, so that the call's authored list, kept under a span
+        // they share, names each one's own (I-424).
+        let around = std::mem::replace(&mut self.in_static_member, true);
+        let body = self.lower_member_body(member);
+        self.in_static_member = around;
+        let (params, return_type, body) = body?;
         let generics = self.type_parameters_of(member)?;
         let (label, type_predicate) = match member.kind(ast) {
             SyntaxKind::MethodDeclaration => {

@@ -2680,33 +2680,19 @@ impl<'l> Lowerer<'l, '_> {
         if !matches!(rest.peel(), Type::Union(_)) || !is_member_rest(rest) {
             return Ok(None);
         }
-        let parameter = signature
-            .and_then(|signature| self.checker.sig(signature).parameters.get(index).copied());
-        let Some(parameter) = parameter else {
+        let Some(RestFit {
+            arguments,
+            rest_type,
+            never,
+            fitting,
+        }) = self.rest_fit(node, signature, index)
+        else {
             return Ok(None);
         };
-        let Some(arguments) = self.arguments_tuple(node, index) else {
-            return Ok(None);
-        };
-        self.checker.begin_query();
-        let rest_type = self.checker.get_type_of_symbol(parameter);
-        let members = match &self.checker.ty(rest_type).data {
-            crate::prelude::TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
-            _ => return Ok(None),
-        };
-        // (A spread of `never` passes no arguments the call could count,
-        // and the call never runs: of no member, I-409.)
-        let never = is_never_type(self.checker, arguments);
-        if !never {
-            let fitting: Vec<TypeId> = members
-                .into_iter()
-                .filter(|member| self.checker.is_type_assignable_to(arguments, *member))
-                .collect();
-            if let Some(first) = fitting.first().copied() {
-                let lowered = self.lower_type_at(first, node)?;
-                self.note_packed_argument_slots(node, index, &fitting);
-                return Ok(rest_packing_of(&lowered).or_else(|| intersection_packing_of(&lowered)));
-            }
+        if let Some(first) = fitting.first().copied() {
+            let lowered = self.lower_type_at(first, node)?;
+            self.note_packed_argument_slots(node, index, &fitting);
+            return Ok(rest_packing_of(&lowered).or_else(|| intersection_packing_of(&lowered)));
         }
         if !self.checker.is_type_assignable_to(arguments, rest_type) {
             return Ok(None);
@@ -2723,6 +2709,47 @@ impl<'l> Lowerer<'l, '_> {
             return Ok(None);
         };
         Ok(Some(Packing::Viewed { tuple, view }))
+    }
+
+    /// The members of the union of the rest parameter `index` of
+    /// `signature` (the one the call `node` resolved to) that the call's
+    /// arguments past `index` are a value of, by TypeScript's relation (the
+    /// checker's tuple of their types, [`Self::arguments_tuple`],
+    /// assignable to each), with that tuple, the rest's type and whether
+    /// the tuple is `never` (a spread of `never` passes no arguments the
+    /// call could count, and the call never runs: of no member, I-409).
+    /// `None` where the parameter is no union's or the checker has no tuple
+    /// of the arguments.
+    fn rest_fit(
+        &mut self,
+        node: Node,
+        signature: Option<SignatureId>,
+        index: usize,
+    ) -> Option<RestFit> {
+        let parameter = signature
+            .and_then(|signature| self.checker.sig(signature).parameters.get(index).copied())?;
+        let arguments = self.arguments_tuple(node, index)?;
+        self.checker.begin_query();
+        let rest_type = self.checker.get_type_of_symbol(parameter);
+        let members = match &self.checker.ty(rest_type).data {
+            crate::prelude::TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            _ => return None,
+        };
+        let never = is_never_type(self.checker, arguments);
+        let fitting = if never {
+            Vec::new()
+        } else {
+            members
+                .into_iter()
+                .filter(|member| self.checker.is_type_assignable_to(arguments, *member))
+                .collect()
+        };
+        Some(RestFit {
+            arguments,
+            rest_type,
+            never,
+            fitting,
+        })
     }
 
     /// Notes, for each argument the call `node` writes at a position past
@@ -2781,6 +2808,37 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
             position = position.saturating_add(1);
+        }
+    }
+
+    /// Notes the slots of the call `node`'s generic function values at its
+    /// rest parameter of a union of tuples before a dispatch holds its
+    /// arguments (I-418): a held argument is converted where it is held,
+    /// before any group's binding would note its slot
+    /// ([`Self::member_packing`]). By the signature the call resolved to
+    /// (of a union's values, the union's, whose rest parameter TypeScript
+    /// relates the arguments' tuple to): the members of its rest's union
+    /// the arguments' tuple is of, as `member_packing` notes them. Nothing
+    /// where the call has no such rest parameter.
+    pub(super) fn note_held_packed_slots(&mut self, node: Node) {
+        let Some(signature) = self.resolved_signature(node) else {
+            return;
+        };
+        if !self
+            .checker
+            .has_effective_rest_parameter_exported(signature)
+        {
+            return;
+        }
+        // (The rest parameter is the signature's last, past its fixed
+        // ones: `parameters` counts a tuple's rest as one.)
+        let Some(index) = self.checker.sig(signature).parameters.len().checked_sub(1) else {
+            return;
+        };
+        if let Some(RestFit { fitting, .. }) = self.rest_fit(node, Some(signature), index)
+            && !fitting.is_empty()
+        {
+            self.note_packed_argument_slots(node, index, &fitting);
         }
     }
 
@@ -3883,4 +3941,18 @@ pub(super) fn covered_view(value_ty: &Type) -> Step<()> {
         return Err(Stop::Covered);
     }
     Ok(())
+}
+
+/// What [`Lowerer::rest_fit`] finds of a call's arguments at its rest
+/// parameter of a union.
+struct RestFit {
+    /// The checker's tuple of the arguments' types past the fixed ones.
+    arguments: TypeId,
+    /// The rest parameter's type, the union.
+    rest_type: TypeId,
+    /// Whether the tuple is `never` (I-409).
+    never: bool,
+    /// The union's members the tuple is assignable to, in its order (none
+    /// where it is `never`).
+    fitting: Vec<TypeId>,
 }

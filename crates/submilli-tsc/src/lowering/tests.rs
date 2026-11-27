@@ -15087,3 +15087,185 @@ fn a_tail_of_a_callee_of_no_fixed_parameter_is_its_calls_only_argument() {
             == 1
     );
 }
+
+/// A union's member of a class's method and an object type's property,
+/// called through a cast past the member's parameters (I-416, INT-085).
+const CAST_FIELD_VIEW: &str = "class A {\n  k = 1;\n  m(x: 1): number {\n    return this.k + x;\n  }\n}\ntype B = { m: (x: 1) => number };\nfunction f(u: A | B): number {\n  return (u.m as (x: 1, y: string) => number)(1, \"q\");\n}";
+
+#[test]
+fn a_fields_function_viewed_through_a_cast_is_held_to_its_form() {
+    // The held field function, listed (`Externals::cast_field_views`),
+    // viewed with no check as the cast's signature's function type, of
+    // another function type.
+    let (typed_ast, externals) = lowered_tree(CAST_FIELD_VIEW);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let view = |t: &TypedAst, externals: &Externals| {
+        let views = expression_ids(
+            t,
+            |e| matches!(&e.kind, TypedExprKind::Cast { value, .. } if externals.cast_field_views.contains(value)),
+        );
+        assert_eq!(views.len(), 1, "one view");
+        views[0]
+    };
+    let message = "a cast that is no view of a field's function through a cast";
+    let tampered = |mutate: &dyn Fn(&mut TypedAst, ExprId)| {
+        let (mut typed_ast, externals) = lowered_tree(CAST_FIELD_VIEW);
+        let id = view(&typed_ast, &externals);
+        mutate(&mut typed_ast, id);
+        defect_with(&typed_ast, &externals)
+    };
+    // A check (a function type has no run-time test, which the walk asks
+    // of every checked cast first).
+    assert_ne!(
+        tampered(&|t, id| {
+            if let TypedExprKind::Cast { check, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+                *check = Some(Box::new(Type::Unknown));
+            }
+        }),
+        "valid"
+    );
+    // Of another type than its target.
+    assert_eq!(
+        tampered(&|t, id| t.try_expr_mut(id).unwrap().ty = Type::Number),
+        message
+    );
+    // To its value's own type.
+    assert_eq!(
+        tampered(&|t, id| {
+            let target = t.try_expr(id).unwrap().ty.clone();
+            if let TypedExprKind::Cast { value, .. } = t.try_expr(id).unwrap().kind {
+                t.try_expr_mut(value).unwrap().ty = target;
+            }
+        }),
+        message
+    );
+    // To no function type.
+    assert_eq!(
+        tampered(&|t, id| {
+            t.try_expr_mut(id).unwrap().ty = Type::String;
+            if let TypedExprKind::Cast { target_ty, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+                *target_ty = Type::String;
+            }
+        }),
+        message
+    );
+    // Of a value of no function type.
+    assert_eq!(
+        tampered(&|t, id| {
+            if let TypedExprKind::Cast { value, .. } = t.try_expr(id).unwrap().kind {
+                t.try_expr_mut(value).unwrap().ty = Type::String;
+            }
+        }),
+        message
+    );
+    // Unlisted, the same view is no form the lowering makes.
+    let (typed_ast, mut externals) = lowered_tree(CAST_FIELD_VIEW);
+    externals.cast_field_views.clear();
+    assert_ne!(defect_with(&typed_ast, &externals), "valid");
+}
+
+#[test]
+fn a_fields_function_viewed_through_its_bound_then_a_cast_is_accepted() {
+    // (INT-085's rust review, round 2.) A property of a type parameter's
+    // type is viewed through its bound first (`held_callee_through_bound`),
+    // then as the cast's signature's function type: the listed view's value
+    // a view itself, the callee's. (One held at an interface's call
+    // signature is valid too.)
+    let source = "class A {\n  k = 1;\n  m(x: 1): number {\n    return this.k + x;\n  }\n}\nfunction f<F extends (x: 1) => number>(u: A | { m: F }): number {\n  return (u.m as (x: 1, y: string) => number)(1, \"q\");\n}";
+    let (typed_ast, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let nested = expression_ids(&typed_ast, |e| {
+        matches!(&e.kind, TypedExprKind::Cast { value, .. }
+            if externals.cast_field_views.contains(value)
+                && matches!(typed_ast.try_expr(*value).unwrap().kind, TypedExprKind::Cast { .. }))
+    });
+    let casts: Vec<String> =
+        expression_ids(&typed_ast, |e| matches!(e.kind, TypedExprKind::Cast { .. }))
+            .into_iter()
+            .map(|id| {
+                let e = typed_ast.try_expr(id).unwrap();
+                let TypedExprKind::Cast { value, .. } = e.kind else {
+                    return String::new();
+                };
+                format!(
+                    "{:?} <- {:?} listed={}",
+                    e.ty,
+                    typed_ast.try_expr(value).unwrap().kind,
+                    externals.cast_field_views.contains(&value)
+                )
+            })
+            .collect();
+    assert_eq!(nested.len(), 1, "a view of a view: {casts:#?}");
+    let source = "interface F {\n  (x: 1, y?: string): number;\n}\nclass A {\n  k = 1;\n  m(x: 1): number {\n    return this.k + x;\n  }\n}\nclass B {\n  m: F = (x: 1, y?: string): number => 100;\n}\nfunction f(u: A | B): number {\n  return (u.m as (x: 1, y: string) => number)(1, \"q\");\n}";
+    let (typed_ast, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+}
+
+/// A dispatched call with a spread in a static member a subclass runs its
+/// own copy of (I-424, INT-085), and a call of a function of the global
+/// scope in another function.
+const COPIED_HELD_CALL: &str = "const pair: [string, number] = [\"b\", 0];\nclass P {\n  static tag: string = \"p\";\n  static m(x: string | string[]): number {\n    return this.tag.length + x.indexOf(...pair);\n  }\n}\nclass Q extends P {}\nfunction other(): number {\n  return Math.abs(-1);\n}";
+
+#[test]
+fn a_held_calls_authored_list_reads_temporaries_its_function_declares() {
+    // Each copy declares the held arguments under its member's own names,
+    // which the one list under the call's span reads.
+    let (typed_ast, externals) = lowered_tree(COPIED_HELD_CALL);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let held = statement_ids(
+        &typed_ast,
+        |kind| matches!(kind, TypedStmtKind::Const { name, .. } if name.name.starts_with("#argument_")),
+    );
+    let names: Vec<String> = held
+        .iter()
+        .filter_map(|id| match &typed_ast.try_stmt(*id).unwrap().kind {
+            TypedStmtKind::Const { name, .. } => Some(name.name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        names.len() >= 2 && names.len().is_multiple_of(2),
+        "{names:?}"
+    );
+    let (first, second) = names.split_at(names.len() / 2);
+    assert_eq!(first, second, "{names:?}");
+    // The held list kept under the span of a call of a function that
+    // declares none of its temporaries: out of that function's scope.
+    let message = "a held call's authored arguments read temporaries its function does not declare";
+    assert_eq!(
+        defect_after(COPIED_HELD_CALL, |t| {
+            let abs = expression_ids(t, |e| {
+                matches!(
+                    &e.kind,
+                    TypedExprKind::IntrinsicCall { .. } | TypedExprKind::Call { .. }
+                ) && e.ty == Type::Number
+            });
+            let Some(abs) = abs.last().copied() else {
+                panic!("no call of `Math.abs`");
+            };
+            let span = t.try_expr(abs).unwrap().span;
+            let list = t
+                .authored_arguments
+                .values()
+                .next()
+                .cloned()
+                .expect("a held list");
+            t.authored_arguments.clear();
+            t.authored_arguments
+                .insert((span.file.0, span.start, span.end), list);
+        }),
+        message
+    );
+}
+
+/// A dispatched call holding its arguments whose value a string
+/// concatenation converts (`ToString` at the call's own span), outside the
+/// sequence that declares them (INT-085's rust review, round 1).
+const HELD_CALL_CONVERTED: &str = "const pair: [string, number] = [\"b\", 0];\nfunction pick(n: number): string | string[] {\n  return n > 0 ? [\"a\", \"b\"] : \"abc\";\n}\nfunction f(): string {\n  return \"x\" + pick(1).indexOf(...pair) + `${pick(0).indexOf(...pair)}`;\n}";
+
+#[test]
+fn a_call_around_a_held_call_at_its_span_is_in_its_function() {
+    let (typed_ast, externals) = lowered_tree(HELD_CALL_CONVERTED);
+    assert!(!typed_ast.authored_arguments.is_empty());
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+}

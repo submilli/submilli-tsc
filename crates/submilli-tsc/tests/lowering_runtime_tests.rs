@@ -2168,11 +2168,53 @@ fn methods_class() -> PackageDeclaration {
     declaration
 }
 
+/// `@acme/kit` with `class Tooled { m(): number; n(): number }`.
+fn two_methods_class() -> PackageDeclaration {
+    let mut declaration = PackageDeclaration::with_package(KIT);
+    let (name, mut symbol) = class("Tooled", Vec::new(), Vec::new(), None);
+    if let TypeKind::Class { methods, .. } = &mut symbol.kind {
+        methods.insert("m".to_string(), method(Vec::new(), Type::Number));
+        methods.insert("n".to_string(), method(Vec::new(), Type::Number));
+    }
+    declaration.types.extend([(name, symbol)]);
+    declaration
+}
+
+#[test]
+fn a_packages_class_method_by_a_key_beside_other_values_through_question_dot_is_refused_with_its_owner()
+ {
+    // A call by a key of several names (`keyed_calls`, INT-085, D-507)
+    // reads a name as its property's value through `?.` or `!` by
+    // `own_calls`' rule, but not a package's class's method: I-437's
+    // refusal, owned by INT-086.
+    for call in ["u[k]?.() ?? 9", "u[k]!()"] {
+        let source = format!(
+            "{IMPORT}type B = {{ m?: () => number; n?: () => number }};\nfunction f(u: kit.Tooled | B, k: \"m\" | \"n\"): number {{\n  return {call};\n}}\n"
+        );
+        let (_, diagnostics) = inferred_with(&source, &[two_methods_class()]);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+        assert_eq!(
+            diagnostics[0].message,
+            "this compiler cannot lower the method `u[k]` of a value whose classes do not all have it as a method, called through `?.` or `!` to the runtime's typed AST yet"
+        );
+        assert!(
+            diagnostics[0].notes[0].1.contains("(owner INT-086)"),
+            "{diagnostics:#?}"
+        );
+    }
+    // Its plain call by the key's names: each name's dispatch, the class's
+    // method called by name and the object's field held.
+    let source = format!(
+        "{IMPORT}type B = {{ m: () => number; n: () => number }};\nfunction f(u: kit.Tooled | B, k: \"m\" | \"n\"): number {{\n  return u[k]();\n}}\n"
+    );
+    lowered_with(&source, &[two_methods_class()]);
+}
+
 #[test]
 fn a_packages_class_method_beside_other_values_through_question_dot_is_refused_with_its_owner() {
     // `own_calls` reads the property of the script's classes (I-375); a
     // package's class, whose prototype no parity run reaches, keeps the
-    // refusal, owned by INT-085 (I-437).
+    // refusal, owned by INT-086 (I-437).
     let source = format!(
         "{IMPORT}type B = {{ m?: () => number }};\nfunction f(u: kit.Tooled | B): number {{\n  return u.m?.() ?? 9;\n}}\n"
     );
@@ -2183,7 +2225,7 @@ fn a_packages_class_method_beside_other_values_through_question_dot_is_refused_w
         "this compiler cannot lower the method `u.m` of a value whose classes do not all have it as a method, called through `?.` or `!` to the runtime's typed AST yet"
     );
     assert!(
-        diagnostics[0].notes[0].1.contains("(owner INT-085)"),
+        diagnostics[0].notes[0].1.contains("(owner INT-086)"),
         "{diagnostics:#?}"
     );
     // Its plain call is the dispatch by class (the guard's other edge).

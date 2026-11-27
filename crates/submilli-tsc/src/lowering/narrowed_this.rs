@@ -372,6 +372,11 @@ impl<'l> Lowerer<'l, '_> {
     /// `satisfies` and the casts whose call is the member's, `own_calls`):
     /// its name, or its literal key's text.
     fn own_property_name(&mut self, node: Node) -> Option<String> {
+        // (A name of a key of several names, which its call's branch reads,
+        // `keyed_calls`.)
+        if let Some(name) = &self.dispatch_state.own_name {
+            return Some(name.clone());
+        }
         let ast = self.ast;
         let node = match node.kind(ast) {
             SyntaxKind::CallExpression => self

@@ -492,11 +492,12 @@ fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
             "u.x",
             "the property `x` of the class `A` that only a getter declares, written",
         ),
-        // A key of several names (I-376, INT-085): the base's refusal.
+        // A key of several names that names a class's method, read as a
+        // value (I-376's route, INT-085, D-507): the method's refusal.
         (
-            "class A {\n  x = 1;\n  y = 2;\n  a = 0;\n}\nclass B {\n  x = 3;\n  y = 4;\n  b = 0;\n}\nfunction f(u: A | B, k: \"x\" | \"y\"): number {\n  return u[k];\n}\nfunction main(): number { return 0; }",
+            "class A {\n  x = 1;\n  m(): number {\n    return 5;\n  }\n}\nclass B {\n  x = 3;\n  m(): number {\n    return 6;\n  }\n}\nfunction f(u: A | B, k: \"x\" | \"m\"): unknown {\n  return u[k];\n}\nfunction main(): number { return 0; }",
             "u[k]",
-            "the element `u[k]` of a union of types",
+            "the method `m` of the class `A` read as a value",
         ),
     ] {
         assert_eq!(

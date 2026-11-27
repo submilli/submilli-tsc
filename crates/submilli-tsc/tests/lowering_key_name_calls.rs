@@ -187,20 +187,60 @@ fn a_call_by_a_key_of_names_of_no_method_alone_keeps_its_route() {
 }
 
 #[test]
-fn a_call_by_a_key_that_names_a_method_and_a_fields_function_is_refused_with_its_owner() {
-    let source = "class P {\n  v = 1;\n  a(): number {\n    return this.v;\n  }\n  b = () => 7;\n}\nfunction f(o: P, k: \"a\" | \"b\"): number {\n  return o[k]();\n}\n";
-    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert_eq!(
-        diagnostics[0].message,
-        not_lowered(
-            "a call of `o[k]` by a key of several names, some of which name a function a field holds"
-        )
+fn a_call_by_a_key_that_names_a_method_and_a_fields_function_holds_the_function_first() {
+    // (I-413, INT-085, D-507.) The field's function held where the key
+    // names it, before the arguments (`#callee_n`), and called with the
+    // receiver as `this`; the method by its call.
+    let source = "class P {\n  v = 1;\n  a(x: number): number {\n    return this.v + x;\n  }\n  b = (x: number) => 7 + x;\n}\nfunction f(o: P, k: \"a\" | \"b\"): number {\n  return o[k](1);\n}\n";
+    let typed_ast = lowered(source);
+    let sequence = expressions(&typed_ast)
+        .into_iter()
+        .find_map(|typed| match &typed.kind {
+            TypedExprKind::Sequence { stmts, .. } => Some(stmts.clone()),
+            _ => None,
+        });
+    let Some(stmts) = sequence else {
+        panic!("no sequence: {source}");
+    };
+    let names: Vec<String> = stmts
+        .iter()
+        .filter_map(|stmt| match &typed_ast.try_stmt(*stmt).unwrap().kind {
+            TypedStmtKind::Const { name, .. } => Some(name.name.clone()),
+            _ => None,
+        })
+        .collect();
+    let roles: Vec<&str> = names
+        .iter()
+        .map(|name| name.trim_start_matches('#').split('_').next().unwrap_or(""))
+        .collect();
+    assert_eq!(roles, ["member", "key", "callee", "argument"], "{names:?}");
+    assert!(
+        expressions(&typed_ast).into_iter().any(|typed| matches!(
+            typed.kind,
+            TypedExprKind::CallClosure {
+                receiver: Some(_),
+                ..
+            }
+        )),
+        "{source}"
     );
     assert!(
-        diagnostics[0].notes[0].1.contains("owner INT-085, I-413"),
-        "{diagnostics:#?}"
+        expressions(&typed_ast).into_iter().any(|typed| matches!(
+            typed.kind,
+            TypedExprKind::VirtualCall { .. } | TypedExprKind::MethodCall { .. }
+        )),
+        "{source}"
     );
+    // The union forms (a string's method and an object's field) and a
+    // class's bodyless optional method through `?.`: lowered.
+    for source in [
+        "type F = (n: number) => string;\nfunction f(v: string | { padStart: F; padEnd: F }, k: \"padStart\" | \"padEnd\"): string {\n  return v[k](3);\n}\n",
+        "function f(v: string | { toUpperCase: () => string; toLowerCase: () => string }, k: \"toUpperCase\" | \"toLowerCase\"): string {\n  return v[k]();\n}\n",
+        "class P {\n  v = 3;\n  a?(): number;\n  b(): number {\n    return this.v;\n  }\n}\nfunction f(o: P, k: \"a\" | \"b\"): number {\n  return o[k]?.() ?? -1;\n}\n",
+        "class P {\n  v = 3;\n  a?: () => number;\n  b(): number {\n    return this.v;\n  }\n}\nfunction f(o: P, k: \"a\" | \"b\"): number {\n  return o[k]!();\n}\n",
+    ] {
+        lowered(source);
+    }
 }
 
 #[test]

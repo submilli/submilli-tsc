@@ -168,6 +168,12 @@ pub(super) struct Externals {
     /// that TypeScript's assignability of the arguments to the union
     /// proves.
     pub(super) packed_views: BTreeSet<ExprId>,
+    /// The held field functions of a dispatched call through a cast that
+    /// passes arguments past the member's parameters, each viewed as the
+    /// cast's signature's function type (`dispatch`'s `cast_field_view`,
+    /// I-416): the value of a `Cast` that TypeScript's assignability of
+    /// the member's type to the cast's proves.
+    pub(super) cast_field_views: BTreeSet<ExprId>,
 }
 
 /// Where an expression is in its parent, for the nodes the lowering makes
@@ -348,6 +354,7 @@ pub(super) fn validate(
         ahead: BTreeMap::new(),
         closures: 0,
         temporaries: BTreeMap::new(),
+        held_list_calls: Vec::new(),
         held_operands: BTreeMap::new(),
         proven_tags: Vec::new(),
         proven_classes: Vec::new(),
@@ -383,6 +390,7 @@ pub(super) fn validate(
     for statement in &typed_ast.top_level_statements {
         validator.statement(*statement, None)?;
     }
+    validator.held_lists_in_scope()?;
     for function in &typed_ast.functions {
         validator.type_parameters = function.generics.names.iter().map(String::as_str).collect();
         validator.in_scope_types.clear();
@@ -412,6 +420,10 @@ pub(super) fn validate(
         validator.scopes.clear();
         validator.in_scope.clear();
         validator.ahead.clear();
+        // (Each function's temporaries its own: a static member's copies
+        // declare the names its own function does, I-424.)
+        validator.temporaries.clear();
+        validator.held_operands.clear();
         validator.scopes.push(Vec::new());
         for param in &function.params {
             validator.declare(&param.name.name)?;
@@ -435,6 +447,7 @@ pub(super) fn validate(
         validator.body_of = Some(&function.params);
         validator.result_type = Some(&function.return_type);
         validator.statement(function.body, None)?;
+        validator.held_lists_in_scope()?;
         validator.in_function = false;
         validator.type_parameters.clear();
         validator.in_scope_types.clear();
@@ -1144,6 +1157,10 @@ struct Validator<'t> {
     /// The type each dispatch's temporary is declared at (`held_values`;
     /// a temporary's name is the script's alone): its reads are at it.
     temporaries: BTreeMap<&'t str, &'t Type>,
+    /// The calls of the function being walked under whose span a held
+    /// call's authored list is kept ([`Self::held_list_in_scope`]),
+    /// checked once the function's temporaries are all declared.
+    held_list_calls: Vec<ExprId>,
     /// The value each held operand of a property's or an element's write
     /// holds (`member_writes`' `#object_n` and `#property_n`), and each
     /// optional chain's held value (`chains`' `#chain_n`): a path read
@@ -1895,6 +1912,43 @@ impl<'t> Validator<'t> {
         self.expression_at(id, parent, Place::Other)
     }
 
+    /// Checks the authored lists kept under the spans of the calls of the
+    /// function just walked (`held_list_calls`) where they hold reads of
+    /// held arguments (`#argument_<n>`, a dispatched call's, INT-030): the
+    /// back end walks a list where each call of its span is, so each read
+    /// names a temporary the function declares, of its type. A static
+    /// member's copies lower the call at one span (`static_copies`), each
+    /// declaring the held arguments under the names its member's own
+    /// function does (I-424); a call around the held one at its span (its
+    /// value's `ToString`, `strings`) is in the same function.
+    fn held_lists_in_scope(&mut self) -> Result<(), CompilerFailure> {
+        for call in std::mem::take(&mut self.held_list_calls) {
+            let span = self.typed_ast.try_expr(call).map_err(arena)?.span;
+            let Some(authored) =
+                self.typed_ast
+                    .authored_arguments
+                    .get(&(span.file.0, span.start, span.end))
+            else {
+                continue;
+            };
+            for element in authored {
+                let expression = self.typed_ast.try_expr(element.expr_id()).map_err(arena)?;
+                let TypedExprKind::LocalRef { ident, .. } = &expression.kind else {
+                    continue;
+                };
+                if !is_held_argument(&ident.name) {
+                    continue;
+                }
+                if self.temporaries.get(ident.name.as_str()) != Some(&&expression.ty) {
+                    return Err(invalid(
+                        "a held call's authored arguments read temporaries its function does not declare",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The expression `id`, the child of `parent`, in the place `place` of
     /// it: the nodes the lowering makes itself are in their places only
     /// ([`Place`]).
@@ -1906,6 +1960,20 @@ impl<'t> Validator<'t> {
     ) -> Result<(), CompilerFailure> {
         self.enter()?;
         let expression = self.node(id, parent)?;
+        if matches!(
+            expression.kind,
+            TypedExprKind::Call { .. }
+                | TypedExprKind::VirtualCall { .. }
+                | TypedExprKind::SuperCtorCall { .. }
+                | TypedExprKind::SuperMethodCall { .. }
+                | TypedExprKind::CallClosure { .. }
+                | TypedExprKind::GenericCall { .. }
+                | TypedExprKind::MethodCall { .. }
+                | TypedExprKind::GenericMethodCall { .. }
+                | TypedExprKind::IntrinsicCall { .. }
+        ) {
+            self.held_list_calls.push(id);
+        }
         match &expression.kind {
             TypedExprKind::Number(_) | TypedExprKind::String(_) | TypedExprKind::Boolean(_) => {}
             // A bigint literal or one an update adds (INT-020): sign-free
@@ -2613,6 +2681,29 @@ impl<'t> Validator<'t> {
                     // with no check, as one of the union's.
                     if check.is_some() || *target_ty != expression.ty {
                         return Err(invalid("a cast that is no view of an unbound method"));
+                    }
+                } else if place == Place::Callee && self.externals.cast_field_views.contains(value)
+                {
+                    // The held field function of a dispatched group's call
+                    // through a cast that passes arguments past the
+                    // member's parameters, viewed as the cast's signature's
+                    // function type (`dispatch`'s `cast_field_view`,
+                    // I-416), which the script's cast proves: with no
+                    // check, of a function type to another.
+                    if check.is_some()
+                        || *target_ty != expression.ty
+                        || viewed.ty == *target_ty
+                        || !matches!(target_ty, Type::Function { .. })
+                        || !matches!(viewed.ty.peel(), Type::Function { .. })
+                    {
+                        return Err(invalid(
+                            "a cast that is no view of a field's function through a cast",
+                        ));
+                    }
+                    // (Its value the callee's, a view itself where the
+                    // field's type is a union's or a type parameter's.)
+                    if matches!(viewed.kind, TypedExprKind::Cast { .. }) {
+                        value_place = Place::Callee;
                     }
                 } else if place == Place::Callee
                     && (matches!(viewed.ty.peel(), Type::InterfaceRef { .. })
@@ -4595,8 +4686,11 @@ impl<'t> Validator<'t> {
                 self.scopes.clear();
                 self.in_scope.clear();
                 self.ahead.clear();
+                self.temporaries.clear();
+                self.held_operands.clear();
                 self.scopes.push(Vec::new());
                 self.expression(initializer, None)?;
+                self.held_lists_in_scope()?;
             }
         }
         if let Some(constructor) = &class.constructor {
@@ -4810,6 +4904,8 @@ impl<'t> Validator<'t> {
         self.scopes.clear();
         self.in_scope.clear();
         self.ahead.clear();
+        self.temporaries.clear();
+        self.held_operands.clear();
         self.scopes.push(Vec::new());
         for param in params {
             self.declare(&param.name.name)?;
@@ -4832,6 +4928,7 @@ impl<'t> Validator<'t> {
         self.body_of = Some(params);
         self.result_type = Some(result);
         self.statement(body, None)?;
+        self.held_lists_in_scope()?;
         self.in_function = false;
         Ok(())
     }

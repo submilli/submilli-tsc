@@ -36,7 +36,7 @@
 //! too, CD-022 (1)); a member a value reads off a built-in's prototype (an
 //! `Error`'s `toString`) keeps its route, as no read by name finds it; a
 //! package's class beside other values keeps its refusal (I-437, owner
-//! INT-085), as no run of the parity crate reaches its prototype.
+//! INT-086), as no run of the parity crate reaches its prototype.
 
 use super::classes::{ClassMember, ClassMemberKind};
 use super::declared::{InterfaceMember, MemberKind};

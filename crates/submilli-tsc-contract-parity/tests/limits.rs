@@ -683,6 +683,82 @@ fn nested_own_delete_link(k: usize) -> String {
     )
 }
 
+/// An element of a union of classes' instances by a key of several names
+/// below `k` additions: the receiver and the key held, the key's names
+/// tested, each read by the dispatch by class (INT-085, I-376).
+fn nested_class_union_key_read(k: usize) -> String {
+    format!(
+        "// result: 2\nclass A {{\n  x = 1;\n  y = 2;\n}}\nclass B {{\n  x = 3;\n  y = 4;\n}}\nfunction f(u: A | B, k: \"x\" | \"y\"): number {{\n  return {}u[k]{};\n}}\nfunction main(): number {{\n  return f(new A(), \"y\");\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A write to an element of a union of classes' instances by a key of
+/// several names below `k` additions: each name's write by class
+/// (INT-085, D-507).
+fn nested_class_union_key_write(k: usize) -> String {
+    format!(
+        "// result: 5\nclass A {{\n  x = 1;\n  y = 2;\n}}\nclass B {{\n  x = 3;\n  y = 4;\n}}\nfunction f(u: A | B, k: \"x\" | \"y\"): number {{\n  return {}(u[k] = 5){};\n}}\nfunction main(): number {{\n  return f(new A(), \"y\");\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A call by a key of several names of a method and a field's function
+/// below `k` additions: the field's function held where the key names it,
+/// called with the receiver (INT-085, I-413).
+fn nested_key_field_call(k: usize) -> String {
+    format!(
+        "// result: 8\nclass P {{\n  v = 1;\n  a(x: number): number {{\n    return this.v + x;\n  }}\n  b = (x: number): number => 7 + x;\n}}\nfunction f(o: P, k: \"a\" | \"b\"): number {{\n  return {}o[k](1){};\n}}\nfunction main(): number {{\n  return f(new P(), \"b\");\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A `?.` call by a key of several names of a method and a field that may
+/// hold none below `k` additions: the held function tested where the key
+/// names it (INT-085, I-413).
+fn nested_key_optional_call(k: usize) -> String {
+    format!(
+        "// result: 3\nclass P {{\n  v = 3;\n  a?: () => number;\n  b(): number {{\n    return this.v;\n  }}\n}}\nfunction f(o: P, k: \"a\" | \"b\"): number {{\n  return {}(o[k]?.() ?? 1){};\n}}\nfunction main(): number {{\n  return f(new P(), \"b\");\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A `?.` call by a key of several names of a class's optional methods
+/// below `k` additions: each name's property read off the object view,
+/// tested and called (INT-085, D-507, D-502).
+fn nested_key_own_call(k: usize) -> String {
+    format!(
+        "// result: 4\nclass C {{\n  v = 4;\n  m?(): number {{\n    return this.v;\n  }}\n  n(): number {{\n    return 9;\n  }}\n}}\nfunction f(c: C, k: \"m\" | \"n\"): number {{\n  return {}(c[k]?.() ?? 1){};\n}}\nfunction main(): number {{\n  return f(new C(), \"m\");\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A call through a cast past a union's member of methods and properties
+/// below `k` additions: a property's function viewed as the cast's
+/// signature's (INT-085, I-416).
+fn nested_cast_field_view_call(k: usize) -> String {
+    format!(
+        "// result: 103\nclass A {{\n  k = 1;\n  m(x: 1): number {{\n    return this.k + x;\n  }}\n}}\nclass B {{\n  m = (x: 1, y?: string): number => 100 + x + (y === undefined ? 0 : y.length);\n}}\nfunction f(u: A | B): number {{\n  return {}(u.m as (x: 1, y: string) => number)(1, \"qq\"){};\n}}\nfunction main(): number {{\n  return f(new B());\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A call by a key of a type parameter of one name of a union of classes'
+/// method below `k` additions (INT-085, I-400).
+fn nested_generic_key_call(k: usize) -> String {
+    format!(
+        "// result: 20\nclass A {{\n  v = 1;\n  m(): number {{\n    return this.v;\n  }}\n}}\nclass B {{\n  w = 2;\n  m(): number {{\n    return this.w * 10;\n  }}\n}}\nfunction f<K extends \"m\">(c: A | B, k: K): number {{\n  return {}c[k](){};\n}}\nfunction main(): number {{\n  return f(new B(), \"m\");\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
 /// A limit: its name, a script of size `k`, the largest size within it, and
 /// what one size more gives.
 type Limit<'a> = (&'a str, fn(usize) -> String, usize, &'a str);
@@ -2542,7 +2618,7 @@ fn a_switch_is_within_the_contracts_height_and_runs_at_it() {
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 123] = [
+    let limits: [Limit<'_>; 130] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -3240,6 +3316,48 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             bound_view_depth,
             511,
             TYPE_DEPTH,
+        ),
+        (
+            "typed height, an element of classes by a key of names",
+            nested_class_union_key_read,
+            1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a write of classes' element by a key of names",
+            nested_class_union_key_write,
+            1014,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a field's function called by a key",
+            nested_key_field_call,
+            1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a `?.` call by a key of a field",
+            nested_key_optional_call,
+            1014,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a `?.` call by a key of optional methods",
+            nested_key_own_call,
+            1014,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a property's function called through a cast",
+            nested_cast_field_view_call,
+            1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a call by a key of a type parameter",
+            nested_generic_key_call,
+            1017,
+            TYPED_HEIGHT,
         ),
     ];
     let failures = on_big_stack(move || {

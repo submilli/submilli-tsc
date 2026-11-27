@@ -824,6 +824,16 @@ impl<'l> Lowerer<'l, '_> {
         members.into_iter().all(|member| self.names_element(member))
     }
 
+    /// Whether the checker's type of the key `key` is a type parameter's.
+    pub(super) fn is_type_parameter_key(&self, key: Node) -> bool {
+        self.expression_facts(key).is_some_and(|facts| {
+            self.checker
+                .ty(facts.ty)
+                .flags
+                .intersects(TypeFlags::TYPE_PARAMETER)
+        })
+    }
+
     /// The checker's type of the values of the key `key`: of a type
     /// parameter, its constraint's (`k: K`, `K extends "length" | 0`);
     /// `None` where the check recorded none, or the parameter has no
@@ -894,6 +904,15 @@ impl<'l> Lowerer<'l, '_> {
         let Some(names) = self.key_names(key) else {
             return Ok(None);
         };
+        // (A key of a type parameter of one name, whose read TypeScript
+        // types as the indexed access of the type parameter (`T[K]`), is
+        // read by its name on values read by class alone, I-400: on an
+        // array or a string its route is the base's, refused, I-185.)
+        if names.one_of_type_parameter {
+            return Ok(self
+                .names_read_by_class(node.expression(ast), &names)
+                .then_some(names));
+        }
         if let Some(groups) = self.element_groups(node.expression(ast))?
             && groups
                 .iter()
@@ -914,7 +933,43 @@ impl<'l> Lowerer<'l, '_> {
                         })
                     })
             });
-        Ok(through_interfaces.then_some(names))
+        if through_interfaces {
+            return Ok(Some(names));
+        }
+        Ok(self.names_read_by_class(left, &names).then_some(names))
+    }
+
+    /// Whether the receiver `left`'s values read each of the key's names
+    /// `names` by class (`u[k]` of an `A | B`, `k: "x" | "y"`, I-376; of a
+    /// `K extends "x"`, I-400): each name's groups are the dispatch's, a
+    /// class's instances told apart by `instanceof` (`Reading::Class`)
+    /// among them, the others read as their property access reads them. A
+    /// name some value reads in no way the dispatch knows, or as an
+    /// element, is the routes' after. As many lookups as the names.
+    fn names_read_by_class(&mut self, left: Node, names: &KeyNames) -> bool {
+        // (A type parameter's value, `T extends A | B`, reads elements by
+        // the key's name, `lower_generic_element`, as the read's route
+        // takes it first: no dispatch over its bound's classes.)
+        names.elements.is_empty()
+            && !self.is_generic_element_receiver(left)
+            && names.members.iter().all(|(name, _)| {
+                self.member_groups(left, name, Use::Read)
+                    .is_some_and(|groups| {
+                        groups
+                            .iter()
+                            .any(|group| matches!(group.reading, Reading::Class(_)))
+                            && groups.iter().all(|group| {
+                                matches!(
+                                    group.reading,
+                                    Reading::Class(_)
+                                        | Reading::Field
+                                        | Reading::Interface(_)
+                                        | Reading::Part { .. }
+                                        | Reading::Absent
+                                )
+                            })
+                    })
+            })
     }
 
     /// The names of the values of the key `key` (by the checker's type of
@@ -922,13 +977,20 @@ impl<'l> Lowerer<'l, '_> {
     /// member's at least ([`Self::member_key_names`]).
     pub(super) fn key_names(&mut self, key: Node) -> Option<KeyNames> {
         let ty = self.key_value_type(key)?;
-        let TypeData::Union(union) = &self.checker.ty(ty).data else {
-            return None;
+        let members = match &self.checker.ty(ty).data {
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            // A key of a type parameter whose bound is one string literal
+            // (`k: K`, `K extends "m"`, I-400): every value of it is that
+            // name, which no route of a key of one literal type reads (the
+            // access has no property the checker resolved).
+            TypeData::Literal(_) if self.is_type_parameter_key(key) => vec![ty],
+            _ => return None,
         };
-        let members = union.union_or_intersection.types.to_vec();
+        let one_of_type_parameter = !matches!(&self.checker.ty(ty).data, TypeData::Union(_));
         let mut names = KeyNames {
             members: Vec::new(),
             elements: Vec::new(),
+            one_of_type_parameter,
         };
         // The members' names seen, each looked up once: linear in the key's
         // values.
@@ -1017,6 +1079,31 @@ impl<'l> Lowerer<'l, '_> {
         {
             return Err(self.refuse_method_value(node, None));
         }
+        // A class's method read as a value: JavaScript's unbound method,
+        // refused as its read by name is (`read_by_groups`, D-433).
+        if let Some((owner, method)) = members.iter().find_map(|member| {
+            member.groups.iter().find_map(|group| match group.reading {
+                Reading::Class(super::classes::ClassMember {
+                    owner,
+                    kind: super::classes::ClassMemberKind::Method(method, _),
+                    ..
+                }) => Some((owner, method)),
+                _ => None,
+            })
+        }) {
+            // (The callee of a `?.` or `!` call by the key's names, which
+            // `keyed_calls` leaves to this read where a package's class has
+            // a name as a method beside other values, I-437.)
+            let of_package = self
+                .library
+                .script()
+                .and_then(|script| script.of_entry(owner))
+                .is_none();
+            if of_package && self.is_called(node) {
+                return Err(self.refuse_package_method_called(node));
+            }
+            return Err(self.refuse_class_method_value(node, &owner.name, method));
+        }
         let element = if names.elements.is_empty() {
             None
         } else {
@@ -1068,6 +1155,21 @@ impl<'l> Lowerer<'l, '_> {
         key_ty: TypeId,
         flags: crate::prelude::AccessFlags,
     ) -> Step<Type> {
+        let Some(element) = self.indexed_checker_type(ty, key_ty, flags) else {
+            // A defence: the checker indexes each value by the key's names.
+            return Err(self.refuse_kind(node));
+        };
+        self.lower_type_at(element, node)
+    }
+
+    /// The checker's type of [`Self::indexed_type_by`], not lowered;
+    /// `None` where the checker indexes the values by no such key.
+    pub(super) fn indexed_checker_type(
+        &mut self,
+        ty: TypeId,
+        key_ty: TypeId,
+        flags: crate::prelude::AccessFlags,
+    ) -> Option<TypeId> {
         // The access node is not passed: the checker would record the
         // property it finds as the node's own (`CacheSymbol`), a fact the
         // lowering reads. An expression's position resolves a generic
@@ -1095,11 +1197,7 @@ impl<'l> Lowerer<'l, '_> {
             Node::NIL,
             None,
         );
-        // A defence: the checker indexes each value by the key's names.
-        if element.is_nil() {
-            return Err(self.refuse_kind(node));
-        }
-        self.lower_type_at(element, node)
+        (!element.is_nil()).then_some(element)
     }
 
     /// The held receiver, the key held by its name and the chain of
@@ -1348,6 +1446,14 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         let left = node.expression(ast);
         let key = node.argument_expression(ast);
+        // Names of members a union's values write by class (`u[k] = v` of
+        // an `A | B`, `k: "x" | "y"`; `member_key_names`' names read by
+        // class): each name's write as by its name (`class_writes`).
+        let by_class = if names.elements.is_empty() {
+            self.class_key_writes(node, &names.members)?
+        } else {
+            None
+        };
         // A defence where the program has no error: TypeScript lets no
         // program write such a key to values that write elements in two
         // ways (a `Uint8Array`'s `length`, a string's, is read-only).
@@ -1358,7 +1464,7 @@ impl<'l> Lowerer<'l, '_> {
                 ..
             },],)
         );
-        if !one_way {
+        if !one_way && by_class.is_none() {
             return Err(self.refuse_union_element(node));
         }
         let receiver_ty = self
@@ -1432,6 +1538,7 @@ impl<'l> Lowerer<'l, '_> {
             key: &held_key,
             assigned,
             element: element.as_ref(),
+            by_class: by_class.as_deref(),
             span,
         };
         let chain = self.key_write_chain(&writes, &names.members)?;
@@ -1447,7 +1554,7 @@ impl<'l> Lowerer<'l, '_> {
     /// the tree deeper (`enter`).
     fn key_write_chain(
         &mut self,
-        writes: &KeyedWrites<'_>,
+        writes: &KeyedWrites<'_, 'l>,
         members: &[(String, TypeId)],
     ) -> Step<StmtId> {
         let node = writes.node;
@@ -1459,6 +1566,11 @@ impl<'l> Lowerer<'l, '_> {
         let Some(((first, _), rest)) = members.split_first() else {
             return self.keyed_element_write(writes);
         };
+        // (Names written by class: the last one's untested, as the key's
+        // type holds the names.)
+        if rest.is_empty() && writes.by_class.is_some() {
+            return self.keyed_member_write(writes, first);
+        }
         self.enter(node)?;
         let built = self
             .key_test(node, span, writes.key, first)
@@ -1485,7 +1597,7 @@ impl<'l> Lowerer<'l, '_> {
     /// the statement a level below it.
     fn write_block(
         &mut self,
-        writes: &KeyedWrites<'_>,
+        writes: &KeyedWrites<'_, 'l>,
         write: impl FnOnce(&mut Self) -> Step<StmtId>,
     ) -> Step<StmtId> {
         self.enter(writes.node)?;
@@ -1497,9 +1609,28 @@ impl<'l> Lowerer<'l, '_> {
     /// The write of the held value to the member `name` of the receiver, by
     /// its name, at the current level: `AssignField`, its receiver and
     /// value a level below it.
-    fn keyed_member_write(&mut self, writes: &KeyedWrites<'_>, name: &str) -> Step<StmtId> {
+    fn keyed_member_write(&mut self, writes: &KeyedWrites<'_, 'l>, name: &str) -> Step<StmtId> {
         let node = writes.node;
         let ast = self.ast;
+        if let Some(by_class) = writes.by_class {
+            // A defence: each name has its write (`class_key_writes`).
+            let Some(write) = by_class.iter().find(|write| write.name() == name) else {
+                return Err(self.refuse_kind(node));
+            };
+            let left = super::expressions::skip_parentheses(ast, node.expression(ast));
+            // A defence: `member_writes` holds the receiver of every target
+            // it writes.
+            let Some(receiver) = self.held_operand(left) else {
+                return Err(self.refuse_kind(node));
+            };
+            return self.class_write_statement(
+                node,
+                write,
+                &receiver,
+                writes.assigned,
+                writes.span,
+            );
+        }
         let (receiver, receiver_ty) = self.lower_receiver(node.expression(ast))?;
         let name = Ident {
             name: name.to_string(),
@@ -1528,7 +1659,7 @@ impl<'l> Lowerer<'l, '_> {
     /// names, at the current level: `AssignIndex` at the number whose
     /// canonical name it is (`NaN` for none), of the element's type,
     /// its receiver, index and value a level below it.
-    fn keyed_element_write(&mut self, writes: &KeyedWrites<'_>) -> Step<StmtId> {
+    fn keyed_element_write(&mut self, writes: &KeyedWrites<'_, 'l>) -> Step<StmtId> {
         let node = writes.node;
         let span = writes.span;
         // A defence: a chain with no element ends at its last member.
@@ -1661,6 +1792,9 @@ pub(super) struct KeyNames {
     /// The key's values that name elements (numbers, numbers' canonical
     /// names, `${number}`), as the checker's types.
     pub(super) elements: Vec<TypeId>,
+    /// Whether the key is a type parameter's whose bound is one name
+    /// (`K extends "m"`, I-400), no union.
+    pub(super) one_of_type_parameter: bool,
 }
 
 /// A member a key may name, and how the receiver's values read it.
@@ -1687,7 +1821,7 @@ struct Keyed<'k, 'l> {
 
 /// What the writes by a key that may name a member write
 /// ([`Lowerer::write_by_key_name`]).
-struct KeyedWrites<'k> {
+struct KeyedWrites<'k, 'l> {
     /// The element access written.
     node: Node,
     /// The key held by its name (`#key_n`, a string).
@@ -1697,6 +1831,9 @@ struct KeyedWrites<'k> {
     /// The type of the element written, where a value of the key names an
     /// element.
     element: Option<&'k Type>,
+    /// Each name's write, where the receiver's values write the names by
+    /// class (`class_writes`' `class_key_writes`), in the key's order.
+    by_class: Option<&'k [super::class_writes::ClassWrite<'l>]>,
     span: Span,
 }
 

@@ -1304,33 +1304,66 @@ fn a_dispatched_call_through_a_cast_binds_its_held_arguments() {
 }
 
 #[test]
-fn a_union_member_of_methods_and_properties_called_past_its_parameters_is_refused_with_its_owner() {
-    // (Review round 2.) A method of some values and a property of others
-    // (a class's and an object type's, a string's and an object's), called
-    // through a cast past the member's parameters: refused (I-416, owner
-    // INT-085); within them, the dispatch's call.
-    for (source, at) in [
+fn a_union_member_of_methods_and_properties_called_past_its_parameters_is_dispatched() {
+    // A method of some values and a property of others (a class's and an
+    // object type's, a string's and an object's), called through a cast
+    // past the member's parameters (I-416, INT-085, D-507): the member's
+    // dispatched call, each property's function viewed as the cast's
+    // signature's function type (no check) and called with every argument.
+    for (source, arity) in [
         (
             "class A {\n  k = 1;\n  m(x: 1): number {\n    return this.k + x;\n  }\n}\ntype B = { m: (x: 1) => number };\nfunction main(u: A | B): number {\n  return (u.m as (x: 1, y: string) => number)(1, \"q\");\n}\n",
-            "u.m",
+            2,
         ),
         (
             "function main(u: string | { charAt: (i: number) => string }): string {\n  return (u.charAt as (i: number, j: number) => string)(1, 2);\n}\n",
-            "u.charAt",
+            2,
         ),
     ] {
-        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        let typed_ast = lowered(source);
+        let viewed = ids(&typed_ast).into_iter().any(|id| {
+            let node = expr(&typed_ast, id);
+            matches!(
+                (&node.kind, &node.ty),
+                (
+                    TypedExprKind::Cast { check: None, .. },
+                    Type::Function { params, .. },
+                ) if params.len() == arity
+            ) && ids(&typed_ast).into_iter().any(|call| {
+                matches!(&expr(&typed_ast, call).kind,
+                    TypedExprKind::CallClosure { callee, args, receiver: Some(_), .. }
+                        if *callee == id && args.len() == arity)
+            })
+        });
+        assert!(viewed, "{source}");
+    }
+    // A `!` around a cast to a type of `undefined`, of a member that holds
+    // none, asserts nothing: the dispatched call (`unasserting_cast`).
+    let typed_ast = lowered(
+        "class A {\n  k = 1;\n  m(x: number): number {\n    return this.k + x;\n  }\n}\nclass B {\n  m = (x: number, y?: number): number => x + (y ?? 100);\n}\nfunction f(u: A | B): number {\n  return (u.m as ((x: number, y: number) => number) | undefined)!(1, 2);\n}\n",
+    );
+    assert!(ids(&typed_ast).into_iter().any(|id| matches!(
+        expr(&typed_ast, id).kind,
+        TypedExprKind::CallClosure {
+            receiver: Some(_),
+            ..
+        }
+    )));
+    // A script interface's method beside an object type's property: the
+    // plain call's refusal, which the cast's call is (I-441, INT-086).
+    for body in [
+        "return u.m(1);",
+        "return (u.m as (x: number, y: number) => number)(1, 2);",
+    ] {
+        let source = format!(
+            "interface I {{\n  m(x: number): number;\n}}\ntype B = {{ m: (x: number) => number }};\nfunction main(u: I | B): number {{\n  {body}\n}}\n"
+        );
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
         assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
         assert_eq!(
             diagnostics[0].message,
-            not_lowered(&format!(
-                "a call of `{at}` through a cast that passes arguments past its parameters, of values that have it as a method and values that hold it in a property"
-            )),
+            not_lowered("the member `u.m` of a union of types"),
             "{source}"
-        );
-        assert!(
-            diagnostics[0].notes[0].1.contains("owner INT-085, I-416"),
-            "{diagnostics:#?}"
         );
     }
     let source = "class A {\n  k = 1;\n  m(x: 1): number {\n    return this.k + x;\n  }\n}\ntype B = { m: (x: 1) => number };\nfunction main(u: A | B): unknown {\n  return (u.m as (x: 1) => unknown)(1);\n}\n";
@@ -1481,5 +1514,45 @@ fn a_call_through_a_cast_in_a_program_with_errors_adds_no_error_of_the_lowerings
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
         let messages: Vec<_> = diagnostics.iter().map(|d| d.message.as_str()).collect();
         assert_eq!(messages, [error], "{source}");
+    }
+}
+
+#[test]
+fn a_mixed_member_past_its_parameters_the_field_view_does_not_take_is_refused_with_its_owner() {
+    // (INT-085's reviews, round 2.) A spread, a `!`, a property optional
+    // or of no one function type: I-446's refusal (owner INT-086).
+    let a = "class A {\n  k = 1;\n  m(x: 1): number {\n    return this.k + x;\n  }\n}\n";
+    for (classes, body) in [
+        (
+            "class B {\n  m = (x: 1, y?: string): number => 100;\n}\n",
+            "const xs: [string] = [\"abc\"];\n  return (u.m as (x: 1, y: string) => number)(1, ...xs);",
+        ),
+        (
+            "class B {\n  m?: (x: 1, y?: number) => number;\n}\n",
+            "return (u.m! as (x: 1, y: number) => number)(1, 2);",
+        ),
+        (
+            "class B {\n  m: ((x: 1) => number) | ((x: 1, y?: string) => number) = (x: 1) => 1;\n}\n",
+            "return (u.m as (x: 1, y: string) => number)(1, \"q\");",
+        ),
+        (
+            "class B {\n  m = (x: 1, y?: string): number => 100;\n}\n",
+            "return (u.m as (x: 1, y: string) => number)?.(1, \"q\") ?? 0;",
+        ),
+    ] {
+        let source = format!("{a}{classes}function f(u: A | B): number {{\n  {body}\n}}\n");
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
+        assert_eq!(
+            diagnostics[0].message,
+            not_lowered(
+                "a call of `u.m` through a cast that passes arguments past its parameters, of values that have it as a method and values that hold it in a property, by a spread, a `?.` or a `!`, or a property optional or of no one function type"
+            ),
+            "{source}"
+        );
+        assert!(
+            diagnostics[0].notes[0].1.contains("owner INT-086, I-446"),
+            "{diagnostics:#?}"
+        );
     }
 }

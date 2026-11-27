@@ -43,6 +43,13 @@ pub(super) struct ClassWrite<'l> {
     groups: Vec<Group<'l>>,
 }
 
+impl ClassWrite<'_> {
+    /// The written property's name.
+    pub(super) fn name(&self) -> &str {
+        &self.name.name
+    }
+}
+
 impl<'l> Lowerer<'l, '_> {
     /// The write of the property access or the element access by a
     /// literal key `node` (the target of an assignment) where its
@@ -102,24 +109,56 @@ impl<'l> Lowerer<'l, '_> {
         let Some(groups) = self.member_groups(left, &name.name, Use::Read) else {
             return Ok(None);
         };
-        // A class whose instances hold it as a method: an own property over
-        // the prototype's method written, as of one class's instance
-        // (CD-022 (2)).
-        let written = |group: &Group<'l>| match group.reading {
-            Reading::Class(ClassMember {
-                kind: ClassMemberKind::Field(..) | ClassMemberKind::Method(..),
-                ..
-            }) => group.class.is_some(),
-            Reading::Field => group.class.is_none(),
-            _ => false,
-        };
-        if groups.len() < 2
-            || !groups.iter().any(|group| group.class.is_some())
-            || !groups.iter().all(written)
-        {
+        if !is_class_write(&groups) {
             return Ok(None);
         }
         Ok(Some(ClassWrite { name, groups }))
+    }
+
+    /// The writes of the element access `node` by a key of several names
+    /// `names` (`u[k] = v` of an `A | B`, `k: "x" | "y"`, `keyed`'s
+    /// `write_by_key_name`): for each name, the groups its write by name
+    /// takes ([`Self::class_write`]'s criterion: two groups at least, a
+    /// class's among them, each a class's field or method or the objects'
+    /// field), in the key's order. `None` where a name's are not such a
+    /// write's, which the key's route then refuses.
+    pub(super) fn class_key_writes(
+        &mut self,
+        node: Node,
+        names: &[(String, crate::prelude::TypeId)],
+    ) -> Step<Option<Vec<ClassWrite<'l>>>> {
+        let ast = self.ast;
+        let left = node.expression(ast);
+        let span = self.span(node.argument_expression(ast))?;
+        let mut writes = Vec::with_capacity(names.len());
+        for (name, _) in names {
+            let Some(groups) = self.member_groups(left, name, Use::Read) else {
+                return Ok(None);
+            };
+            if !is_class_write(&groups) {
+                return Ok(None);
+            }
+            let name = Ident {
+                name: name.clone(),
+                span,
+            };
+            writes.push(ClassWrite { name, groups });
+        }
+        Ok(Some(writes))
+    }
+
+    /// The statement of the write `write` of the value held in `assigned`
+    /// to the target `target` on the receiver held in `receiver`, at the
+    /// current level: the chain of the module documentation.
+    pub(super) fn class_write_statement(
+        &mut self,
+        target: Node,
+        write: &ClassWrite<'l>,
+        receiver: &Temporary,
+        assigned: &Temporary,
+        span: Span,
+    ) -> Step<StmtId> {
+        self.class_write_chain(target, write, &write.groups, receiver, assigned, span)
     }
 
     /// The write of the member of a narrowed `this` that its class does
@@ -409,4 +448,23 @@ impl<'l> Lowerer<'l, '_> {
             span,
         )
     }
+}
+
+/// Whether `groups` (a member's, by `dispatch`'s `member_groups`) are a
+/// write the value's class decides: two at least, a class's among them,
+/// each a class's field or method (a method: an own property over the
+/// prototype's written, as of one class's instance, CD-022 (2)) or the
+/// objects' field.
+fn is_class_write(groups: &[Group<'_>]) -> bool {
+    let written = |group: &Group<'_>| match group.reading {
+        Reading::Class(ClassMember {
+            kind: ClassMemberKind::Field(..) | ClassMemberKind::Method(..),
+            ..
+        }) => group.class.is_some(),
+        Reading::Field => group.class.is_none(),
+        _ => false,
+    };
+    groups.len() >= 2
+        && groups.iter().any(|group| group.class.is_some())
+        && groups.iter().all(written)
 }

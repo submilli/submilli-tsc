@@ -153,7 +153,7 @@ impl Reading<'_> {
     /// property): by name, through a constraint's view, or a class's
     /// property on its instance's view. A call of it calls the function
     /// the field holds.
-    fn reads_field(&self) -> bool {
+    pub(super) fn reads_field(&self) -> bool {
         matches!(
             self,
             Reading::Field
@@ -1268,14 +1268,9 @@ impl<'l> Lowerer<'l, '_> {
             // have as a method and others not, which `own_calls` reads as
             // the property's value for the script's classes (I-375): a
             // package's class beside them, whose prototype no run of the
-            // parity crate reaches (owner INT-085).
+            // parity crate reaches (owner INT-086).
             if self.is_called(node) {
-                let text = self.source_text(node);
-                let construct = format!(
-                    "the method `{text}` of a value whose classes do not all have it as a method, called through `?.` or `!`"
-                );
-                let note = "JavaScript reads the property off whatever object the value is and calls it; the lowering reads it so for the script's classes, not yet for a package's class beside other values (owner INT-085); call the method on a value of one class, or test the class first (`instanceof`)".to_string();
-                return Err(self.refuse_with_note(node, &construct, note));
+                return Err(self.refuse_package_method_called(node));
             }
             return Err(self.refuse_class_method_value(node, &owner.name, method));
         }
@@ -1462,6 +1457,21 @@ impl<'l> Lowerer<'l, '_> {
             }
         };
         Ok((kind, read_ty))
+    }
+
+    /// The refusal of the callee `node` of a `?.` or `!` call of a member
+    /// some of the classes of its values have as a method and others not,
+    /// which `own_calls` (and `keyed_calls` by a key's names) reads as the
+    /// property's value for the script's classes (I-375): a package's
+    /// class beside them, whose prototype no run of the parity crate
+    /// reaches (I-437, owner INT-086).
+    pub(super) fn refuse_package_method_called(&mut self, node: Node) -> super::script::Stop {
+        let text = self.source_text(node);
+        let construct = format!(
+            "the method `{text}` of a value whose classes do not all have it as a method, called through `?.` or `!`"
+        );
+        let note = "JavaScript reads the property off whatever object the value is and calls it; the lowering reads it so for the script's classes, not yet for a package's class beside other values (owner INT-086); call the method on a value of one class, or test the class first (`instanceof`)".to_string();
+        self.refuse_with_note(node, &construct, note)
     }
 
     /// The read of the property `name` of `receiver` through the getter
@@ -1708,66 +1718,7 @@ impl<'l> Lowerer<'l, '_> {
                     &held,
                 ),
                 (GroupCall::Field, None) => {
-                    // An optional field's function, which TypeScript is
-                    // told is present (`x.m!(…)`, a narrowed `x.m(…)`;
-                    // TS2722 otherwise), is of the type it holds: the held
-                    // callee is asserted present (I-211, INT-052).
-                    let member =
-                        lowerer.group_member_checker_type(node, &group.types, &name.name)?;
-                    let member = lowerer.checker.get_non_nullable_type(member);
-                    let field_ty = lowerer.lower_type_at(member, node)?;
-                    let (callee, reached) =
-                        lowerer.reach(|lowerer| lowerer.held_callee(node, &field_ty))?;
-                    // A field of a type parameter's type (or a generic
-                    // intersection's) is called through its bound, as
-                    // `lower_receiver` views such a value (I-215).
-                    let (callee, field_ty, reached) = lowerer.held_callee_through_bound(
-                        node,
-                        (callee, field_ty, reached),
-                        member,
-                    )?;
-                    // A union of function types is called through the
-                    // signature of the group's member (`callees`, INT-042).
-                    let signature = lowerer.only_call_signature(member);
-                    let (callee, callee_ty) = lowerer.view_as_signature(
-                        node,
-                        callee_node,
-                        (callee, field_ty, reached),
-                        signature,
-                    )?;
-                    // A value of an interface with a call signature (a
-                    // function held at it, INT-053): viewed as the group's
-                    // signature's function type, so that its call passes
-                    // the receiver (below; the interface's `MethodCall`
-                    // has no `this` to pass, I-271).
-                    let (callee, callee_ty) = lowerer.interface_signature_view(
-                        node,
-                        (callee, callee_ty, reached),
-                        signature,
-                    )?;
-                    let Type::Function { generics, ret, .. } = callee_ty.peel() else {
-                        return Err(lowerer.refuse_property_call(node, &name.name));
-                    };
-                    let call_ty = lowerer.field_call_result(node, member, generics, ret)?;
-                    // JavaScript calls the function with the receiver it
-                    // was read off as `this` (a built-in method an array
-                    // holds at an object type, a class's method: I-271),
-                    // which the dispatch holds: passed after the callee,
-                    // before the arguments (CD-020 (b)).
-                    // A defence: a dispatch holds its receiver.
-                    let Some(held_receiver) = lowerer.dispatch_state.receiver.clone() else {
-                        return Err(lowerer.refuse_kind(node));
-                    };
-                    let this = lowerer.receiver_read(node, Some(&held_receiver))?;
-                    let kind = lowerer.closure_call(
-                        node,
-                        callee,
-                        &callee_ty,
-                        &name.name,
-                        Some(&held),
-                        this,
-                    )?;
-                    Ok((kind, call_ty))
+                    lowerer.held_field_call(node, callee_node, group, &name, &held)
                 }
                 (GroupCall::Absent, None) => {
                     lowerer.absent_call(node, left, group.tag, &name, &held)
@@ -1777,6 +1728,137 @@ impl<'l> Lowerer<'l, '_> {
                 _ => Err(lowerer.refuse_kind(node)),
             }
         })
+    }
+
+    /// Runs `f` with `callee` as the held field function of the call
+    /// being built and `receiver` as its held receiver, which
+    /// [`Self::held_field_call`] reads (a call by a key of several names,
+    /// `keyed_calls`, holds them itself), each restored after.
+    pub(super) fn with_held_callee<T>(
+        &mut self,
+        receiver: &HeldReceiver,
+        callee: Option<Temporary>,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let saved_callee = std::mem::replace(&mut self.dispatch_state.callee, callee);
+        let saved_receiver = std::mem::replace(
+            &mut self.dispatch_state.receiver,
+            Some(receiver.temporary.clone()),
+        );
+        let result = f(self);
+        self.dispatch_state.callee = saved_callee;
+        self.dispatch_state.receiver = saved_receiver;
+        result
+    }
+
+    /// Runs `f` with `name` as the name an own property's view reads
+    /// (`DispatchState::own_name`), restored after.
+    pub(super) fn with_own_name<T>(&mut self, name: &str, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = self.dispatch_state.own_name.replace(name.to_string());
+        let result = f(self);
+        self.dispatch_state.own_name = saved;
+        result
+    }
+
+    /// The call `node` (of the callee `callee_node`) of the function the
+    /// field `name` of the values of `group` holds, held before the
+    /// arguments (`dispatch_state.callee`, asserted present: TypeScript is
+    /// told it is, or the branch is the key's that names it), with the
+    /// held receiver as `this` and the held arguments `held`, at the
+    /// current level.
+    pub(super) fn held_field_call(
+        &mut self,
+        node: Node,
+        callee_node: Node,
+        group: &Group<'l>,
+        name: &Ident,
+        held: &[Temporary],
+    ) -> Step<(TypedExprKind, Type)> {
+        // An optional field's function, which TypeScript is
+        // told is present (`x.m!(…)`, a narrowed `x.m(…)`;
+        // TS2722 otherwise), is of the type it holds: the held
+        // callee is asserted present (I-211, INT-052).
+        let member = self.group_member_checker_type(node, &group.types, &name.name)?;
+        let member = self.checker.get_non_nullable_type(member);
+        let field_ty = self.lower_type_at(member, node)?;
+        let (callee, reached) = self.reach(|lowerer| lowerer.held_callee(node, &field_ty))?;
+        // A field of a type parameter's type (or a generic
+        // intersection's) is called through its bound, as
+        // `lower_receiver` views such a value (I-215).
+        let (callee, field_ty, reached) =
+            self.held_callee_through_bound(node, (callee, field_ty, reached), member)?;
+        // A union of function types is called through the
+        // signature of the group's member (`callees`, INT-042).
+        let signature = self.only_call_signature(member);
+        let (callee, callee_ty) =
+            self.view_as_signature(node, callee_node, (callee, field_ty, reached), signature)?;
+        // A value of an interface with a call signature (a
+        // function held at it, INT-053): viewed as the group's
+        // signature's function type, so that its call passes
+        // the receiver (below; the interface's `MethodCall`
+        // has no `this` to pass, I-271).
+        let (callee, callee_ty) =
+            self.interface_signature_view(node, (callee, callee_ty, reached), signature)?;
+        // Through a cast that passes arguments past the member's
+        // parameters (I-416): viewed as the cast's signature's function
+        // type, which the member's is assignable to (the cast's view,
+        // `casts`), so that its call passes every argument.
+        let (callee, callee_ty) = self.cast_field_view(node, (callee, callee_ty, reached))?;
+        let Type::Function { generics, ret, .. } = callee_ty.peel() else {
+            return Err(self.refuse_property_call(node, &name.name));
+        };
+        let call_ty = self.field_call_result(node, member, generics, ret)?;
+        // JavaScript calls the function with the receiver it
+        // was read off as `this` (a built-in method an array
+        // holds at an object type, a class's method: I-271),
+        // which the dispatch holds: passed after the callee,
+        // before the arguments (CD-020 (b)).
+        // A defence: a dispatch holds its receiver.
+        let Some(held_receiver) = self.dispatch_state.receiver.clone() else {
+            return Err(self.refuse_kind(node));
+        };
+        let this = self.receiver_read(node, Some(&held_receiver))?;
+        let kind = self.closure_call(node, callee, &callee_ty, &name.name, Some(held), this)?;
+        Ok((kind, call_ty))
+    }
+
+    /// The held field function `callee` of the call `node`, of the lowered
+    /// type `callee_ty`, built at the current level and entered `reached`
+    /// levels below it: where the call is through a cast that passes
+    /// arguments past the member's parameters (`CastCallView::fields_at`,
+    /// I-416), a `Cast` with no check to the cast's signature's function
+    /// type, a level above it (TypeScript's assignability of the member's
+    /// type to the cast's proves it); as it is otherwise.
+    fn cast_field_view(
+        &mut self,
+        node: Node,
+        (callee, callee_ty, reached): (ExprId, Type, u32),
+    ) -> Step<(ExprId, Type)> {
+        let Some(cast) = self.cast_calls.get(&node).and_then(|view| view.fields_at) else {
+            return Ok((callee, callee_ty));
+        };
+        let Some(viewed) = self.lower_signature_type(cast, node)? else {
+            // A defence: the cast's signature is of no type parameters
+            // (`cast_call_signature`).
+            return Err(self.refuse_kind(node));
+        };
+        if viewed == callee_ty {
+            return Ok((callee, callee_ty));
+        }
+        let span = self.span(node)?;
+        // The value sinks a level below the cast.
+        self.sink(node, reached, 1)?;
+        self.externals.cast_field_views.insert(callee);
+        let cast = self.push_expr(
+            TypedExprKind::Cast {
+                value: callee,
+                target_ty: viewed.clone(),
+                check: None,
+            },
+            span,
+            viewed.clone(),
+        )?;
+        Ok((cast, viewed))
     }
 
     /// The call `node` of the method `method`, the member `name` of the
@@ -1968,7 +2050,11 @@ impl<'l> Lowerer<'l, '_> {
             crate::prelude::SyntaxKind::ElementAccessExpression => self.names_member_by_key(callee),
             _ => false,
         };
-        named && self.groups_call_methods_and_fields(callee)
+        // (A call by a key of several names one of which a field holds,
+        // `keyed_calls`.)
+        (named && self.groups_call_methods_and_fields(callee))
+            || (callee.kind(ast) == crate::prelude::SyntaxKind::ElementAccessExpression
+                && self.calls_key_name_fields(call, callee))
     }
 
     /// Whether the callee of the call `node` is under a non-null assertion
@@ -2620,6 +2706,10 @@ impl<'l> Lowerer<'l, '_> {
             Option<ExprId>,
         ) -> Step<(TypedExprKind, Type)>,
     ) -> Step<ExprId> {
+        // (A generic function value at a rest parameter's union of tuples
+        // is converted where it is held, at the element the call's
+        // arguments' members have there, I-418.)
+        self.note_held_packed_slots(site.node);
         let held = self.hold_arguments(&site.arguments, stmts)?;
         let saved_held = std::mem::replace(&mut self.dispatch_state.held, held);
         let saved_callee = std::mem::replace(&mut self.dispatch_state.callee, callee);
@@ -2680,7 +2770,7 @@ impl<'l> Lowerer<'l, '_> {
     /// groups told apart as the call's chain tells them (`chain`), a
     /// `Ternary` per group but the last, as many as the groups. `callee`
     /// is the held function with the field's name.
-    fn absence_test(
+    pub(super) fn absence_test(
         &mut self,
         node: Node,
         receiver: &HeldReceiver,
@@ -2694,21 +2784,19 @@ impl<'l> Lowerer<'l, '_> {
         if rest.is_empty() {
             return self.group_absence(node, first, callee);
         }
-        // A defence: a call its dispatch tests has no group of a class's
-        // instances (`groups_call_methods_and_fields`), which `typeof`
-        // does not tell apart.
-        if first.class.is_some() {
-            return Err(self.refuse_kind(node));
-        }
         let span = self.span(node)?;
         self.enter(node)?;
-        let built = self
-            .typeof_test(node, receiver, first.tag)
-            .and_then(|test| {
-                let then = self.group_absence(node, first, callee)?;
-                let otherwise = self.absence_test(node, receiver, rest, callee)?;
-                Ok((test, then, otherwise))
-            });
+        // (A class's instances by `instanceof`, as the call's chain tells
+        // them: a call by a key of several names, `keyed_calls`.)
+        let test = match first.class {
+            Some(_) => self.instance_test(node, &receiver.temporary, first),
+            None => self.typeof_test(node, receiver, first.tag),
+        };
+        let built = test.and_then(|test| {
+            let then = self.group_absence(node, first, callee)?;
+            let otherwise = self.absence_test(node, receiver, rest, callee)?;
+            Ok((test, then, otherwise))
+        });
         self.leave();
         let (cond, then_, else_) = built?;
         self.push_expr(
@@ -2887,6 +2975,35 @@ impl<'l> Lowerer<'l, '_> {
         groups: &[Group<'l>],
         name: &Ident,
     ) -> Step<(StmtId, Temporary)> {
+        // The chain is the declaration's value, two levels below the
+        // dispatch.
+        let (value, ty) = self.callee_chain(site, receiver, groups, name, 1)?;
+        let temp = self.temporary(CALLEE_TEMPORARY, span);
+        let stmt = self.push_stmt(
+            TypedStmtKind::Const {
+                name: temp.clone(),
+                ty: ty.clone(),
+                value,
+                doc: None,
+            },
+            span,
+        )?;
+        Ok((stmt, Temporary { name: temp, ty }))
+    }
+
+    /// The value [`Self::hold_callee`] holds, `below` levels under the
+    /// current one: the chain of tests of `groups` on the held receiver,
+    /// whose branches of the objects that hold the field `name` read it
+    /// (asserted present under `!`) and whose others give `undefined`;
+    /// with its type, the field's or `undefined`.
+    pub(super) fn callee_chain(
+        &mut self,
+        site: &Site,
+        receiver: &HeldReceiver,
+        groups: &[Group<'l>],
+        name: &Ident,
+        below: u32,
+    ) -> Step<(ExprId, Type)> {
         let node = site.node;
         // The values that hold the field: the objects' group, and each
         // class's whose property it is (`Reading::Class`).
@@ -2917,76 +3034,64 @@ impl<'l> Lowerer<'l, '_> {
             held: None,
             optional: false,
         };
-        // The chain is the declaration's value, two levels below the
-        // dispatch.
-        self.enter(node)?;
-        let value = self.chain(
-            &callee_site,
-            receiver,
-            groups,
-            &mut |lowerer, group, viewed| {
-                match (group.reading, viewed) {
-                    (reading, Some(viewed)) if reading.reads_field() => {
-                        // (An own property's, of its view, `own_view`.)
-                        let read_ty = match reading {
-                            Reading::Own { ty } => lowerer.own_property_type(node, ty)?.read(),
-                            _ => lowerer.group_member_type(node, &group.types, &name.name)?,
-                        };
-                        match group.class {
-                            // A class's property, of the class whose instance
-                            // the view is, as the read's (`member_branch`).
-                            Some(class) => {
-                                lowerer
-                                    .externals
-                                    .class_fields
-                                    .insert((class.mangled_name.clone(), name.name.clone()));
+        let value = self.below(node, below, |outer| {
+            outer.chain(
+                &callee_site,
+                receiver,
+                groups,
+                &mut |lowerer, group, viewed| {
+                    match (group.reading, viewed) {
+                        (reading, Some(viewed)) if reading.reads_field() => {
+                            // (An own property's, of its view, `own_view`.)
+                            let read_ty = match reading {
+                                Reading::Own { ty } => lowerer.own_property_type(node, ty)?.read(),
+                                _ => lowerer.group_member_type(node, &group.types, &name.name)?,
+                            };
+                            match group.class {
+                                // A class's property, of the class whose instance
+                                // the view is, as the read's (`member_branch`).
+                                Some(class) => {
+                                    lowerer
+                                        .externals
+                                        .class_fields
+                                        .insert((class.mangled_name.clone(), name.name.clone()));
+                                }
+                                None => {
+                                    lowerer.externals.fields.insert(name.name.clone());
+                                }
                             }
-                            None => {
-                                lowerer.externals.fields.insert(name.name.clone());
+                            let read = TypedExprKind::FieldAccess {
+                                receiver: viewed,
+                                name: name.clone(),
+                            };
+                            if !asserted {
+                                return Ok((read, read_ty));
                             }
+                            // Under `x.m!(…)`, asserted present where it is
+                            // read, before the arguments (O-42, I-211). The
+                            // view `branch` built for a read at this level
+                            // (`view`'s levels; an own property's view, its
+                            // own, `own_view`) sits a level deeper, under the
+                            // assertion.
+                            let viewed = match reading {
+                                Reading::Own { .. } => super::narrowed_this::OWN_VIEW_LEVELS,
+                                _ => VIEW_LEVELS,
+                            };
+                            lowerer.sink(node, viewed, 1)?;
+                            let span = lowerer.span(node)?;
+                            lowerer.enter(node)?;
+                            let read = lowerer.push_expr(read, span, read_ty.clone());
+                            lowerer.leave();
+                            let present = super::structures::without_undefined(read_ty);
+                            Ok((TypedExprKind::NonNullAssert { value: read? }, present))
                         }
-                        let read = TypedExprKind::FieldAccess {
-                            receiver: viewed,
-                            name: name.clone(),
-                        };
-                        if !asserted {
-                            return Ok((read, read_ty));
-                        }
-                        // Under `x.m!(…)`, asserted present where it is
-                        // read, before the arguments (O-42, I-211). The
-                        // view `branch` built for a read at this level
-                        // (`view`'s levels; an own property's view, its
-                        // own, `own_view`) sits a level deeper, under the
-                        // assertion.
-                        let viewed = match reading {
-                            Reading::Own { .. } => super::narrowed_this::OWN_VIEW_LEVELS,
-                            _ => VIEW_LEVELS,
-                        };
-                        lowerer.sink(node, viewed, 1)?;
-                        let span = lowerer.span(node)?;
-                        lowerer.enter(node)?;
-                        let read = lowerer.push_expr(read, span, read_ty.clone());
-                        lowerer.leave();
-                        let present = super::structures::without_undefined(read_ty);
-                        Ok((TypedExprKind::NonNullAssert { value: read? }, present))
+                        // A value that holds no field's function gives none.
+                        _ => Ok((TypedExprKind::Undefined, Type::Undefined)),
                     }
-                    // A value that holds no field's function gives none.
-                    _ => Ok((TypedExprKind::Undefined, Type::Undefined)),
-                }
-            },
-        );
-        self.leave();
-        let temp = self.temporary(CALLEE_TEMPORARY, span);
-        let stmt = self.push_stmt(
-            TypedStmtKind::Const {
-                name: temp.clone(),
-                ty: ty.clone(),
-                value: value?,
-                doc: None,
-            },
-            span,
-        )?;
-        Ok((stmt, Temporary { name: temp, ty }))
+                },
+            )
+        })?;
+        Ok((value, ty))
     }
 
     /// Holds each of `arguments` in a temporary after `stmts`, each lowered
@@ -3012,7 +3117,22 @@ impl<'l> Lowerer<'l, '_> {
                 None => self.lower_argument(*argument)?,
             };
             let argument_span = self.span(argument.node())?;
-            let temp = self.temporary(ARGUMENT_TEMPORARY, argument_span);
+            // In a static member's body, by the argument's place in the
+            // source: its own function and each copy declare the names the
+            // call's authored list (kept under the span they share) reads,
+            // whatever each lowered before (I-424). The call holds its
+            // arguments once in a function.
+            let temp = if self.in_static_member {
+                Ident {
+                    name: format!(
+                        "#{ARGUMENT_TEMPORARY}_at{}_{}",
+                        argument_span.start, argument_span.end
+                    ),
+                    span: argument_span,
+                }
+            } else {
+                self.temporary(ARGUMENT_TEMPORARY, argument_span)
+            };
             stmts.push(self.push_stmt(
                 TypedStmtKind::Const {
                     name: temp.clone(),
@@ -3718,6 +3838,10 @@ pub(super) struct DispatchState {
     /// declare holds (`narrowed_this`), which `receivers`' `lower_this`
     /// lowers as its class's instance.
     pub(super) narrowed_this: Option<Node>,
+    /// The name an own property's view reads (`Reading::Own`) where the
+    /// access names it by a key of several names (`keyed_calls`), not by
+    /// its name or a literal key (`narrowed_this`' `own_property_name`).
+    pub(super) own_name: Option<String>,
 }
 
 /// A temporary of a dispatch: a `Const` of a `#` name (its receiver, its
