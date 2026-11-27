@@ -14234,3 +14234,186 @@ fn a_union_viewed_through_its_signature_holds_an_interface_and_callables_only() 
         &Type::union(vec![interface, Type::Number,])
     ));
 }
+
+/// A call into a rest parameter of a union whose arguments are of no one
+/// member (I-250, INT-081, D-479), of a function and of a class's method.
+const PACKED_VIEW: &str = "function f(...xs: [\"a\", number] | [\"b\", number]): string {\n  return xs[0];\n}\nclass A {\n  m(...xs: [\"a\", number] | [\"b\", number]): string {\n    return xs[0];\n  }\n}\nfunction main(k: \"a\" | \"b\"): string {\n  return f(k, 1) + new A().m(k, 2);\n}";
+
+/// The views of the packed tuples of `t`, in order.
+fn packed_views(t: &TypedAst) -> Vec<ExprId> {
+    expression_ids(t, |e| {
+        matches!(&e.kind, TypedExprKind::Cast { value, check: None, .. }
+            if matches!(t.try_expr(*value).unwrap().kind, TypedExprKind::TupleLiteral { .. }))
+    })
+}
+
+#[test]
+fn a_packed_rest_tuple_viewed_as_its_union_is_held_to_its_form() {
+    // The arguments' own tuple, listed (`Externals::packed_views`), viewed
+    // with no check as the rest's union, of the view's type; a class's
+    // method takes the view as its packed rest argument.
+    let (typed_ast, externals) = lowered_tree(PACKED_VIEW);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    assert_eq!(packed_views(&typed_ast).len(), 2);
+    let message = "a cast that is no view of a packed rest tuple";
+    for index in 0..2 {
+        assert_eq!(
+            defect_after(PACKED_VIEW, |t| {
+                let view = packed_views(t)[index];
+                if let TypedExprKind::Cast { check, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+                    *check = Some(Box::new(Type::Unknown));
+                }
+            }),
+            message
+        );
+        assert_eq!(
+            defect_after(PACKED_VIEW, |t| {
+                let view = packed_views(t)[index];
+                t.try_expr_mut(view).unwrap().ty = Type::Number;
+            }),
+            message
+        );
+        // A view to no union, of the view's own type.
+        assert_eq!(
+            defect_after(PACKED_VIEW, |t| {
+                let view = packed_views(t)[index];
+                let tuple = match &t.try_expr(view).unwrap().kind {
+                    TypedExprKind::Cast { value, .. } => t.try_expr(*value).unwrap().ty.clone(),
+                    _ => panic!("a view"),
+                };
+                t.try_expr_mut(view).unwrap().ty = tuple.clone();
+                if let TypedExprKind::Cast { target_ty, .. } =
+                    &mut t.try_expr_mut(view).unwrap().kind
+                {
+                    *target_ty = tuple;
+                }
+            }),
+            message
+        );
+    }
+    // A view of a value that is no packed literal (of the tuple's type),
+    // and of a literal of no tuple's type.
+    assert_eq!(
+        defect_after(PACKED_VIEW, |t| {
+            let view = packed_views(t)[0];
+            if let TypedExprKind::Cast { value, .. } = t.try_expr(view).unwrap().kind {
+                t.try_expr_mut(value).unwrap().kind = TypedExprKind::Undefined;
+            }
+        }),
+        message
+    );
+    assert_eq!(
+        defect_after(PACKED_VIEW, |t| {
+            let view = packed_views(t)[0];
+            if let TypedExprKind::Cast { value, .. } = t.try_expr(view).unwrap().kind {
+                t.try_expr_mut(value).unwrap().ty = Type::Array(Box::new(Type::Unknown));
+            }
+        }),
+        message
+    );
+    // Unlisted, the same view is no form the lowering makes.
+    let (typed_ast, mut externals) = lowered_tree(PACKED_VIEW);
+    externals.packed_views.clear();
+    assert_ne!(defect_with(&typed_ast, &externals), "valid");
+}
+
+/// A generic function's call into a rest parameter of a union (I-250,
+/// INT-081, D-479): its array is of the declared member `[T]`.
+const GENERIC_UNION_REST: &str = "function g<T>(...xs: [T] | [T, T]): number {\n  return xs.length;\n}\nfunction main(): number {\n  return g(1);\n}";
+
+#[test]
+fn a_generic_calls_packed_array_is_of_a_member_of_its_declared_union() {
+    let (typed_ast, externals) = lowered_tree(GENERIC_UNION_REST);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let packed = |t: &TypedAst| {
+        expression_ids(t, |e| matches!(e.kind, TypedExprKind::TupleLiteral { .. }))[0]
+    };
+    // Of no member's type (`[number]`, the instance's): no declared array.
+    assert_eq!(
+        defect_after(GENERIC_UNION_REST, |t| {
+            let packed = packed(t);
+            let number = Type::Tuple(submilli_front_end::types::TupleType {
+                elements: vec![Type::Number],
+                optional: 0,
+            });
+            t.try_expr_mut(packed).unwrap().ty = number;
+            if let TypedExprKind::TupleLiteral { element_types, .. } =
+                &mut t.try_expr_mut(packed).unwrap().kind
+            {
+                *element_types = vec![Type::Number];
+            }
+        }),
+        "a generic call's rest argument is no array of its callee's declared elements"
+    );
+    // The slots of a union's members and of their intersections' parts.
+    let tuple = |n: usize| {
+        Type::Tuple(submilli_front_end::types::TupleType {
+            elements: vec![Type::TypeVar("T".into()); n],
+            optional: 0,
+        })
+    };
+    let array = Type::Array(Box::new(Type::TypeVar("T".into())));
+    let tagged = Type::Intersection(vec![
+        array.clone(),
+        Type::Object {
+            fields: std::collections::BTreeMap::new(),
+            index: None,
+            more_indexes: Vec::new(),
+        },
+    ]);
+    let union = Type::union(vec![tuple(1), tagged.clone()]);
+    let slots = super::validate::packing_slots(&union);
+    assert!(
+        slots.contains(&&tuple(1)) && slots.contains(&&array),
+        "{slots:?}"
+    );
+    assert_eq!(super::validate::packing_slots(&tagged), [&array]);
+    assert_eq!(super::validate::packing_slots(&tuple(2)), [&tuple(2)]);
+}
+
+/// In `T`'s scope, a tuple's spread that fills the fixed parameters, then
+/// the spread of a value of `T` (I-250, INT-081, D-479): the arguments'
+/// tail, of the type `T`.
+const GENERIC_TAIL: &str = "function h<T extends number[]>(f: (a: number, b: number, ...ys: T) => number, xs: T): number {\n  const pair: [number, number] = [1, 2];\n  return f(...pair, ...xs);\n}";
+
+#[test]
+fn a_tail_of_a_calls_arguments_is_of_its_rest_parameters_type() {
+    let (typed_ast, externals) = lowered_tree(GENERIC_TAIL);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let tail = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(&e.kind, TypedExprKind::MethodCall { receiver, .. }
+                if t.tuple_call_spread_sources.contains(receiver))
+        })[0]
+    };
+    assert_eq!(
+        typed_ast.try_expr(tail(&typed_ast)).unwrap().ty,
+        Type::TypeVar("T".into())
+    );
+    // Of a type that is no array, tuple or generic rest: no tail.
+    assert_eq!(
+        defect_after(GENERIC_TAIL, |t| {
+            let tail = tail(t);
+            t.try_expr_mut(tail).unwrap().ty = Type::Number;
+        }),
+        "a call's rest arguments are no tail of its arguments"
+    );
+}
+
+#[test]
+fn a_tail_of_a_callee_of_no_fixed_parameter_is_its_calls_only_argument() {
+    // (INT-081, review round 1.) `f(...e, ...xs)` of an empty tuple before
+    // the spread of a rest `T`'s value: the arguments' tail is the call's
+    // only argument, with no read of a position before it.
+    let source = "function h<T extends number[]>(f: (...ys: T) => number, xs: T): number {\n  const e: [] = [];\n  return f(...e, ...xs);\n}";
+    let (typed_ast, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    assert!(
+        expression_ids(&typed_ast, |e| {
+            matches!(&e.kind, TypedExprKind::MethodCall { receiver, .. }
+                if typed_ast.tuple_call_spread_sources.contains(receiver))
+        })
+        .len()
+            == 1
+    );
+}

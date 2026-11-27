@@ -1525,7 +1525,7 @@ impl Lowerer<'_, '_> {
     /// assignability of the member's type to the cast's proves (no
     /// `check`); the member's call itself where the two lower alike.
     /// JavaScript passes every argument, and a call the member's binding
-    /// would not take as written is refused (owner INT-081, I-395): more
+    /// would not take as written is refused (owner INT-082, I-395): more
     /// arguments than the member takes, fewer than it requires (the cast's
     /// optional parameters), or a spread into its fixed parameters.
     fn lower_cast_viewed_call(
@@ -1558,18 +1558,18 @@ impl Lowerer<'_, '_> {
             (untupled && !rest).then(|| {
                 (
                     format!("a call through a cast that spreads arguments into `{text}`'s fixed parameters"),
-                    "JavaScript spreads the arguments into the member's parameters, which the lowering does not build for a member's call through a cast yet (owner INT-081); pass the arguments one by one",
+                    "JavaScript spreads the arguments into the member's parameters, which the lowering does not build for a member's call through a cast yet (owner INT-082); pass the arguments one by one",
                 )
             })
         } else if !rest && usize::try_from(takes).is_ok_and(|takes| arguments.len() > takes) {
             Some((
                 format!("a call through a cast that passes more arguments than `{text}` takes"),
-                "JavaScript evaluates the arguments past the member's parameters and passes them unread, which the lowering does not build for a member's call yet (owner INT-081); pass only the arguments the member takes",
+                "JavaScript evaluates the arguments past the member's parameters and passes them unread, which the lowering does not build for a member's call yet (owner INT-082); pass only the arguments the member takes",
             ))
         } else if usize::try_from(requires).is_ok_and(|requires| arguments.len() < requires) {
             Some((
                 format!("a call through a cast that passes fewer arguments than `{text}` requires"),
-                "JavaScript passes `undefined` for the parameters the call leaves out, which the lowering does not build for a member's call yet (owner INT-081); pass every argument the member requires",
+                "JavaScript passes `undefined` for the parameters the call leaves out, which the lowering does not build for a member's call yet (owner INT-082); pass every argument the member requires",
             ))
         } else {
             None
@@ -1857,7 +1857,8 @@ impl Lowerer<'_, '_> {
                 Callee::Value(self.lower_expression(callee)?.0)
             }
         };
-        let args = self.bind_by_function_type(node, &params, optional, has_rest, None)?;
+        let args =
+            self.bind_by_function_type(node, &params, optional, has_rest, &generics.names, None)?;
         let result_ty = self.recorded_type(node)?;
         let kind = match callee {
             Callee::Function(mangled) => TypedExprKind::Call {

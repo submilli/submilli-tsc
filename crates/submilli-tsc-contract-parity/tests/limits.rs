@@ -93,6 +93,18 @@ fn nested_rest_argument(k: usize) -> String {
     nested_in("function main(): number", k, "Math.max(7)", "7")
 }
 
+/// A call of a rest parameter of a union below `k` additions, whose
+/// arguments are of no one member (INT-081, D-479): the call, the view of
+/// the packed tuple as the union, the tuple and the argument, a level
+/// more than [`nested_rest_argument`].
+fn nested_viewed_rest_argument(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(...xs: [\"a\", number] | [\"b\", number]): number {{\n  return xs[1];\n}}\nfunction main(): number {{\n  const k: \"a\" | \"b\" = Math.random() > 2 ? \"a\" : \"b\";\n  return f(k, {}7{});\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
 /// A property read through a type parameter's bound below `k` additions:
 /// the read, the view through the bound and the value, `k + 5` levels.
 fn nested_bound_view(k: usize) -> String {
@@ -2401,7 +2413,7 @@ fn a_switch_is_within_the_contracts_height_and_runs_at_it() {
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 110] = [
+    let limits: [Limit<'_>; 111] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -2432,6 +2444,12 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             "typed height, a rest parameter's argument",
             nested_rest_argument,
             1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a rest union's viewed argument",
+            nested_viewed_rest_argument,
+            1018,
             TYPED_HEIGHT,
         ),
         (

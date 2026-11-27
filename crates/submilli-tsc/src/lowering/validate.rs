@@ -166,6 +166,12 @@ pub(super) struct Externals {
     /// `lower_cast_viewed_call`, I-340): the value of a `Cast` that the
     /// script's cast proves.
     pub(super) cast_calls: BTreeSet<ExprId>,
+    /// The tuples packed for a rest parameter of a union of which the
+    /// arguments are of no one member, each viewed as the union
+    /// (`spreads`' `view_packed`, I-250, D-479): the value of a `Cast`
+    /// that TypeScript's assignability of the arguments to the union
+    /// proves.
+    pub(super) packed_views: BTreeSet<ExprId>,
 }
 
 /// Where an expression is in its parent, for the nodes the lowering makes
@@ -2247,9 +2253,12 @@ impl<'t> Validator<'t> {
                 args,
                 type_predicate,
             } if self.typed_ast.tuple_call_spread_sources.contains(receiver) => {
+                // (Of a rest parameter of a type parameter's type, the
+                // last spread's elements, a value of it, I-250, D-479.)
                 let tail = matches!(member, Member::Named(name) if name.name == "slice")
                     && type_predicate.is_none()
-                    && rest_holds(&expression.ty);
+                    && (rest_holds(&expression.ty)
+                        || super::calls::is_generic_rest(&expression.ty));
                 let [start, end] = args.as_slice() else {
                     return Err(invalid(
                         "a call's rest arguments are no tail of its arguments",
@@ -2500,6 +2509,27 @@ impl<'t> Validator<'t> {
                     if check.is_some() || *target_ty != expression.ty || viewed.ty == *target_ty {
                         return Err(invalid("a cast that is no view of a call through a cast"));
                     }
+                } else if self.externals.packed_views.contains(value) {
+                    // A rest parameter's tuple of the arguments' own types
+                    // viewed as the rest's union, which TypeScript's
+                    // assignability proves: with no check, of a tuple
+                    // literal or an array literal, to a union.
+                    let packed = matches!(
+                        viewed.kind,
+                        TypedExprKind::TupleLiteral { .. } | TypedExprKind::ArrayLiteral { .. }
+                    );
+                    if check.is_some()
+                        || *target_ty != expression.ty
+                        || !packed
+                        || !matches!(viewed.ty, Type::Tuple(_))
+                        || !matches!(target_ty.peel(), Type::Union(_))
+                    {
+                        return Err(invalid("a cast that is no view of a packed rest tuple"));
+                    }
+                    // (The packed literal is where its view is: a call's
+                    // packed rest argument holds no spread the tree does
+                    // not list.)
+                    value_place = place;
                 } else if self.externals.casts.contains(&id) {
                     if *target_ty != expression.ty
                         || check.as_deref().is_some_and(|check| check != target_ty)
@@ -3066,6 +3096,10 @@ impl<'t> Validator<'t> {
             TypedExprKind::MethodCall { receiver, .. } => {
                 self.typed_ast.tuple_call_spread_sources.contains(receiver)
             }
+            // A packed tuple viewed as the rest's union (I-250, D-479).
+            TypedExprKind::Cast { value, .. } if self.externals.packed_views.contains(value) => {
+                self.is_packed_rest(*value, authored)?
+            }
             _ => false,
         })
     }
@@ -3104,12 +3138,14 @@ impl<'t> Validator<'t> {
             None => {}
         }
         // The first user is a read of a position: a tail follows the fixed
-        // parameters' reads.
+        // parameters' reads, or, of a callee of no fixed parameter, is the
+        // call's only argument (`f(...e, ...xs)` of a rest of a type
+        // parameter's type, I-250, D-479).
         let first_read = matches!(
             self.typed_ast.try_expr(user).map_err(arena)?.kind,
             TypedExprKind::IndexAccess { .. }
         );
-        if !first_read {
+        if !first_read && self.sole_argument_of(call) != Some(user) {
             return Err(invalid(
                 "a call's rest arguments are read before its fixed ones",
             ));
@@ -3125,6 +3161,27 @@ impl<'t> Validator<'t> {
         }
         self.spread_sources.insert(source, call);
         self.expression(source, Some(user))
+    }
+
+    /// The argument of `call`, a call of one argument.
+    fn sole_argument_of(&self, call: ExprId) -> Option<ExprId> {
+        match &self.typed_ast.try_expr(call).ok()?.kind {
+            TypedExprKind::Call { args, .. }
+            | TypedExprKind::CallClosure { args, .. }
+            | TypedExprKind::MethodCall { args, .. }
+            | TypedExprKind::IntrinsicCall { args, .. }
+            | TypedExprKind::SuperCtorCall { args, .. }
+            | TypedExprKind::SuperMethodCall { args, .. } => match args.as_slice() {
+                [only] => Some(*only),
+                _ => None,
+            },
+            TypedExprKind::GenericCall { args, .. }
+            | TypedExprKind::GenericMethodCall { args, .. } => match args.as_slice() {
+                [only] => Some(only.expr),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// Whether `argument` is one of the arguments of `call`, a call.
@@ -3395,52 +3452,59 @@ impl<'t> Validator<'t> {
                 TypedArrayElement::Value(_) => true,
             })
         };
-        let elements: Vec<ExprId> = match (&array.kind, rest.peel()) {
-            (
-                TypedExprKind::ArrayLiteral {
-                    elements,
-                    element_ty,
-                },
-                Type::Array(declared),
-            ) if array.ty == *rest.peel()
-                && **declared == *element_ty
-                && spread_listed(elements) =>
-            {
-                elements.iter().map(TypedArrayElement::expr_id).collect()
+        // (Of a slot of a union or an intersection, the array of a member
+        // or of its array's or tuple's part, I-250, D-479.)
+        let packed_slot = |slot: &Type| -> Option<Vec<ExprId>> {
+            match (&array.kind, slot) {
+                (
+                    TypedExprKind::ArrayLiteral {
+                        elements,
+                        element_ty,
+                    },
+                    Type::Array(declared),
+                ) if array.ty == *slot && **declared == *element_ty && spread_listed(elements) => {
+                    Some(elements.iter().map(TypedArrayElement::expr_id).collect())
+                }
+                (
+                    TypedExprKind::ArrayLiteral {
+                        elements,
+                        element_ty,
+                    },
+                    Type::Tuple(_),
+                ) if array.ty == *slot
+                    && *element_ty == Type::Unknown
+                    && elements
+                        .iter()
+                        .any(|element| matches!(element, TypedArrayElement::Spread(_)))
+                    && spread_listed(elements) =>
+                {
+                    Some(elements.iter().map(TypedArrayElement::expr_id).collect())
+                }
+                (
+                    TypedExprKind::TupleLiteral {
+                        elements,
+                        element_types,
+                    },
+                    Type::Tuple(declared),
+                ) if matches!(&array.ty, Type::Tuple(written) if written.elements == *element_types && written.optional == 0)
+                    && declared.elements.starts_with(element_types)
+                    && element_types.len() >= declared.required_len() =>
+                {
+                    Some(elements.clone())
+                }
+                _ => None,
             }
-            (
-                TypedExprKind::ArrayLiteral {
-                    elements,
-                    element_ty,
-                },
-                Type::Tuple(_),
-            ) if array.ty == *rest.peel()
-                && *element_ty == Type::Unknown
-                && elements
-                    .iter()
-                    .any(|element| matches!(element, TypedArrayElement::Spread(_)))
-                && spread_listed(elements) =>
-            {
-                elements.iter().map(TypedArrayElement::expr_id).collect()
-            }
-            (
-                TypedExprKind::TupleLiteral {
-                    elements,
-                    element_types,
-                },
-                Type::Tuple(declared),
-            ) if matches!(&array.ty, Type::Tuple(written) if written.elements == *element_types && written.optional == 0)
-                && declared.elements.starts_with(element_types)
-                && element_types.len() >= declared.required_len() =>
-            {
-                elements.clone()
-            }
-            (TypedExprKind::ArrayLiteral { .. } | TypedExprKind::TupleLiteral { .. }, _) => {
-                return Err(invalid(
-                    "a generic call's rest argument is no array of its callee's declared elements",
-                ));
-            }
-            _ => return Err(invalid("a generic call's rest argument is no packed array")),
+        };
+        if !matches!(
+            array.kind,
+            TypedExprKind::ArrayLiteral { .. } | TypedExprKind::TupleLiteral { .. }
+        ) {
+            return Err(invalid("a generic call's rest argument is no packed array"));
+        }
+        let Some(elements) = packing_slots(rest).into_iter().find_map(packed_slot) else {
+            return Err(invalid(
+                "a generic call's rest argument is no array of its callee's declared elements",
+            ));
         };
         if !self
             .typed_ast
@@ -5845,6 +5909,27 @@ impl<'t> Validator<'t> {
 /// through an alias), or a tuple (INT-044).
 fn rest_holds(ty: &Type) -> bool {
     matches!(ty.peel(), Type::Array(_) | Type::Tuple(_))
+}
+
+/// The slots a rest parameter of the type `rest` packs its arguments as
+/// (I-250, D-456, D-479): an array's or a tuple's type itself; of an
+/// intersection its parts of one; of a union each member that is one, and
+/// of each member that is an intersection its parts of one.
+pub(super) fn packing_slots(rest: &Type) -> Vec<&Type> {
+    fn parts(ty: &Type) -> Vec<&Type> {
+        match ty.peel() {
+            Type::Intersection(parts) => parts
+                .iter()
+                .map(Type::peel)
+                .filter(|part| rest_holds(part))
+                .collect(),
+            other => vec![other],
+        }
+    }
+    match rest.peel() {
+        Type::Union(members) => members.iter().flat_map(parts).collect(),
+        _ => parts(rest),
+    }
 }
 
 /// Whether the parameter `param` is initialized in its function's

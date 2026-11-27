@@ -3971,42 +3971,6 @@ INT-030.
   first program (`// result: x`) and its ledger entry `<issue>	throws
   cast failure	(nothing)`.
 
-## I-250 — A spread into a rest parameter of a union, and a tuple's spread before a generic rest
-
-- Programs (found by INT-050's review, round 11, 2026-11-21, and
-  INT-072): `function f(...xs: [number] | [string, string]): number {
-  return xs.length; }` called `f(...t)` of a `t: [number]` (JavaScript
-  `1`); in `T`'s scope, a tuple's spread at a fixed position before a
-  rest parameter of `T` (`f(...pair, ...xs)` of an `f: (a: number, b:
-  number, ...ys: T) => number`, JavaScript `pair.length + xs.length`
-  arguments); a tagged template whose tag's rest parameter, of a union,
-  starts at the first position (`function tag(...xs: [readonly string[]]
-  | [readonly string[], number])` called ``tag`a${1}b` ``, JavaScript `2`):
-  its template object is no written argument the arguments' tuple holds;
-  a call whose written arguments are of the union but of no one member, a
-  discriminated union's (`function f(...xs: ["a", number] | ["b",
-  number])` called `f(k, 1)` of a `k: "a" | "b"`, JavaScript `b1`; `[true]
-  | [false]` called `f(b)` of a `b: boolean`), whose value only the
-  argument decides; a call whose written arguments are of no member
-  (`u(true)`, the pin's TS2345 hidden by `@ts-ignore`, JavaScript `1`);
-  and a call of a generic function whose rest parameter is a union or an
-  intersection (`function g<T>(...xs: [T] | [T, T])` called `g(1)`,
-  JavaScript `1`; `...xs: T[] & { tag?: 1 }`): the generic call's array is
-  of the declared elements, which name `T`, and the member is chosen at
-  the instance (D-458).
-- TypeScript: accepted.
-- Ours: STC0025 "a spread into a rest parameter of the type `[number] |
-  [string, string]`" (a spread's value is of no one member the call could
-  pack, D-456), "a call that packs its arguments into `T`" (the defence
-  takes one spread of the rest's type alone) and "… into `[readonly
-  string[]] | [readonly string[], number]`".
-- Fixed by INT-072 (D-456): rest parameters of a union of tuples or
-  arrays, of an intersection with an array, of a generic intersection or
-  union instance, of `Readonly<T>` and `Parameters<F>` (written
-  arguments), and the spread of a value of a subtype of a generic rest's
-  type (`f(...xs)` of `xs: U`, `U extends T`). Parity `668`, `669`.
-- Owner: INT-081 (D-470; INT-080, INT-073 before; D-456).
-
 ## I-251 — A matched call's own literal error reads as a failed call where a closure is beside it
 
 - Programs (found by INT-050's review, round 2, 2026-11-21), with
@@ -6531,7 +6495,7 @@ INT-030.
   instantiation gives, and evaluate the arguments past the member's
   parameters unread (`bind_arguments`' held form); pass `undefined` for
   the ones left out.
-- Owner: INT-081 (D-470; INT-080 before). The keyed call through a cast
+- Owner: INT-082 (D-478; INT-081, INT-080 before). The keyed call through a cast
   (`(xs[k] as F)(1)`) is done by INT-080 (D-473).
 
 ## I-396 — A call of a member ending a chain in parentheses under `!` passes no receiver
@@ -6628,7 +6592,7 @@ INT-030.
   it: the call reads its callee as a value (`keyed`'s chain), where a test
   of the key's name with one method call per branch needs no unbound
   method.
-- Owner: INT-081 (the callees of I-395).
+- Owner: INT-082 (the callees of I-395; D-478).
 
 ## I-402 — An operand of a union of a literal and a generic element is refused with no owner
 
@@ -6716,3 +6680,113 @@ INT-030.
   name with no comma around it (`key_names`; `(Number)[k]` of a union key
   lowers since INT-080).
 - Owner: INT-077 (the audit that closes the full lowering).
+
+## I-408 — A generic function's rest parameter of a union whose arguments are of no one member is refused
+
+- Program (found by INT-081, 2026-11-27): `function g<T>(...xs: ["a", T]
+  | ["b", T]): string { return xs[0]; }` called `g(k, 1)` of a `k: "a" |
+  "b"`.
+- TypeScript: accepts it. JavaScript: `"b"` for `k = "b"`.
+- Ours: STC0025 "a call that packs its arguments into `["a", T] | ["b",
+  T]`" with a note naming this owner: a generic call's array is of the
+  declared elements (D-479's declared member), and the arguments are of
+  no one member, where a plain function's call views the arguments' own
+  tuple as the union (`Packing::Viewed`, D-479); a generic call's packed
+  array of the declared slot has no such view yet (the validator's
+  `generic_arguments` takes a member's array).
+- Fix: view the arguments' tuple of the declared slots (each element of
+  its declared position's type) as the declared union, with the
+  validator's rule for it.
+- Owner: INT-082 (D-481; the calls left of the full lowering).
+
+## I-409 — A spread into a union's rest parameter whose copy is of no one member is refused
+
+- Programs (found by INT-081, 2026-11-27), with `function u(...xs:
+  [number] | [string, string]): number { return xs.length; }`: `u(...v)` of
+  a `v: [number] | [string, string]` (the copy of a value of the union);
+  with `function f(a: number, ...xs: [number] | [string, string])`,
+  `f(...t)` of a `t: [number, number]` (a spread across the rest's
+  position, whose tail is a part of the tuple); `f(...thrower())` of a
+  `thrower(): never` at `["a", number] | ["b", number]` (a spread of
+  `never`, of no elements the call could count; INT-081's rust review,
+  round 2); a tagged template whose tag's member holds the pin's
+  `TemplateStringsArray` but not the contract's `readonly string[]`,
+  `function t(...xs: [{ readonly raw: readonly string[] }] | [number])`
+  called ``t`a` `` (JavaScript `1`; INT-081's behavior review, round 2);
+  and with `function f(a:
+  number, ...xs: ["a", number] | ["b", number])`, `f(...one, k, 2)` of a
+  `one: [number]` and a `k: "a" | "b"` (arguments of no one member after a
+  spread at a fixed position).
+- TypeScript: accepts them. JavaScript: `2` for `v = ["a", "b"]`, `1`,
+  `"b"`.
+- Ours: STC0025 "a spread into a rest parameter of the type …" or "a call
+  that packs its arguments into …", with a note naming this owner: the
+  call packs one member of the union (D-456, D-479), and a copy of a union
+  of tuples is of none (an array literal of a union's type is refused
+  too, `const c: [number] | [string, string] = [...v]`, the base's); the
+  tail of a tuple spread across the position is a part of it, and a view
+  after a shifting spread is no literal of its own (D-479).
+- Fix: a copy dispatched over the value's member (`dispatch`'s tests of a
+  tuple's length), and a tail of the arguments' array viewed as the
+  member its elements are of.
+- Owner: INT-082 (D-481; the calls left of the full lowering).
+
+## I-410 — A spread of a tuple of optional elements before a rest parameter of a tuple's type shifts the rest off its type
+
+- Program (found by INT-081's behavior review, round 1; the base has it):
+  `function f(a: number, b?: number, ...ys: [number, number]): number {
+  return ys.length * 100 + (ys[1] === undefined ? 1 : 0); }` called
+  `f(...opt, ...xs)` of an `opt: [number, number?] = [1]` and an `xs:
+  [number, number] = [5, 6]`.
+- TypeScript: accepts it (the optional element is an argument of
+  `number | undefined`, so `xs` is the rest's value). JavaScript: `101`
+  (`b` is `5`, `ys` is `[6]`).
+- Ours: lowered as JavaScript means it (the arguments' positions read at
+  run time, row `call-spread-optional-tuple`), and the read of `ys[1]` at
+  `number` stops the run, "MissingValueError: index 1 is out of range for
+  `ys` (length 1)": the rest's value is no `[number, number]`, TypeScript's
+  own unsoundness, the tuple form of row `optional-spread-generic-rest`
+  (`Proposed`, INT-081, D-479).
+- Another form (INT-081's behavior review, round 2): a spread of a tuple
+  of optional elements followed by more arguments in a rest parameter of a
+  union or a tuple, `function u(...xs: [number, string | undefined, number]
+  | [boolean])` called `u(...one, 5)` of a `one: [number, string?] = [1]`:
+  TypeScript reads `5` as the third element; JavaScript passes it second,
+  so `xs[1]` is `5` and node's `xs[1].length` is `undefined`, ours `TypeError:
+  Member is not callable` (the value is no `string | undefined`). The plain
+  tuple's form (`v(...one, 5)`) is the base's. And at a fixed parameter of
+  another type than the element's (INT-081's behavior fix check): `function
+  h<T extends number[]>(f: (a: number, b: string | undefined, ...ys: T) =>
+  number, xs: T, pair: [number, string?])` with `f(...pair, ...xs)`, called
+  `h((a, b, ...ys) => (b === undefined ? 100 : b.length) + ys.length, [5,
+  6], [1])`: `b` is `5`, node gives `NaN`, ours `TypeError: Member is not
+  callable`.
+- Owner: PRF-009 (row `optional-spread-generic-rest`), once the operator
+  decides.
+
+## I-411 — A generic static method's call with a rest parameter is an internal failure
+
+- Program (found by INT-081's behavior review, round 2; the base has it):
+  `class K { static s<U>(...xs: U[]): number { return xs.length; } }
+  function main(): number { return K.s(1, 2); }` (and of `...xs: [U, U]`,
+  `...xs: [U] | [U, U]`).
+- TypeScript: accepts it. JavaScript: `2`.
+- Ours: "internal compiler failure during Infer: lowering: the typed AST is
+  invalid: a generic call's rest argument is no array of its callee's
+  declared elements": the static method's generic call packs its rest
+  argument of the instance's element type where the validator holds a
+  generic call's packed array to the declared slots.
+- Owner: INT-074 (class statics left of the full lowering).
+
+## I-412 — A conversion of a generic function value that fits more than one member is refused with no owner
+
+- Program (found by INT-081's behavior review, round 2; the base has the
+  refusal): `const id = <T,>(x: T): T => x;` passed where a union of two
+  function types takes it, `function f(...xs: ["a", (x: number) => number]
+  | ["b", (x: number) => number | string])` called `f(k, id)` of a `k: "a"
+  | "b"` (and at a union of two equal function members).
+- TypeScript: accepts it. JavaScript: the callee calls `id`.
+- Ours: STC0025 "a conversion of a value of the generic function type …
+  more than one member of which it fits" with no note or owner
+  (`generic_values`' `Conversion::Ambiguous`).
+- Owner: INT-082 (the calls left of the full lowering).

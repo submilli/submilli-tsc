@@ -190,7 +190,8 @@ impl Lowerer<'_, '_> {
         }
         // Its parameters bind the arguments (INT-037).
         let receiver = self.receiver_read(node, receiver)?;
-        let args = self.bind_by_function_type(node, &params, optional, has_rest, None)?;
+        let args =
+            self.bind_by_function_type(node, &params, optional, has_rest, &generics.names, None)?;
         let ty = self.recorded_type(node)?;
         let type_args = self.value_call_type_arguments(node, &generics)?;
         Ok((
@@ -272,7 +273,8 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(node));
         };
         let receiver = self.receiver_read(node, Some(receiver))?;
-        let args = self.bind_by_function_type(node, &params, optional, has_rest, None)?;
+        let args =
+            self.bind_by_function_type(node, &params, optional, has_rest, &generics.names, None)?;
         let ty = self.recorded_type(node)?;
         let type_args = self.value_call_type_arguments(node, &generics)?;
         Ok((
@@ -777,7 +779,7 @@ impl Lowerer<'_, '_> {
         let (receiver, receiver_ty) = self.lower_receiver(callee)?;
         covered_view(&receiver_ty)?;
         // Its parameters bind the arguments (INT-037).
-        let args = self.bind_by_function_type(node, params, *optional, *has_rest, None)?;
+        let args = self.bind_by_function_type(node, params, *optional, *has_rest, &[], None)?;
         let iface = submilli_front_end::mangle::prelude("Object");
         let (key, member) = match kind {
             ObjectSignature::Call => (MethodKey::Call, Member::CallSignature(span)),

@@ -42,7 +42,7 @@ use super::declared::ParameterFacts;
 use super::dispatch::Temporary;
 use super::script::{Lowerer, Step, Stop};
 use super::validate::{Arity, MethodKey};
-use crate::prelude::{ElementFlags, Node, SignatureId, SyntaxKind, TypeData};
+use crate::prelude::{ElementFlags, Node, SignatureId, SyntaxKind, TypeData, TypeId};
 
 /// What a call's rest parameter takes of the arguments past the fixed
 /// ones.
@@ -62,6 +62,13 @@ pub(super) enum Packing {
     /// TypeScript accepts only the spread of a value of that type there,
     /// which the call passes as a copy, as JavaScript packs it (INT-050).
     Generic(Type),
+    /// The tuple of the arguments' own types, viewed as the rest
+    /// parameter's union `view`, no member of which alone the arguments
+    /// are of though TypeScript finds them of the union (a discriminated
+    /// union's, `f(k, 1)` of a `k: "a" | "b"` at `["a", number] | ["b",
+    /// number]`; I-250, D-479): the packed tuple is a `Cast` to `view` with
+    /// no check, which TypeScript's assignability proves.
+    Viewed { tuple: TupleType, view: Type },
 }
 
 impl Packing {
@@ -76,7 +83,9 @@ impl Packing {
         match self {
             Packing::None => (0, Some(0)),
             Packing::Array(_) | Packing::Generic(_) => (0, None),
-            Packing::Tuple(tuple) => (tuple.required_len(), Some(tuple.elements.len())),
+            Packing::Tuple(tuple) | Packing::Viewed { tuple, .. } => {
+                (tuple.required_len(), Some(tuple.elements.len()))
+            }
         }
     }
 
@@ -89,7 +98,9 @@ impl Packing {
             Packing::Array(element) => {
                 Some((element.clone(), Type::Array(Box::new(element.clone()))))
             }
-            Packing::Tuple(tuple) => Some((Type::Unknown, Type::Tuple(tuple.clone()))),
+            Packing::Tuple(tuple) | Packing::Viewed { tuple, .. } => {
+                Some((Type::Unknown, Type::Tuple(tuple.clone())))
+            }
             Packing::Generic(ty) => Some((Type::Unknown, ty.clone())),
         }
     }
@@ -103,6 +114,17 @@ pub(super) fn written_tuple(tuple: &TupleType, count: usize) -> TupleType {
     TupleType {
         elements: tuple.elements.iter().take(count).cloned().collect(),
         optional: 0,
+    }
+}
+
+/// How many levels below the call an argument packed into the rest
+/// parameter's value is: one below its array, and one more where the array
+/// is viewed as the rest's union ([`Packing::Viewed`]).
+pub(super) fn packed_levels(packing: &Packing) -> u32 {
+    if matches!(packing, Packing::Viewed { .. }) {
+        2
+    } else {
+        1
     }
 }
 
@@ -192,7 +214,15 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<Vec<ExprId>> {
         let arguments: Vec<Node> = node.arguments(self.ast).iter().collect();
         self.refuse_spread_arity(node, callee, &arguments, held.is_some())?;
-        if callee.packing.has_rest() && first >= callee.facts.fixed {
+        // (A rest parameter of a type parameter's type takes the copy of
+        // one spread alone: after spreads of empty tuples at its position
+        // (`f(...e, ...xs)`), the tail of the arguments, I-250, D-479.)
+        let spreads = arguments
+            .iter()
+            .filter(|argument| argument.kind(self.ast) == SyntaxKind::SpreadElement)
+            .count();
+        let generic_tail = matches!(callee.packing, Packing::Generic(_)) && spreads > 1;
+        if callee.packing.has_rest() && first >= callee.facts.fixed && !generic_tail {
             self.pack_spread(node, callee, held, &arguments)
         } else {
             self.collect_spread(node, callee, held, &arguments)
@@ -257,33 +287,88 @@ impl<'l> Lowerer<'l, '_> {
             leading: 0,
             open: true,
         };
-        let operand = super::expressions::skip_parentheses(self.ast, operand);
-        let Some(ty) = self.expression_facts(operand).map(|facts| facts.ty) else {
+        let Some((_, flags)) = self.spread_tuple(operand) else {
             return unknown;
         };
+        let leading = flags
+            .iter()
+            .take_while(|flags| !flags.intersects(ElementFlags::REST | ElementFlags::VARIADIC))
+            .count();
+        Width {
+            leading,
+            open: leading < flags.len(),
+        }
+    }
+
+    /// The checker's type of a spread's operand `operand` and the flags of
+    /// its elements, where it is of a tuple's type.
+    fn spread_tuple(&mut self, operand: Node) -> Option<(TypeId, Vec<ElementFlags>)> {
+        let operand = super::expressions::skip_parentheses(self.ast, operand);
+        let ty = self.expression_facts(operand)?.ty;
         if !self.checker.is_tuple_type(ty) {
-            return unknown;
+            return None;
         }
         let target = match &self.checker.ty(ty).data {
             TypeData::TypeReference(reference) => reference.object.target,
             _ => ty,
         };
         let TypeData::Tuple(tuple) = &self.checker.ty(target).data else {
-            return unknown;
+            return None;
         };
-        let leading = tuple
-            .element_infos
+        let flags = tuple.element_infos.iter().map(|info| info.flags).collect();
+        Some((ty, flags))
+    }
+
+    /// How many arguments the spread of `operand` passes where it is a
+    /// tuple of required elements alone (no optional, rest or variadic
+    /// one), as the checker types the operand: so many whatever the run.
+    pub(super) fn exact_spread_width(&mut self, operand: Node) -> Option<usize> {
+        let (_, flags) = self.spread_tuple(operand)?;
+        flags
             .iter()
-            .take_while(|info| {
-                !info
-                    .flags
-                    .intersects(ElementFlags::REST | ElementFlags::VARIADIC)
-            })
-            .count();
-        Width {
-            leading,
-            open: leading < tuple.element_infos.len(),
+            .all(|flags| *flags == ElementFlags::REQUIRED)
+            .then_some(flags.len())
+    }
+
+    /// How many arguments the pin reads the spread of `operand` as where it
+    /// is a tuple of no rest or variadic element (an optional one counted:
+    /// `getEffectiveCallArguments`), as the checker types the operand.
+    pub(super) fn closed_spread_width(&mut self, operand: Node) -> Option<usize> {
+        let (_, flags) = self.spread_tuple(operand)?;
+        flags
+            .iter()
+            .all(|flags| !flags.intersects(ElementFlags::REST | ElementFlags::VARIADIC))
+            .then_some(flags.len())
+    }
+
+    /// The elements of the tuple a spread's operand `operand` is of, as
+    /// the pin's `getEffectiveCallArguments` makes them arguments (`calls`'
+    /// `arguments_tuple`): each element's type and flags, a required or an
+    /// optional one required (an optional one's type with `undefined`).
+    /// `None` for an operand of no tuple type.
+    pub(super) fn spread_tuple_elements(
+        &mut self,
+        operand: Node,
+    ) -> Option<Vec<(TypeId, ElementFlags)>> {
+        let (ty, flags) = self.spread_tuple(operand)?;
+        self.checker.begin_query();
+        let element_types = self.checker.get_element_types(ty);
+        if element_types.len() != flags.len() {
+            return None;
         }
+        let mut elements = Vec::with_capacity(flags.len());
+        for (element, flags) in element_types.iter().zip(flags) {
+            let element = if flags.intersects(ElementFlags::OPTIONAL) {
+                (
+                    self.checker.get_optional_type(*element, false),
+                    ElementFlags::REQUIRED,
+                )
+            } else {
+                (*element, flags)
+            };
+            elements.push(element);
+        }
+        Some(elements)
     }
 
     /// The written argument `index` of a call, `argument`, as an element
@@ -334,10 +419,10 @@ impl<'l> Lowerer<'l, '_> {
                 authored.push(TypedArrayElement::Value(lowered));
                 continue;
             }
-            self.enter(*argument)?;
-            let element = self.call_element(*argument, index, held);
-            self.leave();
-            let element = element?;
+            let levels = packed_levels(&callee.packing);
+            let element = self.below(*argument, levels, |lowerer| {
+                lowerer.call_element(*argument, index, held)
+            })?;
             if let TypedArrayElement::Spread(source) = element {
                 self.keep_call_spread_value(source);
             }
@@ -358,8 +443,34 @@ impl<'l> Lowerer<'l, '_> {
             },
             ty,
         )?;
-        args.push(array);
+        args.push(self.view_packed(node, array, &callee.packing)?);
         Ok(args)
+    }
+
+    /// The rest parameter's value of the call `node`, the packed array
+    /// `array`: viewed as the rest's union where `packing` says
+    /// ([`Packing::Viewed`]: a `Cast` with no check, which TypeScript's
+    /// assignability of the arguments to the union proves; the validator's
+    /// `packed_views`), the array itself otherwise.
+    pub(super) fn view_packed(
+        &mut self,
+        node: Node,
+        array: ExprId,
+        packing: &Packing,
+    ) -> Step<ExprId> {
+        let Packing::Viewed { view, .. } = packing else {
+            return Ok(array);
+        };
+        self.externals.packed_views.insert(array);
+        self.push_spliced(
+            node,
+            TypedExprKind::Cast {
+                value: array,
+                target_ty: view.clone(),
+                check: None,
+            },
+            view.clone(),
+        )
     }
 
     /// The arguments of a call with a spread at a fixed parameter's
@@ -399,19 +510,28 @@ impl<'l> Lowerer<'l, '_> {
         }
         // A spread at a fixed position before a rest parameter of a type
         // parameter's type the call does not instantiate (`f(...pair,
-        // ...xs)`): the tail of `T` has no form of the contract's (I-250,
-        // INT-050's review, round 11).
+        // ...xs)`, I-250): the spreads before the last are of tuples of
+        // required elements that fill the fixed parameters (`calls`'
+        // `spreads_the_rest_alone`), so the elements from the rest's
+        // position are the last spread's, the value of the rest's type,
+        // whose copy the call passes as one of the rest's own type
+        // ([`Packing::Generic`]).
         if let Packing::Generic(rest) = &callee.packing {
-            let construct = format!("a call that packs its arguments into `{rest}`");
-            return Err(self.refuse(node, &construct));
+            args.push(self.spread_tail(node, collected, fixed, rest.clone())?);
+            return Ok(args);
         }
         if callee.packing.has_rest() {
             let packing = match callee.signature {
                 Some(signature) => self.rest_packing(node, Some(signature), fixed)?,
                 None => callee.packing.clone(),
             };
-            // A defence: the rest parameter's type is the callee's kind.
-            let Some((_, ty)) = packing.spread_array() else {
+            // A defence: the rest parameter's type is the callee's kind,
+            // and of no view (the arguments' tuple past a spread at a fixed
+            // position is none, `calls`' `arguments_tuple`).
+            let (Some((_, ty)), false) = (
+                packing.spread_array(),
+                matches!(packing, Packing::Viewed { .. }),
+            ) else {
                 return Err(self.refuse_kind(node));
             };
             args.push(self.spread_tail(node, collected, fixed, ty)?);

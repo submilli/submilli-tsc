@@ -2154,7 +2154,8 @@ impl<'l> Lowerer<'l, '_> {
         if generics.is_empty() && !node.type_arguments(self.ast).is_empty() {
             return Err(self.refuse_kind(node));
         }
-        let args = self.bind_by_function_type(node, params, *optional, *has_rest, held)?;
+        let args =
+            self.bind_by_function_type(node, params, *optional, *has_rest, &generics.names, held)?;
         let type_args = self.value_call_type_arguments(node, generics)?;
         Ok(TypedExprKind::CallClosure {
             callee,

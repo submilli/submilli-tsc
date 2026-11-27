@@ -823,7 +823,7 @@ impl Lowerer<'_, '_> {
                 "an instantiation expression of a value of type `{}`",
                 self.recorded_text(inner)
             );
-            let note = "an instantiation expression is lowered of a value of one generic call signature, a function's or a class's; of a value of another type (a union with `undefined`, a host's constructor) it is not built yet (owner INT-081)".to_string();
+            let note = "an instantiation expression is lowered of a value of one generic call signature, a function's or a class's; of a value of another type (a union with `undefined`, a host's constructor) it is not built yet (owner INT-082)".to_string();
             return Err(self.refuse_with_note(node, &construct, note));
         };
         let target = self.recorded_type(node)?;

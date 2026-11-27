@@ -964,7 +964,7 @@ fn a_method_called_through_a_cast_its_type_does_not_prove_is_refused() {
         diagnostics[0].help[0].contains("row `cast-targets`"),
         "{diagnostics:#?}"
     );
-    // A generic member: refused, owner INT-081.
+    // A generic member: refused, owner INT-082.
     let source = format!(
         "{CALLED}function main(): unknown {{\n  return (C.g as (x: number) => unknown)(1);\n}}\n"
     );
@@ -979,10 +979,10 @@ fn a_method_called_through_a_cast_its_type_does_not_prove_is_refused() {
         )]
     );
     assert!(
-        diagnostics[0].notes[0].1.contains("(owner INT-081)"),
+        diagnostics[0].notes[0].1.contains("(owner INT-082)"),
         "{diagnostics:#?}"
     );
-    // More arguments than the member takes: refused, owner INT-081.
+    // More arguments than the member takes: refused, owner INT-082.
     let source = format!(
         "{CALLED}function main(): unknown {{\n  return (C.n as (x: number, y?: string) => number)(1, \"a\");\n}}\n"
     );
@@ -995,7 +995,7 @@ fn a_method_called_through_a_cast_its_type_does_not_prove_is_refused() {
         )]
     );
     assert!(
-        diagnostics[0].notes[0].1.contains("(owner INT-081)"),
+        diagnostics[0].notes[0].1.contains("(owner INT-082)"),
         "{diagnostics:#?}"
     );
     // A built-in method named by a key of a literal type (I-270, INT-080):
@@ -1062,7 +1062,7 @@ fn a_call_through_a_cast_the_members_binding_does_not_take_is_refused_with_its_o
     // TypeScript's assignability compares both ways: the member does not
     // take its parameters (O-23, owner PRF-004). A method under a `!` the
     // call reads as a value, fewer arguments than the member requires and
-    // a spread into its fixed parameters (owner INT-081).
+    // a spread into its fixed parameters (owner INT-082).
     for (call, construct, owner) in [
         (
             "(C.n as I[\"m\"])(5)",
@@ -1072,17 +1072,17 @@ fn a_call_through_a_cast_the_members_binding_does_not_take_is_refused_with_its_o
         (
             "(o.m! as (x: number) => unknown)(1)",
             "a call of `o.m!` through a cast",
-            "INT-081",
+            "INT-082",
         ),
         (
             "(U.u as (x?: number) => unknown)()",
             "a call through a cast that passes fewer arguments than `U.u` requires",
-            "INT-081",
+            "INT-082",
         ),
         (
             "(C.n as (...x: number[]) => unknown)(...o.xs)",
             "a call through a cast that spreads arguments into `C.n`'s fixed parameters",
-            "INT-081",
+            "INT-082",
         ),
     ] {
         let source = format!(

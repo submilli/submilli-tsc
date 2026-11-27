@@ -123,6 +123,11 @@ fn render(t: &TypedAst, id: ExprId) -> String {
             format!("{}[{}]", render(t, *receiver), render(t, *index))
         }
         TypedExprKind::Sequence { result, .. } => format!("seq {}", render(t, *result)),
+        TypedExprKind::Cast {
+            value,
+            target_ty,
+            check: None,
+        } => format!("({} as {target_ty})", render(t, *value)),
         other => format!("{other:?}").chars().take(40).collect(),
     }
 }
@@ -881,6 +886,41 @@ fn many_spread_arguments_lower_in_linear_work() {
 }
 
 #[test]
+fn calls_into_rest_unions_lower_in_linear_work() {
+    // (INT-081, D-479.) Each call builds the checker's tuple of its
+    // arguments once and tests the union's members once: many calls of a
+    // view, of a generic union's declared member and of a tuple's spread
+    // before a generic rest, and one call of many arguments.
+    let time = |count: usize| {
+        let mut calls = String::new();
+        for i in 0..count {
+            use std::fmt::Write as _;
+            write!(
+                calls,
+                "function c{i}(k: \"a\" | \"b\"): number {{\n  return f(k, 1) + g(1, 2);\n}}\nfunction h{i}<T extends number[]>(p: (a: number, b: number, ...ys: T) => number, xs: T): number {{\n  const pair: [number, number] = [1, 2];\n  return p(...pair, ...xs);\n}}\n"
+            )
+            .unwrap();
+        }
+        let many = vec!["1"; count].join(", ");
+        let source = format!(
+            "function f(...xs: [\"a\", number] | [\"b\", number]): number {{\n  return xs[1];\n}}\nfunction g<T>(...xs: [T] | [T, T] | [T, T, T] | [T, T, T, T]): number {{\n  return xs.length;\n}}\nfunction m(...xs: [string] | number[]): number {{\n  return xs.length;\n}}\n{calls}function main(): number {{\n  return m({many});\n}}\n"
+        );
+        let started = std::time::Instant::now();
+        let t = lowered(&source);
+        let elapsed = started.elapsed();
+        assert!(t.exprs_len() > count * 3);
+        elapsed
+    };
+    let small = time(250);
+    let large = time(1_000);
+    // Four times the input in well under sixteen times the time.
+    assert!(
+        large < small * 10 + std::time::Duration::from_millis(200),
+        "{small:?} -> {large:?}"
+    );
+}
+
+#[test]
 fn a_generic_function_packed_into_a_rest_whose_bound_holds_a_function_is_refused() {
     // INT-050's review, round 10: the callee calls the element through the
     // bound with no type arguments; a bound of plain data takes it
@@ -921,15 +961,12 @@ fn a_generic_function_packed_into_a_rest_whose_bound_holds_a_function_is_refused
 fn a_rest_of_t_in_its_scope_takes_the_spread_of_a_value_of_t_alone() {
     // INT-050's review, round 10: under a directive, a spread with more
     // arguments, or of another array, is no `T`: refused.
-    // A tuple's spread at a fixed position before it (review round 11).
+    // A tuple's spread at a fixed position before it (review round 11),
+    // of required elements that fill the fixed parameters: the tail of
+    // the arguments (INT-081, D-479).
     let source = "function f<T extends unknown[]>(a: number, ...r: T): number {\n  return a + r.length;\n}\nfunction g<T extends unknown[]>(...xs: T): number {\n  const pair: [number] = [2];\n  return f(...pair, ...xs);\n}\n";
-    assert_eq!(
-        located(source),
-        [(
-            "f(...pair, ...xs)".to_string(),
-            not_lowered("a call that packs its arguments into `T`")
-        )]
-    );
+    let t = lowered(source);
+    assert_eq!(calls(&t, "f<>").len(), 1, "{:?}", calls(&t, ""));
     for call in ["f(...xs, 1, 2)", "f(1, ...xs)", "f(...zs)"] {
         let source = format!(
             "function outer<T extends [number]>(...xs: T): number {{\n  const zs: number[] = [1, 2];\n  const f = (...ys: T): number => ys.length;\n  // @ts-ignore\n  return {call};\n}}\n"
@@ -1051,47 +1088,386 @@ fn a_rest_parameter_of_an_intersection_or_a_generic_type_packs_by_its_part_or_in
 }
 
 #[test]
-fn a_rest_parameter_of_a_union_that_no_member_packs_for_is_refused() {
-    // A spread into it: its value is of no one member (owner INT-081).
-    let source = "function u(...xs: [number] | [string, string]): number { return xs.length; }\nfunction main(): number { const t: [number] = [1]; return u(...t); }\n";
-    assert_eq!(
-        located(source),
-        [(
-            "u(...t)".to_string(),
-            not_lowered("a spread into a rest parameter of the type `[number] | [string, string]`")
-        )]
+fn a_spread_into_a_rest_parameter_of_a_union_packs_the_member_its_elements_are_of() {
+    // (INT-081, D-479, I-250.) The checker's tuple of the arguments counts
+    // a spread's elements (a variadic element of an array's or a tuple's
+    // value, a rest element of another iterable's): the call packs the
+    // first member it is of, as written arguments do (D-456).
+    for (source, prefix, expected, ty) in [
+        (
+            "function u(...xs: [number] | [string, string]): number { return xs.length; }\nfunction main(t: [number]): number { return u(...t); }\n",
+            "u",
+            "u([...t])",
+            "[number]",
+        ),
+        (
+            "function u(...xs: [number] | [string, string]): number { return xs.length; }\nfunction main(s: [string, string]): number { return u(...s); }\n",
+            "u",
+            "u([...s])",
+            "[string, string]",
+        ),
+        (
+            "function a(...xs: [number] | string[]): number { return xs.length; }\nfunction main(xs: string[]): number { return a(...xs); }\n",
+            "a",
+            "a([...xs])",
+            "string[]",
+        ),
+        (
+            "function w(...xs: [number, string] | [string]): number { return xs.length; }\nfunction main(t: [string]): number { return w(1, ...t); }\n",
+            "w",
+            "w([1, ...t])",
+            "[number, string]",
+        ),
+    ] {
+        let t = lowered(source);
+        assert_eq!(calls(&t, prefix), [expected], "{source}");
+        assert!(
+            packed(&t)
+                .iter()
+                .any(|packed| packed.ends_with(&format!(": {ty}"))),
+            "{source}\n{:?}",
+            packed(&t)
+        );
+    }
+    // (Review round 1.) A spread of a tuple of optional elements is its
+    // elements, an optional one's of its type with `undefined`, as the pin
+    // reads them (`getEffectiveCallArguments`).
+    let t = lowered(
+        "function u(...xs: [number, string | undefined] | [boolean]): number { return xs.length; }\nfunction main(opt: [number, string?]): number { return u(...opt); }\n",
     );
-    // Arguments of no member, the pin's error hidden by a directive; and
-    // of a generic union's instance.
-    let source = "function u(...xs: [number] | [string, string]): number { return xs.length; }\nfunction main(): number {\n  // @ts-ignore\n  return u(true);\n}\n";
+    assert_eq!(calls(&t, "u"), ["u([...opt])"]);
+    // Another iterable's elements, collected into an array first.
+    let t = lowered(
+        "function a(...xs: [number] | string[]): number { return xs.length; }\nfunction main(): number { return a(...\"abc\"); }\n",
+    );
+    assert_eq!(calls(&t, "a(").len(), 1, "{:?}", calls(&t, ""));
+    // A spread of a tuple of required elements that fill the fixed
+    // parameters: the arguments bound by position, the rest the tail.
+    let t = lowered(
+        "function f(a: number, b: number, ...xs: [number] | [string, string]): number { return a + b + xs.length; }\nfunction main(p: [number, number]): number { return f(...p, 1); }\n",
+    );
+    let f = calls(&t, "f(");
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert!(
+        f[0].contains("#[...p, 1][0]") && f[0].contains("slice"),
+        "{f:?}"
+    );
+    // The packed array holds a copy: the spread's value is its source.
+    let t = lowered(
+        "function m(...xs: [number] | [string, string]): number { xs[0] = 9; return xs.length; }\nfunction main(t: [number]): number { return m(...t) + t[0]; }\n",
+    );
+    assert_eq!(calls(&t, "m"), ["m([...t])"]);
+}
+
+#[test]
+fn arguments_of_a_union_but_of_no_one_member_are_their_own_tuple_viewed_as_the_union() {
+    // (INT-081, D-479, I-250.) A discriminated union's arguments: their
+    // own tuple, a `Cast` with no check to the union, which TypeScript's
+    // assignability of the tuple to the union proves.
+    for (source, prefix, expected) in [
+        (
+            "function f(...xs: [\"a\", number] | [\"b\", number]): string { return xs[0]; }\nfunction main(k: \"a\" | \"b\"): string { return f(k, 1); }\n",
+            "f",
+            "f((<k, 1> as [\"a\", number] | [\"b\", number]))",
+        ),
+        (
+            "function g(...xs: [true] | [false]): number { return xs[0] ? 1 : 2; }\nfunction main(b: boolean): number { return g(b); }\n",
+            "g",
+            "g((<b> as [false] | [true]))",
+        ),
+        (
+            "function f(...xs: [\"a\", number] | [\"b\", number]): string { return xs[0]; }\nfunction main(p: [\"a\" | \"b\", number]): string { return f(...p); }\n",
+            "f",
+            "f(([...p] as [\"a\", number] | [\"b\", number]))",
+        ),
+        (
+            "class A { m(...xs: [\"a\", number] | [\"b\", number]): string { return xs[0]; } }\nfunction main(k: \"a\" | \"b\"): string { return new A().m(k, 1); }\n",
+            "",
+            "",
+        ),
+    ] {
+        let t = lowered(source);
+        if !expected.is_empty() {
+            assert_eq!(calls(&t, prefix), [expected], "{source}");
+        }
+        let views: Vec<ExprId> = ids(&t, |kind| {
+            matches!(kind, TypedExprKind::Cast { check: None, .. })
+        });
+        assert_eq!(views.len(), 1, "{source}");
+        assert!(matches!(type_of(&t, views[0]), Type::Union(_)), "{source}");
+    }
+    // A tagged template's object among them, of the contract's type.
+    let t = lowered(
+        "function d(...xs: [readonly string[], \"a\"] | [readonly string[], \"b\"]): string { return xs[1]; }\nfunction main(k: \"a\" | \"b\"): string { return d`x${k}y`; }\n",
+    );
     assert_eq!(
-        located(source),
-        [(
-            "u(true)".to_string(),
+        packed(&t)
+            .iter()
+            .filter(|packed| packed.ends_with(": [readonly string[], \"a\" | \"b\"]"))
+            .count(),
+        1,
+        "{:?}",
+        packed(&t)
+    );
+}
+
+#[test]
+fn a_tagged_templates_object_packs_into_a_union_rest_from_the_first_position() {
+    // (INT-081, D-479, I-250.) The template object is the first argument
+    // of the checker's tuple, of the contract's `readonly string[]`.
+    let t = lowered(
+        "function tag(...xs: [readonly string[]] | [readonly string[], number]): number { return xs.length; }\nfunction main(): number { return tag`a${1}b` + tag`c`; }\n",
+    );
+    let mut types: Vec<String> = packed(&t)
+        .into_iter()
+        .filter_map(|packed| packed.rsplit_once(": ").map(|(_, ty)| ty.to_string()))
+        .collect();
+    types.sort();
+    assert_eq!(
+        types,
+        ["[readonly string[], number]", "[readonly string[]]"]
+    );
+}
+
+#[test]
+fn a_generic_functions_union_or_intersection_rest_packs_the_declared_member_or_part() {
+    // (INT-081, D-479, I-250.) A generic call's array is of the declared
+    // elements: the declared member whose instance the arguments are of,
+    // the part of an intersection as declared; of a declared function, a
+    // closure, a value of a generic function type and a function held in
+    // a `const`.
+    for (source, ty) in [
+        (
+            "function g<T>(...xs: [T] | [T, T]): number { return xs.length; }\nfunction main(): number { return g(1); }\n",
+            "[T]",
+        ),
+        (
+            "function g<T>(...xs: [T] | [T, T]): number { return xs.length; }\nfunction main(): number { return g(\"a\", \"b\"); }\n",
+            "[T, T]",
+        ),
+        (
+            "function g<T>(...xs: [T] | [T, T]): number { return xs.length; }\nfunction main(t: [number, number]): number { return g(...t); }\n",
+            "[T, T]",
+        ),
+        (
+            "function h<T>(...xs: T[] & { tag?: 1 }): number { return xs.length; }\nfunction main(): number { return h(1, 2, 3); }\n",
+            "T[]",
+        ),
+        (
+            "function k<T>(a: T, ...xs: [number] | [string, string]): number { return xs.length; }\nfunction main(): number { return k(true, \"a\", \"b\"); }\n",
+            "[string, string]",
+        ),
+    ] {
+        let t = lowered(source);
+        assert!(
+            packed(&t)
+                .iter()
+                .any(|packed| packed.ends_with(&format!(": {ty}"))),
+            "{source}\n{:?}",
+            packed(&t)
+        );
+    }
+    for source in [
+        "function main(): number { const f = <S>(...xs: [S] | [S, S, S]): number => xs.length; return f(true) + f(1, 2, 3); }\n",
+        "type F = <T>(...xs: [T] | [T, T]) => number;\nfunction main(): number { const f: F = (...xs) => xs.length; return f(1) + f(\"a\", \"b\"); }\n",
+        "function u<T>(...xs: [T] | [T, T]): number { return xs.length; }\nfunction main(): number { const g = u; return g(1); }\n",
+        "function main(): number { const f = <T>(a: T, ...xs: [number] | [string, string]): number => xs.length; return f(true, 1); }\n",
+        "class H { g<U>(...xs: [U] | [U, U]): number { return xs.length; } }\nfunction main(): number { return new H().g(\"a\") + new H().g(1, 2); }\n",
+    ] {
+        lowered(source);
+    }
+    // (Review round 1.) The member is the declared one whose instance at
+    // the call's type arguments the arguments are of: of a member that
+    // names a type parameter in a union, beside one that does not, and of
+    // members that meet once instantiated.
+    for (source, ty) in [
+        (
+            "function g<T>(...xs: [T | undefined] | [T]): string { return typeof xs[0]; }\nfunction main(): string { return g<number>(undefined); }\n",
+            "[T | undefined]",
+        ),
+        (
+            "function g<T, U>(...xs: [T | undefined] | [U]): string { return typeof xs[0]; }\nfunction main(): string { return g<number, string>(1); }\n",
+            "[T | undefined]",
+        ),
+        (
+            "function g<T>(...xs: [T | undefined] | [T, T]): number { return xs.length; }\nfunction main(): number { return g(1); }\n",
+            "[T | undefined]",
+        ),
+        (
+            "function g<T>(...xs: [T[]] | [T]): number { return xs.length; }\nfunction main(): number { return g([1]); }\n",
+            "[T[]]",
+        ),
+        (
+            "function g<T>(...xs: [T | string] | [boolean, T]): number { return xs.length; }\nfunction main(): number { return g(1); }\n",
+            "[T | string]",
+        ),
+    ] {
+        let t = lowered(source);
+        let packed: Vec<String> = packed(&t)
+            .into_iter()
+            .filter_map(|packed| packed.rsplit_once(": ").map(|(_, ty)| ty.to_string()))
+            .collect();
+        // (A union's members in either order.)
+        let parts = |ty: &str| {
+            let mut parts: Vec<String> = ty
+                .trim_matches(|c| c == '[' || c == ']')
+                .split(" | ")
+                .map(String::from)
+                .collect();
+            parts.sort_unstable();
+            parts
+        };
+        assert!(
+            packed.iter().any(|found| parts(found) == parts(ty)),
+            "{source}\n{packed:?}"
+        );
+    }
+    lowered(
+        "function g<T>(...xs: [T] | [number]): number { return xs.length; }\nfunction main(): number { return g(1); }\n",
+    );
+    lowered(
+        "function g<T, U>(...xs: [T] | [U]): number { return xs.length; }\nfunction main(): number { return g<number, number>(1); }\n",
+    );
+    // A class's method of its own type parameter (no generic function):
+    // the instance's member.
+    lowered(
+        "class G<T> { m(...xs: [T] | [T, T]): number { return xs.length; } }\nfunction main(): number { return new G<number>().m(1, 2); }\n",
+    );
+    // In its own scope (a recursive call), the declaration's signature.
+    lowered(
+        "function rec<T>(...xs: [T] | [T, T]): number { if (xs.length === 1) { return rec(xs[0], xs[0]); } return xs.length; }\nfunction main(): number { return rec(5); }\n",
+    );
+}
+
+#[test]
+fn a_tuples_spread_before_a_generic_rest_passes_the_arguments_tail() {
+    // (INT-081, D-479, I-250.) In `T`'s scope, spreads of tuples of
+    // required elements that fill the fixed parameters, then the spread
+    // of a value of `T`: the fixed parameters read by position, the rest
+    // the tail of the arguments' array, of the type `T`.
+    for (source, prefix) in [
+        (
+            "function h<T extends number[]>(f: (a: number, b: number, ...ys: T) => number, xs: T): number {\n  const pair: [number, number] = [1, 2];\n  return f(...pair, ...xs);\n}\n",
+            "f(",
+        ),
+        (
+            "function i<T extends number[]>(f: (a: number, b: number, ...ys: T) => number, xs: T): number {\n  const one: [number] = [1];\n  return f(5, ...one, ...xs);\n}\n",
+            "f(",
+        ),
+        // (Review round 1.) Spreads of empty tuples at the rest's
+        // position: the tail too, from the call's first argument where
+        // there is no fixed parameter.
+        (
+            "function h<T extends number[]>(f: (...ys: T) => number, xs: T): number {\n  const e: [] = [];\n  return f(...e, ...xs);\n}\n",
+            "f(",
+        ),
+        (
+            "function i<T extends number[]>(f: (a: number, ...ys: T) => number, xs: T): number {\n  const e: [] = [];\n  return f(1, ...e, ...xs);\n}\n",
+            "f(",
+        ),
+        // (Review round 2.) And after it.
+        (
+            "function h<T extends number[]>(f: (...ys: T) => number, xs: T): number {\n  const e: [] = [];\n  return f(...xs, ...e);\n}\n",
+            "f(",
+        ),
+    ] {
+        let t = lowered(source);
+        let tails = ids(
+            &t,
+            |kind| matches!(kind, TypedExprKind::MethodCall { member, .. } if format!("{member:?}").contains("slice")),
+        );
+        assert_eq!(tails.len(), 1, "{source}");
+        assert_eq!(type_of(&t, tails[0]), Type::TypeVar("T".into()), "{source}");
+        assert_eq!(calls(&t, prefix).len(), 1, "{source}");
+    }
+}
+
+#[test]
+fn rest_unions_left_are_refused_with_their_owners() {
+    // (INT-081, D-479.) Arguments of no member under a directive: the
+    // pin's error, PRF-002's (row `suppression-directives`).
+    let refusal = |source: &str| {
+        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
+        (
+            at_texts(source, &diagnostics).remove(0),
+            diagnostics[0]
+                .notes
+                .first()
+                .map(|note| note.1.clone())
+                .unwrap_or_default(),
+        )
+    };
+    let ((at, message), note) = refusal(
+        "function u(...xs: [number] | [string, string]): number { return xs.length; }\nfunction main(): number {\n  // @ts-ignore\n  return u(true);\n}\n",
+    );
+    assert_eq!(
+        (at.as_str(), message),
+        (
+            "u(true)",
             not_lowered("a call that packs its arguments into `[number] | [string, string]`")
-        )]
+        )
     );
-    // A tagged template's object among the packed arguments (a rest
-    // parameter from the first position), which the arguments' tuple does
-    // not hold (I-250, owner INT-081).
-    let source = "function tag(...xs: [readonly string[]] | [readonly string[], number]): number { return xs.length; }\nfunction main(): number { return tag`a${1}b`; }\n";
-    assert_eq!(
-        located(source),
-        [(
-            "tag`a${1}b`".to_string(),
-            not_lowered(
-                "a call that packs its arguments into `[readonly string[]] | [readonly string[], number]`"
-            )
-        )]
+    assert!(note.contains("PRF-002"), "{note}");
+    // A spread of a union's value, one across the rest's position, a view
+    // after a shifting spread (I-409), a generic function's arguments of
+    // no one member (I-408), a spread of `never` (review round 2):
+    // INT-082's.
+    for (source, at, construct) in [
+        (
+            "function u(...xs: [number] | [string, string]): number { return xs.length; }\nfunction main(v: [number] | [string, string]): number { return u(...v); }\n",
+            "u(...v)",
+            "a spread into a rest parameter of the type `[number] | [string, string]`",
+        ),
+        (
+            "function f(a: number, ...xs: [number] | [string, string]): number { return xs.length; }\nfunction main(t: [number, number]): number { return f(...t); }\n",
+            "f(...t)",
+            "a call that packs its arguments into `[number] | [string, string]`",
+        ),
+        (
+            "function f(a: number, ...xs: [\"a\", number] | [\"b\", number]): string { return xs[0]; }\nfunction main(one: [number], k: \"a\" | \"b\"): string { return f(...one, k, 2); }\n",
+            "f(...one, k, 2)",
+            "a call that packs its arguments into `[\"a\", number] | [\"b\", number]`",
+        ),
+        (
+            "function g<T>(...xs: [\"a\", T] | [\"b\", T]): string { return xs[0]; }\nfunction main(k: \"a\" | \"b\"): string { return g(k, 1); }\n",
+            "g(k, 1)",
+            "a call that packs its arguments into `[\"a\", T] | [\"b\", T]`",
+        ),
+        (
+            "function f(...xs: [\"a\", number] | [\"b\", number]): number { return xs.length; }\nfunction thrower(): never { throw new Error(\"x\"); }\nfunction main(): number { return f(...thrower()); }\n",
+            "f(...thrower())",
+            "a spread into a rest parameter of the type `[\"a\", number] | [\"b\", number]`",
+        ),
+    ] {
+        let ((found, message), note) = refusal(source);
+        assert_eq!(
+            (found.as_str(), message),
+            (at, not_lowered(construct)),
+            "{source}"
+        );
+        assert!(note.contains("owner INT-082"), "{source}\n{note}");
+    }
+    // A tagged template's object, of a member the pin's
+    // `TemplateStringsArray` is of and the contract's `readonly string[]`
+    // is not: no claim of a hidden error (review round 2).
+    let ((at, _), note) = refusal(
+        "function t(...xs: [{ readonly raw: readonly string[] }] | [number]): number { return xs.length; }\nfunction main(): number { return t`a`; }\n",
     );
-    let source = "function h<T extends [number] | [string, string]>(...xs: T): number { return xs.length; }\nfunction main(): number { const t: [number] = [1]; return h<[number] | [string, string]>(...t); }\n";
-    assert_eq!(
-        located(source),
-        [(
-            "h<[number] | [string, string]>(...t)".to_string(),
-            not_lowered("a spread into a rest parameter of the type `[number] | [string, string]`")
-        )]
+    assert_eq!(at, "t`a`");
+    assert!(!note.contains("PRF-002"), "{note}");
+    // A spread of a tuple of optional elements before a generic rest's,
+    // whose arguments fit the fixed parameters: TypeScript's behavior
+    // (row `optional-spread-generic-rest`, `Proposed`), the positions the
+    // run time's; with the pin's error under a directive, PRF-002's.
+    lowered(
+        "function h<T extends number[]>(f: (a: number, b?: number, ...ys: T) => number, xs: T, pair: [number, number?]): number {\n  return f(...pair, ...xs);\n}\n",
     );
+    let ((at, _), note) = refusal(
+        "function h<T extends number[]>(f: (a: number, b: number, ...ys: T) => number, xs: T, pair: [number, number?]): number {\n  // @ts-ignore\n  return f(...pair, ...xs);\n}\n",
+    );
+    assert_eq!(at, "f(...pair, ...xs)");
+    assert!(note.contains("PRF-002"), "{note}");
 }
 
 #[test]
@@ -1109,75 +1485,27 @@ fn rest_parameters_of_unions_in_a_program_with_errors_add_no_error_of_the_loweri
 }
 
 #[test]
-fn a_generic_functions_union_or_intersection_rest_and_a_covered_call_are_refused_or_covered() {
-    // (INT-072, review round 2.) A generic call's array is of the declared
-    // elements, which name the type parameters: a rest of a union or an
-    // intersection is refused there (owner INT-081); a call the checker's
-    // error covers is that error's alone (INT-026).
-    for (source, at, rest) in [
-        (
-            "function g<T>(...xs: [T] | [T, T]): number { return xs.length; }\nfunction main(): number { return g(1); }\n",
-            "g(1)",
-            "[T] | [T, T]",
-        ),
-        (
-            "function g<T>(...xs: T[] & { tag?: 1 }): number { return xs.length; }\nfunction main(): number { return g(1, 2, 3); }\n",
-            "g(1, 2, 3)",
-            "T[] & { tag?: 1 }",
-        ),
-    ] {
-        assert_eq!(
-            located(source),
-            [(
-                at.to_string(),
-                not_lowered(&format!("a call that packs its arguments into `{rest}`"))
-            )],
-            "{source}"
-        );
-    }
+fn a_covered_call_into_a_union_rest_is_the_checkers_error_alone() {
+    // (INT-072, review round 2; INT-081.) A call the checker's error
+    // covers is that error's alone (INT-026), and the lowered forms beside
+    // an error elsewhere add none of the lowering's.
     let source = "function f(...xs: [{ a: number }] | [string, string]): string { return String(xs.length); }\nfunction main(): string { return f({ a: 1, b: \"x\" }); }\n";
     let found = located(source);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(!found[0].1.starts_with("this compiler"), "{found:#?}");
-    let source = "function g<T>(...xs: [T] | [T, T]): number { return xs.length; }\nfunction main(): number { return g(missing); }\n";
-    let found = located(source);
-    assert!(
-        found
-            .iter()
-            .all(|(_, message)| !message.starts_with("this compiler")),
-        "{found:#?}"
-    );
-    // A discriminated union's arguments, of no one member: refused (owner
-    // INT-081).
-    let source = "function f(...xs: [\"a\", number] | [\"b\", number]): string { return xs[0] + xs[1]; }\nfunction main(): string { const k: \"a\" | \"b\" = \"b\"; return f(k as \"a\" | \"b\", 1); }\n";
-    let found = located(source);
-    assert_eq!(found.len(), 1, "{found:#?}");
-    assert!(
-        found[0].1.contains("a call that packs its arguments into"),
-        "{found:#?}"
-    );
-}
-
-#[test]
-fn a_generic_function_values_union_or_intersection_rest_is_refused() {
-    // (INT-072, review round 2.) A generic closure, a value of a generic
-    // function type and a generic function held in a `const`: the call's
-    // array is of the declared slots (owner INT-081); a closure of the
-    // class's type parameter is no generic function and packs.
     for source in [
-        "function main(): number { const f = <S>(...xs: [S] | [S, S, S]): number => xs.length; return f(true); }\n",
-        "type F = <T>(...xs: [T] | [T, T]) => number;\nfunction main(): number { const f: F = (...xs) => xs.length; return f(1); }\n",
-        "function u<T>(...xs: [T] | [T, T]): number { return xs.length; }\nfunction main(): number { const g = u; return g(1); }\n",
-        "function main(): number { const f = <T>(a: T, ...xs: [number] | [string, string]): number => xs.length; return f(true, 1); }\n",
+        "function g<T>(...xs: [T] | [T, T]): number { return xs.length; }\nfunction main(): number { return g(missing); }\n",
+        "function f(...xs: [\"a\", number] | [\"b\", number]): string { return xs[0] + missing; }\nfunction main(k: \"a\" | \"b\"): string { return f(k, 1); }\n",
+        "function g<T>(...xs: [T] | [T, T]): number { return xs.length + missing; }\nfunction main(t: [number]): number { return g(1, 2) + g(...t); }\n",
+        "function h<T extends number[]>(f: (a: number, b: number, ...ys: T) => number, xs: T): number {\n  const pair: [number, number] = [1, 2];\n  return f(...pair, ...xs) + missing;\n}\n",
     ] {
         let found = located(source);
-        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
+        assert!(!found.is_empty(), "{source}");
         assert!(
-            found[0].1.contains("a call that packs its arguments into"),
+            found
+                .iter()
+                .all(|(_, message)| !message.starts_with("this compiler")),
             "{source}\n{found:#?}"
         );
     }
-    lowered(
-        "class G<T> { m(...xs: [T] | [T, T]): number { return xs.length; } }\nfunction main(): number { return new G<number>().m(1, 2); }\n",
-    );
 }
