@@ -6903,3 +6903,24 @@ INT-030.
   `generic-value-conversions`): the conversion of a generic value at the
   base's generic type.
 
+
+## I-427 — A `unique symbol` brand is refused without a repair
+
+- Programs (the operator's question, 2026-11-26, D-496): `declare const
+  brand: unique symbol; type Cents = number & { readonly [brand]:
+  "Cents" }` and `type Cents = number & { readonly __brand: unique
+  symbol }`, with `const c = 5 as Cents`.
+- TypeScript: accepts them. A string-literal brand (`number & {
+  readonly __brand: "Cents" }`) is accepted here too and runs end to end
+  (CD-004 peels an intersection with a primitive to the primitive).
+- Ours: refused with a message that names no repair ("this compiler
+  cannot lower the type `Cents` to the runtime's typed AST yet", or
+  STC0019's "use string keys" for the symbol-keyed form). Symbols stay
+  behind the `symbols` flag (D-021); the operator wants no symbol
+  support for brands, only a better error.
+- Proposed: where a `unique symbol` (or a symbol key) sits in an object
+  type that is a member of an intersection with a primitive, the
+  diagnostic adds the repair "for a brand, use a string literal: `number
+  & { __brand: "Cents" }`" (the primitive and the alias's name from the
+  program), with a golden of each form.
+- Owner: DIA-004 (profile repair hints).
