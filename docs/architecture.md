@@ -182,12 +182,16 @@ declare it, the rest `undefined`; INT-065, D-444),
 subclass's own property behind a static accessor of its own, and a
 static method a write names, held in a static field; INT-067, D-428;
 written through `this` of a copy or through `super` in a static member,
-each class the member runs on; INT-069, D-435),
+each class the member runs on; INT-069, D-435; an own property over an
+inherited accessor a `super` write defines, a redeclared field its
+class's initializers may read early, present from its initializer, and a
+method a copy's write lands on, held; INT-074, D-492),
 `static_copies` (a static method's or accessor's half's body for each
 class it runs on: a copy of a member that reads `this` in each subclass,
 its `this` that class, called through it, by name, `this` or `super`; a
 static reached through a class, its nearest redeclaration, and the
-redeclaration's read viewed at the checker's type; INT-069, D-435),
+redeclaration's read held at the checker's type in a declaration;
+INT-069, D-435; INT-074, D-492),
 `generic_classes` (generic classes: the instance of a generic class a
 value of a subclass is, for the view of a union receiver; an element of
 a class's instance by a key of a type parameter; a method's type

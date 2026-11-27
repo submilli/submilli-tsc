@@ -278,6 +278,7 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(target));
         };
         let declared_ty = self.lower_type_at(declared, target)?;
+        let read_checked = read.checked;
         let value = self.written_value(element, read, (&declared_ty, declared), into)?;
         let ty = self.expression_type(value)?;
         let held = self.hold(element.node, value, ty, declared, into)?;
@@ -288,7 +289,13 @@ impl Lowerer<'_, '_> {
         let Declared::Locals { statements, .. } = into else {
             return Err(self.refuse_kind(target));
         };
-        self.write_member(target, &temporary, span, statements)
+        // (The value's type a redeclared static's write is checked by,
+        // `static_copies`.)
+        self.pattern_targets
+            .insert(target, (*element, read_checked));
+        let written = self.write_member(target, &temporary, span, statements);
+        self.pattern_targets.remove(&target);
+        written
     }
 
     /// The value the element `element` writes to a target of the type
@@ -394,7 +401,11 @@ impl Lowerer<'_, '_> {
     /// (`checkObjectLiteralDestructuringPropertyAssignment`,
     /// `checkDestructuringAssignment`: a shorthand's default only where it
     /// cannot be `undefined`); a rest's, the read's.
-    fn element_written_type(&mut self, element: &PatternElement, read: TypeId) -> TypeId {
+    pub(super) fn element_written_type(
+        &mut self,
+        element: &PatternElement,
+        read: TypeId,
+    ) -> TypeId {
         let ast = self.ast;
         if element.rest {
             return read;

@@ -26,9 +26,21 @@
 //! static is row `static-field-init`'s (O-08 rejects the optional static
 //! field that a `delete`, O-77, needs; PRF-008).
 //!
+//! Two more own properties share the form (INT-074, D-492): over a static
+//! accessor a class inherits, which a base's field written through `super`
+//! in a static member run on it gives it (`ShadowOver::Accessor`: until
+//! one along the chain is present, the accessor's halves run on the class;
+//! the `super` write calls a function that defines it); and a class's own
+//! static field that redeclares an inherited static and that its class's
+//! static initializers may read before its own has run
+//! (`ShadowOver::Own`: its value the field's global, present from its
+//! initializer on, the inherited static's value read before).
+//!
 //! The same walk of the script's written accesses answers two questions
 //! of instances (INT-070): which static methods a write names (each held
-//! in a static field, `is_written_static_method`), and which property
+//! in a static field, `is_written_static_method`; a write through `this`
+//! or `super` of a static member that lands on a method of a class it runs
+//! on, too, INT-074), and which property
 //! names a write of the script may name, with every field and parameter
 //! property of a derived class (`is_written_member_name`): an optional
 //! method of one of those names may hold an own property over it, maybe
@@ -37,13 +49,14 @@
 
 use std::collections::BTreeMap;
 
+use submilli_front_end::StmtId;
 use submilli_front_end::typed_ast::{TypedExprKind, TypedFunction, TypedStmtKind};
 use submilli_front_end::{
     FieldSig, GenericParameters, Ident, MangledName, MethodSig, Type, TypeKind, TypeSymbol,
 };
 
 use super::classes::{ClassMember, ClassMemberKind};
-use super::declarations::{ScriptType, StaticAccessor, StaticShadow};
+use super::declarations::{ScriptType, ShadowOver, StaticAccessor, StaticShadow};
 use super::script::{Lowerer, Step, Stop};
 use crate::prelude::{ModifierFlags, Node, SyntaxKind};
 
@@ -54,7 +67,60 @@ const HALF_MARK: &str = "#<own>";
 /// The suffix of the name of a shadow's value's global.
 const VALUE_SUFFIX: &str = "#<own>";
 /// The suffix of the name of the global of whether a shadow is present.
-const PRESENT_SUFFIX: &str = "#<present>";
+pub(super) const PRESENT_SUFFIX: &str = "#<present>";
+/// The mark of the key of the function that defines a shadow over an
+/// accessor (`ShadowOver::Accessor`), before the setter's suffix.
+const DEFINE_MARK: &str = "#<define>";
+
+/// An own property's globals, each with the name a read of it carries:
+/// whether it is present, and its value (`Lowerer::lower_own_shadow`,
+/// `Lowerer::lower_accessor_shadow`).
+#[derive(Clone)]
+struct OwnGlobals {
+    present: (MangledName, Ident),
+    value: (MangledName, Ident),
+}
+
+/// The class the class `class` extends, by its mangled name.
+fn parent_of(class: &TypeSymbol) -> Option<MangledName> {
+    match &class.kind {
+        TypeKind::Class {
+            extends: Some(extends),
+            ..
+        } => Some(extends.parent.clone()),
+        _ => None,
+    }
+}
+
+/// What the walk found an own property to be over (`ShadowOver`, before
+/// its keys are taken).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Under {
+    Field,
+    Accessor(MangledName),
+    Own,
+}
+
+/// What one walk of the script's writes found of its classes
+/// (`Lowerer::methods_written_on_running_classes`): each class's base of
+/// the script, the classes each class is the base of, the classes
+/// extending a class, and the nearest static of a name below a class.
+#[derive(Default)]
+struct RunningWrites {
+    bases: rustc_hash::FxHashMap<Node, Option<Node>>,
+    children: Option<rustc_hash::FxHashMap<Node, Vec<Node>>>,
+    subclasses: rustc_hash::FxHashMap<Node, Vec<Node>>,
+    nearest: rustc_hash::FxHashMap<(Node, String, Node), Option<Node>>,
+}
+
+/// Whether `declaration` is a static method's of a body.
+fn is_static_method_of_a_body(ast: &crate::ast::Ast, declaration: Node) -> bool {
+    declaration.kind(ast) == SyntaxKind::MethodDeclaration
+        && declaration.body(ast).is_some()
+        && declaration
+            .modifier_flags(ast)
+            .intersects(ModifierFlags::STATIC)
+}
 
 /// The names of the properties a write of the script may name
 /// (`Lowerer::is_written_member_name`).
@@ -81,25 +147,210 @@ impl<'l> Lowerer<'l, '_> {
         if self.written_static_methods.is_none() {
             let ast = self.ast;
             let mut written = rustc_hash::FxHashSet::default();
+            let mut walk = RunningWrites::default();
             for node in self.written_accesses() {
                 for symbol in self.written_symbols(node) {
                     for &declaration in &self.checker.sym(symbol).declarations {
-                        if declaration.kind(ast) == SyntaxKind::MethodDeclaration
-                            && declaration.body(ast).is_some()
-                            && declaration
-                                .modifier_flags(ast)
-                                .intersects(ModifierFlags::STATIC)
-                        {
+                        if is_static_method_of_a_body(ast, declaration) {
                             written.insert(declaration);
                         }
                     }
                 }
+                written.extend(self.methods_written_on_running_classes(node, &mut walk));
             }
             self.written_static_methods = Some(written);
         }
         self.written_static_methods
             .as_ref()
             .is_some_and(|written| written.contains(&member))
+    }
+
+    /// The static methods (their declarations of a body) that the write
+    /// `node` writes on a class the static method or accessor it is in runs
+    /// on, other than the checker's static, where `node` is `this.n` or
+    /// `super.n` of one of a class of the script: JavaScript's `[[Set]]`
+    /// writes the running class's own property `n` (a method's, which the
+    /// write replaces), or creates it over the static it inherits (which a
+    /// method below the checker's static is, then read as a field by the
+    /// own property, `note_static_shadows`). Through `this`, the classes
+    /// extending the member's (its copies run on them, `static_copies`);
+    /// through `super`, the member's class too: from each, the nearest
+    /// static of the name below the checker's static's class. `walk` keeps
+    /// what one walk of the script found of the classes.
+    fn methods_written_on_running_classes(
+        &mut self,
+        node: Node,
+        walk: &mut RunningWrites,
+    ) -> Vec<Node> {
+        let ast = self.ast;
+        let receiver = super::classes::skip_parentheses_and_assertions(ast, node.expression(ast));
+        let through_super = match receiver.kind(ast) {
+            SyntaxKind::ThisKeyword => false,
+            SyntaxKind::SuperKeyword => true,
+            _ => return Vec::new(),
+        };
+        let container = crate::ast::get_this_container(ast, receiver, false, false);
+        if !matches!(
+            container.kind(ast),
+            SyntaxKind::MethodDeclaration | SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
+        ) || !container
+            .modifier_flags(ast)
+            .intersects(ModifierFlags::STATIC)
+        {
+            return Vec::new();
+        }
+        let home = container.parent(ast);
+        let mut methods = Vec::new();
+        for symbol in self.written_symbols(node) {
+            let Some(&declaration) = self.checker.sym(symbol).declarations.first() else {
+                continue;
+            };
+            if !declaration
+                .modifier_flags(ast)
+                .intersects(ModifierFlags::STATIC)
+            {
+                continue;
+            }
+            let Some(name) = self.class_member_name(declaration) else {
+                continue;
+            };
+            let stop = declaration.parent(ast);
+            let mut running = self.extending_classes(home, walk);
+            if through_super {
+                running.push(home);
+            }
+            for class in running {
+                if let Some(nearest) = self.nearest_static_below(class, &name, stop, walk)
+                    && is_static_method_of_a_body(ast, nearest)
+                {
+                    methods.push(nearest);
+                }
+            }
+        }
+        methods
+    }
+
+    /// The declarations of the classes of the script that extend the class
+    /// declared at `class` (not itself), by the checker's base types: a
+    /// work list down the classes each class's base is (built once), each
+    /// class once.
+    fn extending_classes(&mut self, class: Node, walk: &mut RunningWrites) -> Vec<Node> {
+        if let Some(found) = walk.subclasses.get(&class) {
+            return found.clone();
+        }
+        if walk.children.is_none() {
+            let declarations: Vec<Node> = self
+                .library
+                .script()
+                .map(|script| {
+                    script
+                        .classes()
+                        .map(|script_type| script_type.declaration)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut children: rustc_hash::FxHashMap<Node, Vec<Node>> =
+                rustc_hash::FxHashMap::default();
+            for declaration in declarations {
+                if let Some(base) = self.script_base(declaration, walk) {
+                    children.entry(base).or_default().push(declaration);
+                }
+            }
+            walk.children = Some(children);
+        }
+        let mut found = Vec::new();
+        let mut seen = rustc_hash::FxHashSet::default();
+        seen.insert(class);
+        let mut pending = vec![class];
+        while let Some(next) = pending.pop() {
+            let children = walk
+                .children
+                .as_ref()
+                .and_then(|children| children.get(&next))
+                .cloned()
+                .unwrap_or_default();
+            for child in children {
+                if seen.insert(child) {
+                    found.push(child);
+                    pending.push(child);
+                }
+            }
+        }
+        walk.subclasses.insert(class, found.clone());
+        found
+    }
+
+    /// The declaration of the class of the script the class declared at
+    /// `class` extends (its checker's base type's), where it is one.
+    fn script_base(&mut self, class: Node, walk: &mut RunningWrites) -> Option<Node> {
+        if let Some(&base) = walk.bases.get(&class) {
+            return base;
+        }
+        let script = self.library.script()?;
+        let symbol = script.of_declaration(class)?.symbol;
+        let declared = self.checker.get_declared_type_of_symbol(symbol);
+        let base = self
+            .checker
+            .get_base_types(declared)
+            .first()
+            .copied()
+            .map(|base| self.checker.ty(base).symbol)
+            .filter(|symbol| !symbol.is_nil())
+            .and_then(|symbol| {
+                self.checker
+                    .sym(symbol)
+                    .declarations
+                    .iter()
+                    .copied()
+                    .find(|declaration| script.of_declaration(*declaration).is_some())
+            });
+        walk.bases.insert(class, base);
+        base
+    }
+
+    /// The declaration of the nearest static named `name` from the class
+    /// declared at `class` up its chain, below the class declared at
+    /// `stop` (`None` where none is, or the chain leaves the script): a
+    /// walk up to the first class whose answer is known, each class on the
+    /// way given the answer found.
+    fn nearest_static_below(
+        &mut self,
+        class: Node,
+        name: &str,
+        stop: Node,
+        walk: &mut RunningWrites,
+    ) -> Option<Node> {
+        let ast = self.ast;
+        let mut path = Vec::new();
+        let mut next = Some(class);
+        let mut seen = rustc_hash::FxHashSet::default();
+        let found = loop {
+            let Some(current) = next else {
+                break None;
+            };
+            if current == stop || !seen.insert(current) {
+                break None;
+            }
+            let key = (current, name.to_string(), stop);
+            if let Some(&known) = walk.nearest.get(&key) {
+                break known;
+            }
+            path.push(current);
+            let own = current.members(ast).iter().find(|&member| {
+                member.modifier_flags(ast).intersects(ModifierFlags::STATIC)
+                    && member.kind(ast) != SyntaxKind::ClassStaticBlockDeclaration
+                    && self.class_member_name(member).as_deref() == Some(name)
+            });
+            if own.is_some() {
+                break own;
+            }
+            next = self.script_base(current, walk);
+        };
+        for visited in path {
+            walk.nearest
+                .insert((visited, name.to_string(), stop), found);
+        }
+        found
     }
 
     /// Whether a write of the script may name the property `name`: a
@@ -294,18 +545,31 @@ impl<'l> Lowerer<'l, '_> {
         }
         let plan = self.plan_static_copies();
         // The fields written through each class, by its mangled name.
-        let mut written: BTreeMap<MangledName, BTreeMap<String, Type>> = BTreeMap::new();
+        let mut written: BTreeMap<MangledName, BTreeMap<String, (Type, Under)>> = BTreeMap::new();
         for node in self.written_accesses() {
             for member in self.written_statics(node) {
                 let ClassMemberKind::StaticField(name, _) = member.kind else {
                     continue;
                 };
-                for (through, ty) in self.written_own_properties(node, member) {
+                for (through, ty, under) in self.written_own_properties(node, member) {
                     written
                         .entry(through.mangled_name.clone())
                         .or_default()
-                        .insert(name.to_string(), ty);
+                        .insert(name.to_string(), (ty, under));
                 }
+            }
+        }
+        // The redeclared static fields its class's code may read before
+        // their initializers have run (I-354).
+        for script_type in script.classes() {
+            let Some(entry) = script_type.built() else {
+                continue;
+            };
+            for (name, ty) in self.early_static_fields(entry) {
+                written
+                    .entry(entry.mangled_name.clone())
+                    .or_default()
+                    .insert(name, (ty, Under::Own));
             }
         }
         for script_type in script.classes() {
@@ -321,6 +585,84 @@ impl<'l> Lowerer<'l, '_> {
         self.note_static_copies(&plan);
     }
 
+    /// The static fields the class `entry` declares, each with its type,
+    /// that redeclare a static of a class it extends and that its static
+    /// initializers may read before their own initializer has run
+    /// (`static_copies`' `may_run_before_initializer`): JavaScript reads the
+    /// inherited static there (I-354).
+    fn early_static_fields(&mut self, entry: &'l TypeSymbol) -> Vec<(String, Type)> {
+        let TypeKind::Class { static_fields, .. } = &entry.kind else {
+            return Vec::new();
+        };
+        let Some(parent) = self.parent_class(entry) else {
+            return Vec::new();
+        };
+        let mut early = Vec::new();
+        for (name, sig) in static_fields {
+            let Some(inherited) = self.declared_static_along(parent, name) else {
+                continue;
+            };
+            if !self.may_run_before_initializer(entry, name)
+                || !self.reads_as_field(entry, inherited, name)
+            {
+                continue;
+            }
+            let ty = submilli_front_end::ObjectField::widen_optional(sig.optional, sig.ty.clone());
+            early.push((name.clone(), ty));
+        }
+        early
+    }
+
+    /// Whether the static `inherited`, which the class `entry`'s own static
+    /// field `name` redeclares, gives a value of the field's type where the
+    /// field reads it (TypeScript assigns its type to the field's): a field,
+    /// an own property over one, an accessor of a getter, or a method that
+    /// reads no `this`. Of a narrower field the read is checked (row
+    /// `field-redeclaration-narrowing`, O-163, which INT-078 builds); until
+    /// then the back end's guard throws at a read before the initializer,
+    /// as it does for every static field (I-354's narrower form, owner
+    /// INT-078). Of an accessor of no getter, JavaScript reads `undefined`
+    /// (row `setter-only-read`); a method that reads `this` read as a value
+    /// is row `static-method-value-this`'s (O-157); a generic value would
+    /// need a conversion (I-426): the field keeps its global there too.
+    fn reads_as_field(
+        &mut self,
+        entry: &'l TypeSymbol,
+        inherited: ClassMember<'l>,
+        name: &str,
+    ) -> bool {
+        match inherited.kind {
+            ClassMemberKind::StaticAccessor(_, accessor) if accessor.getter.is_none() => {
+                return false;
+            }
+            ClassMemberKind::StaticMethod(method, _) => {
+                let symbol = self.static_symbol(inherited.owner, method);
+                if symbol.is_some_and(|symbol| self.static_method_reads_this(symbol).is_some()) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        // (A generic function's value or a value of a type a type parameter
+        // names, which the getter's result would not convert, I-426.)
+        let generic = match self.static_value_type(inherited.kind) {
+            Ok(Some(ty)) => super::static_copies::is_generic_value(&ty),
+            _ => true,
+        };
+        if generic {
+            return false;
+        }
+        let (Some(field), Some(base)) = (
+            self.static_symbol(entry, name),
+            self.static_symbol(inherited.owner, name),
+        ) else {
+            return false;
+        };
+        let field_ty = self.checker.get_type_of_symbol(field);
+        let base_ty = self.checker.get_type_of_symbol(base);
+        self.checker.is_type_assignable_to(base_ty, field_ty)
+    }
+
     /// The classes the write `node` of the static field `member` gives an
     /// own property, each with the property's type (the field's it
     /// shadows): written through a class that inherits the field by its
@@ -331,12 +673,14 @@ impl<'l> Lowerer<'l, '_> {
     /// `super` in a static member, each class it runs on that has no
     /// static of the name of its own (JavaScript's `[[Set]]` from the
     /// base's prototype writes the receiver's own property where the base
-    /// has a field), past which the nearest of the name is a field.
+    /// has a field), past which the nearest of the name is a field or an
+    /// accessor (whose getter's type the property is of, I-352). Each with
+    /// what the property is over.
     fn written_own_properties(
         &mut self,
         node: Node,
         member: ClassMember<'l>,
-    ) -> Vec<(&'l TypeSymbol, Type)> {
+    ) -> Vec<(&'l TypeSymbol, Type, Under)> {
         let ast = self.ast;
         let receiver = super::classes::skip_parentheses_and_assertions(ast, node.expression(ast));
         let name = member.name();
@@ -354,15 +698,30 @@ impl<'l> Lowerer<'l, '_> {
                     } else {
                         self.declared_static_along(class, name)
                     };
-                    if let Some(field) = nearest
-                        && field.owner.mangled_name != class.mangled_name
-                        && let ClassMemberKind::StaticField(_, sig) = field.kind
-                    {
-                        let ty = submilli_front_end::ObjectField::widen_optional(
-                            sig.optional,
-                            sig.ty.clone(),
-                        );
-                        properties.push((class, ty));
+                    let Some(nearest) = nearest else {
+                        continue;
+                    };
+                    if nearest.owner.mangled_name == class.mangled_name {
+                        continue;
+                    }
+                    match nearest.kind {
+                        ClassMemberKind::StaticField(_, sig) => {
+                            let ty = submilli_front_end::ObjectField::widen_optional(
+                                sig.optional,
+                                sig.ty.clone(),
+                            );
+                            properties.push((class, ty, Under::Field));
+                        }
+                        // (Over an accessor of no getter, whose read before
+                        // the write JavaScript gives `undefined`, none:
+                        // the write is refused, row `setter-only-read`.)
+                        ClassMemberKind::StaticAccessor(_, accessor) if through_super => {
+                            if let Some(ty) = accessor.getter.clone() {
+                                let owner = nearest.owner.mangled_name.clone();
+                                properties.push((class, ty, Under::Accessor(owner)));
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 properties
@@ -377,7 +736,7 @@ impl<'l> Lowerer<'l, '_> {
                             sig.optional,
                             sig.ty.clone(),
                         );
-                        vec![(through, ty)]
+                        vec![(through, ty, Under::Field)]
                     }
                     _ => Vec::new(),
                 }
@@ -427,7 +786,7 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The class `class` extends, where it is a class.
-    fn parent_class(&mut self, class: &TypeSymbol) -> Option<&'l TypeSymbol> {
+    pub(super) fn parent_class(&mut self, class: &TypeSymbol) -> Option<&'l TypeSymbol> {
         let TypeKind::Class {
             extends: Some(extends),
             ..
@@ -450,7 +809,7 @@ impl<'l> Lowerer<'l, '_> {
     /// The static named `name` that the nearest class from `class` up its
     /// chain that declares one declares (an own property over a field is
     /// none: shadows are not noted yet).
-    fn declared_static_along(
+    pub(super) fn declared_static_along(
         &mut self,
         class: &'l TypeSymbol,
         name: &str,
@@ -602,10 +961,16 @@ impl<'l> Lowerer<'l, '_> {
                 name: format!("{label}{VALUE_SUFFIX}"),
                 span,
             };
-            for (ident, mangled, global_ty) in [
-                (present_ident.clone(), &shadow.present, Type::Boolean),
-                (value_ident.clone(), &shadow.value, ty.clone()),
-            ] {
+            // (The class's own field's value is its global, which the field
+            // declares.)
+            let globals = match shadow.over {
+                ShadowOver::Own => vec![(present_ident.clone(), &shadow.present, Type::Boolean)],
+                _ => vec![
+                    (present_ident.clone(), &shadow.present, Type::Boolean),
+                    (value_ident.clone(), &shadow.value, ty.clone()),
+                ],
+            };
+            for (ident, mangled, global_ty) in globals {
                 self.typed_ast
                     .rebindable_globals
                     .insert(mangled.clone(), ident.name.clone());
@@ -619,6 +984,38 @@ impl<'l> Lowerer<'l, '_> {
                         doc: None,
                         span,
                     });
+            }
+            // The class's own field: its halves read the inherited static
+            // until the initializer has run (I-354).
+            if let ShadowOver::Own = shadow.over {
+                let own = OwnGlobals {
+                    present: (shadow.present.clone(), present_ident.clone()),
+                    value: (
+                        shadow.value.clone(),
+                        Ident {
+                            name: label.clone(),
+                            span,
+                        },
+                    ),
+                };
+                self.lower_own_shadow((script_type, entry, statement), (name, shadow), &own, &ty)?;
+                continue;
+            }
+            // Over an accessor: its halves, which consult the own
+            // properties along the chain before the accessor's (I-352).
+            if let ShadowOver::Accessor { owner, define } = &shadow.over {
+                let own = OwnGlobals {
+                    present: (shadow.present.clone(), present_ident.clone()),
+                    value: (shadow.value.clone(), value_ident.clone()),
+                };
+                self.lower_accessor_shadow(
+                    (script_type, entry, statement),
+                    (name, shadow),
+                    (owner, define),
+                    &own,
+                    &ty,
+                )?;
+                continue;
             }
             // The getter: the value where it is present, the chain's
             // otherwise.
@@ -673,7 +1070,384 @@ impl<'l> Lowerer<'l, '_> {
                 name: "value".to_string(),
                 span,
             };
-            let written = self.push_expr(
+            let own = OwnGlobals {
+                present: (shadow.present.clone(), present_ident),
+                value: (shadow.value.clone(), value_ident),
+            };
+            let stmts = self.defining_statements(&own, &param, &ty, span)?;
+            let body = self.push_stmt(TypedStmtKind::Block(stmts), span)?;
+            self.push_setter_function(
+                format!("{class_name}.set {name}"),
+                super::classes::static_accessor_function(class, &shadow.accessor, false),
+                (&param, &ty),
+                body,
+                span,
+            );
+        }
+        Ok(())
+    }
+
+    /// The statements that write an own property's value, the parameter
+    /// `param` of the type `ty` read, then that it is present.
+    fn defining_statements(
+        &mut self,
+        own: &OwnGlobals,
+        param: &Ident,
+        ty: &Type,
+        span: submilli_front_end::Span,
+    ) -> Step<Vec<StmtId>> {
+        let store = self.store_value(own, param, ty, span)?;
+        let yes = self.push_expr(TypedExprKind::Boolean(true), span, Type::Boolean)?;
+        let mark = self.push_stmt(
+            TypedStmtKind::AssignGlobal {
+                ident: own.present.1.clone(),
+                mangled: own.present.0.clone(),
+                target_ty: Type::Boolean,
+                value: yes,
+            },
+            span,
+        )?;
+        Ok(vec![store, mark])
+    }
+
+    /// The statement that writes an own property's value, the parameter
+    /// `param` of the type `ty` read.
+    fn store_value(
+        &mut self,
+        own: &OwnGlobals,
+        param: &Ident,
+        ty: &Type,
+        span: submilli_front_end::Span,
+    ) -> Step<StmtId> {
+        let written = self.push_expr(
+            TypedExprKind::LocalRef {
+                ident: param.clone(),
+                boxed: false,
+            },
+            span,
+            ty.clone(),
+        )?;
+        self.push_stmt(
+            TypedStmtKind::AssignGlobal {
+                ident: own.value.1.clone(),
+                mangled: own.value.0.clone(),
+                target_ty: ty.clone(),
+                value: written,
+            },
+            span,
+        )
+    }
+
+    /// Pushes a function of the tree of one parameter, `param` of the type
+    /// `ty`, and no result (an own property's setter or `define`).
+    fn push_setter_function(
+        &mut self,
+        label: String,
+        mangled_name: MangledName,
+        (param, ty): (&Ident, &Type),
+        body: StmtId,
+        span: submilli_front_end::Span,
+    ) {
+        self.typed_ast.functions.push(TypedFunction {
+            name: Ident { name: label, span },
+            mangled_name,
+            generics: GenericParameters::default(),
+            params: vec![submilli_front_end::typed_ast::TypedParam {
+                name: param.clone(),
+                optional: false,
+                ty: ty.clone(),
+                boxed: false,
+                rest: false,
+                default: None,
+            }],
+            return_type: Type::Void,
+            type_predicate: None,
+            body,
+            doc: None,
+            span,
+        });
+    }
+
+    /// The halves of the own property `shadow` of the class `script_type`
+    /// (`entry`, declared at `statement`) that is its own static field
+    /// (`ShadowOver::Own`), of the globals `own`, of the field's type
+    /// `ty`: the getter `if (present) return <field>; return <inherited>;`,
+    /// the inherited static the class reads before the field's initializer
+    /// has run, converted to the field's type as a function's result is
+    /// ([`Self::inherited_static_value`]); the setter the field, then
+    /// present.
+    fn lower_own_shadow(
+        &mut self,
+        (script_type, entry, statement): (&'l ScriptType, &'l TypeSymbol, Node),
+        (name, shadow): (&str, &StaticShadow),
+        own: &OwnGlobals,
+        ty: &Type,
+    ) -> Step<()> {
+        let ast = self.ast;
+        let span = self.span(statement.name(ast))?;
+        let class = &entry.mangled_name;
+        let class_name = script_type.name();
+        let present = self.push_expr(
+            TypedExprKind::GlobalRef {
+                mangled: own.present.0.clone(),
+                name: own.present.1.clone(),
+            },
+            span,
+            Type::Boolean,
+        )?;
+        let field = self.push_expr(
+            TypedExprKind::GlobalRef {
+                mangled: own.value.0.clone(),
+                name: own.value.1.clone(),
+            },
+            span,
+            ty.clone(),
+        )?;
+        let ret = self.push_stmt(TypedStmtKind::Return(Some(field)), span)?;
+        let then_block = self.push_stmt(TypedStmtKind::Block(vec![ret]), span)?;
+        let test = self.push_stmt(
+            TypedStmtKind::If {
+                condition: present,
+                then_block,
+                else_block: None,
+            },
+            span,
+        )?;
+        let inherited = self.inherited_static_value(entry, name, statement)?;
+        let ret = self.push_stmt(TypedStmtKind::Return(Some(inherited)), span)?;
+        let getter = self.push_stmt(TypedStmtKind::Block(vec![test, ret]), span)?;
+        self.typed_ast.functions.push(TypedFunction {
+            name: Ident {
+                name: format!("{class_name}.get {name}"),
+                span,
+            },
+            mangled_name: super::classes::static_accessor_function(class, &shadow.accessor, true),
+            generics: GenericParameters::default(),
+            params: Vec::new(),
+            return_type: ty.clone(),
+            type_predicate: None,
+            body: getter,
+            doc: None,
+            span,
+        });
+        let param = Ident {
+            name: "value".to_string(),
+            span,
+        };
+        let stmts = self.defining_statements(own, &param, ty, span)?;
+        let body = self.push_stmt(TypedStmtKind::Block(stmts), span)?;
+        self.push_setter_function(
+            format!("{class_name}.set {name}"),
+            super::classes::static_accessor_function(class, &shadow.accessor, false),
+            (&param, ty),
+            body,
+            span,
+        );
+        Ok(())
+    }
+
+    /// The value of the static `name` that the class `entry` inherits,
+    /// where it reads it before its own field's initializer has run
+    /// (I-354), pushed: the nearest class above with an own property of
+    /// it, its getter's call; a field, its global; an accessor, its
+    /// getter's call run on `entry` (its copy, `static_copies`); a method,
+    /// its function (the walk notes only a value TypeScript assigns to the
+    /// field's type, `reads_as_field`).
+    fn inherited_static_value(
+        &mut self,
+        entry: &'l TypeSymbol,
+        name: &str,
+        statement: Node,
+    ) -> Step<submilli_front_end::ExprId> {
+        let ast = self.ast;
+        let at = statement.name(ast);
+        let span = self.span(at)?;
+        let Some(parent) = self.parent_class(entry) else {
+            return Err(Stop::Failed(internal(
+                "an own static field's class extends no class",
+            )));
+        };
+        let Some(inherited) = self.declared_static_along(parent, name) else {
+            return Err(Stop::Failed(internal(
+                "an own static field redeclares no static of the chain",
+            )));
+        };
+        match inherited.kind {
+            ClassMemberKind::StaticField(_, sig) => {
+                let ty =
+                    submilli_front_end::ObjectField::widen_optional(sig.optional, sig.ty.clone());
+                let kind = self.inherited_static_read_kind(entry, name, span)?;
+                self.push_expr(kind, span, ty)
+            }
+            ClassMemberKind::StaticAccessor(property, accessor) => {
+                // (An own property over a field, `static_shadows`, too.)
+                // A defence: the walk notes no field over an accessor of no
+                // getter (`reads_as_field`).
+                let Some(ty) = accessor.getter.clone() else {
+                    return Err(Stop::Failed(internal(
+                        "an own static field is over an accessor of no getter",
+                    )));
+                };
+                let mangled = self.static_function(
+                    inherited.reached_through(entry),
+                    super::static_copies::Half::Getter,
+                );
+                self.push_expr(
+                    TypedExprKind::Call {
+                        mangled,
+                        args: Vec::new(),
+                        type_predicate: None,
+                    },
+                    span,
+                    ty,
+                )
+            }
+            ClassMemberKind::StaticMethod(method, sig) => {
+                // A defence: the walk notes no field over a method that
+                // reads `this` (`reads_as_field`).
+                let declaration = self.static_symbol(inherited.owner, method);
+                if declaration.is_some_and(|symbol| self.static_method_reads_this(symbol).is_some())
+                {
+                    return Err(Stop::Failed(internal(
+                        "an own static field is over a method that reads `this`",
+                    )));
+                }
+                let ty = self
+                    .method_type(sig, &BTreeMap::new())
+                    .map_err(|limit| Stop::Failed(limit.into_failure(None)))?;
+                let mangled = self.static_method_function(inherited.owner, method);
+                self.push_expr(
+                    TypedExprKind::FunctionRef {
+                        mangled,
+                        name: Ident {
+                            name: format!("{}.{method}", inherited.owner.name),
+                            span,
+                        },
+                    },
+                    span,
+                    ty,
+                )
+            }
+            // A defence: the chain's statics are static.
+            ClassMemberKind::Field(..) | ClassMemberKind::Method(..) => Err(self.refuse_kind(at)),
+        }
+    }
+
+    /// The halves of the own property `shadow` of the class `script_type`
+    /// (`entry`, declared at `statement`) over the static accessor of the
+    /// class `owner` it inherits (`ShadowOver::Accessor`), of the globals
+    /// `own` and the type `ty`: JavaScript's property, once defined (by a
+    /// base's field written through `super` in a static member run on the
+    /// class, the function `define`), is a data property of the class,
+    /// which a subclass that has none of its own reads and is given one
+    /// over by a write; until then, along the chain, the accessor's getter
+    /// and setter run on the class (its copies, `static_copies`).
+    ///
+    /// - The getter: `if (present) return value;` for the class and each
+    ///   class between it and `owner` that has such a property, then the
+    ///   accessor's getter's call (the walk notes none over an accessor of
+    ///   no getter).
+    /// - The setter (a write through the class's name or its `this`): the
+    ///   value where the class's own is present; defined (the value and
+    ///   present) where one along the chain is; the accessor's setter's
+    ///   call otherwise (`throw new TypeError(…)` where it has none, as
+    ///   JavaScript's write of a property of a getter alone throws).
+    /// - `define`: the value, then present.
+    fn lower_accessor_shadow(
+        &mut self,
+        (script_type, entry, statement): (&'l ScriptType, &'l TypeSymbol, Node),
+        (name, shadow): (&str, &StaticShadow),
+        (owner, define): (&MangledName, &str),
+        own: &OwnGlobals,
+        ty: &Type,
+    ) -> Step<()> {
+        let ast = self.ast;
+        let span = self.span(statement.name(ast))?;
+        let class = &entry.mangled_name;
+        let class_name = script_type.name();
+        let (along, accessor) = self.accessor_chain(entry, (name, owner), own, span)?;
+        let ClassMemberKind::StaticAccessor(_, inherited) = accessor.kind else {
+            return Err(Stop::Failed(internal(
+                "a static shadow's accessor is no accessor",
+            )));
+        };
+        // A defence: the walk notes none over an accessor of no getter.
+        if inherited.getter.is_none() {
+            return Err(Stop::Failed(internal(
+                "a static shadow is over an accessor of no getter",
+            )));
+        }
+        // The getter.
+        let mut body = Vec::with_capacity(along.len().saturating_add(1));
+        for property in &along {
+            let test = self.read_global(&property.present, Type::Boolean, span)?;
+            let read = self.read_global(&property.value, ty.clone(), span)?;
+            let ret = self.push_stmt(TypedStmtKind::Return(Some(read)), span)?;
+            let then_block = self.push_stmt(TypedStmtKind::Block(vec![ret]), span)?;
+            body.push(self.push_stmt(
+                TypedStmtKind::If {
+                    condition: test,
+                    then_block,
+                    else_block: None,
+                },
+                span,
+            )?);
+        }
+        let mangled = self.static_function(accessor, super::static_copies::Half::Getter);
+        let call = self.push_expr(
+            TypedExprKind::Call {
+                mangled,
+                args: Vec::new(),
+                type_predicate: None,
+            },
+            span,
+            ty.clone(),
+        )?;
+        body.push(self.push_stmt(TypedStmtKind::Return(Some(call)), span)?);
+        let getter = self.push_stmt(TypedStmtKind::Block(body), span)?;
+        self.typed_ast.functions.push(TypedFunction {
+            name: Ident {
+                name: format!("{class_name}.get {name}"),
+                span,
+            },
+            mangled_name: super::classes::static_accessor_function(class, &shadow.accessor, true),
+            generics: GenericParameters::default(),
+            params: Vec::new(),
+            return_type: ty.clone(),
+            type_predicate: None,
+            body: getter,
+            doc: None,
+            span,
+        });
+        // The setter: its own value where present; defined where one along
+        // the chain is; the accessor's setter (or a `TypeError`) otherwise.
+        let param = Ident {
+            name: "value".to_string(),
+            span,
+        };
+        let mut body = Vec::with_capacity(along.len().saturating_add(1));
+        for (index, property) in along.iter().enumerate() {
+            let test = self.read_global(&property.present, Type::Boolean, span)?;
+            // (Its own present already: the value alone.)
+            let mut stmts = if index == 0 {
+                vec![self.store_value(own, &param, ty, span)?]
+            } else {
+                self.defining_statements(own, &param, ty, span)?
+            };
+            stmts.push(self.push_stmt(TypedStmtKind::Return(None), span)?);
+            let then_block = self.push_stmt(TypedStmtKind::Block(stmts), span)?;
+            body.push(self.push_stmt(
+                TypedStmtKind::If {
+                    condition: test,
+                    then_block,
+                    else_block: None,
+                },
+                span,
+            )?);
+        }
+        if inherited.setter.is_some() {
+            let mangled = self.static_function(accessor, super::static_copies::Half::Setter);
+            let value = self.push_expr(
                 TypedExprKind::LocalRef {
                     ident: param.clone(),
                     boxed: false,
@@ -681,53 +1455,128 @@ impl<'l> Lowerer<'l, '_> {
                 span,
                 ty.clone(),
             )?;
-            let store = self.push_stmt(
-                TypedStmtKind::AssignGlobal {
-                    ident: value_ident,
-                    mangled: shadow.value.clone(),
-                    target_ty: ty.clone(),
-                    value: written,
+            let call = self.push_expr(
+                TypedExprKind::Call {
+                    mangled,
+                    args: vec![value],
+                    type_predicate: None,
                 },
                 span,
+                Type::Void,
             )?;
-            let yes = self.push_expr(TypedExprKind::Boolean(true), span, Type::Boolean)?;
-            let mark = self.push_stmt(
-                TypedStmtKind::AssignGlobal {
-                    ident: present_ident,
-                    mangled: shadow.present.clone(),
-                    target_ty: Type::Boolean,
-                    value: yes,
-                },
-                span,
-            )?;
-            let body = self.push_stmt(TypedStmtKind::Block(vec![store, mark]), span)?;
-            self.typed_ast.functions.push(TypedFunction {
-                name: Ident {
-                    name: format!("{class_name}.set {name}"),
-                    span,
-                },
-                mangled_name: super::classes::static_accessor_function(
-                    class,
-                    &shadow.accessor,
-                    false,
-                ),
-                generics: GenericParameters::default(),
-                params: vec![submilli_front_end::typed_ast::TypedParam {
-                    name: param,
-                    optional: false,
-                    ty: ty.clone(),
-                    boxed: false,
-                    rest: false,
-                    default: None,
-                }],
-                return_type: Type::Void,
-                type_predicate: None,
-                body,
-                doc: None,
-                span,
-            });
+            body.push(self.push_stmt(TypedStmtKind::Expr(call), span)?);
+        } else {
+            let message =
+                format!("Cannot set property {name} of class {class_name} which has only a getter");
+            body.push(self.throw_type_error(statement, message)?);
         }
+        let setter = self.push_stmt(TypedStmtKind::Block(body), span)?;
+        self.push_setter_function(
+            format!("{class_name}.set {name}"),
+            super::classes::static_accessor_function(class, &shadow.accessor, false),
+            (&param, ty),
+            setter,
+            span,
+        );
+        let stmts = self.defining_statements(own, &param, ty, span)?;
+        let define_body = self.push_stmt(TypedStmtKind::Block(stmts), span)?;
+        self.push_setter_function(
+            format!("{class_name}.define {name}"),
+            submilli_front_end::mangle::static_member(class, define),
+            (&param, ty),
+            define_body,
+            span,
+        );
         Ok(())
+    }
+
+    /// The own properties along the chain of the class `entry` up to the
+    /// class `owner` that declares the static accessor `name` (the class's
+    /// own, `own`, first, then each class's between that has one), and that
+    /// accessor reached through `entry` (`ClassMember::reached_through`). A
+    /// walk up the chain, each class once.
+    fn accessor_chain(
+        &mut self,
+        entry: &'l TypeSymbol,
+        (name, owner): (&str, &MangledName),
+        own: &OwnGlobals,
+        span: submilli_front_end::Span,
+    ) -> Step<(Vec<OwnGlobals>, ClassMember<'l>)> {
+        let mut along = vec![own.clone()];
+        let mut next = parent_of(entry);
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            let Some(mangled) = next.take() else {
+                return Err(Stop::Failed(internal(
+                    "a static shadow's accessor is declared by no class of the chain",
+                )));
+            };
+            if !seen.insert(mangled.clone()) {
+                return Err(Stop::Failed(internal("a static shadow's chain is a cycle")));
+            }
+            let Some((class, _)) = self.library.type_by_mangled(&mangled) else {
+                return Err(Stop::Failed(internal(
+                    "a static shadow's chain names no class",
+                )));
+            };
+            let script_type = self
+                .library
+                .script()
+                .and_then(|script| script.of_entry(class));
+            if mangled == *owner {
+                let Some((name, accessor)) =
+                    script_type.and_then(|script_type| script_type.static_accessor(name))
+                else {
+                    return Err(Stop::Failed(internal(
+                        "a static shadow's accessor is no static accessor",
+                    )));
+                };
+                let accessor =
+                    ClassMember::new(class, ClassMemberKind::StaticAccessor(name, accessor))
+                        .reached_through(entry);
+                return Ok((along, accessor));
+            }
+            if let Some((_, above)) =
+                script_type.and_then(|script_type| script_type.static_shadow(name))
+            {
+                let label = format!("{}.{name}", class.name);
+                along.push(OwnGlobals {
+                    present: (
+                        above.present.clone(),
+                        Ident {
+                            name: format!("{label}{PRESENT_SUFFIX}"),
+                            span,
+                        },
+                    ),
+                    value: (
+                        above.value.clone(),
+                        Ident {
+                            name: format!("{label}{VALUE_SUFFIX}"),
+                            span,
+                        },
+                    ),
+                });
+            }
+            next = parent_of(class);
+        }
+    }
+
+    /// The read of the global `global` (its mangled name and the name the
+    /// read carries), of the type `ty`.
+    fn read_global(
+        &mut self,
+        global: &(MangledName, Ident),
+        ty: Type,
+        span: submilli_front_end::Span,
+    ) -> Step<submilli_front_end::ExprId> {
+        self.push_expr(
+            TypedExprKind::GlobalRef {
+                mangled: global.0.clone(),
+                name: global.1.clone(),
+            },
+            span,
+            ty,
+        )
     }
 
     /// The read of the static field `name` of the type `ty` that the class
@@ -895,7 +1744,7 @@ impl Lowerer<'_, '_> {
 fn shadows_of(
     script_type: &ScriptType,
     entry: &TypeSymbol,
-    fields: BTreeMap<String, Type>,
+    fields: BTreeMap<String, (Type, Under)>,
 ) -> BTreeMap<String, StaticShadow> {
     let TypeKind::Class {
         methods,
@@ -937,7 +1786,7 @@ fn shadows_of(
     };
     fields
         .into_iter()
-        .map(|(name, ty)| {
+        .map(|(name, (ty, under))| {
             let keys = [true, false].map(|is_getter| {
                 let suffix = format!(
                     "{HALF_MARK}{}",
@@ -945,8 +1794,28 @@ fn shadows_of(
                 );
                 key_of(&name, &suffix)
             });
-            let value = key_of(&name, VALUE_SUFFIX);
+            // (The class's own field's value is its global.)
+            let value = match under {
+                Under::Own => name.clone(),
+                _ => key_of(&name, VALUE_SUFFIX),
+            };
             let present = key_of(&name, PRESENT_SUFFIX);
+            // (A setter's key ends with the setter's suffix, by which the
+            // validator knows a setter's call.)
+            let over = match under {
+                Under::Field => ShadowOver::Field,
+                Under::Own => ShadowOver::Own,
+                Under::Accessor(owner) => {
+                    let suffix = format!(
+                        "{HALF_MARK}{DEFINE_MARK}{}",
+                        super::classes::static_accessor_suffix(false)
+                    );
+                    ShadowOver::Accessor {
+                        owner,
+                        define: key_of(&name, &suffix),
+                    }
+                }
+            };
             let shadow = StaticShadow {
                 accessor: StaticAccessor {
                     getter: Some(ty.clone()),
@@ -955,6 +1824,7 @@ fn shadows_of(
                 },
                 value: submilli_front_end::mangle::static_member(&entry.mangled_name, &value),
                 present: submilli_front_end::mangle::static_member(&entry.mangled_name, &present),
+                over,
             };
             (name, shadow)
         })

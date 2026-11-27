@@ -637,11 +637,9 @@ impl<'l> Lowerer<'l, '_> {
                 return Err(super::script::Stop::Refused);
             }
             // `new this(…)` in a static member: the class it runs on
-            // (`static_copies`), whose constructor TypeScript does not
-            // check against the base's on the static side (row
-            // `static-this-construct`, `Proposed`): INT-074 (I-353).
-            if self.static_this_class(callee).is_some() {
-                return Err(self.refuse(node, "a `new` of `this` in a static member"));
+            // (`static_copies`, I-353).
+            if let Some(class) = self.static_this_class(callee) {
+                return self.lower_this_new(node, class);
             }
             let construct = format!(
                 "a `new` of a value of type `{}`",
@@ -722,18 +720,269 @@ impl<'l> Lowerer<'l, '_> {
             // A defence: the caller passes a class.
             return Err(self.refuse_kind(node));
         };
+        self.refuse_abstract_new(node, class)?;
+        self.construct_class_of(node, class, (generics, constructor))
+    }
+
+    /// The call of the constructor `constructor` of the class `class`, of
+    /// the type parameters `generics`, at the `new` `node`.
+    fn construct_class_of(
+        &mut self,
+        node: Node,
+        class: &'l TypeSymbol,
+        (generics, constructor): (&'l submilli_front_end::GenericParameters, &'l [Param]),
+    ) -> Step<(TypedExprKind, Type)> {
         let facts = self.parameter_facts(constructor);
         let mangled = mangle::extend(&class.mangled_name, "constructor");
-        self.refuse_abstract_new(node, class)?;
         let callee = Callable {
             mangled,
-            type_parameters: generics.len(),
+            generics: &generics.names,
             params: constructor,
             // The instance: the checker's type of the `new`, which no
             // slot erases.
             ret: None,
+            type_arguments: WrittenTypeArguments::Own,
+            rest_slots: RestSlots::Resolved,
         };
         self.function_call(node, &callee, &facts)
+    }
+
+    /// The `new` `node` of `this` in a static member, which constructs the
+    /// class `class` the member runs on (`static_copies`, I-353): its
+    /// constructor called with the arguments TypeScript checked against
+    /// the constructor of the class whose member it is (the checker types
+    /// `this` as `typeof` that class), its instance of the checker's type
+    /// of the `new`. TypeScript does not check a subclass's constructor's
+    /// parameters against its base's on the static side: a constructor
+    /// whose parameters do not take the base's arguments (one narrower, or
+    /// more required) is rejected (row `static-this-construct`, O-160,
+    /// D-450, whose rule INT-078 builds after the check), and refused
+    /// until then; one of fewer parameters than the call passes takes the
+    /// ones it declares, every argument evaluated (held), as JavaScript
+    /// evaluates and drops the rest.
+    fn lower_this_new(&mut self, node: Node, class: &'l TypeSymbol) -> Step<(TypedExprKind, Type)> {
+        let declaring = self
+            .class_context
+            .as_ref()
+            .and_then(|context| self.library.script()?.of_declaration(context.declaration))
+            .and_then(super::declarations::ScriptType::built);
+        // (Its own abstract class is the pin's TS2511's, refused under a
+        // suppression directive, as by its name.)
+        if declaring.is_none_or(|own| own.mangled_name == class.mangled_name) {
+            return self.lower_class_new(node, class);
+        }
+        // A generic class extending the member's: TypeScript decides no
+        // type arguments of it for the `new` (I-421, owner INT-075).
+        let (TypeKind::Class { generics, .. }, Some(script_type)) = (
+            &class.kind,
+            self.library
+                .script()
+                .and_then(|script| script.of_entry(class)),
+        ) else {
+            return Err(self.refuse_kind(node));
+        };
+        if !generics.is_empty() {
+            let construct = format!(
+                "a `new` of `this` in a static member run on the generic class `{}`",
+                class.name
+            );
+            let note = format!(
+                "`this` is the class `{}` here, whose type arguments TypeScript does not decide for the `new` (it checks the `new` against the base's constructor): not built yet (I-421, owner INT-075); construct the class by name",
+                class.name
+            );
+            return Err(self.refuse_with_note(node, &construct, note));
+        }
+        let written = self.call_arguments(node).len();
+        let takes = self.takes_base_arguments(node, class, written);
+        if let ThisArguments::Not = takes {
+            let construct = format!(
+                "a `new` of `this` in a static member run on the class `{}`, whose constructor does not take the arguments TypeScript checked against its base's",
+                class.name
+            );
+            let note = format!(
+                "`this` is the class `{}` here, and TypeScript does not check its constructor's parameters against its base's: Submilli rejects a subclass constructor whose parameters do not take its base's where a static member constructs `this` (row `static-this-construct`, O-160, built by INT-078): give the constructor the base's parameters, or construct the class by name",
+                class.name
+            );
+            return Err(self.refuse_with_note(node, &construct, note));
+        }
+        // The class's instance, viewed at the checker's type of the `new`
+        // (the base's), as a redeclared static's read is.
+        let instance = self.class_instance_type(script_type)?;
+        self.view_redeclared(node, |lowerer| {
+            let ty = lowerer.recorded_type(node)?;
+            let kind = match takes {
+                ThisArguments::Fewer => lowerer.lower_class_new_dropping(node, class, &instance)?,
+                _ => {
+                    let TypeKind::Class { constructor, .. } = &class.kind else {
+                        return Err(lowerer.refuse_kind(node));
+                    };
+                    let facts = lowerer.parameter_facts(constructor);
+                    // (Its own constructor's rest parameter packs by its own
+                    // declared type, not the base's the `new` resolved to.
+                    // An abstract class extending a class that is none is
+                    // constructed: TypeScript checks the `new` against the
+                    // base's constructor, no TS2511; its abstract members
+                    // are bodies that throw a `TypeError`, as JavaScript's
+                    // absent ones do when called, row
+                    // `abstract-this-construct`, `Proposed`.)
+                    let callee = Callable {
+                        mangled: mangle::extend(&class.mangled_name, "constructor"),
+                        generics: &[],
+                        params: constructor,
+                        ret: None,
+                        type_arguments: WrittenTypeArguments::Base,
+                        rest_slots: RestSlots::Declared,
+                    };
+                    lowerer.function_call(node, &callee, &facts)?.0
+                }
+            };
+            Ok(((kind, instance.clone()), ty))
+        })
+    }
+
+    /// How the constructor of the class `class` takes the arguments of the
+    /// `new` `node` of `this` (`written` of them), which the checker
+    /// checked against the signature the `new` resolved to: each of that
+    /// signature's parameter types assignable to the constructor's at its
+    /// position (`signature_takes`, past either's rest too), and no more
+    /// required than it requires (contravariant); fewer parameters
+    /// than the call passes (or a spread may pass), where it has no rest
+    /// parameter.
+    fn takes_base_arguments(
+        &mut self,
+        node: Node,
+        class: &'l TypeSymbol,
+        written: usize,
+    ) -> ThisArguments {
+        let Some(expected) = self.resolved_signature(node) else {
+            return ThisArguments::Not;
+        };
+        let Some(symbol) = self
+            .library
+            .script()
+            .and_then(|script| script.of_entry(class))
+            .map(|script_type| script_type.symbol)
+        else {
+            return ThisArguments::Not;
+        };
+        let class_type = self.checker.get_type_of_symbol(symbol);
+        let found: Vec<SignatureId> = self
+            .checker
+            .get_signatures_of_type(class_type, crate::prelude::SignatureKind::CONSTRUCT)
+            .iter()
+            .copied()
+            .collect();
+        // (A class has one construct signature of its own, or its base's.)
+        let [found] = found[..] else {
+            return ThisArguments::Not;
+        };
+        if self.checker.get_min_argument_count(found)
+            > self.checker.get_min_argument_count(expected)
+        {
+            return ThisArguments::Not;
+        }
+        let found_count = self.checker.get_parameter_count(found);
+        match self.signature_takes(found, expected) {
+            super::static_copies::Parameters::Narrower => ThisArguments::Not,
+            super::static_copies::Parameters::Fewer => ThisArguments::Fewer,
+            // A constructor of a rest parameter takes every argument; one of
+            // none, more than it declares (a spread's, whatever it holds)
+            // where the call may pass them.
+            super::static_copies::Parameters::Accepted => {
+                if self.checker.has_effective_rest_parameter(found) {
+                    return ThisArguments::Taken;
+                }
+                let spread = self.call_arguments(node).iter().any(|argument| {
+                    argument
+                        .written()
+                        .is_some_and(|written| written.kind(self.ast) == SyntaxKind::SpreadElement)
+                });
+                if spread || usize::try_from(found_count).is_ok_and(|count| written > count) {
+                    ThisArguments::Fewer
+                } else {
+                    ThisArguments::Taken
+                }
+            }
+        }
+    }
+
+    /// The `new` `node` of the class `class`, whose constructor declares
+    /// fewer parameters than the call passes: `Sequence { const
+    /// #argument_<n> = <argument>; … } new <class>(#argument_0, …)`, each
+    /// argument held a level below the sequence (its value two), the
+    /// constructor's call taking the ones it declares, at the span of its
+    /// callee (`this`), and with no written arguments kept
+    /// (`authored_arguments`): the copies of the member share the `new`'s
+    /// span, and the back end evaluates a list there for a call that
+    /// passes none.
+    fn lower_class_new_dropping(
+        &mut self,
+        node: Node,
+        class: &'l TypeSymbol,
+        instance: &Type,
+    ) -> Step<TypedExprKind> {
+        let TypeKind::Class {
+            generics,
+            constructor,
+            ..
+        } = &class.kind
+        else {
+            // A defence: the caller passes a class.
+            return Err(self.refuse_kind(node));
+        };
+        // (A generic class's constructor takes its type arguments: not
+        // dropped here.)
+        if !generics.is_empty() {
+            return Err(self.refuse_kind(node));
+        }
+        let facts = self.parameter_facts(constructor);
+        let mangled = mangle::extend(&class.mangled_name, "constructor");
+        let span = self.span(node)?;
+        let signature = self.resolved_signature(node);
+        let arguments = self.call_arguments(node);
+        self.enter(node)?;
+        let built = (|| {
+            let mut stmts = Vec::with_capacity(arguments.len());
+            let held = self.hold_arguments(&arguments, &mut stmts)?;
+            let Some(signature) = signature else {
+                return Err(self.refuse_kind(node));
+            };
+            let callee_span = self.span(node.expression(self.ast))?;
+            let mark = self.kept_mark();
+            let args = self.bind_arguments(
+                node,
+                constructor,
+                &facts,
+                Some(&HeldArguments {
+                    temps: &held,
+                    signature,
+                }),
+                GenericDefaults::Refused,
+            )?;
+            // (No written arguments kept: every one is held and evaluated
+            // before the call, and a list of reads of the held ones under
+            // the span the member's copies share would be read by another
+            // copy's call.)
+            self.drop_authored_arguments_since(mark, span);
+            self.externals
+                .functions
+                .entry(mangled.clone())
+                .or_default()
+                .insert(facts.arity(constructor, 0, false));
+            let call = self.push_expr(
+                TypedExprKind::Call {
+                    mangled: mangled.clone(),
+                    args,
+                    type_predicate: None,
+                },
+                callee_span,
+                instance.clone(),
+            )?;
+            Ok((stmts, call))
+        })();
+        self.leave();
+        let (stmts, result) = built?;
+        Ok(TypedExprKind::Sequence { stmts, result })
     }
 
     /// Refuses the `new` `node` of `class`, an abstract class of the
@@ -777,22 +1026,37 @@ impl<'l> Lowerer<'l, '_> {
         callee: &Callable<'l>,
         facts: &ParameterFacts,
     ) -> Step<(TypedExprKind, Type)> {
-        if callee.type_parameters == 0 {
+        if callee.generics.is_empty() && callee.type_arguments == WrittenTypeArguments::Own {
             self.refuse_type_arguments(node)?;
         }
-        let generic_defaults = if callee.type_parameters > 0 {
+        let generic_defaults = if !callee.generics.is_empty() {
             GenericDefaults::Spliced
         } else {
             GenericDefaults::Refused
         };
-        let args = self.bind_arguments(node, callee.params, facts, None, generic_defaults)?;
-        // (A generic class's constructor takes the view: its declared
-        // slots are the class's, which the instance's view is of.)
-        if callee.type_parameters > 0 && callee.ret.is_some() {
-            self.refuse_instance_view(node, &args)?;
-        }
+        // A callee of declared rest slots (`RestSlots`) packs its rest
+        // parameter's arguments by them, as a call of the script's generic
+        // function does (`lower_generic_call`; I-411); any other at the
+        // signature the call resolved to.
+        let args = if callee.rest_slots == RestSlots::Declared && facts.rest != RestParameter::None
+        {
+            let signature = self.resolved_signature(node);
+            let packing = self.declared_packing(node, callee.params, facts, callee.generics)?;
+            let declared = Callee {
+                params: callee.params,
+                facts,
+                packing,
+                signature,
+                generic_defaults,
+            };
+            let bound = self.bind_packing(node, &declared, None);
+            self.forget_packed_argument_slots(node);
+            bound?
+        } else {
+            self.bind_arguments(node, callee.params, facts, None, generic_defaults)?
+        };
         let signature = self.resolved_signature(node);
-        let type_args = match callee.type_parameters {
+        let type_args = match callee.generics.len() {
             0 => Vec::new(),
             count => self.call_type_arguments(node, signature, count)?,
         };
@@ -808,10 +1072,10 @@ impl<'l> Lowerer<'l, '_> {
             .or_default()
             .insert(facts.arity(
                 callee.params,
-                callee.type_parameters,
+                callee.generics.len(),
                 type_predicate.is_some(),
             ));
-        if callee.type_parameters > 0 {
+        if !callee.generics.is_empty() {
             // By position: the declared slot of each `[]` default that
             // names a type parameter.
             let slots: Vec<Option<Type>> = callee
@@ -830,7 +1094,7 @@ impl<'l> Lowerer<'l, '_> {
                     .or_insert(slots);
             }
         }
-        if callee.type_parameters == 0 {
+        if callee.generics.is_empty() {
             let call = TypedExprKind::Call {
                 mangled: callee.mangled.clone(),
                 args,
@@ -859,40 +1123,6 @@ impl<'l> Lowerer<'l, '_> {
             type_predicate,
         };
         Ok((call, ty))
-    }
-
-    /// The refusal of the call `node` of a generic function of a package
-    /// or a generic static method (`function_call`; not a generic class's
-    /// constructor, whose declared slots are its class's, which the view
-    /// is of), bound by its declared parameters at the instance
-    /// (`bind_arguments`, the checker's types of the call's signature),
-    /// whose arguments `args` end in a packed view
-    /// of its rest's union (arguments of no one member, D-485): the view
-    /// is of the instance's union, where a generic call's array is of the
-    /// declared slots, which this route does not build (the static
-    /// method's packed member fails the same way, I-411, owner INT-074;
-    /// INT-083's review, round 1). A view of the tail of the arguments'
-    /// array is the caller's type of the rest slot, which a generic call
-    /// takes.
-    fn refuse_instance_view(&mut self, node: Node, args: &[ExprId]) -> Step<()> {
-        let Some(last) = args.last() else {
-            return Ok(());
-        };
-        let TypedExprKind::Cast { value, .. } = self.expression(*last)?.kind else {
-            return Ok(());
-        };
-        if !self.externals.packed_views.contains(&value)
-            || matches!(
-                self.expression(value)?.kind,
-                TypedExprKind::MethodCall { .. }
-            )
-        {
-            return Ok(());
-        }
-        let rest = self.expression_type(*last)?;
-        let construct = format!("a call that packs its arguments into `{rest}`");
-        let note = "the call of a generic static method or of a package's generic function packs its rest argument at its instance, where a generic call's array is of the declared slots, and arguments of no one member of the rest's union are viewed as its union there: not built yet (a static method's I-411, owner INT-074); pass arguments of one member".to_string();
-        Err(self.refuse_with_note(node, &construct, note))
     }
 
     /// The type arguments of the call `node`, which resolved to
@@ -999,9 +1229,11 @@ impl<'l> Lowerer<'l, '_> {
         let facts = self.parameter_facts(params);
         let callee = Callable {
             mangled: value.mangled_name.clone(),
-            type_parameters: generics.len(),
+            generics: &generics.names,
             params,
             ret: Some(ret),
+            type_arguments: WrittenTypeArguments::Own,
+            rest_slots: RestSlots::Resolved,
         };
         self.function_call(node, &callee, &facts)
     }
@@ -1052,15 +1284,30 @@ impl<'l> Lowerer<'l, '_> {
     pub(super) fn lower_static_call(
         &mut self,
         node: Node,
-        mangled: MangledName,
+        (owner, mangled): (&TypeSymbol, MangledName),
         sig: &'l submilli_front_end::MethodSig,
     ) -> Step<(TypedExprKind, Type)> {
         let facts = self.parameter_facts(&sig.params);
+        // (A static method of the script's class is a function of the
+        // tree.)
+        let rest_slots = if !sig.generics.is_empty()
+            && self
+                .library
+                .script()
+                .and_then(|script| script.of_entry(owner))
+                .is_some()
+        {
+            RestSlots::Declared
+        } else {
+            RestSlots::Resolved
+        };
         let callee = Callable {
             mangled,
-            type_parameters: sig.generics.len(),
+            generics: &sig.generics.names,
             params: &sig.params,
             ret: Some(&sig.ret),
+            type_arguments: WrittenTypeArguments::Own,
+            rest_slots,
         };
         self.function_call(node, &callee, &facts)
     }
@@ -1871,7 +2118,38 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<Vec<ExprId>> {
         let declared = function_type_parameters(params, optional, has_rest);
         let facts = ParameterFacts::of(&declared);
-        let packing = match facts.rest {
+        let packing = self.declared_packing(node, &declared, &facts, generics)?;
+        let callee = Callee {
+            params: &declared,
+            facts: &facts,
+            packing,
+            signature: self.resolved_signature(node),
+            generic_defaults: GenericDefaults::Refused,
+        };
+        let bound = self.bind_packing(node, &callee, held);
+        self.forget_packed_argument_slots(node);
+        bound
+    }
+
+    /// What the rest parameter of the declared parameters `declared` (of
+    /// the facts `facts`) takes of the call `node`, by its declared type:
+    /// an array of its declared elements or a tuple of its declared slots
+    /// (upstream's `pack_rest_tail` of a generic call, whose array the
+    /// validator holds to the declared slots); of a union or an
+    /// intersection, the declared member or part the arguments are of at
+    /// the instance (`declared_member_packing`, D-479) where the type
+    /// names a type parameter or the call instantiates a generic
+    /// signature, the instance's member otherwise; of a type parameter's
+    /// type, what the call instantiates it with. `generics` the names the
+    /// parameters give the callee's own type parameters, in order.
+    fn declared_packing(
+        &mut self,
+        node: Node,
+        declared: &[Param],
+        facts: &ParameterFacts,
+        generics: &[String],
+    ) -> Step<Packing> {
+        Ok(match facts.rest {
             RestParameter::None => Packing::None,
             RestParameter::Packed | RestParameter::Tuple => match declared.last() {
                 Some(rest) => match rest_packing_of(&rest.ty) {
@@ -1926,17 +2204,7 @@ impl<'l> Lowerer<'l, '_> {
                 let construct = format!("a call that packs its arguments into `{rest}`");
                 return Err(self.refuse(node, &construct));
             }
-        };
-        let callee = Callee {
-            params: &declared,
-            facts: &facts,
-            packing,
-            signature: self.resolved_signature(node),
-            generic_defaults: GenericDefaults::Refused,
-        };
-        let bound = self.bind_packing(node, &callee, held);
-        self.forget_packed_argument_slots(node);
-        bound
+        })
     }
 
     /// The stop of the call `node`, of an arity the pin rejects: its error
@@ -3128,7 +3396,7 @@ fn is_never_type(checker: &crate::prelude::Checker<'_>, ty: TypeId) -> bool {
 
 /// Whether `ty` names a type variable anywhere in it (a work list over
 /// its parts, `type_size::for_each_child`).
-fn names_type_variable(ty: &Type) -> bool {
+pub(super) fn names_type_variable(ty: &Type) -> bool {
     let mut pending = vec![ty];
     while let Some(next) = pending.pop() {
         if matches!(next, Type::TypeVar(_)) {
@@ -3222,13 +3490,56 @@ pub(super) fn function_type_parameters(
 /// a call names it.
 struct Callable<'d> {
     mangled: MangledName,
-    /// How many type parameters it has: a generic class's are its
-    /// constructor's.
-    type_parameters: usize,
+    /// The names of its type parameters, as its parameters' types name
+    /// them: a generic class's are its constructor's.
+    generics: &'d [String],
     params: &'d [Param],
     /// The declared result of a function; none for a constructor, whose
     /// result is the instance.
     ret: Option<&'d Type>,
+    /// Whose the call's written type arguments are.
+    type_arguments: WrittenTypeArguments,
+    /// By which types its rest parameter packs a call's arguments.
+    rest_slots: RestSlots,
+}
+
+/// By which types a callee's rest parameter packs a call's arguments
+/// (`Callable`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RestSlots {
+    /// Its declared slots: a generic static method of the script's class,
+    /// a function of the tree whose call's array the validator holds to
+    /// them (`generic_arguments`, I-411); a subclass's constructor a `new`
+    /// of `this` calls, whose parameters are not those of the signature
+    /// the `new` resolved to (I-353).
+    Declared,
+    /// The signature the call resolved to: a package's function, whose
+    /// arguments are held as any external call's, a class's constructor,
+    /// any other.
+    Resolved,
+}
+
+/// Whose a call's written type arguments are (`Callable`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WrittenTypeArguments {
+    /// The callee's own: refused where it has no type parameters (the
+    /// pin's TS2558 under a suppression directive).
+    Own,
+    /// A base's, which TypeScript checked the call against: a `new` of
+    /// `this` constructing a class of no type parameters that extends it
+    /// (I-353), which JavaScript's `new` passes none of.
+    Base,
+}
+
+/// How a subclass's constructor takes the arguments of a `new` of `this`
+/// checked against its base's (`Lowerer::takes_base_arguments`).
+enum ThisArguments {
+    /// Each, at a parameter that takes it.
+    Taken,
+    /// Each it declares a parameter for, of fewer than the call passes.
+    Fewer,
+    /// Not: a parameter does not take its argument, or it requires more.
+    Not,
 }
 
 /// A method of an interface of the global scope as a call names it.

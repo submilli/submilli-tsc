@@ -632,7 +632,7 @@ impl<'l> Lowerer<'l, '_> {
     /// head's variable is assigned each pass (`checkRightHandSideOfForOf`,
     /// of the type the check recorded for the iterated value: no check
     /// again, and none of its errors).
-    fn iterated_type(&mut self, statement: Node) -> Step<TypeId> {
+    pub(super) fn iterated_type(&mut self, statement: Node) -> Step<TypeId> {
         let ast = self.ast;
         let expression = statement.expression(ast);
         let Some(checked) = self.recorded_checker_type(expression) else {

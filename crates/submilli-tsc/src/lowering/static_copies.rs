@@ -29,6 +29,11 @@
 //! (`static_function`), every other the member's own, read at the class
 //! (`inherited_static_receivers`).
 //!
+//! A static a copy's `this` reaches below the checker's (a class it runs
+//! on redeclares it) is read at its own type and held at the checker's in
+//! a declaration, which the back end converts it at (`view_redeclared`,
+//! INT-074, D-492).
+//!
 //! A static method a write names (`static_shadows`) has no copies: its
 //! class's field holds the function, which a class it is read through
 //! calls with itself as `this`; where that `this` means another class for
@@ -66,6 +71,17 @@ use crate::prelude::{ModifierFlags, Node, SyntaxKind};
 /// copied method's own key, or before an accessor's half's suffix (again
 /// while the key is taken).
 const COPY_SUFFIX: &str = "#<copy>";
+
+/// A read's kind and its type, not yet pushed.
+pub(super) type ViewedRead = (
+    submilli_front_end::typed_ast::TypedExprKind,
+    submilli_front_end::Type,
+);
+
+/// The role of the temporary that holds a static's read a copy's `this`
+/// reached below the checker's, at the checker's type
+/// (`Lowerer::view_redeclared`).
+pub(super) const REDECLARED_TEMPORARY: &str = "redeclared";
 
 /// What a copy is a copy of: a static method, or a half of a static
 /// accessor's property, of a class of the script.
@@ -511,7 +527,8 @@ impl<'l> Lowerer<'l, '_> {
     /// below the member the checker resolved (`ClassMember::declared`: a
     /// class the copy runs on redeclares it, or owns a property over it),
     /// how its use `used` meets the types the program was checked at; the
-    /// type a read's or a call's value is viewed at, where it is.
+    /// type a read's or a call's value is viewed at, where it is
+    /// ([`Self::view_redeclared`], I-352).
     ///
     /// - A redeclaration TypeScript does not assign to the base's static
     ///   (the pin's TS2417 at the class) is that error's: rooted at the
@@ -519,20 +536,21 @@ impl<'l> Lowerer<'l, '_> {
     ///   refused (PRF-002, row `suppression-directives`).
     /// - A read of the same type, of another kind too, is the
     ///   redeclaration's as it is; one of another type is viewed at the
-    ///   checker's where the view is an upcast the tree holds
-    ///   (`validate::is_upcast`: a union's member, a literal's primitive, a
-    ///   subclass's instance), and refused otherwise (I-352, INT-074).
+    ///   checker's (TypeScript assigns it, as no TS2417 says); a function's
+    ///   value whose parameters do not take a method's the checker
+    ///   resolved (method bivariance) is refused, row
+    ///   `method-parameter-variance` (O-23, PRF-004); an accessor of no
+    ///   getter, row `setter-only-read`'s.
     /// - A write of a value TypeScript assigns to the redeclared static is
     ///   its (the back end converts it); another is refused, row
-    ///   `field-redeclaration-narrowing` (`Proposed`, PRF-008), as an
-    ///   instance's field's.
-    /// - A call: of a method that declares fewer parameters, refused, row
-    ///   `rest-and-overrides` (O-35, PRF-004); of one whose parameter
-    ///   TypeScript does not assign the base's argument to (method
-    ///   bivariance), refused, row `method-parameter-variance` (O-23,
-    ///   PRF-004); of a static of another kind, the redeclaration's where it
-    ///   is of the same type, refused otherwise (I-352, INT-074); its result
-    ///   viewed at the checker's as a read's.
+    ///   `field-redeclaration-narrowing` (O-163, INT-078), as an instance's
+    ///   field's.
+    /// - A call of a method over the checker's method or function: of one
+    ///   that declares fewer parameters, or of another rest parameter,
+    ///   refused, row `rest-and-overrides` (O-35, PRF-004); of one whose
+    ///   parameter TypeScript does not assign the base's argument to
+    ///   (method bivariance), refused, row `method-parameter-variance`
+    ///   (O-23, PRF-004); its result viewed at the checker's as a read's.
     pub(super) fn redeclared_static(
         &mut self,
         node: Node,
@@ -559,24 +577,6 @@ impl<'l> Lowerer<'l, '_> {
                 return Err(self.refuse(node, &construct));
             }
         }
-        // A static field the class it runs on redeclares, which code of its
-        // own may reach before the field's initializer has run (JavaScript
-        // reads the base's there: the class has no own property yet,
-        // I-354).
-        if let ClassMemberKind::StaticField(..) = member.kind
-            && member
-                .runs_on
-                .is_some_and(|running| running.mangled_name == member.owner.mangled_name)
-            && self.may_run_before_initializer(member.owner, name)
-        {
-            let construct = format!(
-                "the static field `{}.{name}`, which the class `{}` redeclares, through {} of a static member that its class's static initializers may run before the field's",
-                member.owner.name,
-                member.owner.name,
-                self.receiver_word(node)
-            );
-            return Err(self.refuse(node, &construct));
-        }
         match used {
             StaticUse::Read => {
                 // A setter alone over the base's pair: JavaScript reads
@@ -596,27 +596,56 @@ impl<'l> Lowerer<'l, '_> {
                 if found == expected || same_method(member.kind, declared) {
                     return Ok(None);
                 }
-                if let ClassMemberKind::StaticMethod(..) = member.kind {
-                    // (A method's value is typed by the checker's symbol.)
-                    return Err(self.refuse_redeclared(node, member));
+                let Some(expected) = expected else {
+                    // The checker's static an accessor of no getter: its
+                    // read is row `setter-only-read`'s (PRF-008).
+                    let construct = format!(
+                        "the static accessor `{}.{name}` of no getter, read",
+                        declared_owner.name
+                    );
+                    return Err(self.refuse(node, &construct));
+                };
+                // A generic function's value, or a value of a type a type
+                // parameter names, at another type: converted only once
+                // generic values run with their type arguments (I-426).
+                if let Some(found) = &found
+                    && (is_generic_value(found) || is_generic_value(&expected))
+                {
+                    return Err(self.refuse_generic_redeclared(node, member, declared_owner));
                 }
-                match (found, expected) {
-                    (Some(found), Some(expected))
-                        if !is_function(&found)
-                            && !is_function(&expected)
-                            && self.is_upcast(&found, &expected) =>
-                    {
-                        Ok(Some(expected))
-                    }
-                    _ => Err(self.refuse_redeclared(node, member)),
+                // A function the checker's static is a method of, whose
+                // parameters it does not take (method bivariance): row
+                // `method-parameter-variance`'s, as a call of it is.
+                if let (Some(found), Some(expected)) = (found_symbol, declared_symbol)
+                    && let Parameters::Narrower = self.accepts_parameters(found, expected)
+                    && matches!(declared, ClassMemberKind::StaticMethod(..))
+                {
+                    let construct = format!(
+                        "the static `{}.{name}`, whose parameters are narrower than `{}.{name}`'s, read through {} of a static member run on the class `{}`",
+                        self.declaring_class_name(member),
+                        declared_owner.name,
+                        self.receiver_word(node),
+                        running_name(member)
+                    );
+                    return Err(self.refuse(node, &construct));
                 }
+                Ok(Some(expected))
             }
             StaticUse::Write => {
                 if same_write_type(member.kind, declared) {
                     return Ok(None);
                 }
                 let written = self.written_value_type(node);
-                let target = found_symbol.map(|found| self.checker.get_write_type_of_symbol(found));
+                // (An own property over an inherited accessor holds what its
+                // reads give: of the getter's type, `static_shadows`.)
+                let over_accessor = self.shadow_define(member).is_some();
+                let target = found_symbol.map(|found| {
+                    if over_accessor {
+                        self.checker.get_type_of_symbol(found)
+                    } else {
+                        self.checker.get_write_type_of_symbol(found)
+                    }
+                });
                 let source = written.or_else(|| {
                     declared_symbol.map(|expected| self.checker.get_write_type_of_symbol(expected))
                 });
@@ -636,32 +665,26 @@ impl<'l> Lowerer<'l, '_> {
             StaticUse::Call => {
                 // A defence: the call route asks of a static method only.
                 let ClassMemberKind::StaticMethod(_, found) = member.kind else {
-                    return Err(self.refuse_redeclared(node, member));
+                    return Err(self.refuse_kind(node));
                 };
-                let ClassMemberKind::StaticMethod(_, expected) = declared else {
-                    // A method over a static of another kind: of the same
-                    // type, called as it is.
-                    let found = self.static_value_type(member.kind)?;
-                    if found == self.static_value_type(declared)? {
-                        return Ok(None);
-                    }
-                    return Err(self.refuse_redeclared(node, member));
-                };
-                let running = member
-                    .runs_on
-                    .map_or(member.owner.name.as_str(), |class| class.name.as_str());
-                let rest = |params: &[submilli_front_end::Param]| {
-                    params.last().is_some_and(|param| param.rest)
-                };
-                if rest(&found.params) != rest(&expected.params) {
+                let running = running_name(member);
+                // (Each static's call signature as the checker has it: a
+                // method's, a function's a field holds or a getter gives,
+                // an intersection's function part's.)
+                let found_rest = found.params.last().is_some_and(|param| param.rest);
+                let expected_rest = declared_symbol
+                    .and_then(|symbol| self.call_signature_has_rest(symbol))
+                    .unwrap_or(found_rest);
+                if found_rest != expected_rest {
                     let construct = format!(
                         "the static method `{}.{name}`, whose rest parameter is not `{}.{name}`'s, called through `this` of a static member run on the class `{running}`",
                         member.owner.name, declared_owner.name
                     );
                     return Err(self.refuse(node, &construct));
                 }
-                if found.params != expected.params {
-                    match self.accepts_parameters(member, declared_owner) {
+                if let (Some(found_symbol), Some(declared_symbol)) = (found_symbol, declared_symbol)
+                {
+                    match self.accepts_parameters(found_symbol, declared_symbol) {
                         Parameters::Accepted => {}
                         Parameters::Fewer => {
                             let construct = format!(
@@ -679,16 +702,40 @@ impl<'l> Lowerer<'l, '_> {
                         }
                     }
                 }
-                if found.ret == expected.ret {
+                // A generic method's call takes the type arguments the
+                // checker inferred for the checker's static, by position:
+                // of a signature identical to it (its type parameters
+                // renamed), its result the checker's; any other is
+                // converted only once generic values run with their type
+                // arguments (I-426).
+                if !found.generics.is_empty() {
+                    let identical = match (found_symbol, declared_symbol) {
+                        (Some(found), Some(expected)) => {
+                            let found = self.checker.get_type_of_symbol(found);
+                            let expected = self.checker.get_type_of_symbol(expected);
+                            self.checker.is_type_identical_to(found, expected)
+                        }
+                        _ => false,
+                    };
+                    if !identical {
+                        return Err(self.refuse_generic_redeclared(node, member, declared_owner));
+                    }
                     return Ok(None);
                 }
-                if !is_function(&found.ret)
-                    && !is_function(&expected.ret)
-                    && self.is_upcast(&found.ret, &expected.ret)
-                {
-                    return Ok(Some(expected.ret.clone()));
+                // The result viewed at the call's (the checker's) type where
+                // the checker's static's differs, or is not a function's
+                // own (an intersection's part).
+                let expected_ret = match declared {
+                    ClassMemberKind::StaticMethod(_, expected) => Some(expected.ret.clone()),
+                    _ => match self.static_value_type(declared)? {
+                        Some(submilli_front_end::Type::Function { ret, .. }) => Some(*ret),
+                        _ => None,
+                    },
+                };
+                if expected_ret.as_ref() == Some(&found.ret) {
+                    return Ok(None);
                 }
-                Err(self.refuse_redeclared(node, member))
+                Ok(Some(found.ret.clone()))
             }
         }
     }
@@ -701,7 +748,7 @@ impl<'l> Lowerer<'l, '_> {
     /// field's own. Each class's members are read once (`early_reads`: the
     /// place of its first member that may run code, and its static fields'
     /// places).
-    fn may_run_before_initializer(&mut self, class: &TypeSymbol, name: &str) -> bool {
+    pub(super) fn may_run_before_initializer(&mut self, class: &TypeSymbol, name: &str) -> bool {
         if !self.early_reads.contains_key(&class.mangled_name) {
             let places = self.static_places(class);
             self.early_reads.insert(class.mangled_name.clone(), places);
@@ -759,7 +806,8 @@ impl<'l> Lowerer<'l, '_> {
     /// an array literal of such values (no spread, no computed name that
     /// may run code; a method or an accessor is created, not run), or a
     /// call or a `new` of a function or class of the global scope by its
-    /// name (`function_values`' `names_the_global_scope`) whose arguments
+    /// name (`function_values`' `names_the_global_scope`; no class or
+    /// function of the script, `names_the_script`) whose arguments
     /// are primitives' literals or names (no object or function it would
     /// convert or call). An
     /// operator on an object, a template's span, a member access and a
@@ -822,7 +870,7 @@ impl<'l> Lowerer<'l, '_> {
                 // defined) runs nothing of the program.
                 SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
                     let callee = super::expressions::skip_parentheses(ast, next.expression(ast));
-                    if !self.names_the_global_scope(callee) {
+                    if !self.names_the_global_scope(callee) || self.names_the_script(callee) {
                         return true;
                     }
                     for argument in next.arguments(ast).iter() {
@@ -847,6 +895,27 @@ impl<'l> Lowerer<'l, '_> {
             }
         }
         false
+    }
+
+    /// Whether the entity name `node` (a name, or a member of one) begins
+    /// with a name the script declares (a class's, whose static methods are
+    /// the program's code; `names_the_global_scope` takes it for one of no
+    /// binding).
+    fn names_the_script(&self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut root = node;
+        while root.kind(ast) == SyntaxKind::PropertyAccessExpression {
+            root = root.expression(ast);
+        }
+        self.expression_facts(root)
+            .and_then(|facts| facts.symbol)
+            .is_some_and(|symbol| {
+                self.checker
+                    .sym(symbol)
+                    .declarations
+                    .iter()
+                    .any(|&declaration| self.is_script_declaration(declaration))
+            })
     }
 
     /// How a message names the receiver of the access `node`: "`super`" or
@@ -876,67 +945,36 @@ impl<'l> Lowerer<'l, '_> {
         Ok(self.covering().is_within(span))
     }
 
-    /// Whether every value of `value` is one of `target`'s as the tree holds
-    /// it (`validate::is_upcast`), a class's ancestry read up the chain.
-    pub(super) fn is_upcast(
-        &mut self,
-        value: &submilli_front_end::Type,
-        target: &submilli_front_end::Type,
-    ) -> bool {
-        super::validate::is_upcast(value, target, &mut |class, owner| {
-            self.mangled_extends(class, owner)
-        })
-    }
-
-    /// Whether the class `class` extends the class `owner` (not itself).
-    /// A class of the global scope's chain is noted for the validator
-    /// (`note_global_chain`), which reads ancestry from the chains noted.
-    fn mangled_extends(&mut self, class: &MangledName, owner: &MangledName) -> bool {
-        let start = self.library.type_by_mangled(class).map(|(entry, _)| entry);
-        let mut next = start;
-        let mut seen = rustc_hash::FxHashSet::default();
-        while let Some(entry) = next.take() {
-            if !seen.insert(&entry.mangled_name) {
-                return false;
-            }
-            let TypeKind::Class {
-                extends: Some(extends),
-                ..
-            } = &entry.kind
-            else {
-                return false;
-            };
-            if extends.parent == *owner {
-                if let Some(start) = start
-                    && self
-                        .library
-                        .script()
-                        .and_then(|script| script.of_entry(start))
-                        .is_none()
-                {
-                    self.note_global_chain(start);
-                }
-                return true;
-            }
-            next = self
-                .library
-                .type_by_mangled(&extends.parent)
-                .map(|(parent, _)| parent);
-        }
-        false
-    }
-
     /// The checker's type of the value the write whose target is `node`
     /// (out of its parentheses) writes: an assignment's right operand, a
-    /// compound assignment's or an update's result; `None` for a pattern's
-    /// or a loop's target (I-356, INT-074).
+    /// compound assignment's or an update's result; an assignment
+    /// pattern's element's, TypeScript's type of what the element writes
+    /// (`assignment_patterns`' `element_written_type`), with its default's
+    /// where it has one; a `for…of`'s head's, the type it iterates (I-356).
     fn written_value_type(&mut self, node: Node) -> Option<crate::prelude::TypeId> {
         let ast = self.ast;
+        if let Some(&(element, read)) = self.pattern_targets.get(&node) {
+            let written = self.element_written_type(&element, read);
+            let Some(default) = element.default else {
+                return Some(written);
+            };
+            let default =
+                self.expression_facts(super::expressions::skip_parentheses(ast, default))?;
+            self.checker.begin_query();
+            return Some(self.checker.get_union_type(&[written, default.ty]));
+        }
         let mut target = node;
         while target.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
             target = target.parent(ast);
         }
         let write = target.parent(ast);
+        if write.kind(ast) == SyntaxKind::ForOfStatement && write.initializer(ast) == target {
+            return self.iterated_type(write).ok();
+        }
+        // A `for…in`'s head takes the keys, strings.
+        if write.kind(ast) == SyntaxKind::ForInStatement && write.initializer(ast) == target {
+            return Some(self.checker.string_type);
+        }
         let value = match write.kind(ast) {
             // `=` and a logical assignment write the right operand's value;
             // a compound one the operator's result, the assignment's.
@@ -968,60 +1006,56 @@ impl<'l> Lowerer<'l, '_> {
         }
     }
 
-    /// The read `read` (its kind and type) at `node` viewed at the type
-    /// `expected` of the static the checker resolved
-    /// ([`Self::redeclared_static`]): the read a level below a `Cast` to
-    /// it with no check, an upcast, which the validator admits of such a
-    /// read alone (`Externals::redeclared_reads`).
-    pub(super) fn view_redeclared_read(
+    /// The read of a static at `node` that a copy's `this` reached below
+    /// the checker's ([`Self::redeclared_static`]), viewed at the type
+    /// `expected` of the static the checker resolved: `Sequence { const
+    /// #redeclared_<n>: expected = <read> } #redeclared_<n>`, the
+    /// declaration a level below the sequence and the read (`read`, run at
+    /// its level, its parts below it, which gives the read and `expected`)
+    /// two, the temporary's read one. The
+    /// back end converts a value to the type of the declaration it is held
+    /// at, as it does an argument to its parameter's (an array, an object
+    /// or a function kept as the same value), so every type TypeScript
+    /// assigns to the checker's is viewed so (I-352).
+    pub(super) fn view_redeclared(
         &mut self,
         node: Node,
-        (kind, ty): (
-            submilli_front_end::typed_ast::TypedExprKind,
-            submilli_front_end::Type,
-        ),
-        expected: submilli_front_end::Type,
+        read: impl FnOnce(&mut Self) -> Step<(ViewedRead, submilli_front_end::Type)>,
     ) -> Step<(
         submilli_front_end::typed_ast::TypedExprKind,
         submilli_front_end::Type,
     )> {
         let span = self.span(node)?;
         self.enter(node)?;
-        let read = self.push_expr(kind, span, ty);
+        let held = self.below(node, 1, |lowerer| {
+            let ((kind, ty), expected) = read(lowerer)?;
+            Ok((lowerer.push_expr(kind, span, ty)?, expected))
+        });
+        let declared = held.and_then(|(value, expected)| {
+            let mut stmts = Vec::with_capacity(1);
+            let temporary = self.declare_temporary(
+                REDECLARED_TEMPORARY,
+                value,
+                expected.clone(),
+                span,
+                &mut stmts,
+            )?;
+            let result = self.read_temporary(span, &temporary)?;
+            Ok((stmts, result, expected))
+        });
         self.leave();
-        let read = read?;
-        self.externals.redeclared_reads.insert(read);
+        let (stmts, result, expected) = declared?;
         Ok((
-            submilli_front_end::typed_ast::TypedExprKind::Cast {
-                value: read,
-                target_ty: expected.clone(),
-                check: None,
-            },
+            submilli_front_end::typed_ast::TypedExprKind::Sequence { stmts, result },
             expected,
         ))
-    }
-
-    /// The refusal of a use of the static `member` that a copy's `this`
-    /// reached below `declared_owner`'s, at another type it does not read
-    /// as (INT-074).
-    pub(super) fn refuse_redeclared(&mut self, node: Node, member: ClassMember<'l>) -> Stop {
-        let name = member.name();
-        let declared = member
-            .declared
-            .map_or(member.owner.name.as_str(), |(owner, _)| owner.name.as_str())
-            .to_string();
-        let construct = format!(
-            "the static `{name}`, which the class `{}` redeclares at another type or of another kind than `{declared}.{name}`, through `this` of a static member run on it",
-            self.declaring_class_name(member)
-        );
-        self.refuse(node, &construct)
     }
 
     /// The type of the value a read of a static of the kind `kind` gives:
     /// a field's global's (with `undefined` where it is optional), a
     /// getter's result, a method's function type; `None` for an
     /// accessor's property of no getter.
-    fn static_value_type(
+    pub(super) fn static_value_type(
         &mut self,
         kind: ClassMemberKind<'l>,
     ) -> Step<Option<submilli_front_end::Type>> {
@@ -1037,47 +1071,159 @@ impl<'l> Lowerer<'l, '_> {
         })
     }
 
-    /// How the parameters of the static method `member` meet those of the
-    /// method of `declared_owner` named as it, which a call through `this`
-    /// was checked at: TypeScript assigns each declared parameter's type
-    /// to the type of the parameter at its position of `member`
-    /// (contravariance: it takes every argument such a call passes; a
-    /// parameter past them is optional, or TypeScript's TS2417 would hold),
-    /// or `member` declares fewer, or one is narrower.
-    fn accepts_parameters(
+    /// Whether the first call signature of the static `symbol`'s type (a
+    /// method's, a function's value's, an intersection's function part's)
+    /// has a rest parameter; `None` where it has no call signature.
+    fn call_signature_has_rest(&mut self, symbol: crate::prelude::SymbolId) -> Option<bool> {
+        let ty = self.checker.get_type_of_symbol(symbol);
+        let apparent = self.checker.get_apparent_type(ty);
+        let signature = self
+            .checker
+            .get_signatures_of_type(apparent, crate::prelude::SignatureKind::CALL)
+            .first()
+            .copied()?;
+        Some(self.checker.has_effective_rest_parameter(signature))
+    }
+
+    /// The refusal of a use of the static `member` that a copy's `this`
+    /// reached below `declared_owner`'s, where one of them is generic (a
+    /// generic method or function's value, a value of a type a type
+    /// parameter names) at another type (I-426, owner INT-047).
+    fn refuse_generic_redeclared(
         &mut self,
+        node: Node,
         member: ClassMember<'l>,
         declared_owner: &TypeSymbol,
-    ) -> Parameters {
+    ) -> Stop {
         let name = member.name();
-        let (Some(found), Some(expected)) = (
-            self.static_declaration(member.owner, name),
-            self.static_declaration(declared_owner, name),
-        ) else {
-            return Parameters::Narrower;
-        };
-        let found = self.checker.get_signature_from_declaration(found);
-        let expected = self.checker.get_signature_from_declaration(expected);
-        let count = self.checker.get_parameter_count(expected);
-        if self.checker.get_parameter_count(found) < count {
-            return Parameters::Fewer;
+        let construct = format!(
+            "the static `{}.{name}`, which redeclares `{}.{name}` at another generic type, through {} of a static member run on the class `{}`",
+            self.declaring_class_name(member),
+            declared_owner.name,
+            self.receiver_word(node),
+            running_name(member)
+        );
+        let note = "the copy reads the subclass's static, a generic function or a value of a type its type parameters name, where TypeScript checked the base's: converted to the base's type only once generic values run with their type arguments (I-426, row `generic-value-conversions`, owner INT-047); redeclare the static at the base's type".to_string();
+        self.refuse_with_note(node, &construct, note)
+    }
+
+    /// How the parameters of the function the static `found` is (a
+    /// method's, a field's value's, a getter's result's) meet those of the
+    /// function the static `expected` is, which a call or a read through
+    /// `this` was checked at: TypeScript assigns each of `expected`'s
+    /// parameter types to the type of the parameter at its position of
+    /// `found` (contravariance: it takes every argument such a call
+    /// passes; a parameter past them is optional, or TypeScript's TS2417
+    /// would hold), or `found` declares fewer, or one is narrower. Of
+    /// several signatures, each of `expected`'s must be accepted by one of
+    /// `found`'s; a static of no call signature takes no argument. A
+    /// generic `found` is instantiated in the context of `expected` first,
+    /// as TypeScript's relation of signatures does.
+    fn accepts_parameters(
+        &mut self,
+        found: crate::prelude::SymbolId,
+        expected: crate::prelude::SymbolId,
+    ) -> Parameters {
+        use crate::prelude::SignatureKind;
+        let found_ty = self.checker.get_type_of_symbol(found);
+        let expected_ty = self.checker.get_type_of_symbol(expected);
+        let found = self
+            .checker
+            .get_signatures_of_type(found_ty, SignatureKind::CALL);
+        let expected = self
+            .checker
+            .get_signatures_of_type(expected_ty, SignatureKind::CALL);
+        let mut outcome = Parameters::Accepted;
+        for expected in expected.iter().copied() {
+            let mut best = Parameters::Narrower;
+            for found in found.iter().copied() {
+                // A generic signature in the context of the other, as the
+                // checker's relation instantiates it
+                // (`compareSignaturesRelated`): each of its type parameters
+                // inferred from the other's parameters.
+                let (found, expected) = if !self.checker.sig(found).type_parameters.is_empty()
+                    && !self.checker.same_signature_type_parameters(found, expected)
+                {
+                    let canonical = self.checker.get_canonical_signature(expected);
+                    let compare = self.checker.compare_types_assignable.clone();
+                    let instance = self.checker.instantiate_signature_in_context_of(
+                        found,
+                        canonical,
+                        crate::prelude::InferenceContextId::NIL,
+                        Some(compare),
+                    );
+                    (instance, canonical)
+                } else {
+                    (found, expected)
+                };
+                match self.signature_takes(found, expected) {
+                    Parameters::Accepted => {
+                        best = Parameters::Accepted;
+                        break;
+                    }
+                    Parameters::Fewer => {
+                        if let Parameters::Narrower = best {
+                            best = Parameters::Fewer;
+                        }
+                    }
+                    Parameters::Narrower => {}
+                }
+            }
+            match best {
+                Parameters::Accepted => {}
+                Parameters::Fewer => {
+                    if let Parameters::Accepted = outcome {
+                        outcome = Parameters::Fewer;
+                    }
+                }
+                Parameters::Narrower => return Parameters::Narrower,
+            }
         }
-        let accepted = (0..count).all(|position| {
+        outcome
+    }
+
+    /// How the signature `found` takes the arguments of a call checked at
+    /// the signature `expected`, position by position as TypeScript's
+    /// relation of signatures compares them (`compareSignaturesRelated`:
+    /// up to the longer list where `expected` has a rest parameter, whose
+    /// arguments may reach any position, and up to `expected`'s count
+    /// otherwise; `getTypeAtPosition` reads a rest's element past its
+    /// place): each of `expected`'s types assignable to `found`'s at the
+    /// position; `Fewer` where `found`, of no rest parameter, declares no
+    /// parameter at a position a call may pass; `Narrower` where one does
+    /// not take its argument.
+    pub(super) fn signature_takes(
+        &mut self,
+        found: crate::prelude::SignatureId,
+        expected: crate::prelude::SignatureId,
+    ) -> Parameters {
+        let expected_count = self.checker.get_parameter_count(expected);
+        let found_count = self.checker.get_parameter_count(found);
+        let found_rest = self.checker.has_effective_rest_parameter(found);
+        let upto = if self.checker.has_effective_rest_parameter(expected) {
+            expected_count.max(found_count)
+        } else {
+            expected_count
+        };
+        let mut outcome = Parameters::Accepted;
+        for position in 0..upto {
+            if position >= found_count && !found_rest {
+                outcome = Parameters::Fewer;
+                break;
+            }
             let source = self.checker.get_type_at_position(expected, position);
             let target = self.checker.get_type_at_position(found, position);
-            self.checker.is_type_assignable_to(source, target)
-        });
-        if accepted {
-            Parameters::Accepted
-        } else {
-            Parameters::Narrower
+            if !self.checker.is_type_assignable_to(source, target) {
+                return Parameters::Narrower;
+            }
         }
+        outcome
     }
 
     /// The checker's symbol of the static named `name` that the class
     /// `class` of the script, or the nearest class it extends, declares
     /// (an own property over a field is the field's).
-    fn static_symbol(
+    pub(super) fn static_symbol(
         &mut self,
         class: &'l TypeSymbol,
         name: &str,
@@ -1136,6 +1282,20 @@ impl<'l> Lowerer<'l, '_> {
     }
 }
 
+/// Whether the value type `ty` is a generic function's, or names a type
+/// parameter (a value a redeclared static's view does not convert, I-426).
+pub(super) fn is_generic_value(ty: &submilli_front_end::Type) -> bool {
+    super::literals::holds_generic_function(ty) || super::calls::names_type_variable(ty)
+}
+
+/// The name of the class the static `member` is reached through, or its
+/// own class's.
+fn running_name<'m>(member: ClassMember<'m>) -> &'m str {
+    member
+        .runs_on
+        .map_or(member.owner.name.as_str(), |class| class.name.as_str())
+}
+
 /// Whether the statics of the kinds `found` and `declared` are methods of
 /// one signature, whose function the read of either is.
 fn same_method(found: ClassMemberKind<'_>, declared: ClassMemberKind<'_>) -> bool {
@@ -1159,8 +1319,8 @@ pub(super) struct StaticPlaces {
 }
 
 /// How a redeclared static method's parameters meet the base's
-/// (`Lowerer::accepts_parameters`).
-enum Parameters {
+/// (`Lowerer::accepts_parameters`, `Lowerer::signature_takes`).
+pub(super) enum Parameters {
     /// It takes every argument a call checked at the base's passes.
     Accepted,
     /// It declares fewer.
@@ -1185,12 +1345,6 @@ fn static_write_type(kind: ClassMemberKind<'_>) -> Option<submilli_front_end::Ty
         ClassMemberKind::StaticAccessor(_, accessor) => accessor.setter.clone(),
         _ => None,
     }
-}
-
-/// Whether `ty` is a function type (a value a read of no other type can be
-/// viewed as, nor the other way).
-fn is_function(ty: &submilli_front_end::Type) -> bool {
-    matches!(ty.peel(), submilli_front_end::Type::Function { .. })
 }
 
 /// The keys the class `script_type` (built as `entry`) takes among its
@@ -1230,6 +1384,9 @@ fn taken_static_keys(script_type: &ScriptType, entry: &TypeSymbol) -> BTreeSet<S
         let prefix = submilli_front_end::mangle::static_member(&entry.mangled_name, "");
         for shadow in shadows.values() {
             taken.extend(shadow.accessor.keys.iter().cloned());
+            if let super::declarations::ShadowOver::Accessor { define, .. } = &shadow.over {
+                taken.insert(define.clone());
+            }
             for global in [&shadow.value, &shadow.present] {
                 if let Some(key) = global.as_str().strip_prefix(prefix.as_str()) {
                     taken.insert(key.to_string());

@@ -1541,6 +1541,51 @@ fn defaults() -> contract::PackageDeclaration {
             },
         ),
         (
+            "pack",
+            contract::ValueKind::Function {
+                generics: contract::GenericParameters::unconstrained(vec!["T".to_string()]),
+                params: vec![contract::Param {
+                    name: "xs".to_string(),
+                    ty: contract::Type::Array(Box::new(contract::Type::TypeVar("T".to_string()))),
+                    optional: false,
+                    rest: true,
+                    default: None,
+                }],
+                ret: contract::Type::Number,
+                type_predicate: None,
+                doc: None,
+            },
+        ),
+        (
+            "tagged",
+            contract::ValueKind::Function {
+                generics: contract::GenericParameters::unconstrained(vec!["T".to_string()]),
+                params: vec![contract::Param {
+                    name: "xs".to_string(),
+                    ty: contract::Type::union(
+                        ["a", "b"]
+                            .into_iter()
+                            .map(|tag| {
+                                contract::Type::Tuple(contract::TupleType {
+                                    elements: vec![
+                                        contract::Type::StringLiteral(tag.to_string()),
+                                        contract::Type::TypeVar("T".to_string()),
+                                    ],
+                                    optional: 0,
+                                })
+                            })
+                            .collect(),
+                    ),
+                    optional: false,
+                    rest: true,
+                    default: None,
+                }],
+                ret: contract::Type::Number,
+                type_predicate: None,
+                doc: None,
+            },
+        ),
+        (
             "LIMIT",
             contract::ValueKind::Const {
                 ty: contract::Type::Number,
@@ -1589,9 +1634,17 @@ fn a_callers_defaults_are_spliced_and_load() {
             "d.gather(1, \"a\")",
             "d.gather()",
             "d.gather(...[1, 2])",
+            // A generic function's rest of an array or of a union of
+            // tuples, packed at the instance (I-411's route, INT-074):
+            // arguments of one member, and of no one member viewed as the
+            // union.
+            "d.pack(1, 2)",
+            "d.pack()",
+            "d.tagged(\"a\", 1)",
+            "d.tagged(k, 1)",
         ] {
             let source = format!(
-                "import * as d from \"@acme/defaults\";\nfunction main(): number {{\n  return {call};\n}}\n"
+                "import * as d from \"@acme/defaults\";\nconst k: \"a\" | \"b\" = Math.random() < 2 ? \"a\" : \"b\";\nfunction main(): number {{\n  return {call};\n}}\n"
             );
             let run = load_ours_with(&source, &engine, &declarations, &package);
             assert_eq!(run, Run::Loaded, "{call}");

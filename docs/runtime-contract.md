@@ -841,6 +841,20 @@ Codegen "never re-infers". The producer must supply all of the following.
   (`Cast` with no check, an upcast), an intersection with an instance as
   its part, a narrowed `this` held and narrowed; `super.x` of a field
   written is the instance's `AssignField`.
+- Statics per class (INT-069, D-435; INT-074, D-492): a static member
+  that reads `this` has a copy in each subclass, a static function of it
+  (`<m>#<copy>`), its `this` that class; a static a copy reaches below the
+  checker's is read at its own type and held at the checker's in a
+  `Sequence` of a `Const` (`#redeclared_n`), which the back end converts
+  as it does an argument; `new this(…)` of a copy is the `Call` of the
+  running class's `#constructor` so viewed; an own property of a class
+  over an inherited static (a field, an accessor a `super` write defines
+  it over, or its own redeclared field read before its initializer) is a
+  value global and a `present` global behind a static accessor of the
+  class (`<p>#<own>#<get>`, `#<set>`, and `#<own>#<define>#<set>` over an
+  accessor), its initializer's `AssignGlobal` then `present`; a `super`
+  write JavaScript rejects is the held value, then a `Block` of one
+  `Throw` of `new TypeError(…)`.
 - Generic classes (INT-064, D-437): a class's type parameters are the
   `generics` of its entry and of its `TypedClassDecl` (bounds lowered), a
   method's own its `MethodSig`'s and `TypedClassMethod`'s, a static

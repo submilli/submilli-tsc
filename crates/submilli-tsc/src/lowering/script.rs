@@ -401,6 +401,12 @@ pub(super) struct Lowerer<'l, 'a> {
     /// body run on it may read a static field before the field's
     /// initializer has run, by the class (`static_copies`), found once each.
     pub(super) early_reads: FxHashMap<MangledName, super::static_copies::StaticPlaces>,
+    /// The targets of an assignment pattern being written, each with its
+    /// element and the checker's type of the element's read
+    /// (`assignment_patterns`), which the type of the value written to a
+    /// redeclared static is asked of (`static_copies`, I-356).
+    pub(super) pattern_targets:
+        FxHashMap<Node, (super::patterns::PatternElement, crate::prelude::TypeId)>,
     /// The errors the copies' bodies reported (`static_copies`), reported
     /// once at each place by `sorted_refusals`.
     copy_refusals: Vec<Diagnostic>,
@@ -840,6 +846,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             copied_declarations: FxHashSet::default(),
             copy_refusals: Vec::new(),
             early_reads: FxHashMap::default(),
+            pattern_targets: FxHashMap::default(),
             static_receivers: FxHashMap::default(),
             building: None,
             left_to_aliases: Vec::new(),
@@ -2002,6 +2009,31 @@ impl Lowerer<'_, '_> {
         let key = (span.file.0, span.start, span.end);
         let before = self.typed_ast.authored_arguments.insert(key, authored);
         self.kept.push(Kept::AuthoredArguments(key, before));
+    }
+
+    /// Takes back the written arguments the walk kept since `mark` under
+    /// the span `at`, the key holding again what it held before: a call
+    /// whose arguments are held and evaluated before it (`calls`'
+    /// `lower_class_new_dropping`), which the back end needs no list for,
+    /// and whose span a static member's copies share (`static_copies`), so
+    /// that another copy's call would read the list's held temporaries.
+    pub(super) fn drop_authored_arguments_since(&mut self, mark: usize, at: Span) {
+        let key = (at.file.0, at.start, at.end);
+        let before = self.kept.iter().skip(mark).find_map(|kept| match kept {
+            Kept::AuthoredArguments(kept, before) if *kept == key => Some(before.clone()),
+            _ => None,
+        });
+        let Some(before) = before else {
+            return;
+        };
+        match before {
+            Some(before) => {
+                self.typed_ast.authored_arguments.insert(key, before);
+            }
+            None => {
+                self.typed_ast.authored_arguments.remove(&key);
+            }
+        }
     }
 
     /// The receiver `ty` of the function expression `closure`

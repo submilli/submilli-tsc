@@ -3544,6 +3544,13 @@ INT-030.
   JavaScript gives `"1"`; the closure's form `once((...xs: unknown[]) =>
   …)` too. Parity 487 keeps `console.log` at a type of a rest parameter
   for that reason.
+  The same through a static a copy's `this` reaches below the checker's
+  (INT-074's view, D-492; found by its behavior review, round 1): `class
+  B { static k: (x: number) => number = (x) => x; static f(): number {
+  return this.k(5); } } class D extends B { static k = (...a: number[]):
+  number => a.length * 100 + (a[0] ?? 0); }`, `D.f()`: JavaScript `105`,
+  the back end `TypeError: Member is not callable`; the tree holds the
+  rest function at the base's type, as a `const` of that type does.
 
 ## I-229 — Upstream note: a closure of an object-typed parameter given an array fails reading its `length`
 
@@ -5852,85 +5859,6 @@ INT-030.
   `builtin-namespace-write` resolves each alias once.
 - Owner: HRD-002 (bounded work of the checks after the check).
 
-## I-352 — A copy of a static member that reaches a redeclaration it cannot view, or a `super` write past an accessor
-
-- Programs (found by INT-069 and its reviews, 2026-11-25): a base's static
-  member run on a subclass (its copy, `static_copies`) that reads a static
-  the subclass redeclares at a narrower type the tree holds no upcast to: a
-  function's value of another type (`class B { static k: () => string |
-  number = () => "x"; static m(): string | number { return this.k(); } }
-  class D extends B { static k = (): number => 2; }`, `D.m()`), an object
-  type (`{ a: number; b?: string }` under `{ a: number; b: string }`), an
-  array (`number[]` under `(string | number)[]`), an interface's instance,
-  an enum's member under its enum; a method read as a value at another
-  signature; a write through `this` of a static the subclass redeclares as
-  a method over the base's field; and a base's static field written through
-  `super` in a static member run on a class that has a static of the name
-  of another kind or is below an accessor of the name; and a write through
-  `this` of a static the subclass redeclares as a getter alone over the
-  base's pair (JavaScript throws `TypeError`; refused, "the static
-  accessor `D.p` that only a getter declares, written").
-- TypeScript: accepts them. JavaScript: the copy reads or calls the
-  subclass's static (`D.m()` is `2`); the write gives the running class
-  an own property (or throws `TypeError` over its own accessor).
-- Ours: refused ("the static `k`, which the class `D` redeclares at
-  another type or of another kind than `B.k`, through `this` of a static
-  member run on it"; "the static field `A.s` written through `super` in a
-  static member run on the class `C`, which has a static `s` of another
-  kind or inherits an accessor of it"): the view of a redeclared read is a
-  `Cast` with no check, which keeps the value's representation, so only
-  an upcast the tree holds (`validate::is_upcast`: a union's member, a
-  literal's primitive, a subclass's instance) is viewed; an own property
-  over an accessor reads the chain's fields alone (`static_shadows`).
-- Owner: INT-074 (D-446; INT-025 before); pick up with that row (a view that converts a value's
-  representation, as a call's argument does, or a contract form for it).
-
-## I-353 — `new this(…)` in a static member is refused
-
-- Program (found by INT-069's behavior review, round 1, 2026-11-25):
-  `class B { static make(): B { return new this(); } } class D extends B
-  {}`, `D.make() instanceof D`.
-- TypeScript: accepts it. JavaScript: `new` of the class the method runs
-  on, `D`: `true`.
-- Ours: refused, "a `new` of `this` in a static member" (was a defence's
-  "a `new` of a value of type `typeof B`").
-- Owner: INT-074 (D-446; INT-025 before): `new` of the class each copy runs on (`static_copies`),
-  its arguments bound to that class's constructor where its parameters
-  take the base's; row `static-this-construct` (`Proposed`) for the rest.
-
-## I-354 — A static field read before its own initializer reads the base's in JavaScript
-
-- Programs (found by INT-069's behavior reviews, rounds 1 and 2,
-  2026-11-25): `class B { static s: number = 1; static read(): number {
-  return this.s; } } class D extends B { static x: number = this.read();
-  static s: number = 5; }`, `D.x` (the copy for `D` reads `D.s`; `super.read()`
-  too); and by name at the base, `class D extends B { static x = D.k();
-  static s = 5; static k() { return D.s; } }`.
-- TypeScript: accepts them, soundly. JavaScript: `D` has no own `s` until
-  its initializer runs, so the read is `B.s`: `1`.
-- Ours: the tree reads `D.s`'s global, which upstream's back end guards
-  until its initializer has run (`ReferenceError: Cannot access 'D' before
-  initialization`). The tree does not say what the program means: a
-  redeclared static field is the subclass's own property only once its
-  initializer has run, the base's before (as `static_shadows`' own
-  properties hold, absent until written). Not row
-  `static-field-early-read`'s, whose read JavaScript gives as `undefined`.
-- Since INT-069's behavior fix check (round 2) the routes INT-069 adds
-  are refused where they may run: a copy's read or write through `this`
-  or `super` of a static field the class it runs on redeclares, where a
-  static block, or a static field's initializer of that class that may
-  run code (any but a primitive's literal, a name, a closure, an object or
-  an array literal of such values, a call or a `new` of the global scope's
-  by name whose arguments are primitives' literals or names:
-  `static_copies::may_run_code`), comes before
-  the field or is the field's own ("the static field `D.s`, which the
-  class `D` redeclares, through `this` of a static member that its class's
-  static initializers may run before the field's"); the by-name form
-  still lowers and throws.
-- Owner: INT-074 (D-446; INT-025 before) (a redeclared static field read where its initializer may
-  not have run, as an own property of its class absent until it runs); the
-  by-name form is the base's (INT-024's lowering).
-
 ## I-355 — A long chain of classes whose statics read `this` lowers in cubic time
 
 - Program (found by INT-069's rust review, round 1, 2026-11-25): a chain of
@@ -5943,21 +5871,6 @@ INT-030.
 - Owner: HRD-002 (bounded lowering work; a memo of the resolution by the
   running class and the name, or a budget).
 
-## I-356 — A pattern's or a loop's write of a redeclared static through a copy is checked by the base's type
-
-- Program (found by INT-069's behavior review, round 2, 2026-11-25): `class
-  B { static v: number | string = 1; static put(): void { [this.v] = [7]; }
-  } class D extends B { static v: number = 2; }`, `D.put(); D.v` (and `for
-  (this.v of [1, 2])`).
-- TypeScript: accepts it. JavaScript: `7`.
-- Ours: refused, "the static `v`, which the class `D` redeclares at a
-  narrower type than `B.v`, written through `this` of a static member run
-  on it": the written value's type is taken from an assignment (its right
-  operand, a compound one's or an update's result), and a pattern's
-  element's or a loop's value falls back to the base's type, which `D.v`
-  does not take.
-- Owner: INT-074 (D-446; INT-025 before) (the element's or the loop's value type at the target).
-
 ## I-357 — The copies of statics see the script's classes only
 
 - Program (found by INT-069's behavior review, round 2, 2026-11-25; the
@@ -5965,14 +5878,18 @@ INT-030.
   or a caller's package extends (CD-006 allows a class across packages).
 - TypeScript: accepts it. JavaScript: `D.m()` runs the method with `this`
   `D`.
-- Ours: not reachable yet (a class of another module or package is refused
-  before, "a `ClassDeclaration`"); the copy plan (`static_copies`) and
-  D-428's criterion read the script's classes alone, so once such classes
-  lower, a subclass elsewhere would run the base's own function, and a
-  package's `D.m()` would miss `D`'s copy (no copy is a `TypeSymbol`'s
-  static).
-- Owner: INT-074 (D-446; INT-025 before) (modules): carry the copies across modules and packages
-  when classes lower there.
+- Ours: not reachable (INT-074, D-492): a script is one module (an import
+  of a relative module is refused, owner INT-007); a class of a package
+  that upstream's front end compiled reads no `this` in a static member (it
+  rejects one), so `D.m()` of a script's class extending it calls the
+  package's function as JavaScript runs it; and no package this compiler
+  emits exists before INT-007. Once INT-007 emits a package whose class's
+  static member reads `this`, a subclass in another package would run the
+  base's own function (no copy is a `TypeSymbol`'s static), and a
+  package's modules would see the script's classes alone.
+- Owner: INT-007 (D-492; INT-074 before): carry the copies across modules
+  and packages when it emits them (a contract form for a static member that
+  reads `this`, proposed there if the declaration needs one).
 
 ## I-358 — `super.s` read after a write through `super` is narrowed to what the write gave the running class
 
@@ -6677,30 +6594,6 @@ INT-030.
 - Owner: PRF-009 (row `optional-spread-generic-rest`), once the operator
   decides.
 
-## I-411 — A generic static method's call with a rest parameter is an internal failure
-
-- Program (found by INT-081's behavior review, round 2; the base has it):
-  `class K { static s<U>(...xs: U[]): number { return xs.length; } }
-  function main(): number { return K.s(1, 2); }` (and of `...xs: [U, U]`,
-  `...xs: [U] | [U, U]`).
-- TypeScript: accepts it. JavaScript: `2`.
-- Ours: "internal compiler failure during Infer: lowering: the typed AST is
-  invalid: a generic call's rest argument is no array of its callee's
-  declared elements": the static method's generic call packs its rest
-  argument of the instance's element type where the validator holds a
-  generic call's packed array to the declared slots.
-- More forms (INT-083's reviews, round 1), of a rest union: a call whose
-  arguments are of no one member, `S.g(k, 2)` of a `static g<T>(...xs:
-  ["a", T] | ["b", T])` and a `k: "a" | "b"` (the base: an internal
-  failure, "a generic call's rest argument is no packed array"), and a
-  spread of a union's value, `S.g(...v)` at `[T] | [string, string]`: since
-  INT-083 refused with this owner's note ("… not built yet (I-411, owner
-  INT-074)"), as is a package's generic function's view (the same route,
-  `function_call`); a view of the tail after a spread at a fixed position
-  (`S.h(...one, k, 2)`) runs, and a generic class's constructor is no such
-  call.
-- Owner: INT-074 (class statics left of the full lowering).
-
 ## I-412 — A generic function value at a union of function types it fits at other instances is refused
 
 - Program (found by INT-081's behavior review, round 2; narrowed by
@@ -6877,4 +6770,136 @@ INT-030.
   literal's own form would be the same view (an array of `unknown`
   elements, a `Cast` with no check), outside a call's arguments.
 - Owner: INT-076 (left of the full lowering).
+
+## I-421 — `new this(…)` in a static member run on a generic subclass
+
+- Program (found by INT-074, 2026-11-27): `class Box<T> { static empty():
+  Box<number> { return new this(); } } class G<U> extends Box<U> {}`,
+  `G.empty()`.
+- TypeScript: accepts it, checking the `new` against `Box`'s constructor
+  (`this` is `typeof Box`). JavaScript: a `G` instance.
+- Ours: refused ("a `new` of `this` in a static member run on the generic
+  class `G`", with this owner's note): the copy for `G` constructs `G`,
+  whose type arguments TypeScript decides none of (the contract's generic
+  class takes them at its constructor, reified); a class of no type
+  parameters extending a generic base lowers (D-492).
+- Owner: INT-075 (class dispatch and `this` of generic subclasses; pick up
+  with I-374): decide the type arguments (the base's, mapped through the
+  subclass's `extends`, where they name its parameters alone), or propose
+  the form.
+
+## I-422 — A static field redeclared at a narrower type, read before its initializer
+
+- Program (found by INT-074, 2026-11-27): `class B { static s: number |
+  string = "b"; } class D extends B { static x: number = D.k(); static s:
+  number = 5; static k(): number { return D.s; } }`, `D.x`.
+- TypeScript: accepts it, typing the read `number`. JavaScript: `"b"`, the
+  base's, until `D.s`'s initializer has run.
+- Ours: the field keeps its global (D-492: no own property where
+  TypeScript does not assign the inherited static's type to the field's),
+  and upstream's back end guards it until its initializer has run
+  (`ReferenceError`); row `field-redeclaration-narrowing` (O-163) decided a
+  check at the read (a value the field's type excludes throws a
+  `TypeError`). The same where the inherited static is an accessor of no
+  getter (JavaScript reads `undefined`, row `setter-only-read`) or a method
+  that reads `this` (row `static-method-value-this`).
+- Owner: INT-078 (O-163's run-time check: the inherited value checked at
+  the field's type, `ShadowOver::Own`'s getter).
+
+## I-423 — A static field written before its initializer throws at the back end's guard
+
+- Program (found by INT-074, 2026-11-27; the base has it):
+  `class S { static a: number = S.put(); static b: number = 1; static
+  put(): number { S.b = 5; return 0; } }`, `S.b`.
+- TypeScript: accepts it. JavaScript: `S.b = 5` defines the property, the
+  initializer then writes `1`: `1`.
+- Ours: the write is an `AssignGlobal` of `S.b`'s global in `put`, which
+  upstream's back end guards like a read before the field's declaring
+  statement (`codegen/init_guard.rs`, `function_emitter/stmt.rs`: every
+  non-declaring `AssignGlobal` checks the flag): `ReferenceError: Cannot
+  access 'S' before initialization`. Row `static-field-early-read` (O-164)
+  decided the guard's throw for a read, which JavaScript gives `undefined`;
+  a write JavaScript runs has no row.
+- Where the field redeclares a static the class inherits (found by
+  INT-074's behavior review, round 2): over a base's accessor, JavaScript's
+  early write runs the base's setter on the class and defines nothing
+  (`class B { static get k(): number { return 40; } static set k(v:
+  number) { log += "s" + v; } static write(v: number): void { this.k = v; }
+  } class D extends B { static e = (D.write(3), 0); static k: number = 5;
+  }`: log `"s3"`); over a base's field it defines the class's own (`D.k =
+  3` while `B.k` stays); ours throws at the guard in both, as the own
+  property's setter (`ShadowOver::Own`) would be wrong over an accessor.
+- Owner: INT-078 (the static fields' early-access checks): an upstream note
+  (the guard on a write) with its Linear issue and a `runtime` row, or a
+  form that defines the property early where the inherited static is a
+  field and runs the inherited setter where it is an accessor.
+
+## I-424 — A dispatched call with a spread in a copied static member reads another copy's held arguments
+
+- Program (found by INT-074's rust review, round 1; the base has it):
+  `const pair: [string, number] = ["b", 0]; class P { static tag: string =
+  "p"; static m(x: string | string[]): number { return this.tag.length +
+  x.indexOf(...pair); } } class Q extends P {}`, `P.m("abc") * 100 +
+  Q.m(["a", "b"])`.
+- TypeScript: accepts it. JavaScript: `202`.
+- Ours: the back end stops ("missing capture binding `#argument_3`"): the
+  dispatched call holds its arguments in `#argument_n` temporaries and
+  keeps its written arguments, reads of them, under the call's span
+  (`authored_arguments`), which every copy of the member shares (each
+  copy lowers the same node), so `P`'s own call reads the list of `Q`'s
+  copy. The validator admits a list of held reads (it assumes the groups
+  of one dispatch, which share one scope). INT-074's `new this(…)` of a
+  constructor of fewer parameters moves its list to the call's own span
+  (`move_authored_arguments_since`); a dispatched call has one call per
+  group at the span.
+- Owner: INT-075 (dispatch in static members' copies): the held list
+  under a span apart per copy, or the validator holding a held list to
+  the scope that declares its temporaries.
+
+## I-425 — A class's name read outside its body before the class is defined gives its statics
+
+- Programs (found by INT-074's behavior review, round 1; the base has
+  them): `function readT(): number { return D.t; } class D { static t =
+  1; static x = readT(); }` and the same through `D.k()` of a static
+  method of another class.
+- TypeScript: accepts them. JavaScript: `ReferenceError: Cannot access
+  'D' before initialization` (the class's outer binding is initialized
+  once the class is defined; inside its body its inner binding already
+  is).
+- Ours: `1`: the read is of `D.t`'s global, initialized by then. A
+  redeclared field its class's code may read early reads the field's
+  global outside the body (the guard's throw), the inherited static inside
+  (INT-074, D-492).
+- Owner: INT-078 (the static fields' early-access checks): a read of the
+  class's outer binding before its declaration has run, as upstream's
+  `init_guard` guards the class's uses.
+
+## I-426 — A redeclared static of a generic type at another generic type, through a copy
+
+- Programs (found by INT-074's rust review, round 3): `class B { static
+  k<T>(x: T): T { return x; } static m(): number { const f = this.k;
+  return f(3); } } class D extends B { static k: <T>(x: T) => T = <T>(x:
+  T): T => x; }`, `D.m()`; a generic method redeclared at another generic
+  signature (`static k<T>(x: T): T | string` under `static k<T>(x: T):
+  T`), called through `this` of a copy; the same read early by the
+  class's own initializer.
+- TypeScript: accepts them. JavaScript: `D.m()` reads and calls `D.k`:
+  `3`.
+- Ours: refused ("the static `D.k`, which redeclares `B.k` at another
+  generic type, through `this` …", with this owner's note): the copy's
+  view holds a value at the checker's type (D-492), which converts no
+  generic function and no value of a type its type parameters name; a
+  generic method of a signature identical to the checker's (its type
+  parameters renamed) is called with the checker's type arguments and
+  lowers (D-495), and a redeclared field over such a value keeps its
+  global, so a read of it before its initializer has run throws at the
+  back end's guard (`ReferenceError: Cannot access 'D' before
+  initialization`, as row `static-field-early-read`'s, O-164) where
+  JavaScript reads the inherited value (`class B<T> { static id<U>(u: U):
+  U { return u; } } class D extends B<string> { static a = D.k(); static
+  id = <U>(u: U): U => u; static k(): number { return D.id(5); } }`:
+  JavaScript `D.a === 5`).
+- Owner: INT-047 (generic values run with their type arguments, row
+  `generic-value-conversions`): the conversion of a generic value at the
+  base's generic type.
 

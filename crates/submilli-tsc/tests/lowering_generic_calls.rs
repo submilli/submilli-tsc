@@ -469,6 +469,64 @@ fn a_generic_function_of_a_package_is_a_generic_call_of_what_its_declaration_say
 }
 
 #[test]
+fn a_generic_package_functions_rest_packs_at_the_instance() {
+    // (I-411, INT-074.) A generic function's rest parameter of a package
+    // packs its arguments at the instance, as any argument of an external
+    // call is (a static method of the script's class, a function of the
+    // tree, packs its declared slots): none, some, after a spread, and
+    // arguments of no one member of a union viewed as it (the engine
+    // loads each, `callers`' `a_callers_defaults_are_spliced_and_load`).
+    let rest = |ty: Type| Param {
+        rest: true,
+        ..Param::new("xs", ty)
+    };
+    let tuple = |elements: Vec<Type>| {
+        Type::Tuple(submilli_front_end::types::TupleType {
+            elements,
+            optional: 0,
+        })
+    };
+    let mut dep = PackageDeclaration::with_package(DEP);
+    dep.values.extend([
+        function(
+            DEP,
+            "gather",
+            one_type_parameter(),
+            vec![rest(array_of(var()))],
+            Type::Number,
+            None,
+        ),
+        function(
+            DEP,
+            "tagged",
+            one_type_parameter(),
+            vec![rest(Type::union(vec![
+                tuple(vec![Type::StringLiteral("a".to_string()), var()]),
+                tuple(vec![Type::StringLiteral("b".to_string()), var()]),
+            ]))],
+            Type::Number,
+            None,
+        ),
+    ]);
+    let source = "import * as dep from \"@acme/dep\";\nfunction main(ys: number[], k: \"a\" | \"b\"): number {\n  return dep.gather(1, 2) + dep.gather() + dep.gather(...ys, 3) + dep.tagged(k, 4);\n}\n";
+    let (typed_ast, diagnostics) = inferred_with(source, &[dep], &[]);
+    assert_eq!(diagnostics, []);
+    // No array names the package's own type parameter.
+    let arrays: Vec<&Type> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::ArrayLiteral { element_ty, .. } => Some(element_ty),
+            _ => None,
+        })
+        .collect();
+    assert!(arrays.len() >= 3, "{arrays:?}");
+    assert!(
+        arrays.iter().all(|element| **element != var()),
+        "{arrays:?}"
+    );
+}
+
+#[test]
 fn a_generic_package_functions_refined_result_is_what_it_refines_to_and_not_cast() {
     // A package function's result declared as a refinement is kept as
     // what it refines to (`value_type`), in that type's own slot: the

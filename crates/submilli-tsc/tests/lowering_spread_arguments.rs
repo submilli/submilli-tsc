@@ -1616,27 +1616,19 @@ fn rest_union_views_of_generic_values_and_static_methods() {
     ] {
         lowered(source);
     }
-    // A generic static method's call packs at its instance (I-411): its
-    // views are refused with INT-074's note, as its members fail.
-    for (source, at) in [
-        (
-            "class S { static g<T>(...xs: [\"a\", T] | [\"b\", T]): string { return xs[0]; } }\nfunction main(k: \"a\" | \"b\"): string { return S.g(k, 2); }\n",
-            "S.g(k, 2)",
-        ),
-        (
-            "class S { static g<T>(...xs: [T] | [string, string]): number { return xs.length; } }\nfunction main(v: [number] | [string, string]): number { return S.g(...v); }\n",
-            "S.g(...v)",
-        ),
+    // A generic static method's call packs its rest into an array of its
+    // declared slots, as a generic function's does (I-411, INT-074): of an
+    // array, a tuple, a union of tuples, its arguments of no one member
+    // and a spread of a union's value viewed as the union.
+    for source in [
+        "class K { static s<U>(...xs: U[]): number { return xs.length; } }\nfunction main(): number { return K.s(1, 2); }\n",
+        "class K { static s<U>(...xs: [U, U]): number { return xs.length; } }\nfunction main(): number { return K.s(1, 2); }\n",
+        "class K { static s<U>(...xs: [U] | [U, U]): number { return xs.length; } }\nfunction main(): number { return K.s(\"a\") + K.s(1, 2); }\n",
+        "class K { static s<U>(a: string, ...xs: U[]): number { return xs.length; } }\nfunction main(ys: number[]): number { return K.s(\"a\") + K.s(\"b\", ...ys, 3); }\n",
+        "class S { static g<T>(...xs: [\"a\", T] | [\"b\", T]): string { return xs[0]; } }\nfunction main(k: \"a\" | \"b\"): string { return S.g(k, 2); }\n",
+        "class S { static g<T>(...xs: [T] | [string, string]): number { return xs.length; } }\nfunction main(v: [number] | [string, string]): number { return S.g(...v); }\n",
     ] {
-        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
-        assert_eq!(at_texts(source, &diagnostics)[0].0, at, "{source}");
-        let note = diagnostics[0]
-            .notes
-            .first()
-            .map(|note| note.1.clone())
-            .unwrap_or_default();
-        assert!(note.contains("INT-074") && note.contains("I-411"), "{note}");
+        lowered(source);
     }
     // Its view of a tail after a spread at a fixed position runs.
     lowered(

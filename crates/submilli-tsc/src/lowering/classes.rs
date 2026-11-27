@@ -1182,7 +1182,39 @@ impl Lowerer<'_, '_> {
                 span,
             });
         self.typed_ast.top_level_statements.push(assignment);
+        // A field its class's code may read before this initializer has
+        // run, where it redeclares an inherited static: present from here
+        // on (`static_shadows`, I-354).
+        if let Some(shadow) = self.own_field_shadow(class, field) {
+            let yes = self.push_expr(TypedExprKind::Boolean(true), span, Type::Boolean)?;
+            let mark = self.push_stmt(
+                submilli_front_end::typed_ast::TypedStmtKind::AssignGlobal {
+                    ident: submilli_front_end::Ident {
+                        name: format!("{name}.{field}{}", super::static_shadows::PRESENT_SUFFIX),
+                        span,
+                    },
+                    mangled: shadow,
+                    target_ty: Type::Boolean,
+                    value: yes,
+                },
+                span,
+            )?;
+            self.typed_ast.top_level_statements.push(mark);
+        }
         Ok(())
+    }
+
+    /// The global of whether the static field `field` of the class `class`
+    /// is present, where it is an own property its class's code may read
+    /// before its initializer has run (`ShadowOver::Own`).
+    fn own_field_shadow(&mut self, class: &MangledName, field: &str) -> Option<MangledName> {
+        let (entry, _) = self.library.type_by_mangled(class)?;
+        let (_, shadow) = self
+            .library
+            .script()?
+            .of_entry(entry)?
+            .static_shadow(field)?;
+        (shadow.over == super::declarations::ShadowOver::Own).then(|| shadow.present.clone())
     }
 
     /// The initializer `initializer` of a field: its expression, or, where
@@ -1338,6 +1370,9 @@ impl Lowerer<'_, '_> {
             for shadow in shadows.values() {
                 for key in &shadow.accessor.keys {
                     static_methods.insert(key.clone(), Visibility::Public);
+                }
+                if let super::declarations::ShadowOver::Accessor { define, .. } = &shadow.over {
+                    static_methods.insert(define.clone(), Visibility::Public);
                 }
             }
         }
@@ -2344,10 +2379,13 @@ impl<'l> Lowerer<'l, '_> {
                 declared: None,
                 ..member
             };
-            let read = self.lower_class_member_read_named(node, left, name, found, ty)?;
             return match view {
-                None => Ok(read),
-                Some(expected) => self.view_redeclared_read(node, read, expected),
+                None => self.lower_class_member_read_named(node, left, name, found, ty),
+                Some(expected) => self.view_redeclared(node, |lowerer| {
+                    let read =
+                        lowerer.lower_class_member_read_named(node, left, name, found, ty)?;
+                    Ok((read, expected))
+                }),
             };
         }
         let class = member.owner.name.clone();
@@ -2389,6 +2427,35 @@ impl<'l> Lowerer<'l, '_> {
                 // (`narrowing`).
                 let ty =
                     submilli_front_end::ObjectField::widen_optional(sig.optional, sig.ty.clone());
+                // A field its class's code may read before its initializer
+                // has run, where it redeclares an inherited static: its
+                // getter, which reads the inherited one until then
+                // (`static_shadows`, I-354).
+                // (Inside its class's body alone: outside, JavaScript's
+                // binding of the class is not initialized until the class
+                // is, and a read throws there, as the field's guard does.)
+                if let Some(script_type) = self
+                    .library
+                    .script()
+                    .and_then(|script| script.of_entry(member.owner))
+                    && let Some((_, shadow)) = script_type.static_shadow(field)
+                    && shadow.over == super::declarations::ShadowOver::Own
+                    && crate::ast::is_node_descendant_of(self.ast, node, script_type.declaration)
+                {
+                    let mangled = static_accessor_function(
+                        &member.owner.mangled_name,
+                        &shadow.accessor,
+                        true,
+                    );
+                    return Ok((
+                        TypedExprKind::Call {
+                            mangled,
+                            args: Vec::new(),
+                            type_predicate: None,
+                        },
+                        ty,
+                    ));
+                }
                 let ident = submilli_front_end::Ident {
                     name: format!("{class}.{field}"),
                     span: name.span,
@@ -2459,7 +2526,12 @@ impl<'l> Lowerer<'l, '_> {
             // through a cast to a type its own is assignable to, its result
             // viewed as the cast's (I-340).
             ClassMemberKind::StaticMethod(method, _) => {
-                let symbol = self.expression_facts(node).and_then(|facts| facts.symbol);
+                // (The method reached, which a copy's `this` may reach below
+                // the checker's: its own symbol, `static_copies`.)
+                let symbol = match self.static_symbol(member.owner, method) {
+                    Some(symbol) => Some(symbol),
+                    None => self.expression_facts(node).and_then(|facts| facts.symbol),
+                };
                 if let Some(symbol) = symbol
                     && let Some(reads) = self.static_method_reads_this(symbol)
                 {
@@ -2532,7 +2604,7 @@ impl<'l> Lowerer<'l, '_> {
     /// as the words a refusal names it by: "reads `this`" where it reads
     /// `this`, "calls through `super`" where it calls through `super`
     /// alone; `None` for neither. One walk of its parameters and body.
-    fn static_method_reads_this(
+    pub(super) fn static_method_reads_this(
         &mut self,
         symbol: crate::prelude::SymbolId,
     ) -> Option<&'static str> {
@@ -3484,19 +3556,15 @@ impl<'l> Lowerer<'l, '_> {
                     Err(stop) => return Some(Err(stop)),
                 };
                 let mangled = self.static_function(member, super::static_copies::Half::Method);
-                let call = self.lower_static_call(node, mangled, sig);
-                Some(match (view, call) {
-                    (Some(_), Ok((kind, ty))) => {
-                        if self.is_upcast(&sig.ret, &ty) {
-                            self.view_redeclared_read(node, (kind, sig.ret.clone()), ty)
-                        } else {
-                            // A defence: the call's type is the checker's
-                            // method's result, which `redeclared_static`
-                            // found the view to.
-                            Err(self.refuse_redeclared(callee, member))
-                        }
-                    }
-                    (_, call) => call,
+                Some(match view {
+                    None => self.lower_static_call(node, (member.owner, mangled), sig),
+                    // The call's result, of the method's own type, viewed at
+                    // the call's (the checker's).
+                    Some(_) => self.view_redeclared(node, |lowerer| {
+                        let (kind, ty) =
+                            lowerer.lower_static_call(node, (member.owner, mangled), sig)?;
+                        Ok(((kind, sig.ret.clone()), ty))
+                    }),
                 })
             }
             // A property that holds a function: its value called
@@ -3813,6 +3881,12 @@ pub(super) enum StaticWritten {
     },
     /// A static accessor's property: its setter's call.
     Setter { mangled: MangledName },
+    /// A write JavaScript rejects at run time: `throw new
+    /// TypeError(message)` after the value (a base's field written through
+    /// `super` on a class with an accessor of the name of its own, or a
+    /// copy's write of a static the running class redeclares as a getter
+    /// alone, I-352).
+    Throws { message: String },
 }
 
 impl<'l> Lowerer<'l, '_> {
@@ -3878,6 +3952,23 @@ impl<'l> Lowerer<'l, '_> {
         }
         let named = self.static_receiver_class(left, member.owner)?;
         Some(self.resolved_static(member, named))
+    }
+
+    /// The function that defines the own property `member` of its class
+    /// over a static accessor it inherits (`ShadowOver::Accessor`), where
+    /// `member` is one.
+    pub(super) fn shadow_define(&self, member: ClassMember<'l>) -> Option<MangledName> {
+        let (_, shadow) = self
+            .library
+            .script()?
+            .of_entry(member.owner)?
+            .static_shadow(member.name())?;
+        match &shadow.over {
+            super::declarations::ShadowOver::Accessor { define, .. } => Some(
+                submilli_front_end::mangle::static_member(&member.owner.mangled_name, define),
+            ),
+            super::declarations::ShadowOver::Field | super::declarations::ShadowOver::Own => None,
+        }
     }
 
     /// Whether the class `class` has an own property named `name` over a
@@ -4027,10 +4118,27 @@ impl<'l> Lowerer<'l, '_> {
         match member.kind {
             ClassMemberKind::StaticAccessor(property, accessor) => {
                 if accessor.setter.is_none() {
+                    // A copy's write reaching the running class's getter
+                    // alone (TypeScript checked it at the base's field):
+                    // JavaScript throws a `TypeError` in the strict code a
+                    // class is, after the value (I-352).
+                    if member.declared.is_some() {
+                        return Ok(Some(StaticWritten::Throws {
+                            message: format!(
+                                "Cannot set property {property} of class {owner} which has only a getter"
+                            ),
+                        }));
+                    }
                     let construct = format!(
                         "the static accessor `{owner}.{property}` that only a getter declares, written"
                     );
                     return Err(self.refuse(node, &construct));
+                }
+                // Through `super`, the running class's own property over an
+                // accessor it inherits: defined (`static_shadows`), not
+                // written through the accessor's setter.
+                if through_super && let Some(define) = self.shadow_define(member) {
+                    return Ok(Some(StaticWritten::Setter { mangled: define }));
                 }
                 if through {
                     self.note_static_receiver(node, member, named)?;
@@ -4040,21 +4148,45 @@ impl<'l> Lowerer<'l, '_> {
                 }))
             }
             ClassMemberKind::StaticField(field, sig) => {
-                // Through `super`, of a class that has a static of the name
-                // of another kind of its own, or below an accessor of the
-                // name: JavaScript's write gives the running class an own
-                // property over it (or throws, over its own accessor),
-                // which no own property of the lowering's holds (it reads
-                // the chain's fields alone, `static_shadows`).
-                if through
-                    && skip_parentheses_and_assertions(self.ast, left).kind(self.ast)
-                        == SyntaxKind::SuperKeyword
-                {
-                    let construct = format!(
-                        "the static field `{owner}.{field}` written through `super` in a static member run on the class `{}`, which has a static `{field}` of another kind or inherits an accessor of it",
-                        named.name
-                    );
-                    return Err(self.refuse(node, &construct));
+                // Through `super`, of a class that has a static accessor of
+                // the name of its own: JavaScript's `[[Set]]` from the base's
+                // field cannot define the receiver's own property over its
+                // accessor, and throws a `TypeError` in the strict code a
+                // class is (I-352). (Its own field, a method a write names,
+                // held as a field, and an own property over what it
+                // inherits are its own static, `static_through`.)
+                if through && through_super {
+                    if let Some(own) = self.own_static(named, field)
+                        && let ClassMemberKind::StaticAccessor(..) = own.kind
+                    {
+                        return Ok(Some(StaticWritten::Throws {
+                            message: format!("Cannot redefine property: {field}"),
+                        }));
+                    }
+                    // Below an accessor of no getter, the class's own
+                    // property, read before the write (by a copy's `this`,
+                    // which the checker types at the base's field), is
+                    // JavaScript's `undefined` at the field's type, which no
+                    // own property holds: refused, row
+                    // `super-write-below-setter` (`Proposed`).
+                    if let Some(parent) = self.parent_class(named)
+                        && let Some(nearest) = self.declared_static_along(parent, field)
+                        && let ClassMemberKind::StaticAccessor(property, accessor) = nearest.kind
+                        && accessor.getter.is_none()
+                    {
+                        let construct = format!(
+                            "the static field `{owner}.{field}` written through `super` in a static member run on the class `{}`, below the static accessor `{}.{property}` of no getter",
+                            named.name, nearest.owner.name
+                        );
+                        let note = format!(
+                            "the write gives `{}` an own property `{field}`, which a read before it gives as `undefined` (the accessor has no getter), typed `{owner}.{field}`'s by a copy's `this`: TypeScript's unsoundness, row `super-write-below-setter` (`Proposed`, the operator's to decide; INT-078 builds the decision): declare a getter beside the setter",
+                            named.name
+                        );
+                        return Err(self.refuse_with_note(node, &construct, note));
+                    }
+                    // A defence: the walk gives every class the member runs
+                    // on that has none of its own an own property.
+                    return Err(self.refuse_kind(node));
                 }
                 if through {
                     let construct = format!(
@@ -4075,11 +4207,11 @@ impl<'l> Lowerer<'l, '_> {
                     ),
                 }))
             }
-            // A method a copy's `this` reached over the checker's field:
-            // JavaScript gives the class it runs on an own property over
-            // its method, which no form holds (I-352, INT-074).
+            // A defence: a method a copy's write reaches on the class it
+            // runs on is held in a static field (`static_shadows`'
+            // `is_written_static_method`).
             ClassMemberKind::StaticMethod(..) if member.declared.is_some() => {
-                Err(self.refuse_redeclared(node, member))
+                Err(self.refuse_kind(node))
             }
             ClassMemberKind::StaticMethod(method, _) => {
                 let construct = format!("the static method `{owner}.{method}` written");
@@ -4142,6 +4274,9 @@ impl<'l> Lowerer<'l, '_> {
                     span,
                 )
             }
+            // (The value is held: JavaScript evaluates it before the write
+            // throws.)
+            StaticWritten::Throws { message } => self.throw_type_error(target, message),
             StaticWritten::Setter { mangled } => {
                 let at = self.span(target)?;
                 self.enter(target)?;

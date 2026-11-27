@@ -157,10 +157,6 @@ pub(super) struct Externals {
     /// The casts a script wrote (`x as T`, `<T>x`; `casts`, INT-023):
     /// which no other form of `Cast` the lowering makes is.
     pub(super) casts: BTreeSet<ExprId>,
-    /// The reads of statics that a copy's `this` reached below the static
-    /// the checker resolved, each viewed at the checker's type
-    /// (`static_copies`, INT-069): the value of a `Cast` that is an upcast.
-    pub(super) redeclared_reads: BTreeSet<ExprId>,
     /// The calls of a member through a cast to a type its own is
     /// assignable to, each viewed as the cast's result (`expressions`'
     /// `lower_cast_viewed_call`, I-340): the value of a `Cast` that the
@@ -1648,6 +1644,21 @@ impl<'t> Validator<'t> {
                     Some(value) => value,
                     None => return Err(invalid("an assignment used as a value writes nothing")),
                 },
+                // A write JavaScript rejects at run time, after its value is
+                // held (`classes`' `StaticWritten::Throws`, I-352): a block of
+                // one `throw` in the write's place.
+                TypedStmtKind::Block(stmts) => {
+                    let [throw] = stmts.as_slice() else {
+                        return Err(invalid("an assignment used as a value writes nothing"));
+                    };
+                    if !matches!(
+                        self.typed_ast.try_stmt(*throw).map_err(arena)?.kind,
+                        TypedStmtKind::Throw { .. }
+                    ) {
+                        return Err(invalid("an assignment used as a value writes nothing"));
+                    }
+                    return self.statement(*throw, None);
+                }
                 TypedStmtKind::If {
                     condition,
                     then_block,
@@ -2485,27 +2496,7 @@ impl<'t> Validator<'t> {
                 // check none (TypeScript's assignability proved it) or the
                 // cast's type, and no cast to the value's own type, which
                 // is the value.
-                if self.externals.redeclared_reads.contains(value) {
-                    // A static's read that a copy's `this` reached below
-                    // the checker's, viewed at the checker's type
-                    // (`static_copies`): with no check, an upcast of a
-                    // static's global or getter, of no function type.
-                    let is_static_read = matches!(
-                        viewed.kind,
-                        TypedExprKind::GlobalRef { .. } | TypedExprKind::Call { .. }
-                    );
-                    if check.is_some()
-                        || *target_ty != expression.ty
-                        || viewed.ty == *target_ty
-                        || !is_static_read
-                        || matches!(target_ty.peel(), Type::Function { .. })
-                        || !is_upcast(&viewed.ty, target_ty, &mut |class, owner| {
-                            self.is_ancestor(class, owner)
-                        })
-                    {
-                        return Err(invalid("a cast that is no upcast of a redeclared static"));
-                    }
-                } else if self.externals.cast_calls.contains(value) {
+                if self.externals.cast_calls.contains(value) {
                     // The result of a member's call through a written cast
                     // to a type the member's is assignable to, viewed as the
                     // cast's result, which that assignability proves: with
@@ -5288,7 +5279,14 @@ impl<'t> Validator<'t> {
                         | TypedStmtKind::AssignGlobal { .. }
                         | TypedStmtKind::AssignField { .. }
                         | TypedStmtKind::AssignIndex { .. }
-                        | TypedStmtKind::SuperSet { .. } => {}
+                        | TypedStmtKind::SuperSet { .. }
+                        // A write JavaScript rejects at run time
+                        // (`classes`' `StaticWritten::Throws`).
+                        | TypedStmtKind::Throw { .. } => {}
+                        // A static accessor's setter called, an own
+                        // property's define too (`classes`,
+                        // `static_shadows`).
+                        TypedStmtKind::Expr(call) if self.static_setter_call(*call)?.is_some() => {}
                         TypedStmtKind::If {
                             then_block,
                             else_block,
@@ -6536,44 +6534,6 @@ fn as_alias_references(ty: &Type) -> Type {
     }
 }
 
-/// Whether every value of the type `value` is one of `target`'s, where a
-/// redeclared static's read is viewed at its checker's type
-/// (`static_copies`, D-435): each member of its union is a member of
-/// `target`'s, a literal of a primitive that is one, or an instance of a
-/// class that `extends` a class whose instance is one (an upcast, which
-/// tests nothing and keeps the value's representation). The lowering views
-/// a read only where it holds, and the validator admits the view only
-/// there.
-pub(super) fn is_upcast(
-    value: &Type,
-    target: &Type,
-    extends: &mut dyn FnMut(&MangledName, &MangledName) -> bool,
-) -> bool {
-    let members = |ty: &Type| -> Vec<Type> {
-        match ty.peel() {
-            Type::Union(members) => members.iter().map(|member| member.peel().clone()).collect(),
-            other => vec![other.clone()],
-        }
-    };
-    let targets: BTreeSet<Type> = members(target).into_iter().collect();
-    members(value).iter().all(|member| {
-        targets.contains(member)
-            || match member {
-                Type::StringLiteral(_) | Type::TemplateLiteral { .. } => {
-                    targets.contains(&Type::String)
-                }
-                Type::NumberLiteral(_) => targets.contains(&Type::Number),
-                Type::BooleanLiteral(_) => targets.contains(&Type::Boolean),
-                Type::BigIntLiteral(_) => targets.contains(&Type::BigInt),
-                Type::ClassRef { mangled, .. } => targets.iter().any(|target| {
-                    matches!(target, Type::ClassRef { mangled: owner, .. }
-                        if extends(mangled, owner))
-                }),
-                _ => false,
-            }
-    })
-}
-
 /// The classes whose instance `ty` is, each with its type arguments: of a
 /// class's instance (`ClassRef`), of one refined (`this & { … }`, the
 /// refinement's original; `A & T`, its refinement), and of each class's part of an intersection
@@ -6723,6 +6683,7 @@ fn is_temporary(name: &str) -> bool {
         super::member_writes::PROPERTY_TEMPORARY,
         super::narrowing::NARROWED_TEMPORARY,
         super::chains::CHAIN_TEMPORARY,
+        super::static_copies::REDECLARED_TEMPORARY,
     ]
     .iter()
     .any(|role| is_role(name, role))

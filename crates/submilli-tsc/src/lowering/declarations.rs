@@ -186,19 +186,49 @@ enum Merged {
 
 /// A class's own property over a static field of a class of its chain
 /// (`D.s = 1` of a `D` that inherits `B`'s `s`, which JavaScript gives `D`
-/// as an own property, leaving `B`'s): two globals, its value and whether
+/// as an own property, leaving `B`'s), or over a static accessor it
+/// inherits, which a base's field written through `super` in a static
+/// member run on it gives it (I-352): two globals, its value and whether
 /// it is present, behind a static accessor of the class (`accessor`, its
 /// halves functions of the tree, `static_shadows`) whose getter reads the
 /// value where it is present and the chain's otherwise, and whose setter
-/// writes it present.
+/// writes it present (over an accessor, the accessor's setter where no
+/// own property is along the chain).
 #[derive(Debug)]
 pub(super) struct StaticShadow {
-    /// The accessor its reads and writes call: of the field's type.
+    /// The accessor its reads and writes call: of the field's type, or of
+    /// the inherited accessor's getter's.
     pub(super) accessor: StaticAccessor,
     /// The global of its value.
     pub(super) value: submilli_front_end::MangledName,
     /// The global of whether it is present.
     pub(super) present: submilli_front_end::MangledName,
+    /// What it is an own property over.
+    pub(super) over: ShadowOver,
+}
+
+/// What a class's own property (`StaticShadow`) is over: the nearest
+/// static of its name the class inherits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ShadowOver {
+    /// A static field, which a write through the class defines the
+    /// property over (the setter defines it).
+    Field,
+    /// A static accessor of the class `owner`, whose getter and setter run
+    /// on the class while no own property is along the chain; a write
+    /// through `super` defines the property by its own function, under
+    /// the key `define` among the class's static methods.
+    Accessor {
+        owner: submilli_front_end::MangledName,
+        define: String,
+    },
+    /// The class's own static field, which redeclares a static the class
+    /// inherits and which code of its class may read before its
+    /// initializer has run (I-354): JavaScript's class has no own property
+    /// of the name until the initializer defines it, and reads the
+    /// inherited one before. Its value is the field's global; its
+    /// initializer makes it present.
+    Own,
 }
 
 /// A static accessor's property of a class of the script (`static get x()`,

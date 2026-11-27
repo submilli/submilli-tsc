@@ -13132,97 +13132,137 @@ fn a_super_get_or_super_set_outside_a_class_s_member_is_a_defect() {
 }
 
 #[test]
-fn a_redeclared_statics_view_is_valid_and_each_defect_found() {
-    // `Cast { GlobalRef N.v }` at `string | number` (INT-069, D-435): the
-    // read of a static a copy's `this` reached below the checker's.
-    const SOURCE: &str = "class U {\n  static v: string | number = \"a\";\n  static t(): string {\n    return this.v.toString();\n  }\n}\nclass N extends U {\n  static v: number = 2;\n}\nfunction main(): string { return N.t(); }\n";
-    let read = |t: &TypedAst| {
+fn a_patterns_setter_store_is_a_setters_call() {
+    // A static setter's call as an assignment pattern's store, the pattern
+    // used as a value (INT-074, D-494): taken; its call made a call of a
+    // function of the tree that is no setter (the getter, of no argument
+    // given one), no store.
+    const SOURCE: &str = "class C {\n  static n: number = 0;\n  static get s(): number {\n    return C.n;\n  }\n  static set s(v: number) {\n    C.n = v;\n  }\n}\nfunction main(): number {\n  const r = ([C.s] = [5]);\n  return r.length + C.n;\n}\n";
+    let setter = |t: &TypedAst| {
         expression_ids(t, |e| {
-            matches!(&e.kind, TypedExprKind::GlobalRef { mangled, .. }
-                if mangled.as_str().ends_with("N#static#v"))
+            matches!(&e.kind, TypedExprKind::Call { mangled, args, .. }
+                if mangled.as_str().ends_with("#<set>") && args.len() == 1)
         })[0]
     };
-    let view = |t: &TypedAst| {
-        let read = read(t);
-        expression_ids(
-            t,
-            |e| matches!(&e.kind, TypedExprKind::Cast { value, .. } if *value == read),
-        )[0]
-    };
-    // With a check.
     assert_eq!(
         defect_after(SOURCE, |t| {
-            let id = view(t);
-            if let TypedExprKind::Cast {
-                check, target_ty, ..
-            } = &mut t.try_expr_mut(id).unwrap().kind
-            {
-                *check = Some(Box::new(target_ty.clone()));
+            let id = setter(t);
+            let getter = t
+                .functions
+                .iter()
+                .find(|function| function.mangled_name.as_str().ends_with("#<get>"))
+                .map(|function| function.mangled_name.clone())
+                .unwrap();
+            if let TypedExprKind::Call { mangled, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+                *mangled = getter;
             }
         }),
-        "a cast that is no upcast of a redeclared static"
-    );
-    // Its node of another type than its target's.
-    assert_eq!(
-        defect_after(SOURCE, |t| {
-            let id = view(t);
-            t.try_expr_mut(id).unwrap().ty = Type::String;
-        }),
-        "a cast that is no upcast of a redeclared static"
-    );
-    // To the read's own type, to a type that holds no number, and to a
-    // function type.
-    for target in [
-        Type::Number,
-        Type::String,
-        Type::Function {
-            generics: submilli_front_end::GenericParameters::default(),
-            params: Vec::new(),
-            optional: 0,
-            ret: Box::new(Type::Number),
-            predicate: None,
-            has_rest: false,
-        },
-    ] {
-        assert_eq!(
-            defect_after(SOURCE, |t| {
-                t.runtime_type_tests
-                    .entry(target.clone())
-                    .or_insert_with(|| FieldNarrowingTest::Shape(target.clone()));
-                let id = view(t);
-                let cast = t.try_expr_mut(id).unwrap();
-                cast.ty = target.clone();
-                if let TypedExprKind::Cast { target_ty, .. } = &mut cast.kind {
-                    *target_ty = target.clone();
-                }
-            }),
-            "a cast that is no upcast of a redeclared static",
-            "{target:?}"
-        );
-    }
-    // Of no static's read.
-    assert_eq!(
-        defect_after(SOURCE, |t| {
-            let id = read(t);
-            t.try_expr_mut(id).unwrap().kind = TypedExprKind::Number(2.0);
-        }),
-        "a cast that is no upcast of a redeclared static"
+        "an assignment pattern used as a value runs a statement that writes nothing"
     );
 }
 
 #[test]
-fn a_redeclared_statics_view_takes_a_literal_and_a_subclasss_instance() {
-    // A literal's view at its primitive, and an instance's at its base's.
+fn a_redeclared_statics_view_is_a_declaration_the_validator_takes() {
+    // `Sequence { const #redeclared_n: T = <read> } #redeclared_n` (I-352):
+    // a union's member, an object of more fields, an array, a function, a
+    // literal's primitive, a subclass's instance, a method's result.
     for source in [
+        "class U {\n  static v: string | number = \"a\";\n  static t(): string {\n    return this.v.toString();\n  }\n}\nclass N extends U {\n  static v: number = 2;\n}\nfunction main(): string { return N.t(); }\n",
+        "class B {\n  static o: { a: number; b?: string } = { a: 1 };\n  static m(): number {\n    return this.o.a;\n  }\n}\nclass D extends B {\n  static o: { a: number; b: string } = { a: 2, b: \"x\" };\n}\nfunction main(): number { return D.m(); }\n",
+        "class B {\n  static xs: (string | number)[] = [\"a\"];\n  static m(): number {\n    return this.xs.length;\n  }\n}\nclass D extends B {\n  static xs: number[] = [1];\n}\nfunction main(): number { return D.m(); }\n",
+        "class B {\n  static k: () => string | number = (): string | number => \"x\";\n  static m(): string | number {\n    return this.k();\n  }\n}\nclass D extends B {\n  static k = (): number => 2;\n}\nfunction main(): number {\n  D.m();\n  return 0;\n}\n",
         "class A {\n  static readonly k: string = \"a\";\n  static t(): number {\n    return this.k.length;\n  }\n}\nclass B extends A {\n  static readonly k = \"bb\";\n}\nfunction main(): number { return B.t(); }\n",
-        "class S {\n  static make(): S {\n    return new S();\n  }\n  static one: S = new S();\n  static get(): S {\n    return this.one;\n  }\n}\nclass Q extends S {\n  static one: Q = new Q();\n}\nfunction main(): number { return Q.get() instanceof Q ? 1 : 0; }\n",
+        "class S {\n  static one: S = new S();\n  static get(): S {\n    return this.one;\n  }\n}\nclass Q extends S {\n  static one: Q = new Q();\n}\nfunction main(): number { return Q.get() instanceof Q ? 1 : 0; }\n",
+        "class B {\n  static k(): string | number {\n    return \"x\";\n  }\n  static m(): string | number {\n    return this.k();\n  }\n}\nclass D extends B {\n  static k(): number {\n    return 2;\n  }\n}\nfunction main(): number {\n  D.m();\n  return 0;\n}\n",
     ] {
         let (typed_ast, externals) = lowered_tree(source);
         assert_eq!(defect_with(&typed_ast, &externals), "valid", "{source}");
-        assert!(
-            !expression_ids(&typed_ast, |e| matches!(e.kind, TypedExprKind::Cast { .. }))
-                .is_empty(),
-            "{source}"
+        let held = statement_ids(&typed_ast, |kind| {
+            matches!(kind, TypedStmtKind::Const { name, .. }
+                if of_role(&name.name, super::static_copies::REDECLARED_TEMPORARY))
+        });
+        assert!(!held.is_empty(), "{source}");
+    }
+    // Its declaration renamed to no temporary's role (its read too): no
+    // temporary of a sequence.
+    let source = "class U {\n  static v: string | number = \"a\";\n  static t(): string {\n    return this.v.toString();\n  }\n}\nclass N extends U {\n  static v: number = 2;\n}\nfunction main(): string { return N.t(); }\n";
+    assert_eq!(
+        defect_after(source, |t| {
+            let held = statement_ids(t, |kind| {
+                matches!(kind, TypedStmtKind::Const { name, .. }
+                    if of_role(&name.name, super::static_copies::REDECLARED_TEMPORARY))
+            });
+            for id in held {
+                if let TypedStmtKind::Const { name, .. } = &mut t.try_stmt_mut(id).unwrap().kind {
+                    name.name = "#nothing_0".to_string();
+                }
+            }
+            let reads = expression_ids(t, |e| {
+                matches!(&e.kind, TypedExprKind::LocalRef { ident, .. }
+                    if of_role(&ident.name, super::static_copies::REDECLARED_TEMPORARY))
+            });
+            for id in reads {
+                if let TypedExprKind::LocalRef { ident, .. } = &mut t.try_expr_mut(id).unwrap().kind
+                {
+                    ident.name = "#nothing_0".to_string();
+                }
+            }
+        }),
+        "a sequence declares no temporary"
+    );
+}
+
+#[test]
+fn a_held_write_javascript_rejects_is_one_throw_in_the_writes_place() {
+    // A base's field written through `super` on a class with its own
+    // accessor of the name (I-352): the value held, then a block of one
+    // `throw` where the write would be, as a statement and as a value.
+    for write in ["super.s = 3;", "const r = (super.s = 3);"] {
+        let source = format!(
+            "class A {{\n  static s: number = 1;\n}}\nclass B extends A {{\n  static get s(): number {{\n    return 2;\n  }}\n  static set s(v: number) {{}}\n  static w(): void {{\n    {write}\n  }}\n}}\nfunction main(): number {{\n  B.w();\n  return 0;\n}}\n"
+        );
+        // Its `throw` made an expression's statement: no write.
+        assert_eq!(
+            defect_after(&source, |t| {
+                let id = statement_ids(t, |kind| matches!(kind, TypedStmtKind::Throw { .. }))[0];
+                let statement = t.try_stmt_mut(id).unwrap();
+                if let TypedStmtKind::Throw { value } = statement.kind {
+                    statement.kind = TypedStmtKind::Expr(value);
+                }
+            }),
+            "an assignment used as a value writes nothing",
+            "{write}"
+        );
+        // The block emptied, or the `throw` in the block's place: no block
+        // of one `throw`.
+        let blocks = |t: &TypedAst| {
+            statement_ids(t, |kind| matches!(kind, TypedStmtKind::Block(stmts) if stmts.len() == 1))
+                .into_iter()
+                .find(|id| {
+                    matches!(&t.try_stmt(*id).unwrap().kind, TypedStmtKind::Block(stmts)
+                        if matches!(t.try_stmt(stmts[0]).unwrap().kind, TypedStmtKind::Throw { .. }))
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            defect_after(&source, |t| {
+                let id = blocks(t);
+                t.try_stmt_mut(id).unwrap().kind = TypedStmtKind::Block(Vec::new());
+            }),
+            "an assignment used as a value writes nothing",
+            "{write}"
+        );
+        assert_eq!(
+            defect_after(&source, |t| {
+                let id = blocks(t);
+                let thrown = match &t.try_stmt(id).unwrap().kind {
+                    TypedStmtKind::Block(stmts) => t.try_stmt(stmts[0]).unwrap().kind.clone(),
+                    other => panic!("{other:?}"),
+                };
+                t.try_stmt_mut(id).unwrap().kind = thrown;
+            }),
+            "an assignment used as a value writes nothing",
+            "{write}"
         );
     }
 }

@@ -595,7 +595,7 @@ impl<'l> Lowerer<'l, '_> {
                     return Err(stop);
                 }
                 let mangled = self.static_function(member, super::static_copies::Half::Method);
-                self.lower_static_call(node, mangled, sig)
+                self.lower_static_call(node, (member.owner, mangled), sig)
             }
             // A static method a write names, held in a static field (or a
             // static field of a function's type): the call of the value
