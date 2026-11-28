@@ -1952,8 +1952,21 @@ impl<'l> Lowerer<'l, '_> {
                     .intersects(TypeFlags::TYPE_PARAMETER)
                     || self.is_bounded_indexed_access(*ty)
             });
+        // (So is a utility type over a type parameter, I-429.)
+        let utility = self
+            .expression_facts(receiver)
+            .map(|facts| facts.ty)
+            .and_then(|ty| self.utility_view(ty));
         if part.is_none() && parameter.is_none() {
-            return self.lower_held_receiver(receiver, key);
+            let Some(view) = utility else {
+                return self.lower_held_receiver(receiver, key);
+            };
+            self.enter(receiver)?;
+            let viewed = self
+                .lower_held_receiver(receiver, key)
+                .and_then(|(held, ty)| self.utility_cast(receiver, held, ty, view));
+            self.leave();
+            return viewed;
         }
         self.enter(receiver)?;
         let viewed = self
@@ -2039,14 +2052,81 @@ impl<'l> Lowerer<'l, '_> {
                     || self.is_bounded_indexed_access(*ty)
             })
         });
-        let Some(parameter) = generic else {
-            return self.lower_expression(receiver);
+        if let Some(parameter) = generic {
+            // The view is a level of the tree above the value.
+            self.enter(receiver)?;
+            let viewed = self.lower_bound_view(receiver, parameter);
+            self.leave();
+            return viewed;
+        }
+        // A utility type over a type parameter (`o.w` of an `o: Omit<T,
+        // "v">`, I-429) is viewed as the utility at the parameter's base
+        // constraint, as a type parameter's value through its bound.
+        if let Some(view) = recorded.and_then(|ty| self.utility_view(ty)) {
+            self.enter(receiver)?;
+            let viewed = self.lower_utility_view(receiver, view);
+            self.leave();
+            return viewed;
+        }
+        self.lower_expression(receiver)
+    }
+
+    /// The value `receiver`, of a utility type over a type parameter,
+    /// lowered and viewed as `view`, the utility at the parameter's base
+    /// constraint (`utility_view`): a `Cast` with no check to the
+    /// refinement of its lowered type by the view's.
+    fn lower_utility_view(&mut self, receiver: Node, view: TypeId) -> Step<(ExprId, Type)> {
+        let (value, value_ty) = self.lower_expression(receiver)?;
+        covered_view(&value_ty)?;
+        self.utility_cast(receiver, value, value_ty, view)
+    }
+
+    /// The refinement of `value_ty`, the lowered type of the value
+    /// `receiver` of a utility type over a type parameter, by `view`, the
+    /// utility at the parameter's base constraint (`utility_view`).
+    pub(super) fn utility_refinement(
+        &mut self,
+        receiver: Node,
+        value_ty: Type,
+        view: TypeId,
+    ) -> Step<Type> {
+        let lowered = self.lower_type_at(view, receiver)?;
+        let refined = Type::Refined {
+            original: Box::new(value_ty),
+            ty: Box::new(lowered),
         };
-        // The view is a level of the tree above the value.
-        self.enter(receiver)?;
-        let viewed = self.lower_bound_view(receiver, parameter);
-        self.leave();
-        viewed
+        // The refinement is a level above the view: every type of the tree
+        // is within the contract's limits.
+        if let Err(exceeded) = check(&refined) {
+            let span = self.span(receiver)?;
+            return Err(Stop::Failed(
+                TypeLimit::from(exceeded).into_failure(Some(span)),
+            ));
+        }
+        Ok(refined)
+    }
+
+    /// The value `value` of the receiver `receiver`, of the lowered type
+    /// `value_ty`, viewed as `view` ([`Self::lower_utility_view`]).
+    fn utility_cast(
+        &mut self,
+        receiver: Node,
+        value: ExprId,
+        value_ty: Type,
+        view: TypeId,
+    ) -> Step<(ExprId, Type)> {
+        let refined = self.utility_refinement(receiver, value_ty, view)?;
+        let span = self.span(receiver)?;
+        let cast = self.push_expr(
+            TypedExprKind::Cast {
+                value,
+                target_ty: refined.clone(),
+                check: None,
+            },
+            span,
+            refined.clone(),
+        )?;
+        Ok((cast, refined))
     }
 
     /// The value `receiver` viewed as `part`, a part of its intersection:
@@ -2104,7 +2184,15 @@ impl<'l> Lowerer<'l, '_> {
         self.expression_facts(receiver).map(|facts| facts.ty)
     }
 
-    fn lower_bound_view(&mut self, receiver: Node, parameter: TypeId) -> Step<(ExprId, Type)> {
+    /// The value `receiver`, of the checker's type `parameter` (a type
+    /// parameter's, a generic value's, or a union that holds one),
+    /// lowered and viewed through `parameter`'s base constraint: a `Cast`
+    /// with no check to the refinement of its lowered type.
+    pub(super) fn lower_bound_view(
+        &mut self,
+        receiver: Node,
+        parameter: TypeId,
+    ) -> Step<(ExprId, Type)> {
         let (value, value_ty) = self.lower_expression(receiver)?;
         covered_view(&value_ty)?;
         let refined = self.refined_by_bound(receiver, parameter, value_ty)?;

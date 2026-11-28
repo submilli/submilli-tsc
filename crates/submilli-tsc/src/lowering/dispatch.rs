@@ -251,6 +251,10 @@ impl<'l> Lowerer<'l, '_> {
     /// `receiver_ty`, which no node of the source reads (a value a
     /// pattern takes apart, `patterns`).
     pub(super) fn values_of(&mut self, receiver_ty: TypeId) -> Vec<(TypeId, Tag)> {
+        // A utility type over a type parameter holds the values of the
+        // utility at the parameter's base constraint (`utility_view`,
+        // I-429), which the receiver is viewed as.
+        let receiver_ty = self.utility_view(receiver_ty).unwrap_or(receiver_ty);
         let apparent = self.checker.get_apparent_type_exported(receiver_ty);
         let constituents: Vec<TypeId> = match &self.checker.ty(apparent).data {
             TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
@@ -620,6 +624,9 @@ impl<'l> Lowerer<'l, '_> {
         else {
             return false;
         };
+        // (A utility type over a type parameter holds its view's values,
+        // `utility_view`.)
+        let ty = self.utility_view(ty).unwrap_or(ty);
         let apparent = self.checker.get_apparent_type_exported(ty);
         matches!(self.checker.ty(apparent).data, TypeData::Union(_))
     }
@@ -1079,7 +1086,14 @@ impl<'l> Lowerer<'l, '_> {
         if !generic {
             return None;
         }
-        let constraint = self.checker.get_base_constraint_of_type(ty);
+        // An intersection with a part of a utility type over a type
+        // parameter (`Partial<U> & { t?: 1 }`, I-393) is constrained by the
+        // intersection of each such part's view (`utility_view`) and the
+        // other parts, as `U & { t?: 1 }` by its bound's.
+        let constraint = match self.utility_parts_constraint(ty) {
+            Some(constraint) => constraint,
+            None => self.checker.get_base_constraint_of_type(ty),
+        };
         if constraint.is_nil()
             || self
                 .checker
@@ -1091,6 +1105,37 @@ impl<'l> Lowerer<'l, '_> {
             return None;
         }
         Some(constraint)
+    }
+
+    /// The type a value of `ty` is read through where `ty` is a utility type
+    /// over a type parameter (its `utility_view`) or an intersection with
+    /// such a part ([`Self::utility_parts_constraint`]); `None` otherwise.
+    pub(super) fn utility_bound(&mut self, ty: TypeId) -> Option<TypeId> {
+        self.utility_view(ty)
+            .or_else(|| self.utility_parts_constraint(ty))
+    }
+
+    /// The intersection of the parts of the intersection `ty`, each part of
+    /// a utility type over a type parameter replaced by its view
+    /// (`utility_view`); `None` where `ty` is no intersection or no part
+    /// is such a utility.
+    fn utility_parts_constraint(&mut self, ty: TypeId) -> Option<TypeId> {
+        let TypeData::Intersection(intersection) = &self.checker.ty(ty).data else {
+            return None;
+        };
+        let parts = intersection.union_or_intersection.types.to_vec();
+        let mut viewed = Vec::with_capacity(parts.len());
+        let mut any = false;
+        for part in parts {
+            match self.utility_view(part) {
+                Some(view) => {
+                    any = true;
+                    viewed.push(view);
+                }
+                None => viewed.push(part),
+            }
+        }
+        any.then(|| self.checker.get_intersection_type(&viewed))
     }
 
     /// Whether `ty` is a generic intersection ([`Self::generic_constraint`])
@@ -2897,14 +2942,26 @@ impl<'l> Lowerer<'l, '_> {
             .or_else(|| {
                 checker_ty.filter(|ty| self.non_nullable_generic_constraint(*ty).is_some())
             });
-        let (receiver, receiver_ty, bound_view) = match parameter {
-            Some(parameter) => {
+        // (So is a utility type over a type parameter, viewed as the
+        // utility at the parameter's base constraint: `utility_view`.)
+        let utility = match parameter {
+            Some(_) => None,
+            None => checker_ty.and_then(|ty| self.utility_view(ty)),
+        };
+        let (receiver, receiver_ty, bound_view) = match (parameter, utility) {
+            (Some(parameter), _) => {
                 let written = super::expressions::skip_parentheses(self.ast, left);
                 let (value, value_ty) = self.lower_expression(written)?;
                 let refined = self.refined_by_bound(written, parameter, value_ty.clone())?;
                 (value, value_ty, Some(refined))
             }
-            None => {
+            (None, Some(view)) => {
+                let written = super::expressions::skip_parentheses(self.ast, left);
+                let (value, value_ty) = self.lower_expression(written)?;
+                let refined = self.utility_refinement(written, value_ty.clone(), view)?;
+                (value, value_ty, Some(refined))
+            }
+            (None, None) => {
                 let (value, value_ty) = self.lower_receiver(left)?;
                 (value, value_ty, None)
             }
@@ -2966,8 +3023,12 @@ impl<'l> Lowerer<'l, '_> {
         // (A level below the declaration, as a written receiver's value.)
         let value = self.below(at, 1, |lowerer| lowerer.read_pattern_value(at, held))?;
         let receiver_ty = held.ty.clone();
+        // A utility type over a type parameter is viewed as the utility at
+        // the parameter's base constraint (`utility_view`, I-429).
         let bound_view = if parameter {
             Some(self.refined_by_bound(at, checker_ty, receiver_ty.clone())?)
+        } else if let Some(view) = self.utility_view(checker_ty) {
+            Some(self.utility_refinement(at, receiver_ty.clone(), view)?)
         } else {
             None
         };

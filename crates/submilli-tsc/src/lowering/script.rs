@@ -390,6 +390,11 @@ pub(super) struct Lowerer<'l, 'a> {
     /// the narrowing it is viewed as, which [`Self::expression_facts`]
     /// gives it (`note_unreached_this`).
     pub(super) unreached_this: FxHashMap<Node, super::receivers::UnreachedThis>,
+    /// The sound reads TypeScript typed `any` while their variable's type
+    /// was circular, and the nodes their value goes through, by node: the
+    /// type TypeScript gives each at the variable's resolved type, which
+    /// [`Self::expression_facts`] gives it (`note_circular_reads`, I-454).
+    pub(super) circular_reads: FxHashMap<Node, crate::pattern_rules::Retyped>,
     /// The declarations of the static methods of the script's classes that
     /// a write names (`C.sm = f`), found by one walk of the script the
     /// first time a class is built (`static_shadows`): each is held in a
@@ -587,6 +592,7 @@ impl Lowerer<'_, '_> {
     /// tree's types and the aliases synthesized for it.
     fn lower_root(&mut self) -> Result<(), CompilerFailure> {
         let ast = self.ast;
+        self.note_circular_reads();
         self.declare_types()?;
         self.note_class_this_types();
         self.note_static_shadows();
@@ -854,6 +860,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             in_constructor: false,
             class_this_types: FxHashMap::default(),
             unreached_this: FxHashMap::default(),
+            circular_reads: FxHashMap::default(),
             written_static_methods: None,
             script_subclasses: FxHashMap::default(),
             static_methods_reading_this: FxHashMap::default(),
@@ -2203,6 +2210,19 @@ impl Lowerer<'_, '_> {
             self.checker
                 .get_export_symbol_of_value_symbol_if_exported(symbol)
         });
+        // A sound circular read, or a node its value goes through, at the
+        // type TypeScript gives it at the variable's resolved type (I-454):
+        // the read of the slot, of its declared type; before a class's
+        // `this` type is read as the class, as a recorded one is.
+        if let Some(retyped) = self.circular_reads.get(&node) {
+            facts.ty = retyped.ty;
+            if retyped.read || facts.declared.is_some() {
+                facts.declared = Some(retyped.ty);
+            }
+            if let Some(symbol) = retyped.symbol {
+                facts.symbol = Some(symbol);
+            }
+        }
         // A class's `this` type is the class (`classes`).
         if let Some(class) = self.class_this_types.get(&facts.ty) {
             facts.ty = *class;
@@ -2759,6 +2779,15 @@ impl Lowerer<'_, '_> {
             super::types::Outside::ArgumentsObject => return self.refuse_arguments_object(node),
             super::types::Outside::TemplateStrings => {
                 return self.refuse_template_strings_type(node);
+            }
+            super::types::Outside::VariadicTuple => {
+                let construct = format!("the type `{}`", self.type_text(t));
+                let note = "a tuple of a variadic element (`[...U]`) has no form in the runtime's \
+                            typed AST, whose tuple is a fixed list of elements (proposed as CD-032, \
+                            owner INT-091); give the value the array type its elements are of \
+                            (`number[]`), or the type parameter itself"
+                    .to_string();
+                return self.refuse_with_note(node, &construct, note);
             }
             super::types::Outside::Unexpressed => {}
         }

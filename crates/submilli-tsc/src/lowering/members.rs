@@ -376,6 +376,7 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(meta) = self.import_meta_receiver(left) {
             return Err(self.refuse_import_meta(meta));
         }
+        self.refuse_circular_receiver(left)?;
         // A member of a `this` narrowed to what is no subclass of its class
         // that the class does not declare, decided by the value's class
         // (`narrowed_this`, INT-065).
@@ -976,6 +977,15 @@ impl<'l> Lowerer<'l, '_> {
         // A member of what an object literal's method reads through
         // `super` (`super.toString().length`): that `super`'s refusal.
         if let Some(stop) = self.refuse_object_literal_super_root(node) {
+            return stop;
+        }
+        // A member of a utility type over a type parameter no view reaches
+        // (I-462).
+        if matches!(
+            node.kind(self.ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) && let Some(stop) = self.refuse_unviewed_utility(node, node.expression(self.ast))
+        {
             return stop;
         }
         let of = match why {

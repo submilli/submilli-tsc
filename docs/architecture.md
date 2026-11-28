@@ -79,7 +79,9 @@ a write to a built-in namespace's member (`namespace_rules`, INT-054,
 D-433: STC0038 for row `builtin-namespace-write`, O-151) and a pattern's
 read TypeScript types `any` while its type is circular (`pattern_rules`,
 INT-076: STC0039 for row `circular-pattern-read`, O-171, with the reading
-the lowering shares), projects the
+the lowering shares; since INT-088, D-523, the reading decides the place the
+read's value reaches by TypeScript's criterion there, and the lowering reads
+a sound read and the nodes on its way at the resolved type), projects the
 pin's
 diagnostics onto the contract's `Diagnostic` with the caller's file ids
 (D-096), and lowers the checked program (`lowering`). A

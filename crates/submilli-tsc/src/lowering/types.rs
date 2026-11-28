@@ -79,6 +79,9 @@ pub(super) enum Outside {
     /// (`TemplateStringsArray`), which the contract has no type for
     /// (CD-016, `templates`).
     TemplateStrings,
+    /// It is or holds a tuple of a variadic element (`[...U]`), which the
+    /// contract's tuple has no form for (CD-032, `Proposed`; INT-091).
+    VariadicTuple,
 }
 
 /// Why the lowering of a type stopped.

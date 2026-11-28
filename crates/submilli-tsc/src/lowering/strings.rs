@@ -62,11 +62,15 @@ impl Lowerer<'_, '_> {
     }
 
     /// The operand `node` of `+` (or `+=`) that TypeScript types `string`,
-    /// a level below the current one: as it is where TypeScript reads it as
-    /// a string or where it may hold an object (JavaScript's ToPrimitive is
-    /// the addition's own), else converted by ToString.
+    /// a level below the current one: as it is (a generic value viewed
+    /// through its bound) where TypeScript reads it as a string, as it is
+    /// where it may hold an object (JavaScript's ToPrimitive is the
+    /// addition's own), else converted by ToString.
     pub(super) fn lower_plus_operand(&mut self, node: Node) -> Step<ExprId> {
-        if self.may_hold_object(node) {
+        // A value TypeScript reads as a string is one, whatever object
+        // type it is intersected with (`T & { b?: 1 }` of a `T extends
+        // string`, I-217): no ToPrimitive of it runs code.
+        if self.may_hold_object(node) && !self.is_string_like(node) {
             return Ok(self.lower_expression(node)?.0);
         }
         self.lower_string_operand(node)

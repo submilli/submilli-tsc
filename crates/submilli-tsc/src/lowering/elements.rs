@@ -249,6 +249,12 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(meta) = self.import_meta_receiver(node.expression(self.ast)) {
             return Err(self.refuse_import_meta(meta));
         }
+        self.refuse_circular_receiver(node.expression(self.ast))?;
+        // An element of a utility type over a type parameter no view
+        // reaches (I-462), named before the element's routes ask of it.
+        if let Some(stop) = self.refuse_unviewed_utility(node, node.expression(self.ast)) {
+            return Err(stop);
+        }
         // A member of a `this` narrowed to no subclass that its class does
         // not declare, by a literal key (`this["z"]`, `this[0]`), as by name
         // (`narrowed_this`, INT-065), before the routes of a type
@@ -1350,7 +1356,12 @@ impl<'l> Lowerer<'l, '_> {
             // suppression directive): a class's are read by name
             // (`classes`).
             (_, Type::ClassRef { .. }) => "an instance of a class",
-            _ => return self.refuse_kind(node),
+            _ => {
+                if let Some(stop) = self.refuse_unviewed_utility(node, node.expression(self.ast)) {
+                    return stop;
+                }
+                return self.refuse_kind(node);
+            }
         };
         let construct = format!("the member `{}` of {of}", self.source_text(node));
         self.refuse(node, &construct)
@@ -1469,7 +1480,8 @@ pub(super) fn indexing(ty: &Type) -> Option<Indexing> {
 }
 
 /// Whether `part`, of an intersection, is a type parameter or a form over
-/// one, which makes the intersection the tree's erased slot.
+/// one (a utility applied to one too, `Partial<U>`, I-393), which makes the
+/// intersection the tree's erased slot.
 fn is_generic_part(part: &Type) -> bool {
     matches!(
         part.peel(),
@@ -1478,7 +1490,7 @@ fn is_generic_part(part: &Type) -> bool {
             | Type::IndexedAccess { .. }
             | Type::Conditional { .. }
             | Type::Mapped { .. }
-    )
+    ) || (matches!(part.peel(), Type::AliasRef { .. }) && part.lowers_to_erased_slot())
 }
 
 /// Whether `ty` is an object type that declares the property `name` or

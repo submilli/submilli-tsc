@@ -3183,7 +3183,10 @@ impl Lowerer<'_, '_> {
     /// (`declare_types`). Never while a declaration is built again to
     /// report its own failure.
     pub(super) fn leave_to_alias(&mut self, t: TypeId, outside: Outside) -> Outside {
-        if outside != Outside::Unexpressed || !self.leave_to_aliases {
+        // (A variadic tuple is unexpressed too, its reason named.)
+        if !matches!(outside, Outside::Unexpressed | Outside::VariadicTuple)
+            || !self.leave_to_aliases
+        {
             return outside;
         }
         let Some(alias) = self.checker.ty(t).alias.as_ref().map(|alias| alias.symbol) else {

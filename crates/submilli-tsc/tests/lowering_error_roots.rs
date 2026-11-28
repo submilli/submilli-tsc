@@ -705,34 +705,14 @@ fn a_circular_pattern_read_that_reaches_a_place_of_another_type_is_rejected() {
         let source = format!("{id}{pattern}\nfunction main(): void {{}}\n");
         assert!(located(&source).is_empty(), "{source}");
     }
-    // A read in another place no rule decides: the lowering's planned
-    // refusal, with its owner (I-454), and no rule error.
+    // A read in another place that takes its resolved type by
+    // TypeScript's criterion there is sound too (INT-088, D-523, I-454):
+    // no rule error, and it lowers (`lowering_generic_operators`).
     for read in ["s as string", "s + \"!\"", "s satisfies string", "s.length"] {
         let source = format!(
             "{id}export const [s, t = id({read})] = id([\"x\"]);\nfunction main(): void {{}}\n"
         );
-        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
-        // (A member's receiver is refused by the member's route first.)
-        if read == "s.length" {
-            assert!(
-                diagnostics[0]
-                    .message
-                    .starts_with("this compiler cannot lower"),
-                "{diagnostics:#?}"
-            );
-            continue;
-        }
-        assert_eq!(
-            diagnostics[0].message,
-            not_lowered(
-                "a read of `s` that TypeScript types `any`, its type circular where the read is checked"
-            )
-        );
-        assert!(
-            diagnostics[0].notes[0].1.contains("owner INT-088"),
-            "{diagnostics:#?}"
-        );
+        assert!(located(&source).is_empty(), "{source}");
     }
     // Annotated, the pattern's names have their types: nothing circular.
     let source = format!(

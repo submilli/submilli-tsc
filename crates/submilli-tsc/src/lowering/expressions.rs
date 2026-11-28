@@ -1185,9 +1185,47 @@ impl Lowerer<'_, '_> {
             _ => return self.lower_prefix_update(node),
         };
         let operand_node = node.operand(ast);
+        // `-` and `~` of a value whose bound holds bigints, which TypeScript
+        // types `number` (`getUnaryResultType` asks `maybeTypeOfKind` of a
+        // type parameter itself): row `generic-arithmetic-kind`, as for the
+        // binary operators (I-214).
+        if matches!(op, UnOp::Neg | UnOp::BitNot) && self.is_bigint_as_number(node, operand_node) {
+            let construct = format!(
+                "the operator `{}` on a value of type `{}`",
+                token_to_string(node.operator(ast)),
+                self.recorded_text(operand_node)
+            );
+            return Err(self.refuse_generic_arithmetic(node, &construct));
+        }
         let (operand, _) = self.lower_expression(operand_node)?;
         let ty = self.recorded_type(node)?;
         Ok((TypedExprKind::Unary { op, operand }, ty))
+    }
+
+    /// Whether the checker typed the operator `node` of the operand
+    /// `operand` of no bigint kind while the operand may be a bigint (its
+    /// type or its base constraint holds one).
+    fn is_bigint_as_number(&mut self, node: Node, operand: Node) -> bool {
+        let operand = skip_parentheses(self.ast, operand);
+        let (Some(result), Some(operand)) = (
+            self.expression_facts(node).map(|facts| facts.ty),
+            self.expression_facts(operand).map(|facts| facts.ty),
+        ) else {
+            return false;
+        };
+        if self.checker.maybe_type_of_kind(result, TypeFlags::ANY) {
+            return false;
+        }
+        // Of either direction: a bigint where TypeScript says `number`, or a
+        // number where it says `bigint` (`-x` of a `bigint | T`, `T extends
+        // number`, which `getUnaryResultType` types `bigint`).
+        let may_be = |lowerer: &mut Self, kind: TypeFlags| {
+            lowerer
+                .checker
+                .maybe_type_of_kind_considering_base_constraint(operand, kind)
+                && !lowerer.checker.maybe_type_of_kind(result, kind)
+        };
+        may_be(self, TypeFlags::BIG_INT_LIKE) || may_be(self, TypeFlags::NUMBER_LIKE)
     }
 
     /// `++x` or `--x` (row `prefix-update`): the write of a name
@@ -1389,6 +1427,30 @@ impl Lowerer<'_, '_> {
             // JavaScript's, which converts them as it compares; INT-020).
             Operands::Any => true,
         };
+        let ty = if admitted {
+            self.recorded_type(node)?
+        } else {
+            Type::Error
+        };
+        // An arithmetic operator TypeScript types `number` of an operand that
+        // may hold a bigint (a type parameter's value whose bound holds
+        // bigints, `a * b` of a `T extends number | bigint` or of a `T
+        // extends bigint`, I-214): no tree is both TypeScript's type and
+        // JavaScript's bigint (row `generic-arithmetic-kind`, `Proposed`).
+        let bigint_as_number = operands == Operands::Numbers
+            && !relational
+            && (may_be_bigint(&left_ty) || may_be_bigint(&right_ty))
+            && (!admitted || !is_operand_of(&ty, &Type::BigInt))
+            && !(op == BinOp::Add && both(&Type::String));
+        if bigint_as_number {
+            let construct = format!(
+                "the operator `{}` on `{}` and `{}`",
+                token_to_string(token),
+                self.recorded_text(left),
+                self.recorded_text(right)
+            );
+            return Err(self.refuse_generic_arithmetic(node, &construct));
+        }
         if !admitted {
             let construct = format!(
                 "the operator `{}` on `{}` and `{}`",
@@ -1398,7 +1460,6 @@ impl Lowerer<'_, '_> {
             );
             return Err(self.refuse(node, &construct));
         }
-        let ty = self.recorded_type(node)?;
         // A `||` or `&&` of a generic and a plain function, which the
         // checker's union reduces, holds its operands as `?:` and `??` do
         // (INT-050's review, round 8).
@@ -1414,6 +1475,22 @@ impl Lowerer<'_, '_> {
         Ok((TypedExprKind::Binary { op, lhs, rhs }, ty))
     }
 
+    /// The STC0025 error at `node`, the arithmetic operator `construct`
+    /// that TypeScript types `number` of an operand that may hold a bigint
+    /// (I-214), with the note of row `generic-arithmetic-kind`.
+    pub(super) fn refuse_generic_arithmetic(&mut self, node: Node, construct: &str) -> Stop {
+        let note = "TypeScript types this operator by the kind of a type parameter itself, \
+                    which holds no bigint (`number`, or `bigint` beside a bigint member), where \
+                    JavaScript gives the value's kind (and throws for one of each): no tree is \
+                    both (row `generic-arithmetic-kind`, `Proposed`; owner PRF-003 once the \
+                    operator decides); read the value at its primitive type first (`const x: \
+                    bigint = a`; of a bound that holds both, `const x: number | bigint = a`, \
+                    then test `typeof x === \"bigint\"`, which narrows `x` where it does not \
+                    narrow a type parameter's value)"
+            .to_string();
+        self.refuse_with_note(node, construct, note)
+    }
+
     /// An operand `node` of an arithmetic, bitwise or relational operator
     /// or of a concatenation, lowered, with the type the operator reads it
     /// as: a value of a type parameter
@@ -1424,9 +1501,20 @@ impl Lowerer<'_, '_> {
     pub(super) fn lower_viewed_operand(&mut self, node: Node) -> Step<(ExprId, Type)> {
         // (The checker records the parentheses' type as their operand's,
         // and `lower_receiver` skips them.)
-        if self.generic_operand(node).is_some() {
+        if let Some(generic) = self.generic_operand(node) {
             // (Read as the bound: `operand_reading` peels the refinement.)
-            let (viewed, viewed_ty) = self.lower_receiver(node)?;
+            let (viewed, viewed_ty) = if self.is_union(generic) {
+                // A union that holds such a value is viewed through its
+                // base constraint, each member through its own (`x * 2` of
+                // an `x: number | T`, I-216), a level above the value.
+                let receiver = skip_parentheses(self.ast, node);
+                self.enter(receiver)?;
+                let viewed = self.lower_bound_view(receiver, generic);
+                self.leave();
+                viewed?
+            } else {
+                self.lower_receiver(node)?
+            };
             return Ok((viewed, self.read_type(node, viewed_ty)?));
         }
         let (value, ty) = self.lower_expression(node)?;
@@ -1472,28 +1560,65 @@ impl Lowerer<'_, '_> {
     /// pin rejects the operator on it, TS2362, and the lowering refuses it
     /// by the operator.)
     fn generic_operand(&mut self, operand: Node) -> Option<crate::prelude::TypeId> {
+        let operand = skip_parentheses(self.ast, operand);
         let recorded = self.expression_facts(operand).map(|facts| facts.ty)?;
-        let parameter = self
-            .checker
-            .ty(recorded)
-            .flags
-            .intersects(TypeFlags::TYPE_PARAMETER);
-        // (A generic indexed access too, `this[k] + 10` of a `K extends
-        // "x"`, whose constraint is `number`: I-364.)
-        if !parameter
-            && !self.is_primitive_generic_intersection(operand)
-            && !self.is_bounded_indexed_access(recorded)
-        {
-            return None;
+        // A union that holds such a value (`number | T`, `5 | P[K]`, `T |
+        // "x"`; I-216, I-402) is read through its base constraint, the
+        // union of its members' (TypeScript's operand check reads it so,
+        // `getBaseConstraintOrType`): only where every such member has a
+        // bound, which the base constraint would leave out otherwise.
+        if let TypeData::Union(union) = &self.checker.ty(recorded).data {
+            let members = union.union_or_intersection.types.to_vec();
+            let mut generic = false;
+            for member in members {
+                if self.is_generic_operand_type(member) {
+                    if !self.is_bounded(member) {
+                        return None;
+                    }
+                    generic = true;
+                }
+            }
+            return (generic && self.is_bounded(recorded)).then_some(recorded);
         }
-        let bound = self.checker.get_base_constraint_of_type(recorded);
-        let bounded = !bound.is_nil()
+        (self.is_generic_operand_type(recorded) && self.is_bounded(recorded)).then_some(recorded)
+    }
+
+    /// Whether a value of the checker's type `ty` is one an operator reads
+    /// through its bound ([`Self::generic_operand`]): a type parameter's, a
+    /// generic intersection's whose values are a primitive's (`T & { b?: 1
+    /// }`, `t!` of a `T extends string | undefined`, I-217), or a generic
+    /// indexed access's (`this[k] + 10` of a `K extends "x"`, whose
+    /// constraint is `number`: I-364).
+    fn is_generic_operand_type(&mut self, ty: crate::prelude::TypeId) -> bool {
+        self.checker
+            .ty(ty)
+            .flags
+            .intersects(TypeFlags::TYPE_PARAMETER)
+            || self.is_primitive_generic_intersection_type(ty)
+            || self.is_bounded_indexed_access(ty)
+    }
+
+    /// Whether `ty` has a base constraint that is no type parameter.
+    fn is_bounded(&mut self, ty: crate::prelude::TypeId) -> bool {
+        let bound = self.checker.get_base_constraint_of_type(ty);
+        !bound.is_nil()
             && !self
                 .checker
                 .ty(bound)
                 .flags
-                .intersects(TypeFlags::TYPE_PARAMETER);
-        bounded.then_some(recorded)
+                .intersects(TypeFlags::TYPE_PARAMETER)
+    }
+
+    /// Whether `operand` is of a union an operator reads through its base
+    /// constraint ([`Self::generic_operand`]).
+    pub(super) fn is_generic_union_operand(&mut self, operand: Node) -> bool {
+        self.generic_operand(operand)
+            .is_some_and(|generic| self.is_union(generic))
+    }
+
+    /// Whether the checker's type `ty` is a union.
+    fn is_union(&self, ty: crate::prelude::TypeId) -> bool {
+        matches!(self.checker.ty(ty).data, TypeData::Union(_))
     }
 
     /// `k in o` (INT-030): whether the value `o` has the property the key
@@ -1608,6 +1733,15 @@ impl Lowerer<'_, '_> {
     /// (`calls`). A tagged template is the call of its tag (`templates`).
     fn lower_call(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
+        // A method of a circular read no criterion decides is that read's
+        // refusal (`refuse_circular_receiver`).
+        let callee = skip_parentheses(ast, self.callee_of(node));
+        if matches!(
+            callee.kind(ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) {
+            self.refuse_circular_receiver(callee.expression(ast))?;
+        }
         // A callee in parentheses is the callee (`(f)(1)`, `(o.m)(1)`:
         // JavaScript calls what the parentheses hold, with its receiver),
         // and so is one under a `satisfies` or a cast to its own type,
@@ -2139,6 +2273,17 @@ fn operand_reading(ty: &Type) -> Type {
 /// was ruled out), so that the pin types the operator as on `base`.
 pub(super) fn is_operand_of(ty: &Type, base: &Type) -> bool {
     matches!(ty, Type::Never) || ty.widen_literal() == *base
+}
+
+/// Whether a value of `ty`, an operand as an operator reads it, may be a
+/// bigint: a bigint, or a union with a bigint member.
+pub(super) fn may_be_bigint(ty: &Type) -> bool {
+    match ty.peel() {
+        Type::Union(members) => members
+            .iter()
+            .any(|member| member.widen_literal() == Type::BigInt),
+        other => other.widen_literal() == Type::BigInt,
+    }
 }
 
 /// The pattern and the flags of the regular expression literal whose text

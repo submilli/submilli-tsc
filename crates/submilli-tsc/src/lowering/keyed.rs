@@ -491,7 +491,12 @@ impl<'l> Lowerer<'l, '_> {
         if !self.checker.is_generic_object_type(ty) {
             return false;
         }
-        let bound = self.checker.get_base_constraint_of_type(ty);
+        // (A utility type over a type parameter, or an intersection with
+        // one, is bound by its view, `utility_view`: I-393, I-429.)
+        let bound = match self.utility_bound(ty) {
+            Some(bound) => bound,
+            None => self.checker.get_base_constraint_of_type(ty),
+        };
         if bound.is_nil()
             || self
                 .checker

@@ -48,7 +48,7 @@ impl Utility {
             .strip_prefix(mangle::PRELUDE_PACKAGE)?
             .strip_prefix(mangle::SEP)?;
         match name {
-            "Partial" | "Required" | "Readonly" | "Pick" | "Omit" => Some(Self::Labelled),
+            name if LABELLED_UTILITIES.contains(&name) => Some(Self::Labelled),
             "Exclude" | "Extract" | "NonNullable" | "Parameters" | "ReturnType" | "NoInfer"
             | "FlatArray" | "Uppercase" | "Lowercase" | "Capitalize" | "Uncapitalize" => {
                 Some(Self::Bare)
@@ -57,6 +57,18 @@ impl Utility {
         }
     }
 }
+
+/// How deep [`Lowerer::utility_view`] looks for type parameters through the
+/// arguments of the aliases in an application's arguments
+/// (`Partial<Readonly<T>>`): a bound of the walk (past it, no view; I-462).
+const MAX_UTILITY_NESTING: u32 = 8;
+
+/// The prelude's utility types that map an object's properties one by one,
+/// which a type labels with their application (`Utility::Labelled`); the
+/// validator takes one over a generic value as one (`validate`'s
+/// `is_labelled_utility`).
+pub(super) const LABELLED_UTILITIES: [&str; 5] =
+    ["Partial", "Required", "Readonly", "Pick", "Omit"];
 
 /// The prelude's string mappings (`Uppercase<T>`, …), by the name of the
 /// checker's intrinsic alias.
@@ -342,6 +354,183 @@ impl<'l> Lowerer<'l, '_> {
         let mapper = self.checker.new_type_mapper(&sources, &targets);
         let resolved = self.checker.instantiate_type(t, mapper);
         (!self.is_deferred(resolved)).then_some(resolved)
+    }
+
+    /// The type a value of `t` is read through where `t` is one of the
+    /// prelude's labelled utility types (`Partial`, `Required`,
+    /// `Readonly`, `Pick`, `Omit`) the checker left unevaluated over a type
+    /// parameter (`Omit<T, "v">`, the rest of a pattern of a `T extends P`;
+    /// `Partial<Readonly<T>>` through the utilities in its arguments;
+    /// I-429): the application with each type parameter of its arguments
+    /// instantiated at its base constraint (`Omit<P, "v">`), where that is
+    /// evaluated and the checker relates the application to it
+    /// (`isTypeAssignableTo`, TypeScript's criterion: `Required<T>` of an
+    /// optional property's bound, or `Pick<T, K>` of a key of a type
+    /// parameter, is none, its values not the view's). A member is then
+    /// read through that view as through a bound (TypeScript types the
+    /// read `T["w"]`, the property's type at the bound). `None` for any
+    /// other type.
+    pub(super) fn utility_view(&mut self, t: TypeId) -> Option<TypeId> {
+        let alias = self.checker.ty(t).alias.clone()?;
+        let TypeDeclaration::Declared(entry, package) = self.type_declaration(alias.symbol) else {
+            return None;
+        };
+        if Utility::of(entry, package) != Some(Utility::Labelled) || !self.is_deferred(t) {
+            return None;
+        }
+        // The type parameters of the arguments, through the arguments of the
+        // aliases among them (`Partial<Readonly<T>>`; each type looked at
+        // once, to a bounded nesting).
+        let mut parameters: Vec<TypeId> = Vec::new();
+        let mut pending: Vec<(TypeId, u32)> = alias
+            .type_arguments
+            .iter()
+            .map(|argument| (*argument, 0))
+            .collect();
+        let mut seen: Vec<TypeId> = Vec::new();
+        while let Some((argument, depth)) = pending.pop() {
+            if seen.contains(&argument) {
+                continue;
+            }
+            seen.push(argument);
+            // An application to a class's `this` is lowered at the class's
+            // instance already (`at_class_instances`, I-372): no view.
+            if self.class_of_this_type(argument).is_some() {
+                return None;
+            }
+            if self
+                .checker
+                .ty(argument)
+                .flags
+                .intersects(TypeFlags::TYPE_PARAMETER)
+            {
+                parameters.push(argument);
+                continue;
+            }
+            // Only through what the validator takes as a generic value: a
+            // labelled utility, or `NonNullable` (any other alias over a type
+            // parameter, `Exclude<T, string>`, is no view's).
+            if depth < MAX_UTILITY_NESTING
+                && let Some(inner) = self.checker.ty(argument).alias.clone()
+                && self.is_viewed_alias(inner.symbol)
+            {
+                pending.extend(
+                    inner
+                        .type_arguments
+                        .iter()
+                        .map(|inner| (*inner, depth.saturating_add(1))),
+                );
+            }
+        }
+        if parameters.is_empty() {
+            return None;
+        }
+        let mut targets = Vec::with_capacity(parameters.len());
+        for parameter in &parameters {
+            let bound = self.checker.get_base_constraint_of_type(*parameter);
+            if bound.is_nil()
+                || self
+                    .checker
+                    .ty(bound)
+                    .flags
+                    .intersects(TypeFlags::TYPE_PARAMETER)
+            {
+                return None;
+            }
+            targets.push(bound);
+        }
+        // (A question after the check, with its own instantiation count.)
+        self.checker.begin_query();
+        let mapper = self.checker.new_type_mapper(&parameters, &targets);
+        let resolved = self.checker.instantiate_type(t, mapper);
+        if self.is_deferred(resolved) || !self.is_view_of_one_kind(resolved) {
+            return None;
+        }
+        self.checker.begin_query();
+        self.checker
+            .is_type_assignable_to(t, resolved)
+            .then_some(resolved)
+    }
+
+    /// The STC0025 error at `node`, a member read off `left`, where `left`
+    /// is of a labelled utility type over a type parameter (or a union of
+    /// such) that no view reaches (`utility_view`: `Required<T>` of an
+    /// optional property's bound, a union of utilities), and the checker
+    /// resolved the member (a member it did not, the pin's TS2339 under a
+    /// directive, is no view's), with its owner (I-462); `None` for any
+    /// other read.
+    pub(super) fn refuse_unviewed_utility(
+        &mut self,
+        node: Node,
+        left: Node,
+    ) -> Option<super::script::Stop> {
+        self.expression_facts(node)?.symbol?;
+        let left = super::expressions::skip_parentheses(self.ast, left);
+        let recorded = self.expression_facts(left)?.ty;
+        if self.utility_view(recorded).is_some() {
+            return None;
+        }
+        let Ok(Some(ty)) = self.lower_type(recorded) else {
+            return None;
+        };
+        let utility = |ty: &Type| {
+            matches!(ty.without_aliases(), Type::AliasRef { mangled, .. }
+                if LABELLED_UTILITIES.iter().any(|name| *mangled == mangle::prelude(name)))
+                && super::validate::is_generic_value(ty)
+        };
+        let holds = match ty.without_aliases() {
+            Type::Union(members) => members.iter().any(utility),
+            _ => utility(&ty),
+        };
+        if !holds {
+            return None;
+        }
+        let construct = format!(
+            "the member `{}` of a utility type over a type parameter",
+            self.source_text(node)
+        );
+        let note = "the lowering reads a member of such a value through the utility at the type \
+                    parameter's bound where the type checker relates the two, which it does not \
+                    here (`Required` of an optional property, `Pick` by a key of a type \
+                    parameter, a union of utilities, utilities nested too deep: I-462, owner \
+                    INT-077); give the value the utility of the bound's type"
+            .to_string();
+        Some(self.refuse_with_note(node, &construct, note))
+    }
+
+    /// Whether the alias `symbol` is one a utility's view looks through for
+    /// type parameters: a labelled utility of the prelude, or its
+    /// `NonNullable`, as the validator's generic values are
+    /// (`is_generic_value`).
+    fn is_viewed_alias(&mut self, symbol: SymbolId) -> bool {
+        let TypeDeclaration::Declared(entry, package) = self.type_declaration(symbol) else {
+            return false;
+        };
+        Utility::of(entry, package) == Some(Utility::Labelled)
+            || entry.mangled_name == mangle::prelude("NonNullable")
+    }
+
+    /// Whether a view `view` (`utility_view`) of a union is of values that
+    /// read their members one way: all objects of no array, or all arrays
+    /// and tuples (a bound mixing an object with a string or an array, `{
+    /// length: number } | number[]`, is decided by the value, which a
+    /// utility's view does not reach: I-462).
+    fn is_view_of_one_kind(&mut self, view: TypeId) -> bool {
+        let apparent = self.checker.get_apparent_type_exported(view);
+        let TypeData::Union(union) = &self.checker.ty(apparent).data else {
+            return true;
+        };
+        let members = union.union_or_intersection.types.to_vec();
+        let mut arrays = 0usize;
+        let mut objects = 0usize;
+        for member in &members {
+            if self.checker.is_array_or_tuple_type(*member) {
+                arrays = arrays.saturating_add(1);
+            } else if self.tag_of(*member) == super::dispatch::Tag::Object {
+                objects = objects.saturating_add(1);
+            }
+        }
+        arrays == members.len() || objects == members.len()
     }
 
     /// Whether the checker left `t` unevaluated: a type operator over a

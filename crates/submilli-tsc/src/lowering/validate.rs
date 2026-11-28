@@ -2696,11 +2696,15 @@ impl<'t> Validator<'t> {
                     if matches!(viewed.kind, TypedExprKind::Cast { .. }) {
                         value_place = Place::Iterated;
                     }
-                } else if place == Place::Operand && is_generic_value(&viewed.ty) {
+                } else if place == Place::Operand
+                    && (is_generic_value(&viewed.ty)
+                        || (holds_generic_value(&viewed.ty)
+                            && matches!(target_ty, Type::Refined { .. })))
+                {
                     // An operand's view through its bound (an update's held
                     // read among them): the refinement of the value's own
                     // type, a type parameter's or a generic intersection's,
-                    // by its bound.
+                    // or a union that holds one (I-216), by its bound.
                     let of_viewed = matches!(target_ty, Type::Refined { original, .. } if **original == viewed.ty);
                     if check.is_some() || !of_viewed || *target_ty != expression.ty {
                         return Err(invalid("a cast that is no operand's view through a bound"));
@@ -6560,6 +6564,11 @@ pub(super) fn is_generic_value(ty: &Type) -> bool {
         Type::AliasRef { mangled, args, .. } if *mangled == mangle::prelude("NonNullable") => {
             matches!(args.as_slice(), [arg] if is_generic_value(arg))
         }
+        // A labelled utility type over one (`Omit<T, "v">`, I-429), whose
+        // members are read through the utility at its bound.
+        Type::AliasRef { mangled, args, .. } if is_labelled_utility(mangled) => {
+            matches!(args.first(), Some(arg) if is_generic_value(arg))
+        }
         Type::Refined { original, .. } => matches!(
             unlabeled(original),
             Type::TypeVar(_) | Type::IndexedAccess { .. }
@@ -6568,10 +6577,28 @@ pub(super) fn is_generic_value(ty: &Type) -> bool {
             matches!(
                 unlabeled(part),
                 Type::TypeVar(_) | Type::IndexedAccess { .. }
-            )
+            ) || matches!(unlabeled(part), Type::AliasRef { mangled, args, .. }
+                if is_labelled_utility(mangled)
+                    && matches!(args.first(), Some(arg) if is_generic_value(arg)))
         }),
         _ => false,
     }
+}
+
+/// Whether `mangled` names one of the prelude's utility types that map an
+/// object's properties one by one (`Partial`, `Required`, `Readonly`,
+/// `Pick`, `Omit`).
+fn is_labelled_utility(mangled: &MangledName) -> bool {
+    super::named::LABELLED_UTILITIES
+        .iter()
+        .any(|name| *mangled == mangle::prelude(name))
+}
+
+/// Whether a value of `ty` is of a union one member of which is a generic
+/// value ([`is_generic_value`]): an operand viewed through its base
+/// constraint (`number | T`, I-216).
+fn holds_generic_value(ty: &Type) -> bool {
+    matches!(unlabeled(ty), Type::Union(members) if members.iter().any(is_generic_value))
 }
 
 /// Whether `target` views a value of `whole`, a union with an

@@ -9208,6 +9208,155 @@ fn an_operand_is_viewed_through_its_bound_only() {
     );
 }
 
+#[test]
+fn an_operand_of_a_union_holding_a_type_parameters_value_is_viewed_through_a_refinement() {
+    use submilli_front_end::BinOp;
+    // (INT-088, I-216) `x * 2` of an `x: number | T`: the union refined by
+    // its base constraint, with no check, of the cast's type.
+    let union = |member: Type| Type::Union(vec![Type::Number, member]);
+    let refined_union = |original: Type| Type::Refined {
+        original: Box::new(original),
+        ty: Box::new(Type::Number),
+    };
+    let operation =
+        |t: &mut TypedAst, value_ty: Type, target_ty: Type, check: Option<Box<Type>>, ty: Type| {
+            let value = parameter_of(t, value_ty);
+            let lhs = expr(
+                t,
+                TypedExprKind::Cast {
+                    value,
+                    target_ty,
+                    check,
+                },
+                ty,
+            );
+            let rhs = number(t);
+            expr(
+                t,
+                TypedExprKind::Binary {
+                    op: BinOp::Mul,
+                    lhs,
+                    rhs,
+                },
+                Type::Number,
+            )
+        };
+    let generic = || union(Type::TypeVar("T".to_string()));
+    assert_eq!(
+        defect_of(|t| operation(
+            t,
+            generic(),
+            refined_union(generic()),
+            None,
+            refined_union(generic())
+        )),
+        "valid"
+    );
+    for (target, check, ty) in [
+        // A check, a refinement of another union, another type.
+        (
+            refined_union(generic()),
+            Some(Box::new(Type::Number)),
+            refined_union(generic()),
+        ),
+        (
+            refined_union(union(Type::String)),
+            None,
+            refined_union(union(Type::String)),
+        ),
+        (refined_union(generic()), None, Type::Number),
+    ] {
+        assert_eq!(
+            defect_of(|t| operation(t, generic(), target, check, ty)),
+            "a cast that is no operand's view through a bound"
+        );
+    }
+    // A union of no generic member, or a view that is no refinement, is no
+    // operand's view through a bound.
+    assert_eq!(
+        defect_of(|t| operation(
+            t,
+            union(Type::String),
+            refined_union(union(Type::String)),
+            None,
+            refined_union(union(Type::String))
+        )),
+        "a cast that is no receiver's view"
+    );
+    assert_eq!(
+        defect_of(|t| operation(t, generic(), Type::Number, None, Type::Number)),
+        "a cast that is no receiver's view"
+    );
+}
+
+#[test]
+fn a_labelled_utility_over_a_type_parameter_is_a_generic_value() {
+    // (INT-088, I-429, I-393) `o.w` of an `o: Partial<T>` (or of a
+    // `Partial<U> & { t?: 1 }`) is read through a view of it, as a type
+    // parameter's value through its bound.
+    let utility = |name: &str, arg: Type| {
+        Type::alias_ref(
+            submilli_front_end::Package::prelude(),
+            name,
+            submilli_front_end::mangle::prelude(name),
+            vec![arg],
+        )
+    };
+    let object = || Type::Object {
+        fields: std::collections::BTreeMap::new(),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let viewed = |t: &mut TypedAst, value_ty: Type| {
+        let value = parameter_of(t, value_ty.clone());
+        let target = Type::Refined {
+            original: Box::new(value_ty),
+            ty: Box::new(Type::String),
+        };
+        let cast = expr(
+            t,
+            TypedExprKind::Cast {
+                value,
+                target_ty: target.clone(),
+                check: None,
+            },
+            target,
+        );
+        expr(
+            t,
+            TypedExprKind::InterfacePropertyAccess {
+                receiver: cast,
+                iface: prelude("String"),
+                name: ident("length"),
+            },
+            Type::Number,
+        )
+    };
+    let generic = || Type::TypeVar("T".to_string());
+    for name in ["Partial", "Required", "Readonly", "Pick", "Omit"] {
+        assert_eq!(defect_of(|t| viewed(t, utility(name, generic()))), "valid");
+        assert_eq!(
+            defect_of(|t| viewed(
+                t,
+                Type::Intersection(vec![utility(name, generic()), object()])
+            )),
+            "valid"
+        );
+    }
+    // Of no generic value, or a utility not listed, it is none.
+    for value_ty in [
+        utility("Partial", object()),
+        utility("Record", generic()),
+        Type::Intersection(vec![utility("Partial", object()), object()]),
+        Type::Intersection(vec![utility("Record", generic()), object()]),
+    ] {
+        assert_eq!(
+            defect_of(|t| viewed(t, value_ty)),
+            "a cast that is no view through a bound"
+        );
+    }
+}
+
 /// The parameter prologue of the function `f` of `t`: its body's id and
 /// statements.
 fn prologue_of(t: &TypedAst) -> (StmtId, Vec<StmtId>) {

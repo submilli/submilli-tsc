@@ -1190,7 +1190,10 @@ impl Lowerer<'_, '_> {
         (ty, checked): (&Type, TypeId),
         target: &Type,
     ) -> Step<()> {
-        if *ty != *target && self.may_hold_generic(ty) {
+        // (A value of a generic type whose every instance is a primitive,
+        // `T["w"]` of a `T extends { w: number }` through a utility type,
+        // I-429, holds no function.)
+        if *ty != *target && self.may_hold_generic(ty) && !self.is_primitive_bounded(checked) {
             let text = self.type_text(checked);
             // A binding pattern's element binds a name; an assignment
             // pattern's writes a target (a name, a property, an element).

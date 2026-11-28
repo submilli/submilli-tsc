@@ -174,6 +174,7 @@ impl Lowerer<'_, '_> {
     fn is_plain_object_type(&mut self, t: TypeId) -> bool {
         self.checker.ty(t).flags.intersects(TypeFlags::OBJECT)
             && !self.checker.is_array_or_tuple_type(t)
+            && !self.is_generic_array_mapped_type(t)
             && !self.is_byte_array_type(t)
             && self
                 .checker
@@ -183,6 +184,19 @@ impl Lowerer<'_, '_> {
                 .checker
                 .get_signatures_of_type(t, SignatureKind::CONSTRUCT)
                 .is_empty()
+    }
+
+    /// Whether `t` is a mapped type the checker left generic over a type
+    /// parameter whose bound is an array or a tuple (`Partial<U>` of a `U
+    /// extends number[]`): its values are arrays (TypeScript maps an array
+    /// to an array, `instantiateMappedArrayType`), whose members are no
+    /// object's to flatten (I-393).
+    fn is_generic_array_mapped_type(&mut self, t: TypeId) -> bool {
+        if !self.checker.is_generic_mapped_type(t) {
+            return false;
+        }
+        let apparent = self.checker.get_apparent_type_exported(t);
+        self.checker.is_array_or_tuple_type(apparent)
     }
 
     /// An object type: an array, a tuple, a named type of the global scope
@@ -303,7 +317,10 @@ impl Lowerer<'_, '_> {
         };
         let mut optional = 0usize;
         for element in &flags {
-            if element.intersects(ElementFlags::REST | ElementFlags::VARIADIC) {
+            if element.intersects(ElementFlags::VARIADIC) {
+                return Err(Outside::VariadicTuple.into());
+            }
+            if element.intersects(ElementFlags::REST) {
                 return Err(Outside::Unexpressed.into());
             }
             if element.intersects(ElementFlags::OPTIONAL) {

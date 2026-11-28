@@ -50,7 +50,7 @@ use super::held_generics::{HeldGenerics, held_generics};
 use super::script::{Lowerer, Step, Stop};
 use super::types::{Lowered, Outside, Walk};
 use crate::generic_conversions::{FlowPlace, RootConversion, Walked};
-use crate::prelude::{Node, SignatureId, SignatureKind, TypeFlags, TypeId};
+use crate::prelude::{Node, SignatureId, SignatureKind, TypeData, TypeFlags, TypeId};
 use crate::sources::text_of;
 
 /// The memos and names put aside while the type parameters of a generic
@@ -509,6 +509,24 @@ impl Lowerer<'_, '_> {
             super::kind_phrase(parent.kind(self.ast)),
         );
         self.refuse(node, &construct)
+    }
+
+    /// Whether every value of the checker's type `t` is a primitive: its
+    /// base constraint (`t` itself where it has none), or each member of
+    /// it, is a primitive type. No instance of such a type holds a
+    /// function (`T["w"] | 5` of a `T extends { w: number }`, I-429).
+    pub(super) fn is_primitive_bounded(&mut self, t: TypeId) -> bool {
+        let bound = self.checker.get_base_constraint_of_type(t);
+        let bound = if bound.is_nil() { t } else { bound };
+        let members = match &self.checker.ty(bound).data {
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            _ => vec![bound],
+        };
+        members.iter().all(|member| {
+            let flags = self.checker.ty(*member).flags;
+            flags.intersects(TypeFlags::PRIMITIVE)
+                && !flags.intersects(TypeFlags::INSTANTIABLE_NON_PRIMITIVE)
+        })
     }
 
     /// Whether the lowered type `ty` may hold a generic function type, the

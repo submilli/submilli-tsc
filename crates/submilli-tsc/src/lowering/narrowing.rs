@@ -38,6 +38,7 @@ use submilli_front_end::types::LiteralF64;
 use submilli_front_end::{ExprId, Ident, Span, Type};
 
 use super::script::{Binding, Lowerer, Step};
+use crate::pattern_rules::{CircularRead, Undecided, circular_read_of};
 use crate::prelude::{Node, SymbolId, SyntaxKind, TypeFlags, TypeId};
 
 /// The role of a narrowed read's held value, whose temporaries are
@@ -65,6 +66,52 @@ impl Lowerer<'_, '_> {
 
     pub(super) fn leave_scope(&mut self) {
         self.narrowing.scopes.pop();
+    }
+
+    /// Notes the sound reads of the script that TypeScript typed `any`
+    /// while their variable's type was circular, with the nodes their
+    /// value goes through (`pattern_rules::circular_read_place`, I-454):
+    /// one walk of the script, before anything is lowered, since a place
+    /// asks of its operand's facts before it lowers it.
+    pub(super) fn note_circular_reads(&mut self) {
+        let ast = self.ast;
+        // An explicit stack: a source nests as deep as the parser allows.
+        let mut stack = vec![self.root];
+        while let Some(node) = stack.pop() {
+            node.for_each_child(ast, |child| {
+                stack.push(child);
+                false
+            });
+            let Some((CircularRead::Sound, retyped)) = circular_read_of(self.checker, ast, node)
+            else {
+                continue;
+            };
+            for retyped in retyped {
+                self.circular_reads.insert(retyped.node, retyped);
+            }
+        }
+    }
+
+    /// The refusal of the receiver `left` of a member, an element or a
+    /// method, through its parentheses and `!`, where it is a circular read
+    /// that is not sound (`pattern_rules`, I-454): the read's own refusal,
+    /// with its owner, before the member's route asks of its `any`.
+    pub(super) fn refuse_circular_receiver(&mut self, left: Node) -> Step<()> {
+        let ast = self.ast;
+        let mut read = left;
+        while matches!(
+            read.kind(ast),
+            SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
+        ) {
+            read = read.expression(ast);
+        }
+        if self.circular_reads.contains_key(&read) {
+            return Ok(());
+        }
+        if circular_read_of(self.checker, ast, read).is_some() {
+            self.narrowed_to(read)?;
+        }
+        Ok(())
     }
 
     /// The scope a local declared here is declared in. (The top level
@@ -116,12 +163,16 @@ impl Lowerer<'_, '_> {
             }
             // A read the check made while the variable's type was circular,
             // in a default of the pattern that declares it (I-301): the
-            // plain read of its slot where the value flows to a parameter
-            // that takes its resolved type; where the parameter does not,
-            // the rule of row `circular-pattern-read` rejects it (O-171,
-            // `pattern_rules`), whose error covers this refusal, a
-            // defence; in any other place, which no rule decides, refused
-            // (owner INT-088): no tree writes the read's `any`.
+            // plain read of its slot where the place its value reaches
+            // takes its resolved type by TypeScript's criterion there (its
+            // read and the nodes on the way are retyped so,
+            // `note_circular_reads`, and the facts read here are those);
+            // where the place does not, the rule of row
+            // `circular-pattern-read` rejects it (O-171, `pattern_rules`),
+            // whose error covers this refusal, a defence; a place
+            // TypeScript types `any` from the read is row `any-ban`'s
+            // (PRF-002), and the few no criterion decides are I-461's
+            // (owner INT-077): no tree writes the read's `any`.
             None if let Some(symbol) = facts.symbol
                 && let Some(read) = crate::pattern_rules::circular_pattern_read(
                     self.checker,
@@ -131,7 +182,6 @@ impl Lowerer<'_, '_> {
                     facts.ty,
                 ) =>
             {
-                use crate::pattern_rules::CircularRead;
                 let name = self.source_text(node);
                 let construct = format!(
                     "a read of `{name}` that TypeScript types `any`, its type circular where the read is checked"
@@ -139,10 +189,13 @@ impl Lowerer<'_, '_> {
                 let note = match read {
                     CircularRead::Sound => return Ok(None),
                     CircularRead::Rejected => format!(
-                        "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer, reads `{name}` as `any` there and checks nothing of where its value goes, which here is a parameter of another type: the rule of row `circular-pattern-read` (the operator's O-171) rejects it"
+                        "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer, reads `{name}` as `any` there and checks nothing of where its value goes, which here is a place of another type: the rule of row `circular-pattern-read` (the operator's O-171) rejects it"
                     ),
-                    CircularRead::Undecided => format!(
-                        "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer and reads `{name}` as `any` there; the lowering reads it where its value is an argument whose parameter takes `{name}`'s type, and no other place yet (owner INT-088); read `{name}` after the declaration, or annotate the pattern"
+                    CircularRead::Undecided(Undecided::AnyTyped) => format!(
+                        "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer and reads `{name}` as `any` there, and types the expression its value reaches `any` from it, which row `any-ban` rejects (the operator's O-04, owner PRF-002); read `{name}` after the declaration, or annotate the pattern"
+                    ),
+                    CircularRead::Undecided(Undecided::Other) => format!(
+                        "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer and reads `{name}` as `any` there; the lowering reads it where the place its value reaches takes `{name}`'s type, and does not decide this place yet (I-461, owner INT-077); read `{name}` after the declaration, or annotate the pattern"
                     ),
                 };
                 Err(self.refuse_with_note(node, &construct, note))

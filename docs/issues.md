@@ -3193,38 +3193,13 @@ INT-030.
   bound is `number | bigint`, which no one kind of the operator takes; the
   operation needs each operand's kind decided at run time (as an update's
   is, I-189's `typeof` test) and JavaScript's `TypeError` where they differ.
-- Owner: INT-088 (D-517; INT-076 before) (D-446; INT-025 before) (the close of the full lowering: an operator whose
-  operands' kind the run decides).
-
-## I-216 — An operand of a union holding a type parameter's value is refused
-
-- Programs, with `T extends number`: `x * 2` of an `x: number | T`, `n +=
-  t` of a `t: number | T`, and `x += 1` of a `let x: number | T` (found by
-  INT-042's review, round 2, 2026-11-19; the base refuses them the same
-  way).
-- TypeScript: accepted; JavaScript `6`, `4`, `3` for the values `3`, `3`,
-  `2`.
-- Ours: STC0025 "the operator `*` on `number | T` and `2`" (and `+=`):
-  the operand's view through a bound is of a type parameter's value only;
-  a union's members would each be viewed by their bound (as an update's
-  `step_views` does since INT-042), a view the validator would admit too.
-- Owner: INT-088 (D-517; INT-076 before) (D-446; INT-025 before) (the close of the full lowering: operators on values a
-  type parameter's bound decides), with I-214.
-
-## I-217 — A concatenation of a generic intersection's value does not load
-
-- Programs: `function f<T extends string>(t: T & { b?: 1 }): string {
-  return t + "!"; }`, the same through an alias `B<T> = T & { b?: 1 }`, and
-  `t! + "x"` of a `T extends string | undefined` (found by INT-042's
-  review, round 2, 2026-11-19; the base gives the same).
-- TypeScript: accepted; JavaScript `"a!"`.
-- Ours: the tree's `+` holds the value as it is, which upstream's back end
-  does not load (`type mismatch: expected (ref $type), found (ref
-  $type)`); a template or a `<` of the same values runs. A view of such a
-  value through its constraint (an intersection's part, its alias) is the
-  view the receiver's path writes for a primitive generic intersection only.
-- Owner: INT-088 (D-517; INT-076 before) (D-446; INT-025 before) (operators on values a type parameter's bound decides),
-  with I-216.
+- TypeScript types `a * b` `number` (`maybeTypeOfKind` of the type
+  parameter itself, which holds no bigint kind), where JavaScript gives a
+  bigint for two bigints: no tree is both (INT-088, D-522); the same of a
+  `T extends bigint`, which the base wrote at `number` with bigint
+  operands, a tree the back end did not load, refused since INT-088.
+- Owner: row `generic-arithmetic-kind` (`Proposed`, D-522), built by
+  PRF-003 once the operator decides (INT-088 before; D-517, D-446).
 
 ## I-219 — Upstream note: a function of fixed parameters held at a rest parameter's function type gets the packed array
 
@@ -5226,7 +5201,7 @@ INT-030.
   return undefined; }`: "a cast that is no view of a held receiver"
   (JavaScript `"1"`); a chain reaches it only through `(T & {}) |
   undefined` (`x?.toString()`).
-- Owner: INT-047 (generic values), with I-217 of the same family. (I-258,
+- Owner: INT-047 (generic values). (I-217, of the same family, is done by INT-088, D-523; I-258,
   a member of a bounded `T`'s value made non-nullable, `t!.m()`, is done
   by INT-073, D-466: viewed through the constraint where it has members.)
 
@@ -6050,21 +6025,18 @@ INT-030.
   `672_parameters_rest_fixed_closure.ts` in the ledger (SUB-1828,
   `throws`, `cast failure`).
 
-## I-393 — The types `[...U]` and `Partial<U> & { … }` of an array-bounded `U` are refused
+## I-393 — The type `[...U]` of an array-bounded `U` is refused
 
-- Programs (found by INT-022's review, round 5, 2026-11-23, in I-284's
-  list; INT-072 split them off): `function f<U extends number[]>(u: U):
+- Program (found by INT-022's review, round 5, 2026-11-23, in I-284's
+  list; INT-072 split it off): `function f<U extends number[]>(u: U):
   number { const t: [...U] = [...u]; let n = 0; for (const x of t) n += x;
-  return n; }` and `function f<U extends number[]>(o: Partial<U> & { t?:
-  1 }): number { let n = 0; for (const x of o) n++; return n; }`.
-- TypeScript: accepted; JavaScript `3` and `2` (of `[1, 2]`).
-- Ours: STC0025 "the type `[...U]`" (a variadic tuple of a type
+  return n; }`.
+- TypeScript: accepted; JavaScript `3` (of `[1, 2]`).
+- Ours: STC0025 "the type `[...U]`": a variadic tuple of a type
   parameter, which the contract's tuple, of no rest or variadic element,
-  cannot write) and "the type `Partial<U> & { t?: 1 | undefined; }`" (a
-  type refusal, not the `for…of`'s; `Partial<U>` alone and `Partial<U>
-  & { t?: 1 }` of a `U extends object` lower).
-- Owner: INT-088 (D-517; INT-076 before) (generic types the lowering refuses; a variadic tuple
-  needs a contract proposal, which it writes).
+  cannot write. INT-088 lowered the other program of the note
+  (`Partial<U> & { t?: 1 }`, D-523) and proposed the form (CD-032).
+- Owner: INT-091, once the operator decides CD-032 (D-522; INT-088 before).
 
 ## I-397 — An optional field named after a member of `Object` reads `undefined` on a plain object
 
@@ -6107,19 +6079,6 @@ INT-030.
   4, D-476).
 - Owner: PRF-009 (rows `spread-built-in`, `generic-instance-spread`,
   `interface-instance-spread`), once the operator decides.
-
-## I-402 — An operand of a union of a literal and a generic element is refused with no owner
-
-- Program (found by INT-080's behavior review, round 1; the base has the
-  type parameter's form): `interface P { a: number; b: string }`,
-  `function g<K extends "a">(p: P, k: K): number { return (p[k] || 5) +
-  (p[k] ?? 6); }`; `(t || 5) + (t ?? 6)` of a `t: T`, `T extends number`.
-- TypeScript: accepts them. JavaScript: `5` for `p.a = 0`.
-- Ours: STC0025 "the operator `+` on `5 | P[K]` and `P[K]`": an operand
-  of a union with a generic member is not read through the member's
-  bound.
-- Owner: INT-088 (D-517; INT-076 before) (operators a type parameter's bound decides, with I-214
-  to I-217).
 
 ## I-404 — A spread of a generic value a caller instantiates with a class's instance traps at the caller
 
@@ -6452,28 +6411,6 @@ INT-030.
   `inferTypes` would from the base's instance to the class's `extends`, or
   propose the form.
 
-## I-429 — A member of a value of a utility type over a type parameter is refused with no owner
-
-- Program (found by INT-075, 2026-11-27; the base has it): `class P { v =
-  1; w = 2; } function g<T extends P>(t: T): number { const { v, ...rest } =
-  t; return v + rest.w; }` (the rest's type `Omit<T, "v">`), and `function
-  h<T extends P>(o: Omit<T, "v">): number { return o.w; }`.
-- TypeScript: accepts them. JavaScript: `3`, and `o.w`.
-- Ours: "this compiler cannot lower a `PropertyAccessExpression`" (the
-  walk's refusal of a node kind, naming no construct nor owner): the
-  utility's application to a type parameter is a deferred reference
-  (`AliasRef`, `named`), which no member is read of by name. INT-075 resolves
-  one applied to a class's `this` at the class's instance (I-372, D-499); a
-  type parameter's has no one instance. Beside it (found by INT-075): an
-  operator on a member of `Pick<this, "w">` or `Partial<this>`, typed
-  `this["w"]` (`a.w + (b.v ?? 0)` of an `a: Pick<this, "w">`, `b:
-  Partial<this>`), is refused as "the operator `+` on `this["w"]` and `0 |
-  this["v"]`", the read's type an indexed access of `this`.
-- Owner: INT-088 (D-517; INT-076 before) (generic values and operators a type parameter's bound
-  decides): read the member through the application at the type
-  parameter's base constraint where the member's type there is TypeScript's
-  type of the access, or refuse it by its construct with an owner.
-
 ## I-432 — `new this(…)` of a subclass whose constructor has an optional parameter before a rest
 
 - Program (found by INT-075's rust review, round 1, 2026-11-27; the base
@@ -6732,28 +6669,6 @@ INT-030.
   `package-class-method-by-name` (§12); parity script
   `767_package_class_method_by_name.ts` and its ledger entry.
 
-## I-454 — A pattern's circular read in a place no rule decides is refused
-
-- Programs (found by INT-076's behavior review, round 1, 2026-11-28),
-  with `function id<T>(x: T): T { return x; }`: `const [s, t = id(s as
-  string)] = id(["x"])`, `t = id(s + "!")`, `t = id(s.length)`, `t = id(s
-  satisfies string)`.
-- TypeScript: accepts them, `t` of `string`, `string`, `unknown`,
-  `unknown`. JavaScript: `"x"`, `"x!"`, `1`, `"x"`.
-- Ours: STC0025 "a read of `s` that TypeScript types `any`, its type
-  circular where the read is checked": the read is in a default of its own
-  pattern, checked while `s`'s type waits for the initializer, so
-  TypeScript types it `any` (row `circular-pattern-read`). The rule of
-  O-171 (STC0039) rejects only an argument whose parameter does not take
-  `s`'s resolved type; the lowering reads `s`'s slot only where the
-  parameter takes it; any other place (an operand, a cast, a member's
-  receiver, `satisfies`) is undecided (`pattern_rules::CircularRead`).
-- Fix: decide such a place by where its value goes, with TypeScript's
-  criterion (the operand's operator, the cast's type), reading the slot
-  where the place takes the resolved type, and asking the operator (a
-  `Proposed` extension of O-171) where it does not.
-- Owner: INT-088 (D-519).
-
 ## I-455 — An error at a call's callee in parentheses hides a refusal of the member's union
 
 - Program (found by INT-076's behavior review, round 1, 2026-11-28): `type
@@ -6851,3 +6766,98 @@ INT-030.
   the read's receiver holds `undefined` the pin rejects, or the element
   route's own refusal before the tree.
 - Owner: PRF-002 (row `suppression-directives`).
+
+## I-461 — A pattern's circular read as an element's key, an operand of `instanceof`, a spread, a computed key or a callable condition is refused
+
+- Programs (found by INT-088, 2026-11-28), with `function id<T>(x: T): T
+  { return x; }`: `const [s, t = id(o[s])] = id(["a"])` of an `o: {
+  [k: string]: number }`, `t = id(s instanceof Error)`, `t = id(f(...s))`
+  of an array `s`, `t = id({ [s]: 1 })`; a callable value as a condition,
+  `const [f, t = id(f ? 1 : 2)] = id([() => 1])` (found by INT-088's
+  review, round 2), whose test TypeScript may report as an uncalled
+  function's (TS2774) by its uses.
+- TypeScript: accepts them, reading `s` as `any` there (row
+  `circular-pattern-read`). JavaScript reads `s`'s value.
+- Ours: STC0025 "a read of `s` that TypeScript types `any`…": INT-088
+  decides a circular read by the place its value reaches, by TypeScript's
+  criterion there (D-523), and has no criterion for these places: an
+  element's key (the access's type at the resolved key), `instanceof`
+  (`checkInstanceOfExpression`), a spread argument (the rest of the
+  signature's parameters) and a computed key (the object literal's index
+  or property).
+- Owner: INT-077 (the audit closing the full lowering): each decided by
+  TypeScript's criterion there, the read of the slot where it takes the
+  resolved type, O-171's rule where it does not.
+
+## I-462 — A member of a utility type over a type parameter that the view does not reach
+
+- Programs (found by INT-088's review, round 1, 2026-11-28): `interface R
+  { w?: number; s: string }`, `function req<T extends R>(o: Required<T>):
+  number | undefined { return o.w; }`; `function pk<T extends P, K extends
+  "a" | "b">(o: Pick<T, K>) { return o.a; }`-like reads of a `Pick` by a
+  key of a type parameter; `function f<T extends P, U extends { w: number
+  }>(o: Omit<T, "v"> | Partial<U>): number { return o.w ?? 0; }`; a bound
+  that mixes an object with a string or an array (`function f<T extends {
+  length: number } | number[]>(o: Readonly<T>): number { return o.length;
+  }`, found by the review's round 2, an internal failure fixed to this
+  refusal); utilities nested past the walk's bound (`Partial<Readonly<…>>`
+  more than eight aliases deep).
+- TypeScript: accepts them (the first reads `o.w` as `T["w"]`, possibly
+  `undefined`). JavaScript reads the property by name.
+- Ours: STC0025 "the member `o.w` of an object type" (and of "a union of
+  types"): INT-088 reads a utility over a type parameter through the
+  utility at the parameter's base constraint only where the checker
+  relates the application to it (D-524): `Required<T>` of an optional
+  property's bound is not related to `Required<R>` (its `w` is `T["w"]`,
+  which may be `undefined`), nor `Pick<T, K>` to `Pick<P, "a" | "b">`; and
+  a union of such utilities has no one view.
+- Owner: INT-077: a view TypeScript's relation gives (the application at
+  the bound with the property's type `T["w"]` read through its constraint,
+  or each member of the union through its own view), or a refusal naming
+  its construct.
+
+## I-463 — The value of a postfix update of a bigint-bounded type parameter's value is lowered at `number`
+
+- Program (found by INT-088's rust review, round 4, 2026-11-28; the base
+  has it): `function f<T extends bigint>(a: T): string { const x: number =
+  a++; return typeof x; }` with `f(1n)`; `const x = b++` of a `T extends
+  number | bigint`.
+- TypeScript: accepts it, typing `a++` `number` (`getUnaryResultType` asks
+  `maybeTypeOfKind` of `T` itself). JavaScript: `"bigint"`.
+- Ours: lowered as the contract's `PostfixUnary` at TypeScript's `number`,
+  the run keeping the bigint: a tree of `number` holding a bigint. Row
+  `generic-update-kind` records a name's postfix form as kept lowered
+  (the operator's O-144 decides it: a rule after the check rejects such an
+  update), so the lowering does not refuse it on its own.
+- Owner: PRF-003 (row `generic-update-kind`, O-144): the rule rejects it;
+  until then, whether the lowering refuses the postfix form's value too is
+  that row's question.
+
+## I-464 — A spread of a utility type over a type parameter intersected with an object fails internally
+
+- Programs (found by INT-088's rust review, round 5, 2026-11-28; the base
+  has them): `function f<T extends object>(o: Partial<T> & { t?: 1 }):
+  unknown { const r = { ...o }; return r; }`, `Readonly<T> & { t: 1 }`,
+  `Partial<T> & { extra: number }` of a `T extends { w: number }`, and
+  `Pick<P, K> & { c: number }` of a `K extends "a"`.
+- TypeScript: accepts them. JavaScript copies the value's own enumerable
+  properties.
+- Ours: "internal compiler failure during Infer: lowering: the typed AST
+  is invalid: an object literal's fields are not its type's fields": the
+  intersection is flattened to the object part's fields (a generic mapped
+  type over a bound that is no array has no properties of its own there),
+  while the spread's literal holds the copy's.
+- Owner: INT-077: the spread of such an intersection built as a spread of
+  a generic value (INT-032, INT-080), or refused by its construct.
+
+## I-465 — A `new` of a class expression in a pattern's later default fails internally
+
+- Program (found by INT-088's rust review, round 5, 2026-11-28; the base
+  has it): `const [a, t = new (class {})()] = [1];`, and `class extends B
+  {}`.
+- TypeScript: accepts it.
+- Ours: "internal compiler failure during Infer: lowering: a construct was
+  refused for a declaration that has no error"; as a first default, or in
+  a parameter's pattern, the same expression is refused with STC0025.
+- Owner: INT-077: the class expression refused at its place as it is
+  elsewhere.

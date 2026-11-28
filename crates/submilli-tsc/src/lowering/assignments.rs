@@ -42,7 +42,7 @@ use submilli_front_end::types::LiteralF64;
 use submilli_front_end::{BinOp, ExprId, Ident, PostfixOp, Span, StmtId, Type};
 
 use super::dispatch::Temporary;
-use super::expressions::{Assigned, is_operand_of, skip_parentheses};
+use super::expressions::{Assigned, is_operand_of, may_be_bigint, skip_parentheses};
 use super::script::{Lowerer, Step};
 use crate::prelude::{Node, SyntaxKind, TypeData, TypeFlags, TypeId};
 use crate::scanner_util::token_to_string;
@@ -576,10 +576,14 @@ impl Lowerer<'_, '_> {
                 // (`this[k] += 5` of a `K extends "x"`, I-364), which the
                 // pin writes back as it relates a value to the constraint
                 // for writing (`structuredTypeRelatedTo`'s indexed access).
+                // So is a target of a union that holds a type parameter's
+                // value (`x += 1` of a `let x: number | T`, I-216), read
+                // through its base constraint, the write of the result a
+                // value of the union's.
                 let indexed = self
                     .expression_facts(skip_parentheses(self.ast, target))
                     .is_some_and(|facts| self.is_bounded_indexed_access(facts.ty));
-                let (lhs, target_ty) = if indexed {
+                let (lhs, target_ty) = if indexed || self.is_generic_union_operand(target) {
                     self.lower_viewed_operand(target)?
                 } else {
                     let (lhs, target_ty) = self.lower_expression(target)?;
@@ -597,13 +601,22 @@ impl Lowerer<'_, '_> {
                 let strings = op == BinOp::Add
                     && is_operand_of(&target_ty, &Type::String)
                     && is_operand_of(&value_ty, &Type::String);
-                if !numbers && !bigints && !strings {
+                // An operation TypeScript types `number` of a value that may
+                // be a bigint (`n *= t` of a `T extends number | bigint`,
+                // I-214): row `generic-arithmetic-kind`.
+                let bigint_as_number = !strings
+                    && (may_be_bigint(&target_ty) || may_be_bigint(&value_ty))
+                    && (!bigints || !is_operand_of(ty, &Type::BigInt));
+                if bigint_as_number || (!numbers && !bigints && !strings) {
                     let construct = format!(
                         "the operator `{}` on `{}` and `{}`",
                         token_to_string(node.operator_token(self.ast).kind(self.ast)),
                         self.recorded_text(target),
                         self.recorded_text(value)
                     );
+                    if bigint_as_number {
+                        return Err(self.refuse_generic_arithmetic(node, &construct));
+                    }
                     return Err(self.refuse(node, &construct));
                 }
                 Ok(TypedExprKind::Binary { op, lhs, rhs })
