@@ -30,6 +30,13 @@
 //! `DeleteField` on the value the chain holds otherwise (`chains`,
 //! INT-062).
 //!
+//! A member of a `this` narrowed to no subclass that its class does not
+//! declare (`delete this.z` after a `this is { z?: number }` guard, I-430)
+//! is removed from whatever object `this` is: `narrowed_this`'s dispatch,
+//! each branch a `DeleteField` (a subclass that declares it otherwise is
+//! refused: a required field by row `narrowed-this-member-write`, a method
+//! or an accessor with no form yet, I-448).
+//!
 //! A key of a type parameter or of a union of names (`delete p[k]` of a
 //! `K extends "a"`, a `k: "a" | "b"`), for which TypeScript resolves no
 //! property and checks none, removes the property of the key's name where
@@ -66,6 +73,12 @@ impl Lowerer<'_, '_> {
         // `true` where a `?.` finds no value.
         if self.starts_optional_chain(operand) {
             return self.lower_optional_chain(node, super::chains::ChainEnd::Delete);
+        }
+        // A member of a `this` narrowed to no subclass that its class does
+        // not declare (I-430): removed from whatever object `this` is, by
+        // `narrowed_this`'s groups.
+        if let Some(deleted) = self.delete_narrowed_this(node, operand)? {
+            return Ok(deleted);
         }
         // A key of a type parameter, or of a union of literals, whose names
         // each name an optional property (I-365): the property of the
@@ -117,6 +130,129 @@ impl Lowerer<'_, '_> {
         };
         let ty = self.recorded_type(node)?;
         Ok((TypedExprKind::DeleteField { receiver, name }, ty))
+    }
+
+    /// The `delete` `node` of the member `operand` of a `this` narrowed to
+    /// no subclass that its class does not declare, which the access names
+    /// as an optional property ([`Self::deleted_name`], I-430): JavaScript
+    /// removes the own property of whatever object `this` is, so the
+    /// dispatch over `narrowed_this`'s groups, `this` held (and a key of
+    /// one literal type run after it, `held_key`), each group's branch the
+    /// `DeleteField` of the name on the held value viewed as its values:
+    /// a subclass's instance that declares the member (where its
+    /// declaration is an optional property too,
+    /// [`Self::refuse_required_deleted`]), and
+    /// the rest's own property on the object view of it alone (`own_view`).
+    /// `None` for any other operand.
+    fn delete_narrowed_this(
+        &mut self,
+        node: Node,
+        operand: Node,
+    ) -> Step<Option<(TypedExprKind, Type)>> {
+        let ast = self.ast;
+        let left = operand.expression(ast);
+        let Some(this) = super::narrowed_this::this_through_commas(ast, left) else {
+            return Ok(None);
+        };
+        let Some((name, key)) = self.deleted_name(operand)? else {
+            return Ok(None);
+        };
+        let Some(groups) = self.narrowed_this_groups(
+            operand,
+            left,
+            &name.name,
+            super::narrowed_this::ThisUse::Delete,
+        )?
+        else {
+            return Ok(None);
+        };
+        for group in &groups {
+            self.refuse_required_deleted(node, operand, group, &name.name)?;
+        }
+        let ty = self.recorded_type(node)?;
+        let site = super::dispatch::Site {
+            node,
+            left,
+            arguments: Vec::new(),
+            used: super::dispatch::Use::Read,
+            ty,
+            callee: None,
+            held: None,
+            optional: false,
+        };
+        if let Some(key) = key {
+            self.held_key(left, key);
+        }
+        let deleted = self.holding_narrowed_this(this, |lowerer| {
+            lowerer.dispatch(&site, &groups, &mut |lowerer, _, receiver| {
+                // A defence: a read's branch has its view.
+                let Some(receiver) = receiver else {
+                    return Err(lowerer.refuse_kind(operand));
+                };
+                Ok((
+                    TypedExprKind::DeleteField {
+                        receiver,
+                        name: name.clone(),
+                    },
+                    Type::Boolean,
+                ))
+            })
+        });
+        // A dispatch that held no receiver would skip the key: a defence.
+        let left_behind = key.is_some() && self.drop_held_key();
+        match (deleted, key) {
+            (Ok(_), Some(key)) if left_behind => Err(self.refuse_kind(key)),
+            (deleted, _) => deleted.map(Some),
+        }
+    }
+
+    /// The refusal of the `delete` `node` of the member `name` of a narrowed
+    /// `this` (the operand `operand`) where `group` is a subclass's whose
+    /// declaration of it is no optional property. A required one: the
+    /// `delete` removes what the subclass's type claims its instance
+    /// holds, as a write of a value its declaration does not hold does
+    /// (row `narrowed-this-member-write`, `Proposed`, PRF-005, a planned
+    /// refusal with the row in its note). A method or an accessor, whose
+    /// prototype's member JavaScript keeps (it removes an own property
+    /// alone): no form yet (I-448, owner INT-076).
+    fn refuse_required_deleted(
+        &mut self,
+        node: Node,
+        operand: Node,
+        group: &super::dispatch::Group<'_>,
+        name: &str,
+    ) -> Step<()> {
+        let (Some(class), Some(view)) = (group.class, group.types.first().copied()) else {
+            return Ok(());
+        };
+        let member = self.checker.get_property_of_type_exported(view, name);
+        if member.is_nil() {
+            // A defence: a subclass's group declares the member.
+            return Err(self.refuse_kind(operand));
+        }
+        let flags = self.checker.sym(member).flags;
+        let text = self.source_text(operand);
+        if !flags.intersects(SymbolFlags::PROPERTY)
+            || flags.intersects(SymbolFlags::GET_ACCESSOR | SymbolFlags::SET_ACCESSOR)
+        {
+            let construct = format!(
+                "the `delete` of `{text}` of `this` narrowed, which the class `{}` declares as a method or an accessor",
+                class.name
+            );
+            return Err(self.refuse(node, &construct));
+        }
+        if flags.intersects(SymbolFlags::OPTIONAL) {
+            return Ok(());
+        }
+        let construct = format!(
+            "the `delete` of `{text}` of `this` narrowed, which the class `{}` declares required",
+            class.name
+        );
+        let note = format!(
+            "TypeScript types the member of a `this` narrowed to no subclass by its narrowing (an optional `{name}`) and lets the `delete` remove the property the class `{}`'s instance holds by its declaration, which a read of it then gives at the declared type: Submilli's decision on row `narrowed-this-member-write` is pending (owner PRF-005); declare `{name}` optional in `{}` (`{name}?: T`), or delete it through another class's instance after `this instanceof`",
+            class.name, class.name
+        );
+        Err(self.refuse_with_note(node, &construct, note))
     }
 
     /// The name of the optional property that the operand `operand` of a

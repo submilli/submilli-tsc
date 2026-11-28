@@ -1350,7 +1350,7 @@ fn a_union_member_of_methods_and_properties_called_past_its_parameters_is_dispat
         }
     )));
     // A script interface's method beside an object type's property: the
-    // plain call's refusal, which the cast's call is (I-441, INT-086).
+    // plain call's refusal, which the cast's call is (I-441, INT-087).
     for body in [
         "return u.m(1);",
         "return (u.m as (x: number, y: number) => number)(1, 2);",
@@ -1520,7 +1520,7 @@ fn a_call_through_a_cast_in_a_program_with_errors_adds_no_error_of_the_lowerings
 #[test]
 fn a_mixed_member_past_its_parameters_the_field_view_does_not_take_is_refused_with_its_owner() {
     // (INT-085's reviews, round 2.) A spread, a `!`, a property optional
-    // or of no one function type: I-446's refusal (owner INT-086).
+    // or of no one function type: I-446's refusal (owner INT-087).
     let a = "class A {\n  k = 1;\n  m(x: 1): number {\n    return this.k + x;\n  }\n}\n";
     for (classes, body) in [
         (
@@ -1551,7 +1551,7 @@ fn a_mixed_member_past_its_parameters_the_field_view_does_not_take_is_refused_wi
             "{source}"
         );
         assert!(
-            diagnostics[0].notes[0].1.contains("owner INT-086, I-446"),
+            diagnostics[0].notes[0].1.contains("owner INT-087, I-446"),
             "{diagnostics:#?}"
         );
     }

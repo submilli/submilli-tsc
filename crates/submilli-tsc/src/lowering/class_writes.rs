@@ -199,9 +199,11 @@ impl<'l> Lowerer<'l, '_> {
             {
                 self.ident(node.name(ast))?
             }
+            // (By a key of one literal type that is no literal too, which
+            // `member_writes` holds after the receiver, I-434.)
             SyntaxKind::ElementAccessExpression => match self.member_key(node)? {
-                Some((name, None)) => name,
-                _ => return Ok(None),
+                Some((name, _)) => name,
+                None => return Ok(None),
             },
             _ => return Ok(None),
         };
@@ -221,13 +223,12 @@ impl<'l> Lowerer<'l, '_> {
     /// The refusal of the write `node` of the member `name` of a narrowed
     /// `this` of the class whose declared type is `narrowed` where `group` is
     /// a subclass's whose declaration of it does not hold the written value
-    /// (at the subclass's instance as the class's own type parameters map
-    /// it, `subclass_at_class_parameters`, its other type parameters its
-    /// own: a value of the class's `T` fits a `z: V` of an `E<V> extends
-    /// C<V>`, and a value of no type parameter fits no `z: V`; `static_copies`'
-    /// `written_value_type`, a pattern's element's and a loop head's too),
-    /// or the value's type is not known (row `narrowed-this-member-write`,
-    /// `Proposed`).
+    /// (`static_copies`' `written_value_type`, a pattern's element's and a
+    /// loop head's too), or the value's type is not known (row
+    /// `narrowed-this-member-write`, `Proposed`), as [`Self::subclass_holds`]
+    /// compares them (a value of the class's `T` or `U` fits a `z: V` of an
+    /// `E<V> extends C<V, V>`, I-435, and of a `z: number` of an `F extends
+    /// C<number>`).
     fn refuse_narrowed_write_value(
         &mut self,
         node: Node,
@@ -248,16 +249,10 @@ impl<'l> Lowerer<'l, '_> {
             // A defence: a group's class is the script's.
             return Err(self.refuse_kind(node));
         };
-        let declared = match narrowed {
-            Some(narrowed) => self.subclass_at_class_parameters(declared, narrowed),
-            None => declared,
+        let fits = match self.written_value_type(node) {
+            Some(value) => self.subclass_holds(value, declared, name, narrowed),
+            None => false,
         };
-        let member = self
-            .checker
-            .get_type_of_property_of_type_exported(declared, name);
-        let fits = self.written_value_type(node).is_some_and(|value| {
-            !member.is_nil() && self.checker.is_type_assignable_to_exported(value, member)
-        });
         if fits {
             return Ok(());
         }
@@ -416,6 +411,101 @@ impl<'l> Lowerer<'l, '_> {
             },
             span,
         )
+    }
+
+    /// Whether the member `name` of the subclass whose declared type is
+    /// `sub` holds the written value of the type `value`, of the members of
+    /// the class whose declared type is `narrowed` (`None`: a class of no
+    /// such mapping): at the subclass's instance as the class's own type
+    /// parameters map it (`subclass_at_class_parameters`: `E<V> extends
+    /// C<V>` is `E<T>` in `C<T>`'s members, D-500), or where `this` is the
+    /// subclass's instance, the value as the subclass's `extends` gives the
+    /// class's type parameters (`value_at_subclass`, I-435), the value or,
+    /// of a type parameter (a method's `W extends T`), its constraint,
+    /// which every value of it is.
+    fn subclass_holds(
+        &mut self,
+        value: crate::prelude::TypeId,
+        sub: crate::prelude::TypeId,
+        name: &str,
+        narrowed: Option<crate::prelude::TypeId>,
+    ) -> bool {
+        let Some(narrowed) = narrowed else {
+            let member = self
+                .checker
+                .get_type_of_property_of_type_exported(sub, name);
+            return !member.is_nil() && self.checker.is_type_assignable_to_exported(value, member);
+        };
+        let mapped = self.subclass_at_class_parameters(sub, narrowed);
+        let at_class = self
+            .checker
+            .get_type_of_property_of_type_exported(mapped, name);
+        if !at_class.is_nil() && self.checker.is_type_assignable_to_exported(value, at_class) {
+            return true;
+        }
+        let member = self
+            .checker
+            .get_type_of_property_of_type_exported(sub, name);
+        if member.is_nil() {
+            return false;
+        }
+        let mut values = vec![value];
+        if self
+            .checker
+            .ty(value)
+            .flags
+            .intersects(crate::prelude::TypeFlags::TYPE_PARAMETER)
+        {
+            let constraint = self
+                .checker
+                .get_constraint_of_type_parameter_exported(value);
+            if !constraint.is_nil() && constraint != value {
+                values.push(constraint);
+            }
+        }
+        values.into_iter().any(|value| {
+            let at_subclass = self.value_at_subclass(value, sub, narrowed);
+            self.checker
+                .is_type_assignable_to_exported(at_subclass, member)
+        })
+    }
+
+    /// The type `value`, of the members of the class whose declared type is
+    /// `class`, as it is in a member run on an instance of the subclass
+    /// whose declared type is `sub`: each type parameter of the class
+    /// instantiated as the argument the subclass's `extends` chain gives it
+    /// there (`instance_of_class`), in the subclass's own type parameters.
+    /// `value` where the chain gives none.
+    fn value_at_subclass(
+        &mut self,
+        value: crate::prelude::TypeId,
+        sub: crate::prelude::TypeId,
+        class: crate::prelude::TypeId,
+    ) -> crate::prelude::TypeId {
+        let Some(through) = self.instance_of_class(sub, class) else {
+            return value;
+        };
+        let Some(parameters) = self
+            .checker
+            .ty(class)
+            .data
+            .as_interface_type()
+            .map(|interface| interface.type_parameters().to_vec())
+        else {
+            return value;
+        };
+        let arguments = self.checker.type_arguments_of(through).to_vec();
+        // (A class of no type parameters has nothing to map; an instance of
+        // the chain has an argument for each, a defence.)
+        if parameters.is_empty() || parameters.len() > arguments.len() {
+            return value;
+        }
+        let arguments = arguments
+            .get(..parameters.len())
+            .unwrap_or_default()
+            .to_vec();
+        let mapper = self.checker.new_type_mapper(&parameters, &arguments);
+        self.checker.instantiate_type(value, mapper)
     }
 
     /// The write of the held value to the own property of the held

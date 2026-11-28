@@ -28,6 +28,13 @@
 //! property on its view, the rest's own property by name on the value held
 //! at an object type of the member alone, as JavaScript defines it.
 //!
+//! A `delete` takes them too (`deletes`, I-430): each subclass's optional
+//! property removed on its view, the rest's own property on the object
+//! view, as JavaScript removes the own property of whatever object `this`
+//! is. A key of one literal type that is no literal (`this[K]`,
+//! `this[key("z")]`, I-434) names the member as its name does, run once
+//! after `this` is held, as JavaScript evaluates it.
+//!
 //! The receiver may be `this` in parentheses or after commas (`(log +=
 //! "x", this).z`, I-380): the held receiver evaluates the commas' left
 //! operands first, as JavaScript does.
@@ -80,6 +87,8 @@ pub(super) enum ThisUse {
     Call,
     /// The target of a write (`class_writes`).
     Write,
+    /// The operand of a `delete` (`deletes`, I-430).
+    Delete,
 }
 
 impl<'l> Lowerer<'l, '_> {
@@ -99,32 +108,13 @@ impl<'l> Lowerer<'l, '_> {
         name: &str,
         used: ThisUse,
     ) -> Step<Option<Vec<Group<'l>>>> {
+        let Some((class, declared)) = self.narrowed_this_lacking(left, name)? else {
+            return Ok(None);
+        };
         let Some(this) = this_through_commas(self.ast, left) else {
+            // A defence: the receiver is `this`.
             return Ok(None);
         };
-        let Some(instance) = self.this_narrowed_to_no_subclass(this)? else {
-            return Ok(None);
-        };
-        let Type::ClassRef { mangled, .. } = instance.peel() else {
-            return Ok(None);
-        };
-        let Some((class, _)) = self.library.type_by_mangled(mangled) else {
-            return Ok(None);
-        };
-        let Some(declared) = self.script_class_type(class) else {
-            return Ok(None);
-        };
-        // A member the class has (its own, a base's, `Object`'s): its
-        // route's (`receivers`' `receives_own_class_member`, the value's
-        // interface).
-        let apparent = self.checker.get_apparent_type_exported(declared);
-        if !self
-            .checker
-            .get_property_of_type_exported(apparent, name)
-            .is_nil()
-        {
-            return Ok(None);
-        }
         // TypeScript's type of the access before the flow walk narrows it
         // (the guard's, `unknown` of `"z" in this`): a narrowing after it
         // (a write, a `typeof` test) holds of the value every group reads,
@@ -197,6 +187,52 @@ impl<'l> Lowerer<'l, '_> {
         Ok(Some(self.in_test_order(groups)))
     }
 
+    /// The class (its entry and its declared type) whose `this`, the
+    /// receiver `left` (in parentheses or after commas), is narrowed to
+    /// what is no subclass of it, where the class does not have the member
+    /// `name` (its own, a base's, `Object`'s: those are their route's,
+    /// `receivers`' `receives_own_class_member`, the value's interface):
+    /// the receivers [`Self::narrowed_this_groups`] takes. `None` for any
+    /// other receiver or member.
+    fn narrowed_this_lacking(
+        &mut self,
+        left: Node,
+        name: &str,
+    ) -> Step<Option<(&'l submilli_front_end::TypeSymbol, TypeId)>> {
+        let Some(this) = this_through_commas(self.ast, left) else {
+            return Ok(None);
+        };
+        let Some(instance) = self.this_narrowed_to_no_subclass(this)? else {
+            return Ok(None);
+        };
+        let Type::ClassRef { mangled, .. } = instance.peel() else {
+            return Ok(None);
+        };
+        let Some((class, _)) = self.library.type_by_mangled(mangled) else {
+            return Ok(None);
+        };
+        let Some(declared) = self.script_class_type(class) else {
+            return Ok(None);
+        };
+        let apparent = self.checker.get_apparent_type_exported(declared);
+        if !self
+            .checker
+            .get_property_of_type_exported(apparent, name)
+            .is_nil()
+        {
+            return Ok(None);
+        }
+        Ok(Some((class, declared)))
+    }
+
+    /// Whether the receiver `left` is a narrowed `this` whose member
+    /// `name` its class does not have ([`Self::narrowed_this_lacking`]):
+    /// a call of it by a key of one literal type is the member's call
+    /// (`calls`' `names_member_by_key_name`, I-434).
+    pub(super) fn is_narrowed_this_lacking(&mut self, left: Node, name: &str) -> bool {
+        matches!(self.narrowed_this_lacking(left, name), Ok(Some(_)))
+    }
+
     /// The instance of the generic subclass `subclass` (whose declared
     /// type is `sub`) that declares the member `name` of a narrowed `this`
     /// of the class whose declared type is `class` a group views its values
@@ -220,7 +256,9 @@ impl<'l> Lowerer<'l, '_> {
             // parameters.
             return Err(self.refuse_kind(access));
         };
-        if used == ThisUse::Write {
+        // (A write's value is checked by `class_writes`; a `delete` reads
+        // and writes none.)
+        if matches!(used, ThisUse::Write | ThisUse::Delete) {
             return Ok(view);
         }
         let member = self.group_member_checker_type(access, &[view], name)?;
@@ -369,8 +407,9 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The name of the member the access `node` names (or the callee of
     /// the call `node`, a dispatch's site, through the `!`s, the
-    /// `satisfies` and the casts whose call is the member's, `own_calls`):
-    /// its name, or its literal key's text.
+    /// `satisfies` and the casts whose call is the member's, `own_calls`;
+    /// or the operand of the `delete` `node`, `deletes`, I-430): its name,
+    /// or its key's (a literal's text, or the name of one literal type).
     fn own_property_name(&mut self, node: Node) -> Option<String> {
         // (A name of a key of several names, which its call's branch reads,
         // `keyed_calls`.)
@@ -381,14 +420,18 @@ impl<'l> Lowerer<'l, '_> {
         let node = match node.kind(ast) {
             SyntaxKind::CallExpression => self
                 .member_under_wrappers(node.expression(ast), super::own_calls::Assertions::Through),
+            SyntaxKind::DeleteExpression => {
+                super::expressions::skip_parentheses(ast, node.expression(ast))
+            }
             _ => node,
         };
         match node.kind(ast) {
             SyntaxKind::PropertyAccessExpression => {
                 Some(crate::sources::text_of(node.name(ast).text(ast)))
             }
-            // By a literal key: the name of the property it names (a
-            // number's, `this[0]`, its property name, the checker's).
+            // By a key: the name of the property it names (a number's,
+            // `this[0]`, its property name, the checker's; a key of one
+            // literal type's, I-434).
             SyntaxKind::ElementAccessExpression => {
                 let symbol = self.expression_facts(node).and_then(|facts| facts.symbol)?;
                 Some(crate::sources::text_of(

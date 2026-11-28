@@ -383,6 +383,12 @@ pub(super) struct Lowerer<'l, 'a> {
     /// class's, and a member's result of the `this` type is read at the
     /// type its call's receiver gives it (`inheritance`).
     pub(super) class_this_types: FxHashMap<TypeId, TypeId>,
+    /// The `this` of an instance's member in a branch no value reaches
+    /// (`receivers`' `ThisNarrowing::Unreached`, I-431, I-433), by its
+    /// node: the checker's type of the class's instance or of the part of
+    /// the narrowing it is viewed as, which [`Self::expression_facts`]
+    /// gives it (`note_unreached_this`).
+    pub(super) unreached_this: FxHashMap<Node, super::receivers::UnreachedThis>,
     /// The declarations of the static methods of the script's classes that
     /// a write names (`C.sm = f`), found by one walk of the script the
     /// first time a class is built (`static_shadows`): each is held in a
@@ -841,6 +847,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             class_context: None,
             in_constructor: false,
             class_this_types: FxHashMap::default(),
+            unreached_this: FxHashMap::default(),
             written_static_methods: None,
             script_subclasses: FxHashMap::default(),
             static_methods_reading_this: FxHashMap::default(),
@@ -2180,6 +2187,11 @@ impl Lowerer<'_, '_> {
         // A class's `this` type is the class (`classes`).
         if let Some(class) = self.class_this_types.get(&facts.ty) {
             facts.ty = *class;
+        }
+        // A `this` in a branch no value reaches is of the instance it is
+        // viewed as (`receivers`, I-431).
+        if let Some(viewed) = self.unreached_this.get(&node) {
+            facts.ty = viewed.ty();
         }
         if let Some(class) = facts
             .declared

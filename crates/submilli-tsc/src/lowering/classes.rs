@@ -1298,6 +1298,9 @@ impl Lowerer<'_, '_> {
                 in_static: is_static,
                 running: None,
             });
+            if !is_static {
+                self.note_unreached_this(member);
+            }
             let built = self.lower_class_member(
                 script_type,
                 member,

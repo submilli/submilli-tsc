@@ -812,7 +812,7 @@ impl Lowerer<'_, '_> {
                     "a call of `{text}` through a cast that passes arguments past its parameters, of values that have it as a method and values that hold it in a property, by a spread, a `?.` or a `!`, or a property optional or of no one function type"
                 );
                 let note = format!(
-                    "JavaScript passes every argument to the function each value has; the lowering calls each property's function through the cast's signature where every property holds one function type and the call passes its arguments plainly, and not yet these (owner INT-086, I-446); pass only the arguments `{text}` takes"
+                    "JavaScript passes every argument to the function each value has; the lowering calls each property's function through the cast's signature where every property holds one function type and the call passes its arguments plainly, and not yet these (owner INT-087, I-446); pass only the arguments `{text}` takes"
                 );
                 return Some(self.refuse_with_note(node, &construct, note));
             }
@@ -875,7 +875,7 @@ enum CastCall {
     /// others, called past its parameters by a spread, under a `?.` or a
     /// `!`, or held by a property optional or of no one function type,
     /// which the field's view through the cast does not take
-    /// ([`Lowerer::fields_viewed_at_cast`]): refused, owner INT-086 (I-446).
+    /// ([`Lowerer::fields_viewed_at_cast`]): refused, owner INT-087 (I-446).
     Mixed { access: Node },
     /// The member's type is not assignable to the cast's: a cast checked at
     /// run time (O-40), of a function type (row `cast-targets`).

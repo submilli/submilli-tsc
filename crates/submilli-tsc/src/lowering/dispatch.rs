@@ -1268,7 +1268,7 @@ impl<'l> Lowerer<'l, '_> {
             // have as a method and others not, which `own_calls` reads as
             // the property's value for the script's classes (I-375): a
             // package's class beside them, whose prototype no run of the
-            // parity crate reaches (owner INT-086).
+            // parity crate reaches (owner INT-087).
             if self.is_called(node) {
                 return Err(self.refuse_package_method_called(node));
             }
@@ -1464,13 +1464,13 @@ impl<'l> Lowerer<'l, '_> {
     /// which `own_calls` (and `keyed_calls` by a key's names) reads as the
     /// property's value for the script's classes (I-375): a package's
     /// class beside them, whose prototype no run of the parity crate
-    /// reaches (I-437, owner INT-086).
+    /// reaches (I-437, owner INT-087).
     pub(super) fn refuse_package_method_called(&mut self, node: Node) -> super::script::Stop {
         let text = self.source_text(node);
         let construct = format!(
             "the method `{text}` of a value whose classes do not all have it as a method, called through `?.` or `!`"
         );
-        let note = "JavaScript reads the property off whatever object the value is and calls it; the lowering reads it so for the script's classes, not yet for a package's class beside other values (owner INT-086); call the method on a value of one class, or test the class first (`instanceof`)".to_string();
+        let note = "JavaScript reads the property off whatever object the value is and calls it; the lowering reads it so for the script's classes, not yet for a package's class beside other values (owner INT-087); call the method on a value of one class, or test the class first (`instanceof`)".to_string();
         self.refuse_with_note(node, &construct, note)
     }
 

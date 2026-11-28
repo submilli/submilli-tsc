@@ -113,9 +113,12 @@ impl<'l> Lowerer<'l, '_> {
                 return self.call_narrowed_this(node, callee, groups);
             }
         }
-        // By a literal key too (`this["go"]()`), as by name.
+        // By a literal key too (`this["go"]()`), as by name; by a key of one
+        // literal type that is no literal (`this[K]()`, I-434), run after
+        // `this` is held (`held_key`; a keyed call's route holds it too,
+        // `lower_keyed_member_call`).
         if callee.kind(ast) == SyntaxKind::ElementAccessExpression
-            && let Some((name, None)) = self.member_key(callee)?
+            && let Some((name, key)) = self.member_key(callee)?
             && let Some(groups) = self.narrowed_this_groups(
                 callee,
                 left,
@@ -123,7 +126,17 @@ impl<'l> Lowerer<'l, '_> {
                 super::narrowed_this::ThisUse::Call,
             )?
         {
-            return self.call_narrowed_this(node, callee, groups);
+            let Some(key) = key else {
+                return self.call_narrowed_this(node, callee, groups);
+            };
+            self.held_key(left, key);
+            let call = self.call_narrowed_this(node, callee, groups);
+            // A call that held no receiver would skip the key: a defence.
+            let left_behind = self.drop_held_key();
+            return match call {
+                Ok(_) if left_behind => Err(self.refuse_kind(key)),
+                call => call,
+            };
         }
         let member = self.expression_facts(callee).and_then(|facts| facts.symbol);
         let Some(member) = member else {
@@ -316,6 +329,9 @@ impl<'l> Lowerer<'l, '_> {
                 || self.is_class_method(callee)
                 || self.groups_call_methods(callee)
                 || self.groups_call_class_methods(callee)))
+            // (A member of a narrowed `this` its class does not have, which
+            // its groups call, `narrowed_this`, I-434.)
+            || self.is_narrowed_this_lacking(left, &name)
             // (A method some values have and a field others hold, which the
             // dispatch holds by its name, I-211; of classes too, I-375.)
             || self.groups_call_methods_and_fields(callee)

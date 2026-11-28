@@ -6652,38 +6652,6 @@ INT-030.
   parameter's base constraint where the member's type there is TypeScript's
   type of the access, or refuse it by its construct with an owner.
 
-## I-430 — A `delete` of a narrowed `this`'s member its class does not declare is refused
-
-- Program (found by INT-075's behavior review, round 1, 2026-11-27):
-  `class C { isZ(): this is { z?: number } { return true; } t(): string {
-  if (this.isZ()) { delete this.z; return String(this.z); } return "no"; }
-  } class D extends C { z?: number = 4; }`.
-- TypeScript: accepts it. JavaScript: removes the own property of whatever
-  object `this` is (`undefined` read after it, for a `D` and a `C`).
-- Ours: refused, "`this` of the class `C` narrowed": the `delete` route
-  (`DeleteField`, INT-035) takes no narrowed `this`'s groups, where INT-075
-  (D-499) reads, calls and writes by them.
-- Owner: INT-086 (D-506; INT-085 before) (the dispatch by class's remaining forms): `DeleteField`
-  on each subclass's view and on the rest's object view.
-
-## I-431 — A member of a `this` narrowed twice, to an unrelated class and another, is refused
-
-- Program (found by INT-075's rust review, round 1, 2026-11-27): `class
-  Other { a = 1; } class Third { t = 2; } class C { c = 3; m(): unknown {
-  if (this instanceof Other) { if (this instanceof Third) { return this.a +
-  this.t + this.c; } return this.a; } return "no"; } }`, and `this
-  instanceof D` then `this instanceof Other` of a subclass `D`.
-- TypeScript: accepts it (`this & Other & Third`). JavaScript: the branches
-  are never taken: `"no"`.
-- Ours: refused with I-373's text ("… reads as `undefined`"): INT-075 (D-499)
-  views a `this` narrowed to one unrelated class as its instance
-  (`ThisNarrowing::Unrelated`); an intersection with one, viewed so, is an
-  internal failure (a cast the validator takes as no view through a bound),
-  so it stays refused.
-- Owner: INT-086 (D-506; INT-085 before) (the dispatch by class's remaining forms): the
-  intersection's view of a branch no value reaches, or a refusal naming the
-  construct.
-
 ## I-432 — `new this(…)` of a subclass whose constructor has an optional parameter before a rest
 
 - Program (found by INT-075's rust review, round 1, 2026-11-27; the base
@@ -6699,51 +6667,6 @@ INT-030.
 - Owner: INT-078 (the rows of `static-this-construct`, O-160): bind the
   arguments to the subclass's optional parameter and rest as JavaScript
   does, or refuse the form by its construct.
-
-## I-433 — Members of a `this` narrowed to an unrelated class in a pattern, or to a generic one, are refused
-
-- Programs (found by INT-075's behavior review, round 2, 2026-11-27):
-  `class Other { k = 1; } class C { j = 5; t(): number { if (this instanceof
-  Other) { const { j } = this; return j; } return 7; } }`; and `class
-  Other<T> { k: T[] = []; }` with `if (this instanceof Other) { return
-  this.k.length + this.j; }`.
-- TypeScript: accepts them (`this & Other` has `j`; `this & Other<any>`).
-  JavaScript: the branches are never taken: `7`.
-- Ours: "the read of `j` in a pattern, of a value of the type `Other`" (the
-  pattern reads the narrowed `this` as the other class's part alone,
-  `receivers`' `narrowed_this_part`), and "this compiler cannot lower the
-  type `this & Other<any>`" (an `instanceof` of a generic class gives `any`
-  arguments): INT-075 (D-499) views a `this` narrowed to an unrelated class
-  of no type parameters as its instance, its class's own member on the
-  instance, but a pattern takes the one part.
-- Owner: INT-086 (D-506; INT-085 before) (the dispatch by class's remaining forms, with I-431).
-
-## I-434 — A narrowed `this`'s member by a key of one literal type that is no literal is refused
-
-- Program (found by INT-075's behavior review, round 2, 2026-11-27): `class
-  C { t(): string { if ("z" in this) { return String(this[key("z")]); }
-  return "no"; } } class D extends C { z = 3; }` with a `key<T extends
-  string>(k: T): T`, and `const K = "z"; … this[K]`.
-- TypeScript: accepts them. JavaScript: `"3"`, the key's effect run.
-- Ours: "`this` of the class `C` narrowed": INT-075 (D-499) reads, calls
-  and writes a narrowed `this`'s member by its name or a literal key; a key
-  of a literal type needs the key held and run first (as `keyed`'s
-  `holding_key` does for a class's member).
-- Owner: INT-086 (D-506; INT-085 before) (keys of literal types on a narrowed `this`, beside the keys of several names INT-085 lowered, D-507).
-
-## I-435 — A write into a generic subclass's member through a type parameter its `extends` names twice is refused
-
-- Program (found by INT-075's rust review, round 2, 2026-11-27): `class C<T,
-  U> { w(v: U): string { if ("z" in this) { this.z = v; return
-  String(this.z); } return "no"; } } class E<V> extends C<V, V> { z: V;
-  constructor(v: V) { super(); this.z = v; } }`.
-- TypeScript: accepts it. JavaScript: `"2"` for `new E(1).w(2)`; for every
-  `E`, `T` and `U` are both `V`, so the value fits.
-- Ours: refused under row `narrowed-this-member-write`: the write's value is
-  compared at the subclass's instance as the class's type parameters map
-  it (`subclass_at_class_parameters`), which maps `V` to the first, `T`.
-- Owner: INT-086 (D-506; INT-085 before): compare at each position a type parameter is named at
-  (sound: they are all one), or record the form.
 
 ## I-436 — A plain call of a member ending a chain in parentheses, of no `!`, adds a refusal beside TS2722
 
@@ -6782,7 +6705,7 @@ INT-030.
   implementation there (a script over a package of values is loaded and
   not run, `callers.rs`), so its object view's read is unverified, and the
   call keeps the refusal.
-- Owner: INT-086 (D-506; INT-085 before) (dispatched calls of class values): the same read for a
+- Owner: INT-087 (D-510; INT-086, INT-085 before) (dispatched calls of class values): the same read for a
   package's class, with a run that reaches one.
 
 ## I-438 — A call of a member ending a chain in parentheses under `!` that the chain goes on after is refused
@@ -6797,7 +6720,7 @@ INT-030.
   (`chains`' `parenthesized_member_chain` asserting at the chain's end,
   D-502 (3)); where a later step follows, the inner chain is its own and
   the call reads the member as a value.
-- Owner: INT-086 (D-506; INT-085 before): the asserted link at any step, the `!`'s throw in the
+- Owner: INT-087 (D-510; INT-086, INT-085 before): the asserted link at any step, the `!`'s throw in the
   branch of the inner chain's last tested value, `undefined` in the later
   ones.
 
@@ -6814,7 +6737,7 @@ INT-030.
   the receiver; the plain call `(c.m as (() => number))()` is refused as
   "a cast to `() => number`" (row `cast-targets`, O-40), the right
   refusal.
-- Owner: INT-086 (D-506; INT-085 before) (calls of class values through casts; INT-085 lowered a union's mixed member through a cast, D-507): the
+- Owner: INT-087 (D-510; INT-086, INT-085 before) (calls of class values through casts; INT-085 lowered a union's mixed member through a cast, D-507): the
   cast's refusal (or its lowering where the cast is proven) for each form.
 
 ## I-440 — A class's method called through a cast TypeScript rejects adds the lowering's refusal beside TS2352
@@ -6846,7 +6769,7 @@ INT-030.
   and call it with the receiver (`own_calls`' `Reading::Own`, which the
   back end reads own property first, then the prototype's method bound),
   for a plain call and through a cast.
-- Owner: INT-086 (calls of values whose objects read the member in two
+- Owner: INT-087 (D-510; INT-086 before) (calls of values whose objects read the member in two
   ways, beside I-437).
 
 ## I-442 — A built-in's member by a key of a type parameter of one name is refused with no construct
@@ -6954,7 +6877,7 @@ INT-030.
   bound by the cast's signature, the held function tested or asserted
   where the dispatch tests or asserts it, a union property viewed as its
   call's signature first.
-- Owner: INT-086 (calls of class values through casts, beside I-439).
+- Owner: INT-087 (D-510; INT-086 before) (calls of class values through casts, beside I-439).
 
 ## I-447 — A dispatched call with a tuple's spread into a method and a property's function of an optional parameter is refused with "the type `any`"
 
@@ -6968,3 +6891,118 @@ INT-030.
 - Fix: the spread's arguments bound for each group's member as a
   dispatched call holds them, or a refusal naming the construct.
 - Owner: INT-076 (the forms left of the full lowering).
+
+## I-448 — Members, keys and patterns of a `this` in a branch no value reaches that no one class reads, and a `delete` of a subclass's method or accessor
+
+- Programs (found by INT-086, 2026-11-28; the base refuses them too, two
+  with an internal failure): `class Other { a = 1; } class Third { a = "x";
+  t = 2; } class C { m(): unknown { if (this instanceof Other) { if (this
+  instanceof Third) { return this.a; } } return "no"; } }` (a member two
+  classes declare at types whose intersection, `never`, neither holds);
+  `this[k]` there of a `k: "a" | "t"`; `const { j, k } = this` of `this &
+  Other` (`j` the class's, `k` `Other`'s), and a pattern with a rest; and
+  `delete this.z` of a `this is { z?: number }` guard where a subclass `D`
+  declares `z()` or `get z()`; and a value of a `this` narrowed to several
+  classes, `take(this)` of a `take(o: Other)`, `const o: Other = this`,
+  `(this satisfies Other).a` (INT-086's review, round 1: the base lowered
+  the first two as the bare instance where an `Other` is, and failed
+  internally on the third).
+  Also (INT-086's reviews, round 2): `class Other { f(a: number): number }`
+  and `class Third { f(a: string): number }` with `this.f(3)` of `this &
+  Other & Third` (the base read it as an own property through the object
+  view and ran it; refused since INT-086, neither signature holding the
+  access's intersection); `class Other { x: number | string } class Third {
+  x: number }` with `const n: number = this.x` (viewed as `Third`, then
+  refused as "the member `this.x` of an instance of a class", no owner);
+  and forms that test any object of a `this` of several classes, `"a" in
+  this`, `typeof this === "object"`, `(this as object) instanceof X`
+  (refused as a value of no class's place; `instanceof`'s operand lowers);
+  a value whose place the intersection fits and no one class does,
+  `both(this)` of a `both(o: { a: number; c: number })` under `this
+  instanceof Other` (refused; the base passed an `Other`, which has no
+  `c`); and, under a cast, `{ k: this as C }` keeps the cast route's tree of
+  the part (`Narrowed` to `Other` cast to `C`, the base's, a branch never
+  run; INT-086's behavior fix check).
+- TypeScript: accepts them. JavaScript: the branches are never taken; the
+  `delete` removes no own property (the prototype's member stays) and
+  gives `true`.
+- Ours: STC0025 "the member `this.a` of `this` narrowed in a branch no
+  value reaches, which neither its class nor one class it is narrowed to
+  has at the access's type", "… by a key that names no one member", "a
+  pattern of `this` narrowed in a branch no value reaches, whose names no
+  one class has", "`this` narrowed in a branch no value reaches, read as a
+  value where no one class it may be an instance of is taken", "the
+  `delete` of `this.z` of
+  `this` narrowed, which the class `D` declares as a method or an
+  accessor": INT-086 (D-511, D-512) views
+  each use of such a `this` as one class's instance (`receivers`'
+  `note_unreached_this`) and removes an optional property alone.
+- Fix: a view of the intersection's parts for each name a pattern reads
+  (or a key names), a value viewed as the part its place takes (the
+  checker's parameter or declared type), and the `delete`'s branch of such
+  a subclass `true`
+  where the instance has no own property of the name (an own property a
+  write gave it, CD-022 (2), removed).
+- Owner: INT-076 (the forms left of the full lowering).
+
+## I-449 — A generic class's member or value TypeScript types by `any` type arguments, of a `this` in a branch no value reaches, is refused where its place takes the `any`
+
+- Program (found by INT-086, 2026-11-28; the base refuses it as "the type
+  `this & Other<any>`"): `class Other<T> { k: T[] = []; get(): T |
+  undefined { return this.k[0]; } } class C { t(): unknown { if (this
+  instanceof Other) { return this.get(); } return 7; } }`; and, of a `class
+  Other<T extends string> { a!: T; k: T[] = [] }`, `const n: number =
+  this.a`, `String(this.a)`, `this.a = 5`, `const { k } = this` (INT-086's
+  reviews, round 1); a call on a member read at the constraints,
+  `this.k.indexOf("x")`, `this.k.join(",")` (whose arguments TypeScript may
+  type `any`, `indexOf(5)`), a write of its member, `this.k.length = 0`,
+  `this` itself as a value, `take(this)` of a `take(b: { k: number[] })`,
+  `const b: Box<"q"> = this`, and a pattern of a member at another type,
+  `const { k }: { k: number[] } = this` (round 2).
+- TypeScript: accepts it (`instanceof` gives `Other<any>`, the call `any`).
+  JavaScript: the branch is never taken: `7`.
+- Ours: STC0025 "the type `any`" (or `any[]`), "the member `this.a` of
+  `this` narrowed to a generic class in a branch no value reaches, which
+  TypeScript types by `any` type arguments, used other than as a member's
+  receiver", "a pattern of `this` narrowed to a generic class …" or "`this`
+  narrowed to a generic class …, read as a value": INT-086 (D-511 to D-513)
+  views the part at its type parameters' constraints and reads a member
+  whose type there is not TypeScript's only by a plain read of its own
+  member (`this.k.length`), where no place takes the `any`; the base
+  refused each as "the type `this & Box<any>`".
+- Fix: the member viewed at the type its place takes (a parameter's, a
+  declared type's), or the call's signature at the view.
+- Owner: INT-076 (the forms left of the full lowering).
+
+## I-450 — A `this` narrowed by two guards to parts of no class, in a pattern or under `satisfies`, fails internally
+
+- Programs (found by INT-086's rust review, round 2; the base gives the
+  same): `class C { a = 1; m(): number { if ("y" in this && "q" in this) {
+  let a = 0; ({ a } = this); return a; } return 3; } }`; `const { a, y } =
+  this` there; `if ("y" in this && isI(this)) { const { a } = this; … }` of
+  an `isI(x: object): x is I`; and `(this satisfies C).a` there.
+- TypeScript: accepts them. JavaScript: `3` (the guards are false).
+- Ours: an internal failure, "the typed AST is invalid: a cast that is no
+  view of a held receiver" ("… no view through a bound" under
+  `satisfies`): the pattern reads the checker's intersection (`this &
+  Record<"y", unknown> & Record<"q", unknown>`), which the tree writes as no
+  class's instance, as INT-086 (D-512) views such a `this` as the instance
+  where it receives its class's own member alone
+  (`own_member_receiver_view`).
+- Fix: the pattern's names read off the instance where each is its
+  member, the others off the object parts' view (`Reading::Own`), and the
+  operand of `satisfies` as its receiver's.
+- Owner: INT-076 (the forms left of the full lowering).
+
+## I-451 — A field typed by its class's `this` read through `?.` fails internally
+
+- Program (found by INT-086's rust review, round 2; the base gives the
+  same): `class C { v = 1; p: this | undefined = undefined; m(): number {
+  return this.p?.v ?? 3; } }`, `new C().m()`.
+- TypeScript: accepts it. JavaScript: `3`.
+- Ours: an internal failure, "the typed AST is invalid: a cast that is no
+  view through a bound" (I-341, closed by INT-064, covered `this & {…}`).
+- Fix: the optional chain's view of `this | undefined` at the class's
+  instance, as `classes` reads a `this`-typed member elsewhere.
+- Owner: INT-076 (the forms left of the full lowering).
+

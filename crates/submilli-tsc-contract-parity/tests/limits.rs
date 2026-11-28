@@ -759,6 +759,39 @@ fn nested_generic_key_call(k: usize) -> String {
     )
 }
 
+/// A `delete` of a narrowed `this`'s member its class does not declare
+/// below `k` additions: the dispatch over the subclass's view and the
+/// rest's own view, each a `DeleteField` (INT-086, I-430).
+fn nested_narrowed_this_delete(k: usize) -> String {
+    format!(
+        "// result: 1\nclass C {{\n  isZ(): this is {{ z?: number }} {{\n    return true;\n  }}\n  t(): number {{\n    if (this.isZ()) {{\n      return {}(delete this.z ? 1 : 0){};\n    }}\n    return 0;\n  }}\n}}\nclass D extends C {{\n  z?: number = 4;\n}}\nfunction main(): number {{\n  return new D().t();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A member of a `this` narrowed twice in a branch no value reaches below
+/// `k` additions: `this` narrowed to the class that has it (INT-086,
+/// I-431).
+fn nested_unreached_this_read(k: usize) -> String {
+    format!(
+        "// result: 7\nclass Other {{\n  a = 1;\n}}\nclass Third {{\n  t = 2;\n}}\nclass C {{\n  m(): number {{\n    if (this instanceof Other && this instanceof Third) {{\n      return {}this.a{};\n    }}\n    return 7;\n  }}\n}}\nfunction main(): number {{\n  return new C().m();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A narrowed `this`'s member by a key of one literal type below `k`
+/// additions: the key run after the held `this`, the read by the value's
+/// class (INT-086, I-434).
+fn nested_narrowed_this_key_read(k: usize) -> String {
+    format!(
+        "// result: 3\nconst K = \"z\";\nclass C {{\n  isZ(): this is {{ z?: number }} {{\n    return true;\n  }}\n  t(): number {{\n    if (this.isZ()) {{\n      return {}(this[K] ?? 0){};\n    }}\n    return 0;\n  }}\n}}\nclass D extends C {{\n  z?: number = 3;\n}}\nfunction main(): number {{\n  return new D().t();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
 /// A limit: its name, a script of size `k`, the largest size within it, and
 /// what one size more gives.
 type Limit<'a> = (&'a str, fn(usize) -> String, usize, &'a str);
@@ -2618,7 +2651,7 @@ fn a_switch_is_within_the_contracts_height_and_runs_at_it() {
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 130] = [
+    let limits: [Limit<'_>; 133] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -3357,6 +3390,24 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             "typed height, a call by a key of a type parameter",
             nested_generic_key_call,
             1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a narrowed this's member deleted",
+            nested_narrowed_this_delete,
+            1013,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a member of this in a branch no value reaches",
+            nested_unreached_this_read,
+            1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a narrowed this's member by a key",
+            nested_narrowed_this_key_read,
+            1013,
             TYPED_HEIGHT,
         ),
     ];

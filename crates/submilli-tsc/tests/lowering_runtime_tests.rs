@@ -2186,7 +2186,7 @@ fn a_packages_class_method_by_a_key_beside_other_values_through_question_dot_is_
     // A call by a key of several names (`keyed_calls`, INT-085, D-507)
     // reads a name as its property's value through `?.` or `!` by
     // `own_calls`' rule, but not a package's class's method: I-437's
-    // refusal, owned by INT-086.
+    // refusal, owned by INT-087.
     for call in ["u[k]?.() ?? 9", "u[k]!()"] {
         let source = format!(
             "{IMPORT}type B = {{ m?: () => number; n?: () => number }};\nfunction f(u: kit.Tooled | B, k: \"m\" | \"n\"): number {{\n  return {call};\n}}\n"
@@ -2198,7 +2198,7 @@ fn a_packages_class_method_by_a_key_beside_other_values_through_question_dot_is_
             "this compiler cannot lower the method `u[k]` of a value whose classes do not all have it as a method, called through `?.` or `!` to the runtime's typed AST yet"
         );
         assert!(
-            diagnostics[0].notes[0].1.contains("(owner INT-086)"),
+            diagnostics[0].notes[0].1.contains("(owner INT-087)"),
             "{diagnostics:#?}"
         );
     }
@@ -2214,7 +2214,7 @@ fn a_packages_class_method_by_a_key_beside_other_values_through_question_dot_is_
 fn a_packages_class_method_beside_other_values_through_question_dot_is_refused_with_its_owner() {
     // `own_calls` reads the property of the script's classes (I-375); a
     // package's class, whose prototype no parity run reaches, keeps the
-    // refusal, owned by INT-086 (I-437).
+    // refusal, owned by INT-087 (I-437).
     let source = format!(
         "{IMPORT}type B = {{ m?: () => number }};\nfunction f(u: kit.Tooled | B): number {{\n  return u.m?.() ?? 9;\n}}\n"
     );
@@ -2225,7 +2225,7 @@ fn a_packages_class_method_beside_other_values_through_question_dot_is_refused_w
         "this compiler cannot lower the method `u.m` of a value whose classes do not all have it as a method, called through `?.` or `!` to the runtime's typed AST yet"
     );
     assert!(
-        diagnostics[0].notes[0].1.contains("(owner INT-086)"),
+        diagnostics[0].notes[0].1.contains("(owner INT-087)"),
         "{diagnostics:#?}"
     );
     // Its plain call is the dispatch by class (the guard's other edge).

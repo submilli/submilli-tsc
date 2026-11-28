@@ -148,6 +148,8 @@ const NAMED: &[(&str, &[&str])] = &[
             "744_narrowed_this_own_call_throws.ts",
             "745_narrowed_this_more_forms.ts",
             "747_union_member_property_calls.ts",
+            "763_narrowed_this_delete.ts",
+            "765_narrowed_this_literal_keys.ts",
         ],
     ),
     // (Its read after `delete o["a"]` is converted by `String(…)`, which

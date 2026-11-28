@@ -252,9 +252,11 @@ impl<'l> Lowerer<'l, '_> {
         // A member of a `this` narrowed to no subclass that its class does
         // not declare, by a literal key (`this["z"]`, `this[0]`), as by name
         // (`narrowed_this`, INT-065), before the routes of a type
-        // parameter's elements take `this` (INT-075's review, round 1).
+        // parameter's elements take `this` (INT-075's review, round 1); by
+        // a key of one literal type that is no literal too (`this[K]`,
+        // `this[key("z")]`, I-434), run after `this` is held.
         if super::narrowed_this::is_this_through_commas(self.ast, node.expression(self.ast))
-            && let Some((name, None)) = self.member_key(node)?
+            && let Some((name, key)) = self.member_key(node)?
         {
             let left = node.expression(self.ast);
             if let Some(groups) = self.narrowed_this_groups(
@@ -263,7 +265,9 @@ impl<'l> Lowerer<'l, '_> {
                 &name.name,
                 super::narrowed_this::ThisUse::Read,
             )? {
-                return self.read_narrowed_this(node, left, name, groups);
+                return self.holding_key(left, key, |lowerer| {
+                    lowerer.read_narrowed_this(node, left, name, groups)
+                });
             }
         }
         // An element of a class or of its instance by a key of several
