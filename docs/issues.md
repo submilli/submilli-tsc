@@ -6205,7 +6205,7 @@ INT-030.
   T) => T) | (<T>(x: T) => T[])`", with a note naming CD-033 and INT-092:
   the contract's `InstantiateFunction` converts a value of one generic
   function type, and no run-time test tells the members apart.
-- Owner: INT-092, once the operator decides CD-033 (D-529; INT-089
+- Owner: EXT-001 (CD-033 rejected for now, D-537; INT-077 moves the refusal's owner from INT-092). Before: INT-092, once the operator decides CD-033 (D-529; INT-089
   before).
 
 ## I-417 — A tagged template's object at a rest member of an element that holds `raw` is refused
