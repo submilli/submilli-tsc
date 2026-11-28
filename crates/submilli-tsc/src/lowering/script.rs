@@ -30,7 +30,8 @@ use super::validate::Externals;
 use crate::ast::Ast;
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::prelude::{
-    Checker, ExpressionFacts, Node, NodeFlags, SymbolId, SyntaxKind, TypeId, is_declaration,
+    Checker, ExpressionFacts, Node, NodeFlags, SymbolId, SyntaxKind, TypeFlags, TypeId,
+    is_declaration,
 };
 use crate::scanner_util::{get_token_pos_of_node, is_white_space_like};
 use crate::sources::{Files, text_of};
@@ -426,7 +427,9 @@ pub(super) struct Lowerer<'l, 'a> {
     /// The declaration of the script whose entry is being built.
     pub(super) building: Option<SymbolId>,
     /// The aliases of the script that failures met while the current
-    /// declaration is built were left to (`leave_to_alias`). A
+    /// declaration is built were left to (`leave_to_alias`), and the
+    /// interfaces an inherited member's failure was left to
+    /// (`unbuilt_base_declaring`, I-206). A
     /// lowering that failed after one was left is not kept: whose failure
     /// it is depends on what is being built.
     pub(super) left_to_aliases: Vec<SymbolId>,
@@ -699,8 +702,11 @@ impl Lowerer<'_, '_> {
     /// [`report_in_left_out_function`](Self::report_in_left_out_function).
     fn report_in_header(&mut self, declaration: Node) -> Step<()> {
         let ast = self.ast;
-        if !self.header_is_lowerable(declaration) {
+        if !self.header_but_modifiers_is_lowerable(declaration) {
             return self.report_unlowered(declaration, &super::kind_phrase(declaration.kind(ast)));
+        }
+        if !self.only_exported(declaration) {
+            return self.report_once(declaration, |lowerer| lowerer.refuse_modifiers(declaration));
         }
         if self.is_documented(declaration)? {
             return self.report_unlowered(declaration, "a documentation comment");
@@ -1167,11 +1173,21 @@ impl Lowerer<'_, '_> {
     /// `*` is a defence: a generator does not check without the iterator
     /// types the prelude lacks.)
     fn header_is_lowerable(&self, declaration: Node) -> bool {
+        self.only_exported(declaration) && self.header_but_modifiers_is_lowerable(declaration)
+    }
+
+    /// [`Self::header_is_lowerable`] but for its modifiers, which are
+    /// refused apart (`refuse_modifiers`) once the rest of the header is
+    /// lowerable.
+    fn header_but_modifiers_is_lowerable(&self, declaration: Node) -> bool {
         let ast = self.ast;
         // A defence: a function declaration has a name at the top level.
+        // (One of no body is `declare`'s, a modifier refused apart.)
+        let ambient = declaration
+            .modifier_flags(ast)
+            .intersects(crate::prelude::ModifierFlags::AMBIENT);
         declaration.name(ast).is_some()
-            && declaration.body(ast).is_some()
-            && self.only_exported(declaration)
+            && (declaration.body(ast).is_some() || ambient)
             && declaration.asterisk_token(ast).is_nil()
             && declaration
                 .type_parameters(ast)
@@ -1240,8 +1256,11 @@ impl Lowerer<'_, '_> {
             return Err(self.redeclared(name, first));
         }
         self.refuse_default_export_of(declaration)?;
-        if !self.header_is_lowerable(declaration) {
+        if !self.header_but_modifiers_is_lowerable(declaration) {
             return Err(self.refuse_syntax_kind(declaration));
+        }
+        if !self.only_exported(declaration) {
+            return Err(self.refuse_modifiers(declaration));
         }
         self.refuse_documented(declaration)?;
         match self.refused_function_types.get(&symbol).copied() {
@@ -1347,7 +1366,7 @@ impl Lowerer<'_, '_> {
         let list = statement.declaration_list(ast);
         let kind = binding_kind(ast, list).ok_or_else(|| self.refuse_syntax_kind(statement))?;
         if !self.only_exported(statement) {
-            return Err(self.refuse_syntax_kind(statement));
+            return Err(self.refuse_modifiers(statement));
         }
         self.refuse_documented(statement)?;
         // All or nothing: the statement's globals reach the tree once every
@@ -2413,6 +2432,24 @@ impl Lowerer<'_, '_> {
         Ok(self.covering.starts_at_within(span))
     }
 
+    /// The refusal of the statement `node` for a modifier but `export`
+    /// alone at the top level (`exports::only_exported`), by its kind:
+    /// covered by an error reported at one of its modifiers (a gate's
+    /// STC0032 at `declare` after `export`, I-383), which is the modifier
+    /// it is refused for; else as [`Self::refuse_syntax_kind`].
+    pub(super) fn refuse_modifiers(&mut self, node: Node) -> Stop {
+        if self.covering.has_errors() {
+            for modifier in node.modifiers(self.ast).nodes(self.ast).iter() {
+                match self.node_span(modifier) {
+                    Ok(span) if self.covering.is_at(span) => return Stop::Covered,
+                    Ok(_) => {}
+                    Err(failure) => return Stop::Failed(failure),
+                }
+            }
+        }
+        self.refuse_syntax_kind(node)
+    }
+
     /// The contract's span of `node`, from its first token to its end.
     fn node_span(&self, node: Node) -> Result<Span, CompilerFailure> {
         self.files
@@ -2484,11 +2521,23 @@ impl Lowerer<'_, '_> {
     /// the refusal (one at an operand, or an operand of the error type, is
     /// what the operator's refusal reads; one at an argument the call
     /// rejects is a call that matched no signature, a placeholder before).
+    ///
+    /// Beside those, a read inside it of a name whose declaration holds an
+    /// error (`covering`'s tainted reads: a value of a type the error made,
+    /// I-200, I-264, I-366), outside the operands and arguments as an error
+    /// is, or inside an operand the checker typed `any`; such a declaration
+    /// or its name itself (what it declares is of that type); and an error
+    /// at an expression that only wraps `node` as a call's callee
+    /// (parentheses, a cast, `satisfies`, `!`), which is about the value
+    /// `node` gives the call (I-436, I-440).
     pub(super) fn is_covered(&self, node: Node) -> Result<bool, CompilerFailure> {
         if !self.covering.has_errors() {
             return Ok(false);
         }
         let span = self.node_span(node)?;
+        if self.is_reported_at_wrapper(node)? || self.covering.is_tainted_declaration(span) {
+            return Ok(true);
+        }
         let ast = self.ast;
         let operands: Vec<Node> = match node.kind(ast) {
             SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
@@ -2499,7 +2548,9 @@ impl Lowerer<'_, '_> {
             SyntaxKind::TaggedTemplateExpression => vec![node.template(ast)],
             SyntaxKind::BinaryExpression => vec![node.left(ast), node.right(ast)],
             SyntaxKind::PrefixUnaryExpression => vec![node.operand(ast)],
-            _ => return Ok(self.covering.is_within(span)),
+            _ => {
+                return Ok(self.covering.is_within(span) || self.covering.is_tainted_within(span));
+            }
         };
         let operator = !matches!(
             node.kind(ast),
@@ -2508,10 +2559,73 @@ impl Lowerer<'_, '_> {
                 | SyntaxKind::TaggedTemplateExpression
         );
         let mut holes = Vec::with_capacity(operands.len());
-        for operand in operands {
-            holes.push(self.node_span(operand)?);
+        for operand in &operands {
+            holes.push(self.node_span(*operand)?);
         }
-        Ok(self.covering.is_within_outside(span, &holes, operator))
+        if self.covering.is_within_outside(span, &holes, operator)
+            || self.covering.is_tainted_within_outside(span, &holes)
+        {
+            return Ok(true);
+        }
+        // An operand of `any` that holds such a read: the `any` the error
+        // made, which the operator's refusal reads (I-200).
+        if operator {
+            for (operand, hole) in operands.iter().zip(&holes) {
+                let any = self
+                    .expression_facts(crate::ast::skip_parentheses(ast, *operand))
+                    .is_some_and(|facts| {
+                        self.checker.ty(facts.ty).flags.intersects(TypeFlags::ANY)
+                    });
+                if any && self.covering.is_tainted_within(*hole) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether an error is reported at an expression that only wraps
+    /// `node` (parentheses, a cast `as` or `<T>`, `satisfies` or `!` whose
+    /// operand is the wrapped expression) where the outermost is a call's
+    /// callee: the call's error at its callee (TS2722, a callee that may be
+    /// `undefined`; TS2352, a cast of it TypeScript rejects) is about the
+    /// value `node` gives it, which the call reads (I-436, I-440). (Of a
+    /// value the program uses otherwise, `const f = (c.m as F)`, the
+    /// wrapper's error is not what refuses `node`: it stays refused once the
+    /// error is fixed.) Bounded by the source's size.
+    fn is_reported_at_wrapper(&self, node: Node) -> Result<bool, CompilerFailure> {
+        let ast = self.ast;
+        let mut wrappers = Vec::new();
+        let mut inner = node;
+        loop {
+            let outer = inner.parent(ast);
+            let wraps = matches!(
+                outer.kind(ast),
+                SyntaxKind::ParenthesizedExpression
+                    | SyntaxKind::AsExpression
+                    | SyntaxKind::TypeAssertionExpression
+                    | SyntaxKind::SatisfiesExpression
+                    | SyntaxKind::NonNullExpression
+            ) && outer.expression(ast) == inner;
+            if !wraps {
+                break;
+            }
+            wrappers.push(outer);
+            inner = outer;
+        }
+        let call = inner.parent(ast);
+        if wrappers.is_empty()
+            || call.kind(ast) != SyntaxKind::CallExpression
+            || call.expression(ast) != inner
+        {
+            return Ok(false);
+        }
+        for wrapper in wrappers {
+            if self.covering.is_at(self.node_span(wrapper)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The errors reported before the lowering.

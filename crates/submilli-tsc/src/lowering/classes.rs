@@ -207,6 +207,23 @@ impl Lowerer<'_, '_> {
     pub(super) fn build_class(&mut self, script_type: &ScriptType) -> Step<TypeSymbol> {
         let ast = self.ast;
         let declaration = script_type.declaration;
+        // Type parameters of one name twice (the pin's TS2300 at the
+        // second): the class's types name its type parameters by name, so
+        // its instance type has no lowering. Refused, which that error
+        // covers, and its uses are rooted at it (I-366).
+        let mut names = rustc_hash::FxHashSet::default();
+        let duplicated = declaration
+            .type_parameters(ast)
+            .iter()
+            .any(|parameter| !names.insert(crate::sources::text_of(parameter.name(ast).text(ast))));
+        if duplicated {
+            let construct = format!(
+                "the class `{}` of two type parameters of one name",
+                script_type.name()
+            );
+            let note = "TypeScript reports the second (TS2300), which covers this refusal; a suppression directive hides that error, which Submilli reports once PRF-002 builds row `suppression-directives` (the operator's O-10)".to_string();
+            return Err(self.refuse_with_note(declaration, &construct, note));
+        }
         let base = self.class_base(script_type)?;
         if let Some(base) = &base {
             self.refuse_redeclared_kinds(script_type, base)?;
@@ -323,9 +340,20 @@ impl Lowerer<'_, '_> {
                             implements.push(entry.mangled_name.clone());
                         }
                     }
-                    super::declared::TypeDeclaration::Script => {
+                    // A refused declaration of the script: its error is the
+                    // root.
+                    super::declared::TypeDeclaration::Script
+                        if self
+                            .library
+                            .script()
+                            .is_some_and(|script| script.of_symbol(symbol).is_some()) =>
+                    {
                         return Err(self.refused_elsewhere());
                     }
+                    // Any other type of the script (an alias's object type,
+                    // `implements T1` of a `type T1 = { x: string }`) is no
+                    // interface the class lists: TypeScript checks it
+                    // structurally, and JavaScript has nothing of it.
                     _ => {}
                 }
             }
@@ -1744,12 +1772,28 @@ impl Lowerer<'_, '_> {
     /// in JavaScript makes the `new` give that value instead of the
     /// instance: the contract's constructor gives its instance (INT-071).
     pub(super) fn refuse_constructor_return(&mut self, node: Node) -> Stop {
-        let class = self
-            .class_context
-            .as_ref()
-            .map(|context| context.declaration.name(self.ast))
+        let ast = self.ast;
+        // The class of the walk's context, or, in the search of a class left
+        // out (no context), the class the constructor is of.
+        let declaration = self.class_context.as_ref().map_or_else(
+            || {
+                let mut at = node;
+                while !at.is_nil()
+                    && !matches!(
+                        at.kind(ast),
+                        SyntaxKind::ClassDeclaration | SyntaxKind::ClassExpression
+                    )
+                {
+                    at = at.parent(ast);
+                }
+                at
+            },
+            |context| context.declaration,
+        );
+        let class = (!declaration.is_nil())
+            .then(|| declaration.name(ast))
             .filter(|name| name.is_some())
-            .map(|name| crate::sources::text_of(name.text(self.ast)))
+            .map(|name| crate::sources::text_of(name.text(ast)))
             .unwrap_or_default();
         let construct = format!("a `return` of a value in the constructor of the class `{class}`");
         self.refuse(node, &construct)

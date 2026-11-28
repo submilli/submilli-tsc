@@ -184,8 +184,26 @@ impl Lowerer<'_, '_> {
         if submilli_front_end::source::is_relative_specifier(&package) {
             return Err(self.refuse_syntax(statement, "an import of a relative module"));
         }
-        if load == Load::Loads && self.library.is_package(&package) {
-            self.typed_ast.imported_packages.insert(package);
+        if load == Load::Loads {
+            // A module no package of the compile is: the pin's TS2307, at
+            // the specifier, covers the refusal; under a suppression
+            // directive that hides it, the refusal is planned until PRF-002
+            // reports the hidden error (row `suppression-directives`, O-10;
+            // I-384).
+            if self.library.is_package(&package) {
+                self.typed_ast.imported_packages.insert(package);
+            } else if !self.library.is_prelude_import_noop(ast, statement) {
+                let construct = match statement.kind(ast) {
+                    SyntaxKind::ExportDeclaration => {
+                        format!("a re-export of the module `{package}` of no package")
+                    }
+                    _ => format!("an import of the module `{package}` of no package"),
+                };
+                let note = format!(
+                    "no package of the compile is `{package}`: TypeScript reports it (TS2307), and a suppression directive hides that error, which Submilli reports once PRF-002 builds row `suppression-directives` (the operator's O-10)"
+                );
+                return Err(self.refuse_with_note(statement, &construct, note));
+            }
         }
         Ok(())
     }

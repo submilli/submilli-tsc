@@ -139,7 +139,7 @@ fn a_global_scope_interface_method_or_a_generic_one_beside_others_keeps_its_refu
     // finds (INT-071's refusal: a run-time test of a value's interface), a
     // method some interface declares generic, whose call passes its type
     // arguments, which a read by name cannot, and a member of `Object`'s
-    // (I-453, owner INT-076).
+    // (I-453, owner INT-089).
     for (source, member) in [
         (
             "function f(u: Map<string, number> | { has: (k: string) => boolean }): boolean {\n  return u.has(\"a\");\n}\n",

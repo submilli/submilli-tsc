@@ -70,6 +70,7 @@ mod lowering;
 mod memory_fs;
 mod modules;
 mod namespace_rules;
+mod pattern_rules;
 pub mod prelude;
 mod sources;
 mod syntax_tree;

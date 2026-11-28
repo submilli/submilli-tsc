@@ -173,7 +173,8 @@ pub(crate) enum Unit {
 /// `scope`, for `package_name`, whose modules other than the root are
 /// `internal_modules` (a package's), with the lowering's own errors: the
 /// STC0025 errors of the constructs it cannot express. `reported` are the
-/// diagnostics of the checks before it: a program with an error is
+/// diagnostics of the checks before it, the first of which have the
+/// checker's codes, one each, in order: a program with an error is
 /// lowered too, and what an error covers adds no error of the lowering's
 /// (`covering`, INT-026). The tree is always whole and valid; it is fit to
 /// compile only when no diagnostic is an error.
@@ -191,7 +192,7 @@ pub(crate) fn lower(
     package_name: &str,
     internal_modules: &[&ModulePath],
     unit: Unit,
-    reported: &[Diagnostic],
+    (reported, codes): (&[Diagnostic], &[i32]),
 ) -> Result<(TypedAst, Vec<Diagnostic>), LoweringFailure> {
     match unit {
         Unit::Script => {
@@ -214,7 +215,7 @@ pub(crate) fn lower(
                     message: "lowering: a check of an expression never ended".to_string(),
                 }));
             }
-            let mut covering = covering::Covering::new(reported);
+            let mut covering = covering::Covering::with_codes(reported, codes);
             covering.add_recovered(checker, files, root)?;
             // The audit of the typed facts (D-230), which keeps something
             // to find with the checker's `test-support` only: every test
@@ -257,7 +258,7 @@ pub(crate) fn lower(
             Ok((typed_ast, refusals))
         }
         Unit::Package => {
-            let covering = covering::Covering::new(reported);
+            let covering = covering::Covering::with_codes(reported, codes);
             lower_package(
                 pool.program(),
                 files,

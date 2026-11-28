@@ -1403,7 +1403,8 @@ struct Refusal<'s> {
     /// Whether an error is its root: its own, or one before its
     /// component's, or that of an alias it was left to.
     rooted: bool,
-    /// The aliases of its component its failures were left to.
+    /// The aliases (and interfaces, an inherited member's, I-206) of its
+    /// component its failures were left to.
     left_to: Vec<SymbolId>,
     /// How many of its constructs were refused with no error of their own.
     rooted_elsewhere: usize,
@@ -1858,6 +1859,18 @@ impl Lowerer<'_, '_> {
     /// not take (a construct signature, an accessor) or of a computed name.
     fn report_in_left_out_type(&mut self, declaration: Node) -> Result<(), CompilerFailure> {
         let ast = self.ast;
+        // A class's members, as the search of its statement left out finds
+        // them (`class A<T, T>`, I-366).
+        if declaration.kind(ast) == SyntaxKind::ClassDeclaration {
+            return match self.report_unlowered_in_class_members(declaration) {
+                Ok(()) => Ok(()),
+                Err(Stop::Failed(failure)) => Err(failure),
+                // A defence: a report refuses nothing.
+                Err(Stop::Refused | Stop::Covered) => {
+                    Err(internal("the search of a class left out was refused"))
+                }
+            };
+        }
         if declaration.kind(ast) != SyntaxKind::InterfaceDeclaration {
             return Ok(());
         }
@@ -2438,9 +2451,14 @@ impl Lowerer<'_, '_> {
     /// interface's own type parameters), and the first clause, where its
     /// inherited members' failures are located. A class is no base CD-005
     /// holds: its members are inherited, and it is left out (INT-063,
-    /// D-420).
+    /// D-420). A base the checker does not resolve for the interface is
+    /// none either (`resolveBaseTypesOfInterface`): one that names the
+    /// interface itself, or an interface that extends it (TS2310, which a
+    /// suppression directive may hide, I-382).
     fn interface_bases(&mut self, script_type: &ScriptType) -> Step<(Vec<Type>, Option<Node>)> {
         let ast = self.ast;
+        let declared = self.checker.get_declared_type_of_symbol(script_type.symbol);
+        let resolved = self.checker.get_base_types_shared(declared);
         let mut extends = Vec::new();
         let mut seen: std::collections::BTreeSet<Type> = std::collections::BTreeSet::new();
         let mut first = None;
@@ -2454,6 +2472,9 @@ impl Lowerer<'_, '_> {
             first.get_or_insert(clause);
             for base in clause.types(ast).nodes(ast).iter() {
                 let base_type = self.checker.get_type_from_type_node(base);
+                if !resolved.contains(&self.checker.get_reduced_type(base_type)) {
+                    continue;
+                }
                 let lowered = self.lower_annotated_type_at(base_type, base, Some(base))?;
                 // A class is no base CD-005 holds (its row leaves it out,
                 // D-220): its members are the interface's, as every base's
@@ -2494,59 +2515,27 @@ impl Lowerer<'_, '_> {
             _ => FxHashSet::default(),
         };
         for symbol in symbols.iter().copied() {
-            let (name, flags) = {
-                let data = self.checker.sym(symbol);
-                (data.name, data.flags)
-            };
-            // A member keyed by a symbol is no member a program names
-            // (row `symbols`); the global scope's iteration protocol has
-            // them.
-            if name.is_internal() {
-                continue;
+            let mark = self.refusal_mark();
+            let inherited = self.inherit_member(
+                script_type,
+                (&interface_names, heritage),
+                symbol,
+                properties,
+                methods,
+            );
+            if let Err(Stop::Refused) = inherited
+                && let Some(base) = self.unbuilt_base_declaring(symbol)
+            {
+                // The base, of the component being built, declares the
+                // member as it is: its own build refuses it too, with its
+                // error, which is this one's root (I-206); where it does
+                // not, this interface is built again and reports its own
+                // (`declare_types`).
+                self.take_back_refusals(mark);
+                self.left_to_aliases.push(base);
+                return Err(self.refused_elsewhere());
             }
-            let name = text_of(self.ast.names.text(&name));
-            if properties.contains_key(&name) || methods.contains_key(&name) {
-                continue;
-            }
-            let member = self.checker.get_type_of_symbol(symbol);
-            let optional = flags.intersects(SymbolFlags::OPTIONAL);
-            if flags.intersects(SymbolFlags::METHOD) {
-                let without = self.checker.get_non_nullable_type(member);
-                let signatures = self
-                    .checker
-                    .get_signatures_of_type(without, SignatureKind::CALL);
-                let [signature] = *signatures else {
-                    let construct = format!(
-                        "the overloads of `{name}` that the interface `{}` inherits",
-                        script_type.name
-                    );
-                    return Err(self.refuse(heritage, &construct));
-                };
-                let member = format!("the method `{}`", super::members::shortened(&name));
-                let sig = self.inherited_method(
-                    script_type,
-                    &interface_names,
-                    heritage,
-                    (signature, &member),
-                    optional,
-                )?;
-                methods.insert(name, sig);
-            } else {
-                let ty = self.lower_annotated_type_at(member, heritage, None)?;
-                // An optional member's type is written without the
-                // `undefined` the checker adds.
-                let ty = if optional { without_undefined(ty) } else { ty };
-                properties.insert(
-                    name,
-                    PropertySig {
-                        ty,
-                        readonly: self.checker.is_readonly_symbol(symbol),
-                        optional,
-                        intrinsic: false,
-                        doc: None,
-                    },
-                );
-            }
+            inherited?;
         }
         // A construct signature is no member of the contract's interfaces
         // (row `construct-signatures`), inherited or own.
@@ -2586,6 +2575,108 @@ impl Lowerer<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// The member `symbol` that the interface `script_type` inherits (of
+    /// `interface_names`, its type parameters' names), added to
+    /// `properties` or `methods` (none where it is keyed by a symbol or is
+    /// one of its own); a failure is located at the `extends` clause
+    /// `heritage` ([`Self::inherit_members`]).
+    fn inherit_member(
+        &mut self,
+        script_type: &ScriptType,
+        (interface_names, heritage): (&FxHashSet<String>, Node),
+        symbol: SymbolId,
+        properties: &mut BTreeMap<String, PropertySig>,
+        methods: &mut BTreeMap<String, MethodSig>,
+    ) -> Step<()> {
+        let (name, flags) = {
+            let data = self.checker.sym(symbol);
+            (data.name, data.flags)
+        };
+        // A member keyed by a symbol is no member a program names
+        // (row `symbols`); the global scope's iteration protocol has
+        // them.
+        if name.is_internal() {
+            return Ok(());
+        }
+        let name = text_of(self.ast.names.text(&name));
+        if properties.contains_key(&name) || methods.contains_key(&name) {
+            return Ok(());
+        }
+        let member = self.checker.get_type_of_symbol(symbol);
+        let optional = flags.intersects(SymbolFlags::OPTIONAL);
+        if flags.intersects(SymbolFlags::METHOD) {
+            let without = self.checker.get_non_nullable_type(member);
+            let signatures = self
+                .checker
+                .get_signatures_of_type(without, SignatureKind::CALL);
+            let [signature] = *signatures else {
+                let construct = format!(
+                    "the overloads of `{name}` that the interface `{}` inherits",
+                    script_type.name
+                );
+                return Err(self.refuse(heritage, &construct));
+            };
+            let member = format!("the method `{}`", super::members::shortened(&name));
+            let sig = self.inherited_method(
+                script_type,
+                interface_names,
+                heritage,
+                (signature, &member),
+                optional,
+            )?;
+            methods.insert(name, sig);
+        } else {
+            let ty = self.lower_annotated_type_at(member, heritage, None)?;
+            // An optional member's type is written without the
+            // `undefined` the checker adds.
+            let ty = if optional { without_undefined(ty) } else { ty };
+            properties.insert(
+                name,
+                PropertySig {
+                    ty,
+                    readonly: self.checker.is_readonly_symbol(symbol),
+                    optional,
+                    intrinsic: false,
+                    doc: None,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// The interface of the script that declares the inherited member
+    /// `symbol` as it is (its own symbol, or one of the same type: no type
+    /// argument the extending interface applies changes it),
+    /// where that interface is of the component being built and is not
+    /// built yet: a failure of the member is left to it, as one to an
+    /// alias is (`leave_to_alias`). `None` otherwise, and while a
+    /// declaration is built again to report its own failures.
+    fn unbuilt_base_declaring(&mut self, symbol: SymbolId) -> Option<SymbolId> {
+        if !self.leave_to_aliases {
+            return None;
+        }
+        let ast = self.ast;
+        let declaration = self.checker.sym(symbol).declarations.first().copied()?;
+        // Its own symbol, or one the base's type arguments instantiate to
+        // the same type (a member that names none of its type parameters).
+        let own = self.checker.get_symbol_of_declaration(declaration);
+        if own != symbol
+            && self.checker.get_type_of_symbol(own) != self.checker.get_type_of_symbol(symbol)
+        {
+            return None;
+        }
+        let owner = declaration.parent(ast);
+        if owner.kind(ast) != SyntaxKind::InterfaceDeclaration {
+            return None;
+        }
+        let base = self.library.script()?.of_declaration(owner)?;
+        (base.kind() == DeclarationKind::Interface
+            && Some(base.symbol) != self.building
+            && base.built().is_none()
+            && !base.is_refused())
+        .then_some(base.symbol)
     }
 
     /// The method of the checker's `signature`, inherited by the interface

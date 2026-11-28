@@ -507,8 +507,9 @@ fn a_call_of_a_member_in_parentheses_of_no_bang_or_tested_keeps_its_route() {
         "type H = { at?: (i: number) => unknown };\nfunction t(x: { h: H } | undefined): unknown {\n  return x?.h.at!(1);\n}\nfunction u(x: { h: H } | undefined): unknown {\n  return (x?.h.at)?.(1);\n}\nfunction main(): number {\n  return 0;\n}\n",
     );
     assert_eq!(asserted_absent(&typed_ast), 0);
-    // (A plain call of no `!`, `(x?.h.at)(1)`, is the pin's TS2722, beside
-    // which the base's member route adds its own refusal: I-436, INT-076.)
+    // (A plain call of no `!`, `(x?.h.at)(1)`, is the pin's TS2722 alone,
+    // which covers the member route's refusal: I-436, INT-076,
+    // `lowering_error_roots`.)
 }
 
 #[test]

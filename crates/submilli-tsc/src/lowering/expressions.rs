@@ -670,7 +670,8 @@ impl Lowerer<'_, '_> {
     /// argument it rejects (TS2345, or the one argument too many of
     /// TS2554). An error at an argument or a callee the checker typed with
     /// its error type is that expression's own, and the call matched (the
-    /// error type is assignable to anything). The pin types such a call by
+    /// error type is assignable to anything); so is one of a code the
+    /// argument's own check reports (a grammar error, I-251). The pin types such a call by
     /// a candidate it picks for the failure
     /// (`getCandidateForOverloadFailure`); also at its type arguments. (Arguments too many, which the
     /// pin reports across them, are a call of another arity: the
@@ -693,7 +694,7 @@ impl Lowerer<'_, '_> {
         let arguments = self.call_arguments(node);
         for argument in &arguments {
             let at = argument.node();
-            if self.is_reported_at(at)? && !self.is_error_typed(at) {
+            if self.is_elaborable_at(at)? && !self.is_error_typed(at) {
                 return Ok(true);
             }
         }
@@ -704,8 +705,8 @@ impl Lowerer<'_, '_> {
         // such an error makes the call one that matched no signature, its
         // closures searched for their syntax alone: fail-safe, any error
         // within an argument that is not of an expression of the error
-        // type (D-343; an error of an argument's own so reads as a failure,
-        // which costs only the lowering's diagnostics in the call, I-251).
+        // type nor of a code only the argument's own check reports (D-343,
+        // I-251: TS1117, TS18004, TS2352).
         let closure = arguments.iter().any(|argument| {
             argument.written().is_some_and(|written| {
                 crate::ast::is_function_expression_or_arrow_function(
@@ -743,7 +744,8 @@ impl Lowerer<'_, '_> {
     /// a literal's property name, an element, a literal itself, a
     /// conditional's branch, an arrow function's result): fail-safe, at
     /// any node of the argument the checker did not type with its error
-    /// type (an unresolved name is an error of its own), but in a call or
+    /// type (an unresolved name is an error of its own), of a code no
+    /// argument's own check reports ([`Self::is_elaborable_at`]), but in a call or
     /// `new` it holds, whose errors are its own. The walk enters only the
     /// nodes an error lies within, each once.
     fn is_elaborated_into(&self, argument: Node) -> Step<bool> {
@@ -753,7 +755,7 @@ impl Lowerer<'_, '_> {
             if !self.covering().is_within(self.span(part)?) {
                 continue;
             }
-            if self.is_reported_at(part)? && !self.is_error_typed(part) {
+            if self.is_elaborable_at(part)? && !self.is_error_typed(part) {
                 return Ok(true);
             }
             let nested_call = part != argument
@@ -772,6 +774,14 @@ impl Lowerer<'_, '_> {
             });
         }
         Ok(false)
+    }
+
+    /// Whether an error is reported at exactly `node` of a code no
+    /// argument's own check reports (`covering`'s `is_own_error_code`: a
+    /// grammar error, a shorthand of no value, a cast's conversion), which
+    /// may be the pin's report of a failed argument (I-251).
+    fn is_elaborable_at(&self, node: Node) -> Step<bool> {
+        Ok(self.covering().has_errors() && self.covering().is_elaborable_at(self.span(node)?))
     }
 
     /// Whether an error is reported at exactly `node`.

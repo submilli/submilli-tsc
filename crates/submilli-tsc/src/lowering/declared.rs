@@ -175,6 +175,12 @@ impl<'l> Library<'l> {
         self.scope.submilli_scope().packages.contains(name)
     }
 
+    /// Whether the import `declaration` is a forgiven import of prelude
+    /// namespaces (row `prelude-import-noop`, O-110), which loads nothing.
+    pub(super) fn is_prelude_import_noop(&self, ast: &crate::ast::Ast, declaration: Node) -> bool {
+        crate::checker::is_prelude_import_noop(ast, declaration, self.scope.submilli_scope())
+    }
+
     /// The type of the global scope whose mangled name is `mangled`, with
     /// its package: for a reference that a type of the tree holds (the
     /// contract names a type by its mangled name). The index is built

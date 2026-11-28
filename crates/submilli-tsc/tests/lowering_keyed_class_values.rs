@@ -397,7 +397,7 @@ fn a_type_parameters_value_of_a_bound_of_classes_is_read_by_the_keys_name() {
         )
     );
     assert!(
-        diagnostics[0].notes[0].1.contains("owner INT-076, I-443"),
+        diagnostics[0].notes[0].1.contains("owner INT-089, I-443"),
         "{diagnostics:#?}"
     );
 }

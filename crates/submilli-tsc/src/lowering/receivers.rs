@@ -1325,6 +1325,22 @@ impl<'l> Lowerer<'l, '_> {
         {
             return Ok(());
         }
+        // A member's `this` of a top-level class, met outside the walk of
+        // its bodies: the search of the class's statement, left out as an
+        // error covers it (INT-076), whose error is the root.
+        let ast = self.ast;
+        let container = crate::ast::get_this_container(ast, node, false, false);
+        let class = if container.is_nil() {
+            Node::NIL
+        } else {
+            container.parent(ast)
+        };
+        if !class.is_nil()
+            && class.kind(ast) == SyntaxKind::ClassDeclaration
+            && class.parent(ast) == self.root
+        {
+            return Ok(());
+        }
         self.report_once(node, |lowerer| match lowerer.lower_this(node) {
             Err(stop) => stop,
             // A defence: a `this` the walk lowers is reported above.

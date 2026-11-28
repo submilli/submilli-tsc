@@ -866,7 +866,7 @@ impl Lowerer<'_, '_> {
                 self.recorded_text(inner)
             );
             let note = if null {
-                "an instantiation expression is lowered of a value of one generic call signature, or one that may be `undefined`; of one that may be `null` or `void`, whose value JavaScript gives as it is, it is not built yet (owner INT-076, I-414)"
+                "an instantiation expression is lowered of a value of one generic call signature, or one that may be `undefined`; of one that may be `null` or `void`, whose value JavaScript gives as it is, it is not built yet (owner INT-089, I-414)"
             } else if inner_ty.is_some_and(|ty| {
                 let present = self.checker.get_non_nullable_type(ty);
                 matches!(
@@ -874,9 +874,9 @@ impl Lowerer<'_, '_> {
                     crate::prelude::TypeData::Union(_)
                 )
             }) {
-                "an instantiation expression is lowered of a value of one generic call signature; of a union of generic function types, each member instantiated, it is not built yet (owner INT-076, I-414)"
+                "an instantiation expression is lowered of a value of one generic call signature; of a union of generic function types, each member instantiated, it is not built yet (owner INT-089, I-414)"
             } else if parameter {
-                "an instantiation expression is lowered of a value of one generic call signature; of a value of a type parameter whose bound is one it is not built yet (owner INT-076, I-414)"
+                "an instantiation expression is lowered of a value of one generic call signature; of a value of a type parameter whose bound is one it is not built yet (owner INT-089, I-414)"
             } else {
                 "an instantiation expression is lowered of a value of one generic call signature, a function's or a class's; a host's constructor is a class's value (row `class-values`, EXT-001)"
             };

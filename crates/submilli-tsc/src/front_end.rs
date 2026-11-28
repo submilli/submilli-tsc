@@ -155,6 +155,12 @@ pub fn check(
                 .cloned()
                 .collect();
             let mut projected = files.project_all(&reported)?;
+            // The checker's code of each of its diagnostics, which come
+            // first (the lowering tells an argument's own errors apart).
+            let codes: Vec<i32> = reported
+                .iter()
+                .map(|diagnostic| diagnostic.code())
+                .collect();
             if !syntax_errors {
                 // The check is over: the questions after it keep its records
                 // (D-392).
@@ -183,7 +189,7 @@ pub fn check(
                     package_name,
                     internal_modules,
                     unit,
-                    &projected,
+                    (&projected, &codes),
                 ) {
                     Ok((typed_ast, lowered)) => {
                         projected.extend(lowered);
@@ -208,8 +214,9 @@ pub fn check(
 /// syntactic diagnostic): the STC0027 errors, the import checks
 /// (`modules`), the Submilli rules of imports and scripts (`bindings`),
 /// of generic function values (`generic_conversions`), of the class
-/// forms TypeScript types unsoundly (`class_rules`) and of the writes to a
-/// built-in namespace (`namespace_rules`), in that order. The
+/// forms TypeScript types unsoundly (`class_rules`), of the writes to a
+/// built-in namespace (`namespace_rules`) and of a pattern's circular
+/// reads (`pattern_rules`), in that order. The
 /// detectors of the run-time causes ask them too (`causes`, test-support).
 pub(crate) fn submilli_checks(
     program: &Program,
@@ -240,6 +247,7 @@ pub(crate) fn submilli_checks(
     diagnostics.extend(crate::generic_conversions::check(program, pool, files)?);
     diagnostics.extend(crate::class_rules::check(program, pool, files)?);
     diagnostics.extend(crate::namespace_rules::check(program, pool, files)?);
+    diagnostics.extend(crate::pattern_rules::check(program, pool, files)?);
     Ok(diagnostics)
 }
 

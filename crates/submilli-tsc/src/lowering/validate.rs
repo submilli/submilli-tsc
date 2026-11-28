@@ -282,6 +282,7 @@ pub(super) fn validate(
         return Err(invalid("two globals or two functions share a mangled name"));
     }
     exports_are_held(typed_ast, &globals, &functions)?;
+    interfaces_extend_no_cycle(typed_ast)?;
     let generic_rest = typed_ast
         .functions
         .iter()
@@ -568,6 +569,61 @@ fn exports_are_held(
             return Err(invalid(
                 "an export's target is no declaration of the tree of its kind, or its public name no name of the tree's package",
             ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether no interface of the tree extends itself, through the tree's
+/// interfaces its `extends` names (I-382: the back end's walk of the
+/// bases would not end). Iterative, each interface visited once.
+fn interfaces_extend_no_cycle(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
+    let package = typed_ast.package_name.as_str();
+    let bases: BTreeMap<MangledName, Vec<&MangledName>> = typed_ast
+        .types
+        .iter()
+        .filter_map(|declaration| match declaration {
+            TypedTypeDecl::Interface(interface) => Some((
+                declared_name(package, declaration),
+                interface
+                    .extends
+                    .iter()
+                    .filter_map(|base| match base {
+                        Type::InterfaceRef { mangled, .. } => Some(mangled),
+                        _ => None,
+                    })
+                    .collect(),
+            )),
+            _ => None,
+        })
+        .collect();
+    // Of each interface: absent, on the walk's path (`false`), or done.
+    let mut state: BTreeMap<&MangledName, bool> = BTreeMap::new();
+    for start in bases.keys() {
+        if state.contains_key(start) {
+            continue;
+        }
+        state.insert(start, false);
+        let mut path: Vec<(&MangledName, usize)> = vec![(start, 0)];
+        while let Some((current, next)) = path.last_mut() {
+            let base = bases.get(*current).and_then(|of| of.get(*next)).copied();
+            *next = next.saturating_add(1);
+            let Some(base) = base else {
+                state.insert(*current, true);
+                path.pop();
+                continue;
+            };
+            let Some((base, _)) = bases.get_key_value(base) else {
+                continue;
+            };
+            match state.get(base) {
+                Some(false) => return Err(invalid("an interface extends itself")),
+                Some(true) => {}
+                None => {
+                    state.insert(base, false);
+                    path.push((base, 0));
+                }
+            }
         }
     }
     Ok(())

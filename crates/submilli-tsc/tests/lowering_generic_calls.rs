@@ -1279,14 +1279,12 @@ fn an_inherited_predicate_outside_the_subset_is_refused_at_the_heritage_by_its_c
         assert_eq!(located(source), [], "{source}");
     }
     // One of a parameter that asserts a type the subset lacks: the type,
-    // where the base's method writes it and at the heritage.
+    // where the base's method writes it, the one root of the interface
+    // that inherits it (I-206, INT-076).
     let source = "interface Base {\n  isSym(x: unknown): x is symbol;\n  other(x: unknown): x is Derived;\n}\ninterface Derived extends Base {\n  n: number;\n}\n";
     assert_eq!(
         located(source),
-        [
-            ("x is symbol".to_string(), not_lowered("the type `symbol`")),
-            ("extends Base".to_string(), not_lowered("the type `symbol`")),
-        ]
+        [("x is symbol".to_string(), not_lowered("the type `symbol`"))]
     );
 }
 

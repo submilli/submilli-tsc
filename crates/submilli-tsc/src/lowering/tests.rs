@@ -15269,3 +15269,43 @@ fn a_call_around_a_held_call_at_its_span_is_in_its_function() {
     assert!(!typed_ast.authored_arguments.is_empty());
     assert_eq!(defect_with(&typed_ast, &externals), "valid");
 }
+
+#[test]
+fn an_interface_that_extends_itself_is_a_defect() {
+    // I-382: the tree writes the bases the checker resolves, none that
+    // reaches back; the validator rejects a chain of the tree's interfaces
+    // that does not end, of one interface or through another.
+    const BASES: &str = "interface A { a: number }\ninterface B extends A { b: number }\nfunction f(x: B): number { return x.a + x.b; }";
+    let reference = |text: &str| Type::InterfaceRef {
+        mangled: name(text),
+        package: submilli_front_end::Package("main".to_string()),
+        name: text.to_string(),
+        args: Vec::new(),
+    };
+    fn interface_named<'t>(t: &'t mut TypedAst, text: &str) -> &'t mut Vec<Type> {
+        t.types
+            .iter_mut()
+            .find_map(|declaration| match declaration {
+                submilli_front_end::typed_ast::TypedTypeDecl::Interface(interface)
+                    if interface.name.name == text =>
+                {
+                    Some(&mut interface.extends)
+                }
+                _ => None,
+            })
+            .unwrap()
+    }
+    assert_eq!(
+        defect_after(BASES, |t| interface_named(t, "A").push(reference("A"))),
+        "an interface extends itself"
+    );
+    assert_eq!(
+        defect_after(BASES, |t| interface_named(t, "A").push(reference("B"))),
+        "an interface extends itself"
+    );
+    // A base of the global scope, or one named twice, is no cycle.
+    assert_eq!(
+        defect_after(BASES, |t| interface_named(t, "B").push(reference("A"))),
+        "valid"
+    );
+}

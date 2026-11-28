@@ -793,10 +793,11 @@ fn a_modifier_but_export_alone_at_the_top_level_is_refused() {
             "// @ts-ignore\nexport async function f() {\n  return 1;\n}\nfunction main(): number {\n  return 1;\n}\n",
             not_lowered("a `FunctionDeclaration`"),
         ),
-        // A top-level variable: `declare` beside `export` (STC0032 beside).
+        // A top-level variable: `declare` beside `export`, STC0032 at the
+        // modifier the statement is refused for, its root (I-383).
         (
             "export declare const dx: number;\nfunction main(): number {\n  return 1;\n}\n",
-            not_lowered("a `VariableStatement`"),
+            "`declare` is not allowed in a script".to_string(),
         ),
         // `export` on a type declared in a block (TS1184 hidden).
         (
@@ -1010,13 +1011,15 @@ fn the_covered_search_refuses_a_modifier_but_export_alone_at_the_top_level() {
             &not_lowered("a `VariableStatement`"),
         ]
     );
-    // A top-level statement an error covers, of `declare` beside `export`.
+    // A top-level statement an error covers, of `declare` beside `export`:
+    // STC0032 at the modifier is the statement's root (I-383).
     let source = "// @ts-ignore\nexport declare let { a } =\n  nope;\nfunction main(): number {\n  return 1;\n}\n";
     let diagnostics = refused(source);
     let found = messages(&diagnostics);
     assert!(found.contains(&"Cannot find name 'nope'."), "{found:?}");
     assert!(
-        found.contains(&not_lowered("a `VariableStatement`").as_str()),
+        found.contains(&"`declare` is not allowed in a script")
+            && !found.contains(&not_lowered("a `VariableStatement`").as_str()),
         "{found:?}"
     );
     // `export` alone there: the error alone (`an_exported_pattern_covered_by_an_error_is_the_error_alone`).

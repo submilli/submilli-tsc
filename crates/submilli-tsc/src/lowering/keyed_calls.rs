@@ -338,7 +338,7 @@ impl<'l> Lowerer<'l, '_> {
                     "a call of `{text}` by a key of several names, of a type parameter's value whose bound holds several classes"
                 );
                 let note = format!(
-                    "JavaScript calls the member of the key's name of whatever object the value is; the lowering calls each name's member by the value's class, and a type parameter's value is not yet viewed as each class of its bound (owner INT-076, I-443): call it on a `const` of the bound's type that holds `{left}`",
+                    "JavaScript calls the member of the key's name of whatever object the value is; the lowering calls each name's member by the value's class, and a type parameter's value is not yet viewed as each class of its bound (owner INT-089, I-443): call it on a `const` of the bound's type that holds `{left}`",
                     left = self.source_text(callee.expression(self.ast)),
                 );
                 return Err(self.refuse_with_note(node, &construct, note));

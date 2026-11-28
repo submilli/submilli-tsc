@@ -76,7 +76,10 @@ class forms TypeScript types otherwise than JavaScript runs them
 `accessor-half-redefinition`, `static-method-value-this` and `this-spread`,
 O-152 to O-158, with the readings of those forms the lowering shares) and
 a write to a built-in namespace's member (`namespace_rules`, INT-054,
-D-433: STC0038 for row `builtin-namespace-write`, O-151), projects the
+D-433: STC0038 for row `builtin-namespace-write`, O-151) and a pattern's
+read TypeScript types `any` while its type is circular (`pattern_rules`,
+INT-076: STC0039 for row `circular-pattern-read`, O-171, with the reading
+the lowering shares), projects the
 pin's
 diagnostics onto the contract's `Diagnostic` with the caller's file ids
 (D-096), and lowers the checked program (`lowering`). A
@@ -361,7 +364,9 @@ statements wait for INT-007. A program with errors is lowered too
 (`covering`, INT-026, D-235): what an error covers is a placeholder or
 refused with no error of its own, so the lowering adds no diagnostic to
 the check's, and a construct refused for its syntax alone is reported
-beside them. The tree is tested on its own (D-167): the
+beside them. An error covers what holds it, a read of a name whose
+declaration holds it (or holds such a read, INT-076), and what an
+expression that only wraps the construct is reported at. The tree is tested on its own (D-167): the
 parity crate hands it to upstream's back end (`capture`, `desugar`,
 `codegen`) and runs the module, which must give the result each script
 states; it is not compared with what upstream's front end would build.
@@ -502,7 +507,7 @@ module (`get_target_of_alias_declaration`, `check_import_declaration`).
 The hook table of `docs/divergences.md` lists them; PRF-000 places the
 rest. A `strict` row's diagnostics come after the check, from the facade
 (`unavailable`, `modules`, `bindings`, `generic_conversions`,
-`class_rules`, `namespace_rules`).
+`class_rules`, `namespace_rules`, `pattern_rules`).
 
 The crate-private `typechecker::infer::infer_with_transitive_for_owner_checked`
 is upstream's owner-aware script inference: the owner sees its own
@@ -591,7 +596,7 @@ directory `crates/<package>` with its own `src/lib.rs`, from the bottom:
 | `submilli-tsc-binder` | The binder (`binder`) and its flags | core, syntax |
 | `submilli-tsc-program` | `Program` and its loader (`frontend::compiler`), module resolution (`frontend::module`, `frontend::packagejson`), module specifiers (`modulespecifiers`), the Go `Program` methods and the bind of a program (`program`) | core, syntax, binder |
 | `submilli-tsc-checker` | The checker with type display (`checker`), `evaluator`, `pseudochecker`, the checker's flags, and the checker pool with the diagnostics pipeline (`program`) | core, syntax, binder, program |
-| `submilli-tsc` | The facade: the API (`compile`'s `TscFrontEnd`, the engine's `FrontEnd`, and below it `typechecker::infer` and `SyntaxTree`, over the contract's types; behind them `front_end`, `sources` (the caller's sources and the diagnostic projection), `modules` (module resolution and the import checks), `bindings` (the rules of imports and scripts), `generic_conversions` (the rule of row `generic-value-conversions`), `class_rules` (the rules of the class forms of O-152 to O-158), `namespace_rules` (the rule of row `builtin-namespace-write`, O-151), `call_like` (a call's, a `new`'s or a tagged template's callee and written arguments, which the lowering, the rule and the detectors read alike, INT-045), `lowering`, `memory_fs` and `compile_thread`), the per-program boundary (`boundary`), the command line, its diagnostic writer, and the modules of the crates below at the paths they had before the split | all of the above, and `submilli-front-end` |
+| `submilli-tsc` | The facade: the API (`compile`'s `TscFrontEnd`, the engine's `FrontEnd`, and below it `typechecker::infer` and `SyntaxTree`, over the contract's types; behind them `front_end`, `sources` (the caller's sources and the diagnostic projection), `modules` (module resolution and the import checks), `bindings` (the rules of imports and scripts), `generic_conversions` (the rule of row `generic-value-conversions`), `class_rules` (the rules of the class forms of O-152 to O-158), `namespace_rules` (the rule of row `builtin-namespace-write`, O-151), `pattern_rules` (the rule of row `circular-pattern-read`, O-171), `call_like` (a call's, a `new`'s or a tagged template's callee and written arguments, which the lowering, the rule and the detectors read alike, INT-045), `lowering`, `memory_fs` and `compile_thread`), the per-program boundary (`boundary`), the command line, its diagnostic writer, and the modules of the crates below at the paths they had before the split | all of the above, and `submilli-front-end` |
 | `submilli-tsc-conformance` | The dev harness: the baseline writers (`baseline`) and the `baselines`, `soak`, `multi_program` and `program_drop` tests; nothing of it ships | `submilli-tsc` |
 | `submilli-tsc-contract-parity` | The parity harness (D-094, D-224), its own Cargo workspace, excluded from this one: the engine compiling through `TscFrontEnd` (its Submilli rules and back end on every run test, with the ledger of upstream defects), the lowering's limits, the runtime declarations the facade embeds, and the facade beside the engine where both decide the same thing; nothing of it ships | `submilli-tsc` (tests), upstream's `submilli-engine` and `submilli-front-end` at the pin |
 

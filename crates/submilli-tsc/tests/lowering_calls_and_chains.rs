@@ -593,7 +593,7 @@ fn a_call_of_an_instantiation_expression_of_a_value_calls_it_at_its_type_argumen
         not_lowered("an instantiation expression of a value of type `(<T>(x: T) => T) | null`")
     );
     assert!(
-        found[0].notes[0].1.contains("owner INT-076, I-414"),
+        found[0].notes[0].1.contains("owner INT-089, I-414"),
         "{found:#?}"
     );
     // (Review rounds 1 and 2.) So too of one that may be `void`, of a type
@@ -610,7 +610,7 @@ fn a_call_of_an_instantiation_expression_of_a_value_calls_it_at_its_type_argumen
         let found = diagnostics(&source);
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
         assert!(
-            found[0].notes[0].1.contains("owner INT-076, I-414"),
+            found[0].notes[0].1.contains("owner INT-089, I-414"),
             "{source}\n{found:#?}"
         );
     }
@@ -745,8 +745,9 @@ fn a_default_read_of_an_earlier_name_its_check_found_circular_is_the_plain_read(
     assert_eq!(read.ty, Type::String);
     assert!(type_arguments(&typed_ast).contains(&args("call", &["unknown"])));
     // Where TypeScript's `any` lets the value reach a place of another type
-    // (`id<{ k: number }>(s)`, `id<number>(s)`), the read is refused (row
-    // `circular-pattern-read`, `Proposed`; owner INT-076).
+    // (`id<{ k: number }>(s)`, `id<number>(s)`), the read is rejected (row
+    // `circular-pattern-read`, the operator's O-171: STC0039, the rule
+    // after the check, INT-076), whose error covers the lowering's refusal.
     for call in ["id<{ k: number }>(s).k", "id<number>(s)"] {
         let source = format!(
             "function id<T>(x: T): T {{\n  return x;\n}}\nfunction main(): unknown {{\n  const [s, t = {call}] = id([\"x\"]);\n  return t;\n}}\n"
@@ -755,13 +756,13 @@ fn a_default_read_of_an_earlier_name_its_check_found_circular_is_the_plain_read(
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
         assert_eq!(
             found[0].message,
-            not_lowered(
-                "a read of `s` that TypeScript types `any`, its type circular where the read is checked"
-            )
+            "`s` is read in a default of its own pattern, where TypeScript types it `any` while its type is circular, and the value reaches a place of another type"
         );
         assert!(
-            found[0].notes[0].1.contains("row `circular-pattern-read`")
-                && found[0].notes[0].1.contains("owner INT-076"),
+            found[0]
+                .help
+                .iter()
+                .any(|help| help.contains("annotate the pattern")),
             "{found:#?}"
         );
     }

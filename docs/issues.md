@@ -2369,7 +2369,7 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Observed in `submilli` mode: TS2339; the pin with `lib` es2022 accepts
   both (the members are `Object`'s, which a primitive's apparent type
   reaches through its interface's base).
-- Owner: INT-076 (D-446; INT-025 before) (the prelude's global scope against the pin's `lib`),
+- Owner: INT-089 (D-517; INT-076 before) (D-446; INT-025 before) (the prelude's global scope against the pin's `lib`),
   which decides whether the prelude's primitive interfaces declare
   `Object`'s members or the checker reads them through `Object`.
 
@@ -2926,30 +2926,6 @@ INT-030.
   source but ends). Owner: HRD-002 (a memo of the outer type parameters
   by enclosing function, if the measurement there calls for it).
 
-## I-200 — A value typed through an implicit `any` adds a lowering error beside the checker's
-
-- Programs (found by INT-021's behavior review, round 2, 2026-11-18;
-  each has the pin's TS7006, "Parameter 'x' implicitly has an 'any'
-  type", and nothing else in TypeScript):
-  `const f = function (x) { return x; }; const o = { f };` (ours adds
-  "the type `{ f: (x: any) => any; }`"); `const o = { f: (x) => x };
-  o.f(1);` (adds "a `PropertyAccessExpression`"); `const f = (x) => x;
-  t = t + f(1);` (adds "the operator `+` on `number` and `any`").
-- Cause: the closure is a placeholder (INT-026), and the variable that
-  holds it is typed `Error`; a type the checker derived from it
-  (`(x: any) => any`, `any`) is refused where it is written, as an
-  authored `any` is. Its help says the program cannot be compiled "even
-  once the program's errors are fixed", which is false here.
-- Fixed in INT-021: a call of the variable itself (`add(1, 2)`), which
-  the error covers. The other forms need the type's origin: a type that
-  holds an `any` the checker gave for an error is covered by that error.
-- Another form (found by INT-073, 2026-11-26): a default of a nested
-  pattern that reads an earlier name of it, `const [[s], t = id(s)] =
-  id([["x"]])`, has the pin's TS7022 for `s` and `t`'s default, and ours
-  adds "the type `any`" beside it.
-- Owner: INT-076 (D-446; INT-025 before) (the close of the lowering: its audit of the refusals
-  beside errors).
-
 ## I-201 — A time-bound test of wall clock fails under load
 
 - Test: `crates/submilli-tsc/tests/lowering_global_scope.rs`,
@@ -3127,34 +3103,6 @@ INT-030.
   moves `needs_box` to the pin's rule with a program that decides it, or
   closes this as harmless.
 
-## I-206 — An interface that inherits a refused method of a base that names it reports a second error
-
-- Program: `interface Tree { isLeaf(): this is Leaf } interface Leaf
-  extends Tree { value: number }` (found by INT-036's review, round 1,
-  2026-11-18): two STC0025 errors, "a `MethodSignature`" at `isLeaf` and
-  "the predicate of `this` of the method `isLeaf` that the interface
-  `Leaf` inherits" at `extends Tree`. The same with a predicate that
-  asserts a type the subset lacks (`interface Base { isSym(x: unknown): x
-  is symbol; other(x: unknown): x is Derived } interface Derived extends
-  Base { n: number }`: "the type `symbol`" at the predicate and again at
-  `extends Base`).
-- TypeScript: accepts both programs.
-- Cause: the base names the interface that extends it, so the extending
-  interface is declared first, while the base is not yet refused, and
-  lowers the member it inherits itself; where the base is declared first,
-  the extending interface is refused for it with no error of its own
-  (`interface B { m(x: unknown): x is symbol } interface I extends B { n:
-  number }`: one error). The base's behavior, for every refused member an interface
-  inherits; INT-036 only names the cause at the clause (a predicate of
-  `this`, or the type the predicate asserts).
-- Both errors are true and name their constructs; one root would do.
-- The program above lowers since INT-054 (a predicate of `this` is none
-  the tree writes, D-357), with no error; so does the call signature's.
-- Owner: INT-076 (D-446; INT-025 before) (D-357; INT-054 before): the general case, a refused
-  member inherited through such a cycle (the second program, `x is
-  symbol`), ends as its constructs lower, and INT-077's audit lists what
-  is left.
-
 ## I-207 — An element by a literal index of an interface whose base is a tuple is refused
 
 - Program: `type Tup = [number, string]; interface T extends Tup { tag?:
@@ -3245,7 +3193,7 @@ INT-030.
   bound is `number | bigint`, which no one kind of the operator takes; the
   operation needs each operand's kind decided at run time (as an update's
   is, I-189's `typeof` test) and JavaScript's `TypeError` where they differ.
-- Owner: INT-076 (D-446; INT-025 before) (the close of the full lowering: an operator whose
+- Owner: INT-088 (D-517; INT-076 before) (D-446; INT-025 before) (the close of the full lowering: an operator whose
   operands' kind the run decides).
 
 ## I-216 — An operand of a union holding a type parameter's value is refused
@@ -3260,7 +3208,7 @@ INT-030.
   the operand's view through a bound is of a type parameter's value only;
   a union's members would each be viewed by their bound (as an update's
   `step_views` does since INT-042), a view the validator would admit too.
-- Owner: INT-076 (D-446; INT-025 before) (the close of the full lowering: operators on values a
+- Owner: INT-088 (D-517; INT-076 before) (D-446; INT-025 before) (the close of the full lowering: operators on values a
   type parameter's bound decides), with I-214.
 
 ## I-217 — A concatenation of a generic intersection's value does not load
@@ -3275,7 +3223,7 @@ INT-030.
   $type)`); a template or a `<` of the same values runs. A view of such a
   value through its constraint (an intersection's part, its alias) is the
   view the receiver's path writes for a primitive generic intersection only.
-- Owner: INT-076 (D-446; INT-025 before) (operators on values a type parameter's bound decides),
+- Owner: INT-088 (D-517; INT-076 before) (D-446; INT-025 before) (operators on values a type parameter's bound decides),
   with I-216.
 
 ## I-219 — Upstream note: a function of fixed parameters held at a rest parameter's function type gets the packed array
@@ -3988,29 +3936,6 @@ INT-030.
   first program (`// result: x`) and its ledger entry `<issue>	throws
   cast failure	(nothing)`.
 
-## I-251 — A matched call's own literal error reads as a failed call where a closure is beside it
-
-- Programs (found by INT-050's review, round 2, 2026-11-21), with
-  `function f<T>(o: { a: T }, k: (x: T) => number): number` and a closure
-  argument that holds a construct the lowering refuses (`const q = <U
-  extends unknown[]>(...r: Readonly<U>): number => 1;`): `f({ a: 1, a: 2
-  }, (x) => {…})` (TS1117 at the second name), `f({ a }, (x) => {…})`
-  with no `a` in scope (TS18004 at the shorthand name), and `f([1, 2 as
-  string], (x) => {…})` of an `f<T>(o: T[], …)` (TS2352 at the element).
-- TypeScript: the one error; the call matched its signature.
-- Ours: the error alone, where the lowering's STC0025 of the closure's
-  construct belongs beside it (INT-026): I-212's test
-  (`expressions::is_elaborated_into`, INT-050, D-342), fail-safe since
-  D-343, reads any error within an argument, but at an expression of the
-  error type (an unresolved name) or in a call the argument holds, as the
-  pin's elaboration of a failed argument, and so the call as one that
-  matched no signature, a placeholder whose closure is searched for its
-  syntax alone. Nothing runs (the program has errors).
-- Proposed fix: tell an elaborated assignability error from the
-  literal's own by its code (the covering keeps the errors' spans only),
-  or ask the checker whether the call's resolution failed.
-- Owner: INT-076 (D-446; INT-025 before) (the close of the full lowering).
-
 ## I-252 — I-212's failed call under a suppression directive is an internal failure
 
 - Program (found by INT-050's review, round 2, 2026-11-21): I-212's
@@ -4028,6 +3953,12 @@ INT-030.
 - Owner: PRF-002 (row `suppression-directives`: a suppression
   suppresses nothing in `submilli` mode, so the error shows and covers
   the call), or a checker query that tells a failed resolution.
+- More programs (found by INT-076's rust review, round 3, 2026-11-28, each
+  under directives; the base gives the same): the pin's `genericReduce.ts`,
+  `typeArgInferenceWithNull.ts` and
+  `genericCallWithObjectTypeArgsAndConstraints2.ts` with `// @ts-ignore`
+  above every line: "the record of the expression … is of another check
+  than its operand's".
 
 ## I-254 — A callee of a generic intersection whose constraint's one call signature is generic is refused
 
@@ -4185,22 +4116,6 @@ INT-030.
 - Owner: INT-063 (D-412; was INT-024) (classes and `super`), which decides the form (a call of
   `Object.prototype`'s member through the receiver, or a contract
   proposal) and gives the refusal a phrase of its own until then.
-
-## I-264 — A read of a literal whose arrow function declares `this` gives a lowering error beside TS2730
-
-- Program (found by INT-039's review, round 3, 2026-11-22): `const o = { f:
-  (this: void) => 1 }; return o.f();`.
-- TypeScript: TS2730 ("An arrow function cannot have a 'this'
-  parameter"); fixed (`{ f: () => 1 }`), the program lowers and runs.
-- Ours: TS2730, and STC0025 "a `PropertyAccessExpression`" at `o.f` with
-  "even once the program's errors are fixed": the literal is covered by
-  the error inside it, but `o`'s declared type holds the function type of
-  a `this` parameter, which has no lowering, and the read of it is no
-  error the checker reports there (INT-026's reading of a value of a type
-  the error made).
-- Owner: INT-076 (D-446; INT-025 before) (the close of the full lowering, with INT-026's
-  placeholders): a read of a binding whose declaration is covered is
-  covered too.
 
 ## I-265 — A written function type with a `this` parameter that is not first lowers under a suppression directive
 
@@ -5940,20 +5855,6 @@ INT-030.
 - Owner: HRD-002 (work the lowering does that grows faster than the
   source, D-204): one pass over the classes for every class's subclasses.
 
-## I-366 — A class of duplicate type parameters has a lowering error of its own
-
-- Program (found by INT-064's rust review, round 2, 2026-11-25): `class
-  A<T, T> {}`, and `class A<T> { m<T, T>(x: T): T { return x; } }`.
-- TypeScript: TS2300 "Duplicate identifier 'T'." alone.
-- Ours: TS2300 and "cannot lower the class `A` declared below the top
-  level" (the class's type parameters declare one name twice, and the
-  script's types are found by their declarations' names; an interface
-  `I<T, T>` gives "cannot lower the type `I<number>`" at the base), and of
-  the method "cannot lower a `CallExpression`": a lowering error of its
-  own in a program with errors (INT-026's criterion).
-- Owner: INT-076 (D-446; INT-025 before) (the closing audit of programs with errors): root such a
-  declaration at the checker's error.
-
 ## I-367 — A value of the type `(typeof C)[K]` is refused
 
 - Program (found by INT-064's behavior review, round 2, 2026-11-25): `class
@@ -5966,22 +5867,6 @@ INT-030.
   statics), which no type of the tree is; a read whose value is held at
   the bound's constraint lowers (`C[k] + 1`, `const v: number = C[k]`).
 - Owner: EXT-001 (row `class-values`: the class's value and its types).
-
-## I-369 — A member of an instance of a refused class below the top level adds an error of its own
-
-- Program (found by INT-064's rust review, round 3, 2026-11-25; the
-  base's): `class B { v = 3; } function f(): number { class L extends B
-  {} return new L().v; } function main(): void { console.log(String(f()));
-  }`; a generic base too (`class L extends B<number> {}`), and a class
-  expression.
-- TypeScript: accepts it. JavaScript: `3`.
-- Ours: the root refusal of `L` (row `nested-classes`, EXT-001) and a
-  second, "the member `new L().v` of a value that may be an instance of
-  one of several classes": the read through `L`'s instance is not rooted
-  at `L`'s refusal (`may_hold_refused_class` takes no `new` of a refused
-  class declared below the top level).
-- Owner: INT-076 (D-446; INT-025 before) (the closing audit of a refusal's uses): root a member
-  of a value of a refused nested class at its refusal.
 
 ## I-373 — A member of a narrowed `this` that a guard asserts and no subclass may hold is refused
 
@@ -6039,57 +5924,6 @@ INT-030.
 - Owner: HRD-002 (budgets and adversarial closure): a budget on the
   lowered tree's size, or a shared type the reads name.
 
-
-## I-382 — An interface that extends itself under a suppression directive gives a tree codegen cannot load
-
-- Programs (found by INT-025's rust review, round 2, 2026-11-26; the
-  single-interface forms are the base's, `interface_bases` without parts):
-  `// @ts-ignore\ninterface I extends I { a: number }\nfunction main(): void
-  { const i = { a: 1 } as I; console.log(i.a); }`; `A extends B` with `B
-  extends A`; the merged form `interface I { a: number } // @ts-ignore
-  interface I extends I { b: number }`.
-- TypeScript: TS2310 ("Type 'I' recursively references itself as a base
-  type"), hidden by the directive; the checker resolves no base for a
-  circular interface (`resolveBaseTypesOfInterface`), and JavaScript prints
-  `1`.
-- Ours: the tree's `extends` names the interface itself; the validator
-  accepts it (it checks "a class extends itself", no interface
-  counterpart) and upstream's codegen stops at its limit ("type nesting
-  exceeds the compiler limit of 512 levels").
-- Fix: write the bases the checker resolves (none for a circular
-  interface), or refuse an `extends` cycle with the pin's TS2310 as its
-  root, and add the validator's clause "an interface extends itself".
-- Owner: INT-076 (errors left of the full lowering: programs whose pin
-  error a directive hides).
-
-## I-383 — `export declare` gives a lowering error beside STC0032
-
-- Program (found by INT-025's behavior review, round 2, 2026-11-26; the
-  base gives the same, as it refused any modifier there):
-  `export declare const d: number; function main(): number { return 1; }`.
-- Expected: STC0032 "`declare` is not allowed in a script" alone, as
-  `declare const d: number;` gives.
-- Ours: STC0032 and STC0025 "a `VariableStatement`": the gate's error is
-  at the `declare` keyword, which no longer starts the statement, so the
-  refusal of the modifier is not covered (`is_reported_at_construct`).
-- Fix: cover a modifier's refusal by an error at that modifier.
-- Owner: INT-076 (the lowering's own errors beside the checker's and the
-  gates').
-
-## I-384 — An import or a re-export of a module no package is, under a suppression directive, loads nothing
-
-- Programs (found by INT-025's rust review, round 3, 2026-11-26; the
-  import is the base's, the re-export reaches the same path since
-  INT-025): `// @ts-ignore\nexport * from "nope";` (and `export { zz } from
-  "nope2"`, `import "nope"`) with `function main(): number { return 1; }`.
-- TypeScript: TS2307, hidden by the directive; JavaScript fails to load the
-  module.
-- Ours: the program lowers and runs (`1`): `note_dependency` records an
-  edge only for a package of the global scope, and a module none is gives
-  no refusal.
-- Fix: refuse an import or a re-export of a module no package of the
-  compile is, with the pin's TS2307 as its root where it is reported.
-- Owner: INT-076 (the programs whose pin error a directive hides).
 
 ## I-385 — An import or a re-export whose names TypeScript's import elision drops still loads its package
 
@@ -6229,7 +6063,7 @@ INT-030.
   cannot write) and "the type `Partial<U> & { t?: 1 | undefined; }`" (a
   type refusal, not the `for…of`'s; `Partial<U>` alone and `Partial<U>
   & { t?: 1 }` of a `U extends object` lower).
-- Owner: INT-076 (generic types the lowering refuses; a variadic tuple
+- Owner: INT-088 (D-517; INT-076 before) (generic types the lowering refuses; a variadic tuple
   needs a contract proposal, which it writes).
 
 ## I-397 — An optional field named after a member of `Object` reads `undefined` on a plain object
@@ -6242,7 +6076,7 @@ INT-030.
 - Ours: `"undefined"`: the field read by name finds no own property. For
   `valueOf`, TypeScript's own typing is unsound (a rule-4 question, as
   O-148's).
-- Owner: INT-076 (`Object`'s members, with I-163).
+- Owner: INT-089 (D-517; INT-076 before) (`Object`'s members, with I-163).
 
 ## I-398 — A value of an interface whose method's parameters a class's static method does not take
 
@@ -6284,7 +6118,7 @@ INT-030.
 - Ours: STC0025 "the operator `+` on `5 | P[K]` and `P[K]`": an operand
   of a union with a generic member is not read through the member's
   bound.
-- Owner: INT-076 (operators a type parameter's bound decides, with I-214
+- Owner: INT-088 (D-517; INT-076 before) (operators a type parameter's bound decides, with I-214
   to I-217).
 
 ## I-404 — A spread of a generic value a caller instantiates with a class's instance traps at the caller
@@ -6321,18 +6155,6 @@ INT-030.
   string]` and `i[k][0]` lower).
 - Owner: INT-077 (the audit that closes the full lowering): read the
   receiver's groups through its constraint, as a type parameter's.
-
-## I-406 — A call the pin rejects for a union callee's generic member gets a second diagnostic
-
-- Programs (found by INT-080's rust review, round 2): `function g(k:
-  "from" | "of"): number[] { return Array[k]([1, 2] as number[]); }`; the
-  base's `const f = b ? Array.from : Array.of; f([1, 2] as number[])`.
-- TypeScript: TS2349 ("This expression is not callable") at the callee
-  alone.
-- Ours: TS2349 and the lowering's STC0025 "a call of a value of the union
-  type … which has the generic member …" at the whole call: the error at
-  the callee does not cover the call's refusal (INT-026's criterion).
-- Owner: INT-076 (the lowering's own errors beside the checker's).
 
 ## I-407 — A member of a name of the global scope in parentheses after a comma, by a key, is refused with no owner
 
@@ -6440,7 +6262,7 @@ INT-030.
   branch (`undefined`) does not.
 - Fix: the absent branch the held value viewed as its `null` or
   `undefined`, or one test of each.
-- Owner: INT-076 (the forms left of the generic values, beside I-214).
+- Owner: INT-089 (D-517; INT-076 before) (the forms left of the generic values, beside I-214).
 
 ## I-417 — A tagged template's object at a rest member of an element that holds `raw` is refused
 
@@ -6486,7 +6308,7 @@ INT-030.
   the value itself into the rest is viewed as the union (D-485); the
   literal's own form would be the same view (an array of `unknown`
   elements, a `Cast` with no check), outside a call's arguments.
-- Owner: INT-076 (left of the full lowering).
+- Owner: INT-089 (D-517; INT-076 before) (left of the full lowering).
 
 ## I-422 — A static field redeclared at a narrower type, read before its initializer
 
@@ -6647,7 +6469,7 @@ INT-030.
   `this["w"]` (`a.w + (b.v ?? 0)` of an `a: Pick<this, "w">`, `b:
   Partial<this>`), is refused as "the operator `+` on `this["w"]` and `0 |
   this["v"]`", the read's type an indexed access of `this`.
-- Owner: INT-076 (generic values and operators a type parameter's bound
+- Owner: INT-088 (D-517; INT-076 before) (generic values and operators a type parameter's bound
   decides): read the member through the application at the type
   parameter's base constraint where the member's type there is TypeScript's
   type of the access, or refuse it by its construct with an owner.
@@ -6668,33 +6490,6 @@ INT-030.
   arguments to the subclass's optional parameter and rest as JavaScript
   does, or refuse the form by its construct.
 
-## I-436 — A plain call of a member ending a chain in parentheses, of no `!`, adds a refusal beside TS2722
-
-- Program (found by INT-084, 2026-11-27; the base `c2f9eb67e` gives the
-  same): `type H = { at?: (i: number) => unknown }; function t(x: { h: H }
-  | undefined): unknown { return (x?.h.at)(1); }`.
-- TypeScript: TS2722 ("Cannot invoke an object which is possibly
-  'undefined'") at `(x?.h.at)`. JavaScript (under a suppression
-  directive): `TypeError` where `x` is `undefined`, else the call.
-- Ours: the checker's error, and beside it STC0025 "the member `x?.h.at`
-  of a union of types" inside its span: the call's member route reads the
-  receiver `x?.h` at the chain's type with `undefined` and refuses its
-  values, and that refusal does not ask the checker's errors (INT-026).
-- Owner: INT-076 (the lowering's own errors beside the checker's): the
-  route's refusal covered by the error at the callee, or the call lowered
-  as INT-084's asserted chain is, its absent branch JavaScript's call of
-  `undefined`.
-
-## I-440 — A class's method called through a cast TypeScript rejects adds the lowering's refusal beside TS2352
-
-- Program (found by INT-084's behavior review, round 2, 2026-11-27; the
-  base gives the same): `class C { m(): number { return 1; } }` with `(c.m
-  as ((x: string) => number))("s")`.
-- TypeScript: TS2352 (the conversion may be a mistake). Ours: the
-  checker's error and, beside it, STC0025 "the method `m` of the class `C`
-  read as a value" (INT-026: none of the lowering's own).
-- Owner: INT-076 (the lowering's own errors beside the checker's).
-
 ## I-442 — A built-in's member by a key of a type parameter of one name is refused with no construct
 
 - Programs (found by INT-085, 2026-11-27; the base `1e2e32171` gives the
@@ -6714,7 +6509,7 @@ INT-030.
 - Fix: the read of the key's one name, of the type of the name's member
   (the indexed access's constraint, as `class_keys`' `static_key_read_type`
   types a class's statics), and a refusal naming the construct where none.
-- Owner: INT-076 (the forms left of the full lowering).
+- Owner: INT-089 (D-517; INT-076 before) (the forms left of the full lowering).
 
 ## I-443 — A call by a key of several names of a type parameter's value whose bound holds several classes is refused
 
@@ -6736,7 +6531,7 @@ INT-030.
 - Fix: the held receiver of a type parameter's value viewed as each class
   of its bound (the validator's view of a held receiver), then each name's
   call by class.
-- Owner: INT-076 (the forms left of the full lowering).
+- Owner: INT-089 (D-517; INT-076 before) (the forms left of the full lowering).
 
 ## I-444 — A call of another arity under a suppression directive is refused naming no construct
 
@@ -6769,7 +6564,7 @@ INT-030.
   of names, not numbers, by class.
 - Fix: a number that names a class's member read as that member's name
   (its canonical text), by class.
-- Owner: INT-076 (the forms left of the full lowering).
+- Owner: INT-089 (D-517; INT-076 before) (the forms left of the full lowering).
 
 ## I-448 — Members, keys and patterns of a `this` in a branch no value reaches that no one class reads, and a `delete` of a subclass's method or accessor
 
@@ -6822,7 +6617,7 @@ INT-030.
   a subclass `true`
   where the instance has no own property of the name (an own property a
   write gave it, CD-022 (2), removed).
-- Owner: INT-076 (the forms left of the full lowering).
+- Owner: INT-090 (D-517; INT-076 before) (the forms left of the full lowering).
 
 ## I-449 — A generic class's member or value TypeScript types by `any` type arguments, of a `this` in a branch no value reaches, is refused where its place takes the `any`
 
@@ -6851,7 +6646,7 @@ INT-030.
   refused each as "the type `this & Box<any>`".
 - Fix: the member viewed at the type its place takes (a parameter's, a
   declared type's), or the call's signature at the view.
-- Owner: INT-076 (the forms left of the full lowering).
+- Owner: INT-090 (D-517; INT-076 before) (the forms left of the full lowering).
 
 ## I-450 — A `this` narrowed by two guards to parts of no class, in a pattern or under `satisfies`, fails internally
 
@@ -6871,7 +6666,7 @@ INT-030.
 - Fix: the pattern's names read off the instance where each is its
   member, the others off the object parts' view (`Reading::Own`), and the
   operand of `satisfies` as its receiver's.
-- Owner: INT-076 (the forms left of the full lowering).
+- Owner: INT-090 (D-517; INT-076 before) (the forms left of the full lowering).
 
 ## I-451 — A field typed by its class's `this` read through `?.` fails internally
 
@@ -6883,7 +6678,7 @@ INT-030.
   view through a bound" (I-341, closed by INT-064, covered `this & {…}`).
 - Fix: the optional chain's view of `this | undefined` at the class's
   instance, as `classes` reads a `this`-typed member elsewhere.
-- Owner: INT-076 (the forms left of the full lowering).
+- Owner: INT-090 (D-517; INT-076 before) (the forms left of the full lowering).
 
 ## I-453 — A plain call of a member a union's objects hold by name in two ways is refused where an interface declares it generic or `Object` declares it
 
@@ -6908,7 +6703,7 @@ INT-030.
   naming the generic member (row `generic-conversions`); `Object`'s members
   read by name once the back end finds them (I-397), or through `Object`'s
   interface where every value holds one.
-- Owner: INT-076 (the forms left of the full lowering).
+- Owner: INT-089 (D-517; INT-076 before) (the forms left of the full lowering).
 
 ## I-452 — Upstream note: a package class's method read by name through an object type or a structural interface is `undefined`
 
@@ -6936,3 +6731,123 @@ INT-030.
   `interpreter` project; related SUB-664). Records: row
   `package-class-method-by-name` (§12); parity script
   `767_package_class_method_by_name.ts` and its ledger entry.
+
+## I-454 — A pattern's circular read in a place no rule decides is refused
+
+- Programs (found by INT-076's behavior review, round 1, 2026-11-28),
+  with `function id<T>(x: T): T { return x; }`: `const [s, t = id(s as
+  string)] = id(["x"])`, `t = id(s + "!")`, `t = id(s.length)`, `t = id(s
+  satisfies string)`.
+- TypeScript: accepts them, `t` of `string`, `string`, `unknown`,
+  `unknown`. JavaScript: `"x"`, `"x!"`, `1`, `"x"`.
+- Ours: STC0025 "a read of `s` that TypeScript types `any`, its type
+  circular where the read is checked": the read is in a default of its own
+  pattern, checked while `s`'s type waits for the initializer, so
+  TypeScript types it `any` (row `circular-pattern-read`). The rule of
+  O-171 (STC0039) rejects only an argument whose parameter does not take
+  `s`'s resolved type; the lowering reads `s`'s slot only where the
+  parameter takes it; any other place (an operand, a cast, a member's
+  receiver, `satisfies`) is undecided (`pattern_rules::CircularRead`).
+- Fix: decide such a place by where its value goes, with TypeScript's
+  criterion (the operand's operator, the cast's type), reading the slot
+  where the place takes the resolved type, and asking the operator (a
+  `Proposed` extension of O-171) where it does not.
+- Owner: INT-088 (D-519).
+
+## I-455 — An error at a call's callee in parentheses hides a refusal of the member's union
+
+- Program (found by INT-076's behavior review, round 1, 2026-11-28): `type
+  U = Map<string, number> | { has: (k: string) => boolean }; function
+  g(x: { u: U } | undefined): boolean { return (x?.u.has)("a"); }`.
+- TypeScript: TS2722 (the callee may be `undefined`). Fixed to
+  `(x!.u.has)("a")`, TypeScript accepts it.
+- Ours: TS2722 alone (INT-076, D-518 (2): an error at a callee's wrapper
+  covers the callee's refusal); fixed, STC0025 "the member `x!.u.has` of
+  a union of types" (a `Map`'s method beside an object's property): the
+  refusal that the error covered is not the error's, and shows only once
+  the error is fixed.
+- Fix: cover the callee's refusal only where the error is its cause (the
+  receiver's `undefined`), or lower the union's member read (the member
+  route's own refusal, which the owner of a `Map` beside an object type
+  takes).
+- Owner: INT-077 (D-519: the error forms left of the full lowering).
+
+## I-456 — A type alias of a type outside the subset is refused at the alias and at its use
+
+- Program (found by INT-076's behavior review, round 1, 2026-11-28; the
+  base gives the same): `type S = symbol; interface Base { f(x: S): void
+  }`, and `x is S`.
+- TypeScript: accepts it.
+- Ours: two STC0025, "the type `symbol`" at `symbol` and again at `S`:
+  one cause, two errors (the alias's refusal is no root of its use's).
+- Fix: root a use of a refused alias at the alias's refusal
+  (`refused_elsewhere`), as a use of a refused interface is.
+- Owner: INT-077 (D-519).
+
+## I-457 — An error that does not decide a declaration's type still roots refusals of its reads
+
+- Programs (found by INT-076's behavior review, round 2, 2026-11-28),
+  with `type U = Map<string, number> | { has: (k: string) => boolean };
+  function h(n: number): U { return new Map(); }`: `const u = h("a");`
+  with `u.has("k")` in `main`; `function k(n: number): number { return n;
+  } function g(p = k("a")): U { return h(p); }` with `g().has("k")`; and
+  `function f(n: number): number {…} const x = f("a"); const z = [x, 1 as
+  unknown as symbol];` (the root moves to the element).
+- TypeScript: TS2345 at `"a"`; fixed (`h(1)`, `k(1)`), the programs
+  check, and the lowering refuses the union's member (`the member `u.has`
+  of a union of types`) or the array's type.
+- Ours: the checker's error alone (or the refusal moved): INT-076's
+  covering (D-518 (1), D-519 (2)) takes an unannotated variable's or
+  parameter's whole initializer or default as what decides its type, so
+  any error there taints its reads, though a call's argument error leaves
+  the call at its declared return type.
+- Fix: count an error in an unannotated declaration's initializer only
+  where it decides the type, by the checker's facts (a node of the
+  deciding part the checker typed with its error type or `any`).
+- Owner: INT-077 (D-520: the error forms left of the full lowering).
+
+## I-458 — Derived `any`s left beside the checker's implicit-`any` errors
+
+- Programs (found by INT-076's behavior review, round 2, 2026-11-28; the
+  base gives the same), with `const f = (x) => x;` (TS7006): `function g()
+  { return this.x; } const o = { g };` (TS2683, `this` implicitly `any`);
+  `for (const e of [f(1)]) { const o = { e }; }`; `let v; v = f(1); const
+  o = { v };`; `new Map([[1, f(1)]])`; `[1, 2].map(() => f(1))`;
+  `function g() { return (x) => x; }` read by `const o = { g }`.
+- TypeScript: the implicit-`any` error alone; fixed, the programs check.
+- Ours: the error and STC0025 "the type `any`" (or `{ e: any; }`,
+  `Map<number, any>`, `any[]`, `{ g: () => any; }`): the `any` reaches
+  the construct through a place INT-076's tainted reads do not follow (an
+  expression's implicit `any`, a `for…of` head, an evolving `let`'s
+  assignment, a call's generic argument, a body's returned closure).
+- Fix: follow the `any` the error made through those places (the
+  checker's types of the deciding nodes), as I-457's criterion would.
+- Owner: INT-077 (D-520).
+
+## I-459 — A use of a class of duplicate type parameters merged with an interface is not rooted at the class
+
+- Program (found by INT-076's rust review, round 3, 2026-11-28; the base
+  gives the same): `class A<T, T> { x!: T; } interface A<T, T> { y: number;
+  }` with `const a = new A<number, number>(); a.y` in `main`.
+- TypeScript: TS2300 and TS2428.
+- Ours: those, the merged declaration's refusal (row `interface-merging`,
+  O-73), and STC0025 "a `PropertyAccessExpression`" at `a.y`: the read of
+  the merged interface's member is not rooted at the class's refusal.
+- Fix: root a member of a refused class's instance at the class, merged or
+  not (`refused_elsewhere`).
+- Owner: INT-077 (D-521: the error forms left of the full lowering).
+
+## I-460 — An element read under a suppression directive gives a tree the validator rejects
+
+- Program (found by INT-076's rust review, round 3, 2026-11-28; the base
+  gives the same): `function fx3<T extends Record<keyof T, string> |
+  undefined, K extends keyof T>(obj: T, key: K) { // @ts-ignore\n const x1
+  = obj[key]; }`.
+- TypeScript: TS18048 (`obj` is possibly `undefined`), which the directive
+  hides.
+- Ours: an internal failure, "the typed AST is invalid: an element read of
+  a value no element is read of", nothing published.
+- Fix: the planned refusal of row `suppression-directives` (O-10) where
+  the read's receiver holds `undefined` the pin rejects, or the element
+  route's own refusal before the tree.
+- Owner: PRF-002 (row `suppression-directives`).

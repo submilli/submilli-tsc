@@ -116,22 +116,35 @@ impl Lowerer<'_, '_> {
             }
             // A read the check made while the variable's type was circular,
             // in a default of the pattern that declares it (I-301): the
-            // plain read of its slot where the value flows to a slot that
-            // holds it; refused where TypeScript's `any` lets it reach one of
-            // another type.
+            // plain read of its slot where the value flows to a parameter
+            // that takes its resolved type; where the parameter does not,
+            // the rule of row `circular-pattern-read` rejects it (O-171,
+            // `pattern_rules`), whose error covers this refusal, a
+            // defence; in any other place, which no rule decides, refused
+            // (owner INT-088): no tree writes the read's `any`.
             None if let Some(symbol) = facts.symbol
-                && let Some(sound) = self.circular_pattern_read(node, symbol, facts.ty) =>
+                && let Some(read) = crate::pattern_rules::circular_pattern_read(
+                    self.checker,
+                    self.ast,
+                    node,
+                    symbol,
+                    facts.ty,
+                ) =>
             {
-                if sound {
-                    return Ok(None);
-                }
+                use crate::pattern_rules::CircularRead;
                 let name = self.source_text(node);
                 let construct = format!(
                     "a read of `{name}` that TypeScript types `any`, its type circular where the read is checked"
                 );
-                let note = format!(
-                    "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer, reads `{name}` as `any` there and checks nothing of where its value goes, which here is a place of another type (row `circular-pattern-read`, `Proposed`; owner INT-076); read `{name}` into a `const` of its type after the declaration, or annotate the pattern"
-                );
+                let note = match read {
+                    CircularRead::Sound => return Ok(None),
+                    CircularRead::Rejected => format!(
+                        "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer, reads `{name}` as `any` there and checks nothing of where its value goes, which here is a parameter of another type: the rule of row `circular-pattern-read` (the operator's O-171) rejects it"
+                    ),
+                    CircularRead::Undecided => format!(
+                        "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer and reads `{name}` as `any` there; the lowering reads it where its value is an argument whose parameter takes `{name}`'s type, and no other place yet (owner INT-088); read `{name}` after the declaration, or annotate the pattern"
+                    ),
+                };
                 Err(self.refuse_with_note(node, &construct, note))
             }
             None => {
@@ -140,71 +153,6 @@ impl Lowerer<'_, '_> {
                 Err(self.refuse_with_note(node, &format!("the narrowing of `{name}`"), note))
             }
         }
-    }
-
-    /// Whether the read `node` of the variable `symbol`, which the check
-    /// recorded at `ty` with no declared type, is one it made while the
-    /// variable's type was circular, and if so whether its plain read is
-    /// sound (`Some(true)`) or not (`Some(false)`); `None` for any other.
-    /// Such a read is `any`, of a variable a destructuring pattern
-    /// declares, read in a default of the pattern (`const [s, t = id(s)] =
-    /// id(["x"])`), which TypeScript checks for the pattern's implied type,
-    /// the outer initializer's contextual type, while `s`'s own type waits
-    /// for that initializer: it reads `s` as `any` there, with no error,
-    /// and caches what it inferred from it (the call's signature, `id(s)`
-    /// of `unknown`), so no later check records the read again (I-301).
-    /// The variable's slot holds the type the check resolved for it after:
-    /// its plain read is sound where the value is an argument whose
-    /// parameter, at the signature the call resolved to, takes that type;
-    /// anywhere else TypeScript's `any` may let it reach a place of
-    /// another type (`id<{ k: number }>(s).k`), which the tree would type
-    /// falsely.
-    fn circular_pattern_read(&mut self, node: Node, symbol: SymbolId, ty: TypeId) -> Option<bool> {
-        let ast = self.ast;
-        let declaration = self.checker.sym(symbol).value_declaration;
-        if !self.checker.ty(ty).flags.intersects(TypeFlags::ANY)
-            || declaration.is_nil()
-            || declaration.kind(ast) != SyntaxKind::BindingElement
-        {
-            return None;
-        }
-        // A defence: a variable whose type the check left `any` (circular
-        // in its own initializer, the pin's TS7022) has that error, which
-        // covers its reads.
-        let resolved = self.checker.get_type_of_symbol(symbol);
-        if self.checker.ty(resolved).flags.intersects(TypeFlags::ANY) {
-            return None;
-        }
-        // The argument the read is, out of parentheses (bounded by the
-        // source's size), and its position.
-        let mut at = node;
-        while at.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
-            at = at.parent(ast);
-        }
-        let call = at.parent(ast);
-        if call.kind(ast) != SyntaxKind::CallExpression {
-            return Some(false);
-        }
-        let Some(position) = call
-            .arguments(ast)
-            .iter()
-            .position(|argument| argument == at)
-        else {
-            return Some(false);
-        };
-        let Some(signature) = self
-            .expression_facts(call)
-            .and_then(|facts| facts.signature)
-        else {
-            return Some(false);
-        };
-        let Ok(position) = i32::try_from(position) else {
-            return Some(false);
-        };
-        let parameter = self.checker.get_type_at_position(signature, position);
-        // (A question after the check, with its own instantiation count.)
-        self.checker.begin_query();
-        Some(self.checker.is_type_assignable_to(resolved, parameter))
     }
 
     /// The read `read` of the name `node`, of the declared type `declared`

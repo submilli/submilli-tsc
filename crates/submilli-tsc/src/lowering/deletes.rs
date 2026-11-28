@@ -214,7 +214,7 @@ impl Lowerer<'_, '_> {
     /// (row `narrowed-this-member-write`, `Proposed`, PRF-005, a planned
     /// refusal with the row in its note). A method or an accessor, whose
     /// prototype's member JavaScript keeps (it removes an own property
-    /// alone): no form yet (I-448, owner INT-076).
+    /// alone): no form yet (I-448, owner INT-090).
     fn refuse_required_deleted(
         &mut self,
         node: Node,

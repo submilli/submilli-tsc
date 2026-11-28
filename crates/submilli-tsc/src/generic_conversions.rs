@@ -1306,6 +1306,16 @@ impl Rule<'_, '_, '_> {
         }
         let leaf = self.union_callee(callee)?;
         let callee = self.checker.typed_facts().expression(leaf)?.ty;
+        // A union whose members' signatures TypeScript cannot combine has no
+        // call signature: the pin rejects the call (TS2349), and that error
+        // is the call's only one (I-406).
+        if self
+            .checker
+            .get_signatures_of_type(callee, SignatureKind::CALL)
+            .is_empty()
+        {
+            return None;
+        }
         let generic = generic_member(self.checker, callee)?;
         Some(Finding::UnionCallee { callee, generic })
     }

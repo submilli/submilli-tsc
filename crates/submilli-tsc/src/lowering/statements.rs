@@ -543,6 +543,17 @@ impl Lowerer<'_, '_> {
                 // A nested function (`closures`): its header, then its
                 // body.
                 SyntaxKind::FunctionDeclaration => self.report_unlowered_in_closure(next)?,
+                // An import or a re-export of the top level left out, as an
+                // error covers it (the pin's TS2307 at a module no package
+                // is, I-384): a specifier and names, nothing to search.
+                SyntaxKind::ImportDeclaration | SyntaxKind::ExportDeclaration
+                    if next.parent(ast) == self.root => {}
+                // A class of the top level left out, as an error covers its
+                // declaration (`class A<T, T>`, I-366): no refusal of its
+                // own; what its members hold, as a function's body.
+                SyntaxKind::ClassDeclaration if next.parent(ast) == self.root => {
+                    self.report_unlowered_in_class_members(next)?;
+                }
                 // A class below the top level, as the walk refuses it.
                 SyntaxKind::ClassDeclaration => {
                     self.refuse_declarations(next);
@@ -553,6 +564,53 @@ impl Lowerer<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// [`report_unlowered_in`](Self::report_unlowered_in) of the members of
+    /// the top-level class `class`, left out, searched with no walk (their
+    /// parameters bind nothing, as a function's left out): each method's,
+    /// accessor's or constructor's parameters' defaults and its body (a
+    /// constructor's `return` refused as the walk refuses it), each
+    /// property's initializer and each static block, a level down.
+    pub(super) fn report_unlowered_in_class_members(&mut self, class: Node) -> Step<()> {
+        let ast = self.ast;
+        self.enter(class)?;
+        let walks = std::mem::replace(&mut self.search_walks, false);
+        let searched = class
+            .members(ast)
+            .iter()
+            .try_for_each(|member| match member.kind(ast) {
+                SyntaxKind::Constructor
+                | SyntaxKind::MethodDeclaration
+                | SyntaxKind::GetAccessor
+                | SyntaxKind::SetAccessor => self.report_unlowered_in_class_member(member),
+                SyntaxKind::PropertyDeclaration => match present(member.initializer(ast)) {
+                    Some(initializer) => self.report_unlowered_under(initializer),
+                    None => Ok(()),
+                },
+                SyntaxKind::ClassStaticBlockDeclaration => {
+                    self.report_unlowered_in(member.body(ast))
+                }
+                _ => Ok(()),
+            });
+        self.search_walks = walks;
+        self.leave();
+        searched
+    }
+
+    /// [`Self::report_unlowered_in_class_members`] of the function-like
+    /// member `member`.
+    fn report_unlowered_in_class_member(&mut self, member: Node) -> Step<()> {
+        let ast = self.ast;
+        self.report_unlowered_in_defaults(member)?;
+        let Some(body) = present(member.body(ast)) else {
+            return Ok(());
+        };
+        let constructor = member.kind(ast) == SyntaxKind::Constructor;
+        let around = std::mem::replace(&mut self.in_constructor, constructor);
+        let searched = self.report_unlowered_in(body);
+        self.in_constructor = around;
+        searched
     }
 
     /// [`report_unlowered_in`](Self::report_unlowered_in) of the
@@ -611,7 +669,10 @@ impl Lowerer<'_, '_> {
         let kind = binding_kind(ast, list);
         // (`export` alone is a top-level statement's module form, which
         // `lower_globals` takes: `only_exported`.)
-        if kind.is_none() || !self.only_exported(statement) {
+        if kind.is_some() && !self.only_exported(statement) {
+            return self.report_once(statement, |lowerer| lowerer.refuse_modifiers(statement));
+        }
+        if kind.is_none() {
             return self.report_unlowered(statement, &super::kind_phrase(statement.kind(ast)));
         }
         if self.is_documented(statement)? {
