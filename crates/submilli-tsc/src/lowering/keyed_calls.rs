@@ -215,17 +215,18 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The groups of a name of the key of a call through `?.` or `!`
     /// whose objects read it as its property's value, by `own_calls`' rule
-    /// (D-502): a class's of the script has it as a method, and that method
-    /// is optional (`m?() { … }`, which a write may replace by an own
-    /// property, maybe `undefined`) or another value has it otherwise (a
+    /// (D-502): a class (of the script or a package, I-437) has it as a
+    /// method, and that method is optional (`m?() { … }`, which a write may
+    /// replace by an own property, maybe `undefined`) or another value has
+    /// it otherwise (a
     /// field, a bodyless optional method, an object type's member, a
     /// vtable interface's, a primitive's method): the objects one group,
     /// read by name on the object view of the member alone (`Reading::Own`,
     /// of TypeScript's type of the name's read, `key_ty` the key's value
     /// that names it), the primitives' groups kept; `groups` as they are
     /// otherwise. `None` where an object reads it in no way a read by name
-    /// finds (a built-in's prototype's member) or a package's class has it
-    /// as a method (I-437): the call is the route's after.
+    /// finds (a built-in's prototype's member): the call is the route's
+    /// after.
     fn own_key_groups(
         &mut self,
         left: Node,
@@ -233,25 +234,19 @@ impl<'l> Lowerer<'l, '_> {
         groups: Vec<Group<'l>>,
     ) -> Option<Vec<Group<'l>>> {
         let (mut class_method, mut optional, mut other) = (false, false, false);
-        // (A package's class's method, and an object no read by name finds
-        // the member of.)
-        let (mut of_package, mut by_name) = (false, true);
+        // (An object no read by name finds the member of.)
+        let mut by_name = true;
         for group in &groups {
             if group.tag != Tag::Object {
                 other = true;
                 continue;
             }
             match group.reading {
+                // (A class of the script's or of a package's, I-437.)
                 Reading::Class(ClassMember {
-                    owner,
                     kind: ClassMemberKind::Method(_, sig),
                     ..
                 }) => {
-                    of_package |= self
-                        .library
-                        .script()
-                        .and_then(|script| script.of_entry(owner))
-                        .is_none();
                     class_method = true;
                     optional |= sig.optional;
                 }
@@ -274,7 +269,7 @@ impl<'l> Lowerer<'l, '_> {
         if !class_method || !(optional || other) {
             return Some(groups);
         }
-        if of_package || !by_name {
+        if !by_name {
             return None;
         }
         let receiver_ty = self
@@ -523,7 +518,7 @@ impl<'l> Lowerer<'l, '_> {
         let link = self.chains.take_link(node);
         let end = link
             .as_ref()
-            .map_or(super::chains::ChainEnd::Value, super::chains::Link::end);
+            .map_or(super::chains::ChainEnd::Value, super::chains::Link::absent);
         self.enter(node)?;
         let built = self.key_name_absence(calls, named).and_then(|test| {
             let absent = self.chain_absent(node, span, &ty, end)?;

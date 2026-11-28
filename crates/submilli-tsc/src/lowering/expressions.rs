@@ -1564,19 +1564,7 @@ impl Lowerer<'_, '_> {
     /// type, or the member's own, holds no `null` or `undefined`, so the
     /// assertion holds of the value the call calls; `None` otherwise.
     fn unasserting_cast(&mut self, node: Node) -> Option<Node> {
-        let ast = self.ast;
-        // (Through every `!` and parenthesis above it, `(c.n as F)!!`. Down
-        // the source: bounded by its size.)
-        let mut cast = skip_parentheses(ast, node.expression(ast));
-        while cast.kind(ast) == SyntaxKind::NonNullExpression {
-            cast = skip_parentheses(ast, cast.expression(ast));
-        }
-        if !matches!(
-            cast.kind(ast),
-            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
-        ) {
-            return None;
-        }
+        let cast = self.cast_under_assertions(node)?;
         let view = self.cast_call_view(cast)?;
         // (Or of a member whose own value holds neither: a method, present,
         // so the assertion holds, `((C.n as F | undefined)!)(1)`.)
@@ -1586,6 +1574,22 @@ impl Lowerer<'_, '_> {
             .iter()
             .all(|ty| self.checker.get_non_nullable_type(*ty) != *ty);
         (!tested).then_some(cast)
+    }
+
+    /// The cast under the non-null assertion `node`, through every `!` and
+    /// parenthesis below it (`(c.n as F)!!`); `None` where none is. Down the
+    /// source: bounded by its size.
+    fn cast_under_assertions(&self, node: Node) -> Option<Node> {
+        let ast = self.ast;
+        let mut cast = skip_parentheses(ast, node.expression(ast));
+        while cast.kind(ast) == SyntaxKind::NonNullExpression {
+            cast = skip_parentheses(ast, cast.expression(ast));
+        }
+        matches!(
+            cast.kind(ast),
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+        )
+        .then_some(cast)
     }
 
     /// A call: of a script's function (`Call`, or `GenericCall` for a
@@ -1623,6 +1627,16 @@ impl Lowerer<'_, '_> {
             {
                 callee = cast;
                 continue;
+            }
+            // A `!` around a cast of a method whose call is not its member's
+            // (`(c.m as F)!()` of an optional method, a cast the types do
+            // not prove): the cast's refusal, as of the plain call, before
+            // the operand's read refuses the method as a value (I-439).
+            if callee.kind(ast) == SyntaxKind::NonNullExpression
+                && let Some(cast) = self.cast_under_assertions(callee)
+                && let Some(stop) = self.refuse_cast_method_callee(cast)
+            {
+                return Err(stop);
             }
             // (The cast of the call being lowered as its member's.)
             let viewing = self

@@ -34,9 +34,10 @@
 //! which calls the member as a required method of its class keeps the
 //! class's route (a method call by name, which finds an own property first
 //! too, CD-022 (1)); a member a value reads off a built-in's prototype (an
-//! `Error`'s `toString`) keeps its route, as no read by name finds it; a
-//! package's class beside other values keeps its refusal (I-437, owner
-//! INT-087), as no run of the parity crate reaches its prototype.
+//! `Error`'s `toString`) keeps its route, as no read by name finds it. A
+//! package's class is read so as the script's are (I-437): the back end's
+//! read by name finds its prototype's method bound too (`submilli:git`'s
+//! `Repository`, run by the parity crate).
 
 use super::classes::{ClassMember, ClassMemberKind};
 use super::declared::{InterfaceMember, MemberKind};
@@ -47,6 +48,16 @@ use super::script::{Lowerer, Step, Stop};
 use crate::prelude::{Node, SyntaxKind, TypeData, TypeId};
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{Type, TypeSymbol};
+
+/// Which calls [`Lowerer::own_groups`] takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnRule {
+    /// A call through `?.` or `!` ([`Lowerer::own_call_groups`]).
+    Asserted,
+    /// A plain call the dispatch has no groups for
+    /// ([`Lowerer::own_plain_call_groups`]).
+    Plain,
+}
 
 /// Whether a walk down a callee's wrappers goes past `!`s
 /// ([`Lowerer::member_under_wrappers`]).
@@ -141,10 +152,10 @@ impl<'l> Lowerer<'l, '_> {
     /// The groups of the call of the member access `callee` (by name, or
     /// by a literal key or a key of one literal type) through `?.` or `!`,
     /// where its receiver's objects read it as its property's value: one is
-    /// an instance of a class of the script that has it as a method, and
-    /// either that method is optional (`m?() { … }`, which a write may
-    /// replace by an own property, maybe `undefined`) or another value has
-    /// it otherwise (a field, a bodyless optional method, an object type's
+    /// an instance of a class (of the script or a package's, I-437) that
+    /// has it as a method, and either that method is optional (`m?() { …
+    /// }`, which a write may replace by an own property, maybe `undefined`)
+    /// or another value has it otherwise (a field, a bodyless optional method, an object type's
     /// member, a primitive's method); or the receiver is a `this` narrowed
     /// to what its class does not declare (`narrowed_this`), whose values
     /// are read so whatever their class. The objects are one group, read by
@@ -154,6 +165,27 @@ impl<'l> Lowerer<'l, '_> {
     /// apart by `typeof` before it. `None` for any other access, whose call
     /// keeps its route.
     pub(super) fn own_call_groups(&mut self, callee: Node) -> Step<Option<Vec<Group<'l>>>> {
+        self.own_groups(callee, OwnRule::Asserted)
+    }
+
+    /// The groups of the plain call of the member access `callee` (by name,
+    /// or by a literal key or a key of one literal type) whose receiver's
+    /// objects read it in ways no one call names (`dispatch`'s
+    /// `groups_of_values` gives none), where they all hold it by name and one
+    /// is a script's or a caller's interface's method (I-441): `u.m(1)` of a
+    /// `u: I | B`, `I`'s method beside `B`'s property, which `typeof` does
+    /// not tell apart. JavaScript reads the property off whatever object the
+    /// value is and calls it with the receiver: the objects one group, read
+    /// by name on the object view of the member alone (`Reading::Own`), as
+    /// [`Self::own_call_groups`] reads them; the primitives' groups kept.
+    /// `None` for any other access, whose call keeps its refusal.
+    pub(super) fn own_plain_call_groups(&mut self, callee: Node) -> Step<Option<Vec<Group<'l>>>> {
+        self.own_groups(callee, OwnRule::Plain)
+    }
+
+    /// [`Self::own_call_groups`] or [`Self::own_plain_call_groups`], by
+    /// `rule`.
+    fn own_groups(&mut self, callee: Node, rule: OwnRule) -> Step<Option<Vec<Group<'l>>>> {
         let ast = self.ast;
         let named = match callee.kind(ast) {
             SyntaxKind::PropertyAccessExpression => {
@@ -182,8 +214,10 @@ impl<'l> Lowerer<'l, '_> {
         // subclass that declares the member or not): its own property's
         // group, of the checker's type of the narrowed `this`, which has the
         // member.
-        if let Some(groups) =
-            self.narrowed_this_groups(callee, left, &name, super::narrowed_this::ThisUse::Call)?
+        // (A plain call of one is `narrowed_this`'s route's, before.)
+        if rule == OwnRule::Asserted
+            && let Some(groups) =
+                self.narrowed_this_groups(callee, left, &name, super::narrowed_this::ThisUse::Call)?
         {
             return Ok(groups
                 .into_iter()
@@ -220,27 +254,20 @@ impl<'l> Lowerer<'l, '_> {
         let mut class_method = false;
         let mut optional = false;
         let mut other = !primitives.is_empty();
+        // (An interface's method its object holds by name.)
+        let mut interface_method = false;
         for (value, _) in &objects {
             match self.class_reading_of_parts(*value, &name) {
                 Some((
                     _,
                     ClassMember {
-                        owner,
                         kind: ClassMemberKind::Method(_, sig),
                         ..
                     },
                 )) => {
-                    // A class of a package's keeps its route (I-437): no
-                    // run of the parity crate reaches its prototype. (The
-                    // global scope's classes, `Error`'s, have no method.)
-                    let of_script = self
-                        .library
-                        .script()
-                        .and_then(|script| script.of_entry(owner))
-                        .is_some();
-                    if !of_script {
-                        return Ok(None);
-                    }
+                    // (A class of the script's or of a package's: the back
+                    // end reads either's method off its prototype, I-437.
+                    // The global scope's classes, `Error`'s, have no method.)
                     class_method = true;
                     optional |= sig.optional;
                 }
@@ -271,8 +298,10 @@ impl<'l> Lowerer<'l, '_> {
                             owner,
                             kind: MemberKind::Method(..),
                         })) => {
-                            PropertyRead::of(owner) == Some(PropertyRead::Field)
-                                && !submilli_front_end::mangle::is_builtin(&owner.mangled_name)
+                            let held = PropertyRead::of(owner) == Some(PropertyRead::Field)
+                                && !submilli_front_end::mangle::is_builtin(&owner.mangled_name);
+                            interface_method |= held;
+                            held
                         }
                         _ => false,
                     };
@@ -283,7 +312,21 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
         }
-        if !class_method || !(optional || other) {
+        // (A plain call of a member some object declares generic, `f<U>` of
+        // an `Err<0> | Ok<2>`, passes each method its type arguments, which
+        // a read by name cannot: kept refused, I-453.)
+        let taken = match rule {
+            OwnRule::Asserted => class_method && (optional || other),
+            // (Nor a member of `Object`'s, `toString` of an `I | B` that a
+            // value of `I` inherits from `Object.prototype`, which no read
+            // by name finds in the back end: the route's refusal, I-453.)
+            OwnRule::Plain => {
+                interface_method
+                    && !self.has_generic_call_signature(access_ty)
+                    && !self.is_object_member(&name)
+            }
+        };
+        if !taken {
             return Ok(None);
         }
         // The primitives the receiver may hold (D-234) call their
@@ -304,6 +347,21 @@ impl<'l> Lowerer<'l, '_> {
             reading: Reading::Own { ty: access_ty },
         });
         Ok(Some(groups))
+    }
+
+    /// Whether the checker's type `ty`, or a member of its union, has a call
+    /// signature of type parameters. As many looks as the union's members.
+    fn has_generic_call_signature(&mut self, ty: TypeId) -> bool {
+        let members = match &self.checker.ty(ty).data {
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            _ => vec![ty],
+        };
+        members.into_iter().any(|member| {
+            self.checker
+                .get_signatures_of_type_exported(member, crate::prelude::SignatureKind::CALL)
+                .iter()
+                .any(|signature| !self.checker.sig(*signature).type_parameters.is_empty())
+        })
     }
 
     /// [`Self::class_reading`] of the value of the checker's type `ty`, or,

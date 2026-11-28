@@ -2180,27 +2180,37 @@ fn two_methods_class() -> PackageDeclaration {
     declaration
 }
 
+/// The calls through `?.` or `!` whose callee the own-property read
+/// takes in `typed_ast`: a `CallClosure` with the receiver, the callee read
+/// by name (`own_calls`, `Reading::Own`).
+fn own_property_calls(typed_ast: &TypedAst) -> usize {
+    expressions(typed_ast)
+        .into_iter()
+        .filter(|expr| {
+            matches!(
+                expr.kind,
+                TypedExprKind::CallClosure {
+                    receiver: Some(_),
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
 #[test]
-fn a_packages_class_method_by_a_key_beside_other_values_through_question_dot_is_refused_with_its_owner()
- {
+fn a_packages_class_method_by_a_key_beside_other_values_through_question_dot_is_read_by_name() {
     // A call by a key of several names (`keyed_calls`, INT-085, D-507)
     // reads a name as its property's value through `?.` or `!` by
-    // `own_calls`' rule, but not a package's class's method: I-437's
-    // refusal, owned by INT-087.
+    // `own_calls`' rule, a package's class's method too (I-437, INT-087):
+    // the back end's read by name finds the prototype's method (parity
+    // 767, SUB-2518 where it does not yet).
     for call in ["u[k]?.() ?? 9", "u[k]!()"] {
         let source = format!(
             "{IMPORT}type B = {{ m?: () => number; n?: () => number }};\nfunction f(u: kit.Tooled | B, k: \"m\" | \"n\"): number {{\n  return {call};\n}}\n"
         );
-        let (_, diagnostics) = inferred_with(&source, &[two_methods_class()]);
-        assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-        assert_eq!(
-            diagnostics[0].message,
-            "this compiler cannot lower the method `u[k]` of a value whose classes do not all have it as a method, called through `?.` or `!` to the runtime's typed AST yet"
-        );
-        assert!(
-            diagnostics[0].notes[0].1.contains("(owner INT-087)"),
-            "{diagnostics:#?}"
-        );
+        let typed_ast = lowered_with(&source, &[two_methods_class()]);
+        assert!(own_property_calls(&typed_ast) > 0, "{source}");
     }
     // Its plain call by the key's names: each name's dispatch, the class's
     // method called by name and the object's field held.
@@ -2211,26 +2221,80 @@ fn a_packages_class_method_by_a_key_beside_other_values_through_question_dot_is_
 }
 
 #[test]
-fn a_packages_class_method_beside_other_values_through_question_dot_is_refused_with_its_owner() {
-    // `own_calls` reads the property of the script's classes (I-375); a
-    // package's class, whose prototype no parity run reaches, keeps the
-    // refusal, owned by INT-087 (I-437).
-    let source = format!(
-        "{IMPORT}type B = {{ m?: () => number }};\nfunction f(u: kit.Tooled | B): number {{\n  return u.m?.() ?? 9;\n}}\n"
-    );
-    let (_, diagnostics) = inferred_with(&source, &[methods_class()]);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert_eq!(
-        diagnostics[0].message,
-        "this compiler cannot lower the method `u.m` of a value whose classes do not all have it as a method, called through `?.` or `!` to the runtime's typed AST yet"
-    );
-    assert!(
-        diagnostics[0].notes[0].1.contains("(owner INT-087)"),
-        "{diagnostics:#?}"
-    );
+fn a_packages_class_method_beside_other_values_through_question_dot_is_read_by_name() {
+    // `own_calls` reads the property of a package's class as of the
+    // script's (I-375, I-437, INT-087): `?.` and `!`, beside an object
+    // type's optional member and beside a primitive, whose method its own
+    // group calls by its tag.
+    for (other, call) in [
+        ("{ m?: () => number }", "u.m?.() ?? 9"),
+        ("{ m?: () => number }", "u.m!()"),
+        ("{ m?: () => number }", "(u.m)?.() ?? 9"),
+        ("{ m: () => number }", "u.m?.() ?? 9"),
+    ] {
+        let source = format!(
+            "{IMPORT}type B = {other};\nfunction f(u: kit.Tooled | B): number {{\n  return {call};\n}}\n"
+        );
+        let typed_ast = lowered_with(&source, &[methods_class()]);
+        assert!(own_property_calls(&typed_ast) > 0, "{source}");
+    }
     // Its plain call is the dispatch by class (the guard's other edge).
     let source = format!(
         "{IMPORT}type B = {{ m: () => number }};\nfunction f(u: kit.Tooled | B): number {{\n  return u.m();\n}}\n"
     );
     lowered_with(&source, &[methods_class()]);
+    // A package's class's method alone, required, through `?.`: the class's
+    // route, no own-property read (no other value holds it otherwise).
+    let source =
+        format!("{IMPORT}function f(u: kit.Tooled): number {{\n  return u.m?.() ?? 9;\n}}\n");
+    let typed_ast = lowered_with(&source, &[methods_class()]);
+    assert_eq!(own_property_calls(&typed_ast), 0, "{source}");
+}
+
+#[test]
+fn a_packages_class_optional_method_through_question_dot_is_read_by_name() {
+    // A package's class's optional method (`m?(): number`), which its
+    // implementation may leave out: the own-property read gives the
+    // method or `undefined`, as JavaScript reads it (I-437, INT-087),
+    // alone and beside a string, whose `at` its tag's group calls.
+    let mut declaration = PackageDeclaration::with_package(KIT);
+    let (name, mut symbol) = class("Tooled", Vec::new(), Vec::new(), None);
+    if let TypeKind::Class { methods, .. } = &mut symbol.kind {
+        let mut at = method(vec![Param::new("i", Type::Number)], Type::String);
+        at.optional = true;
+        methods.insert("at".to_string(), at);
+    }
+    declaration.types.extend([(name, symbol)]);
+    for (receiver, call) in [
+        ("kit.Tooled", "u.at?.(0) ?? \"n\""),
+        ("kit.Tooled | string", "u.at?.(0) ?? \"n\""),
+        ("kit.Tooled", "u.at!(0)"),
+    ] {
+        let source =
+            format!("{IMPORT}function f(u: {receiver}): string {{\n  return {call};\n}}\n");
+        let typed_ast = lowered_with(&source, std::slice::from_ref(&declaration));
+        assert!(own_property_calls(&typed_ast) > 0, "{source}");
+    }
+}
+
+#[test]
+fn a_callers_interface_method_beside_a_property_is_read_by_name() {
+    // `own_calls`' plain rule (I-441, INT-087) takes a caller's interface
+    // dispatched through a vtable, whose objects hold the method by name,
+    // as the script's.
+    let mut declaration = PackageDeclaration::with_package(KIT);
+    declaration.types.extend([interface(
+        "Runner",
+        Vec::new(),
+        vec![(
+            "run",
+            method(vec![Param::new("x", Type::Number)], Type::Number),
+        )],
+        Vec::new(),
+    )]);
+    let source = format!(
+        "{IMPORT}type B = {{ run: (x: number) => number }};\nfunction f(u: kit.Runner | B): number {{\n  return u.run(1);\n}}\n"
+    );
+    let typed_ast = lowered_with(&source, std::slice::from_ref(&declaration));
+    assert!(own_property_calls(&typed_ast) > 0, "{source}");
 }

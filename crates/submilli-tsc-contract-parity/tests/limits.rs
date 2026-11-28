@@ -749,6 +749,50 @@ fn nested_cast_field_view_call(k: usize) -> String {
     )
 }
 
+/// A plain call of a script interface's method beside an object type's
+/// property below `k` additions: the property read by name off the
+/// object view, called with the receiver (INT-087, I-441).
+fn nested_interface_own_call(k: usize) -> String {
+    format!(
+        "// result: 3\ninterface I {{\n  m(x: number): number;\n}}\ntype B = {{ m: (x: number) => number }};\nclass C implements I {{\n  v = 2;\n  m(x: number): number {{\n    return x + this.v;\n  }}\n}}\nfunction f(u: I | B): number {{\n  return {}u.m(1){};\n}}\nfunction main(): number {{\n  return f(new C());\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A plain call of a property of a union of function types beside a
+/// method below `k` additions: the held function viewed as the call's
+/// signature's (INT-087, I-446).
+fn nested_union_property_call(k: usize) -> String {
+    format!(
+        "// result: 100\nclass A {{\n  k = 1;\n  m(x: 1): number {{\n    return this.k + x;\n  }}\n}}\nclass B {{\n  m: ((x: 1) => number) | ((x: 1, y?: string) => number) = (x: 1, y?: string): number => 100;\n}}\nfunction f(u: A | B): number {{\n  return {}u.m(1){};\n}}\nfunction main(): number {{\n  return f(new B());\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A call through a cast past a union's member of methods and properties
+/// with a spread below `k` additions: the spread's arguments bound by the
+/// cast's signature (INT-087, I-446).
+fn nested_cast_field_view_spread(k: usize) -> String {
+    format!(
+        "// result: 103\nclass A {{\n  k = 1;\n  m(x: 1): number {{\n    return this.k + x;\n  }}\n}}\nclass B {{\n  m = (x: 1, y?: string): number => 100 + x + (y === undefined ? 0 : y.length);\n}}\nconst xs: [string] = [\"qq\"];\nfunction f(u: A | B): number {{\n  return {}(u.m as (x: 1, y: string) => number)(1, ...xs){};\n}}\nfunction main(): number {{\n  return f(new B());\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A call of a member ending a chain in parentheses under `!` that the
+/// chain goes on after below `k` additions: the `!` of `undefined` in the
+/// inner chain's branch, `undefined` in the later ones (INT-087, I-438).
+fn nested_asserted_link(k: usize) -> String {
+    format!(
+        "// result: 1\nfunction f(x: {{ h: string }} | undefined): number {{\n  return {}((x?.h.at!)?.(0)?.length ?? 5){};\n}}\nfunction main(): number {{\n  return f({{ h: \"ab\" }});\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
 /// A call by a key of a type parameter of one name of a union of classes'
 /// method below `k` additions (INT-085, I-400).
 fn nested_generic_key_call(k: usize) -> String {
@@ -2651,7 +2695,7 @@ fn a_switch_is_within_the_contracts_height_and_runs_at_it() {
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 133] = [
+    let limits: [Limit<'_>; 137] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -3407,6 +3451,30 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         (
             "typed height, a narrowed this's member by a key",
             nested_narrowed_this_key_read,
+            1013,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an interface's method beside a property called",
+            nested_interface_own_call,
+            1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a union of function types beside a method called",
+            nested_union_property_call,
+            1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a spread through a cast of a mixed member",
+            nested_cast_field_view_spread,
+            1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an asserted link a chain goes on after",
+            nested_asserted_link,
             1013,
             TYPED_HEIGHT,
         ),

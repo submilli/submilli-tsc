@@ -1349,8 +1349,10 @@ fn a_union_member_of_methods_and_properties_called_past_its_parameters_is_dispat
             ..
         }
     )));
-    // A script interface's method beside an object type's property: the
-    // plain call's refusal, which the cast's call is (I-441, INT-087).
+    // A script interface's method beside an object type's property, read
+    // by name off whatever object the value is and called with it (I-441,
+    // INT-087, `own_calls`' plain rule): plainly, and through a cast as
+    // the member's own call.
     for body in [
         "return u.m(1);",
         "return (u.m as (x: number, y: number) => number)(1, 2);",
@@ -1358,26 +1360,25 @@ fn a_union_member_of_methods_and_properties_called_past_its_parameters_is_dispat
         let source = format!(
             "interface I {{\n  m(x: number): number;\n}}\ntype B = {{ m: (x: number) => number }};\nfunction main(u: I | B): number {{\n  {body}\n}}\n"
         );
-        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
-        assert_eq!(
-            diagnostics[0].message,
-            not_lowered("the member `u.m` of a union of types"),
+        let typed_ast = lowered(&source);
+        assert!(
+            ids(&typed_ast).into_iter().any(|id| matches!(
+                expr(&typed_ast, id).kind,
+                TypedExprKind::CallClosure {
+                    receiver: Some(_),
+                    ..
+                }
+            )),
             "{source}"
         );
     }
     let source = "class A {\n  k = 1;\n  m(x: 1): number {\n    return this.k + x;\n  }\n}\ntype B = { m: (x: 1) => number };\nfunction main(u: A | B): unknown {\n  return (u.m as (x: 1) => unknown)(1);\n}\n";
     lowered(source);
     // A union of script interfaces' methods through a cast past their
-    // parameters is the method's call, refused as the plain call is ("the
-    // member … of a union of types"), never the method read as a value.
+    // parameters is the method's call, read by name as the plain call is
+    // (I-441's rule, INT-087), never the method read as a value.
     let source = "interface I {\n  v: number;\n  m(x: number, y?: number): number;\n}\ninterface J {\n  v: number;\n  m(x: number, y?: number): number;\n  z: number;\n}\nfunction main(o: I | J): number {\n  return (o.m as (x: number, y: number, z: number) => number)(1, 2, 3);\n}\n";
-    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert_eq!(
-        diagnostics[0].message,
-        not_lowered("the member `o.m` of a union of types")
-    );
+    lowered(source);
 }
 
 #[test]
@@ -1518,9 +1519,13 @@ fn a_call_through_a_cast_in_a_program_with_errors_adds_no_error_of_the_lowerings
 }
 
 #[test]
-fn a_mixed_member_past_its_parameters_the_field_view_does_not_take_is_refused_with_its_owner() {
-    // (INT-085's reviews, round 2.) A spread, a `!`, a property optional
-    // or of no one function type: I-446's refusal (owner INT-087).
+fn a_mixed_member_past_its_parameters_by_a_spread_an_assertion_a_question_dot_or_a_union_property_is_dispatched()
+ {
+    // (INT-085's reviews, round 2; I-446, INT-087.) A spread, a `!` before
+    // the cast, a property optional or of no one function type, a `?.`:
+    // each property's function called through the cast's signature with
+    // every argument (a spread's bound by the cast's parameters), the
+    // method by its declaration, on the receiver.
     let a = "class A {\n  k = 1;\n  m(x: 1): number {\n    return this.k + x;\n  }\n}\n";
     for (classes, body) in [
         (
@@ -1539,20 +1544,35 @@ fn a_mixed_member_past_its_parameters_the_field_view_does_not_take_is_refused_wi
             "class B {\n  m = (x: 1, y?: string): number => 100;\n}\n",
             "return (u.m as (x: 1, y: string) => number)?.(1, \"q\") ?? 0;",
         ),
+        (
+            "class B {\n  m?: (x: 1, y?: number) => number;\n}\n",
+            "return (u.m as ((x: 1, y: number) => number) | undefined)?.(1, 2) ?? 0;",
+        ),
     ] {
         let source = format!("{a}{classes}function f(u: A | B): number {{\n  {body}\n}}\n");
-        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
-        assert_eq!(
-            diagnostics[0].message,
-            not_lowered(
-                "a call of `u.m` through a cast that passes arguments past its parameters, of values that have it as a method and values that hold it in a property, by a spread, a `?.` or a `!`, or a property optional or of no one function type"
-            ),
+        let typed_ast = lowered(&source);
+        assert!(
+            ids(&typed_ast).into_iter().any(|id| matches!(
+                expr(&typed_ast, id).kind,
+                TypedExprKind::CallClosure {
+                    receiver: Some(_),
+                    ..
+                }
+            )),
             "{source}"
         );
-        assert!(
-            diagnostics[0].notes[0].1.contains("owner INT-087, I-446"),
-            "{diagnostics:#?}"
-        );
     }
+    // A cast its types do not prove (`x: number` into the property's `x:
+    // 1`, a function type compared strictly), through `?.`: the cast's
+    // refusal (row `cast-targets`), not the method read as a value.
+    let source = format!(
+        "{a}class B {{\n  m?: (x: 1, y?: number) => number;\n}}\nfunction f(u: A | B): number {{\n  return (u.m as ((x: number, y: number) => number) | undefined)?.(1, 2) ?? 0;\n}}\n"
+    );
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
+    assert_eq!(
+        diagnostics[0].message,
+        not_lowered("a cast to `((x: number, y: number) => number) | undefined`"),
+        "{source}"
+    );
 }

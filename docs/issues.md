@@ -6685,61 +6685,6 @@ INT-030.
   as INT-084's asserted chain is, its absent branch JavaScript's call of
   `undefined`.
 
-## I-437 — A `?.` or `!` call of a package's class's method beside other values is refused
-
-- Program (found by INT-084, 2026-11-27, at the base too): a package
-  `@acme/kit` with `class Tooled { m(): number }`, and `function f(u:
-  kit.Tooled | { m?: () => number }): number { return u.m?.() ?? 9; }`;
-  also `u.m!()`.
-  By a key of several names (INT-085's behavior review, round 1): `u[k]?.()`
-  and `u[k]!()` of a `u: kit.Tooled | { m?: F; n?: F }`, `k: "m" | "n"`,
-  which `keyed_calls` reads by `own_calls`' rule for the script's classes
-  (D-507), refused with this note too.
-- TypeScript: accepted. JavaScript: the property `m` off whatever object
-  the value is (the package's method on an instance of `Tooled`), called
-  with the receiver.
-- Ours: refused, "the method `u.m` of a value whose classes do not all
-  have it as a method, called through `?.` or `!`". INT-084 reads such a
-  member as its property's value for the script's classes (`own_calls`,
-  D-502), checked by runs of the parity crate; a package's class has no
-  implementation there (a script over a package of values is loaded and
-  not run, `callers.rs`), so its object view's read is unverified, and the
-  call keeps the refusal.
-- Owner: INT-087 (D-510; INT-086, INT-085 before) (dispatched calls of class values): the same read for a
-  package's class, with a run that reaches one.
-
-## I-438 — A call of a member ending a chain in parentheses under `!` that the chain goes on after is refused
-
-- Program (found by INT-084's rust review, round 1, 2026-11-27; the base
-  refuses it the same way): `function f(x: { h: string } | undefined):
-  unknown { return (x?.h.at!)?.(0)?.length; }`.
-- TypeScript: accepted. JavaScript: `x.h.at(0)`'s length, `undefined`
-  where the call gives none; where `x` is `undefined`, O-42's `!` throws.
-- Ours: refused, "the method `x?.h.at` read as a value": INT-084 continues
-  the inner chain through the `!` only where the call ends its chain
-  (`chains`' `parenthesized_member_chain` asserting at the chain's end,
-  D-502 (3)); where a later step follows, the inner chain is its own and
-  the call reads the member as a value.
-- Owner: INT-087 (D-510; INT-086, INT-085 before): the asserted link at any step, the `!`'s throw in the
-  branch of the inner chain's last tested value, `undefined` in the later
-  ones.
-
-## I-439 — An unproven cast of a class's method called is refused with the unbound method's note
-
-- Programs (found by INT-084's behavior review, round 2, 2026-11-27; the
-  base gives the same): `class C { v = 1; m?(): number { return this.v; }
-  }` with `(c.m as (() => number))!()`; `(c.m as ((x: string) => number) |
-  undefined)?.("s")`; the union `(u.m as (() => number))!()` of an `A | B`.
-- TypeScript: accepted (a cast TypeScript permits). JavaScript: the call
-  of the member with its receiver.
-- Ours: refused, "the method `m` of the class `C` read as a value", whose
-  note is the unbound method's (D-433, EXT-001), though the call passes
-  the receiver; the plain call `(c.m as (() => number))()` is refused as
-  "a cast to `() => number`" (row `cast-targets`, O-40), the right
-  refusal.
-- Owner: INT-087 (D-510; INT-086, INT-085 before) (calls of class values through casts; INT-085 lowered a union's mixed member through a cast, D-507): the
-  cast's refusal (or its lowering where the cast is proven) for each form.
-
 ## I-440 — A class's method called through a cast TypeScript rejects adds the lowering's refusal beside TS2352
 
 - Program (found by INT-084's behavior review, round 2, 2026-11-27; the
@@ -6749,28 +6694,6 @@ INT-030.
   checker's error and, beside it, STC0025 "the method `m` of the class `C`
   read as a value" (INT-026: none of the lowering's own).
 - Owner: INT-076 (the lowering's own errors beside the checker's).
-
-## I-441 — A script interface's method beside an object type's property, called plainly or through a cast, is refused
-
-- Programs (found by INT-085, 2026-11-27, at the base too): `interface I {
-  m(x: number): number }`, `type B = { m: (x: number) => number }`, `class
-  C implements I { v = 1; m(x: number): number { return x + this.v; } }`,
-  with `u.m(1)` of a `u: I | B`, and I-416's form `(u.m as (x: number, y:
-  number) => number)(1, 2)`.
-- TypeScript: accepted. JavaScript: the function each value has, called
-  with the receiver: `2` and `3` for a `C` and `{ m: (x) => x + 2 }`.
-- Ours: STC0025 "the member `u.m` of a union of types": the values of `I`
-  (an interface's method, `Reading::Interface`) and of `B` (a field) are
-  objects `typeof` does not tell apart, and a call names one method or a
-  field's function (`dispatch`'s `groups_of_values`). INT-085 (D-507)
-  calls the cast's form as the member's own call, so it shares the plain
-  call's refusal.
-- Fix: read the member by name off the value held at an object view of it
-  and call it with the receiver (`own_calls`' `Reading::Own`, which the
-  back end reads own property first, then the prototype's method bound),
-  for a plain call and through a cast.
-- Owner: INT-087 (D-510; INT-086 before) (calls of values whose objects read the member in two
-  ways, beside I-437).
 
 ## I-442 — A built-in's member by a key of a type parameter of one name is refused with no construct
 
@@ -6846,50 +6769,6 @@ INT-030.
   of names, not numbers, by class.
 - Fix: a number that names a class's member read as that member's name
   (its canonical text), by class.
-- Owner: INT-076 (the forms left of the full lowering).
-
-## I-446 — A union's member of methods and properties through a cast past its parameters by a spread, `?.`, `!` or a property of no one function type is refused
-
-- Programs (found by INT-085's reviews, round 2): `class A { k = 1; m(x:
-  1): number { … } }` with a `B` whose `m` is a property, a `u: A | B`, and
-  `(u.m as (x: 1, y: string) => number)(1, ...xs)` of an `xs: [string]`;
-  `(u.m! as (x: 1, y: number) => number)(1, 2)` and `(u.m as ((x: number,
-  y: number) => number) | undefined)?.(1, 2)` of a `B` whose `m?` is
-  optional; a property of a union of function types, `m: ((x: 1) =>
-  number) | ((x: 1, y?: string) => number)`.
-- TypeScript: accepts them. JavaScript: the function each value has,
-  called with every argument (`2` for an `A`; the property's function's
-  result for a `B`; `undefined` where an optional one holds none).
-- Ours: STC0025 "a call of `u.m` through a cast that passes arguments past
-  its parameters, of values that have it as a method and values that hold
-  it in a property, by a spread, a `?.` or a `!`, or a property optional or
-  of no one function type", with this owner's note (`casts`'
-  `fields_viewed_at_cast`): INT-085 (D-507) calls each property's function
-  through the cast's signature where every property holds one function
-  type and the call passes its arguments plainly. Where the cast's type is
-  not one the member's is assignable to (an optional property without `!`,
-  the `?.` form), the unproven cast's refusal stands, as at the base
-  (I-439's family). Related, at the base too: a plain call of a property of
-  a union of function types beside a method (`u.m(1)`), and the `?.` cast
-  that passes no argument past them, reach `callees`' `refuse_union_call`
-  (a defence's refusal, "a call of a value of the union type …").
-- Fix: the field's view through the cast for each: a spread's arguments
-  bound by the cast's signature, the held function tested or asserted
-  where the dispatch tests or asserts it, a union property viewed as its
-  call's signature first.
-- Owner: INT-087 (D-510; INT-086 before) (calls of class values through casts, beside I-439).
-
-## I-447 — A dispatched call with a tuple's spread into a method and a property's function of an optional parameter is refused with "the type `any`"
-
-- Program (found by INT-085's behavior review, round 2; the base gives the
-  same): `class A { k = 1; m(x: 1): number { return this.k + x; } } class B
-  { m = (x: 1, y?: string): number => 100; }`, `function s(u: A | B):
-  number { return u.m(...([1] as [1])); }`.
-- TypeScript: accepts it. JavaScript: `102` for `s(new A()) + s(new B())`.
-- Ours: STC0025 "the type `any`" (naming no construct of the call); with
-  two methods it lowers and runs.
-- Fix: the spread's arguments bound for each group's member as a
-  dispatched call holds them, or a refusal naming the construct.
 - Owner: INT-076 (the forms left of the full lowering).
 
 ## I-448 — Members, keys and patterns of a `this` in a branch no value reaches that no one class reads, and a `delete` of a subclass's method or accessor
@@ -7006,3 +6885,54 @@ INT-030.
   instance, as `classes` reads a `this`-typed member elsewhere.
 - Owner: INT-076 (the forms left of the full lowering).
 
+## I-453 — A plain call of a member a union's objects hold by name in two ways is refused where an interface declares it generic or `Object` declares it
+
+- Programs (found by INT-087 and its behavior review, round 1, 2026-11-28;
+  the base refuses them the same way): `interface Err<T> { f<U>(a: (err:
+  T) => U): U[] } interface Ok<T> { f(a: (err: T) => unknown): unknown[] }`
+  with `e.f((x) => x)` of an `e: Err<0> | Err<1> | Ok<2>` (the pin's
+  `unionCallMixedTypeParameterPresence.ts` without `declare`); and
+  `interface T { toString(): string } type B = { toString: () => string }`
+  with `u.toString()` of a `u: T | B` holding an instance of a class `K`
+  that declares no `toString`.
+- TypeScript: accepted. JavaScript: the method each object has, called
+  with it (`[object Object]` for the `K`, from `Object.prototype`).
+- Ours: STC0025 "the member `e.f` of a union of types" (and `u.toString`).
+  INT-087's plain rule (`own_calls`' `own_plain_call_groups`, D-515 (2))
+  reads such a member by name off the object view, which cannot pass a
+  generic method its type arguments (STC0036 skips a callee that names a
+  method, `generic_conversions`' `is_method`), and whose read by name of a
+  member inherited from `Object.prototype` the pinned back end does not
+  find (`typeof` gives `undefined`, the call throws: I-397's cause).
+- Fix: the generic member's type arguments per object, or a refusal
+  naming the generic member (row `generic-conversions`); `Object`'s members
+  read by name once the back end finds them (I-397), or through `Object`'s
+  interface where every value holds one.
+- Owner: INT-076 (the forms left of the full lowering).
+
+## I-452 — Upstream note: a package class's method read by name through an object type or a structural interface is `undefined`
+
+- Program (found by INT-087, 2026-11-28; the base gives the same for its
+  forms): `import { Repository } from "submilli:git"`, `const r =
+  Repository.init("repo")` (the harness gives the store a git identity),
+  `const o: { branches?: () => { name: string }[] } = r; typeof
+  o.branches`; `const p: { branches: F } = r; p.branches().length`; the
+  same through `interface HasBranches { branches(): { name: string }[] }`;
+  and INT-087's `u.branches?.()` of a `u: Repository | { branches?: F }`.
+- JavaScript: `function`, `0` (the method on the prototype, called with
+  the instance).
+- The back end (`a9c910fb`): `undefined`; `TypeError: type mismatch:
+  expected F, got undefined`; `TypeError: Value is not callable`; the `?.`
+  call gives `undefined` and the `!` call throws `TypeError: non-null
+  assertion failed`.
+- Our tree: the receiver held at the object view of the member alone
+  (`{ branches?: F }`, a `Cast` with no check), `FieldAccess` of its name,
+  called with the receiver (`own_calls`' `Reading::Own`), which runs as
+  JavaScript for a script class's instance.
+- Proposed fix (a runtime change): a read by name of a host-backed
+  class's instance finds the class's methods, bound to the instance, as a
+  script class's instance does (own property first, then the method).
+- Upstream issue: SUB-2518 (filed 2026-11-28, the Submilli team's
+  `interpreter` project; related SUB-664). Records: row
+  `package-class-method-by-name` (§12); parity script
+  `767_package_class_method_by_name.ts` and its ledger entry.

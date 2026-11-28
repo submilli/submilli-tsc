@@ -109,6 +109,13 @@ pub(super) struct ChainState {
     /// I-394), the rest of the chain, which the call's dispatch builds
     /// where it finds a function to call ([`Lowerer::continue_after_call`]).
     links: FxHashMap<Node, Link>,
+    /// The values the `?.`s of a chain being lowered test inside a member's
+    /// chain of its own in parentheses under `!` that a later step of the
+    /// chain calls (`x` of `(x?.h.at!)?.(0)?.length`, I-438): where one is
+    /// nullish, the `!` finds the inner chain's `undefined` and throws
+    /// (O-42), the asserted end's value ([`ChainEnd::Asserted`]); the
+    /// later `?.`s give the chain's own.
+    asserted: FxHashSet<Node>,
 }
 
 /// The rest of a chain after a dispatched call (`ChainState::links`).
@@ -116,6 +123,10 @@ pub(super) struct ChainState {
 pub(super) struct Link {
     top: Node,
     end: ChainEnd,
+    /// What the chain gives where the call's dispatch finds no function:
+    /// the asserted end's value inside an asserted member's chain
+    /// (`ChainState::asserted`), else `end`'s.
+    absent: ChainEnd,
     /// The values the rest's `?.`s test.
     tail: Vec<Tested>,
     /// The chain's type.
@@ -123,10 +134,10 @@ pub(super) struct Link {
 }
 
 impl Link {
-    /// What the chain ends in, which gives the dispatch's value where no
-    /// group holds a function.
-    pub(super) fn end(&self) -> ChainEnd {
-        self.end
+    /// What the chain gives where the call's dispatch finds no function
+    /// (`Link::absent`).
+    pub(super) fn absent(&self) -> ChainEnd {
+        self.absent
     }
 }
 
@@ -246,13 +257,29 @@ impl Lowerer<'_, '_> {
         // chain ([`Self::parenthesized_member_chain`]); a call of one under
         // `!` (`(a?.b.m!)(…)`, the chain's end) asserts the chain's value
         // ([`ChainEnd::Asserted`]).
+        // A later call's `?.` of a member under `!` (`(x?.h.at!)?.(0)?.length`,
+        // I-438) continues the inner chain the same way, whose steps are
+        // asserted: where a `?.` of theirs finds no value the `!` throws
+        // (`ChainState::asserted`), where a later one does the chain gives
+        // its own value.
         let mut end = end;
         let mut steps = vec![last];
+        let mut asserted_steps: FxHashSet<Node> = FxHashSet::default();
+        let mut inside_asserted = false;
         let mut step = last;
         loop {
-            let link = self.parenthesized_member_chain(step, step == top && end == ChainEnd::Value);
+            let asserting = if step == top {
+                end == ChainEnd::Value
+            } else {
+                step.kind(ast) == SyntaxKind::CallExpression
+            };
+            let link = self.parenthesized_member_chain(step, asserting);
             if let Some((_, true)) = link {
-                end = ChainEnd::Asserted;
+                if step == top {
+                    end = ChainEnd::Asserted;
+                } else {
+                    inside_asserted = true;
+                }
             }
             let next = link.map_or(step.expression(ast), |(member, _)| member);
             if !is_optional_chain(ast, next) {
@@ -260,6 +287,9 @@ impl Lowerer<'_, '_> {
             }
             step = next;
             steps.push(step);
+            if inside_asserted {
+                asserted_steps.insert(step);
+            }
         }
         steps.reverse();
         // A defence: a chain begins at a `?.` (`isOptionalChainRoot`).
@@ -270,7 +300,7 @@ impl Lowerer<'_, '_> {
         if end == ChainEnd::Delete {
             self.chains.routed.insert(top);
         }
-        let lowered = self.chain_in(top, end, &steps);
+        let lowered = self.chain_in(top, end, &steps, &asserted_steps);
         // (A chain's nodes are its own: no other chain routes them.)
         self.chains.routed.remove(&top);
         self.chains.dispatched.remove(&top);
@@ -284,12 +314,15 @@ impl Lowerer<'_, '_> {
         lowered
     }
 
-    /// [`Self::lower_optional_chain`] of the chain of `steps`.
+    /// [`Self::lower_optional_chain`] of the chain of `steps`, of which
+    /// `asserted_steps` are inside an asserted member's chain
+    /// (`ChainState::asserted`).
     fn chain_in(
         &mut self,
         top: Node,
         end: ChainEnd,
         steps: &[Node],
+        asserted_steps: &FxHashSet<Node>,
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         // Each step's own read, without the chain's `undefined`.
@@ -307,7 +340,10 @@ impl Lowerer<'_, '_> {
         // `undefined` alone puts there: where the first found no value,
         // the rest of the chain never runs).
         let mut tested = Vec::new();
+        // (The tested values and calls inside an asserted member's chain.)
+        let mut marked = Vec::new();
         for &step in steps {
+            let asserted = asserted_steps.contains(&step);
             if step.question_dot_token(ast).is_nil() {
                 continue;
             }
@@ -347,6 +383,9 @@ impl Lowerer<'_, '_> {
                 self.chains.dispatched.insert(step);
                 if step != top {
                     tested.push(Tested::Dispatched(step));
+                    if asserted {
+                        marked.push(step);
+                    }
                 }
                 continue;
             }
@@ -409,10 +448,16 @@ impl Lowerer<'_, '_> {
                 self.chains.dispatched.insert(step);
                 if step != top {
                     tested.push(Tested::Dispatched(step));
+                    if asserted {
+                        marked.push(step);
+                    }
                 }
                 continue;
             }
             tested.push(Tested::Value(value));
+            if asserted {
+                marked.push(value);
+            }
         }
         if tested.is_empty() {
             // No `?.` tests a value, so TypeScript widens no step by the
@@ -424,7 +469,12 @@ impl Lowerer<'_, '_> {
             }
             return self.lower_chain_end(top, end);
         }
-        self.segments(top, end, &tested)
+        self.chains.asserted.extend(marked.iter().copied());
+        let lowered = self.segments(top, end, &tested);
+        for node in &marked {
+            self.chains.asserted.remove(node);
+        }
+        lowered
     }
 
     /// The held forms of the testing `?.`s of `tested` (of the chain of
@@ -504,13 +554,15 @@ impl Lowerer<'_, '_> {
             // chain is the value, then what it gives where a `?.` finds
             // none.
             if self.tests_only_nullish(tested)? {
-                return self.absent_chain(top, end, value);
+                let absent = self.absent_end(tested, end);
+                return self.absent_chain(top, absent, value);
             }
             let recorded = self.raw_type(last)?;
             let ty = self.lower_type_at(recorded, last)?;
             let held = receiver.take();
+            let absent = self.absent_end(tested, ChainEnd::Value);
             let (kind, ty) = self.descend(top, above, |lowerer| {
-                lowerer.held_segment(top, ChainEnd::Value, tested, (value, held), ty, |lowerer| {
+                lowerer.held_segment(top, absent, tested, (value, held), ty, |lowerer| {
                     lowerer.lower_expression(last)
                 })
             })?;
@@ -520,7 +572,8 @@ impl Lowerer<'_, '_> {
         // The last `?.`, whose rest ends the chain (or is the chain from a
         // call's `?.` that passes a receiver on), at the chain's level.
         if self.tests_only_nullish(last_tested)? {
-            return self.absent_chain(top, end, value);
+            let absent = self.absent_end(last_tested, end);
+            return self.absent_chain(top, absent, value);
         }
         let ty = match end {
             ChainEnd::Value | ChainEnd::Asserted => {
@@ -529,7 +582,8 @@ impl Lowerer<'_, '_> {
             }
             ChainEnd::Delete => Type::Boolean,
         };
-        self.held_segment(top, end, last_tested, (value, receiver), ty, |lowerer| {
+        let absent = self.absent_end(last_tested, end);
+        self.held_segment(top, absent, last_tested, (value, receiver), ty, |lowerer| {
             if tail.is_empty() {
                 return lowerer.lower_chain_end_value(top, end);
             }
@@ -542,6 +596,17 @@ impl Lowerer<'_, '_> {
             let span = lowerer.span(top)?;
             Ok((lowerer.push_expr(kind, span, ty.clone())?, ty))
         })
+    }
+
+    /// What the chain gives where the `?.` that tests `tested` (a value, or
+    /// a dispatched call) finds no value: the asserted end's, inside an
+    /// asserted member's chain (`ChainState::asserted`, I-438), else `end`.
+    fn absent_end(&self, tested: Node, end: ChainEnd) -> ChainEnd {
+        if self.chains.asserted.contains(&tested) {
+            ChainEnd::Asserted
+        } else {
+            end
+        }
     }
 
     /// The dispatched call `call` of a chain ending at `top` that the chain
@@ -565,11 +630,13 @@ impl Lowerer<'_, '_> {
             }
             ChainEnd::Delete => Type::Boolean,
         };
+        let absent = self.absent_end(call, end);
         self.chains.links.insert(
             call,
             Link {
                 top,
                 end,
+                absent,
                 tail: tail.to_vec(),
                 ty,
             },

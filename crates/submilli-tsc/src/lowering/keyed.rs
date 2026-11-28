@@ -1091,17 +1091,6 @@ impl<'l> Lowerer<'l, '_> {
                 _ => None,
             })
         }) {
-            // (The callee of a `?.` or `!` call by the key's names, which
-            // `keyed_calls` leaves to this read where a package's class has
-            // a name as a method beside other values, I-437.)
-            let of_package = self
-                .library
-                .script()
-                .and_then(|script| script.of_entry(owner))
-                .is_none();
-            if of_package && self.is_called(node) {
-                return Err(self.refuse_package_method_called(node));
-            }
             return Err(self.refuse_class_method_value(node, &owner.name, method));
         }
         let element = if names.elements.is_empty() {

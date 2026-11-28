@@ -2432,11 +2432,21 @@ impl<'l> Lowerer<'l, '_> {
         let declared = function_type_parameters(params, optional, has_rest);
         let facts = ParameterFacts::of(&declared);
         let packing = self.declared_packing(node, &declared, &facts, generics)?;
+        // (Of a field's function viewed as a cast's signature, a call that
+        // passes arguments past the member's parameters, `CastCallView::
+        // fields_at`: the cast's, whose function type `params` are, by which
+        // a spread's arguments are bound, I-446. The checker's record of
+        // the call reads the member's while the call is lowered as its.)
+        let signature = self
+            .cast_calls
+            .get(&node)
+            .and_then(|view| view.fields_at)
+            .or_else(|| self.resolved_signature(node));
         let callee = Callee {
             params: &declared,
             facts: &facts,
             packing,
-            signature: self.resolved_signature(node),
+            signature,
             generic_defaults: GenericDefaults::Refused,
         };
         let bound = self.bind_packing(node, &callee, held);

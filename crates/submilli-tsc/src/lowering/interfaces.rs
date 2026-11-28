@@ -799,7 +799,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// Whether `name` is a member of the prelude's `Object`, which every
     /// value has.
-    fn is_object_member(&self, name: &str) -> bool {
+    pub(super) fn is_object_member(&self, name: &str) -> bool {
         matches!(
             self.library.prelude_type("Object").map(|entry| &entry.kind),
             Some(TypeKind::Interface { methods, properties, .. })

@@ -117,6 +117,11 @@ impl Runtime {
         );
         data.console = Box::new(Sink(Arc::clone(&console)));
         data.session_kv = Some(Arc::new(InMemorySessionKv::default()));
+        data.git = Some(up::stdlib::git::GitConfig {
+            name: "Parity".into(),
+            email: "parity@example.invalid".into(),
+            username: None,
+        });
         data.install_type_info(type_info);
         let mut store = self
             .config
@@ -250,6 +255,7 @@ fn run_compiled(
         Err(stopped) => return Ok(stopped),
     };
     let tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
     tokio.block_on(runtime.run(&wasm, type_info))

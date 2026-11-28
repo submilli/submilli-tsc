@@ -219,6 +219,20 @@ pub(super) fn most_arguments(
         .map(|rest| facts.fixed.saturating_add(rest))
 }
 
+/// Whose arity a call's spread arguments are held to
+/// ([`Lowerer::refuse_spread_arity`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpreadArity {
+    /// The callee's parameters, as written.
+    Written,
+    /// A dispatched call's held arguments: any number past the fixed
+    /// parameters (the union's signature may take more than a group's).
+    Held,
+    /// A field's function viewed as a cast's signature: the cast's
+    /// parameters, which TypeScript checked the call against.
+    CastView,
+}
+
 impl<'l> Lowerer<'l, '_> {
     /// The arguments of the call `node` for `params`, of which the written
     /// argument `first` is the first spread ([`Self::bind_packing`] of a
@@ -233,7 +247,21 @@ impl<'l> Lowerer<'l, '_> {
         first: usize,
     ) -> Step<Vec<ExprId>> {
         let arguments: Vec<Node> = node.arguments(self.ast).iter().collect();
-        self.refuse_spread_arity(node, callee, &arguments, held.is_some())?;
+        // A field's function viewed as a cast's signature (`CastCallView::
+        // fields_at`, I-446) takes the cast's parameters, which TypeScript
+        // checked the call against: its arity is theirs, held or not, and no
+        // member's past them (a call TypeScript rejects under a directive
+        // that hides it, refused).
+        let cast_view = callee.signature.is_some()
+            && self.cast_calls.get(&node).and_then(|view| view.fields_at) == callee.signature;
+        let arity = if cast_view {
+            SpreadArity::CastView
+        } else if held.is_some() {
+            SpreadArity::Held
+        } else {
+            SpreadArity::Written
+        };
+        self.refuse_spread_arity(node, callee, &arguments, arity)?;
         // (A rest parameter of a type parameter's type takes the copy of
         // one spread alone: after spreads of empty tuples at its position
         // (`f(...e, ...xs)`), the tail of the arguments, I-250, D-479.)
@@ -263,10 +291,10 @@ impl<'l> Lowerer<'l, '_> {
         node: Node,
         callee: &Callee<'_>,
         arguments: &[Node],
-        held: bool,
+        arity: SpreadArity,
     ) -> Step<()> {
         let required = fewest_arguments(callee.facts, &callee.packing);
-        let most = most_arguments(callee.facts, &callee.packing, held);
+        let most = most_arguments(callee.facts, &callee.packing, arity == SpreadArity::Held);
         let effective = self.effective_arguments(arguments);
         let fits = match effective {
             Effective::OpenFrom(at) => at >= required && most.is_none_or(|most| at < most),
@@ -281,7 +309,7 @@ impl<'l> Lowerer<'l, '_> {
         // past the parameters not read, a parameter they may not reach
         // `undefined`, which its type must hold
         // ([`Self::refuse_cast_call_unreached`]).
-        if self.is_cast_call(node) {
+        if self.is_cast_call(node) && arity != SpreadArity::CastView {
             // (Every argument that is no spread fills a position whatever the
             // spreads hold: `f(1, ...xs, 3)` reaches two at least.)
             let written = arguments
@@ -689,7 +717,21 @@ impl<'l> Lowerer<'l, '_> {
         let (Some(signature), Ok(position)) = (signature, i32::try_from(position)) else {
             return Ok(declared.clone());
         };
+        // A position past the signature's parameters (of no rest): a
+        // dispatch group's function of more parameters than the union's
+        // signature the call resolved to (`u.m(...t)` of an `A | B` whose
+        // `B` holds `(x: 1, y?: string) => number`, I-447), which TypeScript
+        // passes no argument at (its arity check), so the position holds
+        // what the function's own parameter is given, `undefined`: of its
+        // declared type, not the `any` the checker reads past them.
         self.checker.begin_query();
+        if position >= self.checker.get_parameter_count(signature)
+            && !self
+                .checker
+                .has_effective_rest_parameter_exported(signature)
+        {
+            return Ok(declared.clone());
+        }
         let ty = self.checker.get_type_at_position(signature, position);
         self.lower_type_at(ty, node)
     }

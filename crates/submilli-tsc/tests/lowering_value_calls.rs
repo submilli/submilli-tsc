@@ -1323,21 +1323,15 @@ fn a_dispatch_calls_a_script_interfaces_field_through_a_constraint() {
     lowered(source);
     // A field's function beside an interface's method, in either order of
     // the union's members (TypeScript's, by the types' creation), is no one
-    // reading of the objects: refused, as at the base (INT-071).
+    // reading of the objects: read by name off whatever object the value
+    // is (I-441, INT-087, `own_calls`' plain rule).
     for declarations in [
         "type O = { m: () => number };\ninterface I {\n  m(): number;\n}\nconst o: O = { m: () => 1 };\n",
         "interface I {\n  m(): number;\n}\nconst i: I = { m: () => 1 };\ntype O = { m: () => number };\n",
     ] {
         let source =
             format!("{declarations}function f(x: O | I): number {{\n  return x.m();\n}}\n");
-        assert_eq!(
-            located(&source),
-            [(
-                "x.m".to_string(),
-                not_lowered("the member `x.m` of a union of types")
-            )],
-            "{source}"
-        );
+        assert_eq!(located(&source), [], "{source}");
     }
 }
 

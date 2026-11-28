@@ -1264,14 +1264,6 @@ impl<'l> Lowerer<'l, '_> {
             }) => Some((owner, method)),
             _ => None,
         }) {
-            // The callee of a `?.` or `!` call that some of the classes
-            // have as a method and others not, which `own_calls` reads as
-            // the property's value for the script's classes (I-375): a
-            // package's class beside them, whose prototype no run of the
-            // parity crate reaches (owner INT-087).
-            if self.is_called(node) {
-                return Err(self.refuse_package_method_called(node));
-            }
             return Err(self.refuse_class_method_value(node, &owner.name, method));
         }
         let ty = self.access_type(node, ty)?;
@@ -1459,21 +1451,6 @@ impl<'l> Lowerer<'l, '_> {
         Ok((kind, read_ty))
     }
 
-    /// The refusal of the callee `node` of a `?.` or `!` call of a member
-    /// some of the classes of its values have as a method and others not,
-    /// which `own_calls` (and `keyed_calls` by a key's names) reads as the
-    /// property's value for the script's classes (I-375): a package's
-    /// class beside them, whose prototype no run of the parity crate
-    /// reaches (I-437, owner INT-087).
-    pub(super) fn refuse_package_method_called(&mut self, node: Node) -> super::script::Stop {
-        let text = self.source_text(node);
-        let construct = format!(
-            "the method `{text}` of a value whose classes do not all have it as a method, called through `?.` or `!`"
-        );
-        let note = "JavaScript reads the property off whatever object the value is and calls it; the lowering reads it so for the script's classes, not yet for a package's class beside other values (owner INT-087); call the method on a value of one class, or test the class first (`instanceof`)".to_string();
-        self.refuse_with_note(node, &construct, note)
-    }
-
     /// The read of the property `name` of `receiver` through the getter
     /// of the interface `owner` of the global scope (a group's reading is
     /// a getter's: a vtable interface's property is a field).
@@ -1507,7 +1484,13 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         let left = callee.expression(ast);
         let name = self.callee_member_ident(callee)?;
-        let Some(groups) = self.member_groups(left, &name.name, Use::Call) else {
+        let groups = match self.member_groups(left, &name.name, Use::Call) {
+            Some(groups) => Some(groups),
+            // Objects that hold it by name in ways no one call names, one
+            // an interface's method (`own_calls`, I-441).
+            None => self.own_plain_call_groups(callee)?,
+        };
+        let Some(groups) = groups else {
             return Err(match why {
                 Some(why) => self.refuse_member_not_of_one_interface(callee, why),
                 None => self.refuse(node, "a call of a callee that is not a name"),
@@ -1789,7 +1772,13 @@ impl<'l> Lowerer<'l, '_> {
             self.held_callee_through_bound(node, (callee, field_ty, reached), member)?;
         // A union of function types is called through the
         // signature of the group's member (`callees`, INT-042).
-        let signature = self.only_call_signature(member);
+        // (A union of function types TypeScript makes no one signature of,
+        // `((x: 1) => number) | ((x: 1, y?: string) => number)`, through the
+        // call's own, which each takes, I-446.)
+        let signature = match self.only_call_signature(member) {
+            Some(signature) => Some(signature),
+            None => self.union_member_call_signature(node, member),
+        };
         let (callee, callee_ty) =
             self.view_as_signature(node, callee_node, (callee, field_ty, reached), signature)?;
         // A value of an interface with a call signature (a
@@ -1820,6 +1809,50 @@ impl<'l> Lowerer<'l, '_> {
         let this = self.receiver_read(node, Some(&held_receiver))?;
         let kind = self.closure_call(node, callee, &callee_ty, &name.name, Some(held), this)?;
         Ok((kind, call_ty))
+    }
+
+    /// The signature the call `node` calls the group's member of the
+    /// checker's type `member` by, where `member` is a union of function
+    /// types TypeScript makes no one signature of (its members' signatures
+    /// differ, `((x: 1) => number) | ((x: 1, y?: string) => number)`): the
+    /// cast's, of a call through a cast that passes arguments past the
+    /// member's parameters (`CastCallView::fields_at`), else the checker's
+    /// signature of the call; where each member is of one call signature,
+    /// of no type parameters, assignable to it and taking each of its
+    /// parameters (contravariance, `casts`' `takes_parameters_of`), so the
+    /// view of the value as its function type needs no test (I-446). `None`
+    /// otherwise. (The clauses are a defence: a cast's signature is one the
+    /// whole member is assignable to, `casts`' `cast_call`, and TypeScript's
+    /// union signature intersects its members' parameters; a part of
+    /// overloads or type parameters is refused before, STC0036's rule or
+    /// the union call's.) As many relations as the union's members.
+    fn union_member_call_signature(&mut self, node: Node, member: TypeId) -> Option<SignatureId> {
+        let target = self
+            .cast_calls
+            .get(&node)
+            .and_then(|view| view.fields_at)
+            .or_else(|| self.resolved_signature(node))?;
+        if !self.checker.sig(target).type_parameters.is_empty() {
+            return None;
+        }
+        let TypeData::Union(union) = &self.checker.ty(member).data else {
+            return None;
+        };
+        let parts = union.union_or_intersection.types.to_vec();
+        let target_ty = self.checker.get_or_create_type_from_signature(target);
+        let takes = parts.into_iter().all(|part| {
+            let signatures = self
+                .checker
+                .get_signatures_of_type_exported(part, SignatureKind::CALL);
+            let [signature] = signatures.as_slice() else {
+                return false;
+            };
+            let signature = *signature;
+            self.checker.sig(signature).type_parameters.is_empty()
+                && self.checker.is_type_assignable_to(part, target_ty)
+                && self.takes_parameters_of(signature, target)
+        });
+        takes.then_some(target)
     }
 
     /// The held field function `callee` of the call `node`, of the lowered
@@ -2655,7 +2688,7 @@ impl<'l> Lowerer<'l, '_> {
             let link = self.chains.take_link(site.node);
             let end = link
                 .as_ref()
-                .map_or(super::chains::ChainEnd::Value, super::chains::Link::end);
+                .map_or(super::chains::ChainEnd::Value, super::chains::Link::absent);
             let result = self.optional_call(
                 site,
                 (&ty, end),
