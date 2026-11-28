@@ -2360,19 +2360,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   `tests/lowering/485_written_method_of_a_built_in_at_the_script_interface.ts`,
   in the ledger.
 
-## I-163 — `Object`'s members of a primitive are TS2339 in `submilli` mode
-
-- Program: `function f(x: string | number): string { return
-  x.toLocaleString(); }`, and `x.valueOf` of a `number | { n: number }`
-  (found by INT-030's review, round 11, 2026-11-16; a base defect, not of
-  the lowering).
-- Observed in `submilli` mode: TS2339; the pin with `lib` es2022 accepts
-  both (the members are `Object`'s, which a primitive's apparent type
-  reaches through its interface's base).
-- Owner: INT-089 (D-517; INT-076 before) (D-446; INT-025 before) (the prelude's global scope against the pin's `lib`),
-  which decides whether the prelude's primitive interfaces declare
-  `Object`'s members or the checker reads them through `Object`.
-
 ## I-165 — Members of an intersection with a built-in part, and keys that are names, refused for INT-031
 
 Found by INT-030's fix check of review round 13 (2026-11-16). Under D-259
@@ -6038,17 +6025,26 @@ INT-030.
   (`Partial<U> & { t?: 1 }`, D-523) and proposed the form (CD-032).
 - Owner: INT-091, once the operator decides CD-032 (D-522; INT-088 before).
 
-## I-397 — An optional field named after a member of `Object` reads `undefined` on a plain object
+## I-397 — Upstream note: an absent optional field named after a member every object inherits reads `undefined`
 
-- Program (found by INT-073's behavior review, round 1; the base has it):
-  `function t(h: { toString?: () => string }) { return h.toString?.(); }`
-  with `t({})`; the same with `valueOf`.
-- TypeScript: accepts it. JavaScript: `"[object Object]"` (the object
-  inherits `Object.prototype.toString`).
-- Ours: `"undefined"`: the field read by name finds no own property. For
-  `valueOf`, TypeScript's own typing is unsound (a rule-4 question, as
-  O-148's).
-- Owner: INT-089 (D-517; INT-076 before) (`Object`'s members, with I-163).
+- Program (found by INT-073's behavior review, round 1; lowered since
+  INT-073): `function t(h: { toString?: () => string }) { return
+  h.toString?.(); }` with `t({})`; `typeof h.valueOf` of a `{ valueOf?: ()
+  => unknown }` with `{}`.
+- TypeScript: accepts it. JavaScript: `"[object Object]"`, `"function"`
+  (the object inherits `Object.prototype`'s members).
+- The back end (at `a9c910fb`): `undefined`: the field read by name
+  (`FieldAccess`, the program's meaning) finds no own property. A read by
+  key misses it the same way (I-298, SUB-2463).
+- Proposed fix (a runtime change): an absent optional field whose name is
+  a member of `Object.prototype` reads the inherited member, as `Object`'s
+  method call on the same value already finds it. Upstream issue:
+  SUB-2526 (filed 2026-11-28, the Submilli team's `interpreter` project).
+  Row `optional-inherited-member-read` (runtime); parity
+  `782_optional_fields_named_after_object_members.ts`, in the ledger
+  (INT-089, D-530). For `valueOf`, which the prelude's `Object` does not
+  declare, TypeScript's type of the read can differ from the inherited
+  function's: row `optional-inherited-member-type` (`Proposed`, rule 4).
 
 ## I-398 — A value of an interface whose method's parameters a class's static method does not take
 
@@ -6196,32 +6192,21 @@ INT-030.
   call packs into one member of a rest union, INT-083 lowers it (D-485).
 - Owner: INT-047 (generic values run with their type arguments, row
   `generic-value-conversions`).
-## I-414 — An instantiation expression of a generic function value that may be `null`, read as a value, is refused
+## I-414 — An instantiation expression of a union of generic function types is refused
 
-- Program (found by INT-082, 2026-11-27): `function id<T>(x: T): T {
-  return x; }` with `function f(o: { h: typeof id | null }): number { const
-  g = o.h<number>; return g === null ? -1 : g(4); }`. More forms
-  (INT-082's rust review, round 1): of a value that may be `void`, `function
-  f(h: typeof id | void) { const g = h<number>; … }`, and of a value of a
-  type parameter whose bound is a generic function type, `function f<F
-  extends typeof id>(h: F | undefined) { const g = h<number>; … }` (and of
-  an `F` alone, as the base refused it), each refused with this owner's
-  note And of a union of generic function types
-  (INT-082's behavior review, round 2), `const f: (<T>(x: T) => T) | (<T>(x:
-  T) => T[]) = …; const g = f<number>;`, which TypeScript instantiates
-  member by member.
-- TypeScript: accepts it (the instantiation's type is `((x: number) =>
-  number) | null`). JavaScript: the value itself, `null` or the function:
-  `4`, `-1`.
+- Program (INT-082's behavior review, round 2; INT-089 lowered the other
+  forms of the note, a value that may be `null`, `void` or `undefined` and
+  a type parameter's value whose bound is a generic function type, D-530):
+  `function f(h: (<T>(x: T) => T) | (<T>(x: T) => T[])): unknown { const g
+  = h<number>; return g; }`.
+- TypeScript: accepts it, instantiating member by member (`((x: number) =>
+  number) | ((x: number) => number[])`). JavaScript: the value itself.
 - Ours: STC0025 "an instantiation expression of a value of type `(<T>(x:
-  T) => T) | null`", with this owner's note: INT-082 lowers one that may be
-  `undefined` as a chain's `?.` holds its value (`chains`'
-  `lower_held_present`: `undefined` where it is, the instance otherwise,
-  D-483); a `null` the tree would give as it is, which that form's absent
-  branch (`undefined`) does not.
-- Fix: the absent branch the held value viewed as its `null` or
-  `undefined`, or one test of each.
-- Owner: INT-089 (D-517; INT-076 before) (the forms left of the generic values, beside I-214).
+  T) => T) | (<T>(x: T) => T[])`", with a note naming CD-033 and INT-092:
+  the contract's `InstantiateFunction` converts a value of one generic
+  function type, and no run-time test tells the members apart.
+- Owner: INT-092, once the operator decides CD-033 (D-529; INT-089
+  before).
 
 ## I-417 — A tagged template's object at a rest member of an element that holds `raw` is refused
 
@@ -6253,21 +6238,6 @@ INT-030.
   pin's spread type is `any`. In `submilli` mode the `any` ban (PRF-002)
   rejects the cast first.
 - Owner: PRF-002 (the `any` ban; the note then).
-
-## I-420 — An array literal of a union of tuples' type that fits several members is refused
-
-- Program (found by INT-083's rust review, round 3; the base has it):
-  `function u(...xs: [number] | [string, string]): number { return
-  xs.length; }` with `u(...[...v])` of a `v: [number] | [string, string]`
-  (and `const c: [number] | [string, string] = [...v]`).
-- TypeScript: accepts it. JavaScript: the copy's length, `1` or `2`.
-- Ours: STC0025 "an array literal of type `[number] | [string, string]`":
-  `literals` lowers an array literal of a union's type as the one member
-  its type fits, and a copy of a union's value fits none alone. A spread of
-  the value itself into the rest is viewed as the union (D-485); the
-  literal's own form would be the same view (an array of `unknown`
-  elements, a `Cast` with no check), outside a call's arguments.
-- Owner: INT-089 (D-517; INT-076 before) (left of the full lowering).
 
 ## I-422 — A static field redeclared at a narrower type, read before its initializer
 
@@ -6427,49 +6397,6 @@ INT-030.
   arguments to the subclass's optional parameter and rest as JavaScript
   does, or refuse the form by its construct.
 
-## I-442 — A built-in's member by a key of a type parameter of one name is refused with no construct
-
-- Programs (found by INT-085, 2026-11-27; the base `1e2e32171` gives the
-  same): `function m<K extends "get">(t: Map<string, number>, k: K): unknown
-  { return typeof t[k]; }`; and an array's or a string's element by such a
-  key, `xs[k]` of a `K extends "length"` (refused "an element index of type
-  `K`", I-185's form).
-- TypeScript: accepts them. JavaScript: `"function"`; the length.
-- Ours: STC0025 "this compiler cannot lower an `ElementAccessExpression`"
-  (a defence's refusal, naming no construct) for the `Map`'s; I-185's for
-  the array's. TypeScript types the read as the indexed access of the type
-  parameter (`Map<string, number>[K]`, `number[][K]`), which the tree would
-  give the read: INT-085 (D-507) reads such a key by its one name on values
-  read by class and calls it on any value, but not this read, whose type no
-  test showed the back end loads (an array's `number[][K]` read as a
-  number: "type mismatch: expected ref but found f64").
-- Fix: the read of the key's one name, of the type of the name's member
-  (the indexed access's constraint, as `class_keys`' `static_key_read_type`
-  types a class's statics), and a refusal naming the construct where none.
-- Owner: INT-089 (D-517; INT-076 before) (the forms left of the full lowering).
-
-## I-443 — A call by a key of several names of a type parameter's value whose bound holds several classes is refused
-
-- Program (found by INT-085's rust review, round 1; the base gives an
-  internal failure, "a cast that is no view of a held receiver"): `class A {
-  v = 1; m(...xs: number[]): number { … } n(): number { return 7; } }`, a
-  class `B` of the same members, `function h<T extends A | B, K extends "m"
-  | "n">(c: T, k: K): number { return c[k](); }`.
-- TypeScript: accepts it. JavaScript: the member of the key's name of
-  whatever object `c` is, called with `c` as `this`.
-- Ours: STC0025 "a call of `c[k]` by a key of several names, of a type
-  parameter's value whose bound holds several classes", this owner's note:
-  `keyed_calls` calls each name's member by the value's class (D-507), and
-  the dispatch views no type parameter's value as each class of its bound
-  (the validator's held-receiver view). A key of one name reads and calls
-  the element by its name (`generic_classes`); its call misruns where the
-  classes' members differ in type ("type mismatch: expected (...arg0:
-  number[]) => number, got function" at the back end), as at the base.
-- Fix: the held receiver of a type parameter's value viewed as each class
-  of its bound (the validator's view of a held receiver), then each name's
-  call by class.
-- Owner: INT-089 (D-517; INT-076 before) (the forms left of the full lowering).
-
 ## I-444 — A call of another arity under a suppression directive is refused naming no construct
 
 - Programs (found by INT-085's rust review, round 1; the base gives the
@@ -6487,21 +6414,6 @@ INT-030.
 - Fix: the planned refusal of row `suppression-directives` (O-10): the
   pin's hidden error shown, as `bind_packing`'s rest refusal notes it.
 - Owner: PRF-002 (row `suppression-directives`).
-
-## I-445 — A member of a union of classes' instances by a key of a number is refused with no owner
-
-- Program (found by INT-085's behavior review, round 1; the base gives the
-  same): `class A { 0 = "a0"; x = 1; } class B { 0 = "b0"; x = 2; }`,
-  `function r(u: A | B, k: 0): string { return u[k]; }`; and a `K extends
-  0`, and a key `0 | "x"`.
-- TypeScript: accepts them. JavaScript: `"a0"`, `"b0"`.
-- Ours: STC0025 "the element `u[k]` of a union of types": a number names
-  an element of the union's values to `keyed` (`names_element`), and a
-  class's instance reads no element by index; INT-085 (D-507) reads keys
-  of names, not numbers, by class.
-- Fix: a number that names a class's member read as that member's name
-  (its canonical text), by class.
-- Owner: INT-089 (D-517; INT-076 before) (the forms left of the full lowering).
 
 ## I-448 — Members, keys and patterns of a `this` in a branch no value reaches that no one class reads, and a `delete` of a subclass's method or accessor
 
@@ -6617,30 +6529,23 @@ INT-030.
   instance, as `classes` reads a `this`-typed member elsewhere.
 - Owner: INT-090 (D-517; INT-076 before) (the forms left of the full lowering).
 
-## I-453 — A plain call of a member a union's objects hold by name in two ways is refused where an interface declares it generic or `Object` declares it
+## I-453 — A plain call of a member a union's objects hold by name as a generic method is refused
 
-- Programs (found by INT-087 and its behavior review, round 1, 2026-11-28;
-  the base refuses them the same way): `interface Err<T> { f<U>(a: (err:
-  T) => U): U[] } interface Ok<T> { f(a: (err: T) => unknown): unknown[] }`
-  with `e.f((x) => x)` of an `e: Err<0> | Err<1> | Ok<2>` (the pin's
-  `unionCallMixedTypeParameterPresence.ts` without `declare`); and
-  `interface T { toString(): string } type B = { toString: () => string }`
-  with `u.toString()` of a `u: T | B` holding an instance of a class `K`
-  that declares no `toString`.
-- TypeScript: accepted. JavaScript: the method each object has, called
-  with it (`[object Object]` for the `K`, from `Object.prototype`).
-- Ours: STC0025 "the member `e.f` of a union of types" (and `u.toString`).
-  INT-087's plain rule (`own_calls`' `own_plain_call_groups`, D-515 (2))
-  reads such a member by name off the object view, which cannot pass a
-  generic method its type arguments (STC0036 skips a callee that names a
-  method, `generic_conversions`' `is_method`), and whose read by name of a
-  member inherited from `Object.prototype` the pinned back end does not
-  find (`typeof` gives `undefined`, the call throws: I-397's cause).
-- Fix: the generic member's type arguments per object, or a refusal
-  naming the generic member (row `generic-conversions`); `Object`'s members
-  read by name once the back end finds them (I-397), or through `Object`'s
-  interface where every value holds one.
-- Owner: INT-089 (D-517; INT-076 before) (the forms left of the full lowering).
+- Program (found by INT-087 and its behavior review, round 1, 2026-11-28):
+  `interface Err<T> { f<U>(a: (err: T) => U): U[] } interface Ok<T> {
+  f(a: (err: T) => unknown): unknown[] }` with `e.f((x) => x)` of an `e:
+  Err<0> | Err<1> | Ok<2>` (the pin's
+  `unionCallMixedTypeParameterPresence.ts` without `declare`). INT-089
+  lowered the note's other program (`Object`'s member `toString` of an `I
+  | B`, called as `Object`'s method on the objects, D-530).
+- TypeScript: accepted. JavaScript: the method each object has.
+- Ours: STC0025 "a call of `e.f`, a member some values of a union hold by
+  name as a generic method", whose note names row
+  `generic-value-conversions` (O-141: a call of a union-typed value with a
+  generic member) and INT-047: no run-time test tells the interfaces'
+  objects apart (INT-071), and a call through the member's read by name
+  passes no type arguments.
+- Owner: INT-047 (the row's lifting, D-530; INT-089 before).
 
 ## I-452 — Upstream note: a package class's method read by name through an object type or a structural interface is `undefined`
 
@@ -6861,3 +6766,95 @@ INT-030.
   a parameter's pattern, the same expression is refused with STC0025.
 - Owner: INT-077: the class expression refused at its place as it is
   elsewhere.
+
+## I-466 — Withdrawn: a built-in's member read at its constraint through `?.` (no upstream defect)
+
+- Recorded by INT-089 as an upstream defect (SUB-2527) and withdrawn in its
+  review round 4 (2026-11-28, D-534): `t?.[k]` of a `Map<string, number> |
+  undefined` by a `K extends "size"` did not load because the lowering
+  typed the member's read with the chain's `undefined` (the access's
+  recorded type), not the back end. The read is now of the member's own
+  type, and parity `783_built_in_member_reads_by_a_key_of_one_name_in_unions.ts`
+  runs as JavaScript does; SUB-2527 is canceled with that note.
+
+## I-467 — An element of a union of a class's instance and an array by a key of a number does not load
+
+- Program (found by INT-089, 2026-11-28; the base `25326b2cf` gives the
+  same): `class A { 0 = "a0"; x = 1; }` with `function r(u: A | number[],
+  k: 0): string | number { return u[k]; }`.
+- TypeScript: accepts it. JavaScript: `"a0"`, the array's element.
+- Ours: a tree the back end does not load ("type mismatch: expected (ref
+  $type), found (ref $type)"): the key of one literal's type is read by
+  the property the checker resolved, by name on the array too. A key of
+  a type parameter (`K extends 0`) stays refused ("the element `u[k]` of a
+  union of types": its numbers name the array's elements, INT-089).
+- Owner: INT-077 (the internal failures and forms found beside the full
+  lowering).
+
+## I-468 — Upstream note: `Object`'s `toString` skips a class's getter of the name
+
+- Program (found by INT-089's behavior review, round 1, 2026-11-28): `class
+  G { get toString(): () => string { return () => "g"; } }` with `u.toString()`
+  of a `u: T | B` (`interface T { toString(): string }`, `type B = {
+  toString: () => string }`) holding a `new G()`, and `String(new G())`.
+- TypeScript: accepts it. JavaScript: `"g"` each (the property read finds
+  the getter, and the call runs its function).
+- The back end (at `a9c910fb`): `"[object Object]"`: the tree calls
+  `Object`'s method (INT-089, D-530), whose universal slot takes a class's
+  method but not its accessor (`codegen/classes.rs` `user_method_thunk`
+  filters `s.accessor.is_none()`).
+- Proposed fix (a runtime change): the slot of a class that defines the
+  name as a getter calls the function the getter returns. Upstream issue:
+  SUB-2528 (filed 2026-11-28, the Submilli team's `interpreter` project).
+  Row `object-slot-getter` (runtime); parity
+  `784_object_members_of_a_getter.ts`, in the ledger.
+
+## I-469 — A built-in's member of a union of built-ins by a key of a type parameter of one name is refused
+
+- Program (found by INT-089's behavior review, round 1): `t[k]` of a `t:
+  Map<string, number> | Set<string>` by a `K extends "size"`.
+- TypeScript: accepts it. JavaScript: the value's `size`.
+- Ours: STC0025 "the element `t[k]` of a union of types": the values read
+  the name through two interfaces, which no run-time test tells apart (a
+  value's interface, INT-071); by name (`t.size`) it is refused the same
+  way.
+- Owner: INT-071 (a member the objects of a union reach in two ways).
+
+## I-470 — Forms beside INT-089's refused with no owner of their own
+
+Found by INT-089's reviews, round 2 (2026-11-28); each accepted by
+TypeScript and run by node, each refused (STC0025) at the base too unless
+said:
+
+- An instantiation expression of a type parameter's value of a bound that
+  may be `void` (`h<number>` of an `h: F`, `F extends typeof id | void`:
+  `NonNullable<F>`'s constraint keeps a `void & {}` part), and of an
+  interface's generic call signature (`interface Gen { <T>(x: T): T }`,
+  `h<string>` of an `h: Gen` or of an `F extends Gen`, which the tree holds
+  as the interface); and of a generic intersection the tree holds as no
+  type parameter's own (`F & {}` a test of `!== null` narrows `h: F` to,
+  or written, `h: F & {}`; an indexed access, `o[k]<number>` of an `o: {
+  a: F | null }`). The refusal names this note.
+- `Object`'s member of a union's objects whose member is of another type
+  than `Object`'s (`u.toString("q")` of a `T | S` whose `toString(x?:
+  string)`, `toString(radix: number)`, `toString(): number`): no read by
+  name finds an inherited member (SUB-2526), and `Object`'s method takes
+  other arguments. "the member `u.toString` of a union of types".
+- `u.toString()` of a `T | number[]` (an interface's member beside an
+  array's): "the member `u.toString` of a union of types".
+- A write or a compound assignment by a type parameter's key of one name
+  (`xs[k] = 0`, `xs[k] += 0` of a `number[]`, `K extends "length"`): "an
+  element index of type `K`" (the read lowers since INT-089).
+- `[xs[k]] as const` of such a key: refused as "a value of the type
+  `readonly [number[][K]]`, which may hold a generic function, flowing
+  into an `AsExpression`", a reason that does not apply (the base refused
+  `xs[k]`).
+- `t?.[k] ?? -1` of a `number[] | undefined` by a `k: "length"` (a key of
+  one literal type, no type parameter; the base gives the same): a tree the
+  back end does not load ("expected (ref null $type), found f64"): the
+  `length` read is typed with the chain's `undefined` (the access's
+  recorded type), a wrong tree, the class INT-089 fixed for a type
+  parameter's key (D-534).
+- Owner: INT-077 (every refusal gets the row that owns it, and the forms
+  found beside the full lowering).
+

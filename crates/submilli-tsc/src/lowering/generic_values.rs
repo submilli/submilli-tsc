@@ -848,28 +848,21 @@ impl Lowerer<'_, '_> {
             }
         });
         let inner_ty = self.expression_facts(inner).map(|facts| facts.ty);
-        let generic = inner_ty.is_some_and(|ty| {
-            let present = self.checker.get_non_nullable_type(ty);
-            self.is_generic_function_type(present)
-        });
+        // A value of a type parameter whose base constraint is a generic
+        // function type (`h<number>` of an `h: F`, `F extends typeof id`)
+        // is instantiated through that constraint, which TypeScript
+        // instantiates in its place (`getInstantiatedTypePart`), and read
+        // through it as a type parameter's value through its bound (I-414).
+        let bounded = inner_ty.and_then(|ty| self.generic_function_bounded(ty));
+        let generic = bounded.is_some()
+            || inner_ty.is_some_and(|ty| {
+                let present = self.checker.get_non_nullable_type(ty);
+                self.is_generic_function_type(present)
+            });
+        // (`null`, `undefined` and `void` are each kept as they are where
+        // the value is absent, I-414.)
         let nullable = inner_ty.is_some_and(|ty| self.checker.get_non_nullable_type(ty) != ty);
-        // (Of absent values `undefined` alone: `null` and `void`, which the
-        // held form's absent branch does not give, are I-414's.)
-        let null = inner_ty.is_some_and(|ty| {
-            self.checker.maybe_type_of_kind(
-                ty,
-                crate::prelude::TypeFlags::NULL | crate::prelude::TypeFlags::VOID,
-            )
-        });
-        let parameter = inner_ty.is_some_and(|ty| {
-            let present = self.checker.get_non_nullable_type(ty);
-            self.checker
-                .ty(present)
-                .flags
-                .intersects(crate::prelude::TypeFlags::TYPE_PARAMETER)
-        });
-        let (Some(type_arguments), Some(instance), true, false) =
-            (type_arguments, instance, generic, null)
+        let (Some(type_arguments), Some(instance), true) = (type_arguments, instance, generic)
         else {
             // An error the checker reported in it (its type arguments' bound
             // or count, TS2344, TS2635) covers it (INT-026).
@@ -883,23 +876,34 @@ impl Lowerer<'_, '_> {
                 "an instantiation expression of a value of type `{}`",
                 self.recorded_text(inner)
             );
-            let note = if null {
-                "an instantiation expression is lowered of a value of one generic call signature, or one that may be `undefined`; of one that may be `null` or `void`, whose value JavaScript gives as it is, it is not built yet (owner INT-089, I-414)"
-            } else if inner_ty.is_some_and(|ty| {
-                let present = self.checker.get_non_nullable_type(ty);
-                matches!(
-                    self.checker.ty(present).data,
-                    crate::prelude::TypeData::Union(_)
-                )
-            }) {
-                "an instantiation expression is lowered of a value of one generic call signature; of a union of generic function types, each member instantiated, it is not built yet (owner INT-089, I-414)"
-            } else if parameter {
-                "an instantiation expression is lowered of a value of one generic call signature; of a value of a type parameter whose bound is one it is not built yet (owner INT-089, I-414)"
-            } else {
-                "an instantiation expression is lowered of a value of one generic call signature, a function's or a class's; a host's constructor is a class's value (row `class-values`, EXT-001)"
-            };
+            let note = self.instantiation_refusal_note(inner_ty);
             return Err(self.refuse_with_note(node, &construct, note.to_string()));
         };
+        // A generic call signature of an interface (`h<string>` of an `h:
+        // Gen`, `interface Gen { <T>(x: T): T }`, or of a type parameter
+        // bound by one), which the tree holds as the interface, has no
+        // instantiation of its own (I-470).
+        let generic_type = match (bounded, inner_ty) {
+            (Some(parameter), _) => Some(self.checker.get_base_constraint_of_type(parameter)),
+            (None, Some(ty)) => Some(self.checker.get_non_nullable_type(ty)),
+            (None, None) => None,
+        };
+        if let Some(generic_type) = generic_type
+            && !matches!(
+                self.lower_type_at(generic_type, inner)?.peel(),
+                Type::Function { .. }
+            )
+        {
+            if self.covering().is_within(self.span(node)?) {
+                return Err(Stop::Covered);
+            }
+            let construct = format!(
+                "an instantiation expression of a value of type `{}`",
+                self.recorded_text(inner)
+            );
+            let note = "an instantiation expression is lowered of a value of a generic function type; of an interface's generic call signature, which the tree holds as the interface, it is not built yet (owner INT-077, I-470)".to_string();
+            return Err(self.refuse_with_note(node, &construct, note));
+        }
         let target = self.recorded_type(node)?;
         // The expression flows to the instantiation, which converts it.
         let deferred = self.deferred_conversions.insert(inner);
@@ -907,11 +911,20 @@ impl Lowerer<'_, '_> {
             let instance = self.lower_type_at(instance, node);
             instance.and_then(|instance| {
                 self.lower_held_present(node, inner, target, |lowerer| {
-                    lowerer.instantiate_held(node, inner, &type_arguments, instance)
+                    lowerer.instantiate_held(node, inner, (&type_arguments, bounded), instance)
                 })
             })
         } else {
-            self.lower_expression(inner).and_then(|(value, value_ty)| {
+            let value = match bounded {
+                // The view is a level of the tree above the value.
+                Some(parameter) => self.enter(inner).and_then(|()| {
+                    let viewed = self.lower_bound_view(inner, parameter);
+                    self.leave();
+                    viewed
+                }),
+                None => self.lower_expression(inner),
+            };
+            value.and_then(|(value, value_ty)| {
                 let kind =
                     self.instantiation_of(node, (value, &value_ty), &type_arguments, &target)?;
                 Ok((kind, target))
@@ -932,17 +945,41 @@ impl Lowerer<'_, '_> {
         &mut self,
         node: Node,
         inner: Node,
-        type_arguments: &[TypeId],
+        (type_arguments, bounded): (&[TypeId], Option<TypeId>),
         instance: Type,
     ) -> Step<(ExprId, Type)> {
+        // The read is below the instance; a view through a type parameter's
+        // bound is a level between them.
+        let between = u32::from(bounded.is_some());
         self.enter(node)?;
-        let read = self.chain_hole_read(inner);
+        let read = self.below(node, between, |lowerer| Ok(lowerer.chain_hole_read(inner)));
+        let viewed = read.and_then(|read| {
+            // A defence: the value is held while its present branch is
+            // built.
+            let Some(read) = read else {
+                return Err(self.refuse_kind(node));
+            };
+            let (value, value_ty) = read?;
+            match bounded {
+                Some(parameter) => {
+                    let refined = self.refined_by_bound(inner, parameter, value_ty)?;
+                    let span = self.span(inner)?;
+                    let cast = self.push_expr(
+                        TypedExprKind::Cast {
+                            value,
+                            target_ty: refined.clone(),
+                            check: None,
+                        },
+                        span,
+                        refined.clone(),
+                    )?;
+                    Ok((cast, refined))
+                }
+                None => Ok((value, value_ty)),
+            }
+        });
         self.leave();
-        // A defence: the value is held while its present branch is built.
-        let Some(read) = read else {
-            return Err(self.refuse_kind(node));
-        };
-        let (value, value_ty) = read?;
+        let (value, value_ty) = viewed?;
         let kind = self.instantiation_of(node, (value, &value_ty), type_arguments, &instance)?;
         let span = self.span(node)?;
         let id = self.push_expr(kind, span, instance.clone())?;
@@ -1024,6 +1061,89 @@ impl Lowerer<'_, '_> {
     fn is_generic_function_type(&mut self, t: TypeId) -> bool {
         self.generic_function_types.contains(&t)
             || crate::generic_conversions::is_generic_function_type(self.checker, t)
+    }
+
+    /// The note of an instantiation expression's refusal, of a value of the
+    /// checker's type `inner_ty`: a union of generic function types waits
+    /// for CD-033 (INT-092); a type parameter's value of another bound (a
+    /// generic function type or `void`) for INT-077 (I-470); any other is
+    /// a class's value (row `class-values`, EXT-001).
+    fn instantiation_refusal_note(&mut self, inner_ty: Option<TypeId>) -> &'static str {
+        let Some(ty) = inner_ty else {
+            return CLASS_VALUE_NOTE;
+        };
+        let present = self.checker.get_non_nullable_type(ty);
+        let parameter = self
+            .checker
+            .ty(present)
+            .flags
+            .intersects(TypeFlags::TYPE_PARAMETER)
+            || self.non_nullable_generic_constraint(present).is_some();
+        let bound = self.checker.get_base_constraint_of_type(present);
+        let union_of_generics = !bound.is_nil()
+            && match &self.checker.ty(bound).data {
+                crate::prelude::TypeData::Union(union) => {
+                    // (Two generic function types at least, the others
+                    // absent values.)
+                    let members = union.union_or_intersection.types.to_vec();
+                    let mut generics = 0usize;
+                    let mut others = false;
+                    for member in members {
+                        if self.is_generic_function_type(member) {
+                            generics = generics.saturating_add(1);
+                        } else if !self.checker.maybe_type_of_kind(
+                            member,
+                            TypeFlags::NULL | TypeFlags::UNDEFINED | TypeFlags::VOID,
+                        ) {
+                            others = true;
+                        }
+                    }
+                    generics > 1 && !others
+                }
+                _ => false,
+            };
+        if union_of_generics {
+            "an instantiation expression is lowered of a value of one generic call signature; of a union of generic function types, which TypeScript instantiates member by member, the contract has no instantiation (proposal CD-033, owner INT-092, I-414)"
+        } else if parameter {
+            "an instantiation expression is lowered of a value of one generic call signature, or of a type parameter whose bound is one; of a type parameter of another bound (`F extends typeof id | void`), it is not built yet (owner INT-077, I-470)"
+        } else {
+            CLASS_VALUE_NOTE
+        }
+    }
+
+    /// The type parameter of the value of the checker's type `ty`, less
+    /// `null` and `undefined`, whose base constraint is a generic function
+    /// type (`F` of an `F | undefined`, `F extends typeof id`): what an
+    /// instantiation expression instantiates through that constraint, as
+    /// TypeScript's `getInstantiatedTypePart` does; `None` for any other.
+    fn generic_function_bounded(&mut self, ty: TypeId) -> Option<TypeId> {
+        let present = self.checker.get_non_nullable_type(ty);
+        // (Of a bound that may be `null`, `F extends typeof id | null`, the
+        // value made non-nullable is `F & {}`, the prelude's
+        // `NonNullable<F>`, whose base constraint is the bound's present
+        // part.)
+        let parameter = self
+            .checker
+            .ty(present)
+            .flags
+            .intersects(TypeFlags::TYPE_PARAMETER);
+        if !parameter && self.non_nullable_generic_constraint(present).is_none() {
+            return None;
+        }
+        let bound = self.checker.get_base_constraint_of_type(present);
+        if bound.is_nil() || !self.is_generic_function_type(bound) {
+            return None;
+        }
+        // Only a value the tree holds at the type parameter itself, or at
+        // the prelude's `NonNullable` of it, is viewed so (the validator's
+        // `instantiated_parameter`): any other generic intersection (`F &
+        // {}` a test narrowed to, an indexed access) is refused (I-470).
+        match self.lower_type(present) {
+            Ok(Some(lowered)) if super::validate::instantiated_parameter(&lowered).is_some() => {
+                Some(present)
+            }
+            _ => None,
+        }
     }
 
     /// Whether the checker's type `t` is an object type of one call
@@ -1327,3 +1447,7 @@ pub(super) fn is_plain_data(ty: &Type) -> bool {
         )
     })
 }
+
+/// The note of an instantiation expression's refusal of a value of no
+/// generic function type: a class's value (row `class-values`, EXT-001).
+const CLASS_VALUE_NOTE: &str = "an instantiation expression is lowered of a value of one generic call signature, a function's or a class's, or of a type parameter whose bound is one; a host's constructor is a class's value (row `class-values`, EXT-001)";

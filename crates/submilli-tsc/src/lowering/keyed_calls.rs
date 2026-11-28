@@ -46,15 +46,6 @@ use super::members::PropertyRead;
 use super::script::{Lowerer, Step};
 use crate::prelude::{Node, SyntaxKind};
 
-/// What a call by a key of several names is ([`Lowerer::key_name_calls`]).
-enum KeyedCall<'l> {
-    /// The call of each name's member.
-    Names(Vec<NamedCall<'l>>),
-    /// A type parameter's value of a bound of several classes (`c[k]()` of
-    /// a `T extends A | B`) by a key of several names: refused (I-443).
-    GenericClasses,
-}
-
 /// A member a key's name names, as the receiver's values call it.
 struct NamedCall<'l> {
     /// The name.
@@ -86,21 +77,12 @@ impl<'l> Lowerer<'l, '_> {
         self.key_name_calls(node, callee).is_some()
     }
 
-    /// [`Self::key_name_calls`]' calls of each name, `None` where it is no
-    /// such call or a refused one.
-    fn key_name_members(&mut self, call: Node, callee: Node) -> Option<Vec<NamedCall<'l>>> {
-        match self.key_name_calls(call, callee)? {
-            KeyedCall::Names(calls) => Some(calls),
-            KeyedCall::GenericClasses => None,
-        }
-    }
-
     /// Whether the call `node` of the callee `callee` is a call by a key of
     /// several names ([`Self::calls_by_key_names`]) one of whose names a
     /// field holds: its `?.` tests the function held where the key names
     /// it (`chains`, as the dispatch's `is_optional_dispatched_call`).
     pub(super) fn calls_key_name_fields(&mut self, call: Node, callee: Node) -> bool {
-        self.key_name_members(call, callee)
+        self.key_name_calls(call, callee)
             .is_some_and(|calls| calls.iter().any(NamedCall::reads_field))
     }
 
@@ -112,7 +94,7 @@ impl<'l> Lowerer<'l, '_> {
     /// called as the value its read reads. Through `?.` or `!`, a name
     /// whose objects read it as its property's value (`own_calls`' rule,
     /// D-502) is read so ([`Self::own_key_groups`]).
-    fn key_name_calls(&mut self, call: Node, callee: Node) -> Option<KeyedCall<'l>> {
+    fn key_name_calls(&mut self, call: Node, callee: Node) -> Option<Vec<NamedCall<'l>>> {
         let ast = self.ast;
         if callee.kind(ast) != SyntaxKind::ElementAccessExpression {
             return None;
@@ -121,7 +103,14 @@ impl<'l> Lowerer<'l, '_> {
         if super::elements::is_literal_key(ast, key) {
             return None;
         }
-        let names = self.key_names(key)?;
+        // (A key of numbers that name members of a union of classes'
+        // instances, by their canonical text, I-445; a failure of its walk
+        // is the read's route's to report.)
+        let left = callee.expression(ast);
+        let names = match self.number_names_by_class(left, key) {
+            Ok(Some(names)) => names,
+            _ => self.key_names(key)?,
+        };
         // (One name is a key of a type parameter's, `K extends "m"`, I-400;
         // of one class's instance, the class's route reads it by the key's
         // name, `generic_classes`.)
@@ -131,7 +120,6 @@ impl<'l> Lowerer<'l, '_> {
         {
             return None;
         }
-        let left = callee.expression(ast);
         // (A name of the global scope's members by such a key are
         // `key_names`' reads, called as the value they read.)
         if self.named_receiver(left).is_some() {
@@ -150,19 +138,19 @@ impl<'l> Lowerer<'l, '_> {
         let tested = call.question_dot_token(ast).is_some()
             || super::expressions::skip_parentheses(ast, call.expression(ast)).kind(ast)
                 == SyntaxKind::NonNullExpression;
-        // (A type parameter's value is called by its bound's one class
-        // alone, `class_named`: a dispatch over a bound's classes, `T
-        // extends A | B`, views no type parameter's value. By a key of
-        // several names it is refused, I-443; by a key of one, the
-        // element's route by the key's name, `generic_classes`.)
+        // (A type parameter's value of a bound of one class is called by
+        // that class, `class_named`; of a bound of several, `T extends A |
+        // B`, by a key of several names, by the dispatch over the bound's
+        // classes, the held receiver viewed as each, I-443; by a key of
+        // one, by the element's route by the key's name,
+        // `generic_classes`.)
         let generic = self.is_generic_element_receiver(left);
         let several = names.members.len() > 1;
         let mut calls = Vec::with_capacity(names.members.len());
         for (name, key_ty) in names.members {
             let groups = match self.class_named(left, &name) {
                 Some(group) => vec![group],
-                None if generic && several => return Some(KeyedCall::GenericClasses),
-                None if generic => return None,
+                None if generic && !several => return None,
                 None => self.member_groups(left, &name, Use::Call)?,
             };
             if groups.is_empty() {
@@ -186,7 +174,7 @@ impl<'l> Lowerer<'l, '_> {
             }
             calls.push(NamedCall { name, groups });
         }
-        Some(KeyedCall::Names(calls))
+        Some(calls)
     }
 
     /// Whether a value of the receiver `left` reads one of the key's names
@@ -330,21 +318,9 @@ impl<'l> Lowerer<'l, '_> {
         node: Node,
         callee: Node,
     ) -> Step<(TypedExprKind, Type)> {
-        let calls = match self.key_name_calls(node, callee) {
-            Some(KeyedCall::Names(calls)) => calls,
-            Some(KeyedCall::GenericClasses) => {
-                let text = self.source_text(callee);
-                let construct = format!(
-                    "a call of `{text}` by a key of several names, of a type parameter's value whose bound holds several classes"
-                );
-                let note = format!(
-                    "JavaScript calls the member of the key's name of whatever object the value is; the lowering calls each name's member by the value's class, and a type parameter's value is not yet viewed as each class of its bound (owner INT-089, I-443): call it on a `const` of the bound's type that holds `{left}`",
-                    left = self.source_text(callee.expression(self.ast)),
-                );
-                return Err(self.refuse_with_note(node, &construct, note));
-            }
+        let Some(calls) = self.key_name_calls(node, callee) else {
             // A defence: the call's route asks first.
-            None => return Err(self.refuse_kind(node)),
+            return Err(self.refuse_kind(node));
         };
         // (An overloaded method, which TypeScript calls by the overload the
         // arguments fit, is refused as its call is; a class's or an

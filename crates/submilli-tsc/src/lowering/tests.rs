@@ -15458,3 +15458,514 @@ fn an_interface_that_extends_itself_is_a_defect() {
         "valid"
     );
 }
+
+// ----------------------------------------------------------------------
+// INT-089: kept absent values, instantiated bound views, bounds of classes
+// ----------------------------------------------------------------------
+
+const KEPT_BOTH: &str = "function id<T>(x: T): T {\n  return x;\n}\nfunction f(h: typeof id | null | undefined): unknown {\n  return h<number>;\n}\n";
+
+/// The `Ternary`s of the held form that keeps `KEPT_BOTH`'s value where it
+/// is absent: the outer one (`=== null`) and the inner one (`===
+/// undefined`).
+fn kept_ternaries(typed_ast: &TypedAst) -> (ExprId, ExprId) {
+    let ternaries = expression_ids(typed_ast, |e| {
+        matches!(e.kind, TypedExprKind::Ternary { .. })
+    });
+    let outer = ternaries
+        .iter()
+        .copied()
+        .find(|id| {
+            matches!(&typed_ast.try_expr(*id).unwrap().kind, TypedExprKind::Ternary { then_, .. }
+                if matches!(typed_ast.try_expr(*then_).unwrap().kind, TypedExprKind::Null))
+        })
+        .unwrap();
+    let TypedExprKind::Ternary { else_, .. } = typed_ast.try_expr(outer).unwrap().kind else {
+        panic!("a ternary")
+    };
+    (outer, else_)
+}
+
+#[test]
+fn a_held_value_kept_where_it_is_absent_is_valid_and_each_defect_found() {
+    // (I-414) `Sequence { const #chain_0 = h; #chain_0 === null ? null :
+    // #chain_0 === undefined ? undefined : <the instance> }`.
+    let not_tested = "an optional chain's held value is not tested";
+    // The outer `then` is the held value's `null`, else the form is no
+    // kept form: a chain's, whose `then` is not its absent value.
+    assert_eq!(
+        defect_after(KEPT_BOTH, |t| {
+            let (outer, _) = kept_ternaries(t);
+            let one = number(t);
+            if let TypedExprKind::Ternary { then_, .. } = &mut t.try_expr_mut(outer).unwrap().kind {
+                *then_ = one;
+            }
+        }),
+        "an optional chain's test is not of its held value"
+    );
+    // The outer test is of `null`.
+    assert_eq!(
+        defect_after(KEPT_BOTH, |t| {
+            let (outer, inner) = kept_ternaries(t);
+            let TypedExprKind::Ternary { cond, .. } = t.try_expr(inner).unwrap().kind else {
+                panic!("a ternary")
+            };
+            if let TypedExprKind::Ternary {
+                cond: outer_cond, ..
+            } = &mut t.try_expr_mut(outer).unwrap().kind
+            {
+                *outer_cond = cond;
+            }
+        }),
+        not_tested
+    );
+    // Where the value may be `undefined` too, the inner test is of
+    // `undefined`, its `then` the `undefined`.
+    assert_eq!(
+        defect_after(KEPT_BOTH, |t| {
+            let (_, inner) = kept_ternaries(t);
+            let null = expr(t, TypedExprKind::Null, Type::Null);
+            if let TypedExprKind::Ternary { then_, .. } = &mut t.try_expr_mut(inner).unwrap().kind {
+                *then_ = null;
+            }
+        }),
+        not_tested
+    );
+    assert_eq!(
+        defect_after(KEPT_BOTH, |t| {
+            let (_, inner) = kept_ternaries(t);
+            let truth = expr(t, TypedExprKind::Boolean(true), Type::Boolean);
+            if let TypedExprKind::Ternary { cond, .. } = &mut t.try_expr_mut(inner).unwrap().kind {
+                *cond = truth;
+            }
+        }),
+        not_tested
+    );
+    // The inner test is of the same held value (round 1).
+    assert_eq!(
+        defect_after(KEPT_BOTH, |t| {
+            let (_, inner) = kept_ternaries(t);
+            let TypedExprKind::Ternary { cond, .. } = t.try_expr(inner).unwrap().kind else {
+                panic!("a ternary")
+            };
+            let TypedExprKind::Binary { lhs, .. } = t.try_expr(cond).unwrap().kind else {
+                panic!("a test")
+            };
+            if let TypedExprKind::LocalRef { ident, .. } = &mut t.try_expr_mut(lhs).unwrap().kind {
+                ident.name = "#chain_9".to_string();
+            }
+        }),
+        not_tested
+    );
+    // The outer `else` is the inner test, not the instance, where the value
+    // may be `undefined` too.
+    assert_eq!(
+        defect_after(KEPT_BOTH, |t| {
+            let (outer, inner) = kept_ternaries(t);
+            let TypedExprKind::Ternary { else_, .. } = t.try_expr(inner).unwrap().kind else {
+                panic!("a ternary")
+            };
+            if let TypedExprKind::Ternary {
+                else_: outer_else, ..
+            } = &mut t.try_expr_mut(outer).unwrap().kind
+            {
+                *outer_else = else_;
+            }
+        }),
+        not_tested
+    );
+    // (Round 2.) Each clause of the form: one held value, no other
+    // statement; the outer test of the declared held value; the inner
+    // `Ternary` of the form's type; the inner `undefined` of its type;
+    // the `null` of its type.
+    assert_eq!(
+        defect_after(KEPT_BOTH, |t| {
+            let sequence =
+                expression_ids(t, |e| matches!(e.kind, TypedExprKind::Sequence { .. }))[0];
+            let one = number(t);
+            let more = stmt(t, TypedStmtKind::Expr(one));
+            if let TypedExprKind::Sequence { stmts, .. } =
+                &mut t.try_expr_mut(sequence).unwrap().kind
+            {
+                stmts.push(more);
+            }
+        }),
+        not_tested
+    );
+    assert_eq!(
+        defect_after(KEPT_BOTH, |t| {
+            let (outer, _) = kept_ternaries(t);
+            let TypedExprKind::Ternary { cond, .. } = t.try_expr(outer).unwrap().kind else {
+                panic!("a ternary")
+            };
+            let TypedExprKind::Binary { lhs, .. } = t.try_expr(cond).unwrap().kind else {
+                panic!("a test")
+            };
+            if let TypedExprKind::LocalRef { ident, .. } = &mut t.try_expr_mut(lhs).unwrap().kind {
+                ident.name = "#chain_9".to_string();
+            }
+        }),
+        not_tested
+    );
+    assert_eq!(
+        defect_after(KEPT_BOTH, |t| {
+            let (_, inner) = kept_ternaries(t);
+            t.try_expr_mut(inner).unwrap().ty = Type::Unknown;
+        }),
+        not_tested
+    );
+    assert_eq!(
+        defect_after(KEPT_BOTH, |t| {
+            let (_, inner) = kept_ternaries(t);
+            let TypedExprKind::Ternary { then_, .. } = t.try_expr(inner).unwrap().kind else {
+                panic!("a ternary")
+            };
+            t.try_expr_mut(then_).unwrap().ty = Type::Null;
+        }),
+        not_tested
+    );
+    assert_eq!(
+        defect_after(KEPT_BOTH, |t| {
+            let (outer, _) = kept_ternaries(t);
+            let TypedExprKind::Ternary { then_, .. } = t.try_expr(outer).unwrap().kind else {
+                panic!("a ternary")
+            };
+            t.try_expr_mut(then_).unwrap().ty = Type::Undefined;
+        }),
+        not_tested
+    );
+    // (Round 3.) The outer `Ternary` of the form's type alone, and no held
+    // receiver before the held value.
+    assert_eq!(
+        defect_after(KEPT_BOTH, |t| {
+            let (outer, _) = kept_ternaries(t);
+            t.try_expr_mut(outer).unwrap().ty = Type::Unknown;
+        }),
+        not_tested
+    );
+    assert_eq!(
+        defect_after(KEPT_BOTH, |t| {
+            let sequence =
+                expression_ids(t, |e| matches!(e.kind, TypedExprKind::Sequence { .. }))[0];
+            let one = number(t);
+            let receiver = stmt(
+                t,
+                TypedStmtKind::Const {
+                    name: ident("#object_9"),
+                    ty: Type::Number,
+                    value: one,
+                    doc: None,
+                },
+            );
+            if let TypedExprKind::Sequence { stmts, .. } =
+                &mut t.try_expr_mut(sequence).unwrap().kind
+            {
+                stmts.insert(0, receiver);
+            }
+        }),
+        not_tested
+    );
+    // A type that holds neither `undefined` nor `void` where the inner test
+    // gives `undefined`.
+    assert_eq!(
+        defect_after(KEPT_BOTH, |t| {
+            let (outer, inner) = kept_ternaries(t);
+            let sequence =
+                expression_ids(t, |e| matches!(e.kind, TypedExprKind::Sequence { .. }))[0];
+            let without = match t.try_expr(outer).unwrap().ty.clone() {
+                Type::Union(members) => Type::union(
+                    members
+                        .into_iter()
+                        .filter(|member| *member != Type::Undefined)
+                        .collect(),
+                ),
+                other => other,
+            };
+            record_type(t, &without);
+            for id in [outer, inner, sequence] {
+                t.try_expr_mut(id).unwrap().ty = without.clone();
+            }
+        }),
+        not_tested
+    );
+    // Of a type parameter's value whose bound may be `null` or `undefined`,
+    // tested for both by the checker's facts while its tree type is the
+    // type parameter: the inner clauses hold too.
+    let facts = "function id<T>(x: T): T {\n  return x;\n}\nfunction i<F extends typeof id | null | undefined>(h: F): unknown {\n  return h<number>;\n}\n";
+    let (typed_ast, externals) = lowered_tree(facts);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    // (Round 4.) Its one test of `null` alone, with no inner test of
+    // `undefined`, of a form whose type holds `undefined`.
+    assert_eq!(
+        defect_after(facts, |t| {
+            let (outer, inner) = kept_ternaries(t);
+            let TypedExprKind::Ternary { else_, .. } = t.try_expr(inner).unwrap().kind else {
+                panic!("a ternary")
+            };
+            if let TypedExprKind::Ternary {
+                else_: outer_else, ..
+            } = &mut t.try_expr_mut(outer).unwrap().kind
+            {
+                *outer_else = else_;
+            }
+        }),
+        not_tested
+    );
+    assert_eq!(
+        defect_after(facts, |t| {
+            let (_, inner) = kept_ternaries(t);
+            t.try_expr_mut(inner).unwrap().ty = Type::Unknown;
+        }),
+        not_tested
+    );
+    // Of a value that may be `null` alone: one test, of a form whose type
+    // holds the `null`.
+    let source = "function id<T>(x: T): T {\n  return x;\n}\nfunction f(h: typeof id | null): unknown {\n  return h<number>;\n}\n";
+    let (typed_ast, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    assert_eq!(
+        defect_after(source, |t| {
+            let ternary = expression_ids(t, |e| matches!(e.kind, TypedExprKind::Ternary { .. }))[0];
+            let sequence =
+                expression_ids(t, |e| matches!(e.kind, TypedExprKind::Sequence { .. }))[0];
+            let TypedExprKind::Ternary { else_, .. } = t.try_expr(ternary).unwrap().kind else {
+                panic!("a ternary")
+            };
+            let instance = t.try_expr(else_).unwrap().ty.clone();
+            t.try_expr_mut(ternary).unwrap().ty = instance.clone();
+            t.try_expr_mut(sequence).unwrap().ty = instance;
+        }),
+        not_tested
+    );
+    // Of `void`, its `undefined`.
+    let source = "function id<T>(x: T): T {\n  return x;\n}\nfunction f(h: typeof id | void): unknown {\n  return h<number>;\n}\n";
+    let (typed_ast, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+}
+
+#[test]
+fn an_instantiated_value_viewed_through_its_bound_is_valid_and_each_defect_found() {
+    // (I-414) `InstantiateFunction { (h as F & <T>(x: T) => T), [number] }`
+    // of an `h: F`, `F extends typeof id`.
+    let source = "function id<T>(x: T): T {\n  return x;\n}\nfunction f<F extends typeof id>(h: F): unknown {\n  return h<number>;\n}\n";
+    let view = |t: &TypedAst| {
+        let instance = expression_ids(t, |e| {
+            matches!(e.kind, TypedExprKind::InstantiateFunction { .. })
+        })[0];
+        let TypedExprKind::InstantiateFunction { value, .. } = t.try_expr(instance).unwrap().kind
+        else {
+            panic!("an instantiation")
+        };
+        value
+    };
+    let not_viewed = "a cast that is no view of an instantiated value";
+    let retarget = |t: &mut TypedAst, target: Type| {
+        let cast = view(t);
+        let viewed = t.try_expr_mut(cast).unwrap();
+        viewed.ty = target.clone();
+        if let TypedExprKind::Cast { target_ty, .. } = &mut viewed.kind {
+            *target_ty = target;
+        }
+    };
+    // With a check.
+    assert_eq!(
+        defect_after(source, |t| {
+            let cast = view(t);
+            if let TypedExprKind::Cast {
+                check, target_ty, ..
+            } = &mut t.try_expr_mut(cast).unwrap().kind
+            {
+                *check = Some(Box::new(target_ty.clone()));
+            }
+        }),
+        not_viewed
+    );
+    // A refinement of another type than the value's.
+    assert_eq!(
+        defect_after(source, |t| {
+            let cast = view(t);
+            let Type::Refined { ty, .. } = t.try_expr(cast).unwrap().ty.clone() else {
+                panic!("a refinement")
+            };
+            retarget(
+                t,
+                Type::Refined {
+                    original: Box::new(Type::Number),
+                    ty,
+                },
+            );
+        }),
+        not_viewed
+    );
+    // (Round 4.) A plain type parameter's value of a bound that may be
+    // `null` is no view of the bound's function: only `NonNullable<F>`, in
+    // the kept form, is.
+    let nullable = "function id<T>(x: T): T {\n  return x;\n}\nfunction f<F extends typeof id | null>(h: F): unknown {\n  return h<number>;\n}\n";
+    assert_eq!(
+        defect_after(nullable, |t| {
+            let cast = view(t);
+            let TypedExprKind::Cast { value, .. } = t.try_expr(cast).unwrap().kind else {
+                panic!("a cast")
+            };
+            let Type::Refined { ty, .. } = t.try_expr(cast).unwrap().ty.clone() else {
+                panic!("a refinement")
+            };
+            let parameter = Type::TypeVar("F".to_string());
+            t.try_expr_mut(value).unwrap().ty = parameter.clone();
+            let plain = Type::Refined {
+                original: Box::new(parameter),
+                ty,
+            };
+            record_type(t, &plain);
+            retarget(t, plain);
+        }),
+        not_viewed
+    );
+    // (Round 3.) Through a bound that is a union holding a type parameter
+    // (`F extends G | null`, `G extends typeof id`): valid; with `G` of no
+    // bound, no view.
+    let linked = "function id<T>(x: T): T {\n  return x;\n}\nfunction f<G extends typeof id, F extends G | null>(h: F): unknown {\n  return h<number>;\n}\n";
+    let (typed_ast, externals) = lowered_tree(linked);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    assert_eq!(
+        defect_after(linked, |t| {
+            let function = t
+                .functions
+                .iter_mut()
+                .find(|function| function.name.name == "f")
+                .unwrap();
+            function.generics.constraints.remove("G");
+        }),
+        not_viewed
+    );
+    // Of a value of no type parameter's type.
+    assert_eq!(
+        defect_after(source, |t| {
+            let cast = view(t);
+            let Type::Refined { ty, .. } = t.try_expr(cast).unwrap().ty.clone() else {
+                panic!("a refinement")
+            };
+            let TypedExprKind::Cast { value, .. } = t.try_expr(cast).unwrap().kind else {
+                panic!("a cast")
+            };
+            t.try_expr_mut(value).unwrap().ty = Type::Number;
+            retarget(
+                t,
+                Type::Refined {
+                    original: Box::new(Type::Number),
+                    ty,
+                },
+            );
+        }),
+        not_viewed
+    );
+    // (Round 2.) Through another generic function type than the bound's.
+    assert_eq!(
+        defect_after(source, |t| {
+            let cast = view(t);
+            let Type::Refined { original, ty } = t.try_expr(cast).unwrap().ty.clone() else {
+                panic!("a refinement")
+            };
+            let Type::Function {
+                generics,
+                params,
+                optional,
+                predicate,
+                has_rest,
+                ..
+            } = *ty
+            else {
+                panic!("a function type")
+            };
+            let other = Type::Refined {
+                original,
+                ty: Box::new(Type::Function {
+                    generics,
+                    params,
+                    optional,
+                    ret: Box::new(Type::String),
+                    predicate,
+                    has_rest,
+                }),
+            };
+            record_type(t, &other);
+            retarget(t, other);
+        }),
+        not_viewed
+    );
+    // To a type other than its own (the instantiation asks a generic
+    // function type of the cast's own before).
+    assert_eq!(
+        defect_after(source, |t| {
+            let cast = view(t);
+            if let TypedExprKind::Cast { target_ty, .. } = &mut t.try_expr_mut(cast).unwrap().kind {
+                *target_ty = Type::Unknown;
+            }
+        }),
+        not_viewed
+    );
+}
+
+#[test]
+fn a_held_receiver_of_a_type_parameters_value_is_an_instance_of_its_bounds_classes() {
+    // (I-443) `c[k]()` of a `c: T`, `T extends A | B`, by a key of several
+    // names: the dispatch views the held receiver as each class its bound
+    // holds. A bound that holds no such class proves no view.
+    let source = "class A {\n  m(): number {\n    return 1;\n  }\n  n(): number {\n    return 2;\n  }\n}\nclass B {\n  m(): number {\n    return 3;\n  }\n  n(): number {\n    return 4;\n  }\n}\nfunction h<T extends A | B, K extends \"m\" | \"n\">(c: T, k: K): number {\n  return c[k]();\n}\n";
+    let rebound = |t: &mut TypedAst, bound: Option<Type>| {
+        let function = t
+            .functions
+            .iter_mut()
+            .find(|function| function.name.name == "h")
+            .unwrap();
+        match bound {
+            Some(bound) => {
+                function.generics.constraints.insert("T".to_string(), bound);
+            }
+            None => {
+                function.generics.constraints.remove("T");
+            }
+        }
+    };
+    let class_a = |t: &TypedAst| {
+        let Some(Type::Union(members)) = t
+            .functions
+            .iter()
+            .find(|function| function.name.name == "h")
+            .and_then(|function| function.generics.constraints.get("T"))
+        else {
+            panic!("a union bound")
+        };
+        members[0].clone()
+    };
+    let unproven = "a cast that is no view of a held receiver";
+    assert_eq!(
+        defect_after(source, |t| {
+            let a = class_a(t);
+            rebound(t, Some(a));
+        }),
+        unproven
+    );
+    assert_eq!(defect_after(source, |t| rebound(t, None)), unproven);
+    // (Round 3.) A bound that is a union holding a type parameter, each
+    // type parameter through its own bound (`T extends U | C`, `U extends A
+    // | B`); with `T` bound by `U` alone, the last branch's view as `C`,
+    // which no test proves, proves nothing.
+    let nested = "class A {\n  m(): number {\n    return 1;\n  }\n  n(): number {\n    return 2;\n  }\n}\nclass B {\n  m(): number {\n    return 3;\n  }\n  n(): number {\n    return 4;\n  }\n}\nclass C {\n  m(): number {\n    return 5;\n  }\n  n(): number {\n    return 6;\n  }\n}\nfunction h<U extends A | B, T extends U | C, K extends \"m\" | \"n\">(c: T, k: K): number {\n  return c[k]();\n}\n";
+    let (typed_ast, externals) = lowered_tree(nested);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    assert_eq!(
+        defect_after(nested, |t| {
+            let function = t
+                .functions
+                .iter_mut()
+                .find(|function| function.name.name == "h")
+                .unwrap();
+            function
+                .generics
+                .constraints
+                .insert("T".to_string(), Type::TypeVar("U".to_string()));
+        }),
+        unproven
+    );
+}

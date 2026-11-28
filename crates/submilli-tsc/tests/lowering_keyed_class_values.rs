@@ -384,20 +384,34 @@ fn a_type_parameters_value_of_a_bound_of_classes_is_read_by_the_keys_name() {
         );
         assert!(!holds(&lowered(&source), "key"), "{source}");
     }
-    // By a key of several names: refused, with its owner (I-443).
-    let source = format!(
-        "{classes}function h<T extends A | B, K extends \"m\" | \"n\">(c: T, k: K): number {{\n  return c[k]();\n}}\n"
-    );
-    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert_eq!(
-        diagnostics[0].message,
-        not_lowered(
-            "a call of `c[k]` by a key of several names, of a type parameter's value whose bound holds several classes"
-        )
-    );
-    assert!(
-        diagnostics[0].notes[0].1.contains("owner INT-089, I-443"),
-        "{diagnostics:#?}"
-    );
+    // By a key of several names: the dispatch over the bound's classes,
+    // the held receiver viewed as each (I-443), through a bound that is a
+    // type parameter too.
+    for parameters in [
+        "<T extends A | B, K extends \"m\" | \"n\">",
+        "<U extends A | B, T extends U, K extends \"m\" | \"n\">",
+    ] {
+        let source = format!(
+            "{classes}function h{parameters}(c: T, k: K): number {{\n  return c[k]();\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        assert!(
+            tests_class(&typed_ast) && holds(&typed_ast, "key"),
+            "{source}"
+        );
+    }
+    // (Round 1.) A bound of a class, of a method, of a closure, read in an
+    // accessor, a constructor's field or a method's own bound on the
+    // class's: the validator reads each scope's bounds.
+    for declarations in [
+        "class W<T extends A | B> {\n  f<K extends \"m\" | \"n\">(c: T, k: K): number {\n    return c[k]();\n  }\n  g<U extends T, K extends \"m\" | \"n\">(c: U, k: K): number {\n    return c[k]();\n  }\n}\n",
+        "class W {\n  f<T extends A | B, K extends \"m\" | \"n\">(c: T, k: K): number {\n    return c[k]();\n  }\n}\n",
+        // (Round 3.) A bound that is a union holding type parameters.
+        "class C {\n  m(): number {\n    return 5;\n  }\n  n(): number {\n    return 6;\n  }\n}\nfunction f<U extends A | B, T extends U | C, K extends \"m\" | \"n\">(c: T, k: K): number {\n  return c[k]();\n}\nfunction g<U extends A, V extends B, T extends U | V, K extends \"m\" | \"n\">(c: T, k: K): number {\n  return c[k]();\n}\nclass G<U extends A | B> {\n  r<T extends U | C, K extends \"m\" | \"n\">(c: T, k: K): number {\n    return c[k]();\n  }\n}\nfunction h<U extends A>(u: U): number {\n  const q = <T extends U | B, K extends \"m\" | \"n\">(c: T, k: K): number => c[k]();\n  return q(u, \"n\");\n}\n",
+        "function h<K extends \"m\" | \"n\">(k: K): number {\n  const g = <T extends A | B>(c: T): number => c[k]();\n  return g(new A());\n}\n",
+        "class W<T extends A | B, K extends \"m\" | \"n\"> {\n  constructor(\n    public c: T,\n    public k: K,\n  ) {}\n  get v(): number {\n    return this.c[this.k]();\n  }\n  w = (): number => this.c[this.k]();\n}\n",
+    ] {
+        let source = format!("{classes}{declarations}");
+        assert!(tests_class(&lowered(&source)), "{source}");
+    }
 }

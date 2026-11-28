@@ -31,7 +31,12 @@
 //!   held, then the key by its name, and the name tested: `Sequence {
 //!   const #member_n = xs; const #key_n = ToString(k); } #key_n ===
 //!   "length" ? <xs.length> : <xs[i]>`, each read as the receiver's values
-//!   read it (`dispatch`'s groups and views on the held receiver).
+//!   read it (`dispatch`'s groups and views on the held receiver). A
+//!   number of the key names the member of its canonical text where the
+//!   values are read by class and none reads elements by index (`u[k]` of
+//!   an `A | B`, `k: 0 | "x"`, I-445); a key of a type parameter of one name
+//!   on values read through their interfaces is read at the access's base
+//!   constraint (`t[k]` of a `Map`, `K extends "size"`, I-442).
 
 use submilli_front_end::typed_ast::{Intrinsic, TypedExprKind, TypedStmtKind};
 use submilli_front_end::{BinOp, ExprId, Ident, Span, StmtId, Type, UnOp};
@@ -906,6 +911,9 @@ impl<'l> Lowerer<'l, '_> {
     pub(super) fn member_key_names(&mut self, node: Node) -> Step<Option<KeyNames>> {
         let ast = self.ast;
         let key = super::expressions::skip_parentheses(ast, node.argument_expression(ast));
+        if let Some(names) = self.number_names_by_class(node.expression(ast), key)? {
+            return Ok(Some(names));
+        }
         let Some(names) = self.key_names(key) else {
             return Ok(None);
         };
@@ -914,9 +922,10 @@ impl<'l> Lowerer<'l, '_> {
         // read by its name on values read by class alone, I-400: on an
         // array or a string its route is the base's, refused, I-185.)
         if names.one_of_type_parameter {
-            return Ok(self
-                .names_read_by_class(node.expression(ast), &names)
-                .then_some(names));
+            let left = node.expression(ast);
+            return Ok((self.names_read_by_class(left, &names)
+                || self.names_read_through_interfaces(left, &names))
+            .then_some(names));
         }
         if let Some(groups) = self.element_groups(node.expression(ast))?
             && groups
@@ -929,7 +938,68 @@ impl<'l> Lowerer<'l, '_> {
         // global scope its values are of (a built-in's: `typeof m[k]` of a
         // `Map`, `k: "get" | "has"`, I-270), which no value reads by name.
         let left = node.expression(ast);
-        let through_interfaces = names.elements.is_empty()
+        if self.names_read_through_interfaces(left, &names) {
+            return Ok(Some(names));
+        }
+        Ok(self.names_read_by_class(left, &names).then_some(names))
+    }
+
+    /// Whether the key's names `names` of an access of the receiver `left`
+    /// are one name of a type parameter's key (`K extends "size"`) that
+    /// `left`'s values read through their interfaces, not by class: the
+    /// read is at the access's base constraint (I-442), which the read's
+    /// route and a chain that ends in it type it by.
+    pub(super) fn is_read_at_constraint(&mut self, left: Node, names: &KeyNames) -> bool {
+        names.one_of_type_parameter && !self.names_read_by_class(left, names)
+    }
+
+    /// Whether the element access `node` that ends an optional chain
+    /// (`t?.[k]`) is read at its base constraint
+    /// ([`Self::is_read_at_constraint`]), as its route reads it once the
+    /// chain's `?.` let its receiver's present values pass: a key of a type
+    /// parameter of one name that those values read through their
+    /// interfaces. As many lookups as the key's names (one).
+    pub(super) fn chain_end_read_at_constraint(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        if node.kind(ast) != crate::prelude::SyntaxKind::ElementAccessExpression
+            || self
+                .expression_facts(node)
+                .and_then(|facts| facts.symbol)
+                .is_some()
+        {
+            return false;
+        }
+        let left = node.expression(ast);
+        let key = super::expressions::skip_parentheses(ast, node.argument_expression(ast));
+        let Some(receiver_ty) = self
+            .expression_facts(super::expressions::skip_parentheses(ast, left))
+            .map(|facts| facts.ty)
+        else {
+            return false;
+        };
+        let present = self.checker.get_non_nullable_type(receiver_ty);
+        let Some(names) = self.key_names(key) else {
+            return false;
+        };
+        names.one_of_type_parameter
+            && names.elements.is_empty()
+            && names.members.iter().all(|(name, _)| {
+                self.member_groups_of(present, name, Use::Read)
+                    .is_some_and(|groups| {
+                        groups.iter().all(|group| {
+                            matches!(group.reading, Reading::Interface(_) | Reading::Method(_))
+                        })
+                    })
+            })
+    }
+
+    /// Whether the key's names `names` are names of members alone, each
+    /// read through the interface of the global scope the receiver
+    /// `left`'s values are of (a built-in's: `typeof m[k]` of a `Map`, `k:
+    /// "get" | "has"`, I-270; of a `K extends "get"`, I-442), which no
+    /// value reads by name. As many lookups as the names.
+    fn names_read_through_interfaces(&mut self, left: Node, names: &KeyNames) -> bool {
+        names.elements.is_empty()
             && names.members.iter().all(|(name, _)| {
                 self.member_groups(left, name, Use::Read)
                     .is_some_and(|groups| {
@@ -937,11 +1007,7 @@ impl<'l> Lowerer<'l, '_> {
                             matches!(group.reading, Reading::Interface(_) | Reading::Method(_))
                         })
                     })
-            });
-        if through_interfaces {
-            return Ok(Some(names));
-        }
-        Ok(self.names_read_by_class(left, &names).then_some(names))
+            })
     }
 
     /// Whether the receiver `left`'s values read each of the key's names
@@ -975,6 +1041,78 @@ impl<'l> Lowerer<'l, '_> {
                             })
                     })
             })
+    }
+
+    /// The names of the key `key`'s values where a number among them names
+    /// a member of the receiver `left`'s values, each read by class (`u[k]`
+    /// of an `A | B` of a member `0`, `k: 0 | "x"`, or of a `K extends 0`,
+    /// I-445): JavaScript reads the property of the number's name, its
+    /// canonical text (`getPropertyNameFromType`), so each number is the
+    /// member of that name, as each string is; `None` for a key of no
+    /// number literal, or of another value (`number`, `${number}`), or a
+    /// receiver some value of which reads elements by index (an array's
+    /// numbers are its elements, the routes') or a name in another way
+    /// ([`Self::names_read_by_class`]). One lookup per name.
+    pub(super) fn number_names_by_class(
+        &mut self,
+        left: Node,
+        key: Node,
+    ) -> Step<Option<KeyNames>> {
+        let Some(ty) = self.key_value_type(key) else {
+            return Ok(None);
+        };
+        let union = matches!(&self.checker.ty(ty).data, TypeData::Union(_));
+        let values = match &self.checker.ty(ty).data {
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            // (A key of one number literal's type is read by the property
+            // the checker resolved, `members`: only a type parameter's.)
+            TypeData::Literal(_) if self.is_type_parameter_key(key) => vec![ty],
+            _ => return Ok(None),
+        };
+        let mut names = KeyNames {
+            members: Vec::new(),
+            elements: Vec::new(),
+            one_of_type_parameter: !union,
+        };
+        let mut numbered = false;
+        let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for value in values {
+            let name = match &self.checker.ty(value).data {
+                TypeData::Literal(literal) => match literal.value.as_ref() {
+                    Some(crate::prelude::LiteralValue::String(text)) => {
+                        crate::sources::literal_text(text)
+                    }
+                    Some(crate::prelude::LiteralValue::Number(_)) => {
+                        numbered = true;
+                        self.checker.get_property_name_from_type_exported(value)
+                    }
+                    _ => return Ok(None),
+                },
+                _ => return Ok(None),
+            };
+            if seen.insert(name.clone()) {
+                names.members.push((name, value));
+            }
+        }
+        if !numbered {
+            return Ok(None);
+        }
+        let Some(values) = self.receiver_values(left) else {
+            return Ok(None);
+        };
+        for (value, _) in values {
+            match self.element_kind(value) {
+                Ok(Some(kind)) if matches!(kind.indexing(), Indexing::ByElement) => {
+                    return Ok(None);
+                }
+                Ok(_) => {}
+                Err(limit) => {
+                    let span = self.span(left)?;
+                    return Err(Stop::Failed(limit.into_failure(Some(span))));
+                }
+            }
+        }
+        Ok(self.names_read_by_class(left, &names).then_some(names))
     }
 
     /// The names of the values of the key `key` (by the checker's type of
@@ -1104,7 +1242,26 @@ impl<'l> Lowerer<'l, '_> {
             let key_ty = self.checker.get_union_type(&names.elements);
             Some((key_ty, self.indexed_type(node, receiver_ty, key_ty)?))
         };
-        let ty = self.access_type(node, ty)?;
+        // A key of a type parameter of one name on values read through
+        // their interfaces (`t[k]` of a `Map`, `xs[k]` of an array, `K
+        // extends "size"`, I-442), which TypeScript types as the indexed
+        // access of the type parameter (`Map<string, number>[K]`), gives
+        // the member of that name: the read is of the type of that member
+        // (the checker's indexed access by the name, the access's base
+        // constraint), which a value of the access is read through, as
+        // `class_keys` types a class's statics by such a key.
+        let ty = match ty {
+            // (The one name's member's own read: in an optional chain the
+            // access's recorded type holds the chain's `undefined`, which
+            // the chain's `Ternary` gives, not the read.)
+            None if self.is_read_at_constraint(left, &names) => match members.as_slice() {
+                [member] => member.ty.clone(),
+                // A defence: a key of a type parameter of one name names
+                // one member.
+                _ => return Err(self.refuse_kind(node)),
+            },
+            ty => self.access_type(node, ty)?,
+        };
         let site = Site {
             node,
             left,

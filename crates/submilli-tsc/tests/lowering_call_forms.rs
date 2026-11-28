@@ -136,37 +136,104 @@ fn an_interface_method_beside_a_property_is_read_by_name_and_called_with_its_obj
 #[test]
 fn a_global_scope_interface_method_or_a_generic_one_beside_others_keeps_its_refusal() {
     // (The plain rule's other edges.) `Map`'s `has`, which no read by name
-    // finds (INT-071's refusal: a run-time test of a value's interface), a
-    // method some interface declares generic, whose call passes its type
-    // arguments, which a read by name cannot, and a member of `Object`'s
-    // (I-453, owner INT-089).
-    for (source, member) in [
-        (
-            "function f(u: Map<string, number> | { has: (k: string) => boolean }): boolean {\n  return u.has(\"a\");\n}\n",
-            "u.has",
-        ),
-        (
-            "interface Err<T> {\n  f<U>(a: (err: T) => U): U[];\n}\ninterface Ok<T> {\n  f(a: (err: T) => unknown): unknown[];\n}\nfunction g(e: Err<0> | Err<1> | Ok<2>): number {\n  return e.f((x) => x).length;\n}\n",
-            "e.f",
-        ),
-        // A member of `Object`'s, which a value of `T` may inherit from
-        // `Object.prototype` and no read by name finds (I-453).
-        (
-            "interface T {\n  toString(): string;\n}\ntype B = { toString: () => string };\nfunction f(u: T | B): string {\n  return u.toString();\n}\n",
-            "u.toString",
-        ),
-    ] {
-        assert_eq!(
-            diagnostics_of(source)
-                .into_iter()
-                .map(|(message, _)| message)
-                .collect::<Vec<_>>(),
-            [not_lowered(&format!(
-                "the member `{member}` of a union of types"
-            ))],
+    // finds (INT-071's refusal: a run-time test of a value's interface).
+    let source = "function f(u: Map<string, number> | { has: (k: string) => boolean }): boolean {\n  return u.has(\"a\");\n}\n";
+    assert_eq!(
+        diagnostics_of(source)
+            .into_iter()
+            .map(|(message, _)| message)
+            .collect::<Vec<_>>(),
+        [not_lowered("the member `u.has` of a union of types")],
+        "{source}"
+    );
+    // A method some interface declares generic, whose call passes its type
+    // arguments, which a read by name cannot: a call of a union-typed value
+    // with a generic member, refused naming row `generic-value-conversions`
+    // (O-141) and its owner (I-453).
+    let source = "interface Err<T> {\n  f<U>(a: (err: T) => U): U[];\n}\ninterface Ok<T> {\n  f(a: (err: T) => unknown): unknown[];\n}\nfunction g(e: Err<0> | Err<1> | Ok<2>): number {\n  return e.f((x) => x).length;\n}\n";
+    let found = diagnostics_of(source);
+    assert_eq!(
+        found
+            .iter()
+            .map(|(message, _)| message.clone())
+            .collect::<Vec<_>>(),
+        [not_lowered(
+            "a call of `e.f`, a member some values of a union hold by name as a generic method"
+        )],
+        "{source}"
+    );
+    assert!(
+        found[0].1.contains("`generic-value-conversions` (O-141)")
+            && found[0].1.contains("owner INT-047, I-453")
+            && found[0]
+                .1
+                .contains("tell the objects apart before the call"),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn a_member_of_objects_that_hold_it_by_name_or_inherit_it_is_called_as_objects() {
+    // (I-453.) `toString` of a `T | B` (an interface's method, an object
+    // type's property): `Object`'s method on the objects' view, which the
+    // back end dispatches to an own property or a class's method, else
+    // `Object.prototype`'s; primitives by their tags first.
+    for parameter in ["u: T | B", "u: T | B | string | number", "u: T | S"] {
+        let source = format!(
+            "interface T {{\n  toString(): string;\n}}\ninterface S {{\n  toString(): string;\n  k: number;\n}}\ntype B = {{ toString: () => string }};\nfunction f({parameter}): string {{\n  return u.toString();\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        assert!(
+            exprs(&typed_ast).into_iter().any(|expr| matches!(
+                &expr.kind,
+                TypedExprKind::MethodCall { iface, .. } if iface.as_str() == "submilli:prelude#Object"
+            )),
             "{source}"
         );
     }
+    // (Round 2.) Only where each object's member is of `Object`'s type: a
+    // `toString` of other parameters or result keeps the route's refusal
+    // (I-470).
+    for (members, call) in [
+        ("toString(x?: string): string", "u.toString(\"q\")"),
+        ("toString(radix: number): string", "u.toString(2)"),
+        ("toString(): number", "String(u.toString())"),
+    ] {
+        let source = format!(
+            "interface T {{\n  {members};\n}}\ninterface S {{\n  {members};\n  k: number;\n}}\nfunction f(u: T | S): string {{\n  return {call};\n}}\n"
+        );
+        assert_eq!(
+            diagnostics_of(&source)
+                .into_iter()
+                .map(|(message, _)| message)
+                .collect::<Vec<_>>(),
+            [not_lowered("the member `u.toString` of a union of types")],
+            "{source}"
+        );
+    }
+    // A class's field of the name beside an interface's method: read by
+    // name off the objects, an own property where the class's instance has
+    // one (`Reading::Own`), as before.
+    // (Round 6.) Beside an object that inherits it, which no read by name
+    // finds: the route's refusal.
+    let inherited = "interface I {\n  n: number;\n}\ninterface J {\n  toString(): string;\n  k: number;\n}\nclass B {\n  toString = (): string => \"f\";\n}\nfunction f(u: I | J | B): string {\n  return u.toString();\n}\n";
+    assert_eq!(
+        diagnostics_of(inherited)
+            .into_iter()
+            .map(|(message, _)| message)
+            .collect::<Vec<_>>(),
+        [not_lowered("the member `u.toString` of a union of types")],
+        "{inherited}"
+    );
+    let source = "interface T {\n  toString(): string;\n}\nclass F {\n  toString = (): string => \"f\";\n}\nfunction f(u: T | F): string {\n  return u.toString();\n}\n";
+    let typed_ast = lowered(source);
+    assert!(
+        !exprs(&typed_ast).into_iter().any(|expr| matches!(
+            &expr.kind,
+            TypedExprKind::MethodCall { iface, .. } if iface.as_str() == "submilli:prelude#Object"
+        )),
+        "{source}"
+    );
 }
 
 const MIXED: &str = "class A {\n  k = 1;\n  m(x: 1): number {\n    return this.k + x;\n  }\n}\n";

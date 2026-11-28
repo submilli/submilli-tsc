@@ -578,6 +578,18 @@ impl Lowerer<'_, '_> {
         let ty = match end {
             ChainEnd::Value | ChainEnd::Asserted => {
                 let recorded = self.raw_type(top)?;
+                // A chain that ends in a read at its access's constraint
+                // (`t?.[k]` of a `K extends "size"`, I-442) is of the
+                // constraint of its type.
+                let recorded = if self.chain_end_read_at_constraint(top) {
+                    let bound = self.checker.get_base_constraint_of_type(recorded);
+                    if bound.is_nil() {
+                        return Err(self.refuse_kind(top));
+                    }
+                    bound
+                } else {
+                    recorded
+                };
                 self.lower_type_at(recorded, top)?
             }
             ChainEnd::Delete => Type::Boolean,
@@ -990,35 +1002,18 @@ impl Lowerer<'_, '_> {
         rest: impl FnOnce(&mut Self) -> Step<(ExprId, Type)>,
     ) -> Step<(TypedExprKind, Type)> {
         let (value, value_ty) = value;
-        // A value the checker typed through its error recovery (a
-        // placeholder, INT-026) has nothing to test: its error covers the
-        // chain.
-        if value_ty == Type::Error {
-            return Err(Stop::Covered);
-        }
-        let span = self.span(tested)?;
-        let recorded = self.tested_type(tested)?;
-        let read = self.checker.get_non_nullable_type(recorded);
-        let view = self.lower_type_at(read, tested)?;
-        let absent = self.absent_kinds(recorded, &value_ty);
-        let name = self.temporary(CHAIN_TEMPORARY, span);
-        let temporary = Temporary {
-            name: name.clone(),
-            ty: value_ty.clone(),
-        };
+        let HeldParts {
+            span,
+            read,
+            view,
+            absent,
+            temporary,
+        } = self.held_parts(tested, &value_ty)?;
         // The held value's declaration and the `Ternary` are a level
         // below the form; the test and the branches two.
         self.enter(node)?;
         let built = self
-            .push_stmt(
-                TypedStmtKind::Const {
-                    name,
-                    ty: value_ty,
-                    value,
-                    doc: None,
-                },
-                span,
-            )
+            .declare_held(span, &temporary, value)
             .and_then(|declared| {
                 let test = self.chain_nullish_test(node, span, &temporary, absent)?;
                 let absent = self.absent_value(node, span, &ty, end)?;
@@ -1046,14 +1041,61 @@ impl Lowerer<'_, '_> {
         Ok((TypedExprKind::Sequence { stmts, result }, ty))
     }
 
-    /// The value of `tested`, of a type that may be `undefined` and holds
-    /// no `null`, held as a chain's `?.` holds the value it tests
-    /// ([`Self::held_segment`]), at the level of `node`: `undefined` where
-    /// it is, and otherwise `present`, built of the held read
-    /// ([`Self::chain_hole_read`] of `tested`) a level below the `Ternary`;
-    /// of the type `ty` (an instantiation expression of a generic function
-    /// value that may be `undefined`, `generic_values`, I-395). `tested` is
-    /// lowered two levels below `node`, as a held form's value is.
+    /// What a held form of the value of `tested` (lowered at the tree
+    /// type `value_ty`) holds and tests: its span, the checker's type it
+    /// is read at past the test (without `null` and `undefined`) and its
+    /// tree type, the absent values it is tested for, and the temporary
+    /// it is held in. A value the checker typed through its error recovery
+    /// (a placeholder, INT-026) has nothing to test: its error covers the
+    /// form.
+    fn held_parts(&mut self, tested: Node, value_ty: &Type) -> Step<HeldParts> {
+        if *value_ty == Type::Error {
+            return Err(Stop::Covered);
+        }
+        let span = self.span(tested)?;
+        let recorded = self.tested_type(tested)?;
+        let read = self.checker.get_non_nullable_type(recorded);
+        let view = self.lower_type_at(read, tested)?;
+        let absent = self.absent_kinds(recorded, value_ty);
+        let name = self.temporary(CHAIN_TEMPORARY, span);
+        Ok(HeldParts {
+            span,
+            read,
+            view,
+            absent,
+            temporary: Temporary {
+                name,
+                ty: value_ty.clone(),
+            },
+        })
+    }
+
+    /// The declaration of the held value `value` in `temporary`, at the
+    /// current level.
+    fn declare_held(&mut self, span: Span, temporary: &Temporary, value: ExprId) -> Step<StmtId> {
+        self.push_stmt(
+            TypedStmtKind::Const {
+                name: temporary.name.clone(),
+                ty: temporary.ty.clone(),
+                value,
+                doc: None,
+            },
+            span,
+        )
+    }
+
+    /// The value of `tested`, of a type that may be `null` or `undefined`
+    /// (or `void`), held as a chain's `?.` holds the value it tests
+    /// ([`Self::held_segment`]), at the level of `node`: the held value
+    /// itself where it is absent, each absent kind it may be tested in
+    /// turn (`null` first, then `undefined`: JavaScript gives the value
+    /// as it is), and otherwise `present`, built of the held read
+    /// ([`Self::chain_hole_read`] of `tested`); of the type `ty` (an
+    /// instantiation expression of a generic function value that may be
+    /// absent, `generic_values`, I-395, I-414). `tested` is lowered two
+    /// levels below `node`, as a held form's value is; the levels of the
+    /// rest are [`Self::held_segment`]'s, each later test's `Ternary` a
+    /// level below the one before it.
     pub(super) fn lower_held_present(
         &mut self,
         node: Node,
@@ -1061,10 +1103,101 @@ impl Lowerer<'_, '_> {
         ty: Type,
         present: impl FnOnce(&mut Self) -> Step<(ExprId, Type)>,
     ) -> Step<(TypedExprKind, Type)> {
-        let value = self.descend(node, SEGMENT_LEVELS, |lowerer| {
+        let (value, value_ty) = self.descend(node, SEGMENT_LEVELS, |lowerer| {
             lowerer.lower_expression(tested)
         })?;
-        self.held_segment(node, ChainEnd::Value, tested, (value, None), ty, present)
+        let parts = self.held_parts(tested, &value_ty)?;
+        let kinds: Vec<(TypedExprKind, Type)> = [
+            parts
+                .absent
+                .null
+                .then_some((TypedExprKind::Null, Type::Null)),
+            parts
+                .absent
+                .undefined
+                .then_some((TypedExprKind::Undefined, Type::Undefined)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        // A defence: the value's type holds `null` or `undefined`, which
+        // `getNonNullableType` removed.
+        if kinds.is_empty() {
+            return Err(self.refuse_kind(tested));
+        }
+        let span = parts.span;
+        self.enter(node)?;
+        let built = self
+            .declare_held(span, &parts.temporary, value)
+            .and_then(|declared| {
+                let result = self.kept_branches(node, tested, parts, &kinds, &ty, present)?;
+                Ok((declared, result))
+            });
+        self.leave();
+        let (declared, result) = built?;
+        Ok((
+            TypedExprKind::Sequence {
+                stmts: vec![declared],
+                result,
+            },
+            ty,
+        ))
+    }
+
+    /// The branches of [`Self::lower_held_present`] at the current level:
+    /// `Ternary { #chain_n === <absent>, <absent>, <the rest> }` for the
+    /// first of `kinds` (its test and its absent value a level below), the
+    /// rest the same of the others a level below, and the last rest
+    /// `present` at the current level, with the held value as the hole it
+    /// reads, as [`Self::held_segment`] builds its rest.
+    fn kept_branches(
+        &mut self,
+        node: Node,
+        tested: Node,
+        parts: HeldParts,
+        kinds: &[(TypedExprKind, Type)],
+        ty: &Type,
+        present: impl FnOnce(&mut Self) -> Step<(ExprId, Type)>,
+    ) -> Step<ExprId> {
+        let Some(((kind, kind_ty), others)) = kinds.split_first() else {
+            return self.with_hole(
+                node,
+                tested,
+                parts.read,
+                (parts.temporary, None),
+                parts.view,
+                present,
+            );
+        };
+        let span = parts.span;
+        let held = parts.temporary.clone();
+        let test = self.enter(node).and_then(|()| {
+            let test = self.equals_absent(node, span, &held, kind.clone(), kind_ty.clone());
+            self.leave();
+            test
+        })?;
+        let absent = self.enter(node).and_then(|()| {
+            let absent = self.push_expr(kind.clone(), span, kind_ty.clone());
+            self.leave();
+            absent
+        })?;
+        let rest = if others.is_empty() {
+            self.kept_branches(node, tested, parts, others, ty, present)?
+        } else {
+            self.enter(node)?;
+            let rest = self.kept_branches(node, tested, parts, others, ty, present);
+            self.leave();
+            rest?
+        };
+        self.push_expr(
+            TypedExprKind::Ternary {
+                cond: test,
+                then_: absent,
+                else_: rest,
+            },
+            span,
+            ty.clone(),
+        )
     }
 
     /// `rest`, at the current level, with `tested`'s value held
@@ -1659,6 +1792,15 @@ impl Lowerer<'_, '_> {
 struct Absent {
     undefined: bool,
     null: bool,
+}
+
+/// What a held form holds and tests ([`Lowerer::held_parts`]).
+struct HeldParts {
+    span: Span,
+    read: TypeId,
+    view: Type,
+    absent: Absent,
+    temporary: Temporary,
 }
 
 /// Whether `ty` holds the value `undefined`: `undefined` itself, a union

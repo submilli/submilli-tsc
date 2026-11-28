@@ -206,6 +206,10 @@ enum Place {
     /// The index of an element read or write: where a key that names a
     /// number is that number after the key (`EffectThen`, INT-019).
     ElementIndex,
+    /// The value of an `InstantiateFunction`: where a value of a type
+    /// parameter whose bound is a generic function type is viewed through
+    /// it (`generic_values`' instantiation expression, I-414).
+    Instantiated,
     /// Any other place.
     Other,
 }
@@ -295,6 +299,7 @@ pub(super) fn validate(
         typed_ast,
         enums: declared_enums(typed_ast),
         type_parameters: BTreeSet::new(),
+        type_parameter_bounds: BTreeMap::new(),
         in_scope_types: BTreeSet::new(),
         globals,
         functions,
@@ -360,6 +365,7 @@ pub(super) fn validate(
         proven_tags: Vec::new(),
         proven_classes: Vec::new(),
         chain_tests: BTreeSet::new(),
+        kept_tests: BTreeMap::new(),
         present_chains: Vec::new(),
         narrow_bindings: BTreeSet::new(),
         updated: BTreeSet::new(),
@@ -394,6 +400,7 @@ pub(super) fn validate(
     validator.held_lists_in_scope()?;
     for function in &typed_ast.functions {
         validator.type_parameters = function.generics.names.iter().map(String::as_str).collect();
+        validator.type_parameter_bounds = bounds_of(&function.generics);
         validator.in_scope_types.clear();
         for ty in function
             .params
@@ -451,6 +458,7 @@ pub(super) fn validate(
         validator.held_lists_in_scope()?;
         validator.in_function = false;
         validator.type_parameters.clear();
+        validator.type_parameter_bounds.clear();
         validator.in_scope_types.clear();
     }
     for declaration in &typed_ast.types {
@@ -1168,6 +1176,10 @@ struct Validator<'t> {
     /// (none at the top level), and the types already found to name no
     /// other.
     type_parameters: BTreeSet<&'t str>,
+    /// The bounds of the type parameters in scope that have one, by name:
+    /// the classes a held receiver of a type parameter's value may be an
+    /// instance of are its bound's ([`Self::proves_class`], I-443).
+    type_parameter_bounds: BTreeMap<&'t str, &'t Type>,
     in_scope_types: BTreeSet<&'t Type>,
     globals: BTreeSet<&'t MangledName>,
     functions: BTreeMap<&'t MangledName, Callee>,
@@ -1237,6 +1249,11 @@ struct Validator<'t> {
     /// The `Ternary`s of the held forms of optional chains (`chains`,
     /// INT-062) whose `Sequence` was walked and their `Ternary` not yet.
     chain_tests: BTreeSet<ExprId>,
+    /// The `Ternary`s of the held forms that keep their value where it is
+    /// absent (`chains`' `lower_held_present`, I-414) whose `Sequence` was
+    /// walked and the `Ternary` not yet, each with whether its `else` is
+    /// where the held value is present (the last test's).
+    kept_tests: BTreeMap<ExprId, bool>,
     /// The held values of optional chains whose test proved them present,
     /// innermost last: the rest of a chain reads them viewed so.
     present_chains: Vec<&'t str>,
@@ -2304,9 +2321,11 @@ impl<'t> Validator<'t> {
                     ));
                 }
                 self.type_parameters.extend(own.iter().copied());
+                self.type_parameter_bounds.extend(bounds_of(generics));
                 let walked = self.generic_closure(id, (generics, params, return_type), body);
                 for name in &own {
                     self.type_parameters.remove(name);
+                    self.type_parameter_bounds.remove(name);
                 }
                 // What was found in scope there may name the closure's own.
                 if !own.is_empty() {
@@ -2381,7 +2400,7 @@ impl<'t> Validator<'t> {
                 for type_arg in type_args {
                     self.type_parameters_in_scope(type_arg)?;
                 }
-                self.expression(*value, Some(id))?;
+                self.expression_at(*value, Some(id), Place::Instantiated)?;
             }
             // The rest parameter's elements of the array of a call's
             // arguments (`spreads`): `slice` from its position on.
@@ -2672,6 +2691,30 @@ impl<'t> Validator<'t> {
                     {
                         return Err(invalid("a cast that is no view of a literal built by name"));
                     }
+                } else if place == Place::Instantiated {
+                    // An instantiated value of a type parameter (or of
+                    // one made non-nullable, `NonNullable<F>`) viewed
+                    // through its bound, a generic function type
+                    // (`generic_values`, I-414): the refinement of the
+                    // value's own type, with no check. (The instantiation
+                    // asks the generic function type of the cast's type.)
+                    let of_viewed = matches!(target_ty, Type::Refined { original, .. } if **original == viewed.ty);
+                    // (Through the type parameter's bound, without its
+                    // `null`, `undefined` and `void`.)
+                    let of_bound = match target_ty {
+                        Type::Refined { ty, .. } => {
+                            self.present_bound(&viewed.ty).as_ref() == Some(ty.as_ref())
+                        }
+                        _ => false,
+                    };
+                    if check.is_some()
+                        || !of_viewed
+                        || !of_bound
+                        || !is_generic_value(&viewed.ty)
+                        || *target_ty != expression.ty
+                    {
+                        return Err(invalid("a cast that is no view of an instantiated value"));
+                    }
                 } else if place == Place::Iterated {
                     // A `for…of`'s iterated value viewed through its bound
                     // (a value the contract keeps in the erased slot), or an
@@ -2951,7 +2994,12 @@ impl<'t> Validator<'t> {
                 // An optional chain's held form (`chains`, INT-062): its
                 // one held value, tested by its value's `Ternary`.
                 if let Some(test) = self.chain_form(stmts, *result, &expression.ty)? {
-                    self.chain_tests.insert(test);
+                    match self.kept_tests_of(test)? {
+                        Some(kept) => self.kept_tests.extend(kept),
+                        None => {
+                            self.chain_tests.insert(test);
+                        }
+                    }
                 }
                 self.scopes.push(Vec::new());
                 let walked = self
@@ -2959,6 +3007,27 @@ impl<'t> Validator<'t> {
                     .and_then(|()| self.expression(*result, Some(id)));
                 self.leave_scope();
                 walked?;
+            }
+            TypedExprKind::Ternary { cond, then_, else_ }
+                if let Some(present) = self.kept_tests.remove(&id) =>
+            {
+                // A test of a held form that keeps its value where it is
+                // absent (I-414), which `chain_form` checked: the held value
+                // is present past the last.
+                self.converted_into(&expression.ty, [*then_, *else_])?;
+                let Some((held, _, _)) = self.held_comparison(*cond)? else {
+                    return Err(invalid("an optional chain's held value is not tested"));
+                };
+                self.expression(*cond, Some(id))?;
+                self.expression(*then_, Some(id))?;
+                if present {
+                    self.present_chains.push(held);
+                }
+                let else_valid = self.expression(*else_, Some(id));
+                if present {
+                    self.present_chains.pop();
+                }
+                else_valid?;
             }
             TypedExprKind::Ternary { cond, then_, else_ } => {
                 self.converted_into(&expression.ty, [*then_, *else_])?;
@@ -4708,6 +4777,7 @@ impl<'t> Validator<'t> {
                 .collect(),
         );
         self.type_parameters = class.generics.names.iter().map(String::as_str).collect();
+        self.type_parameter_bounds = bounds_of(&class.generics);
         self.in_scope_types.clear();
         self.this_class = Some(instance);
         self.this_declaration = Some(class);
@@ -4767,10 +4837,14 @@ impl<'t> Validator<'t> {
                 .chain(&method.generics.names)
                 .map(String::as_str)
                 .collect();
+            self.type_parameter_bounds = bounds_of(&class.generics);
+            self.type_parameter_bounds
+                .extend(bounds_of(&method.generics));
             self.in_scope_types.clear();
             self.member_body(&method.params, &method.return_type, method.body)?;
         }
         self.type_parameters = class.generics.names.iter().map(String::as_str).collect();
+        self.type_parameter_bounds = bounds_of(&class.generics);
         self.in_scope_types.clear();
         for accessor in &class.accessors {
             match accessor {
@@ -4785,6 +4859,7 @@ impl<'t> Validator<'t> {
         self.this_class = None;
         self.this_declaration = None;
         self.type_parameters.clear();
+        self.type_parameter_bounds.clear();
         self.in_scope_types.clear();
         Ok(())
     }
@@ -5124,10 +5199,11 @@ impl<'t> Validator<'t> {
         class: &MangledName,
         target_args: &[Type],
     ) -> bool {
-        let members: Vec<&Type> = match held_ty.peel() {
-            Type::Union(members) => members.iter().collect(),
-            other => vec![other],
-        };
+        // (A held receiver of a type parameter's value, `T extends A | B`,
+        // is an instance of what its bound's members are, I-443, each type
+        // parameter among them through its own bound: `bound_members`.)
+        let flattened = self.bound_members(held_ty);
+        let members: Vec<&Type> = flattened.iter().collect();
         // Each member of the class itself holds what its type arguments are
         // in `target`'s (`unknown` holds any).
         let arguments_held = |member: &&Type| {
@@ -5237,9 +5313,9 @@ impl<'t> Validator<'t> {
                     if is_role(&name.name, super::member_writes::OBJECT_TEMPORARY)
             ))
         };
-        let (first, rest) = match stmts {
-            [receiver, first, rest @ ..] if held_receiver(*receiver)? => (first, rest),
-            [first, rest @ ..] => (first, rest),
+        let (first, rest, stripped) = match stmts {
+            [receiver, first, rest @ ..] if held_receiver(*receiver)? => (first, rest, true),
+            [first, rest @ ..] => (first, rest, false),
             [] => return Ok(None),
         };
         let TypedStmtKind::Const { name, .. } =
@@ -5251,14 +5327,25 @@ impl<'t> Validator<'t> {
             return Ok(None);
         }
         let ternary = self.typed_ast.try_expr(result).map_err(arena)?;
-        let TypedExprKind::Ternary { cond, then_, .. } = &ternary.kind else {
+        let TypedExprKind::Ternary { cond, then_, else_ } = &ternary.kind else {
             return Err(invalid("an optional chain's held value is not tested"));
         };
         let absent = self.typed_ast.try_expr(*then_).map_err(arena)?;
+        if matches!(absent.kind, TypedExprKind::Null) {
+            // (One statement: the kept form holds no receiver.)
+            if stripped || !rest.is_empty() || self.kept_form(&name.name, result, ty)?.is_none() {
+                return Err(invalid("an optional chain's held value is not tested"));
+            }
+            return Ok(Some(result));
+        }
         let absent_fits = match &absent.kind {
+            // (`void`'s value is `undefined`: an instantiation expression
+            // keeps it, `chains`' `lower_held_present`, I-414.)
             TypedExprKind::Undefined => {
                 absent.ty == Type::Undefined
-                    && (*ty == Type::Unknown || holds(ty, &Type::Undefined))
+                    && (*ty == Type::Unknown
+                        || holds(ty, &Type::Undefined)
+                        || holds(ty, &Type::Void))
             }
             TypedExprKind::Boolean(true) => absent.ty == Type::Boolean && *ty == Type::Boolean,
             // An asserted chain's `!` of its `undefined`, which throws
@@ -5277,6 +5364,178 @@ impl<'t> Validator<'t> {
             return Err(invalid("an optional chain's held value is not tested"));
         }
         Ok(Some(result))
+    }
+
+    /// The bound in scope of the type parameter `ty` names (`T`, or the
+    /// prelude's `NonNullable<T>` of it), without its `null`, `undefined`
+    /// and `void` members; `None` for any other type or a type parameter of
+    /// no bound.
+    fn present_bound(&self, ty: &Type) -> Option<Type> {
+        let (name, non_nullable) = instantiated_parameter(ty)?;
+        // (Through bounds that are type parameters or unions of them,
+        // `F extends G | null`: `bound_members`.)
+        self.type_parameter_bounds.get(name.as_str())?;
+        // (Only `NonNullable<F>` leaves out the bound's `null`, `undefined`
+        // and `void`: a plain `F` of such a bound is no view of a function.)
+        let members = self.bound_members(&Type::TypeVar(name.clone()));
+        let nullish =
+            |member: &Type| matches!(member.peel(), Type::Null | Type::Undefined | Type::Void);
+        if !non_nullable && members.iter().any(nullish) {
+            return None;
+        }
+        let present: Vec<Type> = members
+            .into_iter()
+            .filter(|member| !nullish(member))
+            .collect();
+        // (A type parameter of no bound left among them proves no view.)
+        if present
+            .iter()
+            .any(|member| matches!(member.peel(), Type::TypeVar(_)))
+        {
+            return None;
+        }
+        Some(Type::union(present))
+    }
+
+    /// The members of `ty` with each type parameter among them replaced by
+    /// its bound's members in turn, as TypeScript's `getBaseConstraintOfType`
+    /// flattens them (`T` of `T extends U | C`, `U extends A | B`, is `A | B |
+    /// C`); a type parameter of no bound stays. Each type parameter is
+    /// expanded once: the walk is linear in the bounds in scope.
+    fn bound_members(&self, ty: &Type) -> Vec<Type> {
+        // (A type that is neither a union nor a type parameter is its own
+        // member, peeled, as a held type was read before.)
+        if !matches!(ty.peel(), Type::Union(_) | Type::TypeVar(_)) {
+            return vec![ty.peel().clone()];
+        }
+        let mut members = Vec::new();
+        let mut expanded: BTreeSet<&str> = BTreeSet::new();
+        let mut pending: Vec<&Type> = vec![ty];
+        while let Some(next) = pending.pop() {
+            match next.peel() {
+                Type::Union(parts) => pending.extend(parts.iter().rev()),
+                Type::TypeVar(name) => match self.type_parameter_bounds.get(name.as_str()) {
+                    Some(bound) => {
+                        if expanded.insert(name.as_str()) {
+                            pending.push(bound);
+                        }
+                    }
+                    None => members.push(next.clone()),
+                },
+                _ => members.push(next.clone()),
+            }
+        }
+        members
+    }
+
+    /// The `Ternary`s of a held form that keeps its value where it is
+    /// absent ([`Self::kept_form`]), `test` the first, each with whether its
+    /// `else` is where the held value is present; `None` for any other
+    /// held form.
+    fn kept_tests_of(&self, test: ExprId) -> Result<Option<Vec<(ExprId, bool)>>, CompilerFailure> {
+        let ternary = self.typed_ast.try_expr(test).map_err(arena)?;
+        let TypedExprKind::Ternary { cond, .. } = &ternary.kind else {
+            return Ok(None);
+        };
+        let Some((held, _, _)) = self.held_comparison(*cond)? else {
+            return Ok(None);
+        };
+        self.kept_form(held, test, &ternary.ty)
+    }
+
+    /// The tests of the held value `held` (`#chain_n`) kept where it is
+    /// absent (`chains`' `lower_held_present`, an instantiation
+    /// expression's, I-414), where `test`, of the form's type `ty`, is
+    /// `#chain_n === null ? null : <otherwise>` (the `null`, of the type
+    /// `null`, its `then`, of a `ty` that holds `null`), and `otherwise`
+    /// either `#chain_n === undefined ? undefined : <the instance>` of the
+    /// type `ty` (the `undefined`, of the type `undefined`, its `then`, of a
+    /// `ty` that holds `undefined` or `void`), or, where the held value's
+    /// tree type holds neither `undefined` nor `void`, the instance: each
+    /// test with whether its `else` is where the held value is present.
+    /// `None` for any other form. One criterion, which `chain_form` and the
+    /// walk's registration both ask.
+    fn kept_form(
+        &self,
+        held: &str,
+        test: ExprId,
+        ty: &Type,
+    ) -> Result<Option<Vec<(ExprId, bool)>>, CompilerFailure> {
+        let ternary = self.typed_ast.try_expr(test).map_err(arena)?;
+        let TypedExprKind::Ternary { cond, then_, else_ } = &ternary.kind else {
+            return Ok(None);
+        };
+        let null = self.typed_ast.try_expr(*then_).map_err(arena)?;
+        let Some((tested, held_ty, Type::Null)) = self.held_comparison(*cond)? else {
+            return Ok(None);
+        };
+        if tested != held
+            || ternary.ty != *ty
+            || !matches!(null.kind, TypedExprKind::Null)
+            || null.ty != Type::Null
+            || !holds(ty, &Type::Null)
+        {
+            return Ok(None);
+        }
+        let inner = self.typed_ast.try_expr(*else_).map_err(arena)?;
+        let inner_test = match &inner.kind {
+            TypedExprKind::Ternary { cond, then_, .. } => match self.held_comparison(*cond)? {
+                Some((inner_held, _, Type::Undefined)) if inner_held == held => Some(*then_),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(undefined) = inner_test else {
+            let may_be_undefined = match held_ty.peel() {
+                Type::Union(members) => members
+                    .iter()
+                    .any(|member| matches!(member.peel(), Type::Undefined | Type::Void)),
+                other => matches!(other, Type::Undefined | Type::Void),
+            };
+            // (Nor a form whose type holds `undefined`: a type parameter's
+            // value the checker's facts test for both, whose tree type
+            // names neither.)
+            let may_be_undefined =
+                may_be_undefined || holds(ty, &Type::Undefined) || holds(ty, &Type::Void);
+            return Ok((!may_be_undefined).then(|| vec![(test, true)]));
+        };
+        let undefined = self.typed_ast.try_expr(undefined).map_err(arena)?;
+        let fits = inner.ty == *ty
+            && matches!(undefined.kind, TypedExprKind::Undefined)
+            && undefined.ty == Type::Undefined
+            && (holds(ty, &Type::Undefined) || holds(ty, &Type::Void));
+        Ok(fits.then(|| vec![(test, false), (*else_, true)]))
+    }
+
+    /// The held value of an optional chain and the absent value `id`
+    /// compares it with, where `id` is `#chain_n === undefined` or
+    /// `#chain_n === null`: its name, its type and the absent value's type.
+    fn held_comparison(
+        &self,
+        id: ExprId,
+    ) -> Result<Option<(&'t str, &'t Type, Type)>, CompilerFailure> {
+        let test = self.typed_ast.try_expr(id).map_err(arena)?;
+        let TypedExprKind::Binary {
+            op: BinOp::Eq,
+            lhs,
+            rhs,
+        } = &test.kind
+        else {
+            return Ok(None);
+        };
+        let held = self.typed_ast.try_expr(*lhs).map_err(arena)?;
+        let TypedExprKind::LocalRef { ident, .. } = &held.kind else {
+            return Ok(None);
+        };
+        if !is_role(&ident.name, super::chains::CHAIN_TEMPORARY) {
+            return Ok(None);
+        }
+        let absent = match &self.typed_ast.try_expr(*rhs).map_err(arena)?.kind {
+            TypedExprKind::Undefined => Type::Undefined,
+            TypedExprKind::Null => Type::Null,
+            _ => return Ok(None),
+        };
+        Ok(Some((ident.name.as_str(), &held.ty, absent)))
     }
 
     /// Whether `value` is the `undefined` an asserted chain's `!` asserts
@@ -5314,30 +5573,7 @@ impl<'t> Validator<'t> {
     /// `#chain_n === undefined`, `#chain_n === null`, or both under `||`,
     /// each where the value's declared type holds it.
     fn chain_test(&self, cond: ExprId) -> Result<Option<&'t str>, CompilerFailure> {
-        let compared = |id: ExprId| -> Result<Option<(&'t str, &'t Type, Type)>, CompilerFailure> {
-            let test = self.typed_ast.try_expr(id).map_err(arena)?;
-            let TypedExprKind::Binary {
-                op: BinOp::Eq,
-                lhs,
-                rhs,
-            } = &test.kind
-            else {
-                return Ok(None);
-            };
-            let held = self.typed_ast.try_expr(*lhs).map_err(arena)?;
-            let TypedExprKind::LocalRef { ident, .. } = &held.kind else {
-                return Ok(None);
-            };
-            if !is_role(&ident.name, super::chains::CHAIN_TEMPORARY) {
-                return Ok(None);
-            }
-            let absent = match &self.typed_ast.try_expr(*rhs).map_err(arena)?.kind {
-                TypedExprKind::Undefined => Type::Undefined,
-                TypedExprKind::Null => Type::Null,
-                _ => return Ok(None),
-            };
-            Ok(Some((ident.name.as_str(), &held.ty, absent)))
-        };
+        let compared = |id: ExprId| self.held_comparison(id);
         let test = self.typed_ast.try_expr(cond).map_err(arena)?;
         let (held, held_ty, absent) = match &test.kind {
             TypedExprKind::Binary {
@@ -6833,6 +7069,35 @@ fn holds(whole: &Type, part: &Type) -> bool {
     members(part)
         .iter()
         .all(|member| whole_members.contains(member) || (holds_others && is_primitive(member)))
+}
+
+/// The type parameter an instantiated value of the tree type `ty` is
+/// viewed through the bound of (`generic_values`' instantiation
+/// expression, I-414): of a `T` itself (`false`), or of the prelude's
+/// `NonNullable<T>` of it (`true`, its bound's `null`, `undefined` and
+/// `void` left out); `None` for any other type, which the lowering does not
+/// view so. One criterion, the lowering's and the validator's.
+pub(super) fn instantiated_parameter(ty: &Type) -> Option<(&String, bool)> {
+    match unlabeled(ty) {
+        Type::TypeVar(name) => Some((name, false)),
+        Type::AliasRef { mangled, args, .. } if *mangled == mangle::prelude("NonNullable") => {
+            match args.as_slice() {
+                [Type::TypeVar(name)] => Some((name, true)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The bounds of the type parameters `generics` declares that have one,
+/// by name.
+fn bounds_of(generics: &GenericParameters) -> BTreeMap<&str, &Type> {
+    generics
+        .constraints
+        .iter()
+        .map(|(name, bound)| (name.as_str(), bound))
+        .collect()
 }
 
 /// Whether the key `key` is a read of a binding of no literal type: a

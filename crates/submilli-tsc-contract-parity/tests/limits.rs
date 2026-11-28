@@ -4073,3 +4073,117 @@ fn a_read_by_name_held_for_its_key_is_ours_at_its_bound() {
     });
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// The forms INT-089 lowers (D-530), each at the bottom of `k` additions:
+/// an instantiation expression of a value that may be absent, kept where it
+/// is (one kind tested, two, `void`), or of a type parameter's value
+/// through its bound; a copy of a union of tuples; a built-in's member by a
+/// key of one name at its constraint, and through `?.`; a call by a key of
+/// a bound of classes; a member of classes by a key of a number; and
+/// `Object`'s member of a union's objects.
+fn int089_shape(form: &str, k: usize) -> String {
+    let (declarations, value) = match form {
+        "undefined" | "null" | "both" | "void" | "bounded" | "bounded-undefined" => {
+            let parameter = match form {
+                "undefined" => "h: typeof id | undefined",
+                "null" => "h: typeof id | null",
+                "both" => "h: typeof id | null | undefined",
+                "void" => "h: typeof id | void",
+                "bounded" => "h: F",
+                _ => "h: F | undefined",
+            };
+            (
+                format!(
+                    "function id<T>(x: T): T {{\n  return x;\n}}\nfunction g(f: ((x: number) => number) | null | undefined | void): number {{\n  return f ? f(7) : 0;\n}}\nfunction run<F extends typeof id>({parameter}): number {{\n  return {{VALUE}};\n}}\n"
+                ),
+                "g(h<number>)",
+            )
+        }
+        "copy" => (
+            "function count(...xs: [number] | [string, string]): number {\n  return xs.length * 3 + 4;\n}\nfunction run(v: [number] | [string, string]): number {\n  return {VALUE};\n}\n".to_string(),
+            "count(...[...v])",
+        ),
+        "constraint" => (
+            "function run<K extends \"length\">(xs: number[], k: K): number {\n  return {VALUE};\n}\n".to_string(),
+            "xs[k]",
+        ),
+        "constraint-chain" => (
+            "function run<K extends \"length\">(xs: number[] | undefined, k: K): number {\n  return {VALUE};\n}\n".to_string(),
+            "(xs?.[k] ?? 0)",
+        ),
+        "bound-classes" => (
+            "class A {\n  m(): number {\n    return 7;\n  }\n  n(): number {\n    return 1;\n  }\n}\nclass B {\n  m(): number {\n    return 2;\n  }\n  n(): number {\n    return 3;\n  }\n}\nfunction run<T extends A | B, K extends \"m\" | \"n\">(c: T, k: K): number {\n  return {VALUE};\n}\n".to_string(),
+            "c[k]()",
+        ),
+        "number-key" => (
+            "class A {\n  0 = 7;\n  x = 1;\n}\nclass B {\n  0 = 2;\n  x = 3;\n}\nfunction run<K extends 0>(u: A | B, k: K): number {\n  return {VALUE};\n}\n".to_string(),
+            "u[k]",
+        ),
+        _ => (
+            "interface T {\n  toString(): string;\n}\ntype O = { toString: () => string };\nfunction run(u: T | O): number {\n  return {VALUE};\n}\n".to_string(),
+            "u.toString().length",
+        ),
+    };
+    let call = match form {
+        "copy" => "run([7])",
+        "constraint" | "constraint-chain" => "run([1, 2, 3, 4, 5, 6, 7], \"length\")",
+        "bound-classes" => "run(new A(), \"m\")",
+        "number-key" => "run(new A(), 0)",
+        "object-member" => "run({ toString: () => \"abcdefg\" })",
+        _ => "run(id)",
+    };
+    let nested = format!("{}{value}{}", "0 + (".repeat(k), ")".repeat(k));
+    format!(
+        "// result: 7\n{}function main(): number {{\n  return {call};\n}}\n",
+        declarations.replace("{VALUE}", &nested)
+    )
+}
+
+/// INT-089's forms (D-530): the shape of [`int089_shape`] and the most
+/// additions our lowering takes (the contract's measure holds there), each
+/// run there.
+const INT089_HEIGHTS: [(&str, usize); 12] = [
+    ("undefined", 1016),
+    ("null", 1016),
+    ("both", 1015),
+    ("void", 1016),
+    ("bounded", 1018),
+    ("bounded-undefined", 1015),
+    ("copy", 1014),
+    ("constraint", 1017),
+    ("constraint-chain", 1014),
+    ("bound-classes", 1016),
+    ("number-key", 1016),
+    ("object-member", 1013),
+];
+
+#[test]
+fn int089s_forms_are_within_the_contracts_height_and_run_at_it() {
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let mut failures = Vec::new();
+        for (form, ours) in INT089_HEIGHTS {
+            if !is_only(&refused(&int089_shape(form, ours)), "Ok([])") {
+                failures.push(format!("{form}: ours refuses {ours}"));
+            }
+            if let Some(measured) = contract_measure(&int089_shape(form, ours)) {
+                failures.push(format!(
+                    "{form}: the contract's measure at {ours}: {measured}"
+                ));
+            }
+            if !is_only(&refused(&int089_shape(form, ours + 1)), TYPED_HEIGHT) {
+                failures.push(format!("{form}: ours takes {}", ours + 1));
+            }
+            match run_ours(&int089_shape(form, ours), "limit.ts", &runtime, &stdlib) {
+                Ok(run @ Run::Ran(_)) if run.value() == Some("7") => {}
+                other => failures.push(format!(
+                    "{form} at {ours}: {}",
+                    format!("{other:?}").chars().take(600).collect::<String>()
+                )),
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}

@@ -34,7 +34,9 @@
 //! which calls the member as a required method of its class keeps the
 //! class's route (a method call by name, which finds an own property first
 //! too, CD-022 (1)); a member a value reads off a built-in's prototype (an
-//! `Error`'s `toString`) keeps its route, as no read by name finds it. A
+//! `Error`'s `toString`) keeps its route, as no read by name finds it, but
+//! a plain call of `Object`'s member of objects that hold it by name or
+//! inherit it is `Object`'s method's call on them (I-453). A
 //! package's class is read so as the script's are (I-437): the back end's
 //! read by name finds its prototype's method bound too (`submilli:git`'s
 //! `Repository`, run by the parity crate).
@@ -178,7 +180,12 @@ impl<'l> Lowerer<'l, '_> {
     /// value is and calls it with the receiver: the objects one group, read
     /// by name on the object view of the member alone (`Reading::Own`), as
     /// [`Self::own_call_groups`] reads them; the primitives' groups kept.
-    /// `None` for any other access, whose call keeps its refusal.
+    /// A member of `Object`'s (`toString` of an `I | B` whose objects hold
+    /// it by name or inherit it from `Object.prototype`, I-453) is called
+    /// as `Object`'s method on the objects, which the back end dispatches
+    /// to an own property or a class's method; a member some objects hold
+    /// as a generic method is refused naming row `generic-value-conversions`
+    /// (O-141). `None` for any other access, whose call keeps its refusal.
     pub(super) fn own_plain_call_groups(&mut self, callee: Node) -> Step<Option<Vec<Group<'l>>>> {
         self.own_groups(callee, OwnRule::Plain)
     }
@@ -256,6 +263,14 @@ impl<'l> Lowerer<'l, '_> {
         let mut other = !primitives.is_empty();
         // (An interface's method its object holds by name.)
         let mut interface_method = false;
+        // (A class's property of the name, which the instance holds over
+        // the prototype's; and `Object`'s member a value has of its own,
+        // read off `Object.prototype`, I-453.)
+        let mut class_field = false;
+        // (And an object that holds no member of the name, which inherits
+        // `Object`'s.)
+        let mut inherits = false;
+        let object_member = rule == OwnRule::Plain && self.is_object_member(&name);
         for (value, _) in &objects {
             match self.class_reading_of_parts(*value, &name) {
                 Some((
@@ -278,7 +293,10 @@ impl<'l> Lowerer<'l, '_> {
                         kind: ClassMemberKind::Field(..),
                         ..
                     },
-                )) => other = true,
+                )) => {
+                    other = true;
+                    class_field = true;
+                }
                 // Any other object's own property: an object type's member,
                 // an interface's dispatched through a vtable (the script's,
                 // a caller's: its property, or its method, which its object
@@ -294,6 +312,15 @@ impl<'l> Lowerer<'l, '_> {
                         super::dispatch::Use::Call,
                     ) {
                         Some(Reading::Field) => true,
+                        // `Object`'s own member, which the value inherits.
+                        Some(Reading::Interface(InterfaceMember { owner, .. }))
+                            if object_member
+                                && owner.mangled_name
+                                    == submilli_front_end::mangle::prelude("Object") =>
+                        {
+                            inherits = true;
+                            true
+                        }
                         Some(Reading::Interface(InterfaceMember {
                             owner,
                             kind: MemberKind::Method(..),
@@ -314,21 +341,55 @@ impl<'l> Lowerer<'l, '_> {
         }
         // (A plain call of a member some object declares generic, `f<U>` of
         // an `Err<0> | Ok<2>`, passes each method its type arguments, which
-        // a read by name cannot: kept refused, I-453.)
+        // a read by name cannot: refused below, naming row
+        // `generic-value-conversions`, I-453.)
+        // (Of `Object`'s member, a class's field of its name is no own
+        // property `Object`'s method finds: read by name, as another
+        // member. `Object`'s method is called only where each object's
+        // member is of its type (`isTypeIdenticalTo`): an object's
+        // `toString(radix: number)` takes arguments `Object`'s does not,
+        // the route's refusal, as no read by name finds an inherited one.)
+        if object_member && !class_field && !self.objects_hold_object_member(&objects, &name) {
+            return Ok(None);
+        }
+        // (Beside a class's field, an object that inherits the member has
+        // no own property a read by name finds: the route's refusal.)
+        if class_field && inherits {
+            return Ok(None);
+        }
+        let object_member = object_member && !class_field;
         let taken = match rule {
             OwnRule::Asserted => class_method && (optional || other),
-            // (Nor a member of `Object`'s, `toString` of an `I | B` that a
-            // value of `I` inherits from `Object.prototype`, which no read
-            // by name finds in the back end: the route's refusal, I-453.)
-            OwnRule::Plain => {
-                interface_method
-                    && !self.has_generic_call_signature(access_ty)
-                    && !self.is_object_member(&name)
-            }
+            OwnRule::Plain => interface_method || object_member,
         };
         if !taken {
             return Ok(None);
         }
+        if rule == OwnRule::Plain && self.has_generic_call_signature(access_ty) {
+            let construct = format!(
+                "a call of `{}`, a member some values of a union hold by name as a generic method",
+                self.source_text(callee)
+            );
+            let note = "TypeScript calls each object's method at type arguments of its own, which a call through the member's read by name cannot pass: a call of a union-typed value with a generic member, row `generic-value-conversions` (O-141), until upstream's reified generics reach it (owner INT-047, I-453); to run it now, tell the objects apart before the call (a test of a property only one of them has) and call each one's method, or give the members one signature".to_string();
+            return Err(self.refuse_with_note(callee, &construct, note));
+        }
+        // A member of `Object`'s (`toString` of an `I | B` whose values are
+        // objects that hold it by name or inherit it from
+        // `Object.prototype`, I-453): every object's call of it is
+        // `Object`'s method, which the back end dispatches to the object's
+        // own property, or its class's method, where it has one, as
+        // JavaScript reads the property; no read by name finds an inherited
+        // member in the back end (I-397).
+        let reading = if object_member {
+            let object = self.checker.global_object_type;
+            let property = self.checker.get_property_of_type_exported(object, &name);
+            match self.interface_member(property) {
+                Some(found) => Reading::Interface(found),
+                None => return Ok(None),
+            }
+        } else {
+            Reading::Own { ty: access_ty }
+        };
         // The primitives the receiver may hold (D-234) call their
         // interface's method, by their tag (`dispatch`'s groups), before
         // the objects' group.
@@ -344,9 +405,30 @@ impl<'l> Lowerer<'l, '_> {
             tag: Tag::Object,
             class: None,
             types: objects.into_iter().map(|(value, _)| value).collect(),
-            reading: Reading::Own { ty: access_ty },
+            reading,
         });
         Ok(Some(groups))
+    }
+
+    /// Whether each of the values `objects` has the member `name` of the
+    /// type the prelude's `Object` declares it (`isTypeIdenticalTo` of its
+    /// property's type): `Object`'s method is that member's call. As many
+    /// looks as the values.
+    fn objects_hold_object_member(&mut self, objects: &[(TypeId, Tag)], name: &str) -> bool {
+        let object = self.checker.global_object_type;
+        let declared = self
+            .checker
+            .get_type_of_property_of_type_exported(object, name);
+        if declared.is_nil() {
+            return false;
+        }
+        objects.iter().all(|(value, _)| {
+            let apparent = self.checker.get_apparent_type_exported(*value);
+            let held = self
+                .checker
+                .get_type_of_property_of_type_exported(apparent, name);
+            !held.is_nil() && self.checker.is_type_identical_to(held, declared)
+        })
     }
 
     /// Whether the checker's type `ty`, or a member of its union, has a call

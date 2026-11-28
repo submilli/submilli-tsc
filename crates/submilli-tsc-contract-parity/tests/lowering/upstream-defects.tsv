@@ -76,3 +76,5 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 660_super_to_string_own.ts	SUB-2504	result	own|own|own	(nothing)
 661_accessor_over_abstract_over_method.ts	SUB-2505	result	1,1,1	(nothing)
 767_package_class_method_by_name.ts	SUB-2518	throws	TypeError: non-null assertion failed: value is null or undefined	8\n9\n10\n11\n
+782_optional_fields_named_after_object_members.ts	SUB-2526	result	1	1\n3\n
+784_object_members_of_a_getter.ts	SUB-2528	result	[object Object] [object Object]	(nothing)

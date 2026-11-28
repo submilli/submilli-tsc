@@ -564,8 +564,8 @@ fn a_call_of_an_instantiation_expression_of_a_value_calls_it_at_its_type_argumen
         );
     }
     // Read as a value, of one that may be `undefined`: held, `undefined`
-    // where it is, its instance otherwise; of one that may be `null`,
-    // refused with its owner (I-414).
+    // where it is, its instance otherwise; of one that may be `null`, the
+    // `null` where it is (I-414).
     let source = format!(
         "{GENERICS}function main(o: {{ h?: typeof id }}): unknown {{\n  const g = o.h<number>;\n  return g === undefined ? 0 : g(4);\n}}\n"
     );
@@ -583,34 +583,97 @@ fn a_call_of_an_instantiation_expression_of_a_value_calls_it_at_its_type_argumen
         )),
         "{source}"
     );
-    let source = format!(
-        "{GENERICS}function main(o: {{ h: typeof id | null }}): unknown {{\n  return o.h<number>;\n}}\n"
-    );
-    let found = diagnostics(&source);
-    assert_eq!(found.len(), 1, "{found:#?}");
-    assert_eq!(
-        found[0].message,
-        not_lowered("an instantiation expression of a value of type `(<T>(x: T) => T) | null`")
-    );
-    assert!(
-        found[0].notes[0].1.contains("owner INT-089, I-414"),
-        "{found:#?}"
-    );
-    // (Review rounds 1 and 2.) So too of one that may be `void`, of a type
-    // parameter's value whose bound is a generic function type, and of a
-    // union of generic function types.
-    for parameters in [
-        "h: typeof id | void",
-        "h: F | undefined",
-        "h: typeof id | (<T>(x: T) => T[])",
+}
+
+#[test]
+fn an_instantiation_expression_of_a_value_that_may_be_absent_keeps_the_absent_value() {
+    // (I-414.) Of one that may be `null`, `void`, both, or of a type
+    // parameter's value whose bound is a generic function type (that may be
+    // `undefined` or not): the absent value kept, each kind tested, and the
+    // instance otherwise, through the bound's view for a type parameter's.
+    for (parameters, kept) in [
+        ("h: typeof id | null", vec!["null"]),
+        ("h: typeof id | void", vec!["undefined"]),
+        ("h: typeof id | null | undefined", vec!["null", "undefined"]),
+        ("h: F | undefined", vec!["undefined"]),
+        ("h: F", vec![]),
     ] {
         let source = format!(
             "{GENERICS}function main<F extends typeof id>({parameters}): unknown {{\n  const g = h<number>;\n  return g;\n}}\n"
         );
+        let typed_ast = lowered(&source);
+        assert_eq!(
+            type_arguments(&typed_ast),
+            [args("instance", &["number"])],
+            "{source}"
+        );
+        let branches: Vec<&str> = exprs(&typed_ast)
+            .into_iter()
+            .filter_map(|e| match &e.kind {
+                TypedExprKind::Ternary { then_, .. } => match expr(&typed_ast, *then_).kind {
+                    TypedExprKind::Null => Some("null"),
+                    TypedExprKind::Undefined => Some("undefined"),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let mut sorted = branches.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, kept, "{source}");
+        let viewed = exprs(&typed_ast).into_iter().any(|e| {
+            matches!(&e.kind, TypedExprKind::InstantiateFunction { value, .. }
+                if matches!(expr(&typed_ast, *value).kind, TypedExprKind::Cast { .. }))
+        });
+        assert_eq!(viewed, parameters.starts_with("h: F"), "{source}");
+    }
+    // Of a union of generic function types, which TypeScript instantiates
+    // member by member: no contract form yet (CD-033), refused with its
+    // owner.
+    let source = format!(
+        "{GENERICS}function main(h: typeof id | (<T>(x: T) => T[])): unknown {{\n  const g = h<number>;\n  return g;\n}}\n"
+    );
+    let found = diagnostics(&source);
+    assert_eq!(found.len(), 1, "{source}\n{found:#?}");
+    assert!(
+        found[0].notes[0].1.contains("CD-033")
+            && found[0].notes[0].1.contains("owner INT-092, I-414"),
+        "{source}\n{found:#?}"
+    );
+    // (Round 2.) Of a type parameter of a bound that may be `void`, and of
+    // an interface's generic call signature (of a type parameter bound by
+    // one, or not): refused with their owner (I-470).
+    for (declarations, parameters) in [
+        ("", "<F extends typeof id | void>(h: F)"),
+        (
+            "interface Gen {\n  <T>(x: T): T;\n}\n",
+            "<F extends Gen>(h: F)",
+        ),
+        ("interface Gen {\n  <T>(x: T): T;\n}\n", "(h: Gen)"),
+        // (Round 5.) A generic intersection the tree holds as no type
+        // parameter's own: `F & {}` written or narrowed to, an indexed
+        // access.
+        ("", "<F extends typeof id | null>(h: F & {})"),
+    ] {
+        let source = format!(
+            "{GENERICS}{declarations}function main{parameters}: unknown {{\n  const g = h<number>;\n  return g;\n}}\n"
+        );
         let found = diagnostics(&source);
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
         assert!(
-            found[0].notes[0].1.contains("owner INT-089, I-414"),
+            found[0].notes[0].1.contains("owner INT-077, I-470"),
+            "{source}\n{found:#?}"
+        );
+    }
+    for body in [
+        "function main<F extends typeof id | null>(h: F): unknown {\n  if (h !== null) {\n    const n = h<number>;\n    return n;\n  }\n  return 0;\n}\n",
+        "function main<F extends typeof id, K extends \"a\">(o: { a: F | null }, k: K): unknown {\n  const n = o[k]<number>;\n  return n;\n}\n",
+    ] {
+        let source = format!("{GENERICS}{body}");
+        let found = diagnostics(&source);
+        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
+        assert!(
+            found[0].notes[0].1.contains("owner INT-077, I-470"),
             "{source}\n{found:#?}"
         );
     }

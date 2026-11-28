@@ -998,27 +998,15 @@ impl Lowerer<'_, '_> {
             ty => ty,
         };
         let written = node.elements(ast);
-        let mut elements = Vec::with_capacity(written.len());
-        let mut refused = false;
-        for element in written.iter() {
-            let lowered = match element.kind(ast) {
-                SyntaxKind::SpreadElement => {
-                    sibling(self.lower_array_spread(element))?.map(TypedArrayElement::Spread)
-                }
-                SyntaxKind::OmittedExpression => {
-                    return Err(self.refuse_syntax(element, "a hole in an array literal"));
-                }
-                _ => sibling(self.lower_expression(element))?
-                    .map(|(id, _)| TypedArrayElement::Value(id)),
-            };
-            match lowered {
-                Some(element) => elements.push(element),
-                None => refused = true,
-            }
-        }
-        if refused {
-            return Err(Stop::Refused);
-        }
+        // A copy of a union of tuples' value is viewed as the union (I-420,
+        // below): the literal is a level below its view, its elements two.
+        let viewed = written
+            .iter()
+            .any(|element| element.kind(ast) == SyntaxKind::SpreadElement)
+            && matches!(ty.peel(), Type::Union(members) if members.iter().all(is_array_like));
+        let elements = self.below(node, u32::from(viewed), |lowerer| {
+            lowerer.lower_array_elements(written)
+        })?;
         let has_spread = elements
             .iter()
             .any(|element| matches!(element, TypedArrayElement::Spread(_)));
@@ -1040,6 +1028,30 @@ impl Lowerer<'_, '_> {
                     .collect(),
                 element_types: tuple.elements.clone(),
             },
+            // A copy of a union of tuples' value (`[...v]` of a `v: [number]
+            // | [string, string]`, which TypeScript types as the union of
+            // each member's copy, I-420): the array of its elements, of
+            // `unknown` ones, viewed as the union with no check, as a
+            // packed rest argument of no one member is (D-485), which
+            // TypeScript's type of the literal proves.
+            Type::Union(members) if has_spread && members.iter().all(is_array_like) => {
+                let span = self.span(node)?;
+                let array_ty = Type::Array(Box::new(Type::Unknown));
+                let array = self.push_expr(
+                    TypedExprKind::ArrayLiteral {
+                        elements,
+                        element_ty: Type::Unknown,
+                    },
+                    span,
+                    array_ty,
+                )?;
+                self.externals.packed_views.insert(array);
+                TypedExprKind::Cast {
+                    value: array,
+                    target_ty: ty.clone(),
+                    check: None,
+                }
+            }
             _ => {
                 let text = self.recorded_text(node);
                 return Err(self.refuse(node, &format!("an array literal of type `{text}`")));
@@ -1047,6 +1059,44 @@ impl Lowerer<'_, '_> {
         };
         Ok((kind, ty))
     }
+}
+
+impl Lowerer<'_, '_> {
+    /// The elements `written` of an array literal, each at the current
+    /// level (a spread's source, a value); a hole is refused for its syntax.
+    fn lower_array_elements(
+        &mut self,
+        written: crate::ast::NodeSlice<'_>,
+    ) -> Step<Vec<TypedArrayElement>> {
+        let ast = self.ast;
+        let mut elements = Vec::with_capacity(written.len());
+        let mut refused = false;
+        for element in written.iter() {
+            let lowered = match element.kind(ast) {
+                SyntaxKind::SpreadElement => {
+                    sibling(self.lower_array_spread(element))?.map(TypedArrayElement::Spread)
+                }
+                SyntaxKind::OmittedExpression => {
+                    return Err(self.refuse_syntax(element, "a hole in an array literal"));
+                }
+                _ => sibling(self.lower_expression(element))?
+                    .map(|(id, _)| TypedArrayElement::Value(id)),
+            };
+            match lowered {
+                Some(element) => elements.push(element),
+                None => refused = true,
+            }
+        }
+        if refused {
+            return Err(Stop::Refused);
+        }
+        Ok(elements)
+    }
+}
+
+/// Whether `ty` is an array's or a tuple's type, read-only or not.
+fn is_array_like(ty: &Type) -> bool {
+    matches!(ty.peel(), Type::Array(_) | Type::Tuple(_))
 }
 
 impl Lowerer<'_, '_> {

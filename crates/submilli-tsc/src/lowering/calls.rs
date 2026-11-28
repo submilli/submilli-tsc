@@ -2195,6 +2195,15 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<(ExprId, Type)> {
         let (value, value_ty) = self.lower_expression(receiver)?;
         covered_view(&value_ty)?;
+        // A value read at its bound already (an element by a key of a type
+        // parameter of one name on values read through their interfaces,
+        // `keyed`, I-442) is no generic value to view.
+        if !super::validate::is_generic_value(&value_ty) {
+            let bound = self.checker.get_base_constraint_of_type(parameter);
+            if !bound.is_nil() && self.lower_type_at(bound, receiver)? == value_ty {
+                return Ok((value, value_ty));
+            }
+        }
         let refined = self.refined_by_bound(receiver, parameter, value_ty)?;
         let span = self.span(receiver)?;
         let cast = self.push_expr(

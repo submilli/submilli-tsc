@@ -1051,8 +1051,12 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(accessor) = self.super_accessor(node) {
             return self.super_written(node, accessor).map(WriteRoute::Store);
         }
+        // (A type parameter's key of one name on values read through their
+        // interfaces is read at the access's constraint, I-442: a write by
+        // it is the store's route, as before.)
         if node.kind(self.ast) == SyntaxKind::ElementAccessExpression
             && let Some(names) = self.member_key_names(node)?
+            && !self.is_read_at_constraint(node.expression(self.ast), &names)
         {
             return Ok(WriteRoute::ByKeyName(names));
         }
