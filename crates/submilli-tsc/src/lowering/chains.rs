@@ -930,10 +930,24 @@ impl Lowerer<'_, '_> {
         {
             return None;
         }
-        // (A plain call of a chain of no `!`, `(a?.b.m)(…)`, is the pin's
-        // TS2722 error: no chain of its own.)
+        // A plain call of a chain of no `!`, `(a?.b.m)(…)`, is the pin's
+        // TS2722 error where the chain may find no value: in a program
+        // with that error (never run, INT-026), the call its fix writes,
+        // `(a?.b.m!)(…)`, so that what is refused of it is what stays
+        // refused once the error is fixed (I-436, I-455). Otherwise (no
+        // `?.` that may find no value, or the error hidden by a directive)
+        // no chain of its own.
         if step.question_dot_token(ast).is_nil() && !asserted {
-            return None;
+            // (A span that does not fit its file is no error here: the
+            // call's own route takes the same span and propagates its
+            // failure.)
+            let reported = self
+                .span(callee)
+                .is_ok_and(|span| self.covering().is_nullish_call_at(span));
+            if !reported {
+                return None;
+            }
+            asserted = true;
         }
         Some((member, asserted))
     }

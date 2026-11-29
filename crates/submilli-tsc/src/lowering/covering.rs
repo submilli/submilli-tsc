@@ -20,10 +20,20 @@
 //! declaration, what decides that type: a variable's, a parameter's or a
 //! property's annotation where it has one, else the whole of it; a
 //! function's or a method's signature and, where it writes no return
-//! type, the reads of its body (an error in a body is no part of the
-//! type, but an implicit `any` of a declaration inside it is, through that
-//! declaration); an error counts at the node it is reported at, and at a
-//! declaration's plain name only an implicit `any`'s.
+//! type, the reads of its body and what it returns (any other error in a
+//! body is no part of the type, but an implicit `any` of a declaration
+//! inside it is, through that declaration). An error counts at the node
+//! it is reported at; at a declaration's plain name only an implicit
+//! `any`'s; and in a part that decides a type by its value (an unannotated
+//! declaration's value, a returned expression) only where the checker
+//! typed the value there `any` or with its error type: an argument's
+//! error leaves its call at the declared return type (I-457); at a value
+//! iterated, an error of its iteration, which makes its elements `any`.
+//! A value decides declarations that do not hold it too (I-458): a
+//! `for…of` head's, its variables; an assignment's, a variable TypeScript
+//! types by its assignments (its auto type: a `let` of no annotation and
+//! no initializer, or one of `null`, `undefined` or `[]`), whose reads are
+//! of a type an error made only where the checker typed them `any`.
 //!
 //! What it does not own: deciding what a construct is (the walk's), and
 //! the errors themselves (the checks', reported as they are).
@@ -32,10 +42,11 @@ use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::{Diagnostic, Severity, Span};
 
 use crate::ast::Ast;
-use crate::prelude::{Checker, Node, SyntaxKind};
+use crate::ast::skip_parentheses;
+use crate::prelude::{Checker, Node, SyntaxKind, TypeFlags, TypeId};
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The codes of the errors an argument's own check reports, which the
 /// pin's elaboration of a failed argument into it never does
@@ -76,6 +87,29 @@ fn is_implicit_any_code(code: i32) -> bool {
     )
 }
 
+/// The codes of the pin's errors of a value that cannot be iterated, which
+/// leave it no iteration types and its elements `any`
+/// (`reportTypeNotIterableError`, `getIterationTypesOfIterator`: no
+/// `[Symbol.iterator]()` or `[Symbol.asyncIterator]()`, TS2488, TS2504,
+/// TS2548, TS2549; no `next()`, TS2489, TS2519; a result of no `value`,
+/// TS2490, TS2547). Any other error at a value iterated (a use before its
+/// declaration, TS2448; a `return` or `throw` that is no method, TS2767,
+/// which leaves `next()`'s elements) leaves its elements the checker's.
+fn is_iteration_error_code(code: i32) -> bool {
+    matches!(code, 2488..=2490 | 2504 | 2519 | 2547..=2549)
+}
+
+/// The codes of the pin's errors of a call of a value that may be `null`
+/// or `undefined` (TS2721, TS2722, TS2723: `checkNonNullType` of a
+/// callee): a plain call of a member ending a chain of its own in
+/// parentheses (`(x?.h.at)(1)`) is lowered as the call its fix writes,
+/// `(x?.h.at!)(1)` (`chains`' `parenthesized_member_chain`), so that what
+/// is refused of it is what stays refused once the error is fixed (I-436,
+/// I-455).
+fn is_nullish_call_code(code: i32) -> bool {
+    matches!(code, 2721..=2723)
+}
+
 /// The first token's start of each node start asked for: the nodes of a
 /// left spine (a chain of operators, members or calls) share their start,
 /// and each would rescan the trivia before it.
@@ -111,6 +145,14 @@ pub(crate) struct Covering {
     /// The spans of the checker's errors of an implicit `any`
     /// ([`is_implicit_any_code`]), sorted.
     implicit_any: Vec<(u32, u32, u32)>,
+    /// The spans of the checker's errors of a value that cannot be
+    /// iterated ([`is_iteration_error_code`]), sorted.
+    iteration: Vec<(u32, u32, u32)>,
+    /// The spans of the checker's errors of a call of a value that may be
+    /// `null` or `undefined` ([`is_nullish_call_code`]), sorted.
+    nullish_calls: Vec<(u32, u32, u32)>,
+    /// The spans of the errors of any other code, sorted.
+    not_nullish_calls: Vec<(u32, u32, u32)>,
     /// The spans of the expressions the checker typed with its error
     /// type, sorted.
     recovered: Vec<(u32, u32, u32)>,
@@ -141,6 +183,9 @@ impl Covering {
         let mut spans = Vec::new();
         let mut elaborable = Vec::new();
         let mut implicit_any = Vec::new();
+        let mut iteration = Vec::new();
+        let mut nullish_calls = Vec::new();
+        let mut not_nullish_calls = Vec::new();
         for (index, diagnostic) in diagnostics.iter().enumerate() {
             if diagnostic.severity != Severity::Error {
                 continue;
@@ -159,6 +204,14 @@ impl Covering {
             if code.is_some_and(is_implicit_any_code) {
                 implicit_any.push(key);
             }
+            if code.is_some_and(is_iteration_error_code) {
+                iteration.push(key);
+            }
+            if code.is_some_and(is_nullish_call_code) {
+                nullish_calls.push(key);
+            } else {
+                not_nullish_calls.push(key);
+            }
         }
         spans.sort_unstable();
         spans.dedup();
@@ -166,10 +219,19 @@ impl Covering {
         elaborable.dedup();
         implicit_any.sort_unstable();
         implicit_any.dedup();
+        iteration.sort_unstable();
+        iteration.dedup();
+        nullish_calls.sort_unstable();
+        nullish_calls.dedup();
+        not_nullish_calls.sort_unstable();
+        not_nullish_calls.dedup();
         Covering {
             errors: spans,
             elaborable,
             implicit_any,
+            iteration,
+            nullish_calls,
+            not_nullish_calls,
             recovered: Vec::new(),
             tainted: Vec::new(),
             tainted_declarations: Vec::new(),
@@ -190,7 +252,7 @@ impl Covering {
     /// An internal failure for a node whose range does not fit its file.
     pub(crate) fn add_recovered(
         &mut self,
-        checker: &Checker<'_>,
+        checker: &mut Checker<'_>,
         files: &Files<'_>,
         root: Node,
     ) -> Result<(), CompilerFailure> {
@@ -200,41 +262,72 @@ impl Covering {
         let ast = files.ast();
         let mut starts = TokenStarts::default();
         let mut declarations = Declarations::default();
+        // The targets of evolving variables' assignments: written, no read.
+        let mut written: FxHashSet<Node> = FxHashSet::default();
+        // The closures whose bodies decide a call of a type of its own
+        // (`closures_deciding`), each with the counting around the call.
+        let mut closures: FxHashMap<Node, Counting> = FxHashMap::default();
         let mut pending = vec![Walked {
             node: root,
             reads: None,
             errors: None,
-            name: false,
+            counting: Counting::Always,
+            returns: None,
+            place: Place::Other,
         }];
-        while let Some(walked) = pending.pop() {
+        while let Some(mut walked) = pending.pop() {
             let node = walked.node;
             let start = starts.of(ast, node, root);
             let span = files.span(root, start, node.end(ast).max(start))?;
             let key = (span.file.0, span.start, span.end);
-            let (error_typed, read) = match checker.typed_facts().expression(node) {
-                Some(facts) => (checker.is_error_type(facts.ty), facts.symbol),
-                None => (false, None),
+            let (typed, read) = match checker.typed_facts().expression(node) {
+                Some(facts) => (Some(facts.ty), facts.symbol),
+                None => (None, None),
             };
-            if error_typed {
+            if typed.is_some_and(|ty| checker.is_error_type(ty)) {
                 self.recovered.push(key);
             }
-            if let Some(symbol) = read {
-                let declaration = checker.sym(symbol).value_declaration;
-                if !declaration.is_nil() {
-                    declarations.note_read(declaration, key, walked.reads);
+            let made = typed.is_some_and(|ty| is_made_by_error(checker, ty));
+            if let Some(counting) = closures.remove(&node) {
+                walked.counting = counting;
+            }
+            let around = walked.counting;
+            if typed.is_some() {
+                for closure in walked.enter_typed(ast, checker, made) {
+                    closures.insert(closure, around);
                 }
             }
-            // An error at the node: of the declaration that decides with it
-            // (at a declaration's plain name, an implicit `any`'s alone).
-            let at_node = if walked.name {
-                self.implicit_any.binary_search(&key).is_ok()
-            } else {
-                self.errors.binary_search(&key).is_ok()
-            };
-            let Some(until) = decided_until(ast, node) else {
-                if at_node && let Some(holder) = walked.errors {
-                    declarations.note_error(holder);
+            if let (Some(symbol), Some(ty), false) = (read, typed, written.contains(&node)) {
+                let declaration = checker.sym(symbol).value_declaration;
+                if !declaration.is_nil() {
+                    // (An evolving array's read is of `any[]`, TypeScript's
+                    // auto array type. The element's query, the walk's one
+                    // that takes the checker `&mut`, reads an array's type
+                    // argument the check of the read resolved.)
+                    let read_made = made
+                        || (checker.is_array_type(ty) && {
+                            let element = checker.get_element_type_of_array_type(ty);
+                            is_made_by_error(checker, element)
+                        });
+                    declarations.note_read(declaration, (key, walked.reads), read_made);
                 }
+            }
+            let declared_until = decided_until(ast, node);
+            let at_node = self.counts_at(&walked, around, key, declared_until.is_some());
+            // An error at a node that declares nothing is of the
+            // declaration around it.
+            if declared_until.is_none()
+                && at_node
+                && let Some(holder) = walked.errors
+            {
+                declarations.note_error(holder);
+            }
+            if let Some(decided) = value_decided(ast, checker, node) {
+                let held = add_decided(&mut declarations, &walked, &decided, &mut written);
+                push_value_children(ast, node, &walked, held, &decided, &mut pending);
+                continue;
+            }
+            let Some(until) = declared_until else {
                 push_children(ast, node, &walked, None, &mut pending);
                 continue;
             };
@@ -248,14 +341,55 @@ impl Covering {
             }
             // Held by the declaration whose type it decides: in a body of
             // no written return type none, which reaches the function by the
-            // body's reads alone.
-            let entry = declarations.add(node, keys, walked.errors, element, at_node);
+            // body's reads alone; under a node of a type of its own none,
+            // whose type it is no part of (a closure's parameter passed to
+            // a call of a declared return type).
+            let entry = declarations.add(node, keys, walked.errors_around(), element, at_node);
             push_children(ast, node, &walked, Some((entry, until)), &mut pending);
         }
         (self.tainted, self.tainted_declarations) = declarations.tainted();
         self.recovered.sort_unstable();
         self.recovered.dedup();
         Ok(())
+    }
+
+    /// Whether an error at `walked`'s node, whose span is `key`, is of the
+    /// declaration that decides with it: at a declaration's plain name, an
+    /// implicit `any`'s alone; at a declaration itself (`declaration`), any
+    /// but under a value of a declared type, whose own type it is no part
+    /// of; in a part that decides by its value, one where the checker typed
+    /// the value `any` or with its error type, and an error of its
+    /// iteration at a value iterated (a spread's, a `for…of` head's), which
+    /// makes its elements `any` though the value's own type is the
+    /// checker's. (An implicit `any`'s error is of an `any` the checker
+    /// made, of a type it reads as `any[]` too: TS7005 at a read of an
+    /// evolving array.)
+    ///
+    /// An error of iteration counts by the counting `around` the node
+    /// (before the node's own, [`Walked::enter_typed`]): a value iterated
+    /// that is a call of a declared type (`[...k()]`) has its elements
+    /// `any` all the same.
+    fn counts_at(
+        &self,
+        walked: &Walked,
+        around: Counting,
+        key: (u32, u32, u32),
+        declaration: bool,
+    ) -> bool {
+        if walked.place == Place::Name {
+            return self.implicit_any.binary_search(&key).is_ok();
+        }
+        let iteration = walked.place == Place::Iterated
+            && !matches!(around, Counting::Declared)
+            && self.iteration.binary_search(&key).is_ok();
+        let counts = iteration
+            || match walked.counting {
+                Counting::Always | Counting::Made => true,
+                Counting::Unmade => self.implicit_any.binary_search(&key).is_ok(),
+                Counting::Declared => false,
+            };
+        let at_declaration = declaration && !matches!(walked.counting, Counting::Declared);
+        (counts || at_declaration) && self.errors.binary_search(&key).is_ok()
     }
 
     /// Whether an error was reported before the lowering.
@@ -274,6 +408,22 @@ impl Covering {
     /// ([`is_own_error_code`]) is reported at exactly `span`.
     pub(crate) fn is_elaborable_at(&self, span: Span) -> bool {
         self.elaborable
+            .binary_search(&(span.file.0, span.start, span.end))
+            .is_ok()
+    }
+
+    /// Whether an error of a call of a value that may be `null` or
+    /// `undefined` ([`is_nullish_call_code`]) is reported at exactly `span`.
+    pub(crate) fn is_nullish_call_at(&self, span: Span) -> bool {
+        self.nullish_calls
+            .binary_search(&(span.file.0, span.start, span.end))
+            .is_ok()
+    }
+
+    /// Whether an error of another code than those is reported at exactly
+    /// `span`.
+    pub(crate) fn is_other_than_nullish_call_at(&self, span: Span) -> bool {
+        self.not_nullish_calls
             .binary_search(&(span.file.0, span.start, span.end))
             .is_ok()
     }
@@ -341,24 +491,149 @@ impl Covering {
 
 /// A node of [`Covering::add_recovered`]'s walk, with the declarations
 /// whose type what it holds decides: by its reads (`reads`) and by an
-/// error at it (`errors`), and whether it is the plain name of the
-/// declaration around it.
+/// error at it (`errors`, as `counting` says), the declaration a `return`
+/// in the body around it decides (`returns`: a body of no written return
+/// type), and its [`Place`].
 struct Walked {
     node: Node,
     reads: Option<usize>,
     errors: Option<usize>,
-    name: bool,
+    counting: Counting,
+    returns: Option<usize>,
+    place: Place,
+}
+
+/// Where a node of the walk is, for the errors at it that count
+/// ([`Covering::counts_at`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// The plain name of the declaration around it: an implicit `any`'s
+    /// error alone counts.
+    Name,
+    /// A value iterated (an array spread's operand, a `for…of` head's
+    /// value): an error of its iteration counts too.
+    Iterated,
+    /// Any other node.
+    Other,
+}
+
+/// Which errors at a node count for the declaration it decides
+/// ([`Walked`]). In a part that decides a type by its value (an
+/// unannotated declaration's initializer, a returned expression), only an
+/// error that made the value's type: a call's argument error leaves the
+/// call at its declared return type (I-457).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Counting {
+    /// Any error: a part that decides a type by what it writes (an
+    /// annotation, a signature).
+    Always,
+    /// In a value part, where the nearest node the checker typed, at or
+    /// around the node, is typed `any` or with its error type: an error
+    /// counts.
+    Made,
+    /// In a value part, where that node is typed otherwise: an error of its
+    /// iteration at a value iterated ([`Place::Iterated`],
+    /// [`is_iteration_error_code`]) and an implicit `any`'s alone count.
+    Unmade,
+    /// In a value part, under a node of a type of its own that an error
+    /// below it does not make (a call's declared return type, a cast's, a
+    /// comma's left operand, whose value is dropped): no error counts.
+    Declared,
+}
+
+/// The pseudo-declarations of a value of [`value_decided`]: the holder of
+/// its reads and the holder of its errors.
+#[derive(Clone, Copy)]
+struct Holders {
+    reads: usize,
+    errors: usize,
+}
+
+impl Walked {
+    /// The declaration a declaration at `self`'s node holds its errors for:
+    /// the errors' holder around it, but none under a node of a type of
+    /// its own, whose type it is no part of.
+    fn errors_around(&self) -> Option<usize> {
+        match self.counting {
+            Counting::Declared => None,
+            Counting::Always | Counting::Made | Counting::Unmade => self.errors,
+        }
+    }
+
+    /// Enters `self`'s node, which the checker typed (`made`: `any` or its
+    /// error type): inside a part that decides a type by its value, the
+    /// counting is by the nearest node the checker typed. Of a call of a
+    /// type of its own, the closures whose bodies decide it
+    /// ([`closures_deciding`]), which keep the counting around the call.
+    fn enter_typed(&mut self, ast: &Ast, checker: &Checker<'_>, made: bool) -> Vec<Node> {
+        if !matches!(self.counting, Counting::Made | Counting::Unmade) {
+            return Vec::new();
+        }
+        if made {
+            self.counting = Counting::Made;
+            return Vec::new();
+        }
+        if declares_its_type(ast, checker, self.node) {
+            self.counting = Counting::Declared;
+            return closures_deciding(ast, checker, self.node);
+        }
+        self.counting = Counting::Unmade;
+        Vec::new()
+    }
+
+    /// A child of `self`'s node, with the same declarations.
+    fn child(&self, node: Node) -> Walked {
+        Walked {
+            node,
+            reads: self.reads,
+            errors: self.errors,
+            counting: self.counting,
+            returns: self.returns,
+            place: Place::Other,
+        }
+    }
+
+    /// A child of `self`'s node whose value decides the declaration
+    /// `entry`: its reads and its errors (by the value) are `entry`'s.
+    fn value(&self, node: Node, entry: usize) -> Walked {
+        self.value_held(
+            node,
+            Holders {
+                reads: entry,
+                errors: entry,
+            },
+        )
+    }
+
+    /// A child of `self`'s node whose reads `held.reads` holds and whose
+    /// errors (by the value) `held.errors` does; under a node of a type of
+    /// its own (a closure passed to a call of a declared return type), as
+    /// that node's.
+    fn value_held(&self, node: Node, held: Holders) -> Walked {
+        let counting = match self.counting {
+            Counting::Declared => Counting::Declared,
+            Counting::Always | Counting::Made | Counting::Unmade => Counting::Unmade,
+        };
+        Walked {
+            reads: Some(held.reads),
+            errors: Some(held.errors),
+            counting,
+            ..self.child(node)
+        }
+    }
 }
 
 /// Pushes the children of `walked`'s node, which is the declaration
 /// `entry` (whose deciding part ends at `until`) or none. Inside a
-/// declaration's deciding part, both its reads and its errors are its own;
+/// declaration's deciding part, both its reads and its errors are its own
+/// (of an unannotated variable's, parameter's or property's, a binding
+/// element's or an object literal's property, the errors by its value);
 /// past it (an annotated variable's initializer), the declaration's around
 /// it. A function's body decides nothing where its return type is written,
-/// and, where it is not, decides by its reads alone (the type it returns;
-/// an error in it is no part of the function's type, but an implicit
-/// `any` of a declaration inside it, which reaches it by that
-/// declaration).
+/// and, where it is not, decides by its reads and by the errors of what it
+/// returns (the type it returns; any other error in it is no part of the
+/// function's type, but an implicit `any` of a declaration inside it is,
+/// through that declaration's reads).
 fn push_children(
     ast: &Ast,
     node: Node,
@@ -370,10 +645,21 @@ fn push_children(
         Some((index, _)) => (Some(index), Some(index)),
         None => (walked.reads, walked.errors),
     };
-    let body = is_function_like(ast, node)
+    let function = is_function_like(ast, node);
+    let body = function
         .then(|| node.body(ast))
         .filter(|body| !body.is_nil());
     let annotated = !node.type_(ast).is_nil();
+    let counting = if function || annotated {
+        Counting::Always
+    } else {
+        Counting::Unmade
+    };
+    // A comma's left operand is no part of its value, wherever the comma
+    // is (a computed property name's `[(e, "k")]` is `"k"`).
+    let comma_left = (node.kind(ast) == SyntaxKind::BinaryExpression
+        && node.operator_token(ast).kind(ast) == SyntaxKind::CommaToken)
+        .then(|| node.left(ast));
     let name = node.name(ast);
     let plain = !name.is_nil()
         && matches!(
@@ -383,32 +669,309 @@ fn push_children(
                 | SyntaxKind::StringLiteral
                 | SyntaxKind::NumericLiteral
         );
+    // A `return`'s expression decides the type of the body it is in.
+    let returning = node.kind(ast) == SyntaxKind::ReturnStatement;
+    // (An object's spread iterates nothing.)
+    let spread = node.kind(ast) == SyntaxKind::SpreadElement;
     node.for_each_child(ast, |child| {
-        let pushed = if Some(child) == body {
+        let pushed = if Some(child) == comma_left {
             Walked {
-                node: child,
-                reads: if annotated { None } else { reads },
-                errors: None,
-                name: false,
+                counting: Counting::Declared,
+                ..walked.child(child)
             }
+        } else if spread {
+            Walked {
+                place: Place::Iterated,
+                ..walked.child(child)
+            }
+        } else if Some(child) == body {
+            // What the body returns decides the declaration of the errors
+            // around it (a closure that declares nothing, inside a body, none:
+            // `[1].forEach(() => nope)` is no part of the body's function);
+            // its reads, the reads' holder.
+            let (returns, body_reads) = if annotated {
+                (None, None)
+            } else {
+                (errors, reads)
+            };
+            match (returns, child.kind(ast) == SyntaxKind::Block) {
+                // An arrow function's expression body is what it returns.
+                (Some(holder), false) => Walked {
+                    returns,
+                    ..walked.value(child, holder)
+                },
+                _ => Walked {
+                    reads: body_reads,
+                    errors: None,
+                    returns,
+                    ..walked.child(child)
+                },
+            }
+        } else if returning && let Some(holder) = walked.returns {
+            walked.value(child, holder)
         } else if entry.is_some_and(|(_, until)| child.pos(ast) >= until) {
+            walked.child(child)
+        } else if entry.is_some() {
+            // (A pattern a declaration names is written: an error at it, of
+            // the value it takes apart, decides its elements.)
             Walked {
-                node: child,
-                reads: walked.reads,
-                errors: walked.errors,
-                name: false,
-            }
-        } else {
-            Walked {
-                node: child,
                 reads,
                 errors,
-                name: entry.is_some() && plain && child == name,
+                counting: if child == name {
+                    Counting::Always
+                } else {
+                    counting
+                },
+                place: if plain && child == name {
+                    Place::Name
+                } else {
+                    Place::Other
+                },
+                ..walked.child(child)
             }
+        } else {
+            walked.child(child)
         };
         pending.push(pushed);
         false
     });
+}
+
+/// A value that decides the type of declarations that do not hold it
+/// ([`value_decided`]).
+struct Decided {
+    declarations: Vec<Node>,
+    value: Node,
+    by: DecidedBy,
+}
+
+/// How a value of [`value_decided`] decides its declarations.
+#[derive(Clone, Copy)]
+enum DecidedBy {
+    /// A `for…of` head's: its elements are the variables'.
+    Iteration,
+    /// An assignment's, to `target`, of an evolving variable, whose reads
+    /// are of the type its assignments give it where each read is.
+    Assignment { target: Node },
+}
+
+/// Where `node` holds a value that decides the type of declarations that
+/// do not hold it, those declarations and the value (I-458): a `for…of`
+/// head's iterated value, of the variables its list declares; and the
+/// assigned value of an assignment to a variable the checker types by
+/// its assignments (TypeScript's auto type, `autoType` or `autoArrayType`:
+/// a `let` or `var` of no annotation and no initializer, or one of `null`
+/// or `undefined` (`autoType`) or `[]` (`autoArrayType`), not a pattern,
+/// not exported, not ambient, not a catch clause's;
+/// `getTypeForVariableLikeDeclaration`).
+fn value_decided(ast: &Ast, checker: &Checker<'_>, node: Node) -> Option<Decided> {
+    match node.kind(ast) {
+        SyntaxKind::ForOfStatement => {
+            let list = node.initializer(ast);
+            if list.kind(ast) != SyntaxKind::VariableDeclarationList {
+                return None;
+            }
+            Some(Decided {
+                declarations: list.declarations(ast).nodes(ast).iter().collect(),
+                value: node.expression(ast),
+                by: DecidedBy::Iteration,
+            })
+        }
+        SyntaxKind::BinaryExpression
+            if node.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken =>
+        {
+            let target = skip_parentheses(ast, node.left(ast));
+            if target.kind(ast) != SyntaxKind::Identifier {
+                return None;
+            }
+            let facts = checker.typed_facts().expression(target)?;
+            let declaration = checker.sym(facts.symbol?).value_declaration;
+            if declaration.is_nil() || declaration.kind(ast) != SyntaxKind::VariableDeclaration {
+                return None;
+            }
+            // (The variable's declared type, as the check of the target
+            // recorded it: the walk asks the checker nothing.)
+            let declared = facts.declared?;
+            let auto = declared == checker.auto_type || declared == checker.auto_array_type;
+            auto.then(|| Decided {
+                declarations: vec![declaration],
+                value: node.right(ast),
+                by: DecidedBy::Assignment { target },
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Adds the pseudo-declarations of the value `decided` of
+/// [`value_decided`] at `walked`'s node: one of its reads, held as the
+/// reads around it are (what its value reads, they did before), and one of
+/// its errors, held as the errors around it are (in a body none: an error
+/// there is no part of the function's type; under a node of a type of its
+/// own none: no part of that type). Each decides `decided`'s declarations;
+/// an assignment's target is written, no read.
+fn add_decided(
+    declarations: &mut Declarations,
+    walked: &Walked,
+    decided: &Decided,
+    written: &mut FxHashSet<Node>,
+) -> Holders {
+    let node = walked.node;
+    let held = Holders {
+        reads: declarations.add(node, Vec::new(), walked.reads, false, false),
+        errors: declarations.add(node, Vec::new(), walked.errors_around(), false, false),
+    };
+    for holder in [held.reads, held.errors] {
+        declarations.note_decided(holder, decided.declarations.clone());
+    }
+    if let DecidedBy::Assignment { target } = decided.by {
+        declarations.note_evolving(&decided.declarations);
+        written.insert(target);
+    }
+    held
+}
+
+/// Pushes the children of `node`, the pseudo-declarations `held` of the
+/// value `decided` of [`value_decided`]: the value decides them, the rest
+/// is `walked`'s.
+fn push_value_children(
+    ast: &Ast,
+    node: Node,
+    walked: &Walked,
+    held: Holders,
+    decided: &Decided,
+    pending: &mut Vec<Walked>,
+) {
+    node.for_each_child(ast, |child| {
+        // The value decides its declarations whatever is around it (a call
+        // or a cast of a type of its own, a comma's left operand): a value
+        // part of its own.
+        pending.push(if child == decided.value {
+            Walked {
+                place: match decided.by {
+                    DecidedBy::Iteration => Place::Iterated,
+                    DecidedBy::Assignment { .. } => Place::Other,
+                },
+                counting: Counting::Unmade,
+                ..walked.value_held(child, held)
+            }
+        } else {
+            walked.child(child)
+        });
+        false
+    });
+}
+
+/// Whether the checker's type `ty` of a value is `any` or its error type:
+/// one an error may have made.
+fn is_made_by_error(checker: &Checker<'_>, ty: TypeId) -> bool {
+    checker.is_error_type(ty) || checker.ty(ty).flags.intersects(TypeFlags::ANY)
+}
+
+/// Of the call or tagged template `node` whose signature it resolved to is
+/// a function's of no written return type, the closures of no written
+/// return type its callee's value is: in parentheses, either branch of a
+/// conditional, a comma's or an assignment's right operand, and the
+/// operands TypeScript's type of a logical operator holds (a closure is
+/// never falsy or nullish: of `&&` and `&&=` the right one; of `||`, `??`,
+/// `||=` and `??=` the left one, and the right one where the left is no
+/// closure). What their bodies return is the call's type. The rest of the
+/// callee (a condition, a comma's left operand, an assignment's target, a
+/// receiver, a closure of a written return type) decides nothing of it,
+/// nor does a `new`'s class, whose instance is no type a body returns.
+/// Linear in the callee's size; no node is the value of two callees.
+fn closures_deciding(ast: &Ast, checker: &Checker<'_>, node: Node) -> Vec<Node> {
+    let callee = match node.kind(ast) {
+        SyntaxKind::CallExpression => node.expression(ast),
+        SyntaxKind::TaggedTemplateExpression => node.tag(ast),
+        _ => return Vec::new(),
+    };
+    let Some(signature) = checker
+        .typed_facts()
+        .expression(node)
+        .and_then(|facts| facts.signature)
+    else {
+        return Vec::new();
+    };
+    let declaration = checker.sig(signature).declaration;
+    if declaration.is_nil() || !is_unannotated_function(ast, declaration) {
+        return Vec::new();
+    }
+    let mut closures = Vec::new();
+    let mut values = vec![callee];
+    while let Some(value) = values.pop() {
+        match value.kind(ast) {
+            SyntaxKind::ParenthesizedExpression => values.push(value.expression(ast)),
+            SyntaxKind::ConditionalExpression => {
+                values.push(value.when_true(ast));
+                values.push(value.when_false(ast));
+            }
+            SyntaxKind::BinaryExpression => match value.operator_token(ast).kind(ast) {
+                SyntaxKind::CommaToken
+                | SyntaxKind::EqualsToken
+                | SyntaxKind::AmpersandAmpersandToken
+                | SyntaxKind::AmpersandAmpersandEqualsToken => values.push(value.right(ast)),
+                SyntaxKind::BarBarToken
+                | SyntaxKind::QuestionQuestionToken
+                | SyntaxKind::BarBarEqualsToken
+                | SyntaxKind::QuestionQuestionEqualsToken => {
+                    let left = value.left(ast);
+                    values.push(left);
+                    if !matches!(
+                        skip_parentheses(ast, left).kind(ast),
+                        SyntaxKind::FunctionExpression | SyntaxKind::ArrowFunction
+                    ) {
+                        values.push(value.right(ast));
+                    }
+                }
+                _ => {}
+            },
+            SyntaxKind::FunctionExpression | SyntaxKind::ArrowFunction
+                if is_unannotated_function(ast, value) =>
+            {
+                closures.push(value);
+            }
+            _ => {}
+        }
+    }
+    closures
+}
+
+/// Whether `node` is a function of no written return type.
+fn is_unannotated_function(ast: &Ast, node: Node) -> bool {
+    is_function_like(ast, node) && node.type_(ast).is_nil()
+}
+
+/// Whether `node` is of a type of its own, which an error inside it does
+/// not make: a call or a `new` at its signature's declared return type
+/// (not one whose type arguments the checker infers from the arguments,
+/// [`infers_type_arguments`]), a tagged template's, a cast's.
+fn declares_its_type(ast: &Ast, checker: &Checker<'_>, node: Node) -> bool {
+    match node.kind(ast) {
+        SyntaxKind::CallExpression
+        | SyntaxKind::NewExpression
+        | SyntaxKind::TaggedTemplateExpression => !infers_type_arguments(ast, checker, node),
+        SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression => true,
+        _ => false,
+    }
+}
+
+/// Whether the call `node` resolved to an instance of a generic signature
+/// whose type arguments it writes none of: the checker inferred them from
+/// the arguments, which decide its type.
+pub(crate) fn infers_type_arguments(ast: &Ast, checker: &Checker<'_>, node: Node) -> bool {
+    if !node.type_arguments(ast).is_empty() {
+        return false;
+    }
+    let Some(signature) = checker
+        .typed_facts()
+        .expression(node)
+        .and_then(|facts| facts.signature)
+    else {
+        return false;
+    };
+    let target = checker.sig(signature).target;
+    !target.is_nil() && !checker.sig(target).type_parameters.is_empty()
 }
 
 /// Whether `node` is a function, an arrow function, a method, an
@@ -467,6 +1030,9 @@ struct Declared {
     around: Option<usize>,
     /// Whether an error that decides its type was found.
     holds_error: bool,
+    /// The declarations whose type it decides beside the one around it
+    /// (of a pseudo-declaration of [`value_decided`]), by their nodes.
+    decides: Vec<Node>,
 }
 
 /// The declarations of a script a read may name, as a tree of what holds
@@ -478,9 +1044,27 @@ struct Declarations {
     /// The binding elements of each declaration whose name is a pattern,
     /// by its index: what declares the names of its value.
     elements: FxHashMap<usize, Vec<usize>>,
-    /// The reads of each declaration by its node: the read's span and the
-    /// declaration that holds the read, if any.
-    reads: FxHashMap<Node, Vec<((u32, u32, u32), Option<usize>)>>,
+    /// The reads of each declaration by its node: the read's span, the
+    /// declaration that holds the read, if any, and whether the checker
+    /// typed the read `any` or with its error type.
+    reads: FxHashMap<Node, Vec<Read>>,
+    /// The evolving variables ([`value_decided`]) by their declarations'
+    /// nodes: a read of one is of the type its assignments give it there,
+    /// so only one the checker typed `any` (or with its error type), or an
+    /// array of it (the auto array type's), is of a type an error made
+    /// (I-458: `let v; v = f(1); v = 1; [v]` reads a `number`; of TS7034
+    /// at its name too, a read the checker types by flow, `k = h(); k.has`,
+    /// is of `h`'s type; a read of a type holding an `any` deeper,
+    /// `() => any`, is I-494's).
+    evolving: FxHashSet<Node>,
+}
+
+/// A read of [`Declarations`]: its span, the declaration that holds it, if
+/// any, and whether the checker typed it `any` or with its error type.
+struct Read {
+    span: (u32, u32, u32),
+    around: Option<usize>,
+    made: bool,
 }
 
 impl Declarations {
@@ -501,11 +1085,20 @@ impl Declarations {
             spans,
             around,
             holds_error,
+            decides: Vec::new(),
         });
         if let (true, Some(owner)) = (element, around) {
             self.elements.entry(owner).or_default().push(index);
         }
         index
+    }
+
+    /// Notes that the declaration `index` decides the types of the
+    /// declarations `decided` too.
+    fn note_decided(&mut self, index: usize, decided: Vec<Node>) {
+        if let Some(entry) = self.entries.get_mut(index) {
+            entry.decides = decided;
+        }
     }
 
     /// Notes an error that decides the declaration `index`'s type.
@@ -516,12 +1109,23 @@ impl Declarations {
     }
 
     /// Notes the read at `span`, held by `around`, of the name whose value
-    /// declaration is `declaration`.
-    fn note_read(&mut self, declaration: Node, span: (u32, u32, u32), around: Option<usize>) {
+    /// declaration is `declaration`, `made` where the checker typed it
+    /// `any` or with its error type.
+    fn note_read(
+        &mut self,
+        declaration: Node,
+        (span, around): ((u32, u32, u32), Option<usize>),
+        made: bool,
+    ) {
         self.reads
             .entry(declaration)
             .or_default()
-            .push((span, around));
+            .push(Read { span, around, made });
+    }
+
+    /// Notes that `declarations` are of evolving variables.
+    fn note_evolving(&mut self, declarations: &[Node]) {
+        self.evolving.extend(declarations.iter().copied());
     }
 
     /// The spans of the reads of every declaration that holds an error or
@@ -529,9 +1133,16 @@ impl Declarations {
     /// declaration that holds one marks the declarations around it too, a
     /// marked one whose name is a pattern its binding elements (each name
     /// of its value), and the reads of a marked one mark the declarations
-    /// that hold them. Each declaration is marked once.
+    /// that hold them, and one that decides others' types those. Each
+    /// declaration is marked once.
     fn tainted(mut self) -> (Vec<(u32, u32, u32)>, Vec<(u32, u32, u32)>) {
         let mut marked = vec![false; self.entries.len()];
+        let by_node: FxHashMap<Node, usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.node, index))
+            .collect();
         let mut work: Vec<usize> = self
             .entries
             .iter()
@@ -551,11 +1162,20 @@ impl Declarations {
             *mark = true;
             declarations.append(&mut entry.spans);
             work.extend(entry.around);
+            work.extend(
+                std::mem::take(&mut entry.decides)
+                    .into_iter()
+                    .filter_map(|decided| by_node.get(&decided).copied()),
+            );
             let node = entry.node;
             work.extend(self.elements.remove(&index).unwrap_or_default());
-            for (span, around) in self.reads.remove(&node).unwrap_or_default() {
-                tainted.push(span);
-                work.extend(around);
+            let evolving = self.evolving.contains(&node);
+            for read in self.reads.remove(&node).unwrap_or_default() {
+                if evolving && !read.made {
+                    continue;
+                }
+                tainted.push(read.span);
+                work.extend(read.around);
             }
         }
         tainted.sort_unstable();

@@ -367,8 +367,12 @@ statements wait for INT-007. A program with errors is lowered too
 refused with no error of its own, so the lowering adds no diagnostic to
 the check's, and a construct refused for its syntax alone is reported
 beside them. An error covers what holds it, a read of a name whose
-declaration holds it (or holds such a read, INT-076), and what an
-expression that only wraps the construct is reported at. The tree is tested on its own (D-167): the
+declaration holds it where it decides that declaration's type (or holds
+such a read, INT-076; by the value's type where the value decides it,
+through loop heads, evolving `let`s and generic calls, INT-094), and
+what an expression that only wraps the construct is reported at; a type
+written through a refused alias is rooted at the alias, and a call of a
+chain under TS2722 is lowered as its fix writes it (INT-094, D-557). The tree is tested on its own (D-167): the
 parity crate hands it to upstream's back end (`capture`, `desugar`,
 `codegen`) and runs the module, which must give the result each script
 states; it is not compared with what upstream's front end would build.

@@ -6618,89 +6618,6 @@ INT-030.
   `package-class-method-by-name` (§12); parity script
   `767_package_class_method_by_name.ts` and its ledger entry.
 
-## I-455 — An error at a call's callee in parentheses hides a refusal of the member's union
-
-- Program (found by INT-076's behavior review, round 1, 2026-11-28): `type
-  U = Map<string, number> | { has: (k: string) => boolean }; function
-  g(x: { u: U } | undefined): boolean { return (x?.u.has)("a"); }`.
-- TypeScript: TS2722 (the callee may be `undefined`). Fixed to
-  `(x!.u.has)("a")`, TypeScript accepts it.
-- Ours: TS2722 alone (INT-076, D-518 (2): an error at a callee's wrapper
-  covers the callee's refusal); fixed, STC0025 "the member `x!.u.has` of
-  a union of types" (a `Map`'s method beside an object's property): the
-  refusal that the error covered is not the error's, and shows only once
-  the error is fixed.
-- Fix: cover the callee's refusal only where the error is its cause (the
-  receiver's `undefined`), or lower the union's member read (the member
-  route's own refusal, which the owner of a `Map` beside an object type
-  takes).
-- Owner: INT-094 (D-552; INT-077 by D-519: the error forms left of the full lowering).
-
-## I-456 — A type alias of a type outside the subset is refused at the alias and at its use
-
-- Program (found by INT-076's behavior review, round 1, 2026-11-28; the
-  base gives the same): `type S = symbol; interface Base { f(x: S): void
-  }`, and `x is S`.
-- TypeScript: accepts it.
-- Ours: two STC0025, "the type `symbol`" at `symbol` and again at `S`:
-  one cause, two errors (the alias's refusal is no root of its use's).
-- Fix: root a use of a refused alias at the alias's refusal
-  (`refused_elsewhere`), as a use of a refused interface is.
-- Owner: INT-094 (D-552; INT-077 by D-519).
-
-## I-457 — An error that does not decide a declaration's type still roots refusals of its reads
-
-- Programs (found by INT-076's behavior review, round 2, 2026-11-28),
-  with `type U = Map<string, number> | { has: (k: string) => boolean };
-  function h(n: number): U { return new Map(); }`: `const u = h("a");`
-  with `u.has("k")` in `main`; `function k(n: number): number { return n;
-  } function g(p = k("a")): U { return h(p); }` with `g().has("k")`; and
-  `function f(n: number): number {…} const x = f("a"); const z = [x, 1 as
-  unknown as symbol];` (the root moves to the element).
-- TypeScript: TS2345 at `"a"`; fixed (`h(1)`, `k(1)`), the programs
-  check, and the lowering refuses the union's member (`the member `u.has`
-  of a union of types`) or the array's type.
-- Ours: the checker's error alone (or the refusal moved): INT-076's
-  covering (D-518 (1), D-519 (2)) takes an unannotated variable's or
-  parameter's whole initializer or default as what decides its type, so
-  any error there taints its reads, though a call's argument error leaves
-  the call at its declared return type.
-- Fix: count an error in an unannotated declaration's initializer only
-  where it decides the type, by the checker's facts (a node of the
-  deciding part the checker typed with its error type or `any`).
-- Owner: INT-094 (D-552; INT-077 by D-520: the error forms left of the full lowering).
-
-## I-458 — Derived `any`s left beside the checker's implicit-`any` errors
-
-- Programs (found by INT-076's behavior review, round 2, 2026-11-28; the
-  base gives the same), with `const f = (x) => x;` (TS7006): `function g()
-  { return this.x; } const o = { g };` (TS2683, `this` implicitly `any`);
-  `for (const e of [f(1)]) { const o = { e }; }`; `let v; v = f(1); const
-  o = { v };`; `new Map([[1, f(1)]])`; `[1, 2].map(() => f(1))`;
-  `function g() { return (x) => x; }` read by `const o = { g }`.
-- TypeScript: the implicit-`any` error alone; fixed, the programs check.
-- Ours: the error and STC0025 "the type `any`" (or `{ e: any; }`,
-  `Map<number, any>`, `any[]`, `{ g: () => any; }`): the `any` reaches
-  the construct through a place INT-076's tainted reads do not follow (an
-  expression's implicit `any`, a `for…of` head, an evolving `let`'s
-  assignment, a call's generic argument, a body's returned closure).
-- Fix: follow the `any` the error made through those places (the
-  checker's types of the deciding nodes), as I-457's criterion would.
-- Owner: INT-094 (D-552; INT-077 by D-520).
-
-## I-459 — A use of a class of duplicate type parameters merged with an interface is not rooted at the class
-
-- Program (found by INT-076's rust review, round 3, 2026-11-28; the base
-  gives the same): `class A<T, T> { x!: T; } interface A<T, T> { y: number;
-  }` with `const a = new A<number, number>(); a.y` in `main`.
-- TypeScript: TS2300 and TS2428.
-- Ours: those, the merged declaration's refusal (row `interface-merging`,
-  O-73), and STC0025 "a `PropertyAccessExpression`" at `a.y`: the read of
-  the merged interface's member is not rooted at the class's refusal.
-- Fix: root a member of a refused class's instance at the class, merged or
-  not (`refused_elsewhere`).
-- Owner: INT-094 (D-552; INT-077 by D-521: the error forms left of the full lowering).
-
 ## I-460 — An element read under a suppression directive gives a tree the validator rejects
 
 - Program (found by INT-076's rust review, round 3, 2026-11-28; the base
@@ -6989,3 +6906,251 @@ said:
   phrase): `r` is of the generic `Omit<…>`, whose member no view reaches.
 - Owner: INT-095 (members of utility types over a type parameter, I-462).
 
+## I-481 — Derived `any`s through places the covering walk does not follow
+
+- Programs (found by INT-094's behavior review, round 1, 2026-11-29; the
+  base gives the same), each with `const f = (x) => x;` (TS7006): `const a
+  = []; a.push(f(1)); const o = { a };` (an evolving array's push); `let
+  v; [v] = [f(1)];` (a destructuring assignment) and `let v; v ??= f(1);`
+  (a logical assignment) with `const o = { v }`; `let e; for (e of
+  [f(1)])` (a loop over a declared variable); `const v = f(1); type T =
+  typeof v;` with `const w: T[] = []; const o = { w }` (a type query of a
+  tainted value); and an evolving variable's read of an object or an
+  array its tainted assignment gives (`let v; v = { a: f(1) };`, read
+  `{ a: any; }`, which INT-094 does not taint: it taints a read of an
+  evolving variable only where the checker typed it `any`, D-557).
+- TypeScript: the implicit-`any` error alone; fixed, the programs check.
+- Ours: the error and STC0025 "the type `any[]`", "`{ v: any; }`", "`{ e:
+  any; }`", "`{ w: any[]; }`".
+- Fix: follow the `any` through those places (an array's evolving
+  operations, assignment patterns and logical assignments of an evolving
+  variable, a loop over a declared variable, a type query), and taint an
+  evolving variable's read where its type holds the tainted assignment's.
+- Owner: INT-099 (D-558).
+
+## I-482 — A type through a refused alias beside a cause of its own, or written outside a type node
+
+- Programs (found by INT-094's reviews, round 1, 2026-11-29): `type S =
+  symbol; function f(x: S | symbol)` (the alias's refusal alone, though
+  `S | symbol` stays refused once `S` is fixed: `type S = number` gives
+  "the type `number | symbol`"); and values typed through a refused alias
+  outside the type nodes INT-094 reads: `const t = mk(); const o = { t };`
+  of an `mk(): S`, `{ k: 1 as unknown as S }`, `[v]` of an `i.k: S`, and
+  `typeof s` of an `s` of a cast to `S` (the base gives the same for
+  these).
+- TypeScript: accepts the declarations (`symbol` is refused by the
+  lowering, row `not-lowered`).
+- Ours: one root too few for the first; one too many (the alias's and the
+  value's) for the others.
+- Fix: root a use at the alias only where the alias is its whole cause
+  (the use's type with the alias's body lowerable), and follow a value's
+  type to the alias it is written through.
+- Owner: INT-099 (D-558).
+
+## I-483 — A generic argument check of a call under TS2722 lowered as its fix reads the callee before the `!`
+
+- Program (found by INT-094's behavior review, round 1, 2026-11-29; the
+  base gives the same): `type H<T> = { at?: (i: T) => T }; function g<T>(x:
+  { h: H<T> } | undefined, t: T): T { return (x?.h.at)(t); }`.
+- TypeScript: TS2722 alone; fixed, `(x?.h.at!)(t)`, it checks.
+- Ours: TS2722 and STC0025 at `t`, "a value of the type `T`, which may hold
+  a generic function, passed to a member of a union" (STC0036's argument
+  check reads the callee's recorded `F | undefined`; the `!` form gives no
+  refusal).
+- Fix: the argument check of a call lowered as its asserted chain
+  (`chains`' `parenthesized_member_chain`, D-557 (1)) at the callee's
+  non-nullable type.
+- Owner: INT-099 (D-558).
+
+## I-484 — A body's unreturned read of a name of a type an error made marks its function
+
+- Program (found by INT-094's behavior review, round 1, 2026-11-29; the
+  base gives the same): `const f = (x) => x; function g() { f(1); return 1
+  as unknown as symbol; } const o = { g };`.
+- TypeScript: TS7006 alone; fixed, the program checks.
+- Ours: TS7006 alone, though `g`'s refusals ("the type `symbol`", `{ g:
+  () => symbol; }`) stay once the error is fixed: a body of no written
+  return type decides its function by every read in it (D-518), its
+  errors by what it returns alone (D-557 (4)).
+- Fix: a body's reads decide its function only where they reach what it
+  returns, as its errors do.
+- Owner: INT-099 (D-558).
+
+## I-485 — An auto-typed variable initialized with `null` or `undefined` is refused as `any`
+
+- Program (found by INT-094, 2026-11-29; the base gives the same):
+  `function main(): void { let v = null; v = 1; const o = { v }; }` (and
+  `let v = undefined;`).
+- TypeScript: accepts it; `v` is of TypeScript's auto type, read as
+  `number` after the assignment.
+- Ours: STC0025 "the type `any`" at `null`: the initializer is lowered at
+  the variable's declared type, the auto type `any`, where `let v;` of no
+  initializer lowers.
+- Fix: the initializer of an auto-typed variable at its own type, as the
+  declaration of no initializer is lowered.
+- Owner: INT-099 (D-558).
+
+
+## I-486 — A refusal of a construct an error lies inside is covered though the error decides nothing of it
+
+- Program (found by INT-094's review, 2026-11-29; the base gives the
+  same): `interface I { // @ts-ignore` over `m<T extends Nope>(); }`, then
+  `const i: I = { m() { return 1; } };` and `const r = i.m();` in `main`.
+- TypeScript: TS2304 at `Nope`; the implicit `any` of `m`'s return
+  (TS7010) is hidden by the directive. Fixed (`type Nope = number;`), `m`
+  is still of an implicit `any`.
+- Ours: TS2304, and `[r]`'s refusal ("the type `any[]`") beside it, as the
+  fixed program has it; but the signature's own refusal ("the type `any`"
+  at `m<T extends Nope>();`), which the fixed program has, is covered by
+  the error inside it (INT-026's rule: a construct refused for its facts
+  while an error lies inside it reports nothing of its own).
+- A second form (INT-094's review, round 7): `const g = () => nope;
+  const o = [g, 1 as unknown as symbol];` gives TS2304 alone, the array's
+  refusal covered by the tainted read of `g`, though its `symbol` part,
+  which the error does not make, keeps it refused once fixed (the type
+  `(symbol | (() => number))[]`).
+- Fix: a construct's refusal covered only by an error that decides the
+  refused type (the covering walk's `Counting`, D-557 (3)), not by any
+  error inside its span, nor by a tainted read of a part the refusal is
+  not of.
+- Owner: INT-099 (D-561, D-564).
+
+## I-487 — A default's error reported at its parameter marks the function
+
+- Program (found by INT-094's review, 2026-11-29; the base gives the
+  same): `let v; function q(p: number = v = "a"): void {} const o = [q, 1
+  as unknown as symbol];`.
+- TypeScript: TS2322 (`string` is not assignable to `number`), reported
+  at the whole parameter; `q` stays `(p?: number) => void`.
+- Ours: TS2322 alone: the error, at a declaration's own span, marks the
+  parameter and through it `q`, so `[q, …]`'s refusal, which the fixed
+  program (`v = 1`) has, is covered.
+- Fix: an error at an annotated declaration's span past its annotation
+  (its initializer's check) is no part of its type.
+- Owner: INT-099 (D-562).
+
+## I-488 — A computed name of an unresolved name in an interface is refused beside the error
+
+- Program (found by INT-094's review, 2026-11-29; the base gives the
+  same): `interface I { [nope]: number; }`.
+- TypeScript: TS2304 at `nope` (and TS1169, a computed name in an
+  interface must be of a literal or `unique symbol` type).
+- Ours: those errors and STC0025 "a `PropertySignature`": the member's
+  refusal is not covered by the error in its name. Fixed (`const nope =
+  "k";`), the program lowers.
+- Fix: the member's refusal covered by an error in its computed name.
+- Owner: INT-099 (D-562).
+
+## I-489 — A read of an exported variable of an implicit `any` is refused beside its error
+
+- Program (found by INT-094's review, 2026-11-29; the base gives the
+  same): `export let v;\nconst o = { v };\nfunction main(): void {}` (and
+  with `v = 1;` after the declaration).
+- TypeScript: TS7005 at `v` (its implicit `any`).
+- Ours: TS7005 and STC0025 "the type `{ v: any; }`" at `{ v }`: the read's
+  symbol is the exported variable's local (`ExportValue`), of no value
+  declaration, so the covering walk notes no read of the declaration the
+  error marks. A variable not exported is rooted at its error.
+- Fix: a read of an export's local resolved to its exported symbol's
+  declaration before it is noted.
+- Owner: INT-099 (D-563).
+
+## I-490 — A called closure's parameter default marks the closure
+
+- Program (found by INT-094's review, 2026-11-29; INT-094's candidate of
+  round 6 gives the same): `const r = ((x = nope) => 1 as unknown as
+  symbol)(); const o = [r];`.
+- TypeScript: TS2304 at `nope`; the call is of the closure's return type,
+  `symbol`, whatever the default.
+- Ours: TS2304 alone: the default's error marks the parameter and through
+  it the closure, whose call takes the closure's counting
+  (`closures_deciding`), so `[r]`'s refusal ("the type `symbol[]`") and
+  the closure's, which the fixed program (`const nope = 1;`) keeps, are
+  covered.
+- Fix: of a closure that decides a call, only its returned values count,
+  not its parameters (as a call's arguments do not).
+- Owner: INT-099 (D-565).
+
+## I-491 — A callee's own refusal of a type an error made is reported beside it
+
+- Program (found by INT-094's review, 2026-11-29; INT-094's candidate of
+  round 6 gives the same): `let f = undefined as (() => number[]) |
+  undefined; const x = (f ?? (() => [...5]))();`.
+- TypeScript: TS2488 at `5`; the callee is of type `() => any[]`, its
+  `any` the error's.
+- Ours: TS2488 and STC0025 "the type `() => any[]`" at `f ?? (() =>
+  [...5])`: the callee expression's refusal of a type the error made is
+  not covered (the walk marks declarations, not expressions). The fixed
+  program lowers.
+- Fix: an expression whose type holds an `any` an error made (through a
+  closure of no written return type) covered as the reads of a marked
+  declaration are.
+- Owner: INT-099 (D-565).
+
+## I-492 — A call through a union of a written function type and a closure keeps its reads' refusals
+
+- Program (found by INT-094's review, 2026-11-29; INT-094's candidate of
+  round 7 gives the same): `let f = undefined as (() => number) |
+  undefined; const x = (f ?? (() => [...5]))(); const o = { x };`.
+- TypeScript: TS2488 at `5`; the callee is of `(() => number) | (() =>
+  any[])`, the call of `number | any[]`, its `any` the error's. (Where the
+  union reduces to the closure's type, `(() => number[]) | undefined`, the
+  signature is the closure's and the read's refusal goes, D-566.)
+- Ours: TS2488, STC0025 "the type `(() => number) | (() => any[])`" at
+  the callee (I-491) and "the type `{ x: number | any[]; }`" at `{ x }`:
+  the signature the call resolved to is the union's, declared by the
+  written type `() => number`, not by a closure of no written return
+  type, so `closures_deciding` finds none and the call stays at a
+  declared type. The fixed program lowers.
+- Fix: of a union signature, the closures of its members' declarations.
+- Owner: INT-099 (D-566, D-567).
+
+## I-493 — The check's time grows with the square of its errors
+
+- Program (found by INT-094's review, 2026-11-29; the base gives the
+  same): `n` lines of `const x = [...5];` checked by `submilli-tsc check`:
+  user time 0.06 s at 2,000, 0.22 s at 4,000, 0.83 s at 8,000, 3.31 s at
+  16,000 lines; 0.02 s for 16,000 lines of no error.
+- TypeScript: not measured (whether the pin has the same cost, and its
+  cause, is not known; INT-094's review saw spelling suggestions and the
+  sort of deferred diagnostics in a profile of a similar program).
+- Fix: find the quadratic step (compare the pin), and bound or remove it.
+- Owner: HRD-002 (D-566).
+
+## I-494 — A read of an evolving variable of a type holding the error's `any` deeper is refused beside it
+
+- Program (found by INT-094's review, 2026-11-30; the base covers it, a
+  regression of INT-094's evolving rule): `function main(): void { let
+  k; k = () => k; const kk = { k }; }` (and `k = []; k = [k];`, `k = {
+  g }` of a `g = () => k`).
+- TypeScript: TS7034 at `k` and TS7005 at the read inside the closure;
+  `{ k }` reads `k` at `() => any` (`any[][]`, `{ g: () => any; }`), its
+  `any` the error's.
+- Ours: the errors and STC0025 "the type `{ k: () => any; }`" at `{ k }`:
+  an evolving variable's read is the error's only where the checker typed
+  it `any` or an array of `any` (`Read::made`, D-557 (4)), so a type that
+  holds the `any` deeper is not. Taking every read of a variable of its
+  own TS7034 (tried in round 9, D-567) hid the refusals of reads typed by
+  flow at a type no error made (`k = h(); k.has`), so it was reverted
+  (D-568). Of no TS7034 too (INT-094's behavior fix check, round 10):
+  `let v; v = () => [...5]; const o = { r: v() };` gives TS2488 and
+  "the type `{ r: any[]; }`", the read `v` of `() => any[]`; the fixed
+  `[...[5]]` lowers.
+- Fix: `Read::made` by a bounded walk of the read's type for an `any`
+  (a signature's return and parameters, elements, members), with the
+  checker's resolved types only.
+- Owner: INT-099 (D-568).
+
+## I-495 — The check's time grows with the cube of a `||` chain of closures
+
+- Program (found by INT-094's review, 2026-11-30; the base gives the
+  same; the checker alone, `submilli-tsc check`): `function main(): void
+  { const x = ((() => [1]) || (() => [1]) || … n times)(); const o = { x
+  }; }`: 0.44 s at n = 400, 3.20 s at 800, 30.1 s at 1,600 (24.9 s at
+  1,600 with `[...5]` errors); one error (TS2872 at the first operand) or
+  none, so not I-493.
+- TypeScript: not compared (`tsc` 6.0.3 overflows its stack on the 1,600
+  program).
+- Fix: find the step whose work grows with the chain's square per operand
+  (compare the pin), and bound it.
+- Owner: HRD-002 (D-570).

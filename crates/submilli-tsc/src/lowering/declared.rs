@@ -1226,10 +1226,47 @@ impl<'l> Lowerer<'l, '_> {
     /// Whether the member `symbol` is a member of a class of the script
     /// that was refused (after its entry was built too, for a declaration
     /// it names, `declarations`): its uses are rooted at that refusal.
+    ///
+    /// A member an interface merged with such a class declares is one too
+    /// (I-459): the class's instance has it, and the class's refusal is its
+    /// root.
     pub(super) fn is_member_of_refused_class(&self, symbol: SymbolId) -> bool {
-        self.class_member_declaration(symbol)
-            .and_then(|(_, holder)| self.library.script?.of_declaration(holder))
-            .is_some_and(|script_type| script_type.is_refused())
+        let Some(script) = self.library.script else {
+            return false;
+        };
+        if let Some((_, holder)) = self.class_member_declaration(symbol) {
+            return script
+                .of_declaration(holder)
+                .is_some_and(|script_type| script_type.is_refused());
+        }
+        let ast = self.ast;
+        let Some(declaration) = self.checker.sym(symbol).declarations.first().copied() else {
+            return false;
+        };
+        let holder = declaration.parent(ast);
+        if !matches!(
+            declaration.kind(ast),
+            SyntaxKind::PropertySignature
+                | SyntaxKind::MethodSignature
+                | SyntaxKind::GetAccessor
+                | SyntaxKind::SetAccessor
+        ) || holder.kind(ast) != SyntaxKind::InterfaceDeclaration
+        {
+            return false;
+        }
+        // (The member's parent is the merged symbol of both, whose
+        // declarations hold the class's in either order.)
+        let merged = self.checker.sym(symbol).parent;
+        if merged.is_nil() {
+            return false;
+        }
+        self.checker
+            .sym(merged)
+            .declarations
+            .iter()
+            .filter(|declaration| declaration.kind(ast) == SyntaxKind::ClassDeclaration)
+            .filter_map(|class| script.of_declaration(*class))
+            .any(|script_type| script_type.is_refused())
     }
 
     /// The first declaration of the member `symbol` of a class and the

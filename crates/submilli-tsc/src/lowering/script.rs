@@ -2652,8 +2652,18 @@ impl Lowerer<'_, '_> {
         for operand in &operands {
             holes.push(self.node_span(*operand)?);
         }
+        // A generic call whose type arguments the checker infers: its
+        // arguments decide its type, and a read inside one of a type an
+        // error made may be what the call's type holds (I-458: `new Map([[1,
+        // f(1)]])`, `xs.map(() => f(1))` of an `f` of an implicit `any`).
+        let tainted_holes: &[Span] =
+            if !operator && super::covering::infers_type_arguments(ast, self.checker, node) {
+                &[]
+            } else {
+                &holes
+            };
         if self.covering.is_within_outside(span, &holes, operator)
-            || self.covering.is_tainted_within_outside(span, &holes)
+            || self.covering.is_tainted_within_outside(span, tainted_holes)
         {
             return Ok(true);
         }
@@ -2677,12 +2687,16 @@ impl Lowerer<'_, '_> {
     /// Whether an error is reported at an expression that only wraps
     /// `node` (parentheses, a cast `as` or `<T>`, `satisfies` or `!` whose
     /// operand is the wrapped expression) where the outermost is a call's
-    /// callee: the call's error at its callee (TS2722, a callee that may be
-    /// `undefined`; TS2352, a cast of it TypeScript rejects) is about the
-    /// value `node` gives it, which the call reads (I-436, I-440). (Of a
-    /// value the program uses otherwise, `const f = (c.m as F)`, the
-    /// wrapper's error is not what refuses `node`: it stays refused once the
-    /// error is fixed.) Bounded by the source's size.
+    /// callee: the call's error at its callee (TS2352, a cast of it
+    /// TypeScript rejects) is about the value `node` gives it, which the
+    /// call reads (I-440). (Of a value the program uses otherwise, `const f
+    /// = (c.m as F)`, the wrapper's error is not what refuses `node`: it
+    /// stays refused once the error is fixed.) An error of a callee that may
+    /// be `undefined` (TS2722) covers nothing: its call is lowered as the
+    /// error's fix writes it, and what that refuses stays refused once the
+    /// error is fixed (I-436, I-455), nor does an error of another code
+    /// beside it at the same wrapper (TS2532 of the chain's `undefined`).
+    /// Bounded by the source's size.
     fn is_reported_at_wrapper(&self, node: Node) -> Result<bool, CompilerFailure> {
         let ast = self.ast;
         let mut wrappers = Vec::new();
@@ -2710,8 +2724,14 @@ impl Lowerer<'_, '_> {
         {
             return Ok(false);
         }
+        // (A call of a value that may be `undefined` is lowered as its fix
+        // writes it, whose refusals are the call's own: `chains`'
+        // `parenthesized_member_chain`, I-455.)
         for wrapper in wrappers {
-            if self.covering.is_at(self.node_span(wrapper)?) {
+            let span = self.node_span(wrapper)?;
+            if self.covering.is_other_than_nullish_call_at(span)
+                && !self.covering.is_nullish_call_at(span)
+            {
                 return Ok(true);
             }
         }
@@ -2858,6 +2878,10 @@ impl Lowerer<'_, '_> {
                             (`number[]`), or the type parameter itself"
                     .to_string();
                 return self.refuse_with_note(node, &construct, note);
+            }
+            // Written through an alias that was refused, the alias's.
+            super::types::Outside::Unexpressed if self.names_refused_alias(node) => {
+                return self.refused_elsewhere();
             }
             super::types::Outside::Unexpressed => {}
         }
