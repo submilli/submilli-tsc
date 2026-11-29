@@ -503,7 +503,7 @@ impl<'l> Lowerer<'l, '_> {
                     parameter's bound where the type checker relates the two, which it does not \
                     here (`Required` of an optional property, `Pick` by a key of a type \
                     parameter, a union of utilities, utilities nested too deep: I-462, owner \
-                    INT-077); give the value the utility of the bound's type"
+                    INT-095); give the value the utility of the bound's type"
             .to_string();
         Some(self.refuse_with_note(node, &construct, note))
     }

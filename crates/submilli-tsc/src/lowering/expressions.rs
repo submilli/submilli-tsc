@@ -964,6 +964,7 @@ impl Lowerer<'_, '_> {
             // A class expression: row `nested-classes`, a Cargo feature
             // EXT-001 proposes the form of (O-68).
             SyntaxKind::ClassExpression => {
+                self.class_expressions_walked.insert(node);
                 return Err(self.refuse(node, "a class expression"));
             }
             // `this` of a class's member (`classes`); outside a class, which

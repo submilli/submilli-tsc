@@ -784,7 +784,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   the API's `typecheck_checked` (upstream's `submilli check`) also reports
   the lowering's errors.
 - Pin behavior: not applicable (the lowering is the product's).
-- Owner: INT-077 (D-446; INT-025 before) (the close of the full lowering, D-227; was INT-006): once the lowering expresses what the check
+- Owner: INT-098 (D-552; INT-077 by D-446, INT-025 before) (the close of the full lowering, D-227; was INT-006): once the lowering expresses what the check
   accepts, the command line runs it and prints its errors, so that `check`
   rejects what the runtime cannot compile.
 
@@ -4712,7 +4712,7 @@ INT-030.
   literal type, and the element's view at TypeScript's type of the
   element; a name of a part of no class read off the instance as an own
   property (INT-075's `Reading::Own`).
-- Owner: INT-077 (the audit's forms left).
+- Owner: INT-097 (D-552; INT-077 before: the audit's forms left).
 
 ## I-474 — A `this` narrowed to a generic class in a branch no value reaches as a comma's value is refused
 
@@ -4733,7 +4733,7 @@ INT-030.
 - Fix: the comma's value viewed through the comma as the receiver it is
   (`narrowed_this`' `this_through_commas` in the receiver routes), or
   checked at the comma's place's type.
-- Owner: INT-077 (the audit's forms left).
+- Owner: INT-097 (D-552; INT-077 before: the audit's forms left).
 
 ## I-476 — A value of TypeScript's `this & Other` held in a local, an element or a call's result, then taken apart by a pattern
 
@@ -4765,7 +4765,16 @@ INT-030.
 - Fix: a value of `this & Other` held at the part's instance (the type
   the lowered value is), or the pattern's read of a part's member off a
   refined class's instance by the part's declaration.
-- Owner: INT-077 (the audit's forms left).
+- Owner: INT-097 (D-552; INT-077 before: the audit's forms left); the internal failure of one part is INT-077's.
+- INT-077 (D-554) took the internal failure of one part: a pattern of a
+  held value of `this & Other` lowers, each name read off the value held
+  at its type (its one group's view of a refined receiver is the receiver
+  itself), a rest whose type holds the class's `this` viewed as the object
+  type the tree writes; beside another part (an `in` test's), a member read
+  through the base constraint of its `this` is refused ("a member of a
+  narrowed `this` held at the type `…`", owner INT-097) or read in two ways
+  (`refuse_unread`). Of two parts the value stays refused (INT-097). Parity
+  `794_patterns_of_held_narrowed_this.ts`.
 
 ## I-477 — The slot of each use of an unreached `this` in nested object literals asks the checker once per level
 
@@ -4811,7 +4820,7 @@ INT-030.
 - Fix: the target's write viewed as a part that declares the member at a
   type the written value fits, or the write's statement checked whole
   where the target is the pattern's first evaluated part.
-- Owner: INT-077 (the audit's forms left).
+- Owner: INT-097 (D-552; INT-077 before: the audit's forms left).
 
 ## I-288 — A function declared in a catch block of the catch variable's name
 
@@ -6257,7 +6266,7 @@ INT-030.
   an `interface I { t: [number, string] }`, `K extends "t"` (STC0025 "a
   `PropertyAccessExpression`"; `t.length` of a `T extends [number,
   string]` and `i[k][0]` lower).
-- Owner: INT-077 (the audit that closes the full lowering): read the
+- Owner: INT-096 (D-552; INT-077 before, the audit that closes the full lowering): read the
   receiver's groups through its constraint, as a type parameter's.
 
 ## I-407 — A member of a name of the global scope in parentheses after a comma, by a key, is refused with no owner
@@ -6273,7 +6282,7 @@ INT-030.
   by its name (`Number.EPSILON`) or, by a key of several names, off a
   name with no comma around it (`key_names`; `(Number)[k]` of a union key
   lowers since INT-080).
-- Owner: INT-077 (the audit that closes the full lowering).
+- Owner: INT-096 (D-552; INT-077 before, the audit that closes the full lowering).
 
 ## I-410 — A spread of a tuple of optional elements before a rest parameter of a tuple's type shifts the rest off its type
 
@@ -6351,10 +6360,10 @@ INT-030.
 - TypeScript: accepts it, instantiating member by member (`((x: number) =>
   number) | ((x: number) => number[])`). JavaScript: the value itself.
 - Ours: STC0025 "an instantiation expression of a value of type `(<T>(x:
-  T) => T) | (<T>(x: T) => T[])`", with a note naming CD-033 and INT-092:
+  T) => T) | (<T>(x: T) => T[])`", with a note naming CD-033 and EXT-001 (INT-092 before INT-077):
   the contract's `InstantiateFunction` converts a value of one generic
   function type, and no run-time test tells the members apart.
-- Owner: EXT-001 (CD-033 rejected for now, D-537; INT-077 moves the refusal's owner from INT-092). Before: INT-092, once the operator decides CD-033 (D-529; INT-089
+- Owner: EXT-001 (CD-033 rejected for now, D-537; INT-077 moved the refusal's owner from INT-092 and closed that row, D-553). Before: INT-092, once the operator decides CD-033 (D-529; INT-089
   before).
 
 ## I-417 — A tagged template's object at a rest member of an element that holds `raw` is refused
@@ -6625,7 +6634,7 @@ INT-030.
   receiver's `undefined`), or lower the union's member read (the member
   route's own refusal, which the owner of a `Map` beside an object type
   takes).
-- Owner: INT-077 (D-519: the error forms left of the full lowering).
+- Owner: INT-094 (D-552; INT-077 by D-519: the error forms left of the full lowering).
 
 ## I-456 — A type alias of a type outside the subset is refused at the alias and at its use
 
@@ -6637,7 +6646,7 @@ INT-030.
   one cause, two errors (the alias's refusal is no root of its use's).
 - Fix: root a use of a refused alias at the alias's refusal
   (`refused_elsewhere`), as a use of a refused interface is.
-- Owner: INT-077 (D-519).
+- Owner: INT-094 (D-552; INT-077 by D-519).
 
 ## I-457 — An error that does not decide a declaration's type still roots refusals of its reads
 
@@ -6659,7 +6668,7 @@ INT-030.
 - Fix: count an error in an unannotated declaration's initializer only
   where it decides the type, by the checker's facts (a node of the
   deciding part the checker typed with its error type or `any`).
-- Owner: INT-077 (D-520: the error forms left of the full lowering).
+- Owner: INT-094 (D-552; INT-077 by D-520: the error forms left of the full lowering).
 
 ## I-458 — Derived `any`s left beside the checker's implicit-`any` errors
 
@@ -6677,7 +6686,7 @@ INT-030.
   assignment, a call's generic argument, a body's returned closure).
 - Fix: follow the `any` the error made through those places (the
   checker's types of the deciding nodes), as I-457's criterion would.
-- Owner: INT-077 (D-520).
+- Owner: INT-094 (D-552; INT-077 by D-520).
 
 ## I-459 — A use of a class of duplicate type parameters merged with an interface is not rooted at the class
 
@@ -6690,7 +6699,7 @@ INT-030.
   the merged interface's member is not rooted at the class's refusal.
 - Fix: root a member of a refused class's instance at the class, merged or
   not (`refused_elsewhere`).
-- Owner: INT-077 (D-521: the error forms left of the full lowering).
+- Owner: INT-094 (D-552; INT-077 by D-521: the error forms left of the full lowering).
 
 ## I-460 — An element read under a suppression directive gives a tree the validator rejects
 
@@ -6725,7 +6734,7 @@ INT-030.
   (`checkInstanceOfExpression`), a spread argument (the rest of the
   signature's parameters) and a computed key (the object literal's index
   or property).
-- Owner: INT-077 (the audit closing the full lowering): each decided by
+- Owner: INT-095 (D-552; INT-077 before, the audit closing the full lowering): each decided by
   TypeScript's criterion there, the read of the slot where it takes the
   resolved type, O-171's rule where it does not.
 
@@ -6751,7 +6760,7 @@ INT-030.
   property's bound is not related to `Required<R>` (its `w` is `T["w"]`,
   which may be `undefined`), nor `Pick<T, K>` to `Pick<P, "a" | "b">`; and
   a union of such utilities has no one view.
-- Owner: INT-077: a view TypeScript's relation gives (the application at
+- Owner: INT-095 (D-552; INT-077 before): a view TypeScript's relation gives (the application at
   the bound with the property's type `T["w"]` read through its constraint,
   or each member of the union through its own view), or a refusal naming
   its construct.
@@ -6789,6 +6798,25 @@ INT-030.
   while the spread's literal holds the copy's.
 - Owner: INT-077: the spread of such an intersection built as a spread of
   a generic value (INT-032, INT-080), or refused by its construct.
+- Done by INT-077 (D-554): a literal of spreads alone of such a value is
+  the generic literal, `{}` built by name and viewed as the object type
+  the tree writes (`literals`' `lower_generic_object`, listed for the
+  validator); beside a written property it stays the literal of computed
+  keys; an object rest whose generic type the tree writes as an object
+  type (a narrowed `this`'s, whose class has a method typed by its
+  `this`) is viewed so too (parity
+  `793_spreads_of_generic_intersections.ts`). A spread of a generic mapped
+  type over a type parameter whose bound holds a class's instance
+  (`Partial<T> & { t: 1 }`, `Required<T>` of a `T extends K`) is refused as
+  a spread of `T` is (row `generic-instance-spread`, owner PRF-009, D-555):
+  whether O-168's rule covers it is that row's question. So is one beside
+  a class's instance (`Partial<T> & K`) and a mapped type over a generic
+  type whose bound holds one (`Required<T["a"]>`, `Partial<T & { x: 1
+  }>`, `Partial<NonNullable<T>>`; round 2, D-556). Left, the base's: a
+  `Pick<T, "m"> & { t?: 1 }` of a `T extends K` (TypeScript's `{ m:
+  T["m"] }`, no generic mapped type) is lowered and its copy read as
+  holding `m`, which JavaScript's has not (node `undefined`, ours the
+  method): owner PRF-009 (row `generic-instance-spread`).
 
 ## I-465 — A `new` of a class expression in a pattern's later default fails internally
 
@@ -6801,6 +6829,10 @@ INT-030.
   a parameter's pattern, the same expression is refused with STC0025.
 - Owner: INT-077: the class expression refused at its place as it is
   elsewhere.
+- Done by INT-077 (D-554): a class expression whose instance a type meets
+  and no walk reached is refused at its place once the walk is done
+  (`script`' `refuse_unvisited_class_expressions`), so a use of its
+  instance's type is rooted there (tests `lowering_unloaded_forms.rs`).
 
 ## I-466 — Withdrawn: a built-in's member read at its constraint through `?.` (no upstream defect)
 
@@ -6825,6 +6857,17 @@ INT-030.
   union of types": its numbers name the array's elements, INT-089).
 - Owner: INT-077 (the internal failures and forms found beside the full
   lowering).
+- Done by INT-077 (D-554): an array's (or a tuple's rest's) element at an
+  array index that its index signature reads is an element of its group
+  by index (`dispatch`' `Reading::Element`, at the element's type, with
+  `undefined` where TypeScript's read holds it, `u?.[0]`), and written by
+  index (`class_writes`); objects of no class beside the array still read
+  the name on the union (parity `791_array_elements_in_class_unions.ts`).
+  A missing element whose read reaches a check outside the dispatch
+  (`u[0]?.toString()` of an empty array; JavaScript `undefined`) stops the
+  run with the back end's `MissingValueError`, as a string's element of a
+  dispatch does: the retyping of such reads is row `missing-value`'s, owner
+  INT-010.
 
 ## I-468 — Upstream note: `Object`'s `toString` skips a class's getter of the name
 
@@ -6889,7 +6932,60 @@ said:
   back end does not load ("expected (ref null $type), found f64"): the
   `length` read is typed with the chain's `undefined` (the access's
   recorded type), a wrong tree, the class INT-089 fixed for a type
-  parameter's key (D-534).
-- Owner: INT-077 (every refusal gets the row that owns it, and the forms
+  parameter's key (D-534). Done by INT-077 (D-554): an element access in
+  a chain whose key names a member every value declares is that member's
+  read, of its own type (`chains`' `may_miss`; `t?.["length"]` and `m?.[k]`
+  of a `k: "size"` too; parity `792_member_keys_in_chains.ts`).
+- Owner: INT-096 (D-552; INT-077 before), but the `t?.[k]` of a key of one literal type, which does not load, INT-077's (every refusal gets the row that owns it, and the forms
   found beside the full lowering).
+
+## I-478 — Upstream note: a spread of a class's instance holds its methods to `in`
+
+- Program (found by INT-077's behavior review, round 1, 2026-11-29; the
+  base has it): `class K { a = 1; m(): number { return 9; } }` with
+  `function main(): number { const r = { ...new K() }; return "m" in r ? 1
+  : 0; }`.
+- JavaScript: `0` (the copy holds the instance's own field `a` alone).
+- The back end (at `a9c910fb`): `1`; `Object.keys(r).length` is `1` in
+  both. The tree is the program's: an `ObjectLiteral` of `{ a: number }`
+  spreading `K`, then `Binary In`.
+- Proposed fix (a runtime change): `in` (and every own-property question)
+  of a spread's copy answers by the copied fields, not the source class's
+  prototype.
+- Upstream issue: to file (no Linear access in this session); row
+  `spread-class-methods` (runtime). A parity script and its ledger entry
+  come with the issue's id (D-219).
+
+## I-479 — An element of a union of a class's instance and a typed array, or of an array by a numeric name that is no index, does not load
+
+- Programs (found by INT-077's behavior review, round 1, 2026-11-29; the
+  base gives the same): `class A { 0 = 1; }` with `function f(u: A |
+  Uint8Array): number { return u[0]; }`; `class B { 1.5 = 2; }` with
+  `function g(u: B | number[]): unknown { return u[1.5]; }` (and
+  `4294967295`).
+- TypeScript: accepts them. JavaScript: the typed array's element; the
+  array's `undefined` at `1.5`, `B`'s `2`.
+- Ours: trees the back end does not load ("type mismatch"): the array's
+  or the typed array's group reads the name by `FieldAccess` (INT-077's
+  element read by index, `Reading::Element`, takes an array or a tuple at
+  an array index only).
+- Fix: a typed array's element by index as an array's; a numeric name
+  that is no array index of an array read as JavaScript reads it
+  (`undefined`), or refused by its construct.
+- So is a pattern of such a union by an array index (`const { 0: z } = u`
+  of an `A | number[]`, INT-077's behavior review, round 2; the base gives
+  the same): STC0025 "the read of `0` in a pattern, of a value of the type
+  `A | number[]`".
+- Owner: INT-096 (members and keys left of the full lowering).
+
+## I-480 — A member of an object rest of a utility type over a type parameter is refused with no owner
+
+- Program (found by INT-077's behavior review, round 1, 2026-11-29; the
+  base gives the same): `function f<T extends object>(o: Readonly<T> & {
+  t: number; u: number }): number { const { t, ...r } = o; return t + r.u;
+  }`.
+- TypeScript: accepts it. JavaScript: `3` of `{ t: 1, u: 2 }`.
+- Ours: STC0025 "a `PropertyAccessExpression`" at `r.u` (a defence's
+  phrase): `r` is of the generic `Omit<…>`, whose member no view reaches.
+- Owner: INT-095 (members of utility types over a type parameter, I-462).
 

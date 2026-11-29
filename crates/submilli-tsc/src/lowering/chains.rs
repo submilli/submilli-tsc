@@ -1351,14 +1351,38 @@ impl Lowerer<'_, '_> {
     /// Whether the step `step` reads a value the back end finds missing
     /// where its key names none (row `missing-value`): an element, and a
     /// property no member declares (an index signature's, read by name).
+    /// An element access whose key names a member every value declares
+    /// (`t?.["length"]`, `t?.[k]` of a `k: "length"`, I-470) is that
+    /// member's read, as its property access is; a union's member that
+    /// some of its values read through an index signature (TypeScript's
+    /// `WritePartial`, `createUnionOrIntersectionProperty`) may miss, by
+    /// either access (`t?.x` of a `{ x: number } | Record<string,
+    /// number>`, INT-077's review, round 2).
     fn may_miss(&self, step: Node) -> bool {
         match step.kind(self.ast) {
-            SyntaxKind::ElementAccessExpression => true,
+            SyntaxKind::ElementAccessExpression => self
+                .checker
+                .typed_facts()
+                .expression(step)
+                .and_then(|facts| facts.symbol)
+                .is_none_or(|member| {
+                    self.checker
+                        .sym(member)
+                        .check_flags
+                        .intersects(crate::prelude::CheckFlags::WRITE_PARTIAL)
+                }),
             SyntaxKind::PropertyAccessExpression => self
                 .checker
                 .typed_facts()
                 .expression(step)
-                .is_some_and(|facts| facts.symbol.is_none()),
+                .is_some_and(|facts| {
+                    facts.symbol.is_none_or(|member| {
+                        self.checker
+                            .sym(member)
+                            .check_flags
+                            .intersects(crate::prelude::CheckFlags::WRITE_PARTIAL)
+                    })
+                }),
             _ => false,
         }
     }

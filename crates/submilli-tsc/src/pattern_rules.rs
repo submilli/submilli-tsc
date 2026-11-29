@@ -22,7 +22,7 @@
 //! type TypeScript gives it there ([`circular_read_place`]); a place
 //! TypeScript types `any` from the read is row `any-ban`'s (PRF-002), and
 //! the few no criterion here decides (an element's key, `instanceof`, a
-//! spread, a computed key) the lowering refuses (I-461, owner INT-077).
+//! spread, a computed key) the lowering refuses (I-461, owner INT-095).
 //!
 //! What it does not own: a name whose type the check left `any` (circular
 //! in its own initializer), which is the pin's error (TS7022), and the

@@ -53,7 +53,7 @@ use submilli_front_end::{ExprId, Ident, ObjectField, Span, Type};
 
 use super::script::{Lowerer, Step, Stop};
 use super::statements::sibling;
-use crate::prelude::{Node, SyntaxKind};
+use crate::prelude::{Node, SyntaxKind, TypeData, TypeId};
 
 /// A member of an object literal as written: what it evaluates and the
 /// name it writes.
@@ -90,11 +90,21 @@ impl Lowerer<'_, '_> {
         // parameter's value or of a generic mapped type's a generic type
         // (TypeScript's `isGenericObjectType`; an intersection with one is
         // the parameter's refinement, O-50, or the object part alone): its
-        // fields are found at run time.
+        // fields are found at run time. One the tree types as an object
+        // type is the literal of computed keys its properties make, or, of
+        // spreads alone, which make no such literal, the generic literal
+        // viewed as that type (I-464).
         let generic = self.is_generic_literal(node);
         let Type::Object { fields, .. } = &ty else {
             return self.lower_object_by_name(node, written, ty);
         };
+        if generic
+            && written
+                .iter()
+                .all(|member| matches!(member, Written::Spread(_)))
+        {
+            return self.lower_generic_object(node, written, ty);
+        }
         if generic {
             return self.lower_object_by_name(node, written, ty);
         }
@@ -761,20 +771,36 @@ impl Lowerer<'_, '_> {
                 ty,
             ));
         }
-        // A defence: TypeScript gives a literal no other type.
-        if !written
-            .iter()
-            .any(|member| matches!(member, Written::Spread(_)))
-        {
-            let text = self.recorded_text(node);
-            return Err(self.refuse(node, &format!("an object literal of type `{text}`")));
-        }
         // A spread of `this` (the checker's `this`, a class's own type
         // parameter, which a copy is typed as): the copy is a plain object
         // of the instance's own fields, no instance of the class, which no
         // view makes it (row `this-spread`: its rule rejects it, O-158,
         // `class_rules`, and its error covers this refusal).
         if holds_class_instance(&ty) {
+            let text = self.recorded_text(node);
+            return Err(self.refuse(node, &format!("an object literal of type `{text}`")));
+        }
+        self.lower_generic_object(node, written, ty)
+    }
+
+    /// A literal of the generic type `ty` built by name: the literal of the
+    /// type `{}`, which names no field (they are found at run time), viewed
+    /// as `ty` by a cast with no check, a level above it. A `ty` that is an
+    /// object type (a generic mapped type over a type parameter intersected
+    /// with an object type, which the tree types as the object part, I-464)
+    /// is listed for the validator (`Externals::generic_literals`).
+    fn lower_generic_object(
+        &mut self,
+        node: Node,
+        written: Vec<Written>,
+        ty: Type,
+    ) -> Step<(TypedExprKind, Type)> {
+        // A defence: TypeScript gives a literal of no object type, or a
+        // generic one, by a spread alone.
+        if !written
+            .iter()
+            .any(|member| matches!(member, Written::Spread(_)))
+        {
             let text = self.recorded_text(node);
             return Err(self.refuse(node, &format!("an object literal of type `{text}`")));
         }
@@ -792,9 +818,13 @@ impl Lowerer<'_, '_> {
             )
         });
         self.leave();
+        let built = built?;
+        if matches!(ty, Type::Object { .. }) {
+            self.externals.generic_literals.insert(built);
+        }
         Ok((
             TypedExprKind::Cast {
-                value: built?,
+                value: built,
                 target_ty: ty.clone(),
                 check: None,
             },
@@ -834,13 +864,7 @@ impl Lowerer<'_, '_> {
             if !generic {
                 continue;
             }
-            let bound = self.checker.get_base_constraint_of_type(ty);
-            if bound.is_nil() {
-                continue;
-            }
-            // (A bound of no lowering is refused where the copy is read.)
-            let holds = matches!(self.lower_type(bound), Ok(Some(lowered)) if holds_class_instance(&lowered));
-            if !holds {
+            if !self.bound_holds_class_instance(ty) && !self.copies_class_members(ty) {
                 continue;
             }
             let text = self.recorded_text(operand);
@@ -851,6 +875,52 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_with_note(*spread, &construct, note));
         }
         Ok(())
+    }
+
+    /// Whether the base constraint of the generic type `ty` holds a class's
+    /// instance. (A bound of no lowering is refused where the copy is read.)
+    /// (Of an intersection, by each part: the tree may write `K & { x: 1
+    /// }` as the object of its members.)
+    fn bound_holds_class_instance(&mut self, ty: TypeId) -> bool {
+        let bound = self.checker.get_base_constraint_of_type(ty);
+        if bound.is_nil() {
+            return false;
+        }
+        let parts = match &self.checker.ty(bound).data {
+            TypeData::Intersection(intersection) => {
+                let mut parts = intersection.union_or_intersection.types.to_vec();
+                parts.push(bound);
+                parts
+            }
+            _ => vec![bound],
+        };
+        parts.into_iter().any(|part| {
+            matches!(self.lower_type(part), Ok(Some(lowered)) if holds_class_instance(&lowered))
+        })
+    }
+
+    /// Whether TypeScript types a copy of a value of the generic type `ty`
+    /// with members of a class's instance JavaScript's copy has not: a part
+    /// of its intersection that is a class's instance (`Partial<T> & K`),
+    /// or a generic mapped type over a generic type whose base constraint
+    /// holds one (`Partial<T>`, `Required<T["a"]>`, `Partial<T & { x: 1 }>`
+    /// of a `T extends K`; I-464's reviews), as a copy of a `T` is.
+    fn copies_class_members(&mut self, ty: TypeId) -> bool {
+        let parts = match &self.checker.ty(ty).data {
+            TypeData::Intersection(intersection) => {
+                intersection.union_or_intersection.types.to_vec()
+            }
+            _ => vec![ty],
+        };
+        parts.into_iter().any(|part| {
+            if self.checker.is_generic_mapped_type(part) {
+                let modifiers = self.checker.get_modifiers_type_from_mapped_type(part);
+                return !modifiers.is_nil()
+                    && modifiers != part
+                    && self.bound_holds_class_instance(modifiers);
+            }
+            matches!(self.lower_type(part), Ok(Some(lowered)) if holds_class_instance(&lowered))
+        })
     }
 
     /// The name each of `written`, the members of a literal built by name,

@@ -1047,7 +1047,18 @@ impl<'l> Lowerer<'l, '_> {
             return TypeDeclaration::Unrendered;
         };
         match self.library_file(declaration) {
-            None => TypeDeclaration::Script,
+            None => {
+                // A class expression's instance (row `nested-classes`),
+                // whose expression the walk refuses: refused at its place
+                // at the end if a construct is rooted at a refused
+                // declaration and no walk reached it (I-465).
+                if declaration.kind(ast) == SyntaxKind::ClassExpression
+                    && self.class_expressions_seen.insert(declaration)
+                {
+                    self.class_expressions_met.push(declaration);
+                }
+                TypeDeclaration::Script
+            }
             Some(INTERNAL_INDEX) if declaration.kind(ast) == SyntaxKind::InterfaceDeclaration => {
                 let name = declaration.name(ast);
                 let view = (name.kind(ast) == SyntaxKind::Identifier)

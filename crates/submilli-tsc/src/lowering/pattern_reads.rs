@@ -1227,12 +1227,17 @@ impl<'l> Lowerer<'l, '_> {
     /// a value reads in no way the lowering knows (as its plain read is
     /// refused: objects that read it as a method and as a field, a
     /// required brand, INT-071, PRF-005).
+    /// Of a held `this` narrowed to a class (TypeScript's `this & Other &
+    /// …`), with its owner (I-476, INT-097).
     fn refuse_unread(&mut self, at: Node, held: &Held, name: &str) -> super::script::Stop {
         let text = self.type_text(held.checked);
-        self.refuse(
-            at,
-            &format!("the read of `{name}` in a pattern, of a value of the type `{text}`"),
-        )
+        let construct =
+            format!("the read of `{name}` in a pattern, of a value of the type `{text}`");
+        if self.holds_class_this(held.checked) {
+            let note = "TypeScript types a narrowed `this` held in a local, an element or a call's result as the intersection of the class's `this` and the classes and parts it is narrowed to, whose members this value reads in two ways (I-476, owner INT-097); read the member off `this` itself".to_string();
+            return self.refuse_with_note(at, &construct, note);
+        }
+        self.refuse(at, &construct)
     }
 
     /// The STC0025 error of the method `name` read off the prototype of

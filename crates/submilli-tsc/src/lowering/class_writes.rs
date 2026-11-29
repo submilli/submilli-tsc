@@ -370,10 +370,32 @@ impl<'l> Lowerer<'l, '_> {
             return self.own_property_write(target, write, ty, receiver, assigned, span);
         }
         let view = self.class_group_view(target, group)?;
+        // An array's element at an array index (`u[0] = v` of an `A |
+        // number[]`, I-467): stored by index, at the element's type, on the
+        // group's values viewed through their bounds where a type
+        // parameter's are (`A | T`, `T extends number[]`), as the read
+        // views them (`dispatch`' `group_view`).
+        let view = match group.reading {
+            Reading::Element(_) => match self.group_bounds(target, group)? {
+                Some(bounds) => self.refinement_within_limits(target, view, bounds)?,
+                None => view,
+            },
+            _ => view,
+        };
+        let element = match group.reading {
+            Reading::Element(at) => Some((
+                at,
+                self.group_member_type(target, &group.types, &write.name.name)?,
+            )),
+            _ => None,
+        };
         // What one class's instance refuses of the write (a property only a
         // getter declares, `classes`), refused so of its group.
-        self.refuse_undeclared_class_write(target, &view, &write.name.name)?;
+        if element.is_none() {
+            self.refuse_undeclared_class_write(target, &view, &write.name.name)?;
+        }
         match (group.class, &view) {
+            _ if element.is_some() => {}
             (Some(class), _) => {
                 self.externals
                     .class_fields
@@ -399,18 +421,30 @@ impl<'l> Lowerer<'l, '_> {
                 view,
             )?;
             let value = self.read_temporary(span, assigned)?;
-            Ok((viewed, value))
+            let index = match &element {
+                Some((at, _)) => {
+                    Some(self.push_expr(TypedExprKind::Number(*at), span, Type::Number)?)
+                }
+                None => None,
+            };
+            Ok((viewed, value, index))
         });
         self.leave();
-        let (viewed, value) = built?;
-        self.push_stmt(
-            TypedStmtKind::AssignField {
+        let (viewed, value, index) = built?;
+        let statement = match (index, element) {
+            (Some(index), Some((_, elem_ty))) => TypedStmtKind::AssignIndex {
+                receiver: viewed,
+                index,
+                value,
+                elem_ty,
+            },
+            _ => TypedStmtKind::AssignField {
                 receiver: viewed,
                 name: write.name.clone(),
                 value,
             },
-            span,
-        )
+        };
+        self.push_stmt(statement, span)
     }
 
     /// Whether the member `name` of the subclass whose declared type is
@@ -544,14 +578,14 @@ impl<'l> Lowerer<'l, '_> {
 /// write the value's class decides: two at least, a class's among them,
 /// each a class's field or method (a method: an own property over the
 /// prototype's written, as of one class's instance, CD-022 (2)) or the
-/// objects' field.
+/// objects' field (an array's element at an array index, I-467).
 fn is_class_write(groups: &[Group<'_>]) -> bool {
     let written = |group: &Group<'_>| match group.reading {
         Reading::Class(ClassMember {
             kind: ClassMemberKind::Field(..) | ClassMemberKind::Method(..),
             ..
         }) => group.class.is_some(),
-        Reading::Field => group.class.is_none(),
+        Reading::Field | Reading::Element(_) => group.class.is_none(),
         _ => false,
     };
     groups.len() >= 2

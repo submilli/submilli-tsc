@@ -170,6 +170,14 @@ pub(super) struct Externals {
     /// (D-545), and the value of a `Cast` to the use's type, with its check
     /// or, of a type with a part the back end does not test, none.
     pub(super) unreached_casts: BTreeSet<ExprId>,
+    /// The object literals built by name as `{}` of a generic literal
+    /// (`literals`' `is_generic_literal`) that the tree types as an object
+    /// type: an intersection of a generic mapped type over a type
+    /// parameter and an object type, its object part (`{ ...o }` of an `o:
+    /// Partial<T> & { t?: 1 }`, I-464), whose fields are found at run time:
+    /// each the value of a `Cast` to that object type with no check, as a
+    /// generic literal of no object type is viewed as its own type.
+    pub(super) generic_literals: BTreeSet<ExprId>,
     /// The tuples packed for a rest parameter of a union of which the
     /// arguments are of no one member, each viewed as the union
     /// (`spreads`' `view_packed`, I-250, D-479): the value of a `Cast`
@@ -2700,13 +2708,15 @@ impl<'t> Validator<'t> {
                 } else if let TypedExprKind::ObjectLiteral { members, fields } = &viewed.kind {
                     // An object literal of no object type, built by name as
                     // `{}` (`literals`, INT-032): viewed as its own type,
-                    // with no check, wherever it is.
+                    // with no check, wherever it is; of an object type, one
+                    // the lowering lists as generic (I-464).
                     let spreads = members
                         .iter()
                         .any(|member| matches!(member, TypedObjectMember::Spread { .. }));
                     if check.is_some()
                         || *target_ty != expression.ty
-                        || matches!(target_ty, Type::Object { .. })
+                        || (matches!(target_ty, Type::Object { .. })
+                            && !self.externals.generic_literals.contains(value))
                         || !is_empty_object(&viewed.ty)
                         || !fields.is_empty()
                         || !spreads
@@ -2972,9 +2982,13 @@ impl<'t> Validator<'t> {
                                     || self.is_ancestor(tested, part)
                             })
                         });
+                    // (A group of every value of a refined receiver views it
+                    // as itself: a value of TypeScript's `this & Other`, the
+                    // class's instance refined by its part, I-476.)
+                    let own = viewed.ty == *target_ty && matches!(target_ty, Type::Refined { .. });
                     if check.is_some()
                         || *target_ty != expression.ty
-                        || !holds(&viewed.ty, target_ty)
+                        || !(own || holds(&viewed.ty, target_ty))
                         || !admitted
                         || class_unproven
                         || tested_otherwise
@@ -6034,6 +6048,20 @@ impl<'t> Validator<'t> {
         }
     }
 
+    /// Whether the statements `stmts` of a dispatched read hold no key to
+    /// index by: the held receiver alone, or with its key run for its
+    /// effect (`dispatch`' `holding_key`).
+    fn holds_no_key(&self, stmts: &[StmtId]) -> Result<bool, CompilerFailure> {
+        Ok(match stmts {
+            [_] => true,
+            [_, key] => matches!(
+                self.typed_ast.try_stmt(*key).map_err(arena)?.kind,
+                TypedStmtKind::Expr(_)
+            ),
+            _ => false,
+        })
+    }
+
     /// The value `stmts` and `result` of a sequence hold, where they are a
     /// receiver held while its key runs (`dispatch`'s `held_key`,
     /// INT-031): a held receiver's declaration, the key's statement, and
@@ -6145,6 +6173,21 @@ impl<'t> Validator<'t> {
                     };
                     let reads = match self.dispatched_read(*result)? {
                         Dispatched::Member(name) => named.as_deref() == Some(name.as_str()),
+                        // An array's element at the array index the step
+                        // names, read by index on its group's view
+                        // (`dispatch`' `Reading::Element`, I-467): of a
+                        // receiver held alone, or beside its key's effect,
+                        // no key held to index by.
+                        Dispatched::Element(index)
+                            if self.holds_no_key(stmts)?
+                                && matches!(
+                                    &self.typed_ast.try_expr(index).map_err(arena)?.kind,
+                                    TypedExprKind::Number(number)
+                                        if named.as_deref() == Some(number_name(*number).as_str())
+                                ) =>
+                        {
+                            true
+                        }
                         Dispatched::Element(index) => match stmts.get(1) {
                             Some(key) => {
                                 match &self.typed_ast.try_stmt(*key).map_err(arena)?.kind {

@@ -288,6 +288,13 @@ impl<'l> Lowerer<'l, '_> {
         let value = self.below(at, 2, |lowerer| {
             lowerer.push_expr(literal, span, layout.ty.clone())
         })?;
+        // A generic rest the tree types as an object type (a value of a
+        // generic mapped type intersected with one, a narrowed `this`'s
+        // whose class's member is typed by its `this`, I-464, I-476), as a
+        // generic literal is (`literals`' `lower_generic_object`).
+        if matches!(viewed, Type::Object { .. }) {
+            self.externals.generic_literals.insert(value);
+        }
         Ok(Read {
             kind: TypedExprKind::Cast {
                 value,

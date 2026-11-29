@@ -238,6 +238,16 @@ pub(super) struct Lowerer<'l, 'a> {
     /// The spans of the placeholders and of the functions left out, whose
     /// records the lowering does not read (the audit's, D-230).
     unread: Vec<Span>,
+    /// The class expressions whose instance a type the lowering asked of
+    /// met (`declared`' `type_declaration`), in the order met, each once
+    /// (`class_expressions_seen`): where a construct was rooted at a
+    /// refused declaration, those no walk or search reached are refused at
+    /// the end of the lowering, as the root
+    /// (`refuse_unvisited_class_expressions`, I-465).
+    pub(super) class_expressions_met: Vec<Node>,
+    pub(super) class_expressions_seen: FxHashSet<Node>,
+    /// The class expressions the walk refused (`expressions`).
+    pub(super) class_expressions_walked: FxHashSet<Node>,
     /// Each checker type lowered so far (`None`: outside the subset).
     pub(super) lowered_types: FxHashMap<TypeId, Result<Type, super::types::Outside>>,
     /// The checker types of one call signature with type parameters met
@@ -675,7 +685,35 @@ impl Lowerer<'_, '_> {
         self.go_on(Lowerer::build_runtime_tests)?;
         // After the tests, whose interfaces' members may meet an
         // application inside itself too.
-        self.go_on(Lowerer::declare_synthesized_aliases)
+        self.go_on(Lowerer::declare_synthesized_aliases)?;
+        self.refuse_unvisited_class_expressions()
+    }
+
+    /// Refuses each class expression whose instance a type met (row
+    /// `nested-classes`) and that no walk or search reached, at its place,
+    /// as the walk refuses it there: a use of its instance's type is rooted
+    /// at that refusal (`Outside::ScriptDeclaration`), which a walk that
+    /// stops before the expression (a pattern's later default, whose
+    /// initializer's type holds the instance, I-465) would leave with no
+    /// error at all. Only where a construct was rooted so
+    /// (`note_rooted_elsewhere`): a class expression whose instance only
+    /// constructs refused with errors of their own name (a `new` of it)
+    /// has those errors alone.
+    fn refuse_unvisited_class_expressions(&mut self) -> Result<(), CompilerFailure> {
+        let met = std::mem::take(&mut self.class_expressions_met);
+        if self.rooted_elsewhere == 0 {
+            return Ok(());
+        }
+        for class in met {
+            // (One the search reported is `report_once`'s.)
+            if self.class_expressions_walked.contains(&class) {
+                continue;
+            }
+            self.go_on(|lowerer| {
+                lowerer.report_once(class, |lowerer| lowerer.refuse(class, "a class expression"))
+            })?;
+        }
+        Ok(())
     }
 
     /// What in the function `declaration`, left out as covered, the walk
@@ -828,6 +866,9 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             unlowered_reported: FxHashSet::default(),
             search_walks: true,
             unread: Vec::new(),
+            class_expressions_met: Vec::new(),
+            class_expressions_seen: FxHashSet::default(),
+            class_expressions_walked: FxHashSet::default(),
             lowered_types: FxHashMap::default(),
             generic_function_types: FxHashSet::default(),
             callee_instances: FxHashMap::default(),

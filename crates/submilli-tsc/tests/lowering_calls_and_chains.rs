@@ -628,8 +628,8 @@ fn an_instantiation_expression_of_a_value_that_may_be_absent_keeps_the_absent_va
         assert_eq!(viewed, parameters.starts_with("h: F"), "{source}");
     }
     // Of a union of generic function types, which TypeScript instantiates
-    // member by member: no contract form yet (CD-033), refused with its
-    // owner.
+    // member by member: no contract form (CD-033, rejected for now,
+    // D-537), refused with its owner, EXT-001.
     let source = format!(
         "{GENERICS}function main(h: typeof id | (<T>(x: T) => T[])): unknown {{\n  const g = h<number>;\n  return g;\n}}\n"
     );
@@ -637,7 +637,7 @@ fn an_instantiation_expression_of_a_value_that_may_be_absent_keeps_the_absent_va
     assert_eq!(found.len(), 1, "{source}\n{found:#?}");
     assert!(
         found[0].notes[0].1.contains("CD-033")
-            && found[0].notes[0].1.contains("owner INT-092, I-414"),
+            && found[0].notes[0].1.contains("owner EXT-001, I-414"),
         "{source}\n{found:#?}"
     );
     // (Round 2.) Of a type parameter of a bound that may be `void`, and of
@@ -661,7 +661,7 @@ fn an_instantiation_expression_of_a_value_that_may_be_absent_keeps_the_absent_va
         let found = diagnostics(&source);
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
         assert!(
-            found[0].notes[0].1.contains("owner INT-077, I-470"),
+            found[0].notes[0].1.contains("owner INT-096, I-470"),
             "{source}\n{found:#?}"
         );
     }
@@ -673,7 +673,7 @@ fn an_instantiation_expression_of_a_value_that_may_be_absent_keeps_the_absent_va
         let found = diagnostics(&source);
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
         assert!(
-            found[0].notes[0].1.contains("owner INT-077, I-470"),
+            found[0].notes[0].1.contains("owner INT-096, I-470"),
             "{source}\n{found:#?}"
         );
     }

@@ -1166,7 +1166,7 @@ impl<'l> Lowerer<'l, '_> {
     /// Whether the checker's type `ty` is an intersection that holds a
     /// class's `this` type (TypeScript's type of a narrowed `this`, `this &
     /// Other`), or an array of one.
-    fn holds_class_this(&mut self, ty: crate::prelude::TypeId) -> bool {
+    pub(super) fn holds_class_this(&mut self, ty: crate::prelude::TypeId) -> bool {
         let ty = if self.checker.is_array_type(ty) {
             self.checker.get_element_type_of_array_type(ty)
         } else {
@@ -1180,6 +1180,54 @@ impl<'l> Lowerer<'l, '_> {
                 .any(|member| self.class_this_types.contains_key(member)),
             _ => false,
         }
+    }
+
+    /// Whether the checker's type `ty` is TypeScript's `this & Other & …`
+    /// of a `this` narrowed to one class (beside parts of no class, an `in`
+    /// test's): an intersection that holds a class's `this` type and the
+    /// instance of one class but its own. (A `this` narrowed to two classes
+    /// is refused as a value, `UnreachedThis::Refused`, D-545.)
+    pub(super) fn holds_one_class_this(&mut self, ty: crate::prelude::TypeId) -> bool {
+        if !self.holds_class_this(ty) {
+            return false;
+        }
+        let crate::prelude::TypeData::Intersection(intersection) = &self.checker.ty(ty).data else {
+            return false;
+        };
+        let members = intersection.union_or_intersection.types.to_vec();
+        let mut classes = 0usize;
+        for member in members {
+            if self.class_this_types.contains_key(&member) {
+                continue;
+            }
+            let symbol = self.checker.ty(member).symbol;
+            if !symbol.is_nil()
+                && self
+                    .checker
+                    .sym(symbol)
+                    .flags
+                    .intersects(crate::prelude::SymbolFlags::CLASS)
+            {
+                classes = classes.saturating_add(1);
+            }
+        }
+        classes == 1
+    }
+
+    /// The STC0025 error at `node`, a member read off a held value of the
+    /// checker's type `held`, TypeScript's `this & Other & …` of a `this`
+    /// narrowed to a class and beside another guard (an `in` test's
+    /// part), through the base constraint of its `this`, which the tree
+    /// holds as the class's instance (I-476, owner INT-097).
+    pub(super) fn refuse_held_class_this(
+        &mut self,
+        node: Node,
+        held: crate::prelude::TypeId,
+    ) -> super::script::Stop {
+        let text = self.type_text(held);
+        let construct = format!("a member of a narrowed `this` held at the type `{text}`");
+        let note = "TypeScript types a narrowed `this` held in a local, an element or a call's result as the intersection of the class's `this` and the classes and parts it is narrowed to; the lowering reads its members through the class it is narrowed to only where no other part is beside it (I-476, owner INT-097); read the member off `this` itself".to_string();
+        self.refuse_with_note(node, &construct, note)
     }
 
     /// Whether TypeScript's type of the expression `node` is one the tree

@@ -6105,6 +6105,236 @@ fn held_sequence(
 }
 
 #[test]
+fn a_dispatched_element_at_a_constant_index_reads_the_path_its_step_names() {
+    // An array's group of a dispatch by class reads its element at the
+    // array index the path's step names (`dispatch`' `Reading::Element`,
+    // I-467): `{ const #member_0 = p; [k;] } #member_0[0]`, the receiver
+    // held alone or beside its key's effect, no key held to index by.
+    let array = Type::Array(Box::new(Type::union(vec![Type::Number, Type::Null])));
+    let p = BindingId::Local {
+        name: "p".to_string(),
+        decl_scope: ScopeId(1),
+    };
+    let local = |t: &mut TypedAst, name: &str, ty: Type| {
+        expr(
+            t,
+            TypedExprKind::LocalRef {
+                ident: ident(name),
+                boxed: false,
+            },
+            ty,
+        )
+    };
+    // `effect`: none, the key's effect (`Expr`), or a key held
+    // (`#argument_1`), which the element does not index by.
+    let read = |at: f64, step: f64, effect: Option<bool>| {
+        let array = array.clone();
+        let p = p.clone();
+        move |t: &mut TypedAst| {
+            let receiver = local(t, "p", array.clone());
+            let held = stmt(
+                t,
+                TypedStmtKind::Const {
+                    name: ident("#member_0"),
+                    ty: array.clone(),
+                    value: receiver,
+                    doc: None,
+                },
+            );
+            let mut stmts = vec![held];
+            match effect {
+                None => {}
+                Some(false) => {
+                    let key = number(t);
+                    stmts.push(stmt(t, TypedStmtKind::Expr(key)));
+                }
+                Some(true) => {
+                    let key = number(t);
+                    stmts.push(stmt(
+                        t,
+                        TypedStmtKind::Const {
+                            name: ident("#argument_1"),
+                            ty: Type::Number,
+                            value: key,
+                            doc: None,
+                        },
+                    ));
+                }
+            }
+            let viewed = local(t, "#member_0", array.clone());
+            let index = expr(t, TypedExprKind::Number(at), Type::Number);
+            let element = expr(
+                t,
+                TypedExprKind::IndexAccess {
+                    receiver: viewed,
+                    index,
+                },
+                Type::union(vec![Type::Number, Type::Null]),
+            );
+            let path = ReferencePath {
+                root: p.clone(),
+                chain: vec![PathElem::Index(
+                    submilli_front_end::narrowing::LiteralValue::Number(
+                        submilli_front_end::types::LiteralF64(step),
+                    ),
+                )],
+            };
+            narrowed_read(
+                t,
+                NarrowedParts {
+                    path: path.clone(),
+                    source_kind: TypedExprKind::Sequence {
+                        stmts,
+                        result: element,
+                    },
+                    inner_path: path,
+                    ..narrowed_parts()
+                },
+            )
+        }
+    };
+    assert_eq!(defect_of_value(read(0.0, 0.0, None)), "valid");
+    assert_eq!(defect_of_value(read(0.0, 0.0, Some(false))), "valid");
+    let not_its_reference = "a narrowed read's path is not the reference its source reads";
+    // Another index than the step's, or beside a held key.
+    assert_eq!(defect_of_value(read(1.0, 0.0, None)), not_its_reference);
+    assert_eq!(
+        defect_of_value(read(0.0, 0.0, Some(true))),
+        not_its_reference
+    );
+}
+
+#[test]
+fn a_refined_receiver_held_is_viewed_as_itself_by_its_one_group() {
+    // A value of TypeScript's `this & Other` held by a pattern, which the
+    // tree types as the class's instance refined by its part: the group of
+    // every value views it as itself (I-476). As another refinement, no
+    // view of the held receiver.
+    let field = |name: &str| Type::Object {
+        fields: std::collections::BTreeMap::from([(
+            name.to_string(),
+            submilli_front_end::ObjectField::required(Type::Number),
+        )]),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let refined = |name: &str| Type::Refined {
+        original: Box::new(Type::TypeVar("T".to_string())),
+        ty: Box::new(field(name)),
+    };
+    let mut externals = externals();
+    externals.fields.insert("t".to_string());
+    let viewed = |target: Type| {
+        let held_ty = refined("t");
+        generic_tree(|t| {
+            held_sequence(t, "#member_0", held_ty.clone(), |t, held| {
+                let value = expr(
+                    t,
+                    TypedExprKind::LocalRef {
+                        ident: ident(held),
+                        boxed: false,
+                    },
+                    held_ty.clone(),
+                );
+                let receiver = expr(
+                    t,
+                    TypedExprKind::Cast {
+                        value,
+                        target_ty: target.clone(),
+                        check: None,
+                    },
+                    target.clone(),
+                );
+                expr(
+                    t,
+                    TypedExprKind::FieldAccess {
+                        receiver,
+                        name: ident("t"),
+                    },
+                    Type::Number,
+                )
+            })
+        })
+    };
+    assert_eq!(defect_with(&viewed(refined("t")), &externals), "valid");
+    assert_eq!(
+        defect_with(
+            &viewed(Type::Refined {
+                original: Box::new(Type::TypeVar("T".to_string())),
+                ty: Box::new(Type::Object {
+                    fields: std::collections::BTreeMap::from([
+                        (
+                            "t".to_string(),
+                            submilli_front_end::ObjectField::required(Type::Number),
+                        ),
+                        (
+                            "u".to_string(),
+                            submilli_front_end::ObjectField::required(Type::Number),
+                        ),
+                    ]),
+                    index: None,
+                    more_indexes: Vec::new(),
+                }),
+            }),
+            &externals
+        ),
+        "a cast that is no view of a held receiver"
+    );
+}
+
+#[test]
+fn a_generic_literal_of_an_object_type_is_viewed_by_name_where_it_is_listed() {
+    // `{ ...o }` of an `o: Partial<T> & { t?: 1 }`, which the tree types
+    // as `{ t?: 1 }`: the literal of `{}` built by name, viewed as that
+    // object type where the lowering lists it (I-464); unlisted, the
+    // literal would be of its own type.
+    let of_t = Type::Object {
+        fields: std::collections::BTreeMap::from([(
+            "t".to_string(),
+            submilli_front_end::ObjectField::required(Type::Number),
+        )]),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let literal = std::cell::Cell::new(None);
+    let typed_ast = generic_tree(|t| {
+        let source = expr(t, TypedExprKind::Undefined, Type::Undefined);
+        let value = expr(
+            t,
+            TypedExprKind::ObjectLiteral {
+                members: vec![submilli_front_end::typed_ast::TypedObjectMember::Spread {
+                    source,
+                    by_name: false,
+                }],
+                fields: Vec::new(),
+            },
+            Type::Object {
+                fields: std::collections::BTreeMap::new(),
+                index: None,
+                more_indexes: Vec::new(),
+            },
+        );
+        literal.set(Some(value));
+        expr(
+            t,
+            TypedExprKind::Cast {
+                value,
+                target_ty: of_t.clone(),
+                check: None,
+            },
+            of_t.clone(),
+        )
+    });
+    let mut listed = externals();
+    listed.generic_literals.insert(literal.get().unwrap());
+    assert_eq!(defect_with(&typed_ast, &listed), "valid");
+    assert_eq!(
+        defect_with(&typed_ast, &externals()),
+        "a cast that is no view of a literal built by name"
+    );
+}
+
+#[test]
 fn each_defect_of_a_dispatch_is_found() {
     // A dispatch's temporaries (INT-030): `Const`s of `#` names, read in
     // the sequence alone; a held receiver viewed with no check as a type

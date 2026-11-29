@@ -448,7 +448,7 @@ fn a_circular_read_whose_place_no_criterion_decides_is_refused_with_its_owner() 
     for (default, owner) in [
         ("id((s || \"d\") as string)", "owner PRF-002"),
         ("id((s.length + 1) as number)", "owner PRF-002"),
-        ("id(s instanceof Error)", "I-461, owner INT-077"),
+        ("id(s instanceof Error)", "I-461, owner INT-095"),
     ] {
         let source = format!(
             "{ID}export const [s, t = {default}] = id([\"x\"]);\nfunction main(): void {{}}\n"
@@ -822,7 +822,7 @@ fn a_variadic_tuple_in_an_alias_pair_is_left_to_the_alias_that_holds_it() {
 
 #[test]
 fn a_member_of_a_utility_no_view_reaches_is_refused_naming_its_owner() {
-    // (Round 5) I-462, owner INT-077: `Required<T>` of an optional
+    // (Round 5) I-462, owner INT-095: `Required<T>` of an optional
     // property's bound, a union of utilities, utilities nested past the
     // walk's bound.
     let deep = {
@@ -844,7 +844,7 @@ fn a_member_of_a_utility_no_view_reaches_is_refused_naming_its_owner() {
         assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
         assert!(
             diagnostics[0].message.contains("of a utility type over a type parameter")
-                && diagnostics[0].notes[0].1.contains("I-462, owner INT-077"),
+                && diagnostics[0].notes[0].1.contains("I-462, owner INT-095"),
             "{source}\n{diagnostics:#?}"
         );
     }
@@ -898,7 +898,7 @@ fn an_element_of_a_utility_no_view_reaches_is_refused_naming_its_owner() {
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
         assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
         assert!(
-            diagnostics[0].notes[0].1.contains("I-462, owner INT-077"),
+            diagnostics[0].notes[0].1.contains("I-462, owner INT-095"),
             "{source}\n{diagnostics:#?}"
         );
     }

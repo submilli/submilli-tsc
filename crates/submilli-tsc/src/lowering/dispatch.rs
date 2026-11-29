@@ -1198,7 +1198,19 @@ impl<'l> Lowerer<'l, '_> {
             let index = self
                 .checker
                 .get_applicable_index_info_for_name(apparent, name);
-            return (!index.is_nil()).then_some(Reading::Field);
+            if index.is_nil() {
+                return None;
+            }
+            // An array's (or a tuple's rest's) element at an array index,
+            // which its index signature reads (`u[0]` of an `A | number[]`,
+            // I-467): the element by index, as the plain read of an array
+            // reads it; by name no element of an array is found.
+            if let Some(at) = super::elements::array_index(name)
+                && self.checker.is_array_or_tuple_type(apparent)
+            {
+                return Some(Reading::Element(at));
+            }
+            return Some(Reading::Field);
         }
         match used {
             Use::Read => Some(match (tag, super::elements::array_index(name)) {
@@ -1397,11 +1409,30 @@ impl<'l> Lowerer<'l, '_> {
         match group.reading {
             Reading::Absent => return Ok((TypedExprKind::Undefined, Type::Undefined)),
             // A string's element at an index, a string (row
-            // `missing-value` where there is none, INT-010).
+            // `missing-value` where there is none, INT-010); an array's,
+            // of its element type (I-467), with `undefined` where
+            // TypeScript's type of the read holds it (`u?.[0]`, the chain's
+            // own), at which a missing element is `undefined` (row
+            // `missing-value`), as JavaScript reads it.
             Reading::Element(index) => {
                 // A defence: a read's branch has its view.
                 let Some(receiver) = receiver else {
                     return Err(self.refuse_kind(node));
+                };
+                let element_ty = match group.tag {
+                    Tag::String => Type::String,
+                    _ => {
+                        let mut member =
+                            self.group_member_checker_type(node, &group.types, &name.name)?;
+                        if self.expression_facts(node).is_some_and(|facts| {
+                            self.checker
+                                .maybe_type_of_kind(facts.ty, TypeFlags::UNDEFINED)
+                        }) {
+                            let undefined = self.checker.undefined_type;
+                            member = self.checker.get_union_type(&[member, undefined]);
+                        }
+                        self.lower_type_at(member, node)?
+                    }
                 };
                 let span = self.span(node)?;
                 self.enter(node)?;
@@ -1412,7 +1443,7 @@ impl<'l> Lowerer<'l, '_> {
                         receiver,
                         index: index?,
                     },
-                    Type::String,
+                    element_ty,
                 ));
             }
             // A method read off the value's prototype, only tested
@@ -3597,6 +3628,22 @@ impl<'l> Lowerer<'l, '_> {
         // A group that reads through a part of its intersection, that
         // part's view of the group's.
         match group.reading {
+            // A member of a value of TypeScript's `this & Other & …` (a
+            // `this` narrowed to one class held, beside an `in` guard's
+            // part) read through the base constraint of its type
+            // parameter, which the tree holds no type parameter for (its
+            // `this` is the class's instance): refused with its owner
+            // (I-476). (Of two classes, the value is refused, D-545.)
+            Reading::ConstraintField { .. }
+                if let Some(held) = group
+                    .types
+                    .iter()
+                    .chain(receiver.checker_ty.iter())
+                    .copied()
+                    .find(|ty| self.holds_one_class_this(*ty)) =>
+            {
+                Err(self.refuse_held_class_this(node, held))
+            }
             Reading::Part { part, .. } | Reading::ConstraintField { part } => {
                 let around = match group.types.as_slice() {
                     [only] => Some(*only),
@@ -3775,45 +3822,66 @@ impl<'l> Lowerer<'l, '_> {
             }
             _ => self.lower_type_at(union, node)?,
         };
+        let (original, ty) = match &receiver.bound_view {
+            Some(_) => (receiver.temporary.ty.clone(), group_ty),
+            None => match self.group_bounds(node, group)? {
+                Some(bounds) => (group_ty, bounds),
+                None => return Ok(group_ty),
+            },
+        };
+        self.refinement_within_limits(node, original, ty)
+    }
+
+    /// The type of `group`'s values with each type parameter as its bound,
+    /// as a member is read through a bound (`lower_receiver`); `None` where
+    /// the group holds no type parameter.
+    pub(super) fn group_bounds(&mut self, node: Node, group: &Group<'l>) -> Step<Option<Type>> {
         let has_parameter = group.types.iter().any(|ty| {
             self.checker
                 .ty(*ty)
                 .flags
                 .intersects(TypeFlags::TYPE_PARAMETER)
         });
-        let (original, ty) = match (&receiver.bound_view, has_parameter) {
-            (Some(_), _) => (receiver.temporary.ty.clone(), group_ty),
-            (None, true) => {
-                let mut bounds = Vec::with_capacity(group.types.len());
-                for ty in group.types.clone() {
-                    if !self
-                        .checker
-                        .ty(ty)
-                        .flags
-                        .intersects(TypeFlags::TYPE_PARAMETER)
-                    {
-                        bounds.push(ty);
-                        continue;
-                    }
-                    let bound = self.checker.get_base_constraint_of_type(ty);
-                    // A defence: the pin finds no member on a type
-                    // parameter of no bound (TS2339).
-                    if bound.is_nil()
-                        || self
-                            .checker
-                            .ty(bound)
-                            .flags
-                            .intersects(TypeFlags::TYPE_PARAMETER)
-                    {
-                        return Err(self.refuse_kind(node));
-                    }
-                    bounds.push(bound);
-                }
-                let bounded = self.checker.get_union_type(&bounds);
-                (group_ty, self.lower_type_at(bounded, node)?)
+        if !has_parameter {
+            return Ok(None);
+        }
+        let mut bounds = Vec::with_capacity(group.types.len());
+        for ty in group.types.clone() {
+            if !self
+                .checker
+                .ty(ty)
+                .flags
+                .intersects(TypeFlags::TYPE_PARAMETER)
+            {
+                bounds.push(ty);
+                continue;
             }
-            (None, false) => return Ok(group_ty),
-        };
+            let bound = self.checker.get_base_constraint_of_type(ty);
+            // A defence: the pin finds no member on a type
+            // parameter of no bound (TS2339).
+            if bound.is_nil()
+                || self
+                    .checker
+                    .ty(bound)
+                    .flags
+                    .intersects(TypeFlags::TYPE_PARAMETER)
+            {
+                return Err(self.refuse_kind(node));
+            }
+            bounds.push(bound);
+        }
+        let bounded = self.checker.get_union_type(&bounds);
+        Ok(Some(self.lower_type_at(bounded, node)?))
+    }
+
+    /// The refinement of `original` by `ty`, within the contract's limits
+    /// of a type.
+    pub(super) fn refinement_within_limits(
+        &mut self,
+        node: Node,
+        original: Type,
+        ty: Type,
+    ) -> Step<Type> {
         let refined = Type::Refined {
             original: Box::new(original),
             ty: Box::new(ty),
