@@ -135,6 +135,16 @@ pub(super) struct Held {
     pub(super) scope: ScopeId,
 }
 
+/// The temporary of a pattern's value that is a `this` in a branch no value
+/// reaches whose names no one candidate has (`receivers`'
+/// `unreached_pattern_candidates`, I-448).
+pub(super) struct UnreachedHeld {
+    /// The checker's types each name is read off, the first that has it.
+    pub(super) candidates: Vec<TypeId>,
+    /// TypeScript's type of the value (`this & Other`).
+    pub(super) checked: TypeId,
+}
+
 /// A read of a pattern's element, unpushed: what it is, its type, and the
 /// checker's type of it.
 pub(super) struct Read {
@@ -218,7 +228,56 @@ impl Lowerer<'_, '_> {
             None => self.lower_annotated_type_at(checked, declaration, Some(initializer))?,
         };
         let held = self.hold(declaration, value, ty, checked, into)?;
+        self.note_unreached_held(initializer, &held);
         self.destructure(pattern, &held, into)
+    }
+
+    /// Notes the temporary `held` of the value `value` where it is a `this`
+    /// in a branch no value reaches whose pattern's names no one candidate
+    /// has (`receivers`' `unreached_pattern_candidates`, I-448): each name
+    /// is read off its own ([`Self::unreached_pattern_view`]).
+    pub(super) fn note_unreached_held(&mut self, value: Node, held: &Held) {
+        if let Some(candidates) = self.unreached_pattern_candidates(value) {
+            self.unreached_held
+                .insert(held.name.name.clone(), candidates);
+        }
+    }
+
+    /// The value `held` viewed as the candidate the name `name` of its
+    /// pattern is read off, where it holds a `this` in a branch no value
+    /// reaches whose names no one candidate has
+    /// ([`Self::note_unreached_held`]): the first that has the name, the
+    /// instance first, which the pattern read TypeScript's type of it there
+    /// (`receivers`' `unreached_view`).
+    /// `None` where the instance has it (the value read as it is), and for
+    /// any other value.
+    fn unreached_pattern_view(&mut self, at: Node, held: &Held, name: &str) -> Step<Option<Held>> {
+        let Some(candidates) = self
+            .unreached_held
+            .get(&held.name.name)
+            .map(|unreached| unreached.candidates.clone())
+        else {
+            return Ok(None);
+        };
+        let Some(part) = candidates.into_iter().find(|candidate| {
+            !self
+                .checker
+                .get_property_of_type_exported(*candidate, name)
+                .is_nil()
+        }) else {
+            return Ok(None);
+        };
+        // (Of the candidate the value is held as, the value as it is: the
+        // instance, or the view this gave, which reads it so.)
+        let ty = self.lower_type_at(part, at)?;
+        if ty == held.ty {
+            return Ok(None);
+        }
+        Ok(Some(Held {
+            ty,
+            checked: part,
+            ..held.clone()
+        }))
     }
 
     /// The statements of the pattern `pattern` (an object or an array
@@ -482,7 +541,13 @@ impl Lowerer<'_, '_> {
         };
         let defaulted = element.default.is_some();
         let read = self.named_read(element.node, held, &name, defaulted)?;
-        self.bind_read(element, read, held.checked, into)
+        // (A nested pattern's element of a value read off several
+        // candidates is typed of TypeScript's type of the value, I-448.)
+        let parent = self
+            .unreached_held
+            .get(&held.name.name)
+            .map_or(held.checked, |unreached| unreached.checked);
+        self.bind_read(element, read, parent, into)
     }
 
     /// The read of the property `name` of `held` for the element `at` of
@@ -539,6 +604,11 @@ impl Lowerer<'_, '_> {
         name: &str,
         defaulted: bool,
     ) -> Step<Read> {
+        // A name of a `this` in a branch no value reaches read off the
+        // candidate that has it (I-448).
+        if let Some(viewed) = self.unreached_pattern_view(at, held, name)? {
+            return self.property_read(at, &viewed, name, defaulted);
+        }
         self.checker.begin_query();
         let groups = self.member_groups_of(held.checked, name, Use::Read);
         let span = self.span(at)?;

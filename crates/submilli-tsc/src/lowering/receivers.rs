@@ -74,15 +74,40 @@ pub(super) enum UnreachedThis {
     /// constraints, where the access's place takes TypeScript's `any`
     /// (I-449): refused when it is lowered; the routes before read it so.
     Refused(crate::prelude::TypeId),
+    /// A value whose place no candidate fits, only the intersection
+    /// TypeScript types `this` by (`both(this)` of a `both(o: { a: number;
+    /// c: number })` under `this instanceof Other`, I-448): the view as the
+    /// part, a class's its class neither is nor extends nor is extended
+    /// by, whose test stops any value first, then checked as the place's
+    /// type (`Lowerer::lower_unreached_checked`).
+    Checked {
+        /// The checker's type of the part.
+        part: crate::prelude::TypeId,
+        /// The checker's type of the place.
+        place: crate::prelude::TypeId,
+    },
 }
 
 impl UnreachedThis {
     /// The checker's type the node is read at.
     pub(super) fn ty(self) -> crate::prelude::TypeId {
         match self {
-            Self::Viewed(ty) | Self::Refused(ty) => ty,
+            Self::Viewed(ty) | Self::Refused(ty) | Self::Checked { place: ty, .. } => ty,
         }
     }
+}
+
+/// The member an access of a `this` in a branch no value reaches reads,
+/// where TypeScript's record of the access is of no one part
+/// (`Lowerer::unreached_receiver_view`, I-448): `expression_facts` gives
+/// the access its symbol and type.
+#[derive(Clone, Copy)]
+pub(super) struct ViewedMember {
+    /// The part's member (none of a key of several names).
+    pub(super) symbol: Option<crate::prelude::SymbolId>,
+    /// The checker's type of the access where it is not TypeScript's: the
+    /// part's member's (of a key of several names, the union of each's).
+    pub(super) ty: Option<crate::prelude::TypeId>,
 }
 
 /// A class part of a `this` narrowed in a branch no value reaches
@@ -197,11 +222,18 @@ impl<'l> Lowerer<'l, '_> {
                     // variable is (upstream's path of `this`), whose
                     // members read as TypeScript types them.
                     ThisNarrowing::Unreached => {
-                        if self.receives_own_class_member(node, &instance) {
+                        // (The view noted first: a member its class and a
+                        // part declare may be read off the part.)
+                        if !self.unreached_this.contains_key(&node)
+                            && self.receives_own_class_member(node, &instance)
+                        {
                             return Ok((TypedExprKind::This, instance));
                         }
                         let viewed = match self.unreached_this.get(&node).copied() {
                             Some(UnreachedThis::Viewed(viewed)) => Some(viewed),
+                            Some(UnreachedThis::Checked { part, place }) => {
+                                return self.lower_unreached_checked(node, instance, part, place);
+                            }
                             Some(UnreachedThis::Refused(_)) => {
                                 return Err(self.refuse_unreached(node));
                             }
@@ -352,26 +384,22 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The checker's type of the subclass's instance that the `this`
-    /// `value` (in parentheses or under `!`) is narrowed to where it is a
-    /// narrowed `this` of a class's member (`this instanceof B`: the
-    /// checker's `this & B`, whose `B` part it is), at which a pattern
-    /// reads it as a narrowed variable's (a `B`); in a branch no value
-    /// reaches (I-378, I-433), the instance a pattern's names are read
-    /// from (`note_unreached_this`: the class's, or a part's); `None` for
-    /// any other value.
+    /// `value` (in parentheses, under `!` or `satisfies`, after commas) is
+    /// narrowed to where it is a narrowed `this` of a class's member (`this
+    /// instanceof B`: the checker's `this & B`, whose `B` part it is), at
+    /// which a pattern reads it as a narrowed variable's (a `B`); in a
+    /// branch no value reaches (I-378, I-433), the instance a pattern's
+    /// names are read from (`note_unreached_this`: the class's, or a
+    /// part's); `None` for any other value.
     pub(super) fn narrowed_this_part(&mut self, value: Node) -> Option<crate::prelude::TypeId> {
-        let ast = self.ast;
-        let value = super::classes::skip_parentheses_and_assertions(ast, value);
-        if value.kind(ast) != SyntaxKind::ThisKeyword {
-            return None;
-        }
+        let value = super::narrowed_this::this_through_commas(self.ast, value)?;
         // (Before `is_narrowed_this`, which reads the view: the class's
         // instance's is no narrowing of it.)
         if matches!(self.this_of_class(value), Some(Ok(_))) && self.unreached_parts(value).is_some()
         {
             return match self.unreached_this.get(&value).copied() {
                 Some(UnreachedThis::Viewed(viewed)) => Some(viewed),
-                Some(UnreachedThis::Refused(_)) | None => None,
+                Some(UnreachedThis::Refused(_) | UnreachedThis::Checked { .. }) | None => None,
             };
         }
         if !self.is_narrowed_this(value) {
@@ -429,6 +457,18 @@ impl<'l> Lowerer<'l, '_> {
                 });
                 if let Some(viewed) = viewed {
                     self.unreached_this.insert(node, viewed);
+                    // (A `satisfies` around it is its operand, which the
+                    // routes read the receiver's type of, I-450.)
+                    let mut around = node.parent(ast);
+                    while matches!(
+                        around.kind(ast),
+                        SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression
+                    ) {
+                        if around.kind(ast) == SyntaxKind::SatisfiesExpression {
+                            self.unreached_this.insert(around, viewed);
+                        }
+                        around = around.parent(ast);
+                    }
                 }
                 continue;
             }
@@ -472,33 +512,229 @@ impl<'l> Lowerer<'l, '_> {
             .collect();
         if self.is_member_receiver(node) {
             // (Its class's own member: the instance as it is, as
-            // `lower_this` takes it.)
+            // `lower_this` takes it, where the instance's member is the one
+            // TypeScript reads: of the signature the call resolved to, or
+            // at a type the access's holds; else the candidates', review
+            // round 2.)
             let own = self.class_context.as_ref()?.instance.clone();
-            if self.receives_own_class_member(node, &own) {
+            let access = self.out_of_parentheses_and_assertions(node).parent(ast);
+            if self.receives_own_class_member(node, &own)
+                && self.instance_reads_member(access, instance.checker)
+            {
                 return Some(UnreachedThis::Viewed(instance.checker));
             }
-            let access = self.out_of_parentheses_and_assertions(node).parent(ast);
-            let name = self.accessed_name(access)?;
-            let facts = self.expression_facts(access)?;
-            // (TypeScript's type of the access before the flow walk, and
-            // before a chain's `?.` narrows it.)
-            let access_ty = facts.declared.unwrap_or(facts.ty);
-            let (part, member) = candidates.iter().find_map(|part| {
-                let property = self
+            return self.unreached_receiver_view(access, &candidates);
+        }
+        // A pattern's value: the first that has every name, each at
+        // TypeScript's type of it (a part viewed at its constraints may read
+        // a member at another, `T[]` at `string[]`, not TypeScript's
+        // `any[]`; a name two candidates declare at two types is
+        // TypeScript's intersection of them, `never`, which neither reads).
+        if let Some(pattern) = self.pattern_of_value(node) {
+            let names = self.pattern_names(pattern)?;
+            let checked = self.checker.typed_facts().expression(node)?.ty;
+            let mut typed = Vec::with_capacity(names.len());
+            for name in &names {
+                let ty = self
                     .checker
-                    .get_property_of_type_exported(part.checker, &name);
-                if property.is_nil() {
+                    .get_type_of_property_of_type_exported(checked, name);
+                if ty.is_nil() {
                     return None;
                 }
-                let member = self.checker.get_type_of_symbol(property);
-                (facts
-                    .symbol
-                    .is_some_and(|symbol| self.same_declarations(symbol, property))
-                    || self
+                typed.push(ty);
+            }
+            let whole = candidates.iter().copied().find(|part| {
+                names
+                    .iter()
+                    .zip(&typed)
+                    .all(|(name, ty)| self.has_at_type(part.checker, name, *ty))
+            });
+            if let Some(part) = whole {
+                return Some(UnreachedThis::Viewed(part.checker));
+            }
+            // No one has every name (`const { j, k } = this` of `this &
+            // Other`, `j` the class's, I-448): the value is the instance,
+            // each name read off the first candidate that has it, at
+            // TypeScript's type of it (`patterns`'
+            // `unreached_pattern_view`); none at its constraints.
+            for (name, ty) in names.iter().zip(&typed) {
+                let first = candidates.iter().copied().find(|part| {
+                    !self
                         .checker
-                        .is_type_assignable_to_exported(member, access_ty))
-                .then_some((*part, member))
+                        .get_property_of_type_exported(part.checker, name)
+                        .is_nil()
+                })?;
+                if first.at_constraints || !self.has_at_type(first.checker, name, *ty) {
+                    return None;
+                }
+            }
+            self.unreached_pattern_values.insert(node);
+            return Some(UnreachedThis::Viewed(instance.checker));
+        }
+        // The operand of a `satisfies` is the value the `satisfies` is, of
+        // its place (TypeScript types it as its operand; the lowering steps
+        // through it, `expressions`' `transparent_operand`, I-448).
+        let node = self.out_of_satisfies(node);
+        // A value any object is (the right operand of `in`, the operand of
+        // `typeof`, I-448): the instance as it is, the object `this` is.
+        if self.tests_any_object(node) {
+            return Some(UnreachedThis::Viewed(instance.checker));
+        }
+        // The operand of `as` or a type assertion: the first candidate the
+        // asserted type takes, the instance first (`this as object`, `this
+        // as C`, I-448). None (a cast TypeScript rejects, TS2352, or to the
+        // intersection): the one part, below.
+        if let Some(asserted) = self.this_asserted_type(node) {
+            let fitting = candidates.iter().copied().find(|part| {
+                !part.at_constraints
+                    && self
+                        .checker
+                        .is_type_assignable_to_exported(part.checker, asserted)
+            });
+            if let Some(part) = fitting {
+                return Some(UnreachedThis::Viewed(part.checker));
+            }
+        }
+        // Any other value: the candidate its place takes (the checker's
+        // contextual type). A class's instance (or of a class it extends)
+        // takes that class's candidate: `takeC(this)` the instance,
+        // `take(this)` of a `take(o: Other)` the part. Any other place (a
+        // union, an object type, an interface, `object`) the first
+        // candidate assignable to it, the instance first (`C | undefined`,
+        // `{ c: number }`), else the intersection checked as it (below).
+        // With no place, the one part (the base's, I-378). A part viewed at
+        // its constraints is no instance a place takes, which TypeScript
+        // gives `any` arguments.
+        let contextual = self
+            .checker
+            .get_contextual_type_exported(node, crate::prelude::ContextFlags::NONE);
+        if !contextual.is_nil() && !self.is_asserted_operand(node) {
+            let place = self.instance_class_entry(contextual);
+            let fitting = candidates.iter().copied().find(|part| {
+                !part.at_constraints
+                    && match place {
+                        Some(place) => self
+                            .instance_class_entry(part.checker)
+                            .is_some_and(|entry| self.entry_extends(entry, place)),
+                        None => self
+                            .checker
+                            .is_type_assignable_to_exported(part.checker, contextual),
+                    }
+            });
+            if let Some(part) = fitting {
+                return Some(UnreachedThis::Viewed(part.checker));
+            }
+            // A place of no class that only the intersection fits (an
+            // object type of the class's member and a part's, I-448): the
+            // first part of a class its class neither is nor extends nor is
+            // extended by, checked as the place's type.
+            if place.is_some() {
+                return None;
+            }
+            let own = self.instance_class_entry(instance.checker)?;
+            let part = parts.iter().copied().find(|part| {
+                !part.at_constraints
+                    && self
+                        .instance_class_entry(part.checker)
+                        .is_some_and(|entry| {
+                            !self.entry_extends(entry, own) && !self.entry_extends(own, entry)
+                        })
             })?;
+            return Some(UnreachedThis::Checked {
+                part: part.checker,
+                place: contextual,
+            });
+        }
+        match parts.as_slice() {
+            [part] if !part.at_constraints => Some(UnreachedThis::Viewed(part.checker)),
+            _ => None,
+        }
+    }
+
+    /// The view of an unreached `this` that is the receiver of the access
+    /// `access`, of the instance and the parts `candidates`
+    /// ([`Self::unreached_view`]). Of a member by its name or a key of one
+    /// name: the first candidate that has it at a type TypeScript's type of
+    /// the access holds, or of the access's own symbol; where several parts
+    /// declare it at types whose intersection, TypeScript's, neither holds
+    /// (`a: number` and `a: string`, `never`; two methods, of two
+    /// signatures, I-448), called, the part that declares the signature the
+    /// call resolved to, and read, the first that has it where its type
+    /// there is one the access's place takes ([`Self::place_takes`]), the
+    /// access then of that type. Of a member by a key of several names, the
+    /// first that has each, the access of the union of their types there
+    /// where it is not TypeScript's and its place takes it. Every access so
+    /// viewed whose record is of no one part reads the part's member
+    /// ([`Lowerer::unreached_members`]). `None` where none is so.
+    fn unreached_receiver_view(
+        &mut self,
+        access: Node,
+        candidates: &[UnreachedPart],
+    ) -> Option<UnreachedThis> {
+        let facts = self.expression_facts(access)?;
+        // (TypeScript's type of the access before the flow walk, and
+        // before a chain's `?.` narrows it.)
+        let access_ty = facts.declared.unwrap_or(facts.ty);
+        let names = self.accessed_names(access)?;
+        let [name] = names.as_slice() else {
+            return self.unreached_key_view(access, candidates, &names, access_ty);
+        };
+        // Called: the part whose member declares the signature the call
+        // resolved to, whatever another part's type is (a method's
+        // parameters are bivariant: `f(a: number)` is assignable to the
+        // intersection of it and `f(a: number | string)`, whose call
+        // `this.f("s")` resolved to the second).
+        if let Some(declaration) = self.resolved_declaration(access) {
+            let called = candidates
+                .iter()
+                .copied()
+                .filter(|part| !part.at_constraints)
+                .find_map(|part| {
+                    let property = self
+                        .checker
+                        .get_property_of_type_exported(part.checker, name);
+                    (!property.is_nil()
+                        && self
+                            .checker
+                            .sym(property)
+                            .declarations
+                            .contains(&declaration))
+                    .then_some((part, property))
+                });
+            if let Some((part, property)) = called {
+                if facts
+                    .symbol
+                    .is_some_and(|symbol| !self.same_declarations(symbol, property))
+                {
+                    let member = self.checker.get_type_of_symbol(property);
+                    self.unreached_members.insert(
+                        access,
+                        ViewedMember {
+                            symbol: Some(property),
+                            ty: Some(member),
+                        },
+                    );
+                }
+                return Some(UnreachedThis::Viewed(part.checker));
+            }
+        }
+        let found = candidates.iter().find_map(|part| {
+            let property = self
+                .checker
+                .get_property_of_type_exported(part.checker, name);
+            if property.is_nil() {
+                return None;
+            }
+            let member = self.checker.get_type_of_symbol(property);
+            (facts
+                .symbol
+                .is_some_and(|symbol| self.same_declarations(symbol, property))
+                || self
+                    .checker
+                    .is_type_assignable_to_exported(member, access_ty))
+            .then_some((*part, property, member))
+        });
+        if let Some((part, property, member)) = found {
             // (Of a part viewed at its constraints, a member whose type
             // there is not TypeScript's (`T[]` at `string[]`, TypeScript's
             // `any[]`): an access whose value only a member's read takes,
@@ -511,72 +747,292 @@ impl<'l> Lowerer<'l, '_> {
                 }
                 self.retyped.insert(access, member);
             }
-            return Some(UnreachedThis::Viewed(part.checker));
-        }
-        // A pattern's value: the first that has every name, each at
-        // TypeScript's type (a part viewed at its constraints may read a
-        // member at another, `T[]` at `string[]`, not TypeScript's `any[]`).
-        if let Some(pattern) = self.pattern_of_value(node) {
-            let names = self.pattern_names(pattern)?;
-            let part = candidates.iter().copied().find(|part| {
-                names.iter().all(|name| {
-                    !self
-                        .checker
-                        .get_property_of_type_exported(part.checker, name)
-                        .is_nil()
-                })
-            })?;
-            if part.at_constraints {
-                for name in &names {
-                    let viewed = self
-                        .checker
-                        .get_type_of_property_of_type_exported(part.checker, name);
-                    let typed = self
-                        .checker
-                        .get_type_of_property_of_type_exported(part.original, name);
-                    if viewed != typed {
-                        return None;
-                    }
-                }
+            // (A member several parts declare at one type, `x: number` of
+            // one and `x: number | string` of another: the part's.)
+            if facts
+                .symbol
+                .is_some_and(|symbol| !self.same_declarations(symbol, property))
+            {
+                self.unreached_members.insert(
+                    access,
+                    ViewedMember {
+                        symbol: Some(property),
+                        ty: None,
+                    },
+                );
             }
             return Some(UnreachedThis::Viewed(part.checker));
         }
-        // Any other value: the candidate its place takes (the checker's
-        // contextual type). A class's instance (or of a class it extends)
-        // takes that class's candidate: `takeC(this)` the instance,
-        // `take(this)` of a `take(o: Other)` the part. Any other place (a
-        // union, an object type, an interface, `object`) the first
-        // candidate assignable to it, the instance first (`C | undefined`,
-        // `{ c: number }`). None: refused. With no place, the one part (the
-        // base's, I-378). A part viewed at its constraints is no instance a
-        // place takes, which TypeScript gives `any` arguments. (Under
-        // `satisfies` or a cast, whose own record the use reads, the
-        // contextual type is the asserted one: no place.)
-        let contextual = self
+        // Several parts declare it at types whose intersection neither
+        // holds, read (a call took the part of its signature, above): the
+        // first that has it at a type its place takes.
+        let (part, property, member) = candidates
+            .iter()
+            .copied()
+            .filter(|part| !part.at_constraints)
+            .find_map(|part| {
+                let property = self
+                    .checker
+                    .get_property_of_type_exported(part.checker, name);
+                if property.is_nil() {
+                    return None;
+                }
+                let member = self.checker.get_type_of_symbol(property);
+                self.place_takes(access, member)
+                    .then_some((part, property, member))
+            })?;
+        self.unreached_members.insert(
+            access,
+            ViewedMember {
+                symbol: Some(property),
+                ty: Some(member),
+            },
+        );
+        Some(UnreachedThis::Viewed(part.checker))
+    }
+
+    /// Whether the access `access` of an unreached `this` reads the
+    /// instance's member as TypeScript does, the instance's checker type
+    /// being `instance`: called, where the signature the call resolved to is
+    /// its declaration's; read, where its type is one TypeScript's type of
+    /// the access holds (not of a member a part declares at another type
+    /// too, `never`).
+    fn instance_reads_member(&mut self, access: Node, instance: crate::prelude::TypeId) -> bool {
+        let Some(name) = self.accessed_name(access) else {
+            return false;
+        };
+        let property = self.checker.get_property_of_type_exported(instance, &name);
+        if property.is_nil() {
+            return false;
+        }
+        if let Some(declaration) = self.resolved_declaration(access) {
+            return self
+                .checker
+                .sym(property)
+                .declarations
+                .contains(&declaration);
+        }
+        let Some(facts) = self.expression_facts(access) else {
+            return false;
+        };
+        let access_ty = facts.declared.unwrap_or(facts.ty);
+        let member = self.checker.get_type_of_symbol(property);
+        self.checker
+            .is_type_assignable_to_exported(member, access_ty)
+    }
+
+    /// [`Self::unreached_receiver_view`] of the access `access` by a key of
+    /// the several names `names`, of TypeScript's type `access_ty`.
+    fn unreached_key_view(
+        &mut self,
+        access: Node,
+        candidates: &[UnreachedPart],
+        names: &[String],
+        access_ty: crate::prelude::TypeId,
+    ) -> Option<UnreachedThis> {
+        let (part, members) = candidates
+            .iter()
+            .copied()
+            .filter(|part| !part.at_constraints)
+            .find_map(|part| {
+                let mut members = Vec::with_capacity(names.len());
+                for name in names {
+                    let property = self
+                        .checker
+                        .get_property_of_type_exported(part.checker, name);
+                    if property.is_nil() {
+                        return None;
+                    }
+                    members.push(self.checker.get_type_of_symbol(property));
+                }
+                Some((part, members))
+            })?;
+        let read = self.checker.get_union_type(&members);
+        if read != access_ty {
+            if !self.place_takes(access, read) {
+                return None;
+            }
+            self.unreached_members.insert(
+                access,
+                ViewedMember {
+                    symbol: None,
+                    ty: Some(read),
+                },
+            );
+        }
+        Some(UnreachedThis::Viewed(part.checker))
+    }
+
+    /// The declaration of the signature the call whose callee is the access
+    /// `access` (in parentheses or under `!`) resolved to; `None` where it
+    /// is no callee.
+    fn resolved_declaration(&self, access: Node) -> Option<Node> {
+        let ast = self.ast;
+        let mut callee = access;
+        while matches!(
+            callee.parent(ast).kind(ast),
+            SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
+        ) {
+            callee = callee.parent(ast);
+        }
+        let call = callee.parent(ast);
+        if call.kind(ast) != SyntaxKind::CallExpression || call.expression(ast) != callee {
+            return None;
+        }
+        let signature = self.checker.typed_facts().expression(call)?.signature?;
+        let declaration = self.checker.sig(signature).declaration;
+        (!declaration.is_nil()).then_some(declaration)
+    }
+
+    /// Whether the place of the value `node` (the checker's type of what
+    /// it flows into: a declared variable's, a parameter's, a function's
+    /// result's, `generic_conversions`' `slot_type`) takes a value of the
+    /// checker's type `ty`. A statement's value, a template's substitution
+    /// and the operand of `typeof`, `void` or `!` take any; any other
+    /// operand none (TypeScript relates it to the other operand at its own
+    /// type, `never`: `this.a < 3` of a `string` part would be its TS2365,
+    /// review round 2), nor a callee or a receiver, whose member or
+    /// signature TypeScript resolved at its own type (I-471).
+    fn place_takes(&mut self, node: Node, ty: crate::prelude::TypeId) -> bool {
+        let ast = self.ast;
+        let mut outer = node;
+        while matches!(
+            outer.parent(ast).kind(ast),
+            SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
+        ) {
+            outer = outer.parent(ast);
+        }
+        let parent = outer.parent(ast);
+        let read_through = matches!(
+            parent.kind(ast),
+            SyntaxKind::PropertyAccessExpression
+                | SyntaxKind::ElementAccessExpression
+                | SyntaxKind::CallExpression
+                | SyntaxKind::TaggedTemplateExpression
+        ) && (parent.kind(ast) == SyntaxKind::TaggedTemplateExpression
+            || parent.expression(ast) == outer);
+        if read_through {
+            return false;
+        }
+        let Some(slot) = crate::generic_conversions::slot_type(self.checker, ast, node) else {
+            // (A statement's value is read by nothing; a template's
+            // substitution, `typeof`'s, `void`'s and `!`'s operand take a
+            // value of any type.)
+            return match parent.kind(ast) {
+                SyntaxKind::ExpressionStatement
+                | SyntaxKind::TemplateSpan
+                | SyntaxKind::TypeOfExpression
+                | SyntaxKind::VoidExpression => true,
+                SyntaxKind::PrefixUnaryExpression => {
+                    parent.operator(ast) == SyntaxKind::ExclamationToken
+                }
+                _ => false,
+            };
+        };
+        self.checker.is_type_assignable_to_exported(ty, slot)
+    }
+
+    /// The `this` `node` of the class whose instance is `instance` that
+    /// [`UnreachedThis::Checked`] views as the part `part` and checks as
+    /// its place's type `place`: `Cast { Narrowed(this as part), place,
+    /// check }`, the view a level below the cast, which the validator
+    /// holds to a view of `this` that its test stops
+    /// (`Externals::unreached_casts`).
+    fn lower_unreached_checked(
+        &mut self,
+        node: Node,
+        instance: Type,
+        part: crate::prelude::TypeId,
+        place: crate::prelude::TypeId,
+    ) -> Step<(TypedExprKind, Type)> {
+        let viewed = self.lower_type_at(part, node)?;
+        // (A place the tree has no type of, a pattern's implied `{ k: any }`:
+        // no candidate's, refused so.)
+        let place = match self.lower_type(place) {
+            Ok(Some(place)) => place,
+            Ok(None) => return Err(self.refuse_unreached(node)),
+            Err(exceeded) => {
+                let span = self.span(node)?;
+                return Err(Stop::Failed(exceeded.into_failure(Some(span))));
+            }
+        };
+        // (A check only of a type the back end tests, as a written cast's,
+        // `casts`: of any other place, refused as no candidate's.)
+        if self.untested_part(&place).is_some() {
+            return Err(self.refuse_unreached(node));
+        }
+        let span = self.span(node)?;
+        let path = submilli_front_end::narrowing::ReferencePath::root(
+            submilli_front_end::narrowing::BindingId::This,
+        );
+        self.enter(node)?;
+        let wrapped = self.enter(node).and_then(|()| {
+            let wrapped = self.wrap_narrowed(node, TypedExprKind::This, instance, viewed, path);
+            self.leave();
+            wrapped
+        });
+        let cast = wrapped.and_then(|(kind, ty)| {
+            let value = self.push_expr(kind, span, ty)?;
+            self.externals.unreached_casts.insert(value);
+            Ok(TypedExprKind::Cast {
+                value,
+                target_ty: place.clone(),
+                check: Some(Box::new(place.clone())),
+            })
+        });
+        self.leave();
+        let cast = cast?;
+        Ok((cast, place))
+    }
+
+    /// Whether the checker's type `part` has the property `name` at a type
+    /// identical to the checker's type `ty` (TypeScript's identity
+    /// relation: a member's type instantiated by the part's `this`,
+    /// `o = { q: 1 }` read through `this & Other`, is another type of the
+    /// same structure).
+    fn has_at_type(
+        &mut self,
+        part: crate::prelude::TypeId,
+        name: &str,
+        ty: crate::prelude::TypeId,
+    ) -> bool {
+        if self
             .checker
-            .get_contextual_type_exported(node, crate::prelude::ContextFlags::NONE);
-        if !contextual.is_nil() && !self.is_asserted_operand(node) {
-            let place = self.instance_class_entry(contextual);
-            return candidates
-                .iter()
-                .copied()
-                .find(|part| {
-                    !part.at_constraints
-                        && match place {
-                            Some(place) => self
-                                .instance_class_entry(part.checker)
-                                .is_some_and(|entry| self.entry_extends(entry, place)),
-                            None => self
-                                .checker
-                                .is_type_assignable_to_exported(part.checker, contextual),
-                        }
-                })
-                .map(|part| UnreachedThis::Viewed(part.checker));
+            .get_property_of_type_exported(part, name)
+            .is_nil()
+        {
+            return false;
         }
-        match parts.as_slice() {
-            [part] if !part.at_constraints => Some(UnreachedThis::Viewed(part.checker)),
-            _ => None,
+        let own = self
+            .checker
+            .get_type_of_property_of_type_exported(part, name);
+        own == ty || self.checker.is_type_identical_to(own, ty)
+    }
+
+    /// The candidates each name of the pattern whose value is the `this`
+    /// `value` (in parentheses, under `!` or `satisfies`, after commas,
+    /// `narrowed_this`' `this_through_commas`) is read off, where no one has
+    /// every name ([`Self::unreached_view`], I-448): the class's instance,
+    /// then the parts, in the checker's order, each the checker's type its
+    /// read is viewed as (`patterns`' `unreached_pattern_view`); and
+    /// TypeScript's type of the value, of which a nested pattern's element
+    /// is typed. `None` for any other value.
+    pub(super) fn unreached_pattern_candidates(
+        &mut self,
+        value: Node,
+    ) -> Option<super::patterns::UnreachedHeld> {
+        let value = super::narrowed_this::this_through_commas(self.ast, value)?;
+        if !self.unreached_pattern_values.contains(&value) {
+            return None;
         }
+        let checked = self.checker.typed_facts().expression(value)?.ty;
+        let UnreachedParts { instance, parts } = self.unreached_parts(value)?;
+        Some(super::patterns::UnreachedHeld {
+            candidates: std::iter::once(instance)
+                .chain(parts.iter().map(|part| part.checker))
+                .collect(),
+            checked,
+        })
     }
 
     /// Whether the symbols `symbol` and `property` are one member's: the
@@ -631,6 +1087,24 @@ impl<'l> Lowerer<'l, '_> {
         declared
     }
 
+    /// The names the member access `access` may read: its name, or its
+    /// key's ([`Self::accessed_name`]), or of a key of several names
+    /// (`keyed`'s `key_names`, of no element's: `k: "a" | "t"`, I-448).
+    fn accessed_names(&mut self, access: Node) -> Option<Vec<String>> {
+        if let Some(name) = self.accessed_name(access) {
+            return Some(vec![name]);
+        }
+        let ast = self.ast;
+        if access.kind(ast) != SyntaxKind::ElementAccessExpression {
+            return None;
+        }
+        let names = self.key_names(access.argument_expression(ast))?;
+        names
+            .elements
+            .is_empty()
+            .then(|| names.members.into_iter().map(|(name, _)| name).collect())
+    }
+
     /// The name the member access `access` reads: its name, or its key's
     /// (a literal's, or the name of one literal type, `member_key`).
     fn accessed_name(&mut self, access: Node) -> Option<String> {
@@ -652,9 +1126,8 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The refusal of the `this` `node` in a branch no value reaches that
     /// no one class's instance is viewed as ([`Self::unreached_view`]): a
-    /// member's receiver, a pattern's value, or a value of several parts,
-    /// which no one class's instance is (its place, an `Other`'s, a
-    /// `Third`'s, is not told: I-448).
+    /// member's receiver, a pattern's value, or a value, whose place no
+    /// candidate's type fits (I-471).
     fn refuse_unreached(&mut self, node: Node) -> Stop {
         let ast = self.ast;
         if self.is_member_receiver(node) {
@@ -724,6 +1197,61 @@ impl<'l> Lowerer<'l, '_> {
                 | SyntaxKind::AsExpression
                 | SyntaxKind::TypeAssertionExpression
         )
+    }
+
+    /// `node` with the parentheses and `satisfies` around it, the outermost
+    /// `satisfies` (in no parentheses); `node` itself where none is around
+    /// it.
+    fn out_of_satisfies(&self, node: Node) -> Node {
+        let ast = self.ast;
+        let mut at = node;
+        let mut value = node;
+        while matches!(
+            at.parent(ast).kind(ast),
+            SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression
+        ) {
+            at = at.parent(ast);
+            if at.kind(ast) == SyntaxKind::SatisfiesExpression {
+                value = at;
+            }
+        }
+        value
+    }
+
+    /// Whether the `this` `node` (in parentheses) is a value that any
+    /// object is: the right operand of `in`, or the operand of `typeof`.
+    fn tests_any_object(&self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut operand = node;
+        while operand.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+            operand = operand.parent(ast);
+        }
+        let parent = operand.parent(ast);
+        match parent.kind(ast) {
+            SyntaxKind::BinaryExpression => {
+                parent.operator_token(ast).kind(ast) == SyntaxKind::InKeyword
+                    && parent.right(ast) == operand
+            }
+            SyntaxKind::TypeOfExpression => true,
+            _ => false,
+        }
+    }
+
+    /// The checker's type that the `this` `node` (in parentheses) is
+    /// asserted to: of the `as`, the type assertion or the `satisfies`
+    /// whose operand it is. `None` for any other `this`.
+    fn this_asserted_type(&mut self, node: Node) -> Option<crate::prelude::TypeId> {
+        let ast = self.ast;
+        if !self.is_asserted_operand(node) {
+            return None;
+        }
+        let mut operand = node;
+        while operand.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+            operand = operand.parent(ast);
+        }
+        let annotation = present(operand.parent(ast).type_(ast))?;
+        let asserted = self.checker.get_type_from_type_node(annotation);
+        (!asserted.is_nil()).then_some(asserted)
     }
 
     /// Whether the `this` `node` (in parentheses) is the left operand of
@@ -873,26 +1401,42 @@ impl<'l> Lowerer<'l, '_> {
         Some(self.checker.create_type_reference(target, &constraints))
     }
 
-    /// The object pattern the value `node` (in parentheses or under `!`,
-    /// `as` or `satisfies`) is taken apart by: a variable declaration's
-    /// whose initializer it is, or an assignment's whose value it is.
-    /// `None` otherwise.
+    /// The object pattern the value `node` (in parentheses, under `!` or
+    /// `satisfies`, or a comma's right operand, as `narrowed_this`'
+    /// `this_through_commas` reads a value; a cast's value is the cast's) is
+    /// taken apart by: a variable declaration's or an unannotated
+    /// parameter's whose initializer it is, or an assignment's whose value
+    /// it is. `None` otherwise.
     fn pattern_of_value(&self, node: Node) -> Option<Node> {
         let ast = self.ast;
         let mut value = node;
-        while matches!(
-            value.parent(ast).kind(ast),
-            SyntaxKind::ParenthesizedExpression
-                | SyntaxKind::NonNullExpression
-                | SyntaxKind::AsExpression
-                | SyntaxKind::SatisfiesExpression
-                | SyntaxKind::TypeAssertionExpression
-        ) {
-            value = value.parent(ast);
+        loop {
+            let parent = value.parent(ast);
+            let comma_value = parent.kind(ast) == SyntaxKind::BinaryExpression
+                && parent.operator_token(ast).kind(ast) == SyntaxKind::CommaToken
+                && parent.right(ast) == value;
+            if !comma_value
+                && !matches!(
+                    parent.kind(ast),
+                    SyntaxKind::ParenthesizedExpression
+                        | SyntaxKind::NonNullExpression
+                        | SyntaxKind::SatisfiesExpression
+                )
+            {
+                break;
+            }
+            value = parent;
         }
         let parent = value.parent(ast);
         let pattern = match parent.kind(ast) {
             SyntaxKind::VariableDeclaration if parent.initializer(ast) == value => parent.name(ast),
+            // (A parameter's of no annotation, whose type is its default's;
+            // an annotated one's default flows into its annotation.)
+            SyntaxKind::Parameter
+                if parent.initializer(ast) == value && present(parent.type_(ast)).is_none() =>
+            {
+                parent.name(ast)
+            }
             SyntaxKind::BinaryExpression
                 if parent.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
                     && parent.right(ast) == value =>
@@ -908,9 +1452,10 @@ impl<'l> Lowerer<'l, '_> {
         .then_some(pattern)
     }
 
-    /// The names the object pattern `pattern` reads, each once; `None`
-    /// where it has a rest or a name that is no identifier, string or
-    /// number literal.
+    /// The names the object pattern `pattern` reads, each once, but its
+    /// rest's (which reads what is left of the value it is viewed as);
+    /// `None` where it has a name that is no identifier, string or number
+    /// literal.
     fn pattern_names(&self, pattern: Node) -> Option<Vec<String>> {
         let ast = self.ast;
         let elements = match pattern.kind(ast) {
@@ -920,12 +1465,14 @@ impl<'l> Lowerer<'l, '_> {
         let mut names = Vec::new();
         for element in elements.iter() {
             let name = match element.kind(ast) {
-                SyntaxKind::BindingElement if !element.dot_dot_dot_token(ast).is_some() => {
-                    match present(element.property_name(ast)) {
-                        Some(property) => property,
-                        None => element.name(ast),
-                    }
+                SyntaxKind::BindingElement if element.dot_dot_dot_token(ast).is_some() => {
+                    continue;
                 }
+                SyntaxKind::SpreadAssignment => continue,
+                SyntaxKind::BindingElement => match present(element.property_name(ast)) {
+                    Some(property) => property,
+                    None => element.name(ast),
+                },
                 SyntaxKind::ShorthandPropertyAssignment | SyntaxKind::PropertyAssignment => {
                     element.name(ast)
                 }
@@ -1018,14 +1565,18 @@ impl<'l> Lowerer<'l, '_> {
             .map(|(part, _)| part.clone())
     }
 
-    /// `node` with the parentheses and `!`s around it, the outermost: the
-    /// expression a member access takes as its receiver.
+    /// `node` with the parentheses, `!`s and `satisfies` around it, the
+    /// outermost: the expression a member access takes as its receiver (a
+    /// `satisfies` is its operand, `expressions`' `transparent_operand`,
+    /// I-450).
     fn out_of_parentheses_and_assertions(&self, node: Node) -> Node {
         let ast = self.ast;
         let mut receiver = node;
         while matches!(
             receiver.parent(ast).kind(ast),
-            SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
+            SyntaxKind::ParenthesizedExpression
+                | SyntaxKind::NonNullExpression
+                | SyntaxKind::SatisfiesExpression
         ) {
             receiver = receiver.parent(ast);
         }

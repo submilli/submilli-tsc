@@ -6415,58 +6415,48 @@ INT-030.
   pin's hidden error shown, as `bind_packing`'s rest refusal notes it.
 - Owner: PRF-002 (row `suppression-directives`).
 
-## I-448 — Members, keys and patterns of a `this` in a branch no value reaches that no one class reads, and a `delete` of a subclass's method or accessor
+## I-471 — A value of a `this` in a branch no value reaches whose place no candidate's type fits
 
-- Programs (found by INT-086, 2026-11-28; the base refuses them too, two
-  with an internal failure): `class Other { a = 1; } class Third { a = "x";
-  t = 2; } class C { m(): unknown { if (this instanceof Other) { if (this
-  instanceof Third) { return this.a; } } return "no"; } }` (a member two
-  classes declare at types whose intersection, `never`, neither holds);
-  `this[k]` there of a `k: "a" | "t"`; `const { j, k } = this` of `this &
-  Other` (`j` the class's, `k` `Other`'s), and a pattern with a rest; and
-  `delete this.z` of a `this is { z?: number }` guard where a subclass `D`
-  declares `z()` or `get z()`; and a value of a `this` narrowed to several
-  classes, `take(this)` of a `take(o: Other)`, `const o: Other = this`,
-  `(this satisfies Other).a` (INT-086's review, round 1: the base lowered
-  the first two as the bare instance where an `Other` is, and failed
-  internally on the third).
-  Also (INT-086's reviews, round 2): `class Other { f(a: number): number }`
-  and `class Third { f(a: string): number }` with `this.f(3)` of `this &
-  Other & Third` (the base read it as an own property through the object
-  view and ran it; refused since INT-086, neither signature holding the
-  access's intersection); `class Other { x: number | string } class Third {
-  x: number }` with `const n: number = this.x` (viewed as `Third`, then
-  refused as "the member `this.x` of an instance of a class", no owner);
-  and forms that test any object of a `this` of several classes, `"a" in
-  this`, `typeof this === "object"`, `(this as object) instanceof X`
-  (refused as a value of no class's place; `instanceof`'s operand lowers);
-  a value whose place the intersection fits and no one class does,
-  `both(this)` of a `both(o: { a: number; c: number })` under `this
-  instanceof Other` (refused; the base passed an `Other`, which has no
-  `c`); and, under a cast, `{ k: this as C }` keeps the cast route's tree of
-  the part (`Narrowed` to `Other` cast to `C`, the base's, a branch never
-  run; INT-086's behavior fix check).
-- TypeScript: accepts them. JavaScript: the branches are never taken; the
-  `delete` removes no own property (the prototype's member stays) and
-  gives `true`.
+- Programs (found by INT-090, 2026-11-29; the base refuses them too):
+  with `class Other { a = 1; } class Third { a = "x"; t = 2; }` and `this`
+  narrowed to both in a branch no value reaches, `const b: boolean =
+  this.a` (TypeScript's `never`, which a place of any type takes, where
+  neither part's `a` fits); `const n: number = this[k]` of a `k: "a" |
+  "t"` (TypeScript's `number`, the part's read `string | number`); a pattern
+  of a name the class and a part declare at two types (`never`); `this[k]`
+  of a `k: "a" | "c"` whose names the class (`c`) and a part (`a`) declare
+  apart (INT-090's behavior review, round 1); a member several parts
+  declare at two types, or a key's union read, as an operator's operand
+  (`this.a + 1`, `this.a < 3`, `this.a === 1`, `switch (this.a)`, `this[k] *
+  2`), as an element or a property of a literal, as an argument of a
+  function of type parameters (`Math.max(this[k], 1)`), or with no place
+  (`const v = this.a`, `const v = this[k]`), where TypeScript relates the
+  operand at `never` or `number` and the part's read is another type
+  (INT-090's reviews, round 2); a value of two parts with no place, `const
+  u = this` (or `this satisfies Other`); and, in a program with errors, a
+  pattern of a name TypeScript does not find (`const { j, zz } = this`,
+  TS2339) or a key's read into a place of another type (TS2322), whose
+  refusal stands beside the checker's error; `take(this)`
+  of a `take(y: Y)` of a class `Y` that is no candidate but whose
+  structure the intersection has; `(this as X & { q: number }).q`.
+- TypeScript: accepts them. JavaScript: the branch is never taken.
 - Ours: STC0025 "the member `this.a` of `this` narrowed in a branch no
   value reaches, which neither its class nor one class it is narrowed to
   has at the access's type", "… by a key that names no one member", "a
   pattern of `this` narrowed in a branch no value reaches, whose names no
   one class has", "`this` narrowed in a branch no value reaches, read as a
-  value where no one class it may be an instance of is taken", "the
-  `delete` of `this.z` of
-  `this` narrowed, which the class `D` declares as a method or an
-  accessor": INT-086 (D-511, D-512) views
-  each use of such a `this` as one class's instance (`receivers`'
-  `note_unreached_this`) and removes an optional property alone.
-- Fix: a view of the intersection's parts for each name a pattern reads
-  (or a key names), a value viewed as the part its place takes (the
-  checker's parameter or declared type), and the `delete`'s branch of such
-  a subclass `true`
-  where the instance has no own property of the name (an own property a
-  write gave it, CD-022 (2), removed).
-- Owner: INT-090 (D-517; INT-076 before) (the forms left of the full lowering).
+  value where no one class it may be an instance of is taken": INT-090
+  (D-539) views each use as one candidate whose type the place takes, and
+  checks a value of no candidate's against an object place only
+  (`UnreachedThis::Checked`): a member's read has no checked form, and a
+  class's cast no test the back end makes (row `cast-targets`).
+- Fix: a checked cast of the member's read, or of the value, to the
+  place's type, after the view whose test stops any value, as
+  `UnreachedThis::Checked` does for an object place; of an operand, the
+  part whose type the operator takes against the other operand by
+  TypeScript's criterion (`checkBinaryLikeExpression`'s comparability); a
+  refusal an error covers left out (INT-026).
+- Owner: INT-093 (D-539, the unreached `this` left of the full lowering).
 
 ## I-449 — A generic class's member or value TypeScript types by `any` type arguments, of a `this` in a branch no value reaches, is refused where its place takes the `any`
 
@@ -6495,39 +6485,7 @@ INT-030.
   refused each as "the type `this & Box<any>`".
 - Fix: the member viewed at the type its place takes (a parameter's, a
   declared type's), or the call's signature at the view.
-- Owner: INT-090 (D-517; INT-076 before) (the forms left of the full lowering).
-
-## I-450 — A `this` narrowed by two guards to parts of no class, in a pattern or under `satisfies`, fails internally
-
-- Programs (found by INT-086's rust review, round 2; the base gives the
-  same): `class C { a = 1; m(): number { if ("y" in this && "q" in this) {
-  let a = 0; ({ a } = this); return a; } return 3; } }`; `const { a, y } =
-  this` there; `if ("y" in this && isI(this)) { const { a } = this; … }` of
-  an `isI(x: object): x is I`; and `(this satisfies C).a` there.
-- TypeScript: accepts them. JavaScript: `3` (the guards are false).
-- Ours: an internal failure, "the typed AST is invalid: a cast that is no
-  view of a held receiver" ("… no view through a bound" under
-  `satisfies`): the pattern reads the checker's intersection (`this &
-  Record<"y", unknown> & Record<"q", unknown>`), which the tree writes as no
-  class's instance, as INT-086 (D-512) views such a `this` as the instance
-  where it receives its class's own member alone
-  (`own_member_receiver_view`).
-- Fix: the pattern's names read off the instance where each is its
-  member, the others off the object parts' view (`Reading::Own`), and the
-  operand of `satisfies` as its receiver's.
-- Owner: INT-090 (D-517; INT-076 before) (the forms left of the full lowering).
-
-## I-451 — A field typed by its class's `this` read through `?.` fails internally
-
-- Program (found by INT-086's rust review, round 2; the base gives the
-  same): `class C { v = 1; p: this | undefined = undefined; m(): number {
-  return this.p?.v ?? 3; } }`, `new C().m()`.
-- TypeScript: accepts it. JavaScript: `3`.
-- Ours: an internal failure, "the typed AST is invalid: a cast that is no
-  view through a bound" (I-341, closed by INT-064, covered `this & {…}`).
-- Fix: the optional chain's view of `this | undefined` at the class's
-  instance, as `classes` reads a `this`-typed member elsewhere.
-- Owner: INT-090 (D-517; INT-076 before) (the forms left of the full lowering).
+- Owner: INT-093 (D-538; INT-090 before, D-517; INT-076 before) (the forms left of the full lowering).
 
 ## I-453 — A plain call of a member a union's objects hold by name as a generic method is refused
 

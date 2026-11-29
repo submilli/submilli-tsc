@@ -439,6 +439,17 @@ impl Lowerer<'_, '_> {
                 ty = without_undefined(param.slot.clone());
             }
         }
+        // A narrowed `this` as the default is read as the instance it is
+        // narrowed to, as a declaration's pattern reads it (`patterns`).
+        // (Only of a parameter of no annotation, whose type is its
+        // default's: an annotated one takes other values, review round 3.)
+        if let Form::Defaulted(initializer) = param.form
+            && present(param.node.type_(self.ast)).is_none()
+            && let Some(part) = self.narrowed_this_part(initializer)
+        {
+            checked = part;
+            ty = self.lower_type_at(part, initializer)?;
+        }
         let held = super::patterns::Held {
             name: param.name.clone(),
             slot: param.slot.clone(),
@@ -447,6 +458,11 @@ impl Lowerer<'_, '_> {
             global: None,
             scope: self.current_scope(),
         };
+        if let Form::Defaulted(initializer) = param.form
+            && present(param.node.type_(self.ast)).is_none()
+        {
+            self.note_unreached_held(initializer, &held);
+        }
         let mut into = super::patterns::Declared::Locals {
             kind: submilli_front_end::typed_ast::GlobalKind::Let,
             statements,

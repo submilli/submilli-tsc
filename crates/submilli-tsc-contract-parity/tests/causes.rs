@@ -86,6 +86,7 @@ const NAMED: &[(&str, &[&str])] = &[
             "547_non_null_write_targets.ts",
             "554_optional_chain_fields.ts",
             "741_narrowed_this_writes.ts",
+            "786_narrowed_this_delete_prototype_members.ts",
         ],
     ),
     ("array-invariance", &["121_generic_operators.ts"]),
@@ -150,6 +151,8 @@ const NAMED: &[(&str, &[&str])] = &[
             "747_union_member_property_calls.ts",
             "763_narrowed_this_delete.ts",
             "765_narrowed_this_literal_keys.ts",
+            "786_narrowed_this_delete_prototype_members.ts",
+            "787_this_narrowed_to_parts_patterns.ts",
         ],
     ),
     // (Its read after `delete o["a"]` is converted by `String(…)`, which

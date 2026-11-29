@@ -334,18 +334,28 @@ impl<'l> Lowerer<'l, '_> {
 
     /// `t`, an application of an alias to `arguments`, with each argument
     /// that is the `this` type of a class of the script (which lowers to
-    /// the class's instance, `types`' `class_of_this_type`) instantiated as
-    /// that instance; `None` where no argument is one, or the application
-    /// is still deferred.
+    /// the class's instance, `types`' `class_of_this_type`), or an
+    /// intersection with one (`Omit<this & Other, "k">`, the rest of a
+    /// narrowed `this`'s pattern, I-448), instantiated as that instance;
+    /// `None` where no argument is or holds one, or the application is
+    /// still deferred.
     fn at_class_instances(&mut self, t: TypeId, arguments: &[TypeId]) -> Option<TypeId> {
         let mut sources = Vec::new();
         let mut targets = Vec::new();
         for argument in arguments {
-            if let Some(class) = self.class_of_this_type(*argument)
-                && !sources.contains(argument)
-            {
-                sources.push(*argument);
-                targets.push(class);
+            let parts = match &self.checker.ty(*argument).data {
+                TypeData::Intersection(intersection) => {
+                    intersection.union_or_intersection.types.to_vec()
+                }
+                _ => vec![*argument],
+            };
+            for part in parts {
+                if let Some(class) = self.class_of_this_type(part)
+                    && !sources.contains(&part)
+                {
+                    sources.push(part);
+                    targets.push(class);
+                }
             }
         }
         if sources.is_empty() {

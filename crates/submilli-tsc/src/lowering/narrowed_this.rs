@@ -570,16 +570,25 @@ impl<'l> Lowerer<'l, '_> {
     }
 }
 
-/// The `this` the receiver `left` is, in parentheses or as the right
-/// operand of commas (`(log += "x", this).z`, I-380), whose left operands
-/// the held receiver evaluates first, as JavaScript does; `None` for any
-/// other receiver. Down the source, one step per parenthesis or comma.
+/// The `this` the receiver `left` is, in parentheses, under `satisfies` or
+/// `!` (I-450) or as the right operand of commas (`(log += "x", this).z`,
+/// I-380), whose left operands the held receiver evaluates first, as
+/// JavaScript does; `None` for any other receiver. A pattern's value too
+/// (`patterns`, `assignment_patterns`, `receivers`' `narrowed_this_part`,
+/// as its `pattern_of_value` finds the pattern of a `this`). Down the
+/// source, one step per parenthesis, `satisfies`, `!` or comma.
 pub(super) fn this_through_commas(ast: &crate::ast::Ast, left: Node) -> Option<Node> {
     let mut at = left;
     loop {
         match at.kind(ast) {
             SyntaxKind::ThisKeyword => return Some(at),
-            SyntaxKind::ParenthesizedExpression => at = at.expression(ast),
+            // (A `satisfies` is its operand, `expressions`'
+            // `transparent_operand`, I-450.)
+            SyntaxKind::ParenthesizedExpression
+            | SyntaxKind::SatisfiesExpression
+            | SyntaxKind::NonNullExpression => {
+                at = at.expression(ast);
+            }
             SyntaxKind::BinaryExpression
                 if at.operator_token(ast).kind(ast) == SyntaxKind::CommaToken =>
             {

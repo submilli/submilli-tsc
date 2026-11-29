@@ -153,7 +153,7 @@ fn a_delete_of_a_narrowed_this_s_member_removes_it_by_the_value_s_class() {
 }
 
 #[test]
-fn a_delete_of_a_member_a_subclass_declares_otherwise_is_refused_by_its_construct() {
+fn a_delete_of_a_member_a_subclass_declares_otherwise_is_decided_by_its_kind() {
     // A required field: JavaScript would remove the property a `D`'s type
     // claims it holds, a write of what its declaration does not hold (row
     // `narrowed-this-member-write`, `Proposed`).
@@ -177,28 +177,21 @@ fn a_delete_of_a_member_a_subclass_declares_otherwise_is_refused_by_its_construc
             "the `delete` of `this[key(\"z\")]` of `this` narrowed, which the class `D` declares required"
         )
     );
-    // A method or an accessor, whose prototype's member JavaScript keeps:
-    // no form yet (I-448). (A method's read as a value is EXT-001's.)
+    // A method or an accessor, whose prototype's member JavaScript keeps,
+    // removes the own property alone, as the rest do (INT-090,
+    // `lowering_unreached_this_forms`).
     for member in [
         "z(): number {\n    return 1;\n  }",
         "get z(): number {\n    return 1;\n  }",
     ] {
-        let source = DELETE.replace("z?: number = 4;", member);
-        let deletes: Vec<String> = located(&source)
-            .into_iter()
-            .filter(|(text, _, _)| text.starts_with("delete"))
-            .map(|(_, message, _)| message)
-            .collect();
+        // (A method's read as a value is EXT-001's.)
+        let source = DELETE
+            .replace("z?: number = 4;", member)
+            .replace("return String(this.z);", "return \"gone\";");
+        let typed_ast = lowered(&source);
         assert_eq!(
-            deletes,
-            [
-                not_lowered(
-                    "the `delete` of `this.z` of `this` narrowed, which the class `D` declares as a method or an accessor"
-                ),
-                not_lowered(
-                    "the `delete` of `this[key(\"z\")]` of `this` narrowed, which the class `D` declares as a method or an accessor"
-                )
-            ],
+            deleted_on(&typed_ast, "z"),
+            ["object", "object"],
             "{source}"
         );
     }
@@ -257,11 +250,21 @@ fn members_of_a_this_narrowed_twice_read_the_class_that_has_each() {
 
 #[test]
 fn an_unreached_this_no_one_class_reads_is_refused_by_its_construct() {
-    // A member two classes declare at types whose intersection neither
-    // holds (`number & string`), a key that names no one member, a value of
-    // several classes, a pattern of names of two classes.
+    // Since INT-090 (D-539) a member two classes declare at types whose
+    // intersection neither holds, a key of several names, a pattern of
+    // names of two classes (with a rest) and `satisfies` lower
+    // (`lowering_unreached_this_forms`); left, a place no candidate's type
+    // fits (I-471).
     let both = TWICE.replace("t = 2;", "t = 2;\n  a = \"x\";");
-    let found = located(&both);
+    lowered(&both.replace(
+        "return this.a + this.t + this.c + this[\"t\"];",
+        "return String(this.a) + this.t + this.c + this[\"t\"];",
+    ));
+    let refused = both.replace(
+        "return this.a + this.t + this.c + this[\"t\"];",
+        "const b: boolean = this.a;\n        return b;",
+    );
+    let found = located(&refused);
     assert!(
         found.iter().any(|(text, message, _)| text == "this.a"
             && *message
@@ -270,27 +273,10 @@ fn an_unreached_this_no_one_class_reads_is_refused_by_its_construct() {
                 )),
         "{found:#?}"
     );
-    let keyed = TWICE
-        .replace("m(): unknown {", "m(k: \"a\" | \"t\"): unknown {")
-        .replace("this[\"t\"]", "Number(this[k])");
-    let found = located(&keyed);
-    assert_eq!(
-        found
-            .iter()
-            .map(|(text, message, _)| (text.as_str(), message.clone()))
-            .collect::<Vec<_>>(),
-        [(
-            "this[k]",
-            not_lowered(
-                "the member `this[k]` of `this` narrowed in a branch no value reaches, by a key that names no one member"
-            )
-        )]
-    );
     // A value of several classes: where its place takes one class's
     // instance (the checker's contextual type), that class's view; where it
     // takes another type, the first candidate assignable to it (the
-    // instance for `object`); under `satisfies` (whose own record the use
-    // reads), refused (an internal failure at the base, review round 1);
+    // instance for `object`); under `satisfies`, the asserted type's;
     // `instanceof`'s operand tests any object: lowered.
     let take = "function take(o: Other): number {\n  return o.a;\n}\nfunction any(o: object): number {\n  return 0;\n}\n";
     let typed_ast =
@@ -306,62 +292,26 @@ fn an_unreached_this_no_one_class_reads_is_refused_by_its_construct() {
     // (`object` takes the instance as it is: no view of either part; the
     // inner test's operand and the outer `this.a`, `Other`.)
     assert_eq!(this_narrowed_to(&typed_ast).len(), 2);
-    {
-        let body = "(this satisfies Other).a";
-        let value = TWICE.replace("this.a + this.t + this.c + this[\"t\"]", body) + take;
-        let found = located(&value);
-        assert_eq!(
-            found
-                .iter()
-                .map(|(text, message, _)| (text.as_str(), message.clone()))
-                .collect::<Vec<_>>(),
-            [(
-                "this",
-                not_lowered(
-                    "`this` narrowed in a branch no value reaches, read as a value where no one class it may be an instance of is taken"
-                )
-            )],
-            "{body}"
-        );
-    }
+    lowered(
+        &(TWICE.replace(
+            "this.a + this.t + this.c + this[\"t\"]",
+            "(this satisfies Other).a",
+        ) + take),
+    );
     lowered(&TWICE.replace(
         "this.a + this.t + this.c + this[\"t\"]",
         "this instanceof Error ? 1 : 0",
     ));
-    let pattern = "class Other {\n  k = 1;\n}\nclass C {\n  j = 5;\n  t(): number {\n    if (this instanceof Other) {\n      const { j, k } = this;\n      return j + k;\n    }\n    return 7;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n";
+    // A computed name of a pattern names no one name: refused.
+    let pattern = "class Other {\n  k = 1;\n}\nclass C {\n  j = 5;\n  t(): number {\n    if (this instanceof Other) {\n      const { [\"k\"]: k } = this;\n      return k;\n    }\n    return 7;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n";
     let found = located(pattern);
+    assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(
-        found
-            .iter()
-            .map(|(text, message, _)| (text.as_str(), message.clone()))
-            .collect::<Vec<_>>(),
-        [(
-            "this",
-            not_lowered(
-                "a pattern of `this` narrowed in a branch no value reaches, whose names no one class has"
-            )
-        )]
+        found[0].1,
+        not_lowered(
+            "a pattern of `this` narrowed in a branch no value reaches, whose names no one class has"
+        )
     );
-    // A rest reads every name, and a computed name no one name: no one
-    // class's.
-    for other in [
-        pattern
-            .replace("{ j, k }", "{ j, ...k }")
-            .replace("j + k", "j + k.k"),
-        pattern
-            .replace("{ j, k }", "{ [\"k\"]: k }")
-            .replace("j + k", "k"),
-    ] {
-        let found = located(&other);
-        assert_eq!(found.len(), 1, "{found:#?}");
-        assert_eq!(
-            found[0].1,
-            not_lowered(
-                "a pattern of `this` narrowed in a branch no value reaches, whose names no one class has"
-            ),
-            "{other}"
-        );
-    }
 }
 
 #[test]
@@ -503,21 +453,10 @@ fn an_unreached_this_s_value_is_the_class_its_place_takes() {
     // (`take(this)` and `const y = this`, the part.)
     assert_eq!(names, ["Other", "Other"]);
     // A place the intersection fits and no one class does (`{ a; c }`):
-    // refused by its construct.
-    let found = located(
+    // the part checked as the place's type (INT-090, D-539,
+    // `lowering_unreached_this_forms`).
+    lowered(
         "class Other {\n  a = 1;\n}\nfunction both(o: { a: number; c: number }): number {\n  return o.a + o.c;\n}\nclass C {\n  c = 3;\n  m(): number {\n    if (this instanceof Other) {\n      return both(this);\n    }\n    return 0;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
-    );
-    assert_eq!(
-        found
-            .iter()
-            .map(|(text, message, _)| (text.as_str(), message.clone()))
-            .collect::<Vec<_>>(),
-        [(
-            "this",
-            not_lowered(
-                "`this` narrowed in a branch no value reaches, read as a value where no one class it may be an instance of is taken"
-            )
-        )]
     );
 }
 

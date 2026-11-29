@@ -15969,3 +15969,188 @@ fn a_held_receiver_of_a_type_parameters_value_is_an_instance_of_its_bounds_class
         unproven
     );
 }
+
+/// A value of a `this` in a branch no value reaches that only the
+/// intersection's place takes (I-448, INT-090): `this` viewed as `Other`,
+/// then checked as the place's object type.
+const UNREACHED_CHECKED: &str = "class Other {\n  a = 1;\n}\nfunction both(o: { a: number; c: number }): number {\n  return o.a + o.c;\n}\nclass Base {\n  b = 1;\n}\nclass C extends Base {\n  c = 3;\n  m(): number {\n    if (this instanceof Other) {\n      return both(this);\n    }\n    return 0;\n  }\n}\nclass Sub extends C {\n  s = 1;\n}";
+
+#[test]
+fn a_checked_view_of_an_unreached_this_is_held_to_its_form() {
+    // Listed (`Externals::unreached_casts`), of its check, at its type, of a
+    // view of `this` as an instance of a class its class neither is nor
+    // extends nor is extended by.
+    let (typed_ast, externals) = lowered_tree(UNREACHED_CHECKED);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    assert_eq!(externals.unreached_casts.len(), 1);
+    let cast = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(&e.kind, TypedExprKind::Cast { check: Some(_), .. })
+        })[0]
+    };
+    let message = "a checked cast that is no view of `this` in a branch no value reaches";
+    assert_eq!(
+        defect_after(UNREACHED_CHECKED, |t| {
+            let cast = cast(t);
+            if let TypedExprKind::Cast { check, .. } = &mut t.try_expr_mut(cast).unwrap().kind {
+                *check = None;
+            }
+        }),
+        message
+    );
+    assert_eq!(
+        defect_after(UNREACHED_CHECKED, |t| {
+            let cast = cast(t);
+            if let TypedExprKind::Cast { check, .. } = &mut t.try_expr_mut(cast).unwrap().kind {
+                *check = Some(Box::new(Type::Number));
+            }
+        }),
+        message
+    );
+    assert_eq!(
+        defect_after(UNREACHED_CHECKED, |t| {
+            let cast = cast(t);
+            t.try_expr_mut(cast).unwrap().ty = Type::Number;
+        }),
+        message
+    );
+    // A view of `this` as its own class (no branch no value reaches) is
+    // none.
+    assert_eq!(
+        defect_after(UNREACHED_CHECKED, |t| {
+            let cast = cast(t);
+            let TypedExprKind::Cast { value, .. } = t.try_expr(cast).unwrap().kind else {
+                panic!("a cast");
+            };
+            let TypedExprKind::Narrowed { source, .. } = t.try_expr(value).unwrap().kind else {
+                panic!("a view");
+            };
+            let own = t.try_expr(source).unwrap().ty.clone();
+            t.try_expr_mut(value).unwrap().ty = own;
+        }),
+        message
+    );
+    // Nor is a view as a class its class extends or one that extends it.
+    for other in ["Base", "Sub"] {
+        assert_eq!(
+            defect_after(UNREACHED_CHECKED, |t| {
+                let cast = cast(t);
+                let TypedExprKind::Cast { value, .. } = t.try_expr(cast).unwrap().kind else {
+                    panic!("a cast");
+                };
+                let Type::ClassRef { package, args, .. } = t.try_expr(value).unwrap().ty.clone()
+                else {
+                    panic!("a class's view");
+                };
+                t.try_expr_mut(value).unwrap().ty = Type::ClassRef {
+                    mangled: name(other),
+                    package,
+                    name: other.to_string(),
+                    args,
+                };
+            }),
+            message,
+            "{other}"
+        );
+    }
+    // Nor is `this` itself, unviewed.
+    assert_eq!(
+        defect_after(UNREACHED_CHECKED, |t| {
+            let cast = cast(t);
+            let TypedExprKind::Cast { value, .. } = t.try_expr(cast).unwrap().kind else {
+                panic!("a cast");
+            };
+            let TypedExprKind::Narrowed { source, .. } = t.try_expr(value).unwrap().kind else {
+                panic!("a view");
+            };
+            let own = t.try_expr(source).unwrap().clone();
+            *t.try_expr_mut(value).unwrap() = own;
+            t.try_expr_mut(value).unwrap().ty = Type::Object {
+                fields: Default::default(),
+                index: None,
+                more_indexes: Vec::new(),
+            };
+        }),
+        message
+    );
+    // Nor is the read of a local.
+    assert_eq!(
+        defect_after(UNREACHED_CHECKED, |t| {
+            let cast = cast(t);
+            let TypedExprKind::Cast { value, .. } = t.try_expr(cast).unwrap().kind else {
+                panic!("a cast");
+            };
+            let TypedExprKind::Narrowed { source, .. } = t.try_expr(value).unwrap().kind else {
+                panic!("a view");
+            };
+            t.try_expr_mut(source).unwrap().kind = TypedExprKind::LocalRef {
+                ident: Ident {
+                    name: "c".to_string(),
+                    span: Span::at(FileId(0)),
+                },
+                boxed: false,
+            };
+        }),
+        message
+    );
+    // Unlisted, the same cast is no form the lowering makes.
+    let (typed_ast, mut externals) = lowered_tree(UNREACHED_CHECKED);
+    externals.unreached_casts.clear();
+    assert_ne!(defect_with(&typed_ast, &externals), "valid");
+}
+
+#[test]
+fn a_class_refined_by_parts_of_no_class_is_one_class_part() {
+    // `refined_class` (I-450): a `Refined` class, or an intersection of one
+    // class part beside parts of no class; no other type.
+    let class = |text: &str| Type::ClassRef {
+        mangled: name(text),
+        package: submilli_front_end::Package("main".to_string()),
+        name: text.to_string(),
+        args: Vec::new(),
+    };
+    let object = |field: &str| Type::Object {
+        fields: [(
+            field.to_string(),
+            submilli_front_end::ObjectField {
+                ty: Type::Unknown,
+                optional: false,
+                readonly: false,
+                method: false,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let refined = |ty: &Type| super::generic_classes::refined_class(ty).cloned();
+    assert_eq!(
+        refined(&Type::Refined {
+            original: Box::new(class("C")),
+            ty: Box::new(object("y")),
+        }),
+        Some(name("C"))
+    );
+    assert_eq!(
+        refined(&Type::Intersection(vec![
+            class("C"),
+            object("y"),
+            object("q")
+        ])),
+        Some(name("C"))
+    );
+    assert_eq!(
+        refined(&Type::Intersection(vec![
+            class("C"),
+            class("D"),
+            object("q")
+        ])),
+        None
+    );
+    assert_eq!(
+        refined(&Type::Intersection(vec![object("y"), object("q")])),
+        None
+    );
+    assert_eq!(refined(&class("C")), None);
+}

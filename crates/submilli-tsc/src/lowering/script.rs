@@ -390,6 +390,19 @@ pub(super) struct Lowerer<'l, 'a> {
     /// the narrowing it is viewed as, which [`Self::expression_facts`]
     /// gives it (`note_unreached_this`).
     pub(super) unreached_this: FxHashMap<Node, super::receivers::UnreachedThis>,
+    /// The member accesses whose receiver is such a `this`, viewed as a part
+    /// that declares the member where TypeScript's record is of no one part
+    /// (several parts declare it, I-448), by the access's node: the part's
+    /// member, and its type where TypeScript's is no type of it, which
+    /// [`Self::expression_facts`] gives the access (`note_unreached_this`).
+    pub(super) unreached_members: FxHashMap<Node, super::receivers::ViewedMember>,
+    /// Such `this`s whose pattern's names no one candidate has, read as the
+    /// instance and each name off its own (`receivers`'
+    /// `unreached_pattern_candidates`, I-448).
+    pub(super) unreached_pattern_values: FxHashSet<Node>,
+    /// The temporaries that hold such a value, by name: the candidates each
+    /// name is read off (`patterns`' `unreached_pattern_view`).
+    pub(super) unreached_held: FxHashMap<String, super::patterns::UnreachedHeld>,
     /// The sound reads TypeScript typed `any` while their variable's type
     /// was circular, and the nodes their value goes through, by node: the
     /// type TypeScript gives each at the variable's resolved type, which
@@ -860,6 +873,9 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             in_constructor: false,
             class_this_types: FxHashMap::default(),
             unreached_this: FxHashMap::default(),
+            unreached_members: FxHashMap::default(),
+            unreached_pattern_values: FxHashSet::default(),
+            unreached_held: FxHashMap::default(),
             circular_reads: FxHashMap::default(),
             written_static_methods: None,
             script_subclasses: FxHashMap::default(),
@@ -2231,6 +2247,19 @@ impl Lowerer<'_, '_> {
         // viewed as (`receivers`, I-431).
         if let Some(viewed) = self.unreached_this.get(&node) {
             facts.ty = viewed.ty();
+        }
+        // So is a member of it that several parts declare: the part's
+        // (I-448).
+        if let Some(member) = self.unreached_members.get(&node) {
+            if let Some(symbol) = member.symbol {
+                facts.symbol = Some(symbol);
+            }
+            if let Some(ty) = member.ty {
+                facts.ty = ty;
+                if facts.declared.is_some() {
+                    facts.declared = Some(ty);
+                }
+            }
         }
         if let Some(class) = facts
             .declared

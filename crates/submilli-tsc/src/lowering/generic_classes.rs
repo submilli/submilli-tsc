@@ -524,9 +524,11 @@ impl Lowerer<'_, '_> {
 
     /// The read by a pattern of the field `ident` of the value `held` (at
     /// `at`), where the tree types it as a class's instance refined by an
-    /// object type (a value of `this & { extra?: number }`, I-341) and the
-    /// class declares the field or inherits it: the field by name of the
-    /// value as it is (`FieldAccess`, the receiver two levels below the
+    /// object type (a value of `this & { extra?: number }`, I-341), or by
+    /// several parts of no class (`this & Record<"y", unknown> &
+    /// Record<"q", unknown>` of two `in` guards, I-450; [`refined_class`]),
+    /// and the class declares the field or inherits it: the field by name
+    /// of the value as it is (`FieldAccess`, the receiver two levels below the
     /// current one), at the checker's type of the property, as its read
     /// by name (`classes`' `view_class_receiver` reads the refined
     /// instance as it is). `None` for any other value or field (the
@@ -537,10 +539,7 @@ impl Lowerer<'_, '_> {
         held: &super::patterns::Held,
         ident: &submilli_front_end::Ident,
     ) -> Step<Option<super::patterns::Read>> {
-        let Type::Refined { original, .. } = super::elements::unlabeled(&held.ty) else {
-            return Ok(None);
-        };
-        let Type::ClassRef { mangled, .. } = original.peel() else {
+        let Some(mangled) = refined_class(&held.ty) else {
             return Ok(None);
         };
         let mangled = mangled.clone();
@@ -573,5 +572,31 @@ impl Lowerer<'_, '_> {
             ty,
             checked,
         }))
+    }
+}
+
+/// The class whose instance the tree's type `ty` refines by parts of no
+/// class: the original of a class's instance refined by an object type
+/// (`this & { extra?: number }`, I-341), or the one class part of an
+/// intersection whose other parts are no class's instance (`this &
+/// Record<"y", unknown> & Record<"q", unknown>` of two `in` guards, or `&
+/// I` of a guard of an interface, I-450). Its field is read by name off
+/// the value as it is, the lowering's (`refined_class_pattern_read`) and
+/// the validator's (`field_of`) criterion. `None` for any other type.
+pub(super) fn refined_class(ty: &Type) -> Option<&submilli_front_end::MangledName> {
+    match super::elements::unlabeled(ty) {
+        Type::Refined { original, .. } => match original.peel() {
+            Type::ClassRef { mangled, .. } => Some(mangled),
+            _ => None,
+        },
+        Type::Intersection(parts) => {
+            let mut classes = parts.iter().filter_map(|part| match part.peel() {
+                Type::ClassRef { mangled, .. } => Some(mangled),
+                _ => None,
+            });
+            let class = classes.next()?;
+            classes.next().is_none().then_some(class)
+        }
+        _ => None,
     }
 }

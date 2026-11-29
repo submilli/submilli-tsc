@@ -162,6 +162,13 @@ pub(super) struct Externals {
     /// `lower_cast_viewed_call`, I-340): the value of a `Cast` that the
     /// script's cast proves.
     pub(super) cast_calls: BTreeSet<ExprId>,
+    /// The views of a `this` in a branch no value reaches whose place only
+    /// the intersection of its class and the classes it is narrowed to
+    /// fits (`receivers`' `UnreachedThis::Checked`, I-448): each the view
+    /// of `this` as an instance of a class its class neither is nor
+    /// extends nor is extended by, whose test stops any value first, and
+    /// the value of a `Cast` to the place's type with its check.
+    pub(super) unreached_casts: BTreeSet<ExprId>,
     /// The tuples packed for a rest parameter of a union of which the
     /// arguments are of no one member, each viewed as the union
     /// (`spreads`' `view_packed`, I-250, D-479): the value of a `Cast`
@@ -2668,6 +2675,15 @@ impl<'t> Validator<'t> {
                     // not list.)
                     value_place = place;
                     self.packed_view_parents.insert(id, parent);
+                } else if self.externals.unreached_casts.contains(value) {
+                    if *target_ty != expression.ty
+                        || check.as_deref() != Some(target_ty)
+                        || !self.views_unreached_this(viewed)
+                    {
+                        return Err(invalid(
+                            "a checked cast that is no view of `this` in a branch no value reaches",
+                        ));
+                    }
                 } else if self.externals.casts.contains(&id) {
                     if *target_ty != expression.ty
                         || check.as_deref().is_some_and(|check| check != target_ty)
@@ -5000,6 +5016,28 @@ impl<'t> Validator<'t> {
         })
     }
 
+    /// Whether `viewed` is the view of `this` (`Narrowed` of `This`) as the
+    /// instance of a class that the class of `this` neither is nor extends
+    /// nor is extended by: a branch no value reaches, whose test of the
+    /// class stops any value first (`receivers`, I-448).
+    fn views_unreached_this(&self, viewed: &submilli_front_end::typed_ast::TypedExpr) -> bool {
+        let TypedExprKind::Narrowed { source, .. } = &viewed.kind else {
+            return false;
+        };
+        let Ok(source) = self.typed_ast.try_expr(*source) else {
+            return false;
+        };
+        let (
+            TypedExprKind::This,
+            Type::ClassRef { mangled: own, .. },
+            Type::ClassRef { mangled: part, .. },
+        ) = (&source.kind, &source.ty, &viewed.ty)
+        else {
+            return false;
+        };
+        own != part && !self.is_ancestor(own, part) && !self.is_ancestor(part, own)
+    }
+
     /// Whether `owner` is a class the class `class` extends, directly or
     /// through others: of the tree, or of the global scope past them (the
     /// chain the lowering noted, `externals.class_parents`).
@@ -6194,10 +6232,10 @@ impl<'t> Validator<'t> {
     fn field_of(&self, receiver: ExprId, name: &str) -> Result<(), CompilerFailure> {
         let receiver = self.typed_ast.try_expr(receiver).map_err(arena)?;
         // A class's instance refined by an object type (a value of `this &
-        // { extra?: number }`, I-341): a property of the class, or of the
+        // { extra?: number }`, I-341), or by several parts of no class
+        // (I-450, `refined_class`): a property of the class, or of the
         // refinement (below).
-        if let Type::Refined { original, .. } = unlabeled(&receiver.ty)
-            && let Type::ClassRef { mangled, .. } = original.peel()
+        if let Some(mangled) = super::generic_classes::refined_class(&receiver.ty)
             && self.class_declares(mangled, name)
         {
             return Ok(());

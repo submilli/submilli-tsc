@@ -836,6 +836,38 @@ fn nested_narrowed_this_key_read(k: usize) -> String {
     )
 }
 
+/// A value of a `this` in a branch no value reaches whose place only the
+/// intersection fits, below `k` additions: `this` viewed as the part, then
+/// checked as the place's type (INT-090, I-448).
+fn nested_unreached_checked_value(k: usize) -> String {
+    format!(
+        "// result: 9\nclass Other {{\n  a = 1;\n}}\nfunction both(o: {{ a: number; c: number }}): number {{\n  return o.a + o.c;\n}}\nclass C {{\n  c = 3;\n  m(): number {{\n    if (this instanceof Other) {{\n      return {}both(this){};\n    }}\n    return 9;\n  }}\n}}\nfunction main(): number {{\n  return new C().m();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// An assignment pattern of names of two candidates of a `this` in a
+/// branch no value reaches, below `k` additions: each name read off its
+/// own view of the held value (INT-090, I-448).
+fn nested_unreached_pattern(k: usize) -> String {
+    format!(
+        "// result: 5\nclass Other {{\n  k = 1;\n}}\nclass C {{\n  j = 2;\n  m(): number {{\n    if (this instanceof Other) {{\n      let j = 0;\n      let k = 0;\n      return {}(({{ j, k }} = this), j + k){};\n    }}\n    return 5;\n  }}\n}}\nfunction main(): number {{\n  return new C().m();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A member of a `this` in a branch no value reaches by a key of several
+/// names, below `k` additions: the part that has each (INT-090, I-448).
+fn nested_unreached_key_read(k: usize) -> String {
+    format!(
+        "// result: 5\nclass Other {{\n  a = 1;\n}}\nclass Third {{\n  a = 2;\n  t = 3;\n  s = \"x\";\n}}\nclass C {{\n  m(key: \"a\" | \"t\"): number {{\n    if (this instanceof Other && this instanceof Third) {{\n      return {}this[key]{};\n    }}\n    return 5;\n  }}\n}}\nfunction main(): number {{\n  return new C().m(\"t\");\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
 /// A limit: its name, a script of size `k`, the largest size within it, and
 /// what one size more gives.
 type Limit<'a> = (&'a str, fn(usize) -> String, usize, &'a str);
@@ -2695,7 +2727,7 @@ fn a_switch_is_within_the_contracts_height_and_runs_at_it() {
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 137] = [
+    let limits: [Limit<'_>; 140] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -3452,6 +3484,24 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             "typed height, a narrowed this's member by a key",
             nested_narrowed_this_key_read,
             1013,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a value of this checked as its place",
+            nested_unreached_checked_value,
+            1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a pattern of this read off two candidates",
+            nested_unreached_pattern,
+            1011,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a member of this by a key of several names",
+            nested_unreached_key_read,
+            1016,
             TYPED_HEIGHT,
         ),
         (

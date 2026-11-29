@@ -129,7 +129,7 @@ impl Lowerer<'_, '_> {
     /// list, each interface's declaration read once in each of its forms,
     /// so it is linear in the types it reaches; its answer is kept by the
     /// target, so a target cast again asks nothing.
-    fn untested_part(&mut self, ty: &Type) -> Option<Untested> {
+    pub(super) fn untested_part(&mut self, ty: &Type) -> Option<Untested> {
         if let Some(known) = self.untested_parts.get(ty) {
             return known.clone();
         }

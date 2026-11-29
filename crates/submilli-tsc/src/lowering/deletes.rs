@@ -33,9 +33,10 @@
 //! A member of a `this` narrowed to no subclass that its class does not
 //! declare (`delete this.z` after a `this is { z?: number }` guard, I-430)
 //! is removed from whatever object `this` is: `narrowed_this`'s dispatch,
-//! each branch a `DeleteField` (a subclass that declares it otherwise is
-//! refused: a required field by row `narrowed-this-member-write`, a method
-//! or an accessor with no form yet, I-448).
+//! each branch a `DeleteField` (a subclass that declares it as a required
+//! field is refused by row `narrowed-this-member-write`; one that declares
+//! it as a method or an accessor, which JavaScript keeps on the prototype,
+//! removes the own property alone, as the rest do, I-448).
 //!
 //! A key of a type parameter or of a union of names (`delete p[k]` of a
 //! `K extends "a"`, a `k: "a" | "b"`), for which TypeScript resolves no
@@ -142,8 +143,11 @@ impl Lowerer<'_, '_> {
     /// a subclass's instance that declares the member (where its
     /// declaration is an optional property too,
     /// [`Self::refuse_required_deleted`]), and
-    /// the rest's own property on the object view of it alone (`own_view`).
-    /// `None` for any other operand.
+    /// the rest's own property on the object view of it alone (`own_view`),
+    /// the instances of a subclass that declares it as a method or an
+    /// accessor among them: JavaScript keeps the prototype's member and
+    /// removes an own property a write gave the instance (CD-022 (2)), if
+    /// any, and gives `true` (I-448). `None` for any other operand.
     fn delete_narrowed_this(
         &mut self,
         node: Node,
@@ -166,9 +170,16 @@ impl Lowerer<'_, '_> {
         else {
             return Ok(None);
         };
-        for group in &groups {
-            self.refuse_required_deleted(node, operand, group, &name.name)?;
+        // A subclass that declares it as a method or an accessor holds it on
+        // its prototype, which the `delete` keeps: its instances remove
+        // their own property alone, as the rest's do (I-448).
+        let mut kept = Vec::with_capacity(groups.len());
+        for group in groups {
+            if !self.refuse_required_deleted(node, operand, &group, &name.name)? {
+                kept.push(group);
+            }
         }
+        let groups = kept;
         let ty = self.recorded_type(node)?;
         let site = super::dispatch::Site {
             node,
@@ -212,18 +223,19 @@ impl Lowerer<'_, '_> {
     /// `delete` removes what the subclass's type claims its instance
     /// holds, as a write of a value its declaration does not hold does
     /// (row `narrowed-this-member-write`, `Proposed`, PRF-005, a planned
-    /// refusal with the row in its note). A method or an accessor, whose
-    /// prototype's member JavaScript keeps (it removes an own property
-    /// alone): no form yet (I-448, owner INT-090).
+    /// refusal with the row in its note). Gives whether the group is of a
+    /// method or an accessor, whose prototype's member JavaScript keeps (it
+    /// removes an own property alone, I-448): the caller drops such a group,
+    /// its instances read as the rest's.
     fn refuse_required_deleted(
         &mut self,
         node: Node,
         operand: Node,
         group: &super::dispatch::Group<'_>,
         name: &str,
-    ) -> Step<()> {
+    ) -> Step<bool> {
         let (Some(class), Some(view)) = (group.class, group.types.first().copied()) else {
-            return Ok(());
+            return Ok(false);
         };
         let member = self.checker.get_property_of_type_exported(view, name);
         if member.is_nil() {
@@ -235,14 +247,10 @@ impl Lowerer<'_, '_> {
         if !flags.intersects(SymbolFlags::PROPERTY)
             || flags.intersects(SymbolFlags::GET_ACCESSOR | SymbolFlags::SET_ACCESSOR)
         {
-            let construct = format!(
-                "the `delete` of `{text}` of `this` narrowed, which the class `{}` declares as a method or an accessor",
-                class.name
-            );
-            return Err(self.refuse(node, &construct));
+            return Ok(true);
         }
         if flags.intersects(SymbolFlags::OPTIONAL) {
-            return Ok(());
+            return Ok(false);
         }
         let construct = format!(
             "the `delete` of `{text}` of `this` narrowed, which the class `{}` declares required",

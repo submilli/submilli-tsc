@@ -145,8 +145,25 @@ impl Lowerer<'_, '_> {
         };
         // A narrowed `this` is read as the subclass's instance it is
         // narrowed to (`receivers`), as a narrowed variable is.
-        let checked = self.narrowed_this_part(right).unwrap_or(checked);
-        self.hold(node, value, ty, checked, into)
+        let viewed = self.narrowed_this_part(right);
+        let checked = viewed.unwrap_or(checked);
+        // A `this` narrowed to what is no subclass (`"y" in this`, twice,
+        // I-450) is held at TypeScript's type of it, as a declaration's
+        // pattern holds it (`patterns`): its class's fields read off it by
+        // name, and the parts' (`generic_classes`' `refined_class`); one
+        // viewed (a subclass's, an unreached part's) at its view, under a
+        // `!` too (review round 2).
+        let ty = match super::narrowed_this::this_through_commas(ast, right) {
+            Some(operand)
+                if viewed.is_some() || self.this_narrowed_to_no_subclass(operand)?.is_some() =>
+            {
+                self.lower_type_at(checked, operand)?
+            }
+            _ => ty,
+        };
+        let held = self.hold(node, value, ty, checked, into)?;
+        self.note_unreached_held(right, &held);
+        Ok(held)
     }
 
     /// The statements of the pattern of the assignment `node` that take
