@@ -4663,6 +4663,155 @@ INT-030.
   cascades of it.
 - Owner: PRF-002 (row `any-ban`), which decides whether a refusal of the
   type `any` elsewhere is rooted in the rule's error.
+- So for a `this` narrowed to a generic class in a branch no value
+  reaches (`instanceof` gives `Other<any>`, INT-093, D-543): its use whose
+  place and type the tree has none of, a name TypeScript types `any`
+  (`const v = this.a`, `const { k } = this`, `const v = this`, `for
+  (const x of this.k)`), an array or an object literal of such values
+  (`[this.a]`, `{ p: this.a }`), an arrow's `any` result, an operator of an
+  `any` operand that is no operand read first (`1 + this.a`), and a
+  generic call's `any` type argument (`id(this.a)`): refused, "the type
+  `any`" (or `any[]`, `this & Other<any>`) or "… which TypeScript types by
+  `any` type arguments …"; beside an error at such an operator
+  (`1 + this.k`, TS2365) the refusal of the read's type stands too; and a
+  spread of such a member, `Math.max(...this.k)` (INT-093's behavior
+  review, round 1), refused "the type `any[]`"; and a read of `any`'s
+  member with no typed place, `const v = this.a.length` of an `a: T`
+  (round 2), refused "the member `this.a.length` of an object type"; of
+  a generic part whose class declares the member too, read through the
+  class's own-member route, a refusal of the type (`any`, `number[] &
+  any[]`) stands beside the checker's error (`size(this.a, 2)`, TS2554;
+  `const n: boolean = this.k`, TS2322; the base's; round 4).
+
+## I-473 — A pattern of an unreached `this` of a computed name, or of an array pattern's element, is refused
+
+- Programs (found by INT-093, 2026-11-29; the base refuses them too):
+  with `class Other { k = 1; }` and `this instanceof Other` in a method of
+  a class `C { j = 5 }`, `const { ["k"]: k } = this` and `const [{ k, j }]
+  = [this]`.
+- TypeScript: accepts them. JavaScript: the branch is never taken.
+- Ours: STC0025 "a pattern of `this` narrowed in a branch no value
+  reaches, whose names no one class has" and "`this` narrowed in a branch
+  no value reaches, read as a value where no one class it may be an
+  instance of is taken": the pattern holds the value at TypeScript's
+  `this & Other`, which the tree types as `C` refined by `Other`, and a
+  computed key's read views the held value as no part the validator
+  takes (an internal failure if the value were cast, `receivers`'
+  `unreached_use`); an array pattern's element's place is the pattern's
+  implied `{ k: any; j: any }`.
+- So for a pattern a name of which only a part of no class has (`const {
+  z, b } = this` after `this instanceof Other && "z" in this`; `const { q,
+  b } = this` after an interface's guard `isI(this)`; INT-093's behavior
+  review, round 1): no candidate has `z`, and the value's checked use
+  would hold an intersection of a class's instance, which the pattern's
+  routes read as no part (an internal failure in round 1, refused since);
+  and an array pattern of the value itself, `const [x] = this` of two
+  parts, whose refusal stands beside TypeScript's TS2488 (the base's; the
+  coverage reads object patterns alone, `pattern_of_value`; round 5).
+- Fix: the per-name view of INT-090 (D-539 (3)) for a computed name of one
+  literal type, and the element's view at TypeScript's type of the
+  element; a name of a part of no class read off the instance as an own
+  property (INT-075's `Reading::Own`).
+- Owner: INT-077 (the audit's forms left).
+
+## I-474 — A `this` narrowed to a generic class in a branch no value reaches as a comma's value is refused
+
+- Programs (found by INT-093, 2026-11-29; the base refuses them too, and
+  failed internally of one part beside an `in` guard, which INT-093
+  fixed): `class Other<T extends string> { a!: T; t = 2; }`, `(size(1),
+  this).t`, `if ((size(1), this))`, `typeof (size(1), this)` under `this
+  instanceof Other`.
+- TypeScript: accepts them (`t: number`, the comma `this & Other<any>`).
+  JavaScript: the branch is never taken.
+- Ours: STC0025 "the type `this & Other<any>`" or "`this` narrowed to a
+  generic class …, read as a value": the comma's value is a `this` no
+  view types (a part at its constraints is no value's view, D-513), and
+  the use that would check it is the comma, whose left operand runs
+  before `this` (`unreached_use` stops at it).
+- So is a generic part's member as a comma's value, `(size(1), this.a);`
+  (INT-093's behavior review, round 1): the comma's left runs first.
+- Fix: the comma's value viewed through the comma as the receiver it is
+  (`narrowed_this`' `this_through_commas` in the receiver routes), or
+  checked at the comma's place's type.
+- Owner: INT-077 (the audit's forms left).
+
+## I-476 — A value of TypeScript's `this & Other` held in a local, an element or a call's result, then taken apart by a pattern
+
+- Programs (found by INT-093's reviews, round 2, 2026-11-29; the base
+  fails internally of one part and refuses of two): with `class Other { a
+  = 1; t = 5; }` and `this instanceof Other` (or a guard `isOther(this)`,
+  or beside `"z" in this`) in a method of a class `C { c = 3 }`, `const u = this; const { t } = u;`, `for (const { t } of
+  [this]) {}`, `[this].forEach(({ t }) => {})`, `const { t } = id(this)`
+  of an `id<U>(u: U): U`, `const { a } = { ...this }`, a part's method's
+  result typed `this` (`self(): this | undefined`, `pair(): [this,
+  number]`: `const u = this.self()!; const { t } = u;`, `const [u] =
+  this.pair(); const { t } = u;`, `for (const { t } of [this.self()!])
+  {}`, INT-093's rust review, round 4), a pattern of a default and a rest
+  beside an `in` guard or a guard, `const { a = 1, ...r } = this` ("a cast
+  that is no view of a literal built by name", round 7); and of two parts
+  (`this instanceof Third` too, `class Third { a = "x"; t = 2; }`), the
+  same and `const u = this` itself, `(f(), this)`, `const o = { p: this
+  }`.
+- TypeScript: accepts them. JavaScript: the branch is never taken.
+- Ours: of one part, "internal compiler failure … a cast that is no view
+  of a held receiver" (the base's: the value is the part's view, but the
+  local, the array's element and the call's result are of TypeScript's
+  `this & Other`, which the tree types as `C` refined by `Other`, and a
+  pattern of it views the held value as `Other` with no test the
+  validator takes); of two parts, STC0025 "`this` narrowed in a branch no
+  value reaches, read as a value where no one class it may be an instance
+  of is taken" (INT-093 checks no value at a type that holds the class's
+  `this` type, D-545, so that no such pattern is reached).
+- Fix: a value of `this & Other` held at the part's instance (the type
+  the lowered value is), or the pattern's read of a part's member off a
+  refined class's instance by the part's declaration.
+- Owner: INT-077 (the audit's forms left).
+
+## I-477 — The slot of each use of an unreached `this` in nested object literals asks the checker once per level
+
+- Program (found by INT-093's rust review, round 7, 2026-11-29): under
+  `this instanceof Box` (`class Box<T extends string> { a!: T; }`), `const
+  v: unknown = { p: this.a, q: { p: this.a, q: … 0 } };` nested 1,000
+  levels with four properties each: 13.4 s (the base 0.8 s); 2,000 levels,
+  110 s.
+- Ours: `receivers`' `unreached_use` asks `generic_conversions`'
+  `slot_type` of each use no view types, whose contextual type of an
+  object literal's element walks the literals around it
+  (`getContextualTypeForObjectLiteralElement`), once per level; the base
+  pays the same for a `this` value at each level (`{ p0: this, … }`, 14 s
+  in both).
+- Fix: the slot type asked once per literal (a memo by node), or only of a
+  use whose own type the tree has none of.
+- Owner: HRD-002 (the lowering's work and its checker questions, D-204).
+
+## I-475 — A member of an unreached `this` as a destructuring assignment's or a loop head's target is refused
+
+- Programs (found by INT-093's reviews, round 1, 2026-11-29; the base
+  refuses them too, and INT-093's first candidate failed internally): of
+  a member its class does not declare (one its class declares is the
+  instance's, which the base lowered and INT-093 keeps, round 3, of one
+  part; of two parts, or of one beside an `in` guard, `for (this.a of []
+  as never[])`, `[this.a] = [1 as never]`, `({ a: this.a } = { a: 1 as
+  never })` of a `C { a = 1 }` under `this instanceof Other && this
+  instanceof Third`, fail internally, "a cast that is no view through a
+  bound", at the base and since: INT-093's rust review, round 4), with
+  `class Other { a = 1; }`, `class Third { a = "x"; }` and `this`
+  narrowed to both, `[this.a] = [1 as never]`, `({ p: this.a } = { p: 1
+  as never })`, `for (this.a of [] as never[]) {}`; of a generic part
+  (`class Box<T extends string> { a!: T }`), `for (this.a of ["x"]) {}`,
+  `({ a: this.a } = { a: "x" })`.
+- TypeScript: accepts them. JavaScript: the branch is never taken.
+- Ours: STC0025 "the member `this.a` of `this` narrowed in a branch no
+  value reaches, which neither its class nor one class it is narrowed to
+  has at the access's type" (of a generic part, "… read where its use is
+  of a type the tree has none of"): the pattern's and the loop's write routes lower
+  the target part by part, so no checked use of it is noted
+  (`receivers`' `unreached_use` stops at an assignment target that is no
+  direct write).
+- Fix: the target's write viewed as a part that declares the member at a
+  type the written value fits, or the write's statement checked whole
+  where the target is the pattern's first evaluated part.
+- Owner: INT-077 (the audit's forms left).
 
 ## I-288 — A function declared in a catch block of the catch variable's name
 
@@ -6414,78 +6563,6 @@ INT-030.
 - Fix: the planned refusal of row `suppression-directives` (O-10): the
   pin's hidden error shown, as `bind_packing`'s rest refusal notes it.
 - Owner: PRF-002 (row `suppression-directives`).
-
-## I-471 — A value of a `this` in a branch no value reaches whose place no candidate's type fits
-
-- Programs (found by INT-090, 2026-11-29; the base refuses them too):
-  with `class Other { a = 1; } class Third { a = "x"; t = 2; }` and `this`
-  narrowed to both in a branch no value reaches, `const b: boolean =
-  this.a` (TypeScript's `never`, which a place of any type takes, where
-  neither part's `a` fits); `const n: number = this[k]` of a `k: "a" |
-  "t"` (TypeScript's `number`, the part's read `string | number`); a pattern
-  of a name the class and a part declare at two types (`never`); `this[k]`
-  of a `k: "a" | "c"` whose names the class (`c`) and a part (`a`) declare
-  apart (INT-090's behavior review, round 1); a member several parts
-  declare at two types, or a key's union read, as an operator's operand
-  (`this.a + 1`, `this.a < 3`, `this.a === 1`, `switch (this.a)`, `this[k] *
-  2`), as an element or a property of a literal, as an argument of a
-  function of type parameters (`Math.max(this[k], 1)`), or with no place
-  (`const v = this.a`, `const v = this[k]`), where TypeScript relates the
-  operand at `never` or `number` and the part's read is another type
-  (INT-090's reviews, round 2); a value of two parts with no place, `const
-  u = this` (or `this satisfies Other`); and, in a program with errors, a
-  pattern of a name TypeScript does not find (`const { j, zz } = this`,
-  TS2339) or a key's read into a place of another type (TS2322), whose
-  refusal stands beside the checker's error; `take(this)`
-  of a `take(y: Y)` of a class `Y` that is no candidate but whose
-  structure the intersection has; `(this as X & { q: number }).q`.
-- TypeScript: accepts them. JavaScript: the branch is never taken.
-- Ours: STC0025 "the member `this.a` of `this` narrowed in a branch no
-  value reaches, which neither its class nor one class it is narrowed to
-  has at the access's type", "… by a key that names no one member", "a
-  pattern of `this` narrowed in a branch no value reaches, whose names no
-  one class has", "`this` narrowed in a branch no value reaches, read as a
-  value where no one class it may be an instance of is taken": INT-090
-  (D-539) views each use as one candidate whose type the place takes, and
-  checks a value of no candidate's against an object place only
-  (`UnreachedThis::Checked`): a member's read has no checked form, and a
-  class's cast no test the back end makes (row `cast-targets`).
-- Fix: a checked cast of the member's read, or of the value, to the
-  place's type, after the view whose test stops any value, as
-  `UnreachedThis::Checked` does for an object place; of an operand, the
-  part whose type the operator takes against the other operand by
-  TypeScript's criterion (`checkBinaryLikeExpression`'s comparability); a
-  refusal an error covers left out (INT-026).
-- Owner: INT-093 (D-539, the unreached `this` left of the full lowering).
-
-## I-449 — A generic class's member or value TypeScript types by `any` type arguments, of a `this` in a branch no value reaches, is refused where its place takes the `any`
-
-- Program (found by INT-086, 2026-11-28; the base refuses it as "the type
-  `this & Other<any>`"): `class Other<T> { k: T[] = []; get(): T |
-  undefined { return this.k[0]; } } class C { t(): unknown { if (this
-  instanceof Other) { return this.get(); } return 7; } }`; and, of a `class
-  Other<T extends string> { a!: T; k: T[] = [] }`, `const n: number =
-  this.a`, `String(this.a)`, `this.a = 5`, `const { k } = this` (INT-086's
-  reviews, round 1); a call on a member read at the constraints,
-  `this.k.indexOf("x")`, `this.k.join(",")` (whose arguments TypeScript may
-  type `any`, `indexOf(5)`), a write of its member, `this.k.length = 0`,
-  `this` itself as a value, `take(this)` of a `take(b: { k: number[] })`,
-  `const b: Box<"q"> = this`, and a pattern of a member at another type,
-  `const { k }: { k: number[] } = this` (round 2).
-- TypeScript: accepts it (`instanceof` gives `Other<any>`, the call `any`).
-  JavaScript: the branch is never taken: `7`.
-- Ours: STC0025 "the type `any`" (or `any[]`), "the member `this.a` of
-  `this` narrowed to a generic class in a branch no value reaches, which
-  TypeScript types by `any` type arguments, used other than as a member's
-  receiver", "a pattern of `this` narrowed to a generic class …" or "`this`
-  narrowed to a generic class …, read as a value": INT-086 (D-511 to D-513)
-  views the part at its type parameters' constraints and reads a member
-  whose type there is not TypeScript's only by a plain read of its own
-  member (`this.k.length`), where no place takes the `any`; the base
-  refused each as "the type `this & Box<any>`".
-- Fix: the member viewed at the type its place takes (a parameter's, a
-  declared type's), or the call's signature at the view.
-- Owner: INT-093 (D-538; INT-090 before, D-517; INT-076 before) (the forms left of the full lowering).
 
 ## I-453 — A plain call of a member a union's objects hold by name as a generic method is refused
 

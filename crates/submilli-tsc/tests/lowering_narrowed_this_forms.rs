@@ -104,6 +104,34 @@ fn this_narrowed_to(typed_ast: &TypedAst) -> Vec<(String, Vec<Type>)> {
         .collect()
 }
 
+/// The checked uses of an unreached `this` (INT-093, D-543): each cast of
+/// a `Narrowed` of `This`, with the class it views `this` as, the cast's
+/// type and whether it is checked.
+fn checked_uses(typed_ast: &TypedAst) -> Vec<(String, Type, bool)> {
+    exprs(typed_ast)
+        .into_iter()
+        .filter_map(|e| match &e.kind {
+            TypedExprKind::Cast {
+                value,
+                target_ty,
+                check,
+            } => match &expr(typed_ast, *value).kind {
+                TypedExprKind::Narrowed { source, .. }
+                    if matches!(expr(typed_ast, *source).kind, TypedExprKind::This) =>
+                {
+                    let viewed = match &expr(typed_ast, *value).ty {
+                        Type::ClassRef { name, .. } => name.clone(),
+                        other => format!("{other:?}"),
+                    };
+                    Some((viewed, target_ty.clone(), check.is_some()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
 /// Whether, in some sequence of the tree, the statement that runs the key
 /// (an expression statement of a call of `key`) comes right after the
 /// declaration of a held `this` (`#member_<n>` of `This`).
@@ -253,25 +281,20 @@ fn an_unreached_this_no_one_class_reads_is_refused_by_its_construct() {
     // Since INT-090 (D-539) a member two classes declare at types whose
     // intersection neither holds, a key of several names, a pattern of
     // names of two classes (with a rest) and `satisfies` lower
-    // (`lowering_unreached_this_forms`); left, a place no candidate's type
-    // fits (I-471).
+    // (`lowering_unreached_this_forms`); a place no candidate's type fits
+    // since INT-093 (I-471, D-543): the view checked at the place's type.
     let both = TWICE.replace("t = 2;", "t = 2;\n  a = \"x\";");
     lowered(&both.replace(
         "return this.a + this.t + this.c + this[\"t\"];",
         "return String(this.a) + this.t + this.c + this[\"t\"];",
     ));
-    let refused = both.replace(
+    let checked = lowered(&both.replace(
         "return this.a + this.t + this.c + this[\"t\"];",
         "const b: boolean = this.a;\n        return b;",
-    );
-    let found = located(&refused);
-    assert!(
-        found.iter().any(|(text, message, _)| text == "this.a"
-            && *message
-                == not_lowered(
-                    "the member `this.a` of `this` narrowed in a branch no value reaches, which neither its class nor one class it is narrowed to has at the access's type"
-                )),
-        "{found:#?}"
+    ));
+    assert_eq!(
+        checked_uses(&checked),
+        [("Other".to_string(), Type::Boolean, true)]
     );
     // A value of several classes: where its place takes one class's
     // instance (the checker's contextual type), that class's view; where it
@@ -379,28 +402,31 @@ fn a_this_narrowed_to_a_generic_class_is_viewed_at_its_constraints() {
         );
     }
     // A member whose value goes anywhere else, read or written, has
-    // TypeScript's `any`, whose place the tree has no value of (I-449):
-    // refused by its construct.
-    for (body, text) in [
-        ("const n: number = this.a;\n      return n;", "this.a"),
-        ("return String(this.a).length;", "this.a"),
-        ("this.a = \"s\";\n      return 1;", "this.a"),
-        ("this.a = 5;\n      return 1;", "this.a"),
-    ] {
-        let found = located(&format!(
+    // TypeScript's `any` (I-449, INT-093): the use the view of `this`
+    // checked at its place's type; a write, a statement's value, the view
+    // itself (nothing past its test runs).
+    let generic = |body: &str| {
+        lowered(&format!(
             "class Other<T extends string> {{\n  a!: T;\n}}\nclass C {{\n  t(): number {{\n    if (this instanceof Other) {{\n      {body}\n    }}\n    return 7;\n  }}\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
-        ));
-        assert_eq!(found.len(), 1, "{body}: {found:#?}");
-        assert_eq!(found[0].0, text, "{body}: {found:#?}");
-        // (A read's own type, `any`, refused first; a write's at `this`'s
-        // view.)
-        assert!(
-            found[0].1 == not_lowered("the type `any`")
-                || found[0].1
-                    == not_lowered(
-                        "the member `this.a` of `this` narrowed to a generic class in a branch no value reaches, which TypeScript types by `any` type arguments, used other than as a member's receiver"
-                    ),
-            "{body}: {found:#?}"
+        ))
+    };
+    let typed_ast = generic("const n: number = this.a;\n      return n;");
+    assert_eq!(
+        checked_uses(&typed_ast),
+        [("Other".to_string(), Type::Number, true)]
+    );
+    let typed_ast = generic("return String(this.a).length;");
+    assert_eq!(checked_uses(&typed_ast).len(), 1);
+    for body in [
+        "this.a = \"s\";\n      return 1;",
+        "this.a = 5;\n      return 1;",
+    ] {
+        let typed_ast = generic(body);
+        assert!(checked_uses(&typed_ast).is_empty(), "{body}");
+        assert_eq!(
+            this_narrowed_to(&typed_ast),
+            [("Other".to_string(), vec![Type::String])],
+            "{body}"
         );
     }
 }
@@ -414,25 +440,17 @@ fn a_this_narrowed_twice_along_one_chain_keeps_its_route_and_parts_of_no_class_a
     );
     // An unrelated class beside an object type (`"z" in this`) or an
     // interface (a predicate's): the class's and the other class's members
-    // read, in a pattern too; the object type's or the interface's member
-    // refused by its construct.
+    // read, in a pattern too; the object type's or the interface's member,
+    // of no class, the view checked at its use's type (INT-093).
     lowered(
         "interface I {\n  q: number;\n}\nfunction isI(x: object): x is I {\n  return \"q\" in x;\n}\nclass Other {\n  b = 1;\n}\nclass C {\n  j = 5;\n  r(): number {\n    if (this instanceof Other && isI(this)) {\n      const { b } = this;\n      const { j } = this;\n      return b + j + this.b + this.j;\n    }\n    if (this instanceof Other && \"z\" in this) {\n      return this.b + this.j;\n    }\n    return 0;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
     );
-    let found = located(
+    let typed_ast = lowered(
         "class Other {\n  a = 1;\n}\nclass C {\n  m(): unknown {\n    if (this instanceof Other && \"z\" in this) {\n      return this.z;\n    }\n    return 0;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
     );
     assert_eq!(
-        found
-            .iter()
-            .map(|(text, message, _)| (text.as_str(), message.clone()))
-            .collect::<Vec<_>>(),
-        [(
-            "this.z",
-            not_lowered(
-                "the member `this.z` of `this` narrowed in a branch no value reaches, which neither its class nor one class it is narrowed to has at the access's type"
-            )
-        )]
+        checked_uses(&typed_ast),
+        [("Other".to_string(), Type::Unknown, true)]
     );
 }
 
@@ -472,34 +490,55 @@ fn an_unreached_this_s_member_typed_by_its_class_s_this_reads_that_class() {
 }
 
 #[test]
-fn a_generic_part_s_value_pattern_and_called_member_are_refused() {
-    // A part viewed at its constraints (review round 2): its value, a
-    // pattern of a member at another type than TypeScript's, a call on a
-    // member read at its constraints (whose arguments TypeScript types
-    // `any`): refused, none written into a place of another type.
+fn a_generic_part_s_value_pattern_and_called_member_are_checked_at_their_place() {
+    // A part viewed at its constraints (review round 2; INT-093, I-449):
+    // its value, a pattern of a member at another type than TypeScript's,
+    // a call on a member read at its constraints (whose arguments
+    // TypeScript types `any`): the view of `this` checked at the place's
+    // type, none written into a place of another type; a write of the
+    // read member, the view itself.
     let source = |body: &str| {
         format!(
             "class Box<T extends string> {{\n  k: T[] = [];\n  n = 1;\n}}\nfunction take(b: {{ k: number[] }}): number {{\n  return b.k.length;\n}}\nclass C {{\n  m(): number {{\n    if (this instanceof Box) {{\n      {body}\n    }}\n    return 8;\n  }}\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
         )
     };
-    for (body, text, construct) in [
+    let object = |uses: Vec<(String, Type, bool)>| {
+        matches!(uses.as_slice(), [(viewed, Type::Object { fields, .. }, true)]
+            if viewed == "Box" && fields.contains_key("k"))
+    };
+    assert!(object(checked_uses(&lowered(&source(
+        "return take(this);"
+    )))));
+    assert!(object(checked_uses(&lowered(&source(
+        "const { k }: { k: number[] } = this;\n      return k.length;"
+    )))));
+    assert_eq!(
+        checked_uses(&lowered(&source("return this.k.indexOf(5);"))),
+        [("Box".to_string(), Type::Number, true)]
+    );
+    let typed_ast = lowered(&source("this.k.length = 0;\n      return 0;"));
+    assert!(checked_uses(&typed_ast).is_empty());
+    assert_eq!(
+        this_narrowed_to(&typed_ast),
+        [("Box".to_string(), vec![Type::String])]
+    );
+    // A pattern of a member of no type parameter, and a read's member:
+    // lowered at the constraints, no checked use.
+    let typed_ast = lowered(&source(
+        "const { n } = this;\n      return n + this.k.length;",
+    ));
+    assert!(checked_uses(&typed_ast).is_empty());
+    // A name TypeScript types `any` (the pattern's, a value of no place,
+    // `const v = this`): no type the tree has, row `any-ban`'s (O-04,
+    // PRF-002): refused by its construct.
+    for (body, construct) in [
         (
-            "return take(this);",
-            "this",
-            "`this` narrowed to a generic class in a branch no value reaches, which TypeScript types by `any` type arguments, read as a value",
-        ),
-        (
-            "const { k }: { k: number[] } = this;\n      return k.length;",
-            "this",
+            "const { k } = this;\n      return k.length;",
             "a pattern of `this` narrowed to a generic class in a branch no value reaches, which TypeScript types by `any` type arguments",
         ),
-        ("return this.k.indexOf(5);", "this.k", "the type `any[]`"),
-        // (A write of the read member: no view at the constraints, the
-        // access's own `any[]`.)
         (
-            "this.k.length = 0;\n      return 0;",
-            "this.k",
-            "the type `any[]`",
+            "const v = this;\n      return v.n;",
+            "`this` narrowed to a generic class in a branch no value reaches, which TypeScript types by `any` type arguments, read as a value",
         ),
     ] {
         let found = located(&source(body));
@@ -508,15 +547,10 @@ fn a_generic_part_s_value_pattern_and_called_member_are_refused() {
                 .iter()
                 .map(|(text, message, _)| (text.as_str(), message.clone()))
                 .collect::<Vec<_>>(),
-            [(text, not_lowered(construct))],
+            [("this", not_lowered(construct))],
             "{body}"
         );
     }
-    // A pattern of a member of no type parameter, and a read's member:
-    // lowered.
-    lowered(&source(
-        "const { n } = this;\n      return n + this.k.length;",
-    ));
 }
 
 #[test]

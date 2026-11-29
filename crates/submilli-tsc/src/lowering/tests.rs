@@ -15989,6 +15989,11 @@ fn a_checked_view_of_an_unreached_this_is_held_to_its_form() {
         })[0]
     };
     let message = "a checked cast that is no view of `this` in a branch no value reaches";
+    // (With no check, as the lowering writes of a place with a part the
+    // back end does not test, valid too (INT-093): the validator is held
+    // never stricter than the lowering, so it rejects an unchecked cast
+    // only of a bare primitive, below; this object place the lowering
+    // checks.)
     assert_eq!(
         defect_after(UNREACHED_CHECKED, |t| {
             let cast = cast(t);
@@ -15996,13 +16001,52 @@ fn a_checked_view_of_an_unreached_this_is_held_to_its_form() {
                 *check = None;
             }
         }),
-        message
+        "valid"
     );
     assert_eq!(
         defect_after(UNREACHED_CHECKED, |t| {
             let cast = cast(t);
             if let TypedExprKind::Cast { check, .. } = &mut t.try_expr_mut(cast).unwrap().kind {
                 *check = Some(Box::new(Type::Number));
+            }
+        }),
+        message
+    );
+    // (Unchecked of a primitive's intersection with a class, a part no
+    // cast's check tests: valid, round 3.)
+    assert_eq!(
+        defect_after(UNREACHED_CHECKED, |t| {
+            let cast = cast(t);
+            let TypedExprKind::Cast { value, .. } = t.try_expr(cast).unwrap().kind else {
+                panic!("a cast");
+            };
+            let class = t.try_expr(value).unwrap().ty.clone();
+            let target = Type::Intersection(vec![Type::Number, class]);
+            let expression = t.try_expr_mut(cast).unwrap();
+            expression.ty = target.clone();
+            if let TypedExprKind::Cast {
+                check, target_ty, ..
+            } = &mut expression.kind
+            {
+                *check = None;
+                *target_ty = target;
+            }
+        }),
+        "valid"
+    );
+    // (Of a primitive, which every cast's check tests, never unchecked:
+    // round 2.)
+    assert_eq!(
+        defect_after(UNREACHED_CHECKED, |t| {
+            let cast = cast(t);
+            let expression = t.try_expr_mut(cast).unwrap();
+            expression.ty = Type::Number;
+            if let TypedExprKind::Cast {
+                check, target_ty, ..
+            } = &mut expression.kind
+            {
+                *check = None;
+                *target_ty = Type::Number;
             }
         }),
         message

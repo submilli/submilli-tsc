@@ -342,6 +342,14 @@ impl Lowerer<'_, '_> {
     /// initializer or update (`loops`).
     pub(super) fn lower_effect(&mut self, expression: Node, span: Span) -> Step<StmtId> {
         let ast = self.ast;
+        // A use of a `this` in a branch no value reaches that no
+        // candidate's view types (a write, a call, a read): the checked
+        // view (`receivers`, I-449).
+        let inner = super::expressions::skip_parentheses(ast, expression);
+        if super::receivers::UnreachedThis::is_checked(self.unreached_this.get(&inner)) {
+            let (value, _) = self.lower_expression(expression)?;
+            return self.push_stmt(TypedStmtKind::Expr(value), span);
+        }
         if let Some(write) = self.name_write(expression) {
             return self.lower_write_statement(write, span);
         }

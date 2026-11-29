@@ -858,6 +858,28 @@ fn nested_unreached_pattern(k: usize) -> String {
     )
 }
 
+/// A use of a generic part's member that TypeScript types `any`, below `k`
+/// additions: the view of `this` checked at the argument's place
+/// (INT-093, D-543).
+fn nested_unreached_checked_use(k: usize) -> String {
+    format!(
+        "// result: 7\nclass Other<T extends string> {{\n  a!: T;\n}}\nfunction size(n: number): number {{\n  return n;\n}}\nclass C {{\n  m(): number {{\n    if (this instanceof Other) {{\n      return {}size(this.a){};\n    }}\n    return 7;\n  }}\n}}\nfunction main(): number {{\n  return new C().m();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// An assignment pattern of a name the class and a part declare at two
+/// types, below `k` additions: that name's read checked at `never`, the
+/// other read off its part (INT-093, D-543).
+fn nested_unreached_checked_pattern(k: usize) -> String {
+    format!(
+        "// result: 5\nclass Other {{\n  k = 1;\n  j = \"s\";\n}}\nclass C {{\n  j = 2;\n  m(): number {{\n    if (this instanceof Other) {{\n      let j: never;\n      let k = 0;\n      return {}(({{ j, k }} = this), k){};\n    }}\n    return 5;\n  }}\n}}\nfunction main(): number {{\n  return new C().m();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
 /// A member of a `this` in a branch no value reaches by a key of several
 /// names, below `k` additions: the part that has each (INT-090, I-448).
 fn nested_unreached_key_read(k: usize) -> String {
@@ -2727,7 +2749,7 @@ fn a_switch_is_within_the_contracts_height_and_runs_at_it() {
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 140] = [
+    let limits: [Limit<'_>; 142] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -3495,6 +3517,18 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         (
             "typed height, a pattern of this read off two candidates",
             nested_unreached_pattern,
+            1011,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a use of this checked at its place",
+            nested_unreached_checked_use,
+            1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a pattern's name of this checked at never",
+            nested_unreached_checked_pattern,
             1011,
             TYPED_HEIGHT,
         ),

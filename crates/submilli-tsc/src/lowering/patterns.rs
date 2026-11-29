@@ -143,6 +143,20 @@ pub(super) struct UnreachedHeld {
     pub(super) candidates: Vec<TypeId>,
     /// TypeScript's type of the value (`this & Other`).
     pub(super) checked: TypeId,
+    /// Where the first candidate's name is not at TypeScript's type, the
+    /// view its read is checked off (`receivers`' `UnreachedThis::Checked`,
+    /// I-471).
+    pub(super) checked_off: CheckedOff,
+}
+
+/// The `this` of a pattern's value in a branch no value reaches and the
+/// part a name's checked read views it as ([`UnreachedHeld`]).
+#[derive(Clone, Copy)]
+pub(super) struct CheckedOff {
+    /// The `this`.
+    pub(super) this: Node,
+    /// The checker's type of the part.
+    pub(super) part: TypeId,
 }
 
 /// A read of a pattern's element, unpushed: what it is, its type, and the
@@ -277,6 +291,48 @@ impl Lowerer<'_, '_> {
             ty,
             checked: part,
             ..held.clone()
+        }))
+    }
+
+    /// The read of the name `name` of `held` for the element `at` where
+    /// it holds a `this` in a branch no value reaches whose names no one
+    /// candidate has ([`Self::note_unreached_held`]) and the first
+    /// candidate that has the name has it at another type than
+    /// TypeScript's of it: the view of `this` as a part no value of the
+    /// class is, cast to TypeScript's type (`receivers`'
+    /// `lower_unreached_checked`).
+    /// `None` for any other name or value.
+    fn unreached_checked_read(&mut self, at: Node, held: &Held, name: &str) -> Step<Option<Read>> {
+        let Some((candidates, checked, CheckedOff { this, part })) =
+            self.unreached_held.get(&held.name.name).map(|unreached| {
+                (
+                    unreached.candidates.clone(),
+                    unreached.checked,
+                    unreached.checked_off,
+                )
+            })
+        else {
+            return Ok(None);
+        };
+        let Some(first) = candidates.into_iter().find(|candidate| {
+            !self
+                .checker
+                .get_property_of_type_exported(*candidate, name)
+                .is_nil()
+        }) else {
+            return Ok(None);
+        };
+        let own = self
+            .checker
+            .get_type_of_property_of_type_exported(checked, name);
+        if own.is_nil() || self.has_at_type(first, name, own) {
+            return Ok(None);
+        }
+        let (kind, ty) = self.lower_unreached_checked(at, this, part, Some(own))?;
+        Ok(Some(Read {
+            kind,
+            ty,
+            checked: own,
         }))
     }
 
@@ -604,8 +660,14 @@ impl Lowerer<'_, '_> {
         name: &str,
         defaulted: bool,
     ) -> Step<Read> {
-        // A name of a `this` in a branch no value reaches read off the
-        // candidate that has it (I-448).
+        // A name of a `this` in a branch no value reaches whose first
+        // candidate has it at another type than TypeScript's (`j: number`
+        // and `j: string`, `never`): the checked view of `this` at it
+        // (I-471).
+        if let Some(read) = self.unreached_checked_read(at, held, name)? {
+            return Ok(read);
+        }
+        // Any other read off the candidate that has it (I-448).
         if let Some(viewed) = self.unreached_pattern_view(at, held, name)? {
             return self.property_read(at, &viewed, name, defaulted);
         }

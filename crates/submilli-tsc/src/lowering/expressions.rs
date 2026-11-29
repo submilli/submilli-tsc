@@ -38,6 +38,35 @@ impl Lowerer<'_, '_> {
         // expression inside (INT-026).
         let mut reported_around = self.is_reported_at_parentheses(node)?;
         let mut node = skip_parentheses(self.ast, node);
+        // A use of a `this` in a branch no value reaches that the walk
+        // lowers whole as its checked view (`receivers`, I-449): before any
+        // step below, which would read into it (a logical assignment's
+        // left operand, `sole_left_operand`).
+        if super::receivers::UnreachedThis::is_checked(self.unreached_this.get(&node))
+            && node.kind(self.ast) != SyntaxKind::ThisKeyword
+        {
+            // (In a program with errors, one the checker reports at or
+            // types by its error recovery, TypeScript's record not the
+            // use's: a placeholder, INT-026, as `is_erroneous` takes it;
+            // under a directive that hides the error, the checked use.)
+            let error_typed = self
+                .checker
+                .typed_facts()
+                .expression(node)
+                .is_some_and(|facts| self.checker.is_error_type(facts.ty));
+            if self.covering().has_errors()
+                && (reported_around || error_typed || self.is_reported_at(node)?)
+            {
+                return self.unwalked_placeholder(node);
+            }
+            let (lowered, _) = self.reach(|lowerer| {
+                lowerer.enter(node)?;
+                let lowered = lowerer.lower_expression_kind(node);
+                lowerer.leave();
+                lowered
+            })?;
+            return Ok(lowered);
+        }
         // The receiver or the key of a property or an element being
         // written, held before the write (`member_writes`): its read.
         if let Some(held) = self.held_operand(node) {
@@ -200,6 +229,12 @@ impl Lowerer<'_, '_> {
         let mut pending = vec![(node, walk_root)];
         while let Some((written, value)) = pending.pop() {
             let next = skip_parentheses(ast, written);
+            // A use of a `this` in a branch no value reaches that the walk
+            // lowers whole as its checked view (`receivers`, I-449): nothing
+            // under it is lowered, nor refused.
+            if super::receivers::UnreachedThis::is_checked(self.unreached_this.get(&next)) {
+                continue;
+            }
             // A call whose type arguments are free at it (a higher-order
             // call, held or at its instance; one held at a generic type) is
             // searched for its syntax alone: a walk of its operands out of
@@ -807,6 +842,17 @@ impl Lowerer<'_, '_> {
     fn lower_expression_kind(&mut self, node: Node) -> Step<(ExprId, Type)> {
         let ast = self.ast;
         let span = self.span(node)?;
+        // A use of a `this` in a branch no value reaches that no
+        // candidate's view types: its checked view (`receivers`, I-449,
+        // I-471). (`this` itself is `lower_this`'s.)
+        if let Some(super::receivers::UnreachedThis::Checked { this, part, place }) =
+            self.unreached_this.get(&node).copied()
+            && node.kind(ast) != SyntaxKind::ThisKeyword
+        {
+            let (kind, ty) = self.lower_unreached_checked(node, this, part, place)?;
+            let id = self.push_expr(kind, span, ty.clone())?;
+            return Ok((id, ty));
+        }
         let (kind, ty) = match node.kind(ast) {
             SyntaxKind::NumericLiteral => {
                 let value = self.number_value(node)?;

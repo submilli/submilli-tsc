@@ -98,6 +98,34 @@ fn field_reads(typed_ast: &TypedAst, name: &str) -> Vec<(String, Type)> {
         .collect()
 }
 
+/// The checked uses of an unreached `this` (INT-093, D-543): each cast of
+/// a `Narrowed` of `This`, with the class it views `this` as, the cast's
+/// type and whether it is checked.
+fn checked_uses(typed_ast: &TypedAst) -> Vec<(String, Type, bool)> {
+    exprs(typed_ast)
+        .into_iter()
+        .filter_map(|e| match &e.kind {
+            TypedExprKind::Cast {
+                value,
+                target_ty,
+                check,
+            } => match &expr(typed_ast, *value).kind {
+                TypedExprKind::Narrowed { source, .. }
+                    if matches!(expr(typed_ast, *source).kind, TypedExprKind::This) =>
+                {
+                    Some((
+                        class_name(&expr(typed_ast, *value).ty),
+                        target_ty.clone(),
+                        check.is_some(),
+                    ))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
 /// A program whose class `C` has the member `body` (of a result of
 /// `unknown`) under two narrowings of `this` to the unrelated classes
 /// `Other` and `Third`, which declare `a` at two types, `x` at two types
@@ -145,44 +173,50 @@ fn a_member_several_parts_declare_reads_the_part_its_place_or_call_takes() {
             "{body}"
         );
     }
-    assert_eq!(located(&twice("return -this.a;")).len(), 1);
     // An operator's operand, which TypeScript relates to the other at
     // `never` (review round 2: `this.a < 3` of a `string` part would be
-    // TS2365): refused (I-471).
+    // TS2365; INT-093, I-471): the view of `this` checked at `never`,
+    // TypeScript's type of the read, no part's member read; `-`'s operand
+    // too, and the right operand of `+`, which its parent does not read
+    // first.
     for body in [
         "return this.a + 1;",
         "return this.a < 3;",
         "return this.a === 1;",
+        "return -this.a;",
+        "return 1 + this.a;",
+        "switch (this.a) {\n          case 1:\n            return 1;\n        }\n        return 2;",
+        "return [this.a];",
+        "return { p: this.a };",
+        "const v = this.a;\n        return v;",
     ] {
-        let found = located(&twice(body));
-        assert_eq!(found.len(), 1, "{body}: {found:#?}");
-        assert_eq!(found[0].0, "this.a", "{body}");
+        let typed_ast = lowered(&twice(body));
+        assert_eq!(
+            checked_uses(&typed_ast),
+            [("Other".to_string(), Type::Never, true)],
+            "{body}"
+        );
+        assert!(field_reads(&typed_ast, "a").is_empty(), "{body}");
     }
-    // A place neither part's type fits: refused.
-    let source = twice("const b: boolean = this.a;\n        return b;");
+    // A place neither part's type fits: the use checked at the place's
+    // type.
+    let typed_ast = lowered(&twice("const b: boolean = this.a;\n        return b;"));
     assert_eq!(
-        located(&source),
-        [(
-            "this.a".to_string(),
-            not_lowered(
-                "the member `this.a` of `this` narrowed in a branch no value reaches, which neither its class nor one class it is narrowed to has at the access's type"
-            )
-        )]
+        checked_uses(&typed_ast),
+        [("Other".to_string(), Type::Boolean, true)]
     );
     // A receiver, whose member TypeScript resolved at its own type, takes
     // no part's of another (`x: number | string` and `x: number |
-    // boolean`, TypeScript's `number`): refused where TypeScript accepts.
+    // boolean`, TypeScript's `number`): the whole call, read first off
+    // `this`, checked at its place's type (the method's `unknown`).
     let source =
         twice("return this.x.toFixed();").replace("  x = 2;\n", "  x: number | boolean = 2;\n");
+    let typed_ast = lowered(&source);
     assert_eq!(
-        located(&source),
-        [(
-            "this.x".to_string(),
-            not_lowered(
-                "the member `this.x` of `this` narrowed in a branch no value reaches, which neither its class nor one class it is narrowed to has at the access's type"
-            )
-        )]
+        checked_uses(&typed_ast),
+        [("Other".to_string(), Type::Unknown, true)]
     );
+    assert!(field_reads(&typed_ast, "x").is_empty());
     // `x: number | string` and `x: number`: the part that holds the
     // access's type, its member read.
     let typed_ast = lowered(&twice("const n: number = this.x;\n        return n;"));
@@ -227,27 +261,26 @@ fn a_key_of_several_names_reads_the_part_that_has_each() {
         .map(|(receiver, _)| receiver)
         .collect();
     assert_eq!(reads, ["Third", "Third"]);
-    // A place that takes TypeScript's `number` alone: refused.
-    let source = twice("const n: number = this[k];\n        return n;");
-    assert_eq!(
-        located(&source),
-        [(
-            "this[k]".to_string(),
-            not_lowered(
-                "the member `this[k]` of `this` narrowed in a branch no value reaches, by a key that names no one member"
-            )
-        )]
-    );
-    // A key whose names no one part has: refused so too.
+    // A place that takes TypeScript's `number` alone (I-471): the use
+    // checked at it; so are an operand and an argument of the key's read.
+    for body in [
+        "const n: number = this[k];\n        return n;",
+        "return this[k] * 2;",
+        "return Math.max(this[k], 1);",
+    ] {
+        let typed_ast = lowered(&twice(body));
+        assert_eq!(
+            checked_uses(&typed_ast),
+            [("Other".to_string(), Type::Number, true)],
+            "{body}"
+        );
+    }
+    // A key whose names no one part has (`t` of `Third` alone, `a` gone):
+    // the use checked at the place's type.
     let source = twice("return this[k];").replace("  a = \"x\";\n", "");
     assert_eq!(
-        located(&source),
-        [(
-            "this[k]".to_string(),
-            not_lowered(
-                "the member `this[k]` of `this` narrowed in a branch no value reaches, by a key that names no one member"
-            )
-        )]
+        checked_uses(&lowered(&source)),
+        [("Other".to_string(), Type::Unknown, true)]
     );
 }
 
@@ -285,18 +318,28 @@ fn a_pattern_of_names_of_several_candidates_reads_each_off_its_own() {
         );
     }
     // A name the class and the part declare at two types (TypeScript's
-    // `never`): refused.
+    // `never`, I-471): that name the view of `this` checked at `never`,
+    // the others read off their own.
     let source = once("const { j, k } = this;\n      return k;")
         .replace("  k = 1;\n", "  k = 1;\n  j = \"s\";\n");
+    let typed_ast = lowered(&source);
     assert_eq!(
-        located(&source),
-        [(
-            "this".to_string(),
-            not_lowered(
-                "a pattern of `this` narrowed in a branch no value reaches, whose names no one class has"
-            )
-        )]
+        checked_uses(&typed_ast),
+        [("Other".to_string(), Type::Never, true)]
     );
+    assert!(field_reads(&typed_ast, "j").is_empty());
+    assert_eq!(
+        field_reads(&typed_ast, "k"),
+        [("Other".to_string(), Type::Number)]
+    );
+    // (In an assignment pattern, and with a default, too.)
+    for body in [
+        "let j: never;\n      let k = 0;\n      ({ j, k } = this);\n      return k;",
+        "const { j = 4, k } = this;\n      return k;",
+    ] {
+        let source = once(body).replace("  k = 1;\n", "  k = 1;\n  j = \"s\";\n");
+        assert_eq!(checked_uses(&lowered(&source)).len(), 1, "{body}");
+    }
 }
 
 #[test]
@@ -320,19 +363,38 @@ fn a_value_of_several_parts_is_the_instance_where_any_object_or_the_cast_takes_i
         let typed_ast = lowered(&twice(body));
         assert_eq!(this_narrowed_to(&typed_ast).len(), 2, "{body}");
     }
-    // A cast to what no candidate is (the intersection of the parts):
-    // refused.
-    assert_eq!(
-        located(&twice(
-            "const o = this as Other & Third;\n        return o.t;"
-        )),
-        [(
-            "this".to_string(),
+    // A cast to what no candidate is (the intersection of the parts, I-471):
+    // the view checked at the place's type (no check: the back end tests no
+    // class).
+    let typed_ast = lowered(&twice(
+        "const o = this as Other & Third;\n        return o.t;",
+    ));
+    // (`Other & Third`, of `a: never`, which the tree writes as the
+    // object of its members.)
+    let uses = checked_uses(&typed_ast);
+    assert!(
+        matches!(uses.as_slice(), [(viewed, Type::Object { .. }, false)] if viewed == "Other"),
+        "{uses:?}"
+    );
+    // A value of TypeScript's `this & Other & Third` with no place, held in
+    // a local (`satisfies` or not), which the tree would type as the
+    // classes' intersection that no pattern of it reads (round 2):
+    // refused, as at the base (I-476).
+    for body in [
+        "const u = this;\n        return u.t + u.c;",
+        "const u = this satisfies Other;\n        return u;",
+        "for (const { a } of [this]) {\n          return a;\n        }\n        return 1;",
+    ] {
+        let found = located(&twice(body));
+        assert_eq!(found.len(), 1, "{body}: {found:#?}");
+        assert_eq!(
+            found[0].1,
             not_lowered(
                 "`this` narrowed in a branch no value reaches, read as a value where no one class it may be an instance of is taken"
-            )
-        )]
-    );
+            ),
+            "{body}"
+        );
+    }
 }
 
 #[test]
@@ -361,20 +423,14 @@ fn a_place_only_the_intersection_fits_is_the_part_checked_as_the_place() {
         .collect();
     assert_eq!(casts, [("Other".to_string(), true)]);
     // A place whose type the back end does not test (a class's instance
-    // in a union): refused.
+    // in a union, INT-093): the cast unchecked, past the view's test.
     let source = once("return take(this);").replace(
         "class C {",
         "class Y {\n  w = 1;\n}\nfunction take(y: { k: number; j: number } | Y): number {\n  return 0;\n}\nclass C {",
     );
-    assert_eq!(
-        located(&source),
-        [(
-            "this".to_string(),
-            not_lowered(
-                "`this` narrowed in a branch no value reaches, read as a value where no one class it may be an instance of is taken"
-            )
-        )]
-    );
+    let uses = checked_uses(&lowered(&source));
+    assert_eq!(uses.len(), 1);
+    assert!(!uses[0].2, "{uses:?}");
     // A place the tree has no type of (an array pattern's implied element
     // `{ k: any; j: any }`): refused by the value's construct.
     assert_eq!(
@@ -386,21 +442,16 @@ fn a_place_only_the_intersection_fits_is_the_part_checked_as_the_place() {
             )
         )]
     );
-    // A place of a class's instance no candidate is: refused.
+    // A place of a class's instance no candidate is (I-471): the cast to
+    // the class, unchecked.
     let source = once("return take(this);").replace(
         "class C {",
         "class Y {\n  k = 1;\n  j = 2;\n}\nfunction take(y: Y): number {\n  return y.k;\n}\nclass C {",
     );
-    let found = located(&source);
-    assert_eq!(
-        found,
-        [(
-            "this".to_string(),
-            not_lowered(
-                "`this` narrowed in a branch no value reaches, read as a value where no one class it may be an instance of is taken"
-            )
-        )]
-    );
+    let uses = checked_uses(&lowered(&source));
+    assert_eq!(uses.len(), 1);
+    assert_eq!(class_name(&uses[0].1), "Y");
+    assert!(!uses[0].2);
 }
 
 #[test]
@@ -741,4 +792,486 @@ fn an_assignment_pattern_of_this_under_a_non_null_or_after_commas_holds_its_view
     lowered(&comma(guarded(
         "if (\"y\" in this) {\n      let a = 0;\n      let y: unknown = 0;\n      ({ a, y } = (f(), this));\n      return String((this satisfies C)!.y) + a + String(y);\n    }",
     )));
+}
+
+/// A program whose class `C` has the member `body` (of a result of
+/// `unknown`) under a narrowing of `this` to the generic class `Other`,
+/// which TypeScript gives `any` type arguments (INT-093, I-449).
+fn generic(body: &str) -> String {
+    format!(
+        "class Other<T extends string> {{\n  a!: T;\n  k: T[] = [];\n  n = 1;\n  get(): T | undefined {{\n    return this.k[0];\n  }}\n}}\nfunction size(n: number): number {{\n  return n;\n}}\nclass C {{\n  c = 3;\n  m(): unknown {{\n    if (this instanceof Other) {{\n      {body}\n    }}\n    return 7;\n  }}\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
+    )
+}
+
+#[test]
+fn a_use_no_candidate_types_is_the_view_checked_at_its_type() {
+    // (INT-093, D-543.) A generic part's member read, called or written
+    // where TypeScript's `any` goes: the use read first off `this` (a
+    // receiver's access, a callee's call, a write's target's write) is the
+    // view of `this` as the part, checked at its place's type (the
+    // method's `unknown`, a parameter's), else TypeScript's; a
+    // statement's, the view alone.
+    for (body, ty) in [
+        ("return this.get();", Type::Unknown),
+        ("return this.k.indexOf(5);", Type::Unknown),
+        ("return size(this.a);", Type::Number),
+        (
+            "const s: string = this.k.join(\",\");\n      return s;",
+            Type::String,
+        ),
+        // (`any`'s member, `this.a.length`: no read at the constraints,
+        // whose `string`'s `length` TypeScript does not read.)
+        ("return this.a.length;", Type::Unknown),
+        // (An operand read first whose operator TypeScript types `any`:
+        // the operator's use.)
+        ("return this.get() ?? 0;", Type::Unknown),
+    ] {
+        assert_eq!(
+            checked_uses(&lowered(&generic(body))),
+            [("Other".to_string(), ty, true)],
+            "{body}"
+        );
+    }
+    // A place that takes any value (a condition, a template's
+    // substitution, `typeof`'s and `!`'s operand, a `switch`'s value):
+    // `unknown`.
+    for body in [
+        "if (this.a) {\n        return 1;\n      }\n      return 2;",
+        "while (this.a) {\n        return 1;\n      }\n      return 2;",
+        "return `${this.a}`;",
+        "return typeof this.a;",
+        "return !this.a;",
+        "return this.a ? 1 : 2;",
+        "switch (this.a) {\n        case \"x\":\n          return 1;\n      }\n      return 2;",
+    ] {
+        assert_eq!(
+            checked_uses(&lowered(&generic(body))),
+            [("Other".to_string(), Type::Unknown, true)],
+            "{body}"
+        );
+    }
+    // Writes (`=`, compound, `++`) and a call for its effect: the view as
+    // the statement, nothing written.
+    for body in [
+        "this.a = 5;\n      return 1;",
+        "this.a += \"s\";\n      return 1;",
+        "this.k.push(\"q\");\n      return 1;",
+    ] {
+        let typed_ast = lowered(&generic(body));
+        assert!(checked_uses(&typed_ast).is_empty(), "{body}");
+        assert_eq!(this_narrowed_to(&typed_ast), ["Other"], "{body}");
+    }
+    let typed_ast = lowered(&twice("this.a++;\n        return 1;"));
+    assert!(checked_uses(&typed_ast).is_empty());
+    // (The inner test's operand, then the write's view.)
+    assert_eq!(this_narrowed_to(&typed_ast), ["Other", "Other"]);
+    // A member of no type parameter whose read a member's read takes keeps
+    // its read at the constraints (INT-086), no checked use.
+    let typed_ast = lowered(&generic("return this.k.length + this.n;"));
+    assert!(checked_uses(&typed_ast).is_empty());
+}
+
+#[test]
+fn a_comma_whose_value_is_an_unreached_this_is_its_view() {
+    // `(f(), this).t` after a guard of no class (`"z" in this`): the
+    // comma's value is the part's view, as `this` is (an internal failure
+    // at the base); `f()` runs first.
+    let source = once("return (size(1), this).k;").replace(
+        "if (this instanceof Other) {",
+        "if (this instanceof Other && \"z\" in this) {",
+    ) + "function size(n: number): number {\n  return n;\n}\n";
+    let typed_ast = lowered(&source);
+    assert_eq!(this_narrowed_to(&typed_ast), ["Other"]);
+    assert_eq!(
+        field_reads(&typed_ast, "k"),
+        [("Other".into(), Type::Number)]
+    );
+    // Of two parts, the comma's `this` a value of TypeScript's `this &
+    // Other & Third`, of no place: refused (I-476, round 2).
+    let source = twice("return (both({ a: 1, c: 2 }), this).t;");
+    assert_eq!(
+        located(&source),
+        [(
+            "this".to_string(),
+            not_lowered(
+                "`this` narrowed in a branch no value reaches, read as a value where no one class it may be an instance of is taken"
+            )
+        )]
+    );
+}
+
+#[test]
+fn checked_uses_lower_in_a_program_with_errors() {
+    // (INT-026, I-471.) The checker's error alone: a pattern of a name
+    // TypeScript does not find (TS2339), a key's read into a place of
+    // another type (TS2322), an operator TypeScript rejects at `this`
+    // (TS2365), of two parts and of a generic one.
+    for source in [
+        twice("const { c, zz } = this;\n        return c;"),
+        twice("const n: string = this[k];\n        return n;"),
+        twice("return this + 1;"),
+        generic("const { n, zz } = this;\n      return n;"),
+        generic("return this.k + 1;"),
+    ] {
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
+        assert!(
+            !diagnostics[0]
+                .message
+                .contains("this compiler cannot lower"),
+            "{source}\n{diagnostics:#?}"
+        );
+    }
+}
+
+#[test]
+fn what_typescript_types_any_is_refused_by_its_construct() {
+    // A generic part's value or member that TypeScript types `any` where
+    // no place gives a type the tree has (a name of `any`, row `any-ban`,
+    // O-04, PRF-002), and a place of a type the tree has none of (an array
+    // pattern's implied `{ k: any }`): refused.
+    for body in [
+        "const v = this.a;\n      return v;",
+        "const { k } = this;\n      return k;",
+        "for (const x of this.k) {\n        return x;\n      }\n      return 1;",
+    ] {
+        let found = located(&generic(body));
+        assert!(!found.is_empty(), "{body}");
+        assert!(
+            found
+                .iter()
+                .all(|(_, message)| message.contains("this compiler cannot lower")),
+            "{body}: {found:#?}"
+        );
+    }
+}
+
+#[test]
+fn checked_uses_of_long_chains_lower_in_bounded_time() {
+    // A sum of 2,000 reads of a member two parts declare at two types, and
+    // of a generic part's: the leftmost `this` walks up the operators it
+    // is read first by once.
+    for (template, read) in [
+        (twice("return SUM;"), "this.a"),
+        (generic("return SUM;"), "this.a"),
+    ] {
+        let sum = vec![read; 2000].join(" + ");
+        let source = template.replace("SUM", &sum);
+        let started = std::time::Instant::now();
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "{:?}",
+            started.elapsed()
+        );
+        // (Of `any` each operand's sum is `any`: the leftmost read checked
+        // whole; or refused, but no failure.)
+        assert!(
+            diagnostics.iter().all(|d| !d.message.contains("internal")),
+            "{diagnostics:?}"
+        );
+    }
+}
+
+#[test]
+fn a_logical_assignment_and_a_logical_operand_are_checked_whole() {
+    // (Round 1.) A logical assignment of a member two parts declare at two
+    // types, as a statement and as a value: the write's use, before any
+    // step into its left operand (an internal failure in round 1).
+    for body in [
+        "this.a ??= this.a;\n        return 1;",
+        "this.a ||= this.a;\n        return 1;",
+        "this.a &&= this.a;\n        return 1;",
+        "// @ts-ignore\n        this.a ??= this.a;\n        return 1;",
+    ] {
+        let typed_ast = lowered(&twice(body));
+        assert!(checked_uses(&typed_ast).is_empty(), "{body}");
+        assert_eq!(this_narrowed_to(&typed_ast), ["Other", "Other"], "{body}");
+    }
+    for body in [
+        "const x: unknown = (this.a ||= this.a);\n        return x;",
+        "if ((this.a ??= this.a)) {\n          return 1;\n        }\n        return 2;",
+    ] {
+        assert_eq!(checked_uses(&lowered(&twice(body))).len(), 1, "{body}");
+    }
+    // A generic part's operand of `&&`, `||` or `??` whose slot is the
+    // operator's `any`: the operator's use, at its place's type.
+    for body in [
+        "if (this.a && this.n) {\n        return 1;\n      }\n      return 2;",
+        "return !(this.a || this.n);",
+        "return this.k ?? 0;",
+        "const x: unknown = this.k || 0;\n      return x;",
+        "return this == null;",
+    ] {
+        assert_eq!(checked_uses(&lowered(&generic(body))).len(), 1, "{body}");
+    }
+}
+
+#[test]
+fn a_member_target_of_a_pattern_or_a_loop_head_is_refused() {
+    // (Round 1, I-475.) A member of an unreached `this` as a target of a
+    // destructuring assignment or of a `for…of` head, which its write route
+    // lowers part by part: refused as at the base, no internal failure.
+    let member = not_lowered(
+        "the member `this.a` of `this` narrowed in a branch no value reaches, which neither its class nor one class it is narrowed to has at the access's type",
+    );
+    for body in [
+        "[this.a] = [1 as never];\n        return 1;",
+        "({ p: this.a } = { p: 1 as never });\n        return 1;",
+        "for (this.a of [] as never[]) {\n          return 1;\n        }\n        return 2;",
+    ] {
+        let found = located(&twice(body));
+        assert_eq!(found, [("this.a".to_string(), member.clone())], "{body}");
+    }
+    // A pattern of a name only a part of no class has (`"z" in this`, an
+    // interface's guard): refused as at the base (I-473), no internal
+    // failure.
+    let source = once("const { z, k } = this;\n      return k;")
+        .replace(
+            "if (this instanceof Other) {",
+            "if (this instanceof Other && \"q\" in this) {",
+        )
+        .replace("const { z, k }", "const { q, k }");
+    assert_eq!(
+        located(&source),
+        [(
+            "this".to_string(),
+            not_lowered(
+                "a pattern of `this` narrowed in a branch no value reaches, whose names no one class has"
+            )
+        )]
+    );
+}
+
+#[test]
+fn a_spread_and_an_instanceof_operand_of_a_generic_part_lower() {
+    // (Round 2.) A spread's operand is read at its own type, not at its
+    // literal's place (`unknown`, of which the spread would be no object):
+    // the operand's checked use at its own type; two parts' arrays, spread
+    // into a typed place, lower.
+    let spread = generic("const v: unknown = { ...this.o };\n      return v;")
+        .replace("  n = 1;\n", "  n = 1;\n  o = { p: 1 };\n");
+    let uses = checked_uses(&lowered(&spread));
+    assert!(
+        matches!(uses.as_slice(), [(_, Type::Object { .. }, true)]),
+        "{uses:?}"
+    );
+    let arrays =
+        twice("const s: Array<number | string> = [...this.k, ...this.k];\n        return s;")
+            .replace("  a = 1;\n", "  a = 1;\n  k: number[] = [];\n")
+            .replace("  t = 2;\n", "  t = 2;\n  k: string[] = [];\n");
+    lowered(&arrays);
+    // `instanceof`'s operand of a place of no type the tree has: the
+    // instance as it is (no refusal, round 2).
+    let source = generic("const [x] = [this instanceof Y];\n      return x;")
+        .replace("class C {", "class Y {\n  y = 1;\n}\nclass C {");
+    assert!(checked_uses(&lowered(&source)).is_empty());
+}
+
+#[test]
+fn a_place_of_a_part_the_back_end_does_not_test_is_unchecked() {
+    // (Round 3.) A place whose type holds a part a cast's check does not
+    // test (a primitive's intersection with a class or a function type, a
+    // string mapping): the checked use unchecked, of two parts and of a
+    // generic part (an internal failure in round 3).
+    let places = "class Y {\n  y = 1;\n}\nclass C {";
+    for (template, body) in [
+        (
+            twice("BODY"),
+            "const s: number & Y = this.a;\n        return s;",
+        ),
+        (
+            twice("BODY"),
+            "const s: Uppercase<string> = this.a;\n        return s;",
+        ),
+        (
+            twice("BODY"),
+            "const s: string & { f(): void } = this.a;\n        return s;",
+        ),
+        (
+            generic("BODY"),
+            "const s: number & Y = this.a;\n      return s;",
+        ),
+    ] {
+        let source = template
+            .replace("BODY", body)
+            .replacen("class C {", places, 1);
+        let uses = checked_uses(&lowered(&source));
+        assert!(
+            matches!(uses.as_slice(), [(_, _, false)]),
+            "{body}: {uses:?}"
+        );
+    }
+}
+
+#[test]
+fn a_target_of_its_class_s_own_member_keeps_the_instance() {
+    // (Round 3.) A member its class declares as a destructuring
+    // assignment's or a loop head's target, of `this` narrowed to an
+    // unrelated class: the instance as it is, as at the base.
+    let source = "class Other {\n  a = \"x\";\n}\nclass C {\n  a = 1;\n  m(): unknown {\n    if (this instanceof Other) {\n      [this.a] = [1 as never];\n      ({ p: this.a } = { p: 1 as never });\n      for (this.a of [] as never[]) {\n      }\n      return 1;\n    }\n    return 7;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n";
+    lowered(source);
+}
+
+#[test]
+fn each_arm_of_a_use_s_walk_lowers_its_form() {
+    // (Round 4.) Each form `unreached_use` reads through or stops at, of
+    // two parts (`o` and `tag` of two types) and of a generic part: a
+    // `delete`, a prefix and a postfix update, a tagged template's tag,
+    // `!` and `<T>` around the use, a `for`'s and a `do`'s condition,
+    // `void`'s operand.
+    let two = |body: &str| {
+        twice(body)
+            .replace(
+                "  x: number | string = 1;\n",
+                "  x: number | string = 1;\n  o?: { p: number };\n  tag(s: readonly string[]): number {\n    return s.length;\n  }\n",
+            )
+            .replace(
+                "  x = 2;\n",
+                "  x = 2;\n  o?: { p: string };\n  tag(s: readonly string[]): string {\n    return s[0] ?? \"\";\n  }\n",
+            )
+            + "function size(n: number): number {\n  return n;\n}\n"
+    };
+    let generic_part = |body: &str| {
+        generic(body).replace(
+            "  n = 1;\n",
+            "  n = 1;\n  o?: { p: T };\n  tag(s: readonly string[]): T {\n    return this.a;\n  }\n",
+        )
+    };
+    // Values: one checked use each.
+    for source in [
+        two("return delete this.o;"),
+        generic_part("return delete this.o;"),
+        two("return this.a--;"),
+        two("const t: number = this.tag`x`;\n        return t;"),
+        two("return this.tag`x`;"),
+        generic_part("return this.tag`x`;"),
+        generic_part("return size(this.a!);"),
+        two("return size(<never>this.a);"),
+        generic_part("return void this.a;"),
+    ] {
+        let uses = checked_uses(&lowered(&source));
+        assert_eq!(uses.len(), 1, "{source}\n{uses:?}");
+    }
+    // Statements and conditions: the view alone, or a condition's
+    // `unknown`.
+    for source in [
+        two("delete this.o;\n        return 1;"),
+        generic_part("delete this.o;\n      return 1;"),
+        two("--this.a;\n        return 1;"),
+    ] {
+        let typed_ast = lowered(&source);
+        assert!(checked_uses(&typed_ast).is_empty(), "{source}");
+        assert!(
+            this_narrowed_to(&typed_ast).contains(&"Other".to_string()),
+            "{source}"
+        );
+    }
+    for source in [
+        generic_part("for (; this.a; ) {\n        break;\n      }\n      return 1;"),
+        generic_part("do {\n      } while (this.a);\n      return 1;"),
+    ] {
+        assert_eq!(
+            checked_uses(&lowered(&source)),
+            [("Other".to_string(), Type::Unknown, true)],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn an_error_inside_or_at_a_use_covers_its_refusals() {
+    // (Round 5.) An error inside a checked use under a placeholder (a hole
+    // the search would refuse, TS2304 and TS2554 at the call): the search
+    // skips the use, whose syntax the tree has none of. An error at the
+    // operator of a use of TypeScript's `this & Other & Third` (TS2365),
+    // which no checked use takes: covered (`use_top`). The checker's
+    // errors alone, none of the lowering's.
+    for source in [
+        generic("return size(this.k.indexOf([1, , 2] as never, zz2), 1);"),
+        generic("return size(this.k.indexOf([1, , 2] as never, zz2) + \"s\");"),
+        twice("const v = 1 + this;\n        return v;"),
+        twice("const v = this + 1;\n        return v;"),
+    ] {
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        assert!(!diagnostics.is_empty(), "{source}");
+        assert!(
+            diagnostics
+                .iter()
+                .all(|d| !d.message.contains("this compiler cannot lower")
+                    && !d.message.contains("internal")),
+            "{source}\n{diagnostics:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_use_the_checker_reports_at_is_a_placeholder() {
+    // (Round 6.) A checked use typed by the checker's error recovery
+    // (`this.f` of no `f`, TS2339): INT-026's placeholder, no checked
+    // cast; the checker's error alone.
+    let source = generic("return takes(this.f);").replace(
+        "class C {",
+        "function takes(f: (x: number) => number): number {\n  return f(1);\n}\nclass C {",
+    );
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert!(
+        !diagnostics[0]
+            .message
+            .contains("this compiler cannot lower")
+    );
+    assert!(checked_uses(&typed_ast).is_empty());
+}
+
+#[test]
+fn a_use_under_a_directive_that_hides_its_error_is_checked() {
+    // (Round 6's fix check.) Under `@ts-ignore` the checker types the use
+    // by its error recovery and reports nothing: no placeholder in a tree
+    // of no error (an internal failure), the checked use.
+    for source in [
+        generic("// @ts-ignore\n      const n: number = this.zz;\n      return n;"),
+        generic("// @ts-ignore\n      this.zz ||= 1;\n      return 1;"),
+        twice("// @ts-ignore\n        const n: number = this.zz;\n        return n;"),
+        twice("// @ts-ignore\n        this.zz ||= 1;\n        return 1;"),
+    ] {
+        lowered(&source);
+    }
+}
+
+#[test]
+fn a_comma_that_receives_its_class_s_own_member_is_the_instance() {
+    // (Round 7.) A comma whose value is a viewed `this` and which receives
+    // a member its class declares: no view of the comma, the instance's
+    // member read as at the base; with an error beside it, the checker's
+    // alone. (Of the part's member, the comma's view: the comma test
+    // above.)
+    let source = |body: &str| {
+        format!(
+            "class Other {{\n  a = 1;\n  o = {{ p: 1 }};\n}}\nfunction f(): number {{\n  return 1;\n}}\nclass C {{\n  c = 3;\n  o?: {{ p: number }};\n  m2(): number {{\n    return 2;\n  }}\n  m(): unknown {{\n    if (this instanceof Other) {{\n      {body}\n    }}\n    return 7;\n  }}\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
+        )
+    };
+    for body in [
+        "const n = (f(), this).o;\n      return n;",
+        "return (f(), this).m2();",
+        "return (f(), this)[\"c\"];",
+    ] {
+        lowered(&source(body));
+    }
+    // (Beside a guard of no class, `"z" in this`: the base's internal
+    // failure, the instance's member too.)
+    lowered(&source("return (f(), this).c;").replace(
+        "if (this instanceof Other) {",
+        "if (this instanceof Other && \"z\" in this) {",
+    ));
+    let (_, diagnostics) = typecheck_to_typed_ast(
+        &source("const zz: string = 1;\n      return (f(), this).m2();"),
+        FILE,
+    );
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert!(
+        !diagnostics[0]
+            .message
+            .contains("this compiler cannot lower")
+    );
 }

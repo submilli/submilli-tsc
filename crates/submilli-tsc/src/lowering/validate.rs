@@ -166,8 +166,9 @@ pub(super) struct Externals {
     /// the intersection of its class and the classes it is narrowed to
     /// fits (`receivers`' `UnreachedThis::Checked`, I-448): each the view
     /// of `this` as an instance of a class its class neither is nor
-    /// extends nor is extended by, whose test stops any value first, and
-    /// the value of a `Cast` to the place's type with its check.
+    /// extends nor is extended by, which no instance of the class is
+    /// (D-545), and the value of a `Cast` to the use's type, with its check
+    /// or, of a type with a part the back end does not test, none.
     pub(super) unreached_casts: BTreeSet<ExprId>,
     /// The tuples packed for a rest parameter of a union of which the
     /// arguments are of no one member, each viewed as the union
@@ -2676,8 +2677,13 @@ impl<'t> Validator<'t> {
                     value_place = place;
                     self.packed_view_parents.insert(id, parent);
                 } else if self.externals.unreached_casts.contains(value) {
+                    // (Checked at its type, but of a type with a part a
+                    // cast's check does not test, `casts`' `untested_part`:
+                    // the branch is one no instance of the class reaches.)
+                    let unchecked_primitive = check.is_none() && is_primitive_target(target_ty);
                     if *target_ty != expression.ty
-                        || check.as_deref() != Some(target_ty)
+                        || check.as_deref().is_some_and(|check| check != target_ty)
+                        || unchecked_primitive
                         || !self.views_unreached_this(viewed)
                     {
                         return Err(invalid(
@@ -5018,8 +5024,8 @@ impl<'t> Validator<'t> {
 
     /// Whether `viewed` is the view of `this` (`Narrowed` of `This`) as the
     /// instance of a class that the class of `this` neither is nor extends
-    /// nor is extended by: a branch no value reaches, whose test of the
-    /// class stops any value first (`receivers`, I-448).
+    /// nor is extended by: a branch no instance of the class reaches
+    /// (`receivers`, I-448, D-545).
     fn views_unreached_this(&self, viewed: &submilli_front_end::typed_ast::TypedExpr) -> bool {
         let TypedExprKind::Narrowed { source, .. } = &viewed.kind else {
             return false;
@@ -7230,4 +7236,27 @@ fn is_held_receiver(name: &str) -> bool {
     name.strip_prefix('#')
         .and_then(|rest| rest.strip_prefix(super::dispatch::MEMBER_TEMPORARY))
         .is_some_and(|rest| rest.starts_with('_'))
+}
+
+/// Whether the tree's type `ty` is itself a primitive's or a literal's (no
+/// alias, refinement or intersection of one), of which the lowering's test
+/// of what a cast's check tests (`casts`' `untested_part`) finds nothing
+/// untested: an unreached `this`'s checked use at it is checked
+/// (`receivers`' `lower_unreached_checked`).
+fn is_primitive_target(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Number
+            | Type::NumberLiteral(_)
+            | Type::BigInt
+            | Type::BigIntLiteral(_)
+            | Type::String
+            | Type::StringLiteral(_)
+            | Type::TemplateLiteral { .. }
+            | Type::Boolean
+            | Type::BooleanLiteral(_)
+            | Type::Null
+            | Type::Undefined
+            | Type::Void
+    )
 }
