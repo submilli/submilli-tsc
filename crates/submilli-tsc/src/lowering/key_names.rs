@@ -61,7 +61,8 @@ struct NamedKeyMember<'l> {
 impl<'l> Lowerer<'l, '_> {
     /// The members the key of the element access `node` names, where the
     /// receiver names the global scope ([`Self::named_receiver`]) and the
-    /// key's type (or its bound's) is a union of string literals, each the
+    /// key's type (or its bound's) is a union of string literals (or, of a
+    /// type parameter's key, one), each the
     /// name of a function, an intrinsic, a value, a static method or a
     /// constant of it; `None`
     /// for any other element, which its route reads or refuses. Linear in
@@ -69,9 +70,9 @@ impl<'l> Lowerer<'l, '_> {
     fn named_key_members(&mut self, node: Node) -> Step<Option<Vec<NamedKeyMember<'l>>>> {
         let ast = self.ast;
         let left = node.expression(ast);
-        if self.named_receiver(left).is_none() {
+        let Some(named) = self.named_receiver(left) else {
             return Ok(None);
-        }
+        };
         let key = super::expressions::skip_parentheses(ast, node.argument_expression(ast));
         let (Some(receiver_ty), Some(key_ty)) = (
             self.expression_facts(super::expressions::skip_parentheses(ast, left))
@@ -80,7 +81,8 @@ impl<'l> Lowerer<'l, '_> {
         ) else {
             return Ok(None);
         };
-        let key_ty = if self.checker.is_generic_index_type(key_ty) {
+        let generic = self.checker.is_generic_index_type(key_ty);
+        let key_ty = if generic {
             self.checker.get_base_constraint_of_type(key_ty)
         } else {
             key_ty
@@ -88,10 +90,15 @@ impl<'l> Lowerer<'l, '_> {
         if key_ty.is_nil() {
             return Ok(None);
         }
-        let TypeData::Union(union) = &self.checker.ty(key_ty).data else {
-            return Ok(None);
+        let parts = match &self.checker.ty(key_ty).data {
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            // A type parameter's key of one name (`Number[k]` of a `K
+            // extends "EPSILON"`, I-407), which no route of a key of one
+            // literal type reads (the access has no property the checker
+            // resolved): its one member, read untested.
+            _ if generic => vec![key_ty],
+            _ => return Ok(None),
         };
-        let parts = union.union_or_intersection.types.to_vec();
         let apparent = self.checker.get_apparent_type_exported(receiver_ty);
         let span = self.span(key)?;
         let mut members = Vec::with_capacity(parts.len());
@@ -134,10 +141,7 @@ impl<'l> Lowerer<'l, '_> {
                         owner,
                         kind: MemberKind::Property(_),
                     })) if PropertyRead::of(owner) == Some(PropertyRead::Constant)
-                        && crate::prelude::is_entity_name_expression(
-                            ast,
-                            super::expressions::skip_parentheses(ast, left),
-                        ) =>
+                        && named.name.is_some() =>
                     {
                         NamedRead::Constant(owner)
                     }
@@ -190,7 +194,14 @@ impl<'l> Lowerer<'l, '_> {
         let Some(named) = self.named_receiver(left) else {
             return Err(self.refuse_kind(node));
         };
-        let ty = self.access_type(node, ty)?;
+        // (A type parameter's key of one name: the read is of its member's
+        // type, the access's base constraint, as `keyed` reads such a key's
+        // member at it, I-442; TypeScript's `NumberConstructor[K]` is no
+        // type the constant's value has in the tree.)
+        let ty = match (ty, members) {
+            (None, [only]) => only.ty.clone(),
+            (ty, _) => self.access_type(node, ty)?,
+        };
         self.after_receiver_effects(node, &named.effects, |lowerer| {
             lowerer.named_key_sequence(node, members, &ty)
         })
@@ -288,18 +299,37 @@ impl<'l> Lowerer<'l, '_> {
             }
             NamedRead::Value(value) => self.global_reference(value, name, member.ty.clone())?,
             NamedRead::Constant(owner) => {
-                // The built-in's name, a level below the read: no effect.
-                let left = node.expression(self.ast);
-                self.enter(node)?;
-                let receiver = self.lower_expression(left);
-                self.leave();
-                let (receiver, _) = receiver?;
-                let Some(kind) = self.interface_property_of(receiver, owner, name) else {
-                    return Err(self.refuse_kind(node));
-                };
-                (kind, member.ty.clone())
+                self.named_constant_read(node, owner, name, member.ty.clone())?
             }
         };
         self.push_expr(kind, span, ty)
+    }
+
+    /// The read `node` of the constant `name` of the interface `owner` of
+    /// static dispatch, off the built-in's name its receiver names after
+    /// the operands of commas, whose effects the caller ran
+    /// ([`Self::after_receiver_effects`]): `InterfacePropertyAccess` of
+    /// the name, a level below the read, which has no effect, of the type
+    /// `ty` (`Number.EPSILON` of a `(g(), Number)["EPSILON"]`, I-407).
+    pub(super) fn named_constant_read(
+        &mut self,
+        node: Node,
+        owner: &submilli_front_end::TypeSymbol,
+        name: Ident,
+        ty: Type,
+    ) -> Step<(TypedExprKind, Type)> {
+        let left = node.expression(self.ast);
+        // A defence: the receiver names the built-in.
+        let Some(built_in) = self.named_receiver(left).and_then(|named| named.name) else {
+            return Err(self.refuse_kind(node));
+        };
+        self.enter(node)?;
+        let receiver = self.lower_expression(built_in);
+        self.leave();
+        let (receiver, _) = receiver?;
+        let Some(kind) = self.interface_property_of(receiver, owner, name) else {
+            return Err(self.refuse_kind(node));
+        };
+        Ok((kind, ty))
     }
 }

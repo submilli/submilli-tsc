@@ -108,8 +108,12 @@ pub(super) enum Reading<'l> {
     /// which JavaScript reads as `undefined`.
     Absent,
     /// A string's element at an array index (`w[0]` of a string held at
-    /// `{ 0?: string; length: number }`): its index signature's.
-    Element(f64),
+    /// `{ 0?: string; length: number }`): its index signature's; an
+    /// array's, a tuple's or a typed array's at a numeric name (I-467,
+    /// I-479), whose index signature reads it. A typed array's (`bytes`)
+    /// is read on its own view, never in one group with an array's: their
+    /// union is no value the tree reads elements of.
+    Element { index: f64, bytes: bool },
     /// An element by the key, held (`keyed`): by its index or by its
     /// name, as a value of the group's type reads one.
     Indexed(super::elements::Indexing),
@@ -173,7 +177,16 @@ impl Reading<'_> {
             (Reading::ConstraintField { part: this }, Reading::ConstraintField { part: that }) => {
                 this == that
             }
-            (Reading::Element(this), Reading::Element(that)) => this.to_bits() == that.to_bits(),
+            (
+                Reading::Element {
+                    index: this,
+                    bytes: these,
+                },
+                Reading::Element {
+                    index: that,
+                    bytes: those,
+                },
+            ) => this.to_bits() == that.to_bits() && these == those,
             (Reading::Indexed(this), Reading::Indexed(that)) => this == that,
             (
                 Reading::Part {
@@ -380,7 +393,7 @@ impl<'l> Lowerer<'l, '_> {
             // string }) | string[]`) is an element, which the union's element
             // route reads (`keyed`, as the base read it): no brand's reading.
             if primitive.is_some()
-                && (matches!(reading, Reading::Element(_))
+                && (matches!(reading, Reading::Element { .. })
                     || (matches!(reading, Reading::Absent)
                         && super::elements::array_index(name).is_some()))
             {
@@ -806,12 +819,14 @@ impl<'l> Lowerer<'l, '_> {
             return reading;
         }
         // A tuple's `length`, which the tuple type declares, is `Array`'s
-        // property of the value (D-243, as `lower_tuple_length` reads it).
+        // property of the value (D-243, as `lower_tuple_length` reads it);
+        // of a type variable's value, its bound's (`i[k].length` of an `I[K]`
+        // whose base constraint is a tuple, I-405).
         let tuple = if self
             .checker
             .ty(ty)
             .flags
-            .intersects(TypeFlags::TYPE_PARAMETER)
+            .intersects(TypeFlags::TYPE_VARIABLE)
         {
             self.checker.get_base_constraint_of_type(ty)
         } else {
@@ -992,13 +1007,16 @@ impl<'l> Lowerer<'l, '_> {
             // are its bound's. A function's member is no field: a
             // function's `length` is `Function`'s getter (INT-053, D-355),
             // its other members the pin's TS2339; a class instance's
-            // property is (`classes`).
+            // property is (`classes`). A type variable's value (a type
+            // parameter's, an indexed access's, `i[k]` of an `I[K]`, I-405)
+            // holds its base constraint's, as TypeScript's apparent type of
+            // it is its base constraint's.
             (None, _) if tag == Tag::Object => {
                 let holder = if self
                     .checker
                     .ty(ty)
                     .flags
-                    .intersects(TypeFlags::TYPE_PARAMETER)
+                    .intersects(TypeFlags::TYPE_VARIABLE)
                 {
                     self.checker.get_base_constraint_of_type(ty)
                 } else {
@@ -1201,20 +1219,28 @@ impl<'l> Lowerer<'l, '_> {
             if index.is_nil() {
                 return None;
             }
-            // An array's (or a tuple's rest's) element at an array index,
-            // which its index signature reads (`u[0]` of an `A | number[]`,
-            // I-467): the element by index, as the plain read of an array
-            // reads it; by name no element of an array is found.
-            if let Some(at) = super::elements::array_index(name)
-                && self.checker.is_array_or_tuple_type(apparent)
-            {
-                return Some(Reading::Element(at));
+            // An element of a value read by index (an array's, a tuple's
+            // rest's, the prelude's `Uint8Array`'s) at a numeric name,
+            // which its number index signature reads (`u[0]` of an `A |
+            // number[]`, I-467, or of an `A | Uint8Array`; `u[1.5]` of a
+            // `B | number[]`, I-479): the element at the name's number, as
+            // the plain read of such a value by that key reads it (no
+            // element at a number that is no array index, row
+            // `missing-value`); by name no element of one is found.
+            if let Some(index) = super::elements::numeric_name_value(name) {
+                let bytes = self.is_byte_array_type(apparent);
+                if bytes || self.checker.is_array_or_tuple_type(apparent) {
+                    return Some(Reading::Element { index, bytes });
+                }
             }
             return Some(Reading::Field);
         }
         match used {
             Use::Read => Some(match (tag, super::elements::array_index(name)) {
-                (Tag::String, Some(index)) => Reading::Element(index),
+                (Tag::String, Some(index)) => Reading::Element {
+                    index,
+                    bytes: false,
+                },
                 _ => Reading::Absent,
             }),
             // A call of a member a primitive has not (a branded primitive's
@@ -1360,7 +1386,7 @@ impl<'l> Lowerer<'l, '_> {
                 // own property, held (`narrowed_this`).
                 Reading::Absent
                 | Reading::Own { .. }
-                | Reading::Element(_)
+                | Reading::Element { .. }
                 | Reading::Method(_)
                 | Reading::Class(_) => self.read_dispatched(node, left, &name, &groups, ty),
                 // A defence: an element's groups are `keyed`'s.
@@ -1414,7 +1440,7 @@ impl<'l> Lowerer<'l, '_> {
             // TypeScript's type of the read holds it (`u?.[0]`, the chain's
             // own), at which a missing element is `undefined` (row
             // `missing-value`), as JavaScript reads it.
-            Reading::Element(index) => {
+            Reading::Element { index, .. } => {
                 // A defence: a read's branch has its view.
                 let Some(receiver) = receiver else {
                     return Err(self.refuse_kind(node));
@@ -1518,7 +1544,7 @@ impl<'l> Lowerer<'l, '_> {
             }
             Reading::Absent => TypedExprKind::Undefined,
             Reading::Own { .. }
-            | Reading::Element(_)
+            | Reading::Element { .. }
             | Reading::Indexed(_)
             | Reading::Method(_) => {
                 return Err(self.refuse_kind(node));
@@ -1633,7 +1659,7 @@ impl<'l> Lowerer<'l, '_> {
                 // none (`reading_of`).
                 Reading::Interface(_)
                 | Reading::Part { .. }
-                | Reading::Element(_)
+                | Reading::Element { .. }
                 | Reading::Indexed(_)
                 | Reading::Method(_) => {
                     return Err(self.refuse_kind(node));
@@ -3044,11 +3070,14 @@ impl<'l> Lowerer<'l, '_> {
         span: Span,
     ) -> Step<(Vec<StmtId>, HeldReceiver)> {
         let checker_ty = held.checked;
+        // (So is an indexed access's, `const { m } = i[k]` of an `I[K]`,
+        // whose members its base constraint holds, I-405: a written one is
+        // viewed so by `lower_receiver`.)
         let parameter = self
             .checker
             .ty(checker_ty)
             .flags
-            .intersects(TypeFlags::TYPE_PARAMETER)
+            .intersects(TypeFlags::TYPE_VARIABLE)
             || self.is_primitive_generic_intersection_type(checker_ty)
             || self.non_nullable_generic_constraint(checker_ty).is_some();
         // (A level below the declaration, as a written receiver's value.)
@@ -4089,7 +4118,7 @@ pub(super) fn group_method(reading: Reading<'_>, at: Node) -> Option<Method<'_>>
         | Reading::ConstraintField { .. }
         | Reading::Absent
         | Reading::Own { .. }
-        | Reading::Element(_)
+        | Reading::Element { .. }
         | Reading::Indexed(_)
         | Reading::Method(_) => None,
     }

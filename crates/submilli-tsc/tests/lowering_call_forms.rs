@@ -192,8 +192,9 @@ fn a_member_of_objects_that_hold_it_by_name_or_inherit_it_is_called_as_objects()
         );
     }
     // (Round 2.) Only where each object's member is of `Object`'s type: a
-    // `toString` of other parameters or result keeps the route's refusal
-    // (I-470).
+    // `toString` of other parameters or result is the read by name of the
+    // property JavaScript reads and its call, no `Object`'s method (I-470,
+    // INT-096; an inherited one is SUB-2526's).
     for (members, call) in [
         ("toString(x?: string): string", "u.toString(\"q\")"),
         ("toString(radix: number): string", "u.toString(2)"),
@@ -202,12 +203,16 @@ fn a_member_of_objects_that_hold_it_by_name_or_inherit_it_is_called_as_objects()
         let source = format!(
             "interface T {{\n  {members};\n}}\ninterface S {{\n  {members};\n  k: number;\n}}\nfunction f(u: T | S): string {{\n  return {call};\n}}\n"
         );
-        assert_eq!(
-            diagnostics_of(&source)
-                .into_iter()
-                .map(|(message, _)| message)
-                .collect::<Vec<_>>(),
-            [not_lowered("the member `u.toString` of a union of types")],
+        let typed_ast = lowered(&source);
+        let exprs = exprs(&typed_ast);
+        assert!(
+            !exprs.iter().any(|expr| matches!(
+                &expr.kind,
+                TypedExprKind::MethodCall { iface, .. } if iface.as_str() == "submilli:prelude#Object"
+            )) && exprs.iter().any(|expr| matches!(
+                &expr.kind,
+                TypedExprKind::FieldAccess { name, .. } if name.name == "toString"
+            )),
             "{source}"
         );
     }

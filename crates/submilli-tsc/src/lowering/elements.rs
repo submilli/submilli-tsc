@@ -420,6 +420,7 @@ impl<'l> Lowerer<'l, '_> {
             // `const k = "abs"`, I-270) runs after the receiver's effects,
             // as JavaScript evaluates it before it reads the member.
             if let Some(named) = self.named_receiver(left) {
+                let names_built_in = named.name.is_some();
                 let mut effects = named.effects;
                 effects.extend(key);
                 // (Of the type `ty` where the access is narrowed: the
@@ -440,6 +441,22 @@ impl<'l> Lowerer<'l, '_> {
                 if let Some(intrinsic) = self.intrinsic(property) {
                     return self.after_receiver_effects(node, &effects, |lowerer| {
                         lowerer.intrinsic_value_at(node, name, intrinsic, ty)
+                    });
+                }
+                // A constant of an interface of static dispatch
+                // (`Number["EPSILON"]`, `(g(), Number)[k]` of a `const k =
+                // "EPSILON"`, I-407), off the built-in's name, as its
+                // property access reads it (`members`).
+                if names_built_in
+                    && let Ok(Some(InterfaceMember {
+                        owner,
+                        kind: MemberKind::Property(_),
+                    })) = self.member_of_one_interface(left, property)
+                    && PropertyRead::of(owner) == Some(PropertyRead::Constant)
+                {
+                    return self.after_receiver_effects(node, &effects, |lowerer| {
+                        let ty = lowerer.access_type(node, ty)?;
+                        lowerer.named_constant_read(node, owner, name, ty)
                     });
                 }
             }
@@ -1072,12 +1089,15 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(accessor) = self.super_accessor(node) {
             return self.super_written(node, accessor).map(WriteRoute::Store);
         }
-        // (A type parameter's key of one name on values read through their
-        // interfaces is read at the access's constraint, I-442: a write by
-        // it is the store's route, as before.)
+        // (So is a type parameter's key of one name on values read through
+        // their interfaces, which the read reads at the access's
+        // constraint, I-442, where it writes a member the store writes:
+        // `xs[k] = 0` of a `K extends "length"`, I-470; any other, the
+        // store's route, as before.)
         if node.kind(self.ast) == SyntaxKind::ElementAccessExpression
             && let Some(names) = self.member_key_names(node)?
-            && !self.is_read_at_constraint(node.expression(self.ast), &names)
+            && (!self.is_read_at_constraint(node.expression(self.ast), &names)
+                || self.writes_at_constraint(node, &names)?)
         {
             return Ok(WriteRoute::ByKeyName(names));
         }
@@ -1548,4 +1568,15 @@ pub(super) fn unlabeled(ty: &Type) -> &Type {
 pub(super) fn array_index(name: &str) -> Option<f64> {
     let index: u32 = name.parse().ok()?;
     (index < u32::MAX && index.to_string() == name).then_some(f64::from(index))
+}
+
+/// The number the numeric name `name` is the canonical text of
+/// (TypeScript's `isNumericLiteralName`: `"0"`, `"1.5"`, `"-1"`, `"1e+21"`,
+/// `"NaN"`, `"Infinity"`; not `"01"` or `"-0"`), at which a number index
+/// signature reads the property `name` (`getApplicableIndexInfoForName`).
+pub(super) fn numeric_name_value(name: &str) -> Option<f64> {
+    // (`isNumericLiteralName`'s test, `ToString(ToNumber(name)) === name`,
+    // with the number kept.)
+    let number = submilli_tsc_core::jsnum::from_string(name);
+    (number.to_string() == name).then_some(number.0)
 }

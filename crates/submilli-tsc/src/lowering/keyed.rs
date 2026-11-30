@@ -981,6 +981,40 @@ impl<'l> Lowerer<'l, '_> {
         names.one_of_type_parameter && !self.names_read_by_class(left, names)
     }
 
+    /// Whether a write by the key of the element access `node`, of a type
+    /// parameter's one name `names` read at the access's constraint
+    /// ([`Self::is_read_at_constraint`]), writes that member as the store
+    /// does (I-470): the receiver's values read elements by index one way
+    /// (an array's, a tuple's: `write_by_key_name`'s), and the member is
+    /// no read-only property (`isReadonlySymbol`: a `Uint8Array`'s
+    /// `length`, a getter, which JavaScript does not write; TypeScript
+    /// checks no read-only member written by such a key).
+    /// As many lookups as the key's names (one).
+    pub(super) fn writes_at_constraint(&mut self, node: Node, names: &KeyNames) -> Step<bool> {
+        let left = node.expression(self.ast);
+        let one_way = matches!(
+            self.element_groups(left)?.as_deref(),
+            Some([Group {
+                reading: Reading::Indexed(Indexing::ByElement),
+                ..
+            },],)
+        );
+        if !one_way {
+            return Ok(false);
+        }
+        let Some(receiver_ty) = self
+            .expression_facts(super::expressions::skip_parentheses(self.ast, left))
+            .map(|facts| facts.ty)
+        else {
+            return Ok(false);
+        };
+        let apparent = self.checker.get_apparent_type_exported(receiver_ty);
+        Ok(names.members.iter().all(|(name, _)| {
+            let property = self.checker.get_property_of_type_exported(apparent, name);
+            !property.is_nil() && !self.checker.is_readonly_symbol_exported(property)
+        }))
+    }
+
     /// Whether the element access `node` that ends an optional chain
     /// (`t?.[k]`) is read at its base constraint
     /// ([`Self::is_read_at_constraint`]), as its route reads it once the
@@ -1745,9 +1779,11 @@ impl<'l> Lowerer<'l, '_> {
         let Some(((first, _), rest)) = members.split_first() else {
             return self.keyed_element_write(writes);
         };
-        // (Names written by class: the last one's untested, as the key's
-        // type holds the names.)
-        if rest.is_empty() && writes.by_class.is_some() {
+        // (Names written by class, or members' names alone, a type
+        // parameter's of one name, `xs[k] = 0` of a `K extends "length"`,
+        // I-470: the last one's untested, as the key's type holds the
+        // names.)
+        if rest.is_empty() && (writes.by_class.is_some() || writes.element.is_none()) {
             return self.keyed_member_write(writes, first);
         }
         self.enter(node)?;

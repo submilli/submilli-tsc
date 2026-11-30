@@ -270,6 +270,10 @@ impl<'l> Lowerer<'l, '_> {
         // (And an object that holds no member of the name, which inherits
         // `Object`'s.)
         let mut inherits = false;
+        // (And a built-in's value that reads `Object`'s member's name off
+        // its interface, `toString` of a `number[]`: `Object`'s method
+        // reaches it, which the back end runs as the value's own, I-470.)
+        let mut built_in = false;
         let object_member = rule == OwnRule::Plain && self.is_object_member(&name);
         for (value, _) in &objects {
             match self.class_reading_of_parts(*value, &name) {
@@ -324,6 +328,15 @@ impl<'l> Lowerer<'l, '_> {
                         Some(Reading::Interface(InterfaceMember {
                             owner,
                             kind: MemberKind::Method(..),
+                        })) if object_member
+                            && submilli_front_end::mangle::is_builtin(&owner.mangled_name) =>
+                        {
+                            built_in = true;
+                            true
+                        }
+                        Some(Reading::Interface(InterfaceMember {
+                            owner,
+                            kind: MemberKind::Method(..),
                         })) => {
                             let held = PropertyRead::of(owner) == Some(PropertyRead::Field)
                                 && !submilli_front_end::mangle::is_builtin(&owner.mangled_name);
@@ -347,9 +360,15 @@ impl<'l> Lowerer<'l, '_> {
         // property `Object`'s method finds: read by name, as another
         // member. `Object`'s method is called only where each object's
         // member is of its type (`isTypeIdenticalTo`): an object's
-        // `toString(radix: number)` takes arguments `Object`'s does not,
-        // the route's refusal, as no read by name finds an inherited one.)
-        if object_member && !class_field && !self.objects_hold_object_member(&objects, &name) {
+        // `toString(x?: string)` takes arguments `Object`'s does not, so
+        // its call is the read by name of the property JavaScript reads,
+        // and the call of it (I-470; an inherited member, which no read by
+        // name finds in the back end, is SUB-2526's). A built-in's value
+        // has no property a read by name finds: only `Object`'s method
+        // reaches its member, the route's refusal otherwise, INT-071's.)
+        let object_member =
+            object_member && !class_field && self.objects_hold_object_member(&objects, &name);
+        if built_in && !object_member {
             return Ok(None);
         }
         // (Beside a class's field, an object that inherits the member has
@@ -357,7 +376,6 @@ impl<'l> Lowerer<'l, '_> {
         if class_field && inherits {
             return Ok(None);
         }
-        let object_member = object_member && !class_field;
         let taken = match rule {
             OwnRule::Asserted => class_method && (optional || other),
             OwnRule::Plain => interface_method || object_member,

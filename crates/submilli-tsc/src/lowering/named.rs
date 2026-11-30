@@ -971,7 +971,7 @@ impl<'l> Lowerer<'l, '_> {
              its members), and finds none here (a union with a generic member of no bound, such \
              as a mapped type of the script, I-497; a utility over a type parameter of a \
              primitive's bound, I-500; a utility the checker relates to no view, such as one of \
-             a function taking the type parameter, I-504; owner INT-096); give the value the \
+             a function taking the type parameter, I-504; owner INT-100); give the value the \
              utility of the bound's type"
         }
         .to_string();

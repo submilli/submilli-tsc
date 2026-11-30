@@ -55,6 +55,11 @@ use crate::prelude::{Node, SyntaxKind, is_entity_name_expression};
 pub(super) struct NamedReceiver {
     /// The operands JavaScript evaluates first and drops, in order.
     pub(super) effects: Vec<Node>,
+    /// The entity name they leave (a name, or a member of one by name),
+    /// whose read has no effect: `Number` of a `(g(), Number)`; `None`
+    /// where a parenthesis, a comma or a cast is inside a member's
+    /// receiver (`(g(), Temporal).Now`).
+    pub(super) name: Option<Node>,
 }
 
 /// An intrinsic read as a value: the function of the tree that calls it,
@@ -318,33 +323,45 @@ impl<'l> Lowerer<'l, '_> {
         let mut at = node;
         // Down the source, one step per member, parenthesis or comma:
         // bounded by its size. An outer comma's operand is evaluated
-        // before an inner one's, so the effects are in that order.
+        // before an inner one's, so the effects are in that order. The
+        // entity name is the outermost member (or the name) after the last
+        // other step, which it holds none of (`inside`).
+        let mut name = None;
+        let mut inside = false;
         let root = loop {
             match at.kind(ast) {
                 SyntaxKind::PropertyAccessExpression
                     if !at.question_dot_token(ast).is_some()
                         && at.name(ast).kind(ast) == SyntaxKind::Identifier =>
                 {
+                    name.get_or_insert(at);
                     at = at.expression(ast);
                 }
-                SyntaxKind::Identifier => break at,
+                SyntaxKind::Identifier => {
+                    name.get_or_insert(at);
+                    break at;
+                }
                 // Parentheses, a comma's right operand, `!` (a name of the
                 // global scope is never nullish) and a `satisfies` or a
                 // cast to the operand's own type (`(Math as typeof
                 // Math).max`, INT-023) name what their operand names: no
                 // value is converted or tested (`call_like::named_step`).
-                _ => match crate::call_like::named_step(self.checker, ast, at)? {
-                    crate::call_like::NamedStep::Operand(operand) => at = operand,
-                    crate::call_like::NamedStep::Comma { effect, right } => {
-                        effects.push(effect);
-                        at = right;
+                _ => {
+                    inside |= name.is_some();
+                    match crate::call_like::named_step(self.checker, ast, at)? {
+                        crate::call_like::NamedStep::Operand(operand) => at = operand,
+                        crate::call_like::NamedStep::Comma { effect, right } => {
+                            effects.push(effect);
+                            at = right;
+                        }
                     }
-                },
+                }
             }
         };
-        self.unbound_symbol(root)
-            .is_some()
-            .then_some(NamedReceiver { effects })
+        self.unbound_symbol(root).is_some().then(|| NamedReceiver {
+            effects,
+            name: name.filter(|_| !inside),
+        })
     }
 
     /// `route`'s lowering of the member `node`, whose receiver names the

@@ -1117,7 +1117,7 @@ fn a_union_of_a_utility_and_a_generic_type_of_no_view_is_refused_naming_its_owne
             .message
             .contains("of a utility type over a type parameter")
             && diagnostics[0].notes[0].1.contains("I-497")
-            && diagnostics[0].notes[0].1.contains("owner INT-096"),
+            && diagnostics[0].notes[0].1.contains("owner INT-100"),
         "{diagnostics:#?}"
     );
 }

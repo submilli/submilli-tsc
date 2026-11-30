@@ -376,14 +376,14 @@ impl<'l> Lowerer<'l, '_> {
         // parameter's are (`A | T`, `T extends number[]`), as the read
         // views them (`dispatch`' `group_view`).
         let view = match group.reading {
-            Reading::Element(_) => match self.group_bounds(target, group)? {
+            Reading::Element { .. } => match self.group_bounds(target, group)? {
                 Some(bounds) => self.refinement_within_limits(target, view, bounds)?,
                 None => view,
             },
             _ => view,
         };
         let element = match group.reading {
-            Reading::Element(at) => Some((
+            Reading::Element { index: at, .. } => Some((
                 at,
                 self.group_member_type(target, &group.types, &write.name.name)?,
             )),
@@ -585,7 +585,7 @@ fn is_class_write(groups: &[Group<'_>]) -> bool {
             kind: ClassMemberKind::Field(..) | ClassMemberKind::Method(..),
             ..
         }) => group.class.is_some(),
-        Reading::Field | Reading::Element(_) => group.class.is_none(),
+        Reading::Field | Reading::Element { .. } => group.class.is_none(),
         _ => false,
     };
     groups.len() >= 2

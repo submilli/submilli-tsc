@@ -496,11 +496,7 @@ impl Lowerer<'_, '_> {
     /// named by the kind of the expression or statement it flows into.
     fn refuse_unrecognized(&mut self, node: Node) -> Stop {
         let mut parent = node.parent(self.ast);
-        while matches!(
-            parent.kind(self.ast),
-            crate::prelude::SyntaxKind::ParenthesizedExpression
-                | crate::prelude::SyntaxKind::SatisfiesExpression
-        ) {
+        while crate::generic_conversions::is_value_wrapper(self.ast, parent) {
             parent = parent.parent(self.ast);
         }
         let construct = format!(
@@ -901,7 +897,7 @@ impl Lowerer<'_, '_> {
                 "an instantiation expression of a value of type `{}`",
                 self.recorded_text(inner)
             );
-            let note = "an instantiation expression is lowered of a value of a generic function type; of an interface's generic call signature, which the tree holds as the interface, it is not built yet (owner INT-096, I-470)".to_string();
+            let note = "an instantiation expression is lowered of a value of a generic function type; of an interface's generic call signature, which the tree holds as the interface, it is not built yet (owner INT-100, I-470)".to_string();
             return Err(self.refuse_with_note(node, &construct, note));
         }
         let target = self.recorded_type(node)?;
@@ -1067,7 +1063,7 @@ impl Lowerer<'_, '_> {
     /// checker's type `inner_ty`: a union of generic function types is
     /// EXT-001's (CD-033, rejected for now, D-537); a type parameter's
     /// value of another bound (a generic function type or `void`) waits
-    /// for INT-096 (I-470); any other is a class's value (row
+    /// for INT-100 (I-470); any other is a class's value (row
     /// `class-values`, EXT-001).
     fn instantiation_refusal_note(&mut self, inner_ty: Option<TypeId>) -> &'static str {
         let Some(ty) = inner_ty else {
@@ -1106,7 +1102,7 @@ impl Lowerer<'_, '_> {
         if union_of_generics {
             "an instantiation expression is lowered of a value of one generic call signature; of a union of generic function types, which TypeScript instantiates member by member, the contract has no instantiation (CD-033, rejected for now, D-537: owner EXT-001, I-414)"
         } else if parameter {
-            "an instantiation expression is lowered of a value of one generic call signature, or of a type parameter whose bound is one; of a type parameter of another bound (`F extends typeof id | void`), it is not built yet (owner INT-096, I-470)"
+            "an instantiation expression is lowered of a value of one generic call signature, or of a type parameter whose bound is one; of a type parameter of another bound (`F extends typeof id | void`), it is not built yet (owner INT-100, I-470)"
         } else {
             CLASS_VALUE_NOTE
         }

@@ -236,19 +236,20 @@ fn a_built_ins_member_by_a_key_of_one_name_is_read_at_its_constraint() {
         }
         has_only_the_checkers_error(&source);
     }
-    // A method read as a value is refused as by its name (D-353), and a
-    // write by such a key keeps the store's route (I-185's refusal).
+    // A method read as a value is refused as by its name (D-353); a write
+    // by such a key is the write of its one member (I-470, INT-096;
+    // `lowering_members_and_keys.rs`).
     assert_eq!(
         messages(
             "function m<K extends \"get\">(t: Map<string, number>, k: K): unknown {\n  const g = t[k];\n  return g;\n}\n"
         ),
         [not_lowered("the method `t[k]` read as a value")]
     );
-    assert_eq!(
+    assert!(
         messages(
             "function m<K extends \"length\">(xs: number[], k: K): number {\n  xs[k] = 1;\n  return xs.length;\n}\n"
-        ),
-        [not_lowered("an element index of type `K`")]
+        )
+        .is_empty()
     );
 }
 

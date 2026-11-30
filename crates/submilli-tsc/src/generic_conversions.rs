@@ -524,11 +524,12 @@ impl Rule<'_, '_, '_> {
         let Some(own) = value_type_of(self.checker, ast, node) else {
             return Walked::Cut;
         };
-        // (Parentheses, and the operand of a `satisfies`, flow where the
-        // expression around them does, which is asked itself; a value of a
-        // generic function type is the root's, `root_outcome`.)
+        // (Parentheses, and the operand of a `satisfies` or a const
+        // assertion, flow where the expression around them does, which is
+        // asked itself; a value of a generic function type is the root's,
+        // `root_outcome`.)
         if node.kind(ast) == SyntaxKind::ParenthesizedExpression
-            || is_satisfies_operand(ast, node)
+            || is_wrapped_operand(ast, node)
             || is_generic_function_type(self.checker, own)
         {
             return Walked::Clean;
@@ -746,8 +747,7 @@ impl Rule<'_, '_, '_> {
     fn bound_finding(&mut self, node: Node) -> Option<Finding> {
         let ast = self.ast;
         let own = self.checker.typed_facts().expression(node)?.ty;
-        if node.kind(ast) == SyntaxKind::ParenthesizedExpression || is_satisfies_operand(ast, node)
-        {
+        if node.kind(ast) == SyntaxKind::ParenthesizedExpression || is_wrapped_operand(ast, node) {
             return None;
         }
         if is_generic_function_type(self.checker, own) {
@@ -937,10 +937,10 @@ impl Rule<'_, '_, '_> {
     fn flow_finding(&mut self, node: Node) -> Option<Finding> {
         let ast = self.ast;
         let own = value_type_of(self.checker, ast, node)?;
-        // (Parentheses, and the operand of a `satisfies`, flow where the
-        // expression around them does, which is classified itself.)
-        if node.kind(ast) == SyntaxKind::ParenthesizedExpression || is_satisfies_operand(ast, node)
-        {
+        // (Parentheses, and the operand of a `satisfies` or a const
+        // assertion, flow where the expression around them does, which is
+        // classified itself.)
+        if node.kind(ast) == SyntaxKind::ParenthesizedExpression || is_wrapped_operand(ast, node) {
             return None;
         }
         if is_generic_function_type(self.checker, own) {
@@ -2279,10 +2279,7 @@ pub(crate) fn argument_site(
 ) -> Option<ArgumentSite> {
     let mut child = node;
     let mut parent = node.parent(ast);
-    while matches!(
-        parent.kind(ast),
-        SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression
-    ) {
+    while is_value_wrapper(ast, parent) {
         child = parent;
         parent = parent.parent(ast);
     }
@@ -2851,9 +2848,10 @@ fn type_children(checker: &mut Checker<'_>, t: TypeId, holds: &mut Holds) -> Vec
 
 /// Whether the expression `node` is a flow the walk relates on its own:
 /// not a value made of parts that flow themselves ([`is_composite`]), and
-/// not the operand of a `satisfies`, whose value flows on at its own type.
+/// not the operand of a `satisfies` or a const assertion, whose value
+/// flows on at its own type.
 fn is_flow_leaf(ast: &Ast, node: Node) -> bool {
-    !is_composite(ast, node) && !is_satisfies_operand(ast, node)
+    !is_composite(ast, node) && !is_wrapped_operand(ast, node)
 }
 
 /// Whether the expression `node` is a value made of parts that flow
@@ -2918,10 +2916,7 @@ pub(crate) enum FlowPlace {
 pub(crate) fn flow_place(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> FlowPlace {
     let mut child = node;
     let mut parent = node.parent(ast);
-    while matches!(
-        parent.kind(ast),
-        SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression
-    ) {
+    while is_value_wrapper(ast, parent) {
         child = parent;
         parent = parent.parent(ast);
     }
@@ -3132,22 +3127,35 @@ fn spread_value(checker: &mut Checker<'_>, ast: &Ast, node: Node, own: TypeId) -
 /// operand `...(xs)` is `xs`, as `argument_site` reads an argument).
 pub(crate) fn spread_parent(ast: &Ast, node: Node) -> Node {
     let mut parent = node.parent(ast);
-    while matches!(
-        parent.kind(ast),
-        SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression
-    ) {
+    while is_value_wrapper(ast, parent) {
         parent = parent.parent(ast);
     }
     parent
 }
 
-/// Whether `node` (in parentheses or not) is the operand of a `satisfies`.
-fn is_satisfies_operand(ast: &Ast, node: Node) -> bool {
+/// Whether `node` (in parentheses or not) is the operand of a `satisfies`
+/// or of a const assertion ([`is_value_wrapper`]), whose value flows on
+/// at its own type.
+fn is_wrapped_operand(ast: &Ast, node: Node) -> bool {
     let mut parent = node.parent(ast);
     while parent.kind(ast) == SyntaxKind::ParenthesizedExpression {
         parent = parent.parent(ast);
     }
     parent.kind(ast) == SyntaxKind::SatisfiesExpression
+        || crate::prelude::is_const_assertion(ast, parent)
+}
+
+/// Whether the expression `node` is one a value flows through as it is,
+/// at the type of the place around it: parentheses, a `satisfies`, and a
+/// const assertion (`[x] as const`, `<const>[x]`), whose operand's
+/// contextual type is the assertion's own (TypeScript's
+/// `getContextualType` of an assertion's operand,
+/// `tryFindWhenConstTypeReference`; I-470).
+pub(crate) fn is_value_wrapper(ast: &Ast, node: Node) -> bool {
+    matches!(
+        node.kind(ast),
+        SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression
+    ) || crate::prelude::is_const_assertion(ast, node)
 }
 
 /// Whether the array literal `node` is the target of a destructuring
@@ -3336,10 +3344,7 @@ pub(crate) fn slot_type(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Opt
     }
     let mut child = node;
     let mut parent = node.parent(ast);
-    while matches!(
-        parent.kind(ast),
-        SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression
-    ) {
+    while is_value_wrapper(ast, parent) {
         child = parent;
         parent = parent.parent(ast);
     }

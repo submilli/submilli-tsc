@@ -1580,7 +1580,17 @@ impl Lowerer<'_, '_> {
         span: submilli_front_end::Span,
     ) -> Step<(ExprId, Type)> {
         let operand = skip_parentheses(self.ast, node);
-        let Some(parameter) = self.generic_operand(operand) else {
+        // (A read the lowering typed as no type parameter's value holds
+        // what the operator reads already: a type parameter's key of one
+        // name read at the access's base constraint, `xs[k]--` of a `K
+        // extends "length"`, I-442, I-470. A generic value's tree forms are
+        // the validator's, `NonNullable<T>` and a refinement among them,
+        // and a union or a form over one: `is_generic`.)
+        let generic = self.generic_operand(operand).filter(|_| {
+            super::validate::is_generic_value(&temporary.ty)
+                || super::pattern_reads::is_generic(&temporary.ty)
+        });
+        let Some(parameter) = generic else {
             let read = self.read_temporary(span, temporary)?;
             return Ok((read, self.read_type(operand, temporary.ty.clone())?));
         };

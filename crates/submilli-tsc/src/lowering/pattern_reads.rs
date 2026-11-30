@@ -937,10 +937,13 @@ impl<'l> Lowerer<'l, '_> {
         // element access by its number reads it (`keyed`), not as a
         // property of an index signature.
         // (A class's instance holds no element: a numeric name is its
-        // member's, `[0]`.)
+        // member's, `[0]`; beside other values, `A | number[]`, each
+        // group reads it as the plain read does, the class's member and
+        // the array's element by index, `dispatch`' `Reading::Element`,
+        // I-479.)
         if crate::prelude::is_numeric_literal_name(&name)
             && !self.reads_by_name(&held.ty)
-            && !is_class_instance(&held.ty)
+            && !holds_class_instance(&held.ty)
         {
             return self.numeric_read(at, held, &name, defaulted);
         }
@@ -968,7 +971,7 @@ impl<'l> Lowerer<'l, '_> {
             && (self.reads_through_index(&groups, &name)
                 || groups
                     .iter()
-                    .any(|group| matches!(group.reading, Reading::Element(_))));
+                    .any(|group| matches!(group.reading, Reading::Element { .. })));
         let (checked, ty) = if guarded {
             let undefined = self.checker.undefined_type;
             let checked = self.checker.get_union_type(&[checked, undefined]);
@@ -989,7 +992,8 @@ impl<'l> Lowerer<'l, '_> {
         let (kind, ty) = self.below(at, 1, |lowerer| {
             lowerer.dispatch(&site, &groups, &mut |lowerer, group, receiver| {
                 if guarded
-                    && let (Reading::Element(number), Some(viewed)) = (group.reading, receiver)
+                    && let (Reading::Element { index: number, .. }, Some(viewed)) =
+                        (group.reading, receiver)
                 {
                     let member = lowerer.group_member_checker_type(at, &group.types, &name)?;
                     let undefined = lowerer.checker.undefined_type;
@@ -1002,7 +1006,14 @@ impl<'l> Lowerer<'l, '_> {
                     let key = PatternKey::Numeric(&name, number);
                     let kind =
                         lowerer.element_at(at, &viewed_ty, &mut view, key, element_ty.clone())?;
-                    return Ok((kind, element_ty));
+                    // (A numeric name that is no array index names no
+                    // element: `undefined`, of its own type, I-479.)
+                    let ty = if matches!(kind, TypedExprKind::Undefined) {
+                        Type::Undefined
+                    } else {
+                        element_ty
+                    };
+                    return Ok((kind, ty));
                 }
                 let through_index =
                     guarded && lowerer.reads_through_index(std::slice::from_ref(group), &name);
@@ -1284,9 +1295,21 @@ fn is_class_instance(ty: &Type) -> bool {
     }
 }
 
+/// Whether a value of `ty` may be a class's instance: of a class, or a
+/// union with one.
+fn holds_class_instance(ty: &Type) -> bool {
+    match ty.peel() {
+        Type::ClassRef { .. } => true,
+        Type::Union(members) => members
+            .iter()
+            .any(|member| matches!(member.peel(), Type::ClassRef { .. })),
+        _ => false,
+    }
+}
+
 /// Whether `ty` is a type parameter's value or a form over one, whose
 /// elements `keyed` reads by the key's name through the erased slot.
-fn is_generic(ty: &Type) -> bool {
+pub(super) fn is_generic(ty: &Type) -> bool {
     match ty.peel() {
         Type::TypeVar(_)
         | Type::GenericParam { .. }

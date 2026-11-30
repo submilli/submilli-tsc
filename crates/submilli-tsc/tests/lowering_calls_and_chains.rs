@@ -661,7 +661,7 @@ fn an_instantiation_expression_of_a_value_that_may_be_absent_keeps_the_absent_va
         let found = diagnostics(&source);
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
         assert!(
-            found[0].notes[0].1.contains("owner INT-096, I-470"),
+            found[0].notes[0].1.contains("owner INT-100, I-470"),
             "{source}\n{found:#?}"
         );
     }
@@ -673,7 +673,7 @@ fn an_instantiation_expression_of_a_value_that_may_be_absent_keeps_the_absent_va
         let found = diagnostics(&source);
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
         assert!(
-            found[0].notes[0].1.contains("owner INT-096, I-470"),
+            found[0].notes[0].1.contains("owner INT-100, I-470"),
             "{source}\n{found:#?}"
         );
     }

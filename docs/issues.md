@@ -2312,6 +2312,10 @@ fixes an entry removes it in the same change. IDs are never reused.
 - The pattern form (INT-060's behavior review, round 1): a defaulted
   element of a `Uint8Array` by a computed key (`const { [i]: v = 9 } = u`)
   lowers to `ToString(#key) in #p ? #p[#key] : undefined`, the same `in`.
+- The pattern form INT-096 lowers (2026-11-30): a defaulted numeric name
+  of a union of a class's instance, an array and a `Uint8Array` (`const {
+  0: z = 9 } = u` of an `A | number[] | Uint8Array`), whose objects' branch
+  tests `"0" in` the value, the same `in`.
 
 ## I-161 — Upstream note: a property written by name onto a built-in array throws
 
@@ -6209,6 +6213,14 @@ INT-030.
   (INT-089, D-530). For `valueOf`, which the prelude's `Object` does not
   declare, TypeScript's type of the read can differ from the inherited
   function's: row `optional-inherited-member-type` (`Proposed`, rule 4).
+- A member a built-in's prototype holds, read by name (INT-096's
+  behavior review, round 2, 2026-11-30): `u.toString("q")` of a `u: T1 |
+  R1` (`interface T1 { toString(x?: string): string }`, `R1` likewise)
+  holding an `Error` (`const e: T1 = new Error("m")`): JavaScript
+  `"Error: m"`; the back end `TypeError: non-null assertion failed` (the
+  read by name finds no member of `Error.prototype`). SUB-2526's proposed
+  fix names `Object.prototype`'s members: to add to SUB-2526 (or to file
+  apart, as its owner decides); a parity script waits for that (D-219).
 
 ## I-398 — A value of an interface whose method's parameters a class's static method does not take
 
@@ -6274,6 +6286,11 @@ INT-030.
   string]` and `i[k][0]` lower).
 - Owner: INT-096 (D-552; INT-077 before, the audit that closes the full lowering): read the
   receiver's groups through its constraint, as a type parameter's.
+- Done by INT-096 (D-588): a type variable's value (an indexed access's,
+  `i[k]` of an `I[K]`) holds its base constraint's members, as a type
+  parameter's (`dispatch`' `reading_of`, TypeScript's apparent type): the
+  method, the field's function, the held value's member and the tuple's
+  `length` (parity `798_members_and_keys.ts`).
 
 ## I-407 — A member of a name of the global scope in parentheses after a comma, by a key, is refused with no owner
 
@@ -6289,6 +6306,13 @@ INT-030.
   name with no comma around it (`key_names`; `(Number)[k]` of a union key
   lowers since INT-080).
 - Owner: INT-096 (D-552; INT-077 before, the audit that closes the full lowering).
+- Done by INT-096 (D-588): a constant of an interface of static dispatch
+  by a literal key, a key of one literal type or one of several names is
+  read off the built-in's name its receiver names after the commas'
+  operands, `!`, `satisfies` and identity casts (`function_values`'
+  `NamedReceiver::name`, `key_names`' `named_constant_read`), after those
+  operands and the key, as JavaScript evaluates them (parity
+  `798_members_and_keys.ts`).
 
 ## I-410 — A spread of a tuple of optional elements before a rest parameter of a tuple's type shifts the rest off its type
 
@@ -6817,7 +6841,24 @@ said:
   read, of its own type (`chains`' `may_miss`; `t?.["length"]` and `m?.[k]`
   of a `k: "size"` too; parity `792_member_keys_in_chains.ts`).
 - Owner: INT-096 (D-552; INT-077 before), but the `t?.[k]` of a key of one literal type, which does not load, INT-077's (every refusal gets the row that owns it, and the forms
-  found beside the full lowering).
+  found beside the full lowering), and the instantiation expressions of the first bullet, INT-100's (D-587).
+- Done by INT-096 (D-588), but the instantiation expressions: `Object`'s
+  member of a union of objects whose members are of another type than
+  `Object`'s is the read by name of the property JavaScript reads and its
+  call (an inherited one, which no read by name finds in the back end, is
+  SUB-2526's: parity `800_inherited_object_member_by_name.ts`, in the
+  ledger); beside a built-in's value, every member of `Object`'s type,
+  `Object`'s method, which the back end runs as each value's own (`1,2`,
+  `Error: m`, `[object Map]`; a built-in's beside a member of other
+  parameters stays INT-071's, D-248); a write, a compound assignment, an
+  update and a logical assignment by a type parameter's key of one name is
+  the write of its one member (`keyed`' `key_write_chain`, the held read at
+  the access's constraint read as it is); and a const assertion is a
+  wrapper a value flows through as it is (`generic_conversions`'
+  `is_value_wrapper`, TypeScript's contextual type of its operand), so
+  `[xs[k]] as const` lowers and `[id] as const` at a plain function type is
+  row `generic-value-conversions`' G1 (STC0036) (parity
+  `798_members_and_keys.ts`, `799_members_and_keys_throws.ts`).
 
 ## I-478 — Upstream note: a spread of a class's instance holds its methods to `in`
 
@@ -6857,6 +6898,14 @@ said:
   the same): STC0025 "the read of `0` in a pattern, of a value of the type
   `A | number[]`".
 - Owner: INT-096 (members and keys left of the full lowering).
+- Done by INT-096 (D-588): a value read by index (an array's, a tuple's
+  rest's, the prelude's `Uint8Array`'s) reads any numeric name
+  (`isNumericLiteralName`: `0`, `1.5`, `-1`, `4294967295`) of a union by
+  index, as its plain read by that key (`dispatch`' `Reading::Element`,
+  `elements::numeric_name_value`; no element at a number that is no array
+  index, row `missing-value`), and a pattern of a union with a class's
+  instance reads it by the groups, as the plain read (`pattern_reads`'
+  `holds_class_instance`) (parity `798_members_and_keys.ts`).
 
 ## I-481 — Derived `any`s through places the covering walk does not follow
 
@@ -7167,7 +7216,7 @@ said:
 - Ours: STC0025 "the member `o.w` of a utility type over a type
   parameter": `M<T>` has no base constraint, and a mapped type of the
   script is no utility the lowering views, so the union has no view.
-- Owner: INT-096 (members, keys and instantiation forms; D-573): a view of
+- Owner: INT-100 (utility views; D-573, D-587 from INT-096): a view of
   a generic mapped type of the script, as TypeScript reads its members, or
   a refusal of that member alone.
 
@@ -7224,7 +7273,7 @@ said:
 - Ours: STC0025 "the member `o.length` of a utility type over a type
   parameter": `Partial<string>` is `string`, which the checker does not
   relate the generic application to, and no second view applies.
-- Owner: INT-096 (members, D-574): a view by the bound's primitive (the
+- Owner: INT-100 (utility views; D-574, D-587 from INT-096): a view by the bound's primitive (the
   checker's apparent type of the application), or a refusal naming it.
 
 ## I-501 — A logical assignment to a missing key of an index signature fails at run time
@@ -7269,7 +7318,7 @@ said:
   it runs. Since INT-095's views, `Array.isArray(o) ? o.length :
   o.length` lowers its other branch too and fails the same way, where the
   base refused it; the narrowed branch's tree is the base's.
-- Owner: INT-096 (members, D-576): find whether the narrowed view's tree
+- Owner: INT-100 (utility views; D-576, D-587 from INT-096): find whether the narrowed view's tree
   or the back end is at fault; a lowering fix, or an upstream note, row
   and ledger entry by rule 3.
 
@@ -7285,7 +7334,7 @@ said:
   holds a function of the bound, which the application's function (of `T`,
   a parameter's place) does not fit, so the checker relates the value to
   it as to no view.
-- Owner: INT-096 (members, D-577): a view of the members the read names
+- Owner: INT-100 (utility views; D-577, D-587 from INT-096): a view of the members the read names
   alone (as TypeScript reads them by `getPropertyOfType`), or a refusal of
   that member.
 
@@ -7349,3 +7398,146 @@ said:
   before the apparent type (`keyed`' `receiver_view`). Tests: parity
   `797_utility_views.ts` 29 to 35 (order of evaluation, compound
   assignments, a tuple's index), `lowering_circular_places_and_utility_views.rs`.
+
+## I-508 — Upstream note: an interface's `toString` of a parameter runs without its argument
+
+- Program (found by INT-096, 2026-11-30; the base gives the same):
+  `interface T1 { toString(x?: string): string }` with `function f(u: T1):
+  string { return u.toString("q"); }` called on a `const a: T1 = {
+  toString(x?: string): string { return "t" + (x ?? ""); } }`.
+- JavaScript: `"tq"`.
+- The back end (at the contract pin): `"t"`: the tree is the program's (a
+  `MethodCall` of `main#T1`'s `toString` with the argument), and the call
+  runs the method without it (the universal `toString` slot,
+  `codegen/classes.rs`, `analysis.rs`, takes no argument). A class's
+  `toString("q")` and an object literal's own run with it (`"cq"`,
+  `"oq"`); a method of another name through the interface does too. So
+  does the interface's branch of a dispatch by class (`u.toString("w")` of
+  a `T1 | C`, `C` a class with its own `toString(x?: string)`: the class's
+  branch passes it, the interface's not); a union of such interfaces,
+  whose call reads the member by name (INT-096, D-588), passes it.
+- Proposed fix (a runtime change): a call of an interface's `toString`
+  (or `toJson`) passes its arguments, the universal slot serving only the
+  call of no argument.
+- Upstream issue: to file (no Linear access in this session); row
+  `interface-to-string-arguments` (runtime). A parity script and its ledger
+  entry come with the issue's id (D-219).
+
+## I-509 — A member read of an indexed access of a generic mapped type of the script is refused by a defence's phrase
+
+- Programs (found by INT-096's corpus sweep, 2026-11-30; the pin's
+  `correlatedUnions.ts`): `type U<K extends keyof M> = { [P in K]: { v:
+  M[P]; f: (v: M[P]) => void } }[K]` with `function r<K extends keyof
+  M>(rec: U<K>) { rec.f(rec.v); }`, and `const l = v.letter` of a `v:
+  LetterCaller<K>`.
+- TypeScript: accepts them (correlated unions). JavaScript: the property,
+  and its call.
+- Ours: STC0025 "a `PropertyAccessExpression`" (the base: "a call of a
+  callee that is not a name"): the value's base constraint is a union of
+  the mapped type's instances, which the property route reads off no
+  view; a pattern of it lowers since INT-096 (D-588, through its view as
+  the bound).
+- Owner: INT-100 (utility views and a generic mapped type of the script,
+  I-497): read such a member through the value's view as its base
+  constraint, as the pattern does, or refuse it by its construct.
+
+## I-510 — Withdrawn: a duplicate of I-159
+
+- Recorded by INT-096's round 1 as a new upstream note of `in` of a
+  `Uint8Array`; it is I-159 (SUB-1834, row `in-typed-array`), where the
+  form INT-096 reaches is now listed (D-590).
+
+## I-511 — An optional member read by a type parameter's key of one name throws where it is missing
+
+- Programs (found by INT-096's behavior review, round 1, 2026-11-30): of an
+  `o: { a?: number }` by a `k: Q`, `Q extends "a"`: `o[k] ?? 3`, `const r =
+  o[k]; return r ?? 3`, `o[k] ? 1 : 2` (the base gives the same), and the
+  forms INT-096 lowers, `o[k] ??= 3`, `o[k] ||= 3` and `i[k]?.m()` of an
+  `interface I { o?: { m(): number } }`, each of a value that has no `a`
+  (`o`).
+- TypeScript: accepts them (the access's type, `{ a?: number }[Q]`, has
+  `undefined` in its base constraint). JavaScript: `3`, `2`, `undefined`.
+- Ours: `MissingValueError: key "a" is missing`: the read is the element
+  by the key's name (`keyed`' generic element), typed as TypeScript's
+  `{ a?: number }[Q]`, which row `missing-value`'s rule finds no
+  `undefined` in, so the read throws before the check it reaches. Of an
+  `a: number | undefined` it runs. So does a tuple's element at a number
+  that is no index read under a cast (`u[1.5] as number` of an `A |
+  [number, string]`: the run gives `undefined` there, then the cast's
+  check throws `TypeError`; an array's read throws `MissingValueError`).
+- Owner: INT-010 (missing-value lowering): retype such a read `T |
+  undefined` where it reaches a check or a place whose type names
+  `undefined` (its base constraint's `undefined`), as INT-010's row says of
+  every read that may miss.
+
+## I-512 — An element of a union of a class's instance and a tuple by a numeric name is refused
+
+- Programs (found by INT-096's behavior review, round 1, 2026-11-30; the
+  base gives the same): `class A { 0 = 1; }` with `u[0]` of a `u: A |
+  [number]`, and `const { 0: z } = u`.
+- TypeScript: accepts them. JavaScript: the class's field, the tuple's
+  element.
+- Ours: STC0025 "the element `u[0]` of a union of types" and "the read of
+  `0` in a pattern, of a value of the type `A | [number]`": a tuple
+  declares its elements as properties, which no group reads (an array's
+  and a typed array's element by its index signature is
+  `Reading::Element` since INT-077 and INT-096); reading a tuple's
+  numeric property as its element in `dispatch`' `reading_of` moved every
+  union of tuples off its own route (INT-096's round 1, reverted).
+- Owner: INT-098 (the audit that closes the full lowering): a tuple's
+  element beside a class's instance read by the class's dispatch, its
+  other values on their element route.
+
+## I-513 — A const assertion of a literal holding a generic function is judged whole by STC0036's rule
+
+- Programs (found by INT-096's behavior review, round 2, 2026-11-30):
+  `use([id] as const)`, `<const>[id]` and `const o: { readonly f: (x:
+  number) => number } = { f: id } as const` of a `function id<T>(x: T): T`,
+  at slots of plain function types (`use(f: readonly [(x: number) =>
+  number])`).
+- TypeScript: accepts them. JavaScript: each calls `id`.
+- Ours: STC0036 (row `generic-value-conversions`' G1), where the same
+  literal without the assertion (`use([id])`) lowers: the rule splits an
+  array or object literal into its parts, each at its own slot
+  (`generic_conversions`' `is_composite`), and since INT-096 a const
+  assertion is a wrapper a value flows through (`is_value_wrapper`), but
+  no composite, so the literal is judged as one value of TypeScript's
+  type `readonly [<T>(x: T) => T]`. `satisfies` gives the same at the base.
+- Owner: INT-047 (row `generic-value-conversions`, O-141): a wrapped
+  literal's parts at their own slots, as the bare literal's.
+
+## I-514 — A spread of a wrapped literal holding a generic function gives two diagnostics
+
+- Program (found by INT-096's behavior review, round 2, 2026-11-30):
+  `const u: ((x: number) => number)[] = [...([id] as const)];` (and the
+  base's `[...([id] satisfies readonly [<T>(x: T) => T])]`).
+- Expected: STC0036 alone (one root).
+- Ours: STC0036 and STC0025 "a value of the type `readonly [<T>(x: T) =>
+  T]` used as `((x: number) => number)[]`".
+- Owner: INT-099 (error roots): the rule's error at the spread's operand
+  covers the lowering's refusal of the spread.
+
+## I-515 — A class's numeric method called beside an array's element is refused as a read
+
+- Program (found by INT-096's behavior review, round 2, 2026-11-30): `class
+  A { 0(): number { return 1; } }` with `function f(u: A | (() =>
+  number)[]): number { return u[0](); }`.
+- TypeScript: accepts it. JavaScript: `f(new A()) + f([() => 2])` is `3`.
+- Ours: STC0025 "the method `0` of the class `A` read as a value" (a call,
+  not a read; `a[0]()` of an `A`, `u[0]()` of a field's function and
+  `u["m"]()` of an `A | { m(): number }` lower).
+- Owner: INT-098 (the audit that closes the full lowering), beside I-512.
+
+## I-516 — A tuple's `length` of an optional element read by a type parameter's key does not load
+
+- Program (found by INT-096's behavior fix check, round 2, 2026-11-30; the
+  base gives the same): `function g<Q extends "length">(t: [number,
+  number?], k: Q): number { return t[k]; }` with `g([1], "length")`.
+- TypeScript: accepts it. JavaScript: `1`.
+- Ours: a tree the back end does not load ("type mismatch: expected (ref
+  null $type), found f64"); `t[k]` of a `[number, number]`, `t[k]` by a
+  plain `k: "length"` and `t.length` run. The read at the access's
+  constraint (I-442) is of the tuple's `length` type `1 | 2`.
+- Owner: INT-098 (the audit that closes the full lowering): find whether
+  the read's tree or the back end is at fault; a lowering fix, or an
+  upstream note, row and ledger entry by rule 3.
