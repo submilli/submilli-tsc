@@ -2723,6 +2723,40 @@ impl<'t> Validator<'t> {
                     {
                         return Err(invalid("a cast that is no view of a literal built by name"));
                     }
+                } else if place == Place::Instantiated
+                    && matches!(viewed.ty.peel(), Type::InterfaceRef { .. })
+                {
+                    // An instantiated value of an interface with a generic
+                    // call signature viewed as that signature's generic
+                    // function type (`generic_values`' `interface_signature_value`,
+                    // I-470), as its call views it
+                    // (`interface_signature_view`): with no check (the
+                    // instantiation holds its value to a generic function
+                    // type). A type parameter's value bound by such an
+                    // interface is its view through the bound, an
+                    // instantiated value's.
+                    if check.is_some() || *target_ty != expression.ty {
+                        return Err(invalid(
+                            "a cast that is no view of an interface's generic call signature",
+                        ));
+                    }
+                    if matches!(viewed.kind, TypedExprKind::Cast { .. }) {
+                        value_place = Place::Instantiated;
+                    }
+                } else if place == Place::Instantiated && instantiated_access(&viewed.ty) {
+                    // An instantiated value of a generic indexed access (or
+                    // one made non-nullable) viewed through its base
+                    // constraint, a generic function type (`generic_values`,
+                    // I-470), as a receiver's is (`Place::Operand`): the
+                    // refinement of the value's own type, with no check (the
+                    // instantiation holds the refinement to a generic
+                    // function type).
+                    let of_viewed = matches!(target_ty, Type::Refined { original, .. } if **original == viewed.ty);
+                    if check.is_some() || !of_viewed || *target_ty != expression.ty {
+                        return Err(invalid(
+                            "a cast that is no view of an instantiated indexed access",
+                        ));
+                    }
                 } else if place == Place::Instantiated {
                     // An instantiated value of a type parameter (or of
                     // one made non-nullable, `NonNullable<F>`) viewed
@@ -6898,6 +6932,10 @@ pub(super) fn is_generic_value(ty: &Type) -> bool {
         // generic intersection, `Omit<Readonly<T> & { t: number }, "t">`,
         // I-480).
         Type::AliasRef { mangled, .. } if is_labelled_utility(mangled) => true,
+        // A generic mapped type (an alias's of the script, `M<T>`, I-497),
+        // which the tree writes only where the checker left it generic, and
+        // whose members are read through its instance at the bound.
+        Type::Mapped { .. } => true,
         Type::Refined { original, .. } => matches!(
             unlabeled(original),
             Type::TypeVar(_) | Type::IndexedAccess { .. }
@@ -7166,12 +7204,17 @@ fn holds(whole: &Type, part: &Type) -> bool {
 /// The type parameter an instantiated value of the tree type `ty` is
 /// viewed through the bound of (`generic_values`' instantiation
 /// expression, I-414): of a `T` itself (`false`), or of the prelude's
-/// `NonNullable<T>` of it (`true`, its bound's `null`, `undefined` and
-/// `void` left out); `None` for any other type, which the lowering does not
-/// view so. One criterion, the lowering's and the validator's.
+/// `NonNullable<T>` of it or its intersection with `{}`, `T & {}` (`true`,
+/// its bound's `null`, `undefined` and `void` left out, I-470); `None` for
+/// any other type, which the lowering does not view so. One criterion, the
+/// lowering's and the validator's.
 pub(super) fn instantiated_parameter(ty: &Type) -> Option<(&String, bool)> {
     match unlabeled(ty) {
         Type::TypeVar(name) => Some((name, false)),
+        Type::Refined { original, ty } if is_empty_object(ty) => match original.as_ref() {
+            Type::TypeVar(name) => Some((name, true)),
+            _ => None,
+        },
         Type::AliasRef { mangled, args, .. } if *mangled == mangle::prelude("NonNullable") => {
             match args.as_slice() {
                 [Type::TypeVar(name)] => Some((name, true)),
@@ -7179,6 +7222,31 @@ pub(super) fn instantiated_parameter(ty: &Type) -> Option<(&String, bool)> {
             }
         }
         _ => None,
+    }
+}
+
+/// Whether an instantiated value of the tree type `ty` is a generic indexed
+/// access, or the prelude's `NonNullable` of one, or its intersection with
+/// `{}` (`o[k]` of an `o: { a: F | null }`, `K extends "a"`; `{ a: F }[K] &
+/// {}`, I-470), which `generic_values`' instantiation expression views
+/// through its base constraint, a generic function type, as a receiver's
+/// indexed access is viewed through its constraint (`calls`'
+/// `is_bounded_indexed_access`). One criterion, the lowering's and the
+/// validator's.
+pub(super) fn instantiated_access(ty: &Type) -> bool {
+    let is_access = |ty: &Type| matches!(unlabeled(ty), Type::IndexedAccess { .. });
+    match unlabeled(ty) {
+        Type::IndexedAccess { .. } => true,
+        Type::AliasRef { mangled, args, .. } if *mangled == mangle::prelude("NonNullable") => {
+            matches!(args.as_slice(), [arg] if is_access(arg))
+        }
+        Type::Refined { original, ty } => is_empty_object(ty) && is_access(original),
+        Type::Intersection(parts) => {
+            matches!(parts.as_slice(), [first, second]
+                if (is_access(first) && is_empty_object(second))
+                    || (is_empty_object(first) && is_access(second)))
+        }
+        _ => false,
     }
 }
 

@@ -1106,20 +1106,12 @@ fn a_utility_view_reads_required_as_its_argument_and_picks_by_the_known_keys_onl
 }
 
 #[test]
-fn a_union_of_a_utility_and_a_generic_type_of_no_view_is_refused_naming_its_owner() {
-    // A member of no base constraint (a mapped type of the script): no
-    // view of the union (I-497).
+fn a_union_of_a_utility_and_a_mapped_type_of_the_script_is_read_through_their_views() {
+    // A member of no base constraint, a mapped type of the script: viewed
+    // as its instance at the bound, as the utility is (I-497, INT-100).
     let source = "type M<T> = { [K in keyof T]: T[K] };\nfunction f<T extends { w: number }>(o: Partial<T> | M<T>): number { return o.w ?? 0; }\nfunction main(): void {}\n";
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert!(
-        diagnostics[0]
-            .message
-            .contains("of a utility type over a type parameter")
-            && diagnostics[0].notes[0].1.contains("I-497")
-            && diagnostics[0].notes[0].1.contains("owner INT-100"),
-        "{diagnostics:#?}"
-    );
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
 }
 
 #[test]
@@ -1895,10 +1887,10 @@ fn the_views_bound_counts_every_position_of_a_member() {
 
 #[test]
 fn a_generic_signature_taking_its_type_parameter_is_bounded_too() {
-    // (Round 7) A generic signature taking its type parameter: no view at
-    // eight levels (I-504), past the bound at twenty (I-498), in bounded
-    // time.
-    for (levels, note) in [(8, "I-504"), (20, "I-498")] {
+    // (Round 7) A generic signature taking its type parameter: viewed by
+    // its members at eight levels (I-504, INT-100), past the bound at
+    // twenty (I-498), in bounded time.
+    for levels in [8, 20] {
         let source = format!(
             "{}function f<T extends {{ w?: number }}>(o: Partial<T & {{ a: <U extends L{levels}<T>>(x: U) => void }}>): number | undefined {{ return o.w; }}\nfunction main(): void {{}}\n",
             alias_chain(levels)
@@ -1910,25 +1902,26 @@ fn a_generic_signature_taking_its_type_parameter_is_bounded_too() {
             "{:?}",
             started.elapsed()
         );
-        assert!(
-            diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.notes.iter().any(|note_| note_.1.contains(note))),
-            "{levels}: {diagnostics:#?}"
-        );
+        if levels == 8 {
+            assert!(diagnostics.is_empty(), "{levels}: {diagnostics:#?}");
+        } else {
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.notes.iter().any(|note| note.1.contains("I-498"))),
+                "{levels}: {diagnostics:#?}"
+            );
+        }
     }
 }
 
 #[test]
-fn a_utility_the_checker_relates_to_no_view_names_its_owner() {
+fn a_utility_the_checker_relates_to_no_view_is_read_by_its_members() {
     // (Round 5) `Partial<T & { a: (x: T) => void }>`: the view at the bound
     // takes a function of the bound, which the application's does not
-    // (its parameter is `T`): no view, refused naming I-504.
+    // (its parameter is `T`): viewed by its members, `w` at the bound and
+    // `a` as its own (I-504, INT-100).
     let source = "function f<T extends { w?: number }>(o: Partial<T & { a: (x: T) => void }>): number | undefined { return o.w; }\nfunction main(): void {}\n";
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert!(
-        diagnostics[0].notes[0].1.contains("I-504"),
-        "{diagnostics:#?}"
-    );
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
 }

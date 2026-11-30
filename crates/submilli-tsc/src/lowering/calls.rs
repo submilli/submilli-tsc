@@ -2193,18 +2193,31 @@ impl<'l> Lowerer<'l, '_> {
         receiver: Node,
         parameter: TypeId,
     ) -> Step<(ExprId, Type)> {
+        let bound = self.checker.get_base_constraint_of_type(parameter);
+        self.lower_view_through(receiver, bound)
+    }
+
+    /// [`Self::lower_bound_view`] through the checker's type `bound`: the
+    /// base constraint of the value's type, or the generic function type an
+    /// instantiation expression instantiates through (`generic_values`'
+    /// `generic_function_bounded`).
+    pub(super) fn lower_view_through(
+        &mut self,
+        receiver: Node,
+        bound: TypeId,
+    ) -> Step<(ExprId, Type)> {
         let (value, value_ty) = self.lower_expression(receiver)?;
         covered_view(&value_ty)?;
         // A value read at its bound already (an element by a key of a type
         // parameter of one name on values read through their interfaces,
         // `keyed`, I-442) is no generic value to view.
-        if !super::validate::is_generic_value(&value_ty) {
-            let bound = self.checker.get_base_constraint_of_type(parameter);
-            if !bound.is_nil() && self.lower_type_at(bound, receiver)? == value_ty {
-                return Ok((value, value_ty));
-            }
+        if !super::validate::is_generic_value(&value_ty)
+            && !bound.is_nil()
+            && self.lower_type_at(bound, receiver)? == value_ty
+        {
+            return Ok((value, value_ty));
         }
-        let refined = self.refined_by_bound(receiver, parameter, value_ty)?;
+        let refined = self.refined_by(receiver, bound, value_ty)?;
         let span = self.span(receiver)?;
         let cast = self.push_expr(
             TypedExprKind::Cast {
@@ -2231,6 +2244,16 @@ impl<'l> Lowerer<'l, '_> {
         // bound's members: the view is through the first bound that is
         // none, which the checker resolves.
         let bound = self.checker.get_base_constraint_of_type(parameter);
+        self.refined_by(receiver, bound, value_ty)
+    }
+
+    /// [`Self::refined_by_bound`] by the checker's type `bound`.
+    pub(super) fn refined_by(
+        &mut self,
+        receiver: Node,
+        bound: TypeId,
+        value_ty: Type,
+    ) -> Step<Type> {
         // A defence: the pin finds no member on a type parameter of no
         // bound (TS2339).
         if bound.is_nil()
@@ -2266,7 +2289,8 @@ impl<'l> Lowerer<'l, '_> {
     /// operator), so the lowering views it through it as a type parameter's
     /// value through its bound (I-363, I-364, I-370). (The checker defers
     /// only a generic access: any other is resolved when it is made.) Only
-    /// one the tree holds as its own type, the erased slot: a class's
+    /// one the tree holds as its own type (an alias's label aside, `U<K>` of
+    /// a `type U<K> = { [P in K]: … }[K]`, I-509), the erased slot: a class's
     /// statics by such a key (`(typeof C)[K]`, of the class's value, which
     /// no type of the tree is) are read at the constraint already
     /// (`class_keys`).
@@ -2286,7 +2310,10 @@ impl<'l> Lowerer<'l, '_> {
                 .ty(bound)
                 .flags
                 .intersects(TypeFlags::TYPE_PARAMETER)
-            && matches!(self.lower_type(ty), Ok(Some(Type::IndexedAccess { .. })))
+            && matches!(
+                self.lower_type(ty),
+                Ok(Some(lowered)) if matches!(super::elements::unlabeled(&lowered), Type::IndexedAccess { .. })
+            )
     }
 
     /// A defence: the pin rejects type arguments to a callee of no type

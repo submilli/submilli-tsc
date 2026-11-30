@@ -6859,6 +6859,20 @@ said:
   `[xs[k]] as const` lowers and `[id] as const` at a plain function type is
   row `generic-value-conversions`' G1 (STC0036) (parity
   `798_members_and_keys.ts`, `799_members_and_keys_throws.ts`).
+- Done by INT-100 (D-591, D-593), the instantiation expressions: an
+  interface's generic call signature (of an `h: Gen` or an `F extends
+  Gen`) is the value viewed as the signature's generic function type (a
+  `Cast` with no check, as its call views it, `callees`' `signature_view`)
+  and instantiated; `F & {}` written is viewed as `NonNullable<F>` is; a
+  generic indexed access (`o[k]<number>`, `K extends "a"`, and `{ a: F
+  }[K] & {}`) through its base constraint (parity
+  `801_utility_views_and_instantiations.ts`). A type parameter's value of
+  a bound that may be `void` is refused: a `void` value may be any value,
+  which TypeScript's instance keeps beside the function, and row
+  `void-position` (O-07) rejects such a bound in `submilli` mode (I-520,
+  owner PRF-002). The forms left (a bound of a generic function type
+  beside other values, a value made non-nullable twice, an interface's
+  generic call signature beside other members) are I-517's.
 
 ## I-478 — Upstream note: a spread of a class's instance holds its methods to `in`
 
@@ -7219,6 +7233,12 @@ said:
 - Owner: INT-100 (utility views; D-573, D-587 from INT-096): a view of
   a generic mapped type of the script, as TypeScript reads its members, or
   a refusal of that member alone.
+- Done by INT-100 (D-591): a generic mapped type of the script (an
+  alias's, or written in place) is viewed as a labelled utility is, its
+  instance at the bounds the checker relates it to, and one that maps
+  each property to its own type and makes it required (`-?`) as
+  `Required` is, as its modifiers type (parity
+  `801_utility_views_and_instantiations.ts`).
 
 ## I-498 — A type of an alias applied twice in each of many nested aliases
 
@@ -7275,6 +7295,16 @@ said:
   relate the generic application to, and no second view applies.
 - Owner: INT-100 (utility views; D-574, D-587 from INT-096): a view by the bound's primitive (the
   checker's apparent type of the application), or a refusal naming it.
+- Done by INT-100 (D-591, D-593, D-594): the application at a primitive
+  bound that is identical to the bound (`Readonly<string>` is `string`: a
+  homomorphic mapped type gives each primitive as it is), where no mapped
+  type of it maps a property to another type or makes it optional, is the
+  view, the type parameter's own value read through its bound (`Partial<T>`
+  is refused: an empty object is a value of it, I-518); a getter's read whose checker type is
+  generic (`T["length"] | undefined`) is of the property's declared type,
+  which the getter gives (`members`' `declared_where_generic`: the tree of
+  the generic type did not load) (parity
+  `801_utility_views_and_instantiations.ts`).
 
 ## I-501 — A logical assignment to a missing key of an index signature fails at run time
 
@@ -7321,6 +7351,12 @@ said:
 - Owner: INT-100 (utility views; D-576, D-587 from INT-096): find whether the narrowed view's tree
   or the back end is at fault; a lowering fix, or an upstream note, row
   and ledger entry by rule 3.
+- Done by INT-100 (D-591): the narrowed view's tree was at fault, not the
+  back end: the read of `length` (an `InterfacePropertyAccess`, whose
+  getter gives a number) was typed `T["length"]`, a generic type the back
+  end holds boxed; a getter's read whose checker type is generic is of the
+  property's declared type (`members`' `declared_where_generic`), as
+  I-500's (parity `801_utility_views_and_instantiations.ts`).
 
 ## I-504 — A member of a utility type the checker relates to no view
 
@@ -7337,6 +7373,13 @@ said:
 - Owner: INT-100 (utility views; D-577, D-587 from INT-096): a view of the members the read names
   alone (as TypeScript reads them by `getPropertyOfType`), or a refusal of
   that member.
+- Done by INT-100 (D-591): where the checker relates the application to
+  no view as a whole, the view is its members (`named`' `members_view`):
+  the prelude's `Pick` of the instance at the bounds by the names whose
+  members the application's own are related to, and the application's
+  own `Pick` by the others (`a`, of a function of `T`), which the checker
+  relates the application to, each member read by its own type as
+  TypeScript reads it (parity `801_utility_views_and_instantiations.ts`).
 
 ## I-505 — STC0036's rule is exponential on a generic interface of an alias applied twice per level
 
@@ -7440,6 +7483,11 @@ said:
 - Owner: INT-100 (utility views and a generic mapped type of the script,
   I-497): read such a member through the value's view as its base
   constraint, as the pattern does, or refuse it by its construct.
+- Done by INT-100 (D-591): the receiver's indexed access was the tree's
+  `Alias` of `U<K>`, which `calls`' `is_bounded_indexed_access` did not
+  look through; with an alias's label aside it is viewed through its base
+  constraint, as a receiver's indexed access is (parity
+  `801_utility_views_and_instantiations.ts`).
 
 ## I-510 — Withdrawn: a duplicate of I-159
 
@@ -7541,3 +7589,124 @@ said:
 - Owner: INT-098 (the audit that closes the full lowering): find whether
   the read's tree or the back end is at fault; a lowering fix, or an
   upstream note, row and ledger entry by rule 3.
+
+## I-517 — The instantiation expressions left of INT-100
+
+- Programs (found by INT-100, 2026-11-30), each accepted by TypeScript and
+  run by node: `h<number>` of an `h: F`, `F extends typeof id | number`
+  (TypeScript instantiates the function member and keeps `number`: `((x:
+  number) => number) | number`), and of an `h: { a: F | null; b: number
+  }[K]`, `K extends "a" | "b"`; of an `h: NonNullable<NonNullable<F>>`, `F
+  extends typeof id | null` (made non-nullable twice, which the tree
+  writes as the prelude's alias of its alias, no instantiated value's
+  form); of an `h: F & Gen` (a generic intersection beside an object type,
+  which TypeScript instantiates part by part; INT-100's rust review, round
+  2); and
+  `h<string>` of an `h: Gen`, `interface Gen { <T>(x: T): T; tag: number
+  }` (TypeScript's instance is `{ (x: string): string; tag: number }`).
+- Ours: STC0025 "an instantiation expression of a value of type `…`",
+  naming this note. The first two need a run-time test of the value's
+  kind (`typeof h === "function"`) between the instance and the value as
+  it is; the third the view of the nested alias; the fourth the view of
+  each part; the fifth a type of an object of a call signature beside
+  properties, which the lowering writes none of (`{ (x: string): string;
+  tag: number }` is refused as a type wherever it is written).
+- Owner: INT-101 (D-592).
+
+## I-518 — The utility views left of INT-100
+
+- The paths (INT-100, 2026-11-30) where a member read of a labelled
+  utility over a type parameter, or of a union that holds one, still finds
+  no view (`named`' `utility_view`): a union's generic member whose base
+  constraint is none or deferred, or that the checker does not relate to
+  it; an application whose instance at the bounds is no evaluated object
+  type, or has no member the application has, where the checker relates
+  it to no view as a whole nor to the application as TypeScript reads it
+  (or that has a member of a name the checker keeps internal, a unique
+  symbol's: reached by `T extends { [Symbol.iterator](): Iterator<number>
+  }`, which `submilli` mode rejects, "`Symbol` is not available in
+  Submilli"); and a mapped type of the script whose template is no
+  `T[K]` over a type parameter of a primitive's bound (`type S<T> = { [K
+  in keyof T]: () => string }`, `T extends number`: its values may be the
+  number or an object of its keys, a `Record<keyof T, () => string>`, which
+  the checker relates to it by keys and template; INT-100's behavior
+  review, round 1, D-593); and a generic mapped type of the global scope
+  (`obj.a` of an `obj: Record<Exclude<keyof T, "b"> | "c", string>`, the
+  pin's `mappedTypeConstraints.ts`, whose refusal named no owner at the
+  base: "a `PropertyAccessExpression`"); a utility that makes its members
+  optional over a type parameter of a primitive's bound (`o.length` of a
+  `Partial<T>`, `T extends string`: the checker relates an empty object to
+  any mapped type with a `?` modifier, so a value of it may be the string
+  or an object of no members; INT-100's behavior review, round 2, D-594;
+  the view would be the bound beside the empty object, told apart by the
+  value); and an intersection holding such a utility that no route reads
+  (`o.length` of a `Readonly<T> & any[]`, `T extends string[] | string`,
+  narrowed by `Array.isArray`; INT-100's rust review, round 2).
+- Program (found by INT-100's guard audit, 2026-11-30): `function f<T
+  extends { w?: number }, K extends "w">(o: Pick<Partial<T & { a: (x: T)
+  => void }>, K | "a">): number { return o.a === undefined ? 1 : 2; }`
+  (a key of a type parameter beside a utility the checker relates to no
+  view at the bounds: the instance at the bounds is deferred). TypeScript
+  accepts it; JavaScript: `f({})` is `1`. The pin's corpus (the single-file
+  cases, `zz_corpus`) reaches none.
+- Ours: STC0025 "the member `o.w` of a utility type over a type
+  parameter", naming this note.
+- Owner: INT-101 (D-592): view such a member by the checker's type of it
+  (TypeScript's `getPropertyOfType`), or refuse it by its own construct.
+
+## I-519 — An object literal of an excess property in a generic call fails the lowering inside
+
+- Program (found by INT-100's guard audit, 2026-11-30; the base gives the
+  same): `function f<T extends { w?: number }>(o: { a?: (x: T) => void },
+  t: T): number { return 2; }` with `function main(): number { let n = 0;
+  return f({ w: 1, a: (x: { w?: number }): void => { n = 7; } }, {}); }`.
+- TypeScript: TS2353 at `w` ("Object literal may only specify known
+  properties").
+- Ours: TS2353 and an internal failure, "the record of the expression at
+  135..195 is of another check than its operand's at 191..194": the
+  closure's record, made by the check of the call's inference, and its
+  body's differ; a program with errors gets one internal diagnostic beside
+  the checker's (INT-026 says none of the lowering's own).
+- Owner: INT-099 (error roots): the record the closure's body is lowered
+  by, or the error's covering of the literal.
+
+## I-520 — An instantiation of a value of a bound that may be `void` is not TypeScript's
+
+- Programs (found by INT-100's behavior review, round 1, 2026-11-30): `function
+  viaVoid<F extends typeof id | void>(h: F): number { if (h) { const k =
+  h<number>; return typeof k === "function" ? k(3) : 2; } return 0; }`
+  with `const fv: () => void = five; viaVoid(fv())`, `five` returning
+  `5`; and, at the base, `h<number>` of an `h: typeof id | void` (INT-089,
+  D-530: "`void` is `undefined`") and `h<number>(4)` of a narrowed `h: F`
+  of such a bound.
+- TypeScript: accepts them; the instance is `((x: number) => number) |
+  (void & {})` (or `| void`), the value as it is where it is no function.
+  JavaScript: `2` (`h` is `5`).
+- Ours: since INT-100 (D-593), a type parameter's value of such a bound is
+  refused (STC0025, naming this note); the base's forms of a plain `void`
+  union are lowered with a test of `undefined` alone and instantiate any
+  other value, which throws (a type mismatch at the instantiation).
+- Owner: INT-101 (D-594): the run-time test of the value's kind (`typeof
+  h === "function"`) between the instance and the value as it is, I-517's;
+  row `void-position` (O-07, PRF-002) rejects a written `void` there in
+  `submilli` mode, but not a bound that holds `void` the script writes as
+  no `void` (`ReturnType<() => void>`, INT-100's behavior review, round 2).
+  Until then the base's forms keep their lowering and the type parameter's
+  form this refusal.
+
+## I-521 — An instantiation whose checker error a directive suppresses is refused naming class values
+
+- Program (found by INT-100's rust review, round 1, 2026-11-30; the base
+  gives the same): `interface Gen { <T>(x: T): T }` with `function f(h:
+  Gen): number { // @ts-ignore
+  const k = h<number, string>; return 0; }` (and a type argument outside
+  its bound, `<T extends string>` at `number`).
+- TypeScript: TS2558 (or TS2344), suppressed; JavaScript runs.
+- Ours: STC0025 (and `o[k]<number, string>` of a generic indexed access
+  too, INT-100's rust review, round 2); at the base with the note "… a
+  host's constructor is a class's value (row `class-values`, EXT-001)",
+  since INT-100 (D-594) naming this note: the checker leaves the value as
+  it is, or an instance of no member. TypeScript's type of the expression
+  is then the value's own, which JavaScript gives.
+- Owner: INT-099 (error roots): the note of an instantiation the checker's
+  suppressed error leaves with no instance.

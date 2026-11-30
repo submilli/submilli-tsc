@@ -742,6 +742,7 @@ impl<'l> Lowerer<'l, '_> {
         }
         let (receiver, _) = self.lower_receiver(node.expression(ast))?;
         let name = self.ident(node.name(ast))?;
+        let ty = declared_where_generic(owner, &name.name, ty);
         let Some(kind) = self.interface_property_of(receiver, owner, name) else {
             return Err(self.refuse_kind(node));
         };
@@ -979,12 +980,12 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(stop) = self.refuse_object_literal_super_root(node) {
             return stop;
         }
-        // A member of a utility type over a type parameter no view reaches
-        // (I-497, I-498, I-500).
+        // A member of a utility type (or a generic mapped type of the script)
+        // over a type parameter no view reaches (I-498, I-518).
         if matches!(
             node.kind(self.ast),
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-        ) && let Some(stop) = self.refuse_unviewed_utility(node, node.expression(self.ast))
+        ) && let Some(stop) = self.refuse_unviewed_utility_part(node, node.expression(self.ast))
         {
             return stop;
         }
@@ -1168,4 +1169,32 @@ fn function_label(ast: &crate::ast::Ast, function: Node) -> String {
         return "constructor".to_string();
     }
     crate::sources::text_of(name.text(ast))
+}
+
+/// The type of a read of the property `name` of the interface `owner` of
+/// the global scope, which the checker typed `ty`: where `ty` is generic
+/// (a member of a mapped type over a type parameter, `T["length"]` of a
+/// `Partial<T>` or a `Readonly<T> & any[]` the lowering reads through a
+/// view, I-500, I-503), the property's declared type where it names no
+/// type parameter of the interface (`length: number`; with `undefined`
+/// where the property is optional, as a read of it is), which every
+/// instance of `ty` is and the getter gives; `ty` otherwise.
+pub(super) fn declared_where_generic(owner: &TypeSymbol, name: &str, ty: Type) -> Type {
+    let generic = |part: &Type| matches!(part, Type::TypeVar(_) | Type::IndexedAccess { .. });
+    if !submilli_front_end::type_size::any_node(&ty, &generic) {
+        return ty;
+    }
+    let TypeKind::Interface { properties, .. } = &owner.kind else {
+        return ty;
+    };
+    match properties.get(name) {
+        Some(property) if !submilli_front_end::type_size::any_node(&property.ty, &generic) => {
+            if property.optional {
+                Type::union(vec![property.ty.clone(), Type::Undefined])
+            } else {
+                property.ty.clone()
+            }
+        }
+        Some(_) | None => ty,
+    }
 }

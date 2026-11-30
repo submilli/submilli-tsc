@@ -327,6 +327,7 @@ impl<'l> Lowerer<'l, '_> {
         let receiver = self.lower_expression(built_in);
         self.leave();
         let (receiver, _) = receiver?;
+        let ty = super::members::declared_where_generic(owner, &name.name, ty);
         let Some(kind) = self.interface_property_of(receiver, owner, name) else {
             return Err(self.refuse_kind(node));
         };

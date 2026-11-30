@@ -16443,3 +16443,367 @@ fn a_class_refined_by_parts_of_no_class_is_one_class_part() {
     );
     assert_eq!(refined(&class("C")), None);
 }
+
+/// The value of the first `InstantiateFunction` of `typed_ast`.
+fn instantiated_value(typed_ast: &TypedAst) -> ExprId {
+    let instance = expression_ids(typed_ast, |e| {
+        matches!(e.kind, TypedExprKind::InstantiateFunction { .. })
+    })[0];
+    let TypedExprKind::InstantiateFunction { value, .. } =
+        typed_ast.try_expr(instance).unwrap().kind
+    else {
+        panic!("an instantiation")
+    };
+    value
+}
+
+/// The `Cast` `cast` of `typed_ast` given the target `target` (its type
+/// too), or a check of its target where `check` says so.
+fn recast(typed_ast: &mut TypedAst, cast: ExprId, target: Option<Type>, check: bool) {
+    let viewed = typed_ast.try_expr_mut(cast).unwrap();
+    if let Some(target) = &target {
+        viewed.ty = target.clone();
+    }
+    if let TypedExprKind::Cast {
+        target_ty,
+        check: checked,
+        ..
+    } = &mut viewed.kind
+    {
+        if let Some(target) = target {
+            *target_ty = target;
+        }
+        if check {
+            *checked = Some(Box::new(target_ty.clone()));
+        }
+    }
+}
+
+#[test]
+fn an_interfaces_generic_call_signature_viewed_for_an_instantiation_is_valid_and_each_defect_found()
+{
+    // (I-470, INT-100) `InstantiateFunction { (h as <T>(x: T) => T),
+    // [string] }` of an `h: Gen`: with no check, of a generic function type.
+    let source = "interface Gen {\n  <T>(x: T): T;\n}\nfunction f(h: Gen): unknown {\n  return h<string>;\n}\n";
+    let message = "a cast that is no view of an interface's generic call signature";
+    let (typed_ast, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    // With a check.
+    assert_eq!(
+        defect_after(source, |t| {
+            let cast = instantiated_value(t);
+            recast(t, cast, None, true);
+        }),
+        message
+    );
+    // Of another type than its own.
+    assert_eq!(
+        defect_after(source, |t| {
+            let cast = instantiated_value(t);
+            let TypedExprKind::Cast { target_ty, .. } = &mut t.try_expr_mut(cast).unwrap().kind
+            else {
+                panic!("a cast")
+            };
+            *target_ty = Type::Number;
+        }),
+        message
+    );
+    // Of a plain function type (the instantiation's own defect is the
+    // cast's first).
+    assert_eq!(
+        defect_after(source, |t| {
+            let cast = instantiated_value(t);
+            let Type::Function {
+                params,
+                optional,
+                ret,
+                predicate,
+                has_rest,
+                ..
+            } = t.try_expr(cast).unwrap().ty.clone()
+            else {
+                panic!("a function type")
+            };
+            let plain = Type::Function {
+                generics: GenericParameters::default(),
+                params,
+                optional,
+                ret,
+                predicate,
+                has_rest,
+            };
+            recast(t, cast, Some(plain), false);
+        }),
+        "an instantiation is not of a generic function to a plain function type"
+    );
+    // Through a type parameter's bound (`F extends Gen`): valid, its inner
+    // view an instantiated value's.
+    let bounded = "interface Gen {\n  <T>(x: T): T;\n}\nfunction f<F extends Gen>(h: F): unknown {\n  return h<string>;\n}\n";
+    let (typed_ast, externals) = lowered_tree(bounded);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    assert_eq!(
+        defect_after(bounded, |t| {
+            let cast = instantiated_value(t);
+            let TypedExprKind::Cast { value, .. } = t.try_expr(cast).unwrap().kind else {
+                panic!("a cast")
+            };
+            recast(t, value, None, true);
+        }),
+        "a cast that is no view of an instantiated value"
+    );
+}
+
+#[test]
+fn an_indexed_access_viewed_for_an_instantiation_is_valid_and_each_defect_found() {
+    // (I-470, INT-100) `o[k]<number>` of a generic key of one name: the
+    // access viewed through its base constraint, a generic function type.
+    let source = "function id<T>(x: T): T {\n  return x;\n}\nfunction f<F extends typeof id, K extends \"a\">(o: { a: F }, k: K): unknown {\n  return o[k]<number>;\n}\n";
+    let message = "a cast that is no view of an instantiated indexed access";
+    let (typed_ast, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    assert_eq!(
+        defect_after(source, |t| {
+            let cast = instantiated_value(t);
+            recast(t, cast, None, true);
+        }),
+        message
+    );
+    // A refinement of another type than the value's.
+    assert_eq!(
+        defect_after(source, |t| {
+            let cast = instantiated_value(t);
+            let Type::Refined { ty, .. } = t.try_expr(cast).unwrap().ty.clone() else {
+                panic!("a refinement")
+            };
+            recast(
+                t,
+                cast,
+                Some(Type::Refined {
+                    original: Box::new(Type::Number),
+                    ty,
+                }),
+                false,
+            );
+        }),
+        message
+    );
+    // Of another type than its own (its target alone changed).
+    assert_eq!(
+        defect_after(source, |t| {
+            let cast = instantiated_value(t);
+            let Type::Refined { original, .. } = t.try_expr(cast).unwrap().ty.clone() else {
+                panic!("a refinement")
+            };
+            if let TypedExprKind::Cast { target_ty, .. } = &mut t.try_expr_mut(cast).unwrap().kind {
+                *target_ty = Type::Refined {
+                    original,
+                    ty: Box::new(Type::Unknown),
+                };
+            }
+        }),
+        message
+    );
+    // A refinement by no generic function type: the instantiation's own
+    // rule.
+    assert_eq!(
+        defect_after(source, |t| {
+            let cast = instantiated_value(t);
+            let Type::Refined { original, .. } = t.try_expr(cast).unwrap().ty.clone() else {
+                panic!("a refinement")
+            };
+            recast(
+                t,
+                cast,
+                Some(Type::Refined {
+                    original,
+                    ty: Box::new(Type::Number),
+                }),
+                false,
+            );
+        }),
+        "an instantiation's value is no function"
+    );
+}
+
+#[test]
+fn a_generic_intersection_with_the_empty_object_is_an_instantiated_parameter() {
+    // (I-470, INT-100) `h: F & {}`, which the tree writes as `F` refined
+    // by `{}`: viewed through the bound's present part as `NonNullable<F>`
+    // is; refined by another object type, no instantiated value.
+    let source = "function id<T>(x: T): T {\n  return x;\n}\nfunction f<F extends typeof id | null>(h: F & {}): unknown {\n  return h<number>;\n}\n";
+    let (typed_ast, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    assert_eq!(
+        defect_after(source, |t| {
+            let cast = instantiated_value(t);
+            let TypedExprKind::Cast { value, .. } = t.try_expr(cast).unwrap().kind else {
+                panic!("a cast")
+            };
+            let Type::Refined { ty, .. } = t.try_expr(cast).unwrap().ty.clone() else {
+                panic!("a refinement")
+            };
+            let tagged = Type::Refined {
+                original: Box::new(Type::TypeVar("F".to_string())),
+                ty: Box::new(Type::Object {
+                    fields: [(
+                        "tag".to_string(),
+                        submilli_front_end::ObjectField::required(Type::Number),
+                    )]
+                    .into(),
+                    index: None,
+                    more_indexes: Vec::new(),
+                }),
+            };
+            t.try_expr_mut(value).unwrap().ty = tagged.clone();
+            record_type(t, &tagged);
+            recast(
+                t,
+                cast,
+                Some(Type::Refined {
+                    original: Box::new(tagged),
+                    ty,
+                }),
+                false,
+            );
+        }),
+        "a cast that is no view of an instantiated value"
+    );
+    // (Of no type parameter's refinement by `{}`: none.)
+    assert!(
+        super::validate::instantiated_parameter(&Type::Refined {
+            original: Box::new(Type::Number),
+            ty: Box::new(Type::Object {
+                fields: std::collections::BTreeMap::new(),
+                index: None,
+                more_indexes: Vec::new(),
+            }),
+        })
+        .is_none()
+    );
+    assert!(
+        super::validate::instantiated_parameter(&Type::Refined {
+            original: Box::new(Type::TypeVar("F".to_string())),
+            ty: Box::new(Type::Object {
+                fields: std::collections::BTreeMap::new(),
+                index: None,
+                more_indexes: Vec::new(),
+            }),
+        })
+        .is_some_and(|(name, non_nullable)| name == "F" && non_nullable)
+    );
+}
+
+#[test]
+fn a_getters_read_of_a_generic_type_is_of_its_declared_type_where_that_names_no_parameter() {
+    // (I-500, I-503, INT-100) `declared_where_generic`: a generic read of a
+    // property declared `number` is a `number`; of one declared of the
+    // interface's type parameter, or of no generic type, as it is.
+    use submilli_front_end::{Dispatch, PropertySig, TypeKind, TypeSymbol};
+    let property = |ty: Type| PropertySig {
+        ty,
+        readonly: true,
+        optional: false,
+        intrinsic: false,
+        doc: None,
+    };
+    let owner = TypeSymbol {
+        name: "Box".to_string(),
+        mangled_name: kit_name("Box"),
+        declaration_span: Span::at(FileId(0)),
+        kind: TypeKind::Interface {
+            call: None,
+            construct: None,
+            extends: Vec::new(),
+            more_indexes: Vec::new(),
+            generics: GenericParameters::default(),
+            methods: std::collections::BTreeMap::new(),
+            properties: [
+                ("size".to_string(), property(Type::Number)),
+                (
+                    "value".to_string(),
+                    property(Type::TypeVar("T".to_string())),
+                ),
+                (
+                    "cause".to_string(),
+                    PropertySig {
+                        optional: true,
+                        ..property(Type::String)
+                    },
+                ),
+            ]
+            .into(),
+            index: None,
+            dispatch: Dispatch::Direct,
+            doc: None,
+        },
+    };
+    let generic = Type::union(vec![
+        Type::Undefined,
+        Type::IndexedAccess {
+            object: Box::new(Type::TypeVar("U".to_string())),
+            index: Box::new(Type::StringLiteral("size".to_string())),
+        },
+    ]);
+    let declared = super::members::declared_where_generic;
+    assert_eq!(declared(&owner, "size", generic.clone()), Type::Number);
+    assert_eq!(declared(&owner, "value", generic.clone()), generic);
+    assert_eq!(declared(&owner, "missing", generic.clone()), generic);
+    assert_eq!(declared(&owner, "size", Type::String), Type::String);
+    // (An optional property's read holds `undefined`.)
+    assert_eq!(
+        declared(&owner, "cause", generic),
+        Type::union(vec![Type::String, Type::Undefined])
+    );
+    assert_eq!(
+        declared(&owner, "size", Type::TypeVar("U".to_string())),
+        Type::Number
+    );
+}
+
+#[test]
+fn a_generic_mapped_types_view_is_valid_and_of_a_generic_value_only() {
+    // (I-497, INT-100) `o.w` of an `o: M<T>`, `M` a mapped alias of the
+    // script, which the tree writes as a `Mapped` type: its view through
+    // its instance at the bound is a generic value's (`is_generic_value`);
+    // of a value of an object type, no view.
+    let source = "type M<T> = { [K in keyof T]: T[K] };\nfunction f<T extends { w: number }>(o: M<T>): number {\n  return o.w;\n}\n";
+    let (typed_ast, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    assert!(super::validate::is_generic_value(&Type::Mapped {
+        key: "K".to_string(),
+        constraint: Box::new(Type::KeyOf(Box::new(Type::TypeVar("T".to_string())))),
+        name: None,
+        template: Box::new(Type::Number),
+        optional: submilli_front_end::types::MappedModifier::Keep,
+        readonly: submilli_front_end::types::MappedModifier::Keep,
+    }));
+    let found = defect_after(source, |t| {
+        let cast = expression_ids(t, |e| matches!(e.kind, TypedExprKind::Cast { .. }))[0];
+        let TypedExprKind::Cast { value, .. } = t.try_expr(cast).unwrap().kind else {
+            panic!("a cast")
+        };
+        let object = Type::Object {
+            fields: [(
+                "w".to_string(),
+                submilli_front_end::ObjectField::required(Type::Number),
+            )]
+            .into(),
+            index: None,
+            more_indexes: Vec::new(),
+        };
+        t.try_expr_mut(value).unwrap().ty = object.clone();
+        let Type::Refined { ty, .. } = t.try_expr(cast).unwrap().ty.clone() else {
+            panic!("a refinement")
+        };
+        recast(
+            t,
+            cast,
+            Some(Type::Refined {
+                original: Box::new(object),
+                ty,
+            }),
+            false,
+        );
+    });
+    assert_ne!(found, "valid");
+}

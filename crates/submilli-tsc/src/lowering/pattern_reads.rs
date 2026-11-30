@@ -979,6 +979,18 @@ impl<'l> Lowerer<'l, '_> {
         } else {
             (checked, ty)
         };
+        // (One group's getter, whose read is the dispatch's value, of its
+        // declared type where the checker's is generic, as the plain read
+        // is: `members`' `declared_where_generic`, I-503.)
+        let ty = match groups.as_slice() {
+            [
+                Group {
+                    reading: Reading::Interface(found) | Reading::Part { member: found, .. },
+                    ..
+                },
+            ] => super::members::declared_where_generic(found.owner, &name, ty),
+            _ => ty,
+        };
         let site = Site {
             node: at,
             left: at,

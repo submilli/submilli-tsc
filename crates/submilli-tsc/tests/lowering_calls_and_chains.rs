@@ -640,43 +640,6 @@ fn an_instantiation_expression_of_a_value_that_may_be_absent_keeps_the_absent_va
             && found[0].notes[0].1.contains("owner EXT-001, I-414"),
         "{source}\n{found:#?}"
     );
-    // (Round 2.) Of a type parameter of a bound that may be `void`, and of
-    // an interface's generic call signature (of a type parameter bound by
-    // one, or not): refused with their owner (I-470).
-    for (declarations, parameters) in [
-        ("", "<F extends typeof id | void>(h: F)"),
-        (
-            "interface Gen {\n  <T>(x: T): T;\n}\n",
-            "<F extends Gen>(h: F)",
-        ),
-        ("interface Gen {\n  <T>(x: T): T;\n}\n", "(h: Gen)"),
-        // (Round 5.) A generic intersection the tree holds as no type
-        // parameter's own: `F & {}` written or narrowed to, an indexed
-        // access.
-        ("", "<F extends typeof id | null>(h: F & {})"),
-    ] {
-        let source = format!(
-            "{GENERICS}{declarations}function main{parameters}: unknown {{\n  const g = h<number>;\n  return g;\n}}\n"
-        );
-        let found = diagnostics(&source);
-        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-        assert!(
-            found[0].notes[0].1.contains("owner INT-100, I-470"),
-            "{source}\n{found:#?}"
-        );
-    }
-    for body in [
-        "function main<F extends typeof id | null>(h: F): unknown {\n  if (h !== null) {\n    const n = h<number>;\n    return n;\n  }\n  return 0;\n}\n",
-        "function main<F extends typeof id, K extends \"a\">(o: { a: F | null }, k: K): unknown {\n  const n = o[k]<number>;\n  return n;\n}\n",
-    ] {
-        let source = format!("{GENERICS}{body}");
-        let found = diagnostics(&source);
-        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-        assert!(
-            found[0].notes[0].1.contains("owner INT-100, I-470"),
-            "{source}\n{found:#?}"
-        );
-    }
     // (INT-026.) In a program with errors: the checker's alone.
     let source = format!(
         "{GENERICS}function main(o: {{ h?: typeof id }}): unknown {{\n  const z: number = \"x\";\n  const g = o.h<number>;\n  return (o.h<number>)?.(4) ?? g;\n}}\n"
@@ -704,6 +667,81 @@ fn an_instantiation_expression_of_a_value_that_may_be_absent_keeps_the_absent_va
         messages,
         ["a call in an optional chain of a value of the generic function type `<T>(x: T) => T`"]
     );
+}
+
+#[test]
+fn an_instantiation_expression_of_an_interface_or_a_generic_intersection_lowers() {
+    // (Round 2; INT-100.) Of an interface's generic call signature (of a
+    // type parameter bound by one, or not), of a generic intersection (`F &
+    // {}` written or narrowed to) and of an indexed access: lowered, each an
+    // `InstantiateFunction` at `number` (I-470).
+    for (declarations, parameters) in [
+        (
+            "interface Gen {\n  <T>(x: T): T;\n}\n",
+            "<F extends Gen>(h: F)",
+        ),
+        ("interface Gen {\n  <T>(x: T): T;\n}\n", "(h: Gen)"),
+        ("", "<F extends typeof id | null>(h: F & {})"),
+    ] {
+        let source = format!(
+            "{GENERICS}{declarations}function main{parameters}: unknown {{\n  const g = h<number>;\n  return g;\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        assert_eq!(
+            type_arguments(&typed_ast),
+            [args("instance", &["number"])],
+            "{source}"
+        );
+    }
+    for body in [
+        "function main<F extends typeof id | null>(h: F): unknown {\n  if (h !== null) {\n    const n = h<number>;\n    return n;\n  }\n  return 0;\n}\n",
+        "function main<F extends typeof id, K extends \"a\">(o: { a: F | null }, k: K): unknown {\n  const n = o[k]<number>;\n  return n;\n}\n",
+    ] {
+        let source = format!("{GENERICS}{body}");
+        let typed_ast = lowered(&source);
+        assert_eq!(
+            type_arguments(&typed_ast),
+            [args("instance", &["number"])],
+            "{source}"
+        );
+    }
+    // (INT-100.) Of a type parameter of a bound that may be `void`, whose
+    // value may be any value: refused with its owner, I-520's kind test
+    // (INT-101).
+    let source = format!(
+        "{GENERICS}function main<F extends typeof id | void>(h: F): unknown {{\n  const g = h<number>;\n  return g;\n}}\n"
+    );
+    let found = diagnostics(&source);
+    assert_eq!(found.len(), 1, "{source}\n{found:#?}");
+    assert!(
+        found[0].notes[0].1.contains("owner INT-101, I-520"),
+        "{source}\n{found:#?}"
+    );
+    // (INT-100.) Of a bound holding a generic function type beside values of
+    // other types, which TypeScript instantiates member by member, and of
+    // an interface whose generic call signature is beside other members:
+    // refused with their owner (I-517).
+    for (declarations, parameters) in [
+        ("", "<F extends typeof id | number>(h: F)"),
+        (
+            "",
+            "<F extends typeof id, K extends \"a\" | \"b\">(h: { a: F | null; b: number }[K])",
+        ),
+        (
+            "interface Gen {\n  <T>(x: T): T;\n  tag: number;\n}\n",
+            "(h: Gen)",
+        ),
+    ] {
+        let source = format!(
+            "{GENERICS}{declarations}function main{parameters}: unknown {{\n  const g = h<number>;\n  return g;\n}}\n"
+        );
+        let found = diagnostics(&source);
+        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
+        assert!(
+            found[0].notes[0].1.contains("owner INT-101, I-517"),
+            "{source}\n{found:#?}"
+        );
+    }
 }
 
 #[test]

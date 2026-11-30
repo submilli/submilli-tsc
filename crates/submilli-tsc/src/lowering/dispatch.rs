@@ -1359,12 +1359,14 @@ impl<'l> Lowerer<'l, '_> {
                 }
                 Reading::Interface(found) => {
                     let (receiver, _) = self.lower_receiver(left)?;
+                    let ty = super::members::declared_where_generic(found.owner, &name.name, ty);
                     let kind = self.interface_read(receiver, found.owner, name);
                     Ok((kind, ty))
                 }
                 Reading::Part { member, part } => {
                     self.view_as_part(left, part);
                     let (receiver, _) = self.lower_receiver(left)?;
+                    let ty = super::members::declared_where_generic(member.owner, &name.name, ty);
                     let kind = self.interface_read(receiver, member.owner, name);
                     Ok((kind, ty))
                 }
@@ -1512,11 +1514,14 @@ impl<'l> Lowerer<'l, '_> {
             // A defence: an element's groups are `keyed`'s.
             Reading::Indexed(_) => return Err(self.refuse_kind(node)),
         }
-        let read_ty = self.group_member_type(node, &group.types, &name.name)?;
+        let mut read_ty = self.group_member_type(node, &group.types, &name.name)?;
         // A defence: a read's branch has its view.
         let Some(receiver) = receiver else {
             return Err(self.refuse_kind(node));
         };
+        if let Reading::Interface(found) | Reading::Part { member: found, .. } = group.reading {
+            read_ty = super::members::declared_where_generic(found.owner, &name.name, read_ty);
+        }
         let kind = match group.reading {
             Reading::Field | Reading::ConstraintField { .. } => {
                 self.externals.fields.insert(name.name.clone());
@@ -2470,7 +2475,7 @@ impl<'l> Lowerer<'l, '_> {
     /// a value of the lowered type `callee_ty` that is no function type is
     /// called through it (`h.f(2)` of an `f: NumFn`, INT-053): the member;
     /// `None` for any other.
-    fn interface_call_signature(
+    pub(super) fn interface_call_signature(
         &mut self,
         callee_ty: &Type,
         signature: Option<SignatureId>,

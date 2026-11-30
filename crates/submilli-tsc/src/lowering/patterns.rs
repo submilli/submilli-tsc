@@ -713,7 +713,7 @@ impl Lowerer<'_, '_> {
             return self.decided_read(at, held, ident, groups, defaulted);
         };
         let checked = self.group_member_checker_type(at, &types, name)?;
-        let ty = self.lower_type_at(checked, at)?;
+        let mut ty = self.lower_type_at(checked, at)?;
         // A key that an index signature reads may name no property, where
         // JavaScript reads `undefined`, which a default replaces: `name in
         // value ? read : undefined`, as an array's element is guarded.
@@ -766,7 +766,10 @@ impl Lowerer<'_, '_> {
                 }
             }
             Some(owner) => match self.interface_property_of(receiver, owner, ident) {
-                Some(kind) => kind,
+                Some(kind) => {
+                    ty = super::members::declared_where_generic(owner, name, ty);
+                    kind
+                }
                 // A defence: a group's interface is an interface.
                 None => return Err(self.refuse_kind(at)),
             },

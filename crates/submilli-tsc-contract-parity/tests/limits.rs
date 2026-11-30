@@ -4271,3 +4271,134 @@ fn int089s_forms_are_within_the_contracts_height_and_run_at_it() {
     });
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
+
+/// The forms INT-100 lowers (D-591), each at the bottom of `k` additions:
+/// a member of a generic mapped type of the script, of a utility over a
+/// primitive's bound, of a utility read by its members, and of an aliased
+/// indexed access of a mapped type; a getter's read of a narrowed utility;
+/// and the instantiation expressions of an interface's generic call
+/// signature (of a value, through a bound, that may be absent, both), of a
+/// value made non-nullable, of `F & {}` and of an indexed access.
+fn int100_shape(form: &str, k: usize) -> String {
+    let (declarations, value, call) = match form {
+        "mapped" => (
+            "type M<T> = { [K in keyof T]: T[K] };\nfunction run<T extends { w: number }>(o: M<T>): number {\n  return {VALUE};\n}\n",
+            "o.w",
+            "run({ w: 7 })",
+        ),
+        "primitive" => (
+            "function run<T extends string>(o: Readonly<T>): number {\n  return {VALUE};\n}\n",
+            "(o.length ?? 0)",
+            "run(\"abcdefg\")",
+        ),
+        "members" => (
+            "function run<T extends { w?: number }>(o: Partial<T & { a: (x: T) => void }>): number {\n  return {VALUE};\n}\n",
+            "(o.w ?? 0)",
+            "run({ w: 7 })",
+        ),
+        "aliased-access" => (
+            "type V = { a: number; b: string };\ntype U<K extends keyof V> = { [P in K]: { v: V[P]; f: (v: V[P]) => number } }[K];\nfunction run<K extends keyof V>(rec: U<K>): number {\n  return {VALUE};\n}\n",
+            "rec.f(rec.v)",
+            "run<\"a\">({ v: 6, f: (v: number): number => v + 1 })",
+        ),
+        "narrowed-getter" => (
+            "function run<T extends { length: number } | number[]>(o: Readonly<T>): number {\n  return Array.isArray(o) ? {VALUE} : 0;\n}\n",
+            "o.length",
+            "run([1, 2, 3, 4, 5, 6, 7])",
+        ),
+        "interface"
+        | "interface-bounded"
+        | "interface-undefined"
+        | "interface-bounded-undefined" => (
+            match form {
+                "interface" => {
+                    "interface Gen {\n  <T>(x: T): T;\n}\nfunction id<T>(x: T): T {\n  return x;\n}\nfunction run(h: Gen): number {\n  return {VALUE};\n}\n"
+                }
+                "interface-bounded" => {
+                    "interface Gen {\n  <T>(x: T): T;\n}\nfunction id<T>(x: T): T {\n  return x;\n}\nfunction run<F extends Gen>(h: F): number {\n  return {VALUE};\n}\n"
+                }
+                "interface-undefined" => {
+                    "interface Gen {\n  <T>(x: T): T;\n}\nfunction id<T>(x: T): T {\n  return x;\n}\nfunction g(f: ((x: number) => number) | undefined): number {\n  return f ? f(7) : 0;\n}\nfunction run(h: Gen | undefined): number {\n  return {VALUE};\n}\n"
+                }
+                _ => {
+                    "interface Gen {\n  <T>(x: T): T;\n}\nfunction id<T>(x: T): T {\n  return x;\n}\nfunction g(f: ((x: number) => number) | undefined): number {\n  return f ? f(7) : 0;\n}\nfunction run<F extends Gen | undefined>(h: F): number {\n  return {VALUE};\n}\n"
+                }
+            },
+            if form.ends_with("undefined") {
+                "g(h<number>)"
+            } else {
+                "(h<number>)(7)"
+            },
+            "run(id)",
+        ),
+        "non-nullable" => (
+            "function id<T>(x: T): T {\n  return x;\n}\nfunction run<F extends typeof id | null>(h: NonNullable<F>): number {\n  return {VALUE};\n}\n",
+            "(h<number>)(7)",
+            "run(id)",
+        ),
+        "intersection" => (
+            "function id<T>(x: T): T {\n  return x;\n}\nfunction run<F extends typeof id>(h: F & {}): number {\n  return {VALUE};\n}\n",
+            "(h<number>)(7)",
+            "run(id)",
+        ),
+        _ => (
+            "function id<T>(x: T): T {\n  return x;\n}\nfunction run<F extends typeof id, K extends \"a\">(o: { a: F }, k: K): number {\n  return {VALUE};\n}\n",
+            "(o[k]<number>)(7)",
+            "run({ a: id }, \"a\")",
+        ),
+    };
+    let nested = format!("{}{value}{}", "0 + (".repeat(k), ")".repeat(k));
+    format!(
+        "// result: 7\n{}function main(): number {{\n  return {call};\n}}\n",
+        declarations.replace("{VALUE}", &nested)
+    )
+}
+
+/// INT-100's forms (D-591): the shape of [`int100_shape`] and the most
+/// additions our lowering takes (the contract's measure holds there), each
+/// run there.
+const INT100_HEIGHTS: [(&str, usize); 12] = [
+    ("mapped", 1018),
+    ("primitive", 1018),
+    ("members", 1017),
+    ("aliased-access", 1018),
+    ("narrowed-getter", 1016),
+    ("interface", 1020),
+    ("interface-bounded", 1019),
+    ("interface-undefined", 1015),
+    ("interface-bounded-undefined", 1014),
+    ("non-nullable", 1019),
+    ("intersection", 1019),
+    ("access", 1017),
+];
+
+#[test]
+fn int100s_forms_are_within_the_contracts_height_and_run_at_it() {
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let mut failures = Vec::new();
+        for (form, ours) in INT100_HEIGHTS {
+            if !is_only(&refused(&int100_shape(form, ours)), "Ok([])") {
+                failures.push(format!("{form}: ours refuses {ours}"));
+            }
+            if let Some(measured) = contract_measure(&int100_shape(form, ours)) {
+                failures.push(format!(
+                    "{form}: the contract's measure at {ours}: {measured}"
+                ));
+            }
+            if !is_only(&refused(&int100_shape(form, ours + 1)), TYPED_HEIGHT) {
+                failures.push(format!("{form}: ours takes {}", ours + 1));
+            }
+            match run_ours(&int100_shape(form, ours), "limit.ts", &runtime, &stdlib) {
+                Ok(run @ Run::Ran(_)) if run.value() == Some("7") => {}
+                other => failures.push(format!(
+                    "{form} at {ours}: {}",
+                    format!("{other:?}").chars().take(600).collect::<String>()
+                )),
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
