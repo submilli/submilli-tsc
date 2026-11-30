@@ -980,7 +980,7 @@ impl<'l> Lowerer<'l, '_> {
             return stop;
         }
         // A member of a utility type over a type parameter no view reaches
-        // (I-462).
+        // (I-497, I-498, I-500).
         if matches!(
             node.kind(self.ast),
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression

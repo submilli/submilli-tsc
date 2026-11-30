@@ -82,7 +82,8 @@ impl Lowerer<'_, '_> {
                 stack.push(child);
                 false
             });
-            let Some((CircularRead::Sound, retyped)) = circular_read_of(self.checker, ast, node)
+            let Some((CircularRead::Sound, retyped)) =
+                circular_read_of(self.checker, ast, node, &mut self.circular_places)
             else {
                 continue;
             };
@@ -108,7 +109,7 @@ impl Lowerer<'_, '_> {
         if self.circular_reads.contains_key(&read) {
             return Ok(());
         }
-        if circular_read_of(self.checker, ast, read).is_some() {
+        if circular_read_of(self.checker, ast, read, &mut self.circular_places).is_some() {
             self.narrowed_to(read)?;
         }
         Ok(())
@@ -171,8 +172,8 @@ impl Lowerer<'_, '_> {
             // `circular-pattern-read` rejects it (O-171, `pattern_rules`),
             // whose error covers this refusal, a defence; a place
             // TypeScript types `any` from the read is row `any-ban`'s
-            // (PRF-002), and the few no criterion decides are I-461's
-            // (owner INT-095): no tree writes the read's `any`.
+            // (PRF-002), and the few no criterion decides yet are I-496's
+            // (owner INT-099): no tree writes the read's `any`.
             None if let Some(symbol) = facts.symbol
                 && let Some(read) = crate::pattern_rules::circular_pattern_read(
                     self.checker,
@@ -180,6 +181,7 @@ impl Lowerer<'_, '_> {
                     node,
                     symbol,
                     facts.ty,
+                    &mut self.circular_places,
                 ) =>
             {
                 let name = self.source_text(node);
@@ -188,14 +190,14 @@ impl Lowerer<'_, '_> {
                 );
                 let note = match read {
                     CircularRead::Sound => return Ok(None),
-                    CircularRead::Rejected => format!(
-                        "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer, reads `{name}` as `any` there and checks nothing of where its value goes, which here is a place of another type: the rule of row `circular-pattern-read` (the operator's O-171) rejects it"
+                    CircularRead::Rejected(_) => format!(
+                        "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer, reads `{name}` as `any` there and checks nothing of where its value goes, which here is a place its resolved type does not fit: the rule of row `circular-pattern-read` (the operator's O-171) rejects it"
                     ),
                     CircularRead::Undecided(Undecided::AnyTyped) => format!(
                         "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer and reads `{name}` as `any` there, and types the expression its value reaches `any` from it, which row `any-ban` rejects (the operator's O-04, owner PRF-002); read `{name}` after the declaration, or annotate the pattern"
                     ),
                     CircularRead::Undecided(Undecided::Other) => format!(
-                        "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer and reads `{name}` as `any` there; the lowering reads it where the place its value reaches takes `{name}`'s type, and does not decide this place yet (I-461, owner INT-095); read `{name}` after the declaration, or annotate the pattern"
+                        "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer and reads `{name}` as `any` there; the lowering reads it where the place its value reaches takes `{name}`'s type, and does not decide this place yet (I-496, owner INT-099); read `{name}` after the declaration, or annotate the pattern"
                     ),
                 };
                 Err(self.refuse_with_note(node, &construct, note))

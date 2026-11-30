@@ -430,9 +430,12 @@ fn a_circular_read_whose_place_does_not_take_its_resolved_type_is_rejected() {
         );
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
         assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
-        assert_eq!(
-            diagnostics[0].message,
-            format!("`s` {CIRCULAR}"),
+        // (Its last clause names the reason, INT-095: `void` as a
+        // condition's own.)
+        assert!(
+            diagnostics[0].message.starts_with(
+                "`s` is read in a default of its own pattern, where TypeScript types it `any` while its type is circular, and the value "
+            ),
             "{source}"
         );
     }
@@ -441,17 +444,51 @@ fn a_circular_read_whose_place_does_not_take_its_resolved_type_is_rejected() {
 #[test]
 fn a_circular_read_whose_place_no_criterion_decides_is_refused_with_its_owner() {
     // A place TypeScript types `any` from the read: row `any-ban`'s
-    // (PRF-002); a place of another type no criterion decides: I-461.
+    // (PRF-002); a place of another type no criterion decides yet (a
+    // logical assignment to an element of another type at the resolved
+    // key): I-496 (INT-095 decides I-461's, `instanceof` among them).
     let construct = not_lowered(
         "a read of `s` that TypeScript types `any`, its type circular where the read is checked",
     );
-    for (default, owner) in [
-        ("id((s || \"d\") as string)", "owner PRF-002"),
-        ("id((s.length + 1) as number)", "owner PRF-002"),
-        ("id(s instanceof Error)", "I-461, owner INT-095"),
+    let w = "const w: { a: 1 | 2; [k: string]: number } = { a: 1 };";
+    for (declarations, default, items, owner) in [
+        (w, "id((s || \"d\") as string)", "[\"x\"]", "owner PRF-002"),
+        (
+            w,
+            "id((s.length + 1) as number)",
+            "[\"x\"]",
+            "owner PRF-002",
+        ),
+        (
+            w,
+            "id((w[s] ??= 2))",
+            "[\"a\" as const]",
+            "I-496, owner INT-099",
+        ),
+        // (INT-095's round 9) An element of a destructuring assignment's
+        // target, of an array and of an index signature; a computed key
+        // of an object literal that is an assignment's target.
+        (
+            "let o = [1, 2, 3];",
+            "id([o[s]] = [4])",
+            "[0]",
+            "I-496, owner INT-099",
+        ),
+        (
+            "let o: { [k: string]: number } = {};",
+            "id([o[s]] = [4])",
+            "[\"a\"]",
+            "I-496, owner INT-099",
+        ),
+        (
+            "let q = 0;\nconst src: { [k: string]: number } = { a: 1 };",
+            "id(({ [s]: q } = src))",
+            "[\"a\"]",
+            "I-496, owner INT-099",
+        ),
     ] {
         let source = format!(
-            "{ID}export const [s, t = {default}] = id([\"x\"]);\nfunction main(): void {{}}\n"
+            "{ID}{declarations}\nexport const [s, t = {default}] = id({items});\nfunction main(): void {{}}\n"
         );
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
         let read = diagnostics
@@ -461,6 +498,12 @@ fn a_circular_read_whose_place_no_criterion_decides_is_refused_with_its_owner() 
             panic!("{source}\n{diagnostics:#?}");
         };
         assert!(read.notes[0].1.contains(owner), "{diagnostics:#?}");
+        assert!(
+            diagnostics.iter().all(|diagnostic| !diagnostic
+                .message
+                .contains("is read in a default of its own pattern")),
+            "{source}\n{diagnostics:#?}"
+        );
     }
 }
 
@@ -574,19 +617,12 @@ fn a_utility_view_needs_the_checkers_relation_and_reaches_nested_utilities_and_u
         has_only_the_checkers_error(&source);
     }
     // `Required<T>` of an optional property's bound, which the checker does
-    // not relate to `Required<R>`: no view (I-462).
+    // not relate to `Required<R>`: viewed as TypeScript reads its members,
+    // as `T`'s at the bound, `R` (I-462, INT-095), whose `w` is possibly
+    // `undefined` as TypeScript's `T["w"]`.
     let source = "interface R { w?: number; s: string }\nfunction req<T extends R>(o: Required<T>): number | undefined { return o.w; }\nfunction main(): void {}\n";
-    let typed_ast_or = typecheck_to_typed_ast(source, FILE);
-    assert!(
-        typed_ast_or
-            .1
-            .iter()
-            .all(|diagnostic| diagnostic.message.starts_with("this compiler cannot lower")),
-        "{:#?}",
-        typed_ast_or.1
-    );
-    assert!(!typed_ast_or.1.is_empty());
-    assert!(!expressions(&typed_ast_or.0).iter().any(|e| matches!(
+    let typed_ast = lowered(source);
+    assert!(expressions(&typed_ast).iter().any(|e| matches!(
         &e.kind,
         TypedExprKind::Cast { target_ty: Type::Refined { original, .. }, .. }
             if matches!(original.peel(), Type::AliasRef { .. })
@@ -611,15 +647,16 @@ fn a_circular_read_beside_an_any_or_in_a_property_read_on_an_operators_left_is_d
         );
         lowered(&source);
     }
-    // A callable as a condition, whose test TypeScript may report as an
-    // uncalled function's by its uses: refused (I-461).
+    // A callable as a condition, whose test TypeScript reports as an
+    // uncalled function's at the resolved type where the branch does not
+    // use it (TS2774, INT-095): O-171's rule rejects it.
     let source =
         format!("{ID}const [f, t = id(f ? 1 : 2)] = id([() => 1]);\nfunction main(): void {{}}\n");
     let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert!(
-        diagnostics[0].notes[0].1.contains("I-461"),
-        "{diagnostics:#?}"
+    assert_eq!(
+        diagnostics[0].message,
+        "`f` is read in a default of its own pattern, where TypeScript types it `any` while its type is circular, and the value is a function its condition tests and its branch does not use"
     );
 }
 
@@ -663,23 +700,15 @@ fn a_member_element_or_method_of_an_undecided_circular_read_is_the_reads_refusal
 }
 
 #[test]
-fn a_utility_view_of_mixed_union_bounds_or_past_its_nesting_is_none() {
-    // (Round 2) A bound mixing an object with a string or an array: no
-    // view (I-462), a refusal and never an internal failure.
+fn a_utility_view_of_mixed_union_bounds_or_past_eight_aliases_is_read_by_its_values() {
+    // (Round 2) A bound mixing an object with a string or an array: the
+    // view is the union, whose values a dispatch reads (I-462, INT-095).
     for source in [
         "function f<T extends { length: number } | number[]>(o: Readonly<T>): number { return o.length; }",
         "function f<T extends string | { length: number }>(o: Readonly<T>): number { return o[\"length\"]; }",
         "function f<T extends { length: number } | number[]>(o: Partial<T>): number { return o.length ?? 0; }",
     ] {
-        let source = format!("{source}\nfunction main(): void {{}}\n");
-        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-        assert!(!diagnostics.is_empty(), "{source}");
-        assert!(
-            diagnostics
-                .iter()
-                .all(|diagnostic| diagnostic.message.starts_with("this compiler cannot lower")),
-            "{source}\n{diagnostics:#?}"
-        );
+        lowered(&format!("{source}\nfunction main(): void {{}}\n"));
     }
     // Objects alone, arrays alone: viewed.
     lowered(
@@ -688,8 +717,8 @@ fn a_utility_view_of_mixed_union_bounds_or_past_its_nesting_is_none() {
     lowered(
         "function f<T extends number[] | string[]>(o: Readonly<T>): number { return o.length; }\nfunction main(): void {}\n",
     );
-    // Nested utilities to the bound of the walk (eight aliases below the
-    // application) are viewed; past it, none.
+    // Nested utilities are viewed past eight aliases too (the walk has no
+    // bound of its own; I-462, INT-095).
     let nested = |depth: usize| {
         let mut ty = String::from("T");
         for _ in 0..depth {
@@ -700,14 +729,7 @@ fn a_utility_view_of_mixed_union_bounds_or_past_its_nesting_is_none() {
         )
     };
     lowered(&nested(8));
-    let (_, diagnostics) = typecheck_to_typed_ast(&nested(12), FILE);
-    assert!(!diagnostics.is_empty());
-    assert!(
-        diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.message.starts_with("this compiler cannot lower")),
-        "{diagnostics:#?}"
-    );
+    lowered(&nested(12));
 }
 
 #[test]
@@ -724,10 +746,12 @@ fn unary_minus_typescript_types_bigint_of_a_number_bound_is_refused() {
 }
 
 #[test]
-fn a_utility_view_looks_through_labelled_utilities_and_non_nullable_only() {
-    // (Round 3) An alias the validator takes as no generic value
-    // (`Exclude`, `Extract`, a script's alias) gives no view: the base's
-    // refusal, never an internal failure; one the base lowered still does.
+fn a_utility_view_looks_through_any_alias_the_checker_relates() {
+    // (Round 3) An alias that is no utility inside a utility (`Exclude`,
+    // `Extract`, a script's alias): the application is a generic value
+    // whatever its arguments, and the checker's relation decides the view
+    // (INT-095; run by the parity crate's `797_utility_views.ts`); never an
+    // internal failure.
     for source in [
         "function h<T extends { w: number } | string>(o: Partial<Exclude<T, string>>): number { return o.w ?? 0; }",
         "function h<T extends { w: number }>(o: Readonly<Extract<T, object>>): number { return o.w; }",
@@ -735,14 +759,7 @@ fn a_utility_view_looks_through_labelled_utilities_and_non_nullable_only() {
         "type Foo<T> = T extends string ? never : T;\nfunction h<T extends { w: number }>(o: Partial<Foo<T>>): number { return o.w ?? 0; }",
         "type M<T> = { [K in keyof T]: T[K] };\nfunction h<T extends { w: number }>(o: Partial<M<T>>): number { return o.w ?? 0; }",
     ] {
-        let source = format!("{source}\nfunction main(): void {{}}\n");
-        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-        assert!(
-            diagnostics
-                .iter()
-                .all(|diagnostic| diagnostic.message.starts_with("this compiler cannot lower")),
-            "{source}\n{diagnostics:#?}"
-        );
+        lowered(&format!("{source}\nfunction main(): void {{}}\n"));
     }
     for source in [
         "function h<T extends number[]>(o: Readonly<Exclude<T, string>>): number { return o.length + o[0]; }",
@@ -821,10 +838,10 @@ fn a_variadic_tuple_in_an_alias_pair_is_left_to_the_alias_that_holds_it() {
 }
 
 #[test]
-fn a_member_of_a_utility_no_view_reaches_is_refused_naming_its_owner() {
-    // (Round 5) I-462, owner INT-095: `Required<T>` of an optional
-    // property's bound, a union of utilities, utilities nested past the
-    // walk's bound.
+fn a_member_of_a_utility_the_first_view_did_not_reach_is_read() {
+    // (Round 5) I-462, read by INT-095: `Required<T>` of an optional
+    // property's bound, a union of utilities, utilities nested past eight
+    // aliases.
     let deep = {
         let mut ty = String::from("T");
         for _ in 0..12 {
@@ -839,14 +856,7 @@ fn a_member_of_a_utility_no_view_reaches_is_refused_naming_its_owner() {
         "class P { v = 1; w = 2; }\nfunction f<T extends P, U extends { w: number }>(o: Omit<T, \"v\"> | Partial<U>): number { return o.w ?? 0; }".to_string(),
         deep,
     ] {
-        let source = format!("{source}\nfunction main(): void {{}}\n");
-        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
-        assert!(
-            diagnostics[0].message.contains("of a utility type over a type parameter")
-                && diagnostics[0].notes[0].1.contains("I-462, owner INT-095"),
-            "{source}\n{diagnostics:#?}"
-        );
+        lowered(&format!("{source}\nfunction main(): void {{}}\n"));
     }
 }
 
@@ -886,21 +896,16 @@ fn the_generic_arithmetic_refusals_repair_lowers() {
 }
 
 #[test]
-fn an_element_of_a_utility_no_view_reaches_is_refused_naming_its_owner() {
+fn an_element_of_a_utility_the_first_view_did_not_reach_is_read() {
     // (Round 5's fix check) As a member by name: by a literal key and by
-    // a key of one literal type; a member the checker did not resolve
-    // (TS2339 under a directive) is no view's; a viewed one lowers.
+    // a key of one literal type (read by INT-095, I-462); a member the
+    // checker did not resolve (TS2339 under a directive) is no view's; a
+    // viewed one lowers.
     for source in [
         "function f<T extends { w?: number }>(o: Required<T>): unknown { return o[\"w\"]; }",
         "function f<T extends { w?: number }>(o: Required<T>, k: \"w\"): unknown { return o[k]; }",
     ] {
-        let source = format!("{source}\nfunction main(): void {{}}\n");
-        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
-        assert!(
-            diagnostics[0].notes[0].1.contains("I-462, owner INT-095"),
-            "{source}\n{diagnostics:#?}"
-        );
+        lowered(&format!("{source}\nfunction main(): void {{}}\n"));
     }
     let source = "function f<T extends { w?: number }>(o: Required<T>): unknown {\n  // @ts-ignore\n  return o.nope;\n}\nfunction main(): void {}\n";
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);

@@ -420,6 +420,46 @@ fn a_class_expression_a_type_meets_first_is_refused_at_its_place() {
             );
         }
     }
+    // (INT-095's round 12) A class declared below the top level, in a
+    // closure of such a default, whose instance the default's value holds:
+    // refused at its place too, whether a member's name or body reads the
+    // pattern's earlier name or not.
+    for (statement, class) in [
+        (
+            "const [s, t = ((): object => {\n  class C {\n    m() {\n      return 1;\n    }\n  }\n  return new C();\n})()] = [\"m\"];",
+            "class C {\n    m() {\n      return 1;\n    }\n  }",
+        ),
+        (
+            "const [s, t = ((): object => {\n  class C {\n    m() {\n      return s;\n    }\n  }\n  return new C();\n})()] = [\"m\"];",
+            "class C {\n    m() {\n      return s;\n    }\n  }",
+        ),
+    ] {
+        let source = format!("{statement}\nfunction main(): number {{\n  return 0;\n}}\n");
+        let found = located(&source);
+        assert_eq!(
+            found,
+            [(
+                class.to_string(),
+                not_lowered("the class `C` declared below the top level")
+            )],
+            "{source}"
+        );
+    }
+    // Beside another error, the search that error starts reports the class
+    // at its place as the base does (this refusal stays the walk's end
+    // case only of a script with no other error).
+    let source = "function g(x: symbol): void {}\nconst [s, t = ((): object => {\n  class C {\n    m() {\n      return 1;\n    }\n  }\n  return new C();\n})()] = [\"m\"];\nfunction main(): number {\n  return 0;\n}\n";
+    assert_eq!(
+        located(source),
+        [
+            ("symbol".to_string(), not_lowered("the type `symbol`")),
+            (
+                "class C {\n    m() {\n      return 1;\n    }\n  }".to_string(),
+                not_lowered("the class `C` declared below the top level")
+            )
+        ],
+        "{source}"
+    );
     // One inside a construct refused already (a `new` of it, a parameter's
     // pattern), or whose instance no construct is rooted at (a function
     // refused at its parameter whose body returns it), has that error

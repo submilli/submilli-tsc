@@ -900,7 +900,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The index, among the global scope's rendered files, of the file of
     /// `declaration`; `None` for a declaration of the script.
-    fn library_file(&self, declaration: Node) -> Option<usize> {
+    pub(super) fn library_file(&self, declaration: Node) -> Option<usize> {
         self.library
             .files
             .get(&get_source_file_of_node(self.ast, declaration))
@@ -1048,12 +1048,15 @@ impl<'l> Lowerer<'l, '_> {
         };
         match self.library_file(declaration) {
             None => {
-                // A class expression's instance (row `nested-classes`),
-                // whose expression the walk refuses: refused at its place
-                // at the end if a construct is rooted at a refused
-                // declaration and no walk reached it (I-465).
-                if declaration.kind(ast) == SyntaxKind::ClassExpression
-                    && self.class_expressions_seen.insert(declaration)
+                // A class expression's instance, or a class's declared
+                // below the top level (row `nested-classes`), which the
+                // walk refuses: refused at its place at the end if a
+                // construct is rooted at a refused declaration and no walk
+                // reached it (I-465; the declaration's, INT-095's round 12).
+                if matches!(
+                    declaration.kind(ast),
+                    SyntaxKind::ClassExpression | SyntaxKind::ClassDeclaration
+                ) && self.class_expressions_seen.insert(declaration)
                 {
                     self.class_expressions_met.push(declaration);
                 }

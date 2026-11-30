@@ -6041,6 +6041,12 @@ INT-030.
   N classes, so an access writes N reads of an N-member type: work and
   memory grow with N² per access. The work ends; D-204 holds it no finding
   until HRD-002.
+- A read by value over a wide union of utilities has the same cost
+  (INT-095's rust review, round 8, 2026-11-30): 64 functions each reading
+  `a.x` of a different instantiation of a local 1,401-member union of
+  `Readonly<Ti>` take 3 s and 3.6 GB, in the lowering's runtime tests and
+  `dispatch`' `read_by_groups`, which clone and compare the union's whole
+  type at each read; the views' questions take under 2 % of it.
 - Owner: HRD-002 (budgets and adversarial closure): a budget on the
   lowered tree's size, or a shared type the reads name.
 
@@ -6633,55 +6639,6 @@ INT-030.
   route's own refusal before the tree.
 - Owner: PRF-002 (row `suppression-directives`).
 
-## I-461 — A pattern's circular read as an element's key, an operand of `instanceof`, a spread, a computed key or a callable condition is refused
-
-- Programs (found by INT-088, 2026-11-28), with `function id<T>(x: T): T
-  { return x; }`: `const [s, t = id(o[s])] = id(["a"])` of an `o: {
-  [k: string]: number }`, `t = id(s instanceof Error)`, `t = id(f(...s))`
-  of an array `s`, `t = id({ [s]: 1 })`; a callable value as a condition,
-  `const [f, t = id(f ? 1 : 2)] = id([() => 1])` (found by INT-088's
-  review, round 2), whose test TypeScript may report as an uncalled
-  function's (TS2774) by its uses.
-- TypeScript: accepts them, reading `s` as `any` there (row
-  `circular-pattern-read`). JavaScript reads `s`'s value.
-- Ours: STC0025 "a read of `s` that TypeScript types `any`…": INT-088
-  decides a circular read by the place its value reaches, by TypeScript's
-  criterion there (D-523), and has no criterion for these places: an
-  element's key (the access's type at the resolved key), `instanceof`
-  (`checkInstanceOfExpression`), a spread argument (the rest of the
-  signature's parameters) and a computed key (the object literal's index
-  or property).
-- Owner: INT-095 (D-552; INT-077 before, the audit closing the full lowering): each decided by
-  TypeScript's criterion there, the read of the slot where it takes the
-  resolved type, O-171's rule where it does not.
-
-## I-462 — A member of a utility type over a type parameter that the view does not reach
-
-- Programs (found by INT-088's review, round 1, 2026-11-28): `interface R
-  { w?: number; s: string }`, `function req<T extends R>(o: Required<T>):
-  number | undefined { return o.w; }`; `function pk<T extends P, K extends
-  "a" | "b">(o: Pick<T, K>) { return o.a; }`-like reads of a `Pick` by a
-  key of a type parameter; `function f<T extends P, U extends { w: number
-  }>(o: Omit<T, "v"> | Partial<U>): number { return o.w ?? 0; }`; a bound
-  that mixes an object with a string or an array (`function f<T extends {
-  length: number } | number[]>(o: Readonly<T>): number { return o.length;
-  }`, found by the review's round 2, an internal failure fixed to this
-  refusal); utilities nested past the walk's bound (`Partial<Readonly<…>>`
-  more than eight aliases deep).
-- TypeScript: accepts them (the first reads `o.w` as `T["w"]`, possibly
-  `undefined`). JavaScript reads the property by name.
-- Ours: STC0025 "the member `o.w` of an object type" (and of "a union of
-  types"): INT-088 reads a utility over a type parameter through the
-  utility at the parameter's base constraint only where the checker
-  relates the application to it (D-524): `Required<T>` of an optional
-  property's bound is not related to `Required<R>` (its `w` is `T["w"]`,
-  which may be `undefined`), nor `Pick<T, K>` to `Pick<P, "a" | "b">`; and
-  a union of such utilities has no one view.
-- Owner: INT-095 (D-552; INT-077 before): a view TypeScript's relation gives (the application at
-  the bound with the property's type `T["w"]` read through its constraint,
-  or each member of the union through its own view), or a refusal naming
-  its construct.
-
 ## I-463 — The value of a postfix update of a bigint-bounded type parameter's value is lowered at `number`
 
 - Program (found by INT-088's rust review, round 4, 2026-11-28; the base
@@ -6750,6 +6707,12 @@ INT-030.
   and no walk reached is refused at its place once the walk is done
   (`script`' `refuse_unvisited_class_expressions`), so a use of its
   instance's type is rooted there (tests `lowering_unloaded_forms.rs`).
+- A class declared below the top level in such a default (`const [s, t =
+  ((): object => { class C { m() { return 1; } } return new C(); })()] =
+  ["m"]`) failed the same way until INT-095's round 12 (D-584): it is
+  collected and refused at its place as the class expression is, where
+  the script has no other error (with one, the search reports it, as at
+  the base) (tests `lowering_unloaded_forms.rs`).
 
 ## I-466 — Withdrawn: a built-in's member read at its constraint through `?.` (no upstream defect)
 
@@ -6894,17 +6857,6 @@ said:
   the same): STC0025 "the read of `0` in a pattern, of a value of the type
   `A | number[]`".
 - Owner: INT-096 (members and keys left of the full lowering).
-
-## I-480 — A member of an object rest of a utility type over a type parameter is refused with no owner
-
-- Program (found by INT-077's behavior review, round 1, 2026-11-29; the
-  base gives the same): `function f<T extends object>(o: Readonly<T> & {
-  t: number; u: number }): number { const { t, ...r } = o; return t + r.u;
-  }`.
-- TypeScript: accepts it. JavaScript: `3` of `{ t: 1, u: 2 }`.
-- Ours: STC0025 "a `PropertyAccessExpression`" at `r.u` (a defence's
-  phrase): `r` is of the generic `Omit<…>`, whose member no view reaches.
-- Owner: INT-095 (members of utility types over a type parameter, I-462).
 
 ## I-481 — Derived `any`s through places the covering walk does not follow
 
@@ -7154,3 +7106,246 @@ said:
 - Fix: find the step whose work grows with the chain's square per operand
   (compare the pin), and bound it.
 - Owner: HRD-002 (D-570).
+
+## I-496 — The places of a circular pattern read no criterion decides yet
+
+- Programs (found by INT-095, 2026-11-30), with `function id<T>(x: T): T
+  { return x; }`: a logical assignment to an element whose type at the
+  read's resolved key is not the one TypeScript typed with the read `any`,
+  `const w: { a: 1 | 2; [k: string]: number } = { a: 1 }; const [s, t =
+  id((w[s] ??= 2))] = id(["a" as const])`; a spread among more than 256
+  arguments in the place of a rest parameter of no array type (`u(...s,
+  …)` of a `u(...r: [number] | number[])`, D-573); an element's key in a
+  destructuring assignment's target, `[w[s]] = [4]`, and a computed key of
+  one, `({ [s]: counter } = o)` (INT-095's behavior review, round 2; the
+  pin reports nothing of the first, D-574, D-575); more than 65,536
+  questions of the arguments a call's tuple spreads move, their shifts
+  together (`MAX_MOVED_CHECKS`, D-575; the bound is per call, so many calls
+  each below it cost linear time, about ten times the pin's per call,
+  D-576); a class's accessor of the name of its other accessor, `class {
+  get [s]() { return 1; } set a(v: number) {} }` of `s` read as `"a"`
+  (INT-095's rust review, round 9, D-581; the class expression is refused
+  for itself too; since round 12, D-584, every computed key of a class of
+  a string, a number or a symbol is undecided, as at the base: its
+  duplicates, its overrides by kind and type, TS2300, TS2416, TS2423 to
+  TS2425, TS2611, TS1166, asked once per class, side and name when classes
+  in such defaults lower); a class's computed accessor over a base property of
+  its name (TypeScript's TS2611 but of an abstract, an interface's or a
+  mapped one; round 11, D-583); a class's property declaration of an
+  inherited name,
+  `class extends B { [s] = "x"; }` (round 10, D-582; TypeScript reports
+  TS2416 there, and the class is refused for itself); a compound
+  assignment's right operand, `let n = 1; … id((n -= s))` (round 10's
+  audit; TypeScript accepts it, JavaScript gives `-1`); an object literal's
+  later spread of a computed key of the read, `{ [s]: 1, ...{ [s]: 2 } }`
+  of `s` read as `"a"` (round 12: the spread's type is read as recorded,
+  an index signature of the read's `any`, so TypeScript's TS2783 at the
+  resolved key is missed; not unsound, the value fits).
+- TypeScript: accepts them (the first checks `w[s] ??= 2` with `s` read
+  as `any`, of the index signature's `number`; at `"a"` the element is
+  `1 | 2`, which `2` fits). JavaScript: `t` is `1`; `u` counts its
+  arguments.
+- Ours: STC0025 "a read of `s` that TypeScript types `any`, its type
+  circular where the read is checked" (no criterion decides a logical
+  assignment's target, `checkAssignmentOperator` after the operator's
+  short circuit; the rest's tuple of every argument is not made again per
+  spread past the bound), or "the type `any`" where a route asks the
+  read's type first.
+- Owner: INT-099 (D-572, D-573): the logical assignment's criterion (the
+  right operand of the target's type at the resolved key, where it runs;
+  an accessor pair by the getter's and setter's types as TypeScript
+  relates them);
+  the rest's tuple made once per call (the rest's arguments with one
+  spread replaced), with no bound.
+
+## I-497 — A member of a union of a utility type and a generic mapped type of the script
+
+- Program (found by INT-095, 2026-11-30): `type M<T> = { [K in keyof T]:
+  T[K] }; function f<T extends { w: number }>(o: Partial<T> | M<T>):
+  number { return o.w ?? 0; }`.
+- TypeScript: accepts it. JavaScript: `f({ w: 3 })` is `3`.
+- Ours: STC0025 "the member `o.w` of a utility type over a type
+  parameter": `M<T>` has no base constraint, and a mapped type of the
+  script is no utility the lowering views, so the union has no view.
+- Owner: INT-096 (members, keys and instantiation forms; D-573): a view of
+  a generic mapped type of the script, as TypeScript reads its members, or
+  a refusal of that member alone.
+
+## I-498 — A type of an alias applied twice in each of many nested aliases
+
+- Program (found by INT-095's rust review, round 1, 2026-11-30): `type
+  L0<T> = Readonly<T> & Partial<T>; type L1<T> = Readonly<L0<T>> &
+  Partial<L0<T>>;` … to `L30`, `function f<T extends { w?: number }>(o:
+  Required<L30<T>>): number | undefined { return o.w; }`.
+- TypeScript: accepts it (the check asks no relation of it); JavaScript
+  reads `o.w`.
+- Ours: STC0025 "the member `o.w` of a utility type over a type
+  parameter": the views' questions (the checker's relation, its
+  instantiations) cost as the type written out as a tree, about two to
+  the number of nested aliases, so past 16,384 places (`named`'
+  `MAX_VIEW_EXPANSION`, D-573) the lowering asks for no view. Apart from
+  the view, the base takes about 150 s on `L30` (from 0.3 s on `L20`): the
+  lowering writes the type out at its uses (D-204), and the checker's
+  relation of `Required<Lk<T>>` to its instantiation, which the pin asks
+  when a program assigns one to the other, is itself steep (0.28 s at
+  `k` 16).
+- Owner: HRD-002 (the lowering's work and memory, budgets): a bound of
+  the lowering's type writing and the views' questions as a `Limit`, and
+  views of such types within it.
+
+## I-499 — A circular read as a computed key of a member whose value is a function is not seen
+
+- Program (found by INT-095's behavior review, round 2, 2026-11-30; the
+  base gives the same): `function id<T>(x: T): T { return x; } const [s,
+  t = id({ b: 1, [s]: () => 1 })] = id(["b" as const]); function main():
+  number { const b: number = t.b; return typeof b === "number" ? 0 : 1; }`
+  (and `function () { return 1; }`, a method `[s]() {}`).
+- TypeScript: accepts it. JavaScript: `1` (`b` holds the function).
+- Ours: no diagnostic; the back end fails "type mismatch: expected number,
+  got function". The member's value is context-sensitive, so the check
+  defers it, and the read `s` is not recorded as a circular read (its
+  record is not the `any` of no declared type), so neither O-171's rule
+  nor the lowering's criterion sees it; with `(x: number) => x`, a
+  variable or a cast the read is seen and rejected (TS1117 at the resolved
+  key, D-574).
+- Owner: INT-099 (derived `any`s, D-574): find such a read by the
+  literal's recorded type (its computed member made of the key `any`), and
+  decide it as the place's criterion does.
+
+## I-500 — A member of a utility type over a type parameter of a primitive's bound
+
+- Programs (found by INT-095's rust review, round 2, 2026-11-30):
+  `function f<T extends string>(o: Partial<T>): number | undefined {
+  return o.length; }`, `function g<T extends number>(o: Readonly<T>):
+  string { return o.toFixed(); }`.
+- TypeScript: accepts them (a homomorphic mapped type over a primitive is
+  the primitive). JavaScript: the string's `length`, the number's
+  `toFixed()`.
+- Ours: STC0025 "the member `o.length` of a utility type over a type
+  parameter": `Partial<string>` is `string`, which the checker does not
+  relate the generic application to, and no second view applies.
+- Owner: INT-096 (members, D-574): a view by the bound's primitive (the
+  checker's apparent type of the application), or a refusal naming it.
+
+## I-501 — A logical assignment to a missing key of an index signature fails at run time
+
+- Programs (found by INT-095's behavior review, round 2, 2026-11-30; the
+  base gives the same): `const w: { [k: string]: number } = {}; const k:
+  string = "q"; const t = (w[k] ??= 3);`, and `||=`, `&&=`.
+- TypeScript: accepts them. JavaScript: assigns, `t` is `3` (`&&=` leaves
+  `undefined`).
+- Ours: the run fails "MissingValueError: key \"q\" is missing from `w`";
+  row `missing-value` reads a key under `??` by its missing path, which the
+  logical assignment's read does not take. Whether the lowering or the back
+  end is at fault is not determined.
+- Owner: INT-010 (missing-value lowering, D-574): the read of a logical
+  assignment's target by the missing path, or an upstream note if the
+  tree is right.
+
+## I-502 — The uncalled-function check of a condition is cubic on a deep member chain
+
+- Program (found by INT-095's rust review, round 3, 2026-11-30; the base
+  gives the same): `interface G { a: G } function h(init: [() => void, G,
+  unknown?]) { const [f, g] = id(init); const t = f ? g.a.a…a : 0; return
+  t; }` with a chain of 1,000 to 4,000 members.
+- TypeScript: accepts it (TS2774 is not reported: no use of `f`).
+- Ours: 2.8 s at 1,000 members, 22 s at 2,000, 183 s at 4,000 (0.02 s
+  without the condition): the checker's TS2774 walk
+  (`isSymbolUsedInConditionBody`) asks the symbol of each name of the
+  chain, and each asks along the chain again.
+- Owner: HRD-002 (budgets, D-575): the walk's work bounded as a `Limit`,
+  or the symbols of a chain found once.
+
+## I-503 — A narrowing by `Array.isArray` of a utility type over a mixed bound does not load
+
+- Program (found by INT-095's rust review, round 4, 2026-11-30; the base
+  gives the same): `function f<T extends { length: number } | number[]>(o:
+  Readonly<T>): number { return Array.isArray(o) ? o.length : 0; }
+  function main(): number { return f([1, 2]) + f({ length: 5 }) === 2 ? 0
+  : 1; }`.
+- TypeScript: accepts it. JavaScript: `0`.
+- Ours: the tree passes the validator; upstream's back end does not load
+  it ("type mismatch: expected (ref null $type), found f64"). With `o: T`
+  it runs. Since INT-095's views, `Array.isArray(o) ? o.length :
+  o.length` lowers its other branch too and fails the same way, where the
+  base refused it; the narrowed branch's tree is the base's.
+- Owner: INT-096 (members, D-576): find whether the narrowed view's tree
+  or the back end is at fault; a lowering fix, or an upstream note, row
+  and ledger entry by rule 3.
+
+## I-504 — A member of a utility type the checker relates to no view
+
+- Program (found by INT-095, 2026-11-30): `function f<T extends { w?:
+  number }>(o: Partial<T & { a: (x: T) => void }>): number | undefined {
+  return o.w; }`.
+- TypeScript: accepts it (reads `o.w` by the application's members).
+  JavaScript: the property.
+- Ours: STC0025 "the member `o.w` of a utility type over a type
+  parameter": the view at the bound, `Partial<P & { a: (x: P) => void }>`,
+  holds a function of the bound, which the application's function (of `T`,
+  a parameter's place) does not fit, so the checker relates the value to
+  it as to no view.
+- Owner: INT-096 (members, D-577): a view of the members the read names
+  alone (as TypeScript reads them by `getPropertyOfType`), or a refusal of
+  that member.
+
+## I-505 — STC0036's rule is exponential on a generic interface of an alias applied twice per level
+
+- Program (found by INT-095's rust review, round 6, 2026-11-30; the base
+  gives the same): with `type L0<T> = Readonly<T> & Partial<T>; type
+  L1<T> = Readonly<L0<T>> & Partial<L0<T>>;` … to `L24`, `interface I<U>
+  { w?: number; a: L24<U> } function f<T extends { w?: number }>(o:
+  Partial<I<T>>): number | undefined { return o.w; }`.
+- TypeScript: accepts it in 0.4 s.
+- Ours: about 38 s at the base and the candidate (11 s at 22 levels):
+  `generic_conversions`' `Rule::holds` walks the type through
+  `is_deeply_nested_type` and `has_matching_recursion_identity` once per
+  path, as the type written out.
+- The same walk on a function member (INT-095's rust review, round 8,
+  2026-11-30): `Partial<T & { a: (x: L22<T>) => void }>` read as above,
+  37 ms at 14 levels, 520 ms at 18 (the base 535 ms), 12.3 s at 22, from
+  `check_nested_generic_flow` before the views' refusal (I-498).
+- Owner: HRD-002 (budgets, D-578): the rule's walk once per type, or
+  bounded as a `Limit`.
+
+## I-506 — A destructuring assignment's target of a circular pattern variable is not met as its write
+
+- Program (found by INT-095's rust review, round 11, 2026-11-30; the base
+  gives the same): `function id<T>(x: T): T { return x; } let [s, t =
+  id([s] = [2])] = id(["x"]); function main(): void { const n: string =
+  s; console.log(n.toUpperCase()); }`.
+- TypeScript: accepts it (the default is checked while `s`'s type waits
+  for the initializer, so the target `s` is `any` there); at the resolved
+  type, `[s] = [2]` of an `s: string` is TS2322. JavaScript: `s` is `2`,
+  and `n.toUpperCase` throws a `TypeError`.
+- Ours: lowered, `s: string` holding a number: unsound. The plain write
+  `s = 2` is rejected by O-171's rule (STC0039, since INT-095's `=` arm,
+  D-571); the identifier of a destructuring assignment's target is never
+  met as a read of the circular variable, so no place of it is asked.
+- Owner: INT-099 (D-583): the targets of a destructuring assignment in a
+  default (array and object patterns, rests, defaults) met as writes of
+  the circular variable, each decided as `=` is, or refused. O-171's
+  approved rule covers it (a write of the variable whose value its
+  resolved type does not fit, as `s = 2`): no new row.
+
+## I-507 — A keyed write through a utility type over a type parameter whose view is a union failed internally
+
+- Programs (found by INT-095's behavior fix check, round 12, and its rust
+  review, round 13, 2026-11-30): `function wo<T extends { a: number; b:
+  string } | { a: number }>(o: Partial<T>, k: "a"): void { o[k] = 6; }`
+  (the base failed internally on it), and the union views INT-095 adds
+  (`Omit<T, "b"> | Partial<U>`, `T | Partial<U>`, `Partial<T> | { a:
+  number }`, `Partial<T> | Partial<U>`), with a later read.
+- TypeScript: accepts them. JavaScript: the member is written and read
+  back.
+- Ours, until INT-095's round 14: "the typed AST is invalid: a cast that
+  is no receiver's view": the receiver held for its key was the view's
+  cast.
+- Done by INT-095 (D-585, D-586): a receiver viewed as a union whose
+  member the key names by name holds the key inside its own lowering
+  (`elements`' `lower_held_element_receiver`), as a bounded type
+  parameter's does; a write by the view's field or a tuple's index takes
+  the unheld route, as before; a read and a write take the utility's view
+  before the apparent type (`keyed`' `receiver_view`). Tests: parity
+  `797_utility_views.ts` 29 to 35 (order of evaluation, compound
+  assignments, a tuple's index), `lowering_circular_places_and_utility_views.rs`.

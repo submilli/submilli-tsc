@@ -2998,13 +2998,16 @@ impl<'t> Validator<'t> {
                 } else {
                     // The refinement of the value's own type, a type
                     // parameter or a generic intersection, by its bound or
-                    // a part of it (INT-033); or of an intersection by one
-                    // of its parts (INT-031).
+                    // a part of it (INT-033), or a union that holds one by
+                    // its members' views (`Omit<T, "v"> | Partial<U>`,
+                    // I-462); or of an intersection by one of its parts
+                    // (INT-031).
                     let viewed = &viewed.ty;
                     let of_viewed = matches!(target_ty, Type::Refined { original, .. } if **original == *viewed);
                     if check.is_some()
                         || !of_viewed
                         || !(is_generic_value(viewed)
+                            || holds_generic_value(viewed)
                             || views_part(viewed, target_ty)
                             || views_parts(viewed, target_ty))
                         || *target_ty != expression.ty
@@ -6888,10 +6891,13 @@ pub(super) fn is_generic_value(ty: &Type) -> bool {
             matches!(args.as_slice(), [arg] if is_generic_value(arg))
         }
         // A labelled utility type over one (`Omit<T, "v">`, I-429), whose
-        // members are read through the utility at its bound.
-        Type::AliasRef { mangled, args, .. } if is_labelled_utility(mangled) => {
-            matches!(args.first(), Some(arg) if is_generic_value(arg))
-        }
+        // members are read through the utility at its bound: the tree
+        // writes a labelled utility as the reference to its alias only
+        // where the checker left it generic (`named`' `lower_aliased_type`),
+        // whatever its arguments are lowered as (the object part of a
+        // generic intersection, `Omit<Readonly<T> & { t: number }, "t">`,
+        // I-480).
+        Type::AliasRef { mangled, .. } if is_labelled_utility(mangled) => true,
         Type::Refined { original, .. } => matches!(
             unlabeled(original),
             Type::TypeVar(_) | Type::IndexedAccess { .. }
@@ -6900,9 +6906,8 @@ pub(super) fn is_generic_value(ty: &Type) -> bool {
             matches!(
                 unlabeled(part),
                 Type::TypeVar(_) | Type::IndexedAccess { .. }
-            ) || matches!(unlabeled(part), Type::AliasRef { mangled, args, .. }
-                if is_labelled_utility(mangled)
-                    && matches!(args.first(), Some(arg) if is_generic_value(arg)))
+            ) || matches!(unlabeled(part), Type::AliasRef { mangled, .. }
+                if is_labelled_utility(mangled))
         }),
         _ => false,
     }
@@ -6912,9 +6917,9 @@ pub(super) fn is_generic_value(ty: &Type) -> bool {
 /// object's properties one by one (`Partial`, `Required`, `Readonly`,
 /// `Pick`, `Omit`).
 fn is_labelled_utility(mangled: &MangledName) -> bool {
-    super::named::LABELLED_UTILITIES
+    super::named::Labelled::ALL
         .iter()
-        .any(|name| *mangled == mangle::prelude(name))
+        .any(|labelled| *mangled == mangle::prelude(labelled.name()))
 }
 
 /// Whether a value of `ty` is of a union one member of which is a generic

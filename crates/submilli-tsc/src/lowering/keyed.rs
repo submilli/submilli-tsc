@@ -574,7 +574,7 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// Whether the checker's apparent type of the receiver of the element
-    /// access `node` is a union, whose elements `keyed` reads.
+    /// access `node` is a union, whose elements `keyed` reads and writes.
     pub(super) fn reads_union_elements(&mut self, node: Node) -> bool {
         let left = node.expression(self.ast);
         let Some(ty) = self
@@ -585,6 +585,34 @@ impl<'l> Lowerer<'l, '_> {
         };
         let apparent = self.checker.get_apparent_type_exported(ty);
         self.checker.ty(apparent).flags.intersects(TypeFlags::UNION)
+    }
+
+    /// The view of the receiver of the element access `node`, of a utility
+    /// type over a type parameter (`utility_view`); `None` for another
+    /// receiver.
+    pub(super) fn receiver_view(&mut self, node: Node) -> Option<TypeId> {
+        let left = super::expressions::skip_parentheses(self.ast, node.expression(self.ast));
+        let ty = self.expression_facts(left)?.ty;
+        self.utility_view(ty)
+    }
+
+    /// Whether the element access `node` reads a union's elements: of a
+    /// utility type over a type parameter, by its view (the utility at the
+    /// parameter's bound, a union where the bound is one); of any other
+    /// value, by the checker's apparent type ([`Self::reads_union_elements`]).
+    pub(super) fn reads_viewed_union_elements(&mut self, node: Node) -> bool {
+        match self.receiver_view(node) {
+            Some(view) => self.checker.ty(view).flags.intersects(TypeFlags::UNION),
+            None => self.reads_union_elements(node),
+        }
+    }
+
+    /// Whether the element access `node`, written, writes a union's
+    /// elements by value: by the checker's apparent type, of a value no
+    /// utility's view reads (one that does is written through its view,
+    /// `elements`' `lower_element_receiver`, I-507).
+    pub(super) fn writes_union_elements(&mut self, node: Node) -> bool {
+        self.receiver_view(node).is_none() && self.reads_union_elements(node)
     }
 
     /// The element access `node` (`x[k]`) of a value of a union of types

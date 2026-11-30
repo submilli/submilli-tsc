@@ -76,6 +76,7 @@ impl Lowerer<'_, '_> {
             // feature EXT-001 proposes the form of (O-68); its names are
             // refused with it.
             SyntaxKind::ClassDeclaration => {
+                self.class_expressions_walked.insert(statement);
                 self.refuse_declarations(statement);
                 let construct = super::classes::nested_class_construct(ast, statement);
                 Err(self.refuse(statement, &construct))
@@ -564,6 +565,7 @@ impl Lowerer<'_, '_> {
                 }
                 // A class below the top level, as the walk refuses it.
                 SyntaxKind::ClassDeclaration => {
+                    self.class_expressions_walked.insert(next);
                     self.refuse_declarations(next);
                     let construct = super::classes::nested_class_construct(ast, next);
                     self.report_unlowered(next, &construct)?;

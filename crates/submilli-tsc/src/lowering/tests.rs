@@ -9573,12 +9573,27 @@ fn a_labelled_utility_over_a_type_parameter_is_a_generic_value() {
             "valid"
         );
     }
-    // Of no generic value, or a utility not listed, it is none.
+    // (INT-095, I-480) A labelled utility's reference is generic whatever
+    // its arguments are lowered as (the object part of a generic
+    // intersection, `Omit<Readonly<T> & { … }, "t">`); (I-462) a union that
+    // holds one is viewed by its members' views.
     for value_ty in [
-        utility("Partial", object()),
-        utility("Record", generic()),
+        utility("Omit", object()),
         Type::Intersection(vec![utility("Partial", object()), object()]),
+        Type::Union(vec![utility("Partial", generic()), Type::Undefined]),
+        Type::Union(vec![
+            utility("Omit", object()),
+            utility("Partial", generic()),
+        ]),
+    ] {
+        assert_eq!(defect_of(|t| viewed(t, value_ty)), "valid");
+    }
+    // A utility not listed, or a union of no generic value, is none.
+    for value_ty in [
+        utility("Record", generic()),
         Type::Intersection(vec![utility("Record", generic()), object()]),
+        Type::Union(vec![object(), Type::Undefined]),
+        Type::Union(vec![utility("Record", generic()), Type::Undefined]),
     ] {
         assert_eq!(
             defect_of(|t| viewed(t, value_ty)),

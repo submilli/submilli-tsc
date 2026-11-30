@@ -418,6 +418,11 @@ pub(super) struct Lowerer<'l, 'a> {
     /// type TypeScript gives each at the variable's resolved type, which
     /// [`Self::expression_facts`] gives it (`note_circular_reads`, I-454).
     pub(super) circular_reads: FxHashMap<Node, crate::pattern_rules::Retyped>,
+    /// The view of each utility type over a type parameter
+    /// (`named`' `utility_view`), found once each.
+    pub(super) utility_views: FxHashMap<TypeId, Option<TypeId>>,
+    /// What the places of those reads share (`pattern_rules::Places`).
+    pub(super) circular_places: crate::pattern_rules::Places,
     /// The declarations of the static methods of the script's classes that
     /// a write names (`C.sm = f`), found by one walk of the script the
     /// first time a class is built (`static_shadows`): each is held in a
@@ -689,8 +694,9 @@ impl Lowerer<'_, '_> {
         self.refuse_unvisited_class_expressions()
     }
 
-    /// Refuses each class expression whose instance a type met (row
-    /// `nested-classes`) and that no walk or search reached, at its place,
+    /// Refuses each class expression, and each class declared below the
+    /// top level, whose instance a type met (row `nested-classes`) and that
+    /// no walk or search reached, at its place,
     /// as the walk refuses it there: a use of its instance's type is rooted
     /// at that refusal (`Outside::ScriptDeclaration`), which a walk that
     /// stops before the expression (a pattern's later default, whose
@@ -709,8 +715,24 @@ impl Lowerer<'_, '_> {
             if self.class_expressions_walked.contains(&class) {
                 continue;
             }
+            let construct = if class.kind(self.ast) == SyntaxKind::ClassDeclaration {
+                // (Only where the script has no error otherwise: another
+                // error, a refusal of a construct that holds it, a
+                // namespace's or a function's refused before its body, or
+                // one reported before the lowering, is the root; no
+                // cascade.)
+                if !self.refusals.is_empty()
+                    || !self.copy_refusals.is_empty()
+                    || self.covering.has_errors()
+                {
+                    continue;
+                }
+                super::classes::nested_class_construct(self.ast, class)
+            } else {
+                "a class expression".to_string()
+            };
             self.go_on(|lowerer| {
-                lowerer.report_once(class, |lowerer| lowerer.refuse(class, "a class expression"))
+                lowerer.report_once(class, |lowerer| lowerer.refuse(class, &construct))
             })?;
         }
         Ok(())
@@ -918,6 +940,8 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             unreached_pattern_values: FxHashSet::default(),
             unreached_held: FxHashMap::default(),
             circular_reads: FxHashMap::default(),
+            circular_places: crate::pattern_rules::Places::default(),
+            utility_views: FxHashMap::default(),
             written_static_methods: None,
             script_subclasses: FxHashMap::default(),
             static_methods_reading_this: FxHashMap::default(),

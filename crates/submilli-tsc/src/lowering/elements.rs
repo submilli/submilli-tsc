@@ -251,7 +251,7 @@ impl<'l> Lowerer<'l, '_> {
         }
         self.refuse_circular_receiver(node.expression(self.ast))?;
         // An element of a utility type over a type parameter no view
-        // reaches (I-462), named before the element's routes ask of it.
+        // reaches (I-497, I-498, I-500), named before the element's routes ask of it.
         if let Some(stop) = self.refuse_unviewed_utility(node, node.expression(self.ast)) {
             return Err(stop);
         }
@@ -524,7 +524,7 @@ impl<'l> Lowerer<'l, '_> {
         // Any other element of a union's values, by the way each reads it
         // (`keyed`); an element of an intersection that no property
         // names, its indexed part's.
-        if self.reads_union_elements(node) {
+        if self.reads_viewed_union_elements(node) {
             return self.lower_element_by_value(node, ty);
         }
         if self.names_no_member(node, property)?
@@ -862,12 +862,35 @@ impl<'l> Lowerer<'l, '_> {
         }
     }
 
+    /// The receiver `left` of an element read or write by `key`, which runs
+    /// inside the receiver's lowering, held with it (`held_key`), as a
+    /// level of a view of it does. (A defence: the receiver's lowering
+    /// takes a key held for its own node on entry, `lower_receiver`, so
+    /// none is left behind.)
+    fn lower_held_element_receiver(&mut self, left: Node, key: Node) -> Step<ElementReceiver> {
+        self.held_key(left, key);
+        let lowered = self.lower_receiver(left);
+        let left_behind = self.drop_held_key();
+        let (id, ty) = lowered?;
+        if left_behind {
+            return Err(self.refuse_kind(key));
+        }
+        Ok(ElementReceiver {
+            id,
+            ty,
+            reached: 0,
+            held: true,
+        })
+    }
+
     /// The receiver `left` of the element access `node`, lowered. Where it
     /// is a type parameter's value, which is read through its bound's view
     /// (`lower_receiver`), and its key, of one literal type but no literal,
     /// names a member read or written by name, the key runs after the raw
     /// value held inside the view (`held_key`), as a member read's does
-    /// (`held`); any other receiver is held after it is built, where its
+    /// (`held`), and so where it is a utility type over a type parameter
+    /// viewed as a union whose member the key names by name (I-507); any
+    /// other receiver is held after it is built, where its
     /// route needs it (`hold_for_key`, which `reached` measures for).
     fn lower_element_receiver(&mut self, node: Node, left: Node) -> Step<ElementReceiver> {
         let written = super::expressions::skip_parentheses(self.ast, left);
@@ -881,6 +904,17 @@ impl<'l> Lowerer<'l, '_> {
                     .intersects(crate::prelude::TypeFlags::TYPE_PARAMETER)
             });
         let key = self.member_key(node)?.and_then(|(_, key)| key);
+        // A utility type over a type parameter viewed as a union whose
+        // member the key names by name (I-507): the key runs inside the
+        // receiver's lowering, held with it, as a bounded type parameter's
+        // below; the view is the receiver's. (Its field or a tuple's index
+        // is the route's below, unheld.)
+        if let Some(key) = key
+            && let Some(view) = self.union_view_type(node)
+            && self.names_member_by_name(node, &view)?
+        {
+            return self.lower_held_element_receiver(left, key);
+        }
         if let (Some(parameter), Some(key)) = (parameter, key) {
             let bound = self.checker.get_base_constraint_of_type(parameter);
             let bounded = !bound.is_nil()
@@ -893,20 +927,7 @@ impl<'l> Lowerer<'l, '_> {
                 let value_ty = self.recorded_type(written)?;
                 let viewed = self.refined_by_bound(written, parameter, value_ty)?;
                 if self.names_member_by_name(node, &viewed)? {
-                    self.held_key(left, key);
-                    let lowered = self.lower_receiver(left);
-                    let left_behind = self.drop_held_key();
-                    let (id, ty) = lowered?;
-                    // A defence: the receiver's lowering takes the key.
-                    if left_behind {
-                        return Err(self.refuse_kind(key));
-                    }
-                    return Ok(ElementReceiver {
-                        id,
-                        ty,
-                        reached: 0,
-                        held: true,
-                    });
+                    return self.lower_held_element_receiver(left, key);
                 }
             }
         }
@@ -1151,7 +1172,7 @@ impl<'l> Lowerer<'l, '_> {
                 if member.is_none() && self.is_generic_element_receiver(left) {
                     return self.lower_written_generic_element(node);
                 }
-                if self.reads_union_elements(node) && !self.writes_member_by_name(node, member)? {
+                if self.writes_union_elements(node) && !self.writes_member_by_name(node, member)? {
                     return self.lower_written_element_by_value(node);
                 }
                 if self.names_no_member(node, member)?

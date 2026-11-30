@@ -17,12 +17,20 @@
 //! (`id<number>(s)` of a `string`), a tagged template's substitution
 //! likewise, a cast, an operand, a condition, a property's read or the
 //! default's binding that TypeScript's check would reject at that type
-//! (`s * 2` of a `string`). Where the place takes it, the read is sound
-//! and the lowering reads the name's slot, and each node on the way at the
-//! type TypeScript gives it there ([`circular_read_place`]); a place
-//! TypeScript types `any` from the read is row `any-ban`'s (PRF-002), and
-//! the few no criterion here decides (an element's key, `instanceof`, a
-//! spread, a computed key) the lowering refuses (I-461, owner INT-095).
+//! (`s * 2` of a `string`), and the places INT-095 decides (I-461): an
+//! element's key (the element's type at the key's type, TS7053, TS2538,
+//! TS2493), the left or right of `instanceof` (TS2358, TS2359), a spread
+//! argument (the call's arguments as the spread makes them at its type, of
+//! the signature's arity and parameters), a computed key (TS2464; a key of
+//! one literal's name that a member written before it names), a callable
+//! condition (TS2774), an update (`s++`) and a `delete`
+//! (TS2704, TS2790). Where the place takes it, the read is sound and the
+//! lowering reads the name's slot, and each node on the way at the type
+//! TypeScript gives it there ([`circular_read_place`]); from a node the
+//! check typed as it types it at the resolved type, every place above is
+//! as TypeScript checked it. A place TypeScript types `any` from the read
+//! is row `any-ban`'s (PRF-002), and the few no criterion here decides yet
+//! the lowering refuses (I-496, owner INT-099).
 //!
 //! What it does not own: a name whose type the check left `any` (circular
 //! in its own initializer), which is the pin's error (TS7022), and the
@@ -47,14 +55,31 @@
     clippy::cast_precision_loss
 )]
 
+mod conditions;
+mod elements;
+mod keys;
+mod spreads;
+
 use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::{Diagnostic, Severity};
 
-use crate::ast::Ast;
-use crate::prelude::{Checker, Node, SymbolId, SyntaxKind, Tristate, TypeFlags, TypeId};
+use crate::ast::{Ast, NodeSlice, skip_parentheses};
+use crate::prelude::{
+    AssignmentKind, Checker, ElementFlags, Node, SymbolId, SyntaxKind, Tristate, TypeData,
+    TypeFlags, TypeId, get_assignment_target_kind,
+};
 use crate::program::{CheckerPool, Program};
 use crate::scanner_util::{get_text_of_node, get_token_pos_of_node};
 use crate::sources::{Files, text_of};
+
+/// What the places of the circular reads of one script share, each part
+/// found once: the calls its spreads ask of (`spreads`), the object
+/// literals its computed keys ask of (`keys`).
+#[derive(Default)]
+pub(crate) struct Places {
+    calls: spreads::Calls,
+    literals: keys::Literals,
+}
 
 /// The STC0039 errors of the caller's sources, in the caller's order and
 /// by position in each.
@@ -71,7 +96,8 @@ pub(crate) fn check(
     let checker = pool.checker();
     let mut diagnostics = Vec::new();
     for root in files.roots() {
-        let mut found: Vec<(i32, i32, String)> = Vec::new();
+        let mut found: Vec<(i32, i32, String, Rejection)> = Vec::new();
+        let mut places = Places::default();
         // An explicit stack: a source nests as deep as the parser allows.
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
@@ -79,23 +105,39 @@ pub(crate) fn check(
                 stack.push(child);
                 false
             });
-            if is_rejected_read(checker, ast, node) {
+            if let Some(rejection) = rejected_read(checker, ast, node, &mut places) {
                 found.push((
                     get_token_pos_of_node(ast, node, root, false),
                     node.end(ast),
                     text_of(&get_text_of_node(ast, node)),
+                    rejection,
                 ));
             }
         }
-        found.sort_by(|(start, end, _), (other_start, other_end, _)| {
+        found.sort_by(|(start, end, ..), (other_start, other_end, ..)| {
             (start, end).cmp(&(other_start, other_end))
         });
-        for (start, end, name) in found {
+        for (start, end, name, rejection) in found {
+            let place = match rejection {
+                Rejection::OtherType => "the value reaches a place of another type",
+                Rejection::UncalledFunction => {
+                    "the value is a function its condition tests and its branch does not use"
+                }
+                Rejection::Duplicate => {
+                    "the value names a member its object or class already declares"
+                }
+                Rejection::ReadOnly => "the value names a read-only property it writes or deletes",
+                Rejection::NotOptional => {
+                    "the value names a property `delete` removes that is not optional"
+                }
+                Rejection::NoElement => "the value is an index its tuple has no element at",
+                Rejection::Void => "the value is `void`, which a condition does not test",
+            };
             diagnostics.push(Diagnostic {
                 severity: Severity::Error,
                 span: files.span(root, start, end)?,
                 message: format!(
-                    "`{name}` is read in a default of its own pattern, where TypeScript types it `any` while its type is circular, and the value reaches a place of another type"
+                    "`{name}` is read in a default of its own pattern, where TypeScript types it `any` while its type is circular, and {place}"
                 ),
                 help: vec![
                     format!(
@@ -112,14 +154,19 @@ pub(crate) fn check(
     Ok(diagnostics)
 }
 
-/// Whether `node` is a read the rule rejects: a name the check recorded
-/// with no declared type, whose value reaches a place that does not take
-/// its resolved type ([`CircularRead::Rejected`]).
-fn is_rejected_read(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> bool {
-    matches!(
-        circular_read_of(checker, ast, node),
-        Some((CircularRead::Rejected, _))
-    )
+/// Why `node` is a read the rule rejects, where it is one: a name the
+/// check recorded with no declared type, whose value reaches a place that
+/// does not take its resolved type ([`CircularRead::Rejected`]), and why.
+fn rejected_read(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    node: Node,
+    places: &mut Places,
+) -> Option<Rejection> {
+    match circular_read_of(checker, ast, node, places) {
+        Some((CircularRead::Rejected(rejection), _)) => Some(rejection),
+        _ => None,
+    }
 }
 
 /// [`circular_read_place`] of the node `node` where it is a name the check
@@ -130,6 +177,7 @@ pub(crate) fn circular_read_of(
     checker: &mut Checker<'_>,
     ast: &Ast,
     node: Node,
+    places: &mut Places,
 ) -> Option<(CircularRead, Vec<Retyped>)> {
     if node.kind(ast) != SyntaxKind::Identifier {
         return None;
@@ -139,7 +187,7 @@ pub(crate) fn circular_read_of(
         return None;
     };
     let symbol = checker.get_export_symbol_of_value_symbol_if_exported(symbol);
-    circular_read_place(checker, ast, node, symbol, facts.ty)
+    circular_read_place(checker, ast, node, symbol, facts.ty, places)
 }
 
 /// What [`circular_pattern_read`] finds of a read the check made while
@@ -154,11 +202,33 @@ pub(crate) enum CircularRead {
     /// A place that does not take it (`id<number>(s)`, `s * 2` of a
     /// string, `s.k` of a type of no `k`): the value reaches a place its
     /// resolved type does not fit, which the rule rejects (O-171).
-    Rejected,
+    Rejected(Rejection),
     /// A place no criterion decides: one TypeScript types `any` from the
     /// read (`s || "d"`, `s.toUpperCase()`), or another listed in
     /// [`Undecided`]; the lowering refuses it.
     Undecided(Undecided),
+}
+
+/// What TypeScript's check at the resolved type would reject of a circular
+/// read's place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rejection {
+    /// A place of another type (an argument, an operand, a cast, a key).
+    OtherType,
+    /// A function a condition tests with no use of it in the branch it
+    /// guards (TS2774).
+    UncalledFunction,
+    /// A computed name another member of its object literal or class
+    /// already declares (TS1117, TS2783, TS2300, TS2393).
+    Duplicate,
+    /// A read-only property it writes or deletes (TS2540, TS2704).
+    ReadOnly,
+    /// A property `delete` removes that is not optional (TS2790).
+    NotOptional,
+    /// A numeric key its tuple has no element at (TS2493, TS2514).
+    NoElement,
+    /// `void`, which a condition does not test (TS1345).
+    Void,
 }
 
 /// Why no criterion decides the place of a circular read.
@@ -167,8 +237,7 @@ pub(crate) enum Undecided {
     /// TypeScript types the place `any` from the read (row `any-ban`, the
     /// operator's O-04, PRF-002).
     AnyTyped,
-    /// A place of another type no criterion here decides (an element's
-    /// key, the right of `instanceof`, a spread, a computed key).
+    /// A place of another type no criterion here decides yet (I-496).
     Other,
 }
 
@@ -196,8 +265,9 @@ pub(crate) fn circular_pattern_read(
     node: Node,
     symbol: SymbolId,
     ty: TypeId,
+    places: &mut Places,
 ) -> Option<CircularRead> {
-    circular_read_place(checker, ast, node, symbol, ty).map(|(read, _)| read)
+    circular_read_place(checker, ast, node, symbol, ty, places).map(|(read, _)| read)
 }
 
 /// [`circular_pattern_read`], with the nodes of the read's chain retyped
@@ -219,7 +289,9 @@ pub(crate) fn circular_pattern_read(
 /// one, `checkAssertionDeferred`), an operand (the operator takes it:
 /// `checkBinaryLikeExpression`'s, `checkPrefixUnaryExpression`'s and a
 /// template's criteria), a condition, `typeof`, `void`, the left of a
-/// comma, or the default itself (the binding's type takes it). Where the
+/// comma, or the default itself (the binding's type takes it), and the
+/// places of INT-095 (an element's key, `instanceof`, a spread, a computed
+/// key, an update, a `delete`; the module documentation). Where the
 /// place takes it, the read is the plain read of the slot, and each node
 /// on the way is of the type TypeScript gives it there at the resolved
 /// type; where it does not, TypeScript's `any` lets the value reach a
@@ -231,6 +303,7 @@ pub(crate) fn circular_read_place(
     node: Node,
     symbol: SymbolId,
     ty: TypeId,
+    places: &mut Places,
 ) -> Option<(CircularRead, Vec<Retyped>)> {
     let declaration = checker.sym(symbol).value_declaration;
     if !checker.ty(ty).flags.intersects(TypeFlags::ANY)
@@ -286,10 +359,26 @@ pub(crate) fn circular_read_place(
             }
             SyntaxKind::BinaryExpression => binary_step(checker, ast, parent, at, value),
             SyntaxKind::PrefixUnaryExpression => prefix_step(checker, ast, parent, value),
+            // `s++`, `s--` (`checkPostfixUnaryExpression`): as `++s`.
+            SyntaxKind::PostfixUnaryExpression => Step::Decided(
+                checker.is_type_assignable_to_kind_ex(value, TypeFlags::NUMBER_LIKE, true),
+            ),
+            SyntaxKind::DeleteExpression => {
+                elements::delete_step(checker, ast, skip_parentheses(ast, at), &retyped)
+            }
             SyntaxKind::TemplateSpan => template_step(checker, ast, parent, value),
             SyntaxKind::TypeOfExpression | SyntaxKind::VoidExpression => Step::Decided(true),
             SyntaxKind::ConditionalExpression if parent.condition(ast) == at => {
-                truthiness_step(checker, value)
+                conditions::truthiness_step(checker, ast, parent, value, &retyped)
+            }
+            SyntaxKind::ElementAccessExpression if parent.argument_expression(ast) == at => {
+                elements::element_key_step(checker, ast, parent, value)
+            }
+            SyntaxKind::SpreadElement => {
+                spreads::spread_step(checker, ast, parent, value, &mut places.calls)
+            }
+            SyntaxKind::ComputedPropertyName => {
+                keys::computed_key_step(checker, ast, parent, value, &mut places.literals)
             }
             SyntaxKind::BindingElement if parent.initializer(ast) == at => {
                 let binding = checker.get_symbol_of_declaration(parent);
@@ -311,11 +400,28 @@ pub(crate) fn circular_read_place(
                     symbol,
                     read: false,
                 });
+                // A place of `any` at the resolved type is row `any-ban`'s.
+                if checker.ty(ty).flags.intersects(TypeFlags::ANY) {
+                    break CircularRead::Undecided(Undecided::AnyTyped);
+                }
+                // A node the check typed as it types it at the resolved
+                // type: every place above it was checked at that type, but
+                // a `delete`, which asks of the property the node reads
+                // (its symbol at the resolved key, not its type).
+                if checker
+                    .typed_facts()
+                    .expression(parent)
+                    .is_some_and(|facts| facts.ty == ty)
+                    && !is_deleted(ast, parent)
+                {
+                    break CircularRead::Sound;
+                }
                 value = ty;
                 at = parent;
             }
             Step::Decided(true) => break CircularRead::Sound,
-            Step::Decided(false) => break CircularRead::Rejected,
+            Step::Decided(false) => break CircularRead::Rejected(Rejection::OtherType),
+            Step::Rejected(rejection) => break CircularRead::Rejected(rejection),
             Step::AnyTyped => break CircularRead::Undecided(Undecided::AnyTyped),
             Step::Undecided => {
                 let any = checker
@@ -341,8 +447,11 @@ enum Step {
     /// The value goes on through the parent, of this type there (and, of
     /// a property's read, the property).
     Through(TypeId, Option<SymbolId>),
-    /// The parent decides: it takes the value, or not.
+    /// The parent decides: it takes the value, or not (a place of another
+    /// type).
     Decided(bool),
+    /// The parent does not take the value, for this reason.
+    Rejected(Rejection),
     /// No criterion decides the parent.
     Undecided,
     /// The parent is a place TypeScript types `any` from the read.
@@ -379,17 +488,9 @@ fn property_step(checker: &mut Checker<'_>, ast: &Ast, access: Node, value: Type
     if name.kind(ast) != SyntaxKind::Identifier || access.question_dot_token(ast).is_some() {
         return Step::Undecided;
     }
-    // A write's target reads the property's write type: not decided here.
-    // (A defence: the check reads such a target's receiver at its own type,
-    // not as a circular read.)
-    let parent = access.parent(ast);
-    if parent.kind(ast) == SyntaxKind::BinaryExpression
-        && parent.left(ast) == access
-        && parent
-            .operator_token(ast)
-            .kind(ast)
-            .is_assignment_operator()
-    {
+    // A write's target (an assignment's, an update's) reads the property's
+    // write type, which may be read-only: not decided here.
+    if get_assignment_target_kind(ast, access) != AssignmentKind::NONE {
         return Step::Undecided;
     }
     let text = text_of(name.text(ast));
@@ -438,21 +539,9 @@ fn template_step(checker: &mut Checker<'_>, ast: &Ast, span: Node, value: TypeId
     }
     // (The spans are in source order: found by position, in logarithmic
     // time, a template of many substitutions stepped once each.)
-    let spans = template.template_spans(ast).nodes(ast);
-    let at = span.pos(ast);
-    let (mut low, mut high) = (0usize, spans.len());
-    while low < high {
-        let middle = low.saturating_add(high.saturating_sub(low) / 2);
-        if spans.get(middle).pos(ast) < at {
-            low = middle.saturating_add(1);
-        } else {
-            high = middle;
-        }
-    }
-    let index = low;
-    if index >= spans.len() || spans.get(index) != span {
+    let Some(index) = index_in(ast, template.template_spans(ast).nodes(ast), span) else {
         return Step::Undecided;
-    }
+    };
     let Some(position) = index
         .checked_add(1)
         .and_then(|position| i32::try_from(position).ok())
@@ -462,20 +551,44 @@ fn template_step(checker: &mut Checker<'_>, ast: &Ast, span: Node, value: TypeId
     parameter_step(checker, tagged, position, value)
 }
 
-/// A condition, of `value`, by `checkTruthinessOfType`: any value but
-/// `void` (TS1345); a callable value, whose test TypeScript may report as
-/// an uncalled function's (TS2774) by its uses, no criterion here decides.
-fn truthiness_step(checker: &mut Checker<'_>, value: TypeId) -> Step {
-    if checker.ty(value).flags.intersects(TypeFlags::VOID) {
-        return Step::Decided(false);
+/// The index of `node` in `nodes`, a list in source order, found by its
+/// position in logarithmic time (a call of many arguments, a template of
+/// many substitutions, each stepped once per read); `None` where it is
+/// none of them.
+fn index_in(ast: &Ast, nodes: NodeSlice<'_>, node: Node) -> Option<usize> {
+    let at = node.pos(ast);
+    let (mut low, mut high) = (0usize, nodes.len());
+    while low < high {
+        let middle = low.saturating_add(high.saturating_sub(low) / 2);
+        if nodes.get(middle).pos(ast) < at {
+            low = middle.saturating_add(1);
+        } else {
+            high = middle;
+        }
     }
-    if !checker
-        .get_signatures_of_type(value, crate::prelude::SignatureKind::CALL)
-        .is_empty()
-    {
-        return Step::Undecided;
+    (low < nodes.len() && nodes.get(low) == node).then_some(low)
+}
+
+/// Whether `node`, through its parentheses, is the operand of a `delete`.
+fn is_deleted(ast: &Ast, mut node: Node) -> bool {
+    let mut parent = node.parent(ast);
+    while parent.kind(ast) == SyntaxKind::ParenthesizedExpression {
+        node = parent;
+        parent = node.parent(ast);
     }
-    Step::Decided(true)
+    parent.kind(ast) == SyntaxKind::DeleteExpression && parent.expression(ast) == node
+}
+
+/// The element flags of the tuple `t` (a reference to a tuple target), by
+/// its data: `None` for any other type.
+fn tuple_element_flags(checker: &Checker<'_>, t: TypeId) -> Option<Vec<ElementFlags>> {
+    let TypeData::TypeReference(reference) = &checker.ty(t).data else {
+        return None;
+    };
+    let TypeData::Tuple(tuple) = &checker.ty(reference.object.target).data else {
+        return None;
+    };
+    Some(tuple.element_infos.iter().map(|info| info.flags).collect())
 }
 
 /// Whether a value of `value` passes `checkNonNullType`: no nullable
@@ -495,11 +608,7 @@ fn argument_step(
     at: Node,
     value: TypeId,
 ) -> Step {
-    let Some(position) = call
-        .arguments(ast)
-        .iter()
-        .position(|argument| argument == at)
-    else {
+    let Some(position) = index_in(ast, call.arguments(ast), at) else {
         return Step::Undecided;
     };
     let Ok(position) = i32::try_from(position) else {
@@ -569,11 +678,23 @@ fn binary_step(
     }
     let symbol_like =
         checker.maybe_type_of_kind_considering_base_constraint(value, TypeFlags::ES_SYMBOL_LIKE);
+    // A compound assignment's target (`o[s] += v`, an element by the
+    // read's key, of its type there): its operator's criterion, then the
+    // result of the target's type (`checkAssignmentOperator`).
+    let compound = if left {
+        compound_operator(operator)
+    } else {
+        None
+    };
+    let operator = compound.unwrap_or(operator);
     let fits = match operator {
         // With the read `any`, `+` is a concatenation only beside a string,
         // which it is with the resolved type too.
         SyntaxKind::PlusToken if result_flags.intersects(TypeFlags::STRING_LIKE) => !symbol_like,
-        SyntaxKind::MinusToken
+        // (Of numbers or bigints: a compound assignment's, whose target is
+        // no `any`.)
+        SyntaxKind::PlusToken
+        | SyntaxKind::MinusToken
         | SyntaxKind::AsteriskToken
         | SyntaxKind::AsteriskAsteriskToken
         | SyntaxKind::SlashToken
@@ -627,6 +748,33 @@ fn binary_step(
             checker.is_type_equality_comparable_to(value, other)
                 || checker.is_type_equality_comparable_to(other, value)
         }
+        // An assignment's target of the circular read's element
+        // (`checkAssignmentOperator`): the value assigned of the target's
+        // type at the resolved key.
+        SyntaxKind::EqualsToken if left => {
+            checker.begin_query();
+            checker.is_type_assignable_to(other, value)
+        }
+        // `checkInstanceOfExpression`: the left operand not of primitives
+        // alone (TS2358); `resolveInstanceofExpression`: the right one a
+        // function, a class or a value of call or construct signatures
+        // (TS2359). (A `[Symbol.hasInstance]` method, which the pin asks of
+        // the right operand first, is none here: the prelude's `Symbol`
+        // has no `hasInstance`, and the rule and the lowering run in
+        // `submilli` mode only. The `any` clauses are the pin's, never met:
+        // a value of `any` ends the chain before its place, and `Function`
+        // is no type of Submilli's.)
+        SyntaxKind::InstanceOfKeyword if left => {
+            checker.ty(value).flags.intersects(TypeFlags::ANY)
+                || !checker.all_types_assignable_to_kind(value, TypeFlags::PRIMITIVE)
+        }
+        SyntaxKind::InstanceOfKeyword => {
+            let function = checker.global_function_type;
+            checker.begin_query();
+            checker.ty(value).flags.intersects(TypeFlags::ANY)
+                || checker.type_has_call_or_construct_signatures(value)
+                || checker.is_type_subtype_of(value, function)
+        }
         // `checkInExpression`: no nullable operand (`checkNonNullType`), the
         // left one a key, the right one an object of no `{}` part.
         SyntaxKind::InKeyword if left => {
@@ -643,7 +791,38 @@ fn binary_step(
         }
         _ => return Step::Undecided,
     };
+    if compound.is_some() {
+        // (A write's target reads its property at its literal's base type:
+        // `getFlowTypeOfAccessExpression`, of an element through
+        // `getPropertyTypeForIndexType`; an index signature's element, of
+        // no property, is the recorded one, where the chain ended.)
+        let target = checker.get_base_type_of_literal_type(value);
+        checker.begin_query();
+        return Step::Decided(fits && checker.is_type_assignable_to(result, target));
+    }
     Step::Decided(fits)
+}
+
+/// The operator a compound assignment `operator` applies (`+=` is `+`);
+/// `None` for any other operator (`=`, the logical assignments).
+fn compound_operator(operator: SyntaxKind) -> Option<SyntaxKind> {
+    Some(match operator {
+        SyntaxKind::PlusEqualsToken => SyntaxKind::PlusToken,
+        SyntaxKind::MinusEqualsToken => SyntaxKind::MinusToken,
+        SyntaxKind::AsteriskEqualsToken => SyntaxKind::AsteriskToken,
+        SyntaxKind::AsteriskAsteriskEqualsToken => SyntaxKind::AsteriskAsteriskToken,
+        SyntaxKind::SlashEqualsToken => SyntaxKind::SlashToken,
+        SyntaxKind::PercentEqualsToken => SyntaxKind::PercentToken,
+        SyntaxKind::LessThanLessThanEqualsToken => SyntaxKind::LessThanLessThanToken,
+        SyntaxKind::GreaterThanGreaterThanEqualsToken => SyntaxKind::GreaterThanGreaterThanToken,
+        SyntaxKind::GreaterThanGreaterThanGreaterThanEqualsToken => {
+            SyntaxKind::GreaterThanGreaterThanGreaterThanToken
+        }
+        SyntaxKind::AmpersandEqualsToken => SyntaxKind::AmpersandToken,
+        SyntaxKind::BarEqualsToken => SyntaxKind::BarToken,
+        SyntaxKind::CaretEqualsToken => SyntaxKind::CaretToken,
+        _ => return None,
+    })
 }
 
 /// The operand, of `value`, of the prefix operator `unary`, by
@@ -656,7 +835,11 @@ fn prefix_step(checker: &mut Checker<'_>, ast: &Ast, unary: Node, value: TypeId)
         // (`checkPrefixUnaryExpression` asks `checkTruthinessOfType` alone:
         // the uncalled function's test, TS2774, is a condition's.)
         SyntaxKind::ExclamationToken => {
-            Step::Decided(!checker.ty(value).flags.intersects(TypeFlags::VOID))
+            if checker.ty(value).flags.intersects(TypeFlags::VOID) {
+                Step::Rejected(Rejection::Void)
+            } else {
+                Step::Decided(true)
+            }
         }
         SyntaxKind::PlusToken => Step::Decided(
             is_non_null(checker, value)
@@ -665,9 +848,16 @@ fn prefix_step(checker: &mut Checker<'_>, ast: &Ast, unary: Node, value: TypeId)
                     TypeFlags::BIG_INT_LIKE | TypeFlags::ES_SYMBOL_LIKE,
                 ),
         ),
-        SyntaxKind::MinusToken | SyntaxKind::TildeToken => Step::Decided(
-            checker.is_type_assignable_to_kind_ex(value, TypeFlags::NUMBER_LIKE, true),
-        ),
+        // (`++` and `--` too: `checkArithmeticOperandType`, then a number's
+        // result, `getUnaryResultType`.)
+        SyntaxKind::MinusToken
+        | SyntaxKind::TildeToken
+        | SyntaxKind::PlusPlusToken
+        | SyntaxKind::MinusMinusToken => Step::Decided(checker.is_type_assignable_to_kind_ex(
+            value,
+            TypeFlags::NUMBER_LIKE,
+            true,
+        )),
         _ => Step::Undecided,
     }
 }

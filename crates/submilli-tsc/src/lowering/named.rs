@@ -48,7 +48,7 @@ impl Utility {
             .strip_prefix(mangle::PRELUDE_PACKAGE)?
             .strip_prefix(mangle::SEP)?;
         match name {
-            name if LABELLED_UTILITIES.contains(&name) => Some(Self::Labelled),
+            name if Labelled::of(name).is_some() => Some(Self::Labelled),
             "Exclude" | "Extract" | "NonNullable" | "Parameters" | "ReturnType" | "NoInfer"
             | "FlatArray" | "Uppercase" | "Lowercase" | "Capitalize" | "Uncapitalize" => {
                 Some(Self::Bare)
@@ -58,17 +58,100 @@ impl Utility {
     }
 }
 
-/// How deep [`Lowerer::utility_view`] looks for type parameters through the
-/// arguments of the aliases in an application's arguments
-/// (`Partial<Readonly<T>>`): a bound of the walk (past it, no view; I-462).
-const MAX_UTILITY_NESTING: u32 = 8;
+/// How many places the application of a utility may have, written out as a
+/// tree (`Lowerer::expanded_size`), for [`Lowerer::utility_view`] to ask the checker
+/// of its views: a chain of a hundred nested utilities has a hundred, an
+/// alias applied twice in each of fourteen nested aliases sixteen thousand
+/// (about a tenth of a second of the checker's relation on this machine).
+const MAX_VIEW_EXPANSION: u64 = 1 << 14;
+
+/// The types of the members of the object type `t` the relation reads: its
+/// properties', its call and construct signatures' type parameters, `this`
+/// parameters, parameters, returns and type predicates, its index
+/// signatures'.
+fn member_types(checker: &mut crate::prelude::Checker<'_>, t: TypeId) -> Vec<TypeId> {
+    let mut types = Vec::new();
+    for property in checker.get_properties_of_type(t).to_vec() {
+        types.push(checker.get_type_of_symbol(property));
+    }
+    for kind in [
+        crate::prelude::SignatureKind::CALL,
+        crate::prelude::SignatureKind::CONSTRUCT,
+    ] {
+        for signature in checker.get_signatures_of_type(t, kind).to_vec() {
+            // (A generic signature's type parameters, related by their
+            // constraints.)
+            types.extend(checker.sig(signature).type_parameters.iter().copied());
+            let count = checker.get_parameter_count(signature);
+            for position in 0..count {
+                types.push(checker.get_type_at_position(signature, position));
+            }
+            types.push(checker.get_return_type_of_signature(signature));
+            let this = checker.get_this_type_of_signature(signature);
+            if this.is_some() {
+                types.push(this);
+            }
+            let predicate = checker.get_type_predicate_of_signature(signature);
+            if predicate.is_some() {
+                let predicate = checker.pred(predicate).t;
+                if predicate.is_some() {
+                    types.push(predicate);
+                }
+            }
+        }
+    }
+    for info in checker.get_index_infos_of_type(t).to_vec() {
+        types.push(checker.index_info(info).value_type);
+    }
+    types
+}
+
+/// How deep [`Lowerer::read_application_at`] reads the utilities nested in an
+/// application: the pin's instantiation depth, past which the checker
+/// instantiates nothing either.
+const MAX_READ_DEPTH: u32 = 100;
 
 /// The prelude's utility types that map an object's properties one by one,
-/// which a type labels with their application (`Utility::Labelled`); the
-/// validator takes one over a generic value as one (`validate`'s
-/// `is_labelled_utility`).
-pub(super) const LABELLED_UTILITIES: [&str; 5] =
-    ["Partial", "Required", "Readonly", "Pick", "Omit"];
+/// which a type labels with their application (`Utility::Labelled`), and
+/// by which the views read their applications; the validator takes one
+/// over a generic value as one (`validate`'s `is_labelled_utility`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Labelled {
+    Partial,
+    Required,
+    Readonly,
+    Pick,
+    Omit,
+}
+
+impl Labelled {
+    /// Every labelled utility.
+    pub(super) const ALL: [Self; 5] = [
+        Self::Partial,
+        Self::Required,
+        Self::Readonly,
+        Self::Pick,
+        Self::Omit,
+    ];
+
+    /// The name of the prelude's alias.
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::Partial => "Partial",
+            Self::Required => "Required",
+            Self::Readonly => "Readonly",
+            Self::Pick => "Pick",
+            Self::Omit => "Omit",
+        }
+    }
+
+    /// The labelled utility the prelude's alias `name` is.
+    fn of(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|labelled| labelled.name() == name)
+    }
+}
 
 /// The prelude's string mappings (`Uppercase<T>`, …), by the name of the
 /// checker's intrinsic alias.
@@ -370,17 +453,83 @@ impl<'l> Lowerer<'l, '_> {
     /// prelude's labelled utility types (`Partial`, `Required`,
     /// `Readonly`, `Pick`, `Omit`) the checker left unevaluated over a type
     /// parameter (`Omit<T, "v">`, the rest of a pattern of a `T extends P`;
-    /// `Partial<Readonly<T>>` through the utilities in its arguments;
-    /// I-429): the application with each type parameter of its arguments
-    /// instantiated at its base constraint (`Omit<P, "v">`), where that is
-    /// evaluated and the checker relates the application to it
-    /// (`isTypeAssignableTo`, TypeScript's criterion: `Required<T>` of an
-    /// optional property's bound, or `Pick<T, K>` of a key of a type
-    /// parameter, is none, its values not the view's). A member is then
-    /// read through that view as through a bound (TypeScript types the
-    /// read `T["w"]`, the property's type at the bound). `None` for any
-    /// other type.
+    /// `Partial<Readonly<T>>` through the utilities in its arguments, and
+    /// through the intersections there, `Omit<Readonly<T> & { t: number },
+    /// "t">`; I-429, I-480), or a union of such and of types that are not
+    /// generic (`Omit<T, "v"> | Partial<U>`, I-462): a view the checker
+    /// relates the type to (`isTypeAssignableTo`, TypeScript's criterion),
+    /// of which a member is then read as through a bound (TypeScript types
+    /// the read `T["w"]`, the property's type at the bound). Of a utility,
+    /// the application with each type parameter of its arguments
+    /// instantiated at its base constraint (`Omit<P, "v">`), or, where the
+    /// checker does not relate that one, the application as TypeScript
+    /// reads its members ([`Self::read_application_at`]: `Required<T>` of an
+    /// optional property's bound read as `T`'s at the bound, whose `w` is
+    /// `T["w"]`, possibly `undefined`; `Pick<T, K | "a">` by the keys
+    /// TypeScript knows it has, `Pick<P, "a">`); of a union, the union of
+    /// its members' views. `None` for any other type.
     pub(super) fn utility_view(&mut self, t: TypeId) -> Option<TypeId> {
+        // (Once per type: every read of a member asks, and the checker's
+        // relation over a utility's nested applications is costly.)
+        if let Some(view) = self.utility_views.get(&t) {
+            return *view;
+        }
+        let view = self.compute_utility_view(t);
+        self.utility_views.insert(t, view);
+        view
+    }
+
+    /// [`Self::utility_view`], not yet known.
+    fn compute_utility_view(&mut self, t: TypeId) -> Option<TypeId> {
+        let members = match &self.checker.ty(t).data {
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            _ => return self.application_view(t),
+        };
+        // (The union's members' views cost as the union written out, whose
+        // members may share their aliases: bounded as one.)
+        let mut sizes = rustc_hash::FxHashMap::default();
+        if self.expanded_size(t, 0, &mut sizes) > MAX_VIEW_EXPANSION {
+            return None;
+        }
+        // A union of utilities: each member through its own view, one at
+        // least; another generic member (a type parameter's value, `T |
+        // Partial<U>`) through its base constraint, as TypeScript reads a
+        // union's members by each member's apparent type; a member that is
+        // not generic is its own. Each member is related to its own view
+        // (a utility's by `application_view`, another generic member's to
+        // its bound here), so the union is to the union of the views: one
+        // question per member, not the union's relation, which tries each
+        // member against every view.
+        let mut viewed = Vec::with_capacity(members.len());
+        let mut any = false;
+        for member in members {
+            if let Some(view) = self.utility_view(member) {
+                any = true;
+                viewed.push(view);
+            } else if self.is_deferred(member) {
+                let bound = self.checker.get_base_constraint_of_type(member);
+                if bound.is_nil() || self.is_deferred(bound) {
+                    return None;
+                }
+                // (A question after the check, with its own instantiation
+                // count.)
+                self.checker.begin_query();
+                if !self.checker.is_type_assignable_to(member, bound) {
+                    return None;
+                }
+                viewed.push(bound);
+            } else {
+                viewed.push(member);
+            }
+        }
+        if !any {
+            return None;
+        }
+        Some(self.checker.get_union_type(&viewed))
+    }
+
+    /// [`Self::utility_view`] of the application `t` of a labelled utility.
+    fn application_view(&mut self, t: TypeId) -> Option<TypeId> {
         let alias = self.checker.ty(t).alias.clone()?;
         let TypeDeclaration::Declared(entry, package) = self.type_declaration(alias.symbol) else {
             return None;
@@ -389,20 +538,28 @@ impl<'l> Lowerer<'l, '_> {
             return None;
         }
         // The type parameters of the arguments, through the arguments of the
-        // aliases among them (`Partial<Readonly<T>>`; each type looked at
-        // once, to a bounded nesting).
+        // aliases among them (`Partial<Readonly<T>>`, `Exclude<T, string>`, a
+        // script's mapped alias), the parts of the intersections and the
+        // members of the unions there (`Omit<Readonly<T> & { t: number },
+        // "t">`, `Pick<T | U, K | "a">`) and the type a `keyof` reads
+        // (`keyof (T | U)`): the application is the generic value the
+        // validator takes (`is_generic_value`), whatever its arguments, and
+        // the checker's relation decides the view. A type parameter met only
+        // in a key of `Pick` or `Omit` (`K` of `Pick<T, K | "a">`) is no
+        // view's to instantiate at its bound: TypeScript reads the members
+        // by the keys of the lower bound (`read_application`), where a
+        // bound of `keyof T` or `string` would make a view of every key.
+        // Each type looked at once in each place; an explicit stack, as deep
+        // as the checker built the type.
         let mut parameters: Vec<TypeId> = Vec::new();
-        let mut pending: Vec<(TypeId, u32)> = alias
-            .type_arguments
-            .iter()
-            .map(|argument| (*argument, 0))
-            .collect();
-        let mut seen: Vec<TypeId> = Vec::new();
-        while let Some((argument, depth)) = pending.pop() {
-            if seen.contains(&argument) {
+        let mut keys_only = false;
+        let mut pending: Vec<(TypeId, bool)> = Vec::new();
+        self.push_arguments(&alias, false, &mut pending);
+        let mut seen: rustc_hash::FxHashSet<(TypeId, bool)> = rustc_hash::FxHashSet::default();
+        while let Some((argument, key)) = pending.pop() {
+            if !seen.insert((argument, key)) {
                 continue;
             }
-            seen.push(argument);
             // An application to a class's `this` is lowered at the class's
             // instance already (`at_class_instances`, I-372): no view.
             if self.class_of_this_type(argument).is_some() {
@@ -414,25 +571,45 @@ impl<'l> Lowerer<'l, '_> {
                 .flags
                 .intersects(TypeFlags::TYPE_PARAMETER)
             {
-                parameters.push(argument);
+                if key {
+                    keys_only = true;
+                } else if !parameters.contains(&argument) {
+                    parameters.push(argument);
+                }
                 continue;
             }
-            // Only through what the validator takes as a generic value: a
-            // labelled utility, or `NonNullable` (any other alias over a type
-            // parameter, `Exclude<T, string>`, is no view's).
-            if depth < MAX_UTILITY_NESTING
-                && let Some(inner) = self.checker.ty(argument).alias.clone()
-                && self.is_viewed_alias(inner.symbol)
-            {
-                pending.extend(
-                    inner
-                        .type_arguments
+            if let Some(inner) = self.checker.ty(argument).alias.clone() {
+                self.push_arguments(&inner, key, &mut pending);
+                continue;
+            }
+            match &self.checker.ty(argument).data {
+                TypeData::Intersection(intersection) => pending.extend(
+                    intersection
+                        .union_or_intersection
+                        .types
                         .iter()
-                        .map(|inner| (*inner, depth.saturating_add(1))),
-                );
+                        .map(|part| (*part, key)),
+                ),
+                TypeData::Union(union) => pending.extend(
+                    union
+                        .union_or_intersection
+                        .types
+                        .iter()
+                        .map(|member| (*member, key)),
+                ),
+                // (`keyof X` reads `X`'s keys: `X` is no key.)
+                TypeData::Index(index) => pending.push((index.target, false)),
+                _ => {}
             }
         }
-        if parameters.is_empty() {
+        if parameters.is_empty() && !keys_only {
+            return None;
+        }
+        // The checker's questions of a view cost as the application written
+        // out as a tree (its relation and its instantiations visit each
+        // place of a shared alias again): past a bound, no view.
+        let mut sizes = rustc_hash::FxHashMap::default();
+        if self.expanded_size(t, 0, &mut sizes) > MAX_VIEW_EXPANSION {
             return None;
         }
         let mut targets = Vec::with_capacity(parameters.len());
@@ -453,21 +630,303 @@ impl<'l> Lowerer<'l, '_> {
         self.checker.begin_query();
         let mapper = self.checker.new_type_mapper(&parameters, &targets);
         let resolved = self.checker.instantiate_type(t, mapper);
-        if self.is_deferred(resolved) || !self.is_view_of_one_kind(resolved) {
+        if let Some(view) = self.related_view(t, resolved) {
+            return Some(view);
+        }
+        // Where the checker does not relate the application at the bounds,
+        // the application as TypeScript reads its members, related to it,
+        // and that at the bounds, related in turn (`Required<T>` to `T`,
+        // `T` to its bound, a union `A | B` among them).
+        self.checker.begin_query();
+        let mut memo = rustc_hash::FxHashMap::default();
+        let read = self.read_application_at(t, 0, &mut memo)?;
+        if read == t {
             return None;
         }
         self.checker.begin_query();
-        self.checker
-            .is_type_assignable_to(t, resolved)
-            .then_some(resolved)
+        if !self.checker.is_type_assignable_to(t, read) {
+            return None;
+        }
+        self.checker.begin_query();
+        let view = self.checker.instantiate_type(read, mapper);
+        self.related_view(read, view)
+    }
+
+    /// `view`, where it is an evaluated view of the generic `t` that the
+    /// checker relates `t` to.
+    fn related_view(&mut self, t: TypeId, view: TypeId) -> Option<TypeId> {
+        if self.is_deferred(view) {
+            return None;
+        }
+        self.checker.begin_query();
+        self.checker.is_type_assignable_to(t, view).then_some(view)
+    }
+
+    /// The application `t` of the utilities in it as TypeScript reads its
+    /// members (`resolveMappedTypeMembers`): `Required<X>` as `X`, since
+    /// the removal of `undefined` from an optional property does not reach
+    /// a generic property's type (`Required<T>`'s `w` is `T["w"]`, of the
+    /// bound's `number | undefined`); the keys of `Pick<X, K>` at their
+    /// lower bound (`getLowerBoundOfKeyType`: `K | "a"` has `"a"`), less
+    /// the generic ones, which make no member (`addMemberForKeyType`);
+    /// another utility, or an intersection, of its arguments or parts read
+    /// so. `None` past the pin's instantiation depth (100), as the checker
+    /// instantiates no deeper.
+    ///
+    /// Each type is read once (`memo`): the checker shares a type among its
+    /// places, so an alias applied twice in each of its arguments' aliases
+    /// is a graph, not a tree.
+    fn read_application_at(
+        &mut self,
+        t: TypeId,
+        depth: u32,
+        memo: &mut rustc_hash::FxHashMap<TypeId, Option<TypeId>>,
+    ) -> Option<TypeId> {
+        if let Some(read) = memo.get(&t) {
+            return *read;
+        }
+        let read = self.read_application_once(t, depth, memo);
+        memo.insert(t, read);
+        read
+    }
+
+    fn read_application_once(
+        &mut self,
+        t: TypeId,
+        depth: u32,
+        memo: &mut rustc_hash::FxHashMap<TypeId, Option<TypeId>>,
+    ) -> Option<TypeId> {
+        // (A defence of the recursion: `expanded_size` stops first along the
+        // same walk.)
+        if depth >= MAX_READ_DEPTH {
+            return None;
+        }
+        let depth = depth.saturating_add(1);
+        if let Some(alias) = self.checker.ty(t).alias.clone()
+            && self.is_viewed_alias(alias.symbol)
+        {
+            let labelled = self.labelled_utility(alias.symbol);
+            let arguments = alias.type_arguments.to_vec();
+            if labelled == Some(Labelled::Required)
+                && let [argument] = arguments.as_slice()
+            {
+                return self.read_application_at(*argument, depth, memo);
+            }
+            let mut read = Vec::with_capacity(arguments.len());
+            for (index, argument) in arguments.iter().enumerate() {
+                read.push(if labelled == Some(Labelled::Pick) && index == 1 {
+                    // (A generic key of the lower bound, a type parameter,
+                    // makes no member: `addMemberForKeyType`.)
+                    let lower = self.checker.get_lower_bound_of_key_type(*argument);
+                    self.checker.filter_type(lower, &mut |checker, key| {
+                        !checker.could_contain_type_variables(key)
+                    })
+                } else {
+                    self.read_application_at(*argument, depth, memo)?
+                });
+            }
+            if read == arguments {
+                return Some(t);
+            }
+            return Some(
+                self.checker
+                    .get_type_alias_instantiation(alias.symbol, &read, None),
+            );
+        }
+        if let TypeData::Intersection(intersection) = &self.checker.ty(t).data {
+            let parts = intersection.union_or_intersection.types.to_vec();
+            let mut read = Vec::with_capacity(parts.len());
+            for part in &parts {
+                read.push(self.read_application_at(*part, depth, memo)?);
+            }
+            if read == parts {
+                return Some(t);
+            }
+            return Some(self.checker.get_intersection_type(&read));
+        }
+        Some(t)
+    }
+
+    /// Pushes the type arguments of the application `alias` for
+    /// [`Self::application_view`]'s walk, each marked where it is a key:
+    /// the second argument of `Pick` and `Omit`, and every argument of an
+    /// alias met in a key (`key`).
+    fn push_arguments(&mut self, alias: &TypeAlias, key: bool, pending: &mut Vec<(TypeId, bool)>) {
+        let keyed = matches!(
+            self.labelled_utility(alias.symbol),
+            Some(Labelled::Pick | Labelled::Omit)
+        );
+        pending.extend(
+            alias
+                .type_arguments
+                .iter()
+                .enumerate()
+                .map(|(index, argument)| (*argument, key || (keyed && index == 1))),
+        );
+    }
+
+    /// The labelled utility of the prelude `symbol` names; `None` for any
+    /// other symbol.
+    fn labelled_utility(&mut self, symbol: SymbolId) -> Option<Labelled> {
+        let TypeDeclaration::Declared(entry, package) = self.type_declaration(symbol) else {
+            return None;
+        };
+        if Utility::of(entry, package) != Some(Utility::Labelled) {
+            return None;
+        }
+        Labelled::of(&entry.name)
+    }
+
+    /// The places of `t` written out as a tree, as the checker's relation
+    /// and instantiation visit them: every kind of type by its parts (an
+    /// intersection's and a union's members, the type a `keyof` reads, an
+    /// indexed access's object and key, a conditional type's check,
+    /// extends, true and false types, a template literal's and a string
+    /// mapping's types, a substitution's base and constraint, a type
+    /// parameter's constraint, at which the views instantiate it), a
+    /// mapped type by its constraint and template (a labelled utility's by
+    /// its arguments), an object type by the members the relation reads
+    /// ([`member_types`]: an anonymous one's, an interface's or a class's
+    /// of the script, with a reference's type arguments; the global
+    /// scope's by its arguments alone, their bodies fixed), any other by
+    /// its alias's arguments; each type's count found once (`sizes`, a type
+    /// met again inside itself counted once). Past [`MAX_VIEW_EXPANSION`]
+    /// (or the pin's instantiation depth, 100), more than it.
+    fn expanded_size(
+        &mut self,
+        t: TypeId,
+        depth: u32,
+        sizes: &mut rustc_hash::FxHashMap<TypeId, u64>,
+    ) -> u64 {
+        if let Some(size) = sizes.get(&t) {
+            return *size;
+        }
+        let over = MAX_VIEW_EXPANSION.saturating_add(1);
+        if depth >= MAX_READ_DEPTH {
+            return over;
+        }
+        // (A type inside itself: its place counted once.)
+        sizes.insert(t, 1);
+        let children = self.expansion_children(t);
+        let mut size: u64 = 1;
+        for child in children {
+            size = size.saturating_add(self.expanded_size(child, depth.saturating_add(1), sizes));
+            if size > MAX_VIEW_EXPANSION {
+                size = over;
+                break;
+            }
+        }
+        sizes.insert(t, size);
+        size
+    }
+
+    /// Whether the type symbol `symbol` is declared in the script, not in a
+    /// file of the global scope.
+    fn is_declared_by_script(&mut self, symbol: SymbolId) -> bool {
+        if symbol.is_nil() {
+            return false;
+        }
+        let Some(declaration) = self.checker.sym(symbol).declarations.first().copied() else {
+            return false;
+        };
+        self.library_file(declaration).is_none()
+    }
+
+    /// The types [`Self::expanded_size`] counts below `t`.
+    fn expansion_children(&mut self, t: TypeId) -> Vec<TypeId> {
+        let checker = &mut *self.checker;
+        let (flags, object_flags) = {
+            let ty = checker.ty(t);
+            (ty.flags, ty.object_flags)
+        };
+        let alias_arguments = |checker: &crate::prelude::Checker<'_>| {
+            checker
+                .ty(t)
+                .alias
+                .as_ref()
+                .map(|alias| alias.type_arguments.to_vec())
+                .unwrap_or_default()
+        };
+        match &checker.ty(t).data {
+            TypeData::Intersection(intersection) => {
+                return intersection.union_or_intersection.types.to_vec();
+            }
+            TypeData::Union(union) => return union.union_or_intersection.types.to_vec(),
+            TypeData::Index(index) => return vec![index.target],
+            TypeData::IndexedAccess(access) => return vec![access.object_type, access.index_type],
+            TypeData::TemplateLiteral(template) => return template.types.to_vec(),
+            TypeData::StringMapping(mapping) => return vec![mapping.target],
+            TypeData::Substitution(substitution) => {
+                return vec![substitution.base_type, substitution.constraint];
+            }
+            // A type parameter is read, instantiated and related, through
+            // its constraint.
+            TypeData::TypeParameter(_) => {
+                let constraint = checker.get_constraint_of_type_parameter(t);
+                return if constraint.is_nil() {
+                    Vec::new()
+                } else {
+                    vec![constraint]
+                };
+            }
+            TypeData::Conditional(conditional) => {
+                let (check, extends) = (conditional.check_type, conditional.extends_type);
+                let when_true = checker.get_true_type_from_conditional_type(t);
+                let when_false = checker.get_false_type_from_conditional_type(t);
+                return vec![check, extends, when_true, when_false];
+            }
+            _ => {}
+        }
+        if !flags.intersects(TypeFlags::OBJECT) {
+            return alias_arguments(checker);
+        }
+        // (A labelled utility's mapped type is of its arguments, which its
+        // constraint and template read; another, a mapped type of the script,
+        // of those.)
+        if object_flags.intersects(ObjectFlags::MAPPED) {
+            let alias = checker.ty(t).alias.as_ref().map(|alias| alias.symbol);
+            if let Some(symbol) = alias
+                && self.is_viewed_alias(symbol)
+            {
+                return alias_arguments(&*self.checker);
+            }
+            let checker = &mut *self.checker;
+            let constraint = checker.get_constraint_type_from_mapped_type(t);
+            let template = checker.get_template_type_from_mapped_type(t);
+            return vec![constraint, template];
+        }
+        // A reference (an interface's, a class's, an array's instance) is of
+        // its type arguments, and an interface or a class of the script of
+        // its members too, which the relation reads; the global scope's
+        // bodies are fixed, of a size no source makes.
+        if object_flags.intersects(ObjectFlags::REFERENCE | ObjectFlags::CLASS_OR_INTERFACE) {
+            let mut children = if object_flags.intersects(ObjectFlags::REFERENCE) {
+                checker.get_type_arguments(t).to_vec()
+            } else {
+                Vec::new()
+            };
+            let symbol = checker.ty(t).symbol;
+            if self.is_declared_by_script(symbol) {
+                children.extend(member_types(self.checker, t));
+            }
+            return children;
+        }
+        if object_flags.intersects(ObjectFlags::ANONYMOUS) {
+            let mut children = alias_arguments(checker);
+            children.extend(member_types(checker, t));
+            return children;
+        }
+        alias_arguments(checker)
     }
 
     /// The STC0025 error at `node`, a member read off `left`, where `left`
-    /// is of a labelled utility type over a type parameter (or a union of
-    /// such) that no view reaches (`utility_view`: `Required<T>` of an
-    /// optional property's bound, a union of utilities), and the checker
-    /// resolved the member (a member it did not, the pin's TS2339 under a
-    /// directive, is no view's), with its owner (I-462); `None` for any
+    /// is of a labelled utility type over a type parameter (or a union that
+    /// holds one) that no view reaches (`utility_view`: a union with a
+    /// generic member of no base constraint, a mapped type of the script,
+    /// `Partial<T> | M<T>`, I-497; one over a primitive's bound, I-500; one
+    /// too large to ask of, I-498), and the
+    /// checker resolved the member (a member it did not, the pin's TS2339
+    /// under a directive, is no view's), with its owner; `None` for any
     /// other read.
     pub(super) fn refuse_unviewed_utility(
         &mut self,
@@ -484,9 +943,10 @@ impl<'l> Lowerer<'l, '_> {
             return None;
         };
         let utility = |ty: &Type| {
+            // (The tree writes a labelled utility's reference only for an
+            // application the checker left generic.)
             matches!(ty.without_aliases(), Type::AliasRef { mangled, .. }
-                if LABELLED_UTILITIES.iter().any(|name| *mangled == mangle::prelude(name)))
-                && super::validate::is_generic_value(ty)
+                if Labelled::ALL.iter().any(|labelled| *mangled == mangle::prelude(labelled.name())))
         };
         let holds = match ty.without_aliases() {
             Type::Union(members) => members.iter().any(utility),
@@ -499,13 +959,35 @@ impl<'l> Lowerer<'l, '_> {
             "the member `{}` of a utility type over a type parameter",
             self.source_text(node)
         );
-        let note = "the lowering reads a member of such a value through the utility at the type \
-                    parameter's bound where the type checker relates the two, which it does not \
-                    here (`Required` of an optional property, `Pick` by a key of a type \
-                    parameter, a union of utilities, utilities nested too deep: I-462, owner \
-                    INT-095); give the value the utility of the bound's type"
-            .to_string();
+        let mut sizes = rustc_hash::FxHashMap::default();
+        let note = if self.expanded_size(recorded, 0, &mut sizes) > MAX_VIEW_EXPANSION {
+            "the lowering reads a member of such a value through a view the type checker \
+             relates it to, and does not ask for one of a type this large written out (an alias \
+             applied twice in each of many nested aliases: I-498, owner HRD-002); name the \
+             member's type, or the utility of the bound's type"
+        } else {
+            "the lowering reads a member of such a value through a view the type checker \
+             relates it to (the utility at the type parameter's bound, or as TypeScript reads \
+             its members), and finds none here (a union with a generic member of no bound, such \
+             as a mapped type of the script, I-497; a utility over a type parameter of a \
+             primitive's bound, I-500; a utility the checker relates to no view, such as one of \
+             a function taking the type parameter, I-504; owner INT-096); give the value the \
+             utility of the bound's type"
+        }
+        .to_string();
         Some(self.refuse_with_note(node, &construct, note))
+    }
+
+    /// The view, as the tree writes it, of the receiver of the element
+    /// access `node`, of a utility type over a type parameter viewed as a
+    /// union (`keyed`' `receiver_view`); `None` for any other receiver, and
+    /// for a view the tree cannot write (the route that reads it refuses
+    /// it).
+    pub(super) fn union_view_type(&mut self, node: Node) -> Option<Type> {
+        let view = self
+            .receiver_view(node)
+            .filter(|view| self.checker.ty(*view).flags.intersects(TypeFlags::UNION))?;
+        self.lower_type(view).ok().flatten()
     }
 
     /// Whether the alias `symbol` is one a utility's view looks through for
@@ -518,29 +1000,6 @@ impl<'l> Lowerer<'l, '_> {
         };
         Utility::of(entry, package) == Some(Utility::Labelled)
             || entry.mangled_name == mangle::prelude("NonNullable")
-    }
-
-    /// Whether a view `view` (`utility_view`) of a union is of values that
-    /// read their members one way: all objects of no array, or all arrays
-    /// and tuples (a bound mixing an object with a string or an array, `{
-    /// length: number } | number[]`, is decided by the value, which a
-    /// utility's view does not reach: I-462).
-    fn is_view_of_one_kind(&mut self, view: TypeId) -> bool {
-        let apparent = self.checker.get_apparent_type_exported(view);
-        let TypeData::Union(union) = &self.checker.ty(apparent).data else {
-            return true;
-        };
-        let members = union.union_or_intersection.types.to_vec();
-        let mut arrays = 0usize;
-        let mut objects = 0usize;
-        for member in &members {
-            if self.checker.is_array_or_tuple_type(*member) {
-                arrays = arrays.saturating_add(1);
-            } else if self.tag_of(*member) == super::dispatch::Tag::Object {
-                objects = objects.saturating_add(1);
-            }
-        }
-        arrays == members.len() || objects == members.len()
     }
 
     /// Whether the checker left `t` unevaluated: a type operator over a
