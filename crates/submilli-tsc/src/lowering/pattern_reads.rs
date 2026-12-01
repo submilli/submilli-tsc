@@ -186,6 +186,11 @@ impl<'l> Lowerer<'l, '_> {
         key_type: TypeId,
         defaulted: bool,
     ) -> Step<Read> {
+        // A key the checker typed by its error recovery (an undeclared name,
+        // TS2304): its error covers the read (INT-026).
+        if self.checker.is_error_type(key_type) && self.covering().has_errors() {
+            return Err(super::script::Stop::Covered);
+        }
         self.checker.begin_query();
         // TypeScript reads a defaulted element of an object literal's value
         // by a key no index signature reads as `undefined` (`AllowMissing`),
@@ -226,7 +231,15 @@ impl<'l> Lowerer<'l, '_> {
                 ),
             ));
         }
-        if !self.is_generic_element_type(held.checked)
+        // (A class's `this`, which the tree holds as the class's instance,
+        // and a `this` held at an intersection, `this & D` of a subclass's
+        // narrowing or TypeScript's `this & Other & …` of an unreached one,
+        // whose members are read by name off the instance or through the
+        // part that declares each, `dispatch`, I-473, I-476: by the chain
+        // of their names too.)
+        if (!self.is_generic_element_type(held.checked)
+            || self.class_this_types.contains_key(&held.checked)
+            || self.holds_class_this_type(held.checked))
             && let Some(read) = self.member_key_read(at, held, key, key_type, defaulted)?
         {
             return Ok(read);
@@ -713,7 +726,8 @@ impl<'l> Lowerer<'l, '_> {
         // A class's instance (or a union of them), whose members a key of
         // several names names (`class_keys`), read by the chain of their
         // names too.
-        let class_instance = is_class_instance(&held.ty);
+        let class_instance =
+            is_class_instance(&held.ty) || self.holds_class_this_type(held.checked);
         if !by_index && !class_instance {
             return Ok(None);
         }
@@ -1251,16 +1265,18 @@ impl<'l> Lowerer<'l, '_> {
     /// refused: objects that read it as a method and as a field, a
     /// required brand, INT-071, PRF-005).
     /// Of a held `this` narrowed to a class (TypeScript's `this & Other &
-    /// …`), with its owner (I-476, INT-097).
+    /// …`) whose parts declare the name as methods only, the method read
+    /// as a value ([`Self::refuse_kept_method`], I-476).
     fn refuse_unread(&mut self, at: Node, held: &Held, name: &str) -> super::script::Stop {
-        let text = self.type_text(held.checked);
-        let construct =
-            format!("the read of `{name}` in a pattern, of a value of the type `{text}`");
-        if self.holds_class_this(held.checked) {
-            let note = "TypeScript types a narrowed `this` held in a local, an element or a call's result as the intersection of the class's `this` and the classes and parts it is narrowed to, whose members this value reads in two ways (I-476, owner INT-097); read the member off `this` itself".to_string();
-            return self.refuse_with_note(at, &construct, note);
+        let part = self.class_this_part(held.checked, name, false);
+        if matches!(part, Some(super::receivers::ClassThisPart::Method(_))) {
+            return self.refuse_kept_method(at, held, name);
         }
-        self.refuse(at, &construct)
+        let text = self.type_text(held.checked);
+        self.refuse(
+            at,
+            &format!("the read of `{name}` in a pattern, of a value of the type `{text}`"),
+        )
     }
 
     /// The STC0025 error of the method `name` read off the prototype of

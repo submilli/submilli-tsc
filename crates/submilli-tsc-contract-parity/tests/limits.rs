@@ -4402,3 +4402,72 @@ fn int100s_forms_are_within_the_contracts_height_and_run_at_it() {
     });
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
+
+/// A form of INT-097 (D-595) below `k` additions, in a branch no value
+/// reaches beside a method that returns 7 (each script's result): a
+/// pattern of a held `this & Other & Third`, a pattern of a computed name
+/// of `this`, a key of several names off a held value, a generic part's
+/// `this` as a comma's value checked at its place, and a member target of
+/// a pattern.
+fn int097_shape(form: &str, k: usize) -> String {
+    let value = match form {
+        "held-pattern" => "((u) => {\n        const { t } = u;\n        return t;\n      })(this)",
+        "computed" => "(({ [\"t\"]: v }) => v)(this)",
+        "keys" => {
+            "((u, key: \"t\" | \"c\") => {\n        const { [key]: v } = u;\n        return v;\n      })(this, \"t\")"
+        }
+        "comma" => "size((size(1), this.a))",
+        _ => "(([this.a] = [1 as never]), 1)",
+    };
+    let guard = if form == "comma" {
+        "this instanceof Box"
+    } else {
+        "this instanceof Other && this instanceof Third"
+    };
+    let nested = format!("{}{value}{}", "0 + (".repeat(k), ")".repeat(k));
+    format!(
+        "// result: 7\nclass Other {{\n  a = 1;\n  t = 5;\n}}\nclass Third {{\n  a = \"x\";\n  t = 2;\n}}\nclass Box<T extends string> {{\n  a!: T;\n}}\nfunction size(n: unknown): number {{\n  return typeof n === \"number\" ? n : 0;\n}}\nclass C {{\n  c = 3;\n  m(): number {{\n    if ({guard}) {{\n      return {nested};\n    }}\n    return 7;\n  }}\n}}\nfunction main(): number {{\n  return new C().m();\n}}\n"
+    )
+}
+
+/// INT-097's forms (D-595): the shape of [`int097_shape`] and the most
+/// additions our lowering takes (the contract's measure holds there), each
+/// run there.
+const INT097_HEIGHTS: [(&str, usize); 5] = [
+    ("held-pattern", 1012),
+    ("computed", 1012),
+    ("keys", 1011),
+    ("comma", 1015),
+    ("target", 1013),
+];
+
+#[test]
+fn int097s_forms_are_within_the_contracts_height_and_run_at_it() {
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let mut failures = Vec::new();
+        for (form, ours) in INT097_HEIGHTS {
+            if !is_only(&refused(&int097_shape(form, ours)), "Ok([])") {
+                failures.push(format!("{form}: ours refuses {ours}"));
+            }
+            if let Some(measured) = contract_measure(&int097_shape(form, ours)) {
+                failures.push(format!(
+                    "{form}: the contract's measure at {ours}: {measured}"
+                ));
+            }
+            if !is_only(&refused(&int097_shape(form, ours + 1)), TYPED_HEIGHT) {
+                failures.push(format!("{form}: ours takes {}", ours + 1));
+            }
+            match run_ours(&int097_shape(form, ours), "limit.ts", &runtime, &stdlib) {
+                Ok(run @ Run::Ran(_)) if run.value() == Some("7") => {}
+                other => failures.push(format!(
+                    "{form} at {ours}: {}",
+                    format!("{other:?}").chars().take(600).collect::<String>()
+                )),
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}

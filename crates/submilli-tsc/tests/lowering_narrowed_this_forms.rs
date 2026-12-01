@@ -325,16 +325,12 @@ fn an_unreached_this_no_one_class_reads_is_refused_by_its_construct() {
         "this.a + this.t + this.c + this[\"t\"]",
         "this instanceof Error ? 1 : 0",
     ));
-    // A computed name of a pattern names no one name: refused.
+    // A computed name of a pattern: the value checked at TypeScript's `this
+    // & Other`, its name read through the part (refused at the base, I-473,
+    // INT-097).
     let pattern = "class Other {\n  k = 1;\n}\nclass C {\n  j = 5;\n  t(): number {\n    if (this instanceof Other) {\n      const { [\"k\"]: k } = this;\n      return k;\n    }\n    return 7;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n";
     let found = located(pattern);
-    assert_eq!(found.len(), 1, "{found:#?}");
-    assert_eq!(
-        found[0].1,
-        not_lowered(
-            "a pattern of `this` narrowed in a branch no value reaches, whose names no one class has"
-        )
-    );
+    assert!(found.is_empty(), "{found:#?}");
 }
 
 #[test]

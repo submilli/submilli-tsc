@@ -295,6 +295,19 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(target));
         };
         let declared_ty = self.lower_type_at(declared, target)?;
+        // (A generic part's member of an unreached `this`, viewed at its
+        // constraints: the value written and the default must be of it,
+        // I-475.)
+        if self.is_unreached_retyped(target) {
+            let written = self.element_written_type(element, read.checked);
+            self.check_unreached_write(target, written)?;
+            if let Some(default) = element.default
+                && let Some(default) =
+                    self.recorded_checker_type(skip_parentheses(self.ast, default))
+            {
+                self.check_unreached_write(target, default)?;
+            }
+        }
         let read_checked = read.checked;
         let value = self.written_value(element, read, (&declared_ty, declared), into)?;
         let ty = self.expression_type(value)?;

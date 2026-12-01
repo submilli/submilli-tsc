@@ -545,6 +545,9 @@ impl<'l> Lowerer<'l, '_> {
                     );
                     return Err(self.refuse_with_note(target, &construct, note));
                 }
+                // (A generic part's member of an unreached `this`, viewed at
+                // its constraints: each value must be one of it, I-475.)
+                self.check_unreached_write(target, iterated)?;
                 self.fresh_loop_binding(target, ty)
             }
             // The fresh `const` (`#element_<n>`) of the iterated type, which
@@ -986,7 +989,13 @@ impl<'l> Lowerer<'l, '_> {
                     variable: LoopVariable::Declared(symbol),
                 })
             }
-            Head::Outside { target } => self.fresh_loop_binding(target, Type::String),
+            Head::Outside { target } => {
+                // (A generic part's member of an unreached `this`, viewed at
+                // its constraints, I-475.)
+                let string = self.checker.string_type;
+                self.check_unreached_write(target, string)?;
+                self.fresh_loop_binding(target, Type::String)
+            }
             // A defence: a `for…in`'s pattern is refused at its head
             // (TS2491).
             Head::Pattern { declaration, .. } => Err(self.refuse_kind(declaration)),

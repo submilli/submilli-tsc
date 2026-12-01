@@ -3151,10 +3151,26 @@ impl<'l> Lowerer<'l, '_> {
             }
             crate::prelude::TypeData::Intersection(intersection) => {
                 let parts = intersection.union_or_intersection.types.to_vec();
-                let Some(part) = parts
-                    .into_iter()
-                    .find(|part| self.is_instance_extending(*part, owner))
-                else {
+                // A property of a narrowed `this` held (TypeScript's `this &
+                // Other & Third`): through the part that declares it at a
+                // type TypeScript's read holds, as a pattern reads it
+                // (`receivers`' `class_this_part`, I-476).
+                let name =
+                    crate::sources::text_of(self.ast.names.text(&self.checker.sym(symbol).name));
+                // (A write's part, by its writability: `class_this_part`.)
+                let access = self
+                    .out_of_parentheses_and_assertions(left)
+                    .parent(self.ast);
+                let write = crate::ast::is_assignment_target(self.ast, access);
+                let fitting = match self.class_this_part(ty, &name, write) {
+                    Some(super::receivers::ClassThisPart::Property(part)) => Some(part),
+                    Some(super::receivers::ClassThisPart::Method(_)) | None => None,
+                };
+                let Some(part) = fitting.or_else(|| {
+                    parts
+                        .into_iter()
+                        .find(|part| self.is_instance_extending(*part, owner))
+                }) else {
                     return Ok(ClassReceiver::Other);
                 };
                 // An intersection the contract writes as one object type

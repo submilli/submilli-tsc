@@ -49,6 +49,7 @@ use super::classes::{ClassMember, ClassMemberKind};
 use super::declared::{InterfaceMember, MemberKind};
 use super::members::{NotOneInterface, PropertyRead};
 use super::patterns::Held;
+use super::receivers::ClassThisPart;
 use super::script::{Lowerer, Step};
 use super::spreads::GenericDefaults;
 use super::templates::Argument;
@@ -133,7 +134,9 @@ pub(super) enum Reading<'l> {
     /// By name, as a field of the value viewed as `part`, the base
     /// constraint of its generic intersection, which declares it where
     /// the intersection itself does not (`a` of a `T & { extra?: number }`,
-    /// `T extends { a: number }`, I-174).
+    /// `T extends { a: number }`, I-174); of a value of TypeScript's `this
+    /// & Other & …` (a narrowed `this` held), the part of the intersection
+    /// that declares it (I-476).
     ConstraintField { part: TypeId },
     /// A member of the class whose instance the value is (`u.m()` of an
     /// `A | B`, INT-065, D-443): of its group of that class's instances,
@@ -897,6 +900,11 @@ impl<'l> Lowerer<'l, '_> {
             // extends I`), through its view as its base constraint, which
             // holds the field (I-174), for a read and for a call of the
             // function it holds (I-186; review round 3).
+            // Of a narrowed `this` held (TypeScript's `this & Other & I`),
+            // through the part that declares it (I-476).
+            if let Some(ClassThisPart::Property(part)) = self.class_this_part(ty, name, false) {
+                return Some(Reading::ConstraintField { part });
+            }
             if used != Use::Callee
                 && let Some(constraint) = self.generic_constraint(ty)
                 && matches!(self.checker.ty(ty).data, TypeData::Intersection(_))
@@ -1050,6 +1058,24 @@ impl<'l> Lowerer<'l, '_> {
                     // method of the constraint's interface, a field of its
                     // object type: `x.m()` of a `T & { e?: number }`, `T
                     // extends M`, I-186, INT-042).
+                    // Of a narrowed `this` held (TypeScript's `this & Other
+                    // & Third`), whose lowering is the intersection of the
+                    // class's instance and the parts: through the part that
+                    // declares it, the class's own `this` its instance
+                    // (I-476).
+                    Ok(Some(_))
+                        if used != Use::Callee
+                            && let Some(part) = self.class_this_part(ty, name, false) =>
+                    {
+                        match part {
+                            ClassThisPart::Property(part) => {
+                                Some(Reading::ConstraintField { part })
+                            }
+                            // (A method, read as the part's value reads it:
+                            // a part is no such intersection, one level.)
+                            ClassThisPart::Method(part) => self.reading_of(part, name, tag, used),
+                        }
+                    }
                     Ok(Some(_)) if used != Use::Callee => self.constraint_field(ty, name),
                     Ok(Some(_)) => None,
                     // A type with no lowering is the read's to refuse,
@@ -3662,12 +3688,12 @@ impl<'l> Lowerer<'l, '_> {
         // A group that reads through a part of its intersection, that
         // part's view of the group's.
         match group.reading {
-            // A member of a value of TypeScript's `this & Other & …` (a
-            // `this` narrowed to one class held, beside an `in` guard's
-            // part) read through the base constraint of its type
-            // parameter, which the tree holds no type parameter for (its
-            // `this` is the class's instance): refused with its owner
-            // (I-476). (Of two classes, the value is refused, D-545.)
+            // A member of a held `this` narrowed to one class it may be an
+            // instance of, beside another part (`this & D & Record<"z",
+            // unknown>`, `this & D & J`), read through the base constraint
+            // of its `this`, which the tree holds no type parameter for:
+            // refused with its owner, as at the base (I-523). (An unreached
+            // `this`'s is read through its part, `class_this_part`.)
             Reading::ConstraintField { .. }
                 if let Some(held) = group
                     .types

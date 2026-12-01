@@ -4018,6 +4018,12 @@ INT-030.
   review round 10).
 - Owner: INT-047 (a generic value run as an erased instance, which needs
   no type arguments).
+- So is a value of a type parameter's type passed to a call of a union of
+  `StringConstructor` and a function type (`vcMixed(!!b)(({ v: a }).v)` of
+  an `a: T`, `vcMixed(c: boolean): StringConstructor | ((v: unknown) =>
+  string)`), which INT-097's long seed of the causes fuzz meets
+  (`CAUSES_FUZZ=6000 CAUSES_FUZZ_SEED=9097`, 2026-12-01; the base refuses
+  it too): the fuzz's one refused script, not INT-097's.
 
 ## I-259 — STC0036's bound text names a union bound whose generic member takes type arguments
 
@@ -4685,7 +4691,12 @@ INT-030.
   a generic part whose class declares the member too, read through the
   class's own-member route, a refusal of the type (`any`, `number[] &
   any[]`) stands beside the checker's error (`size(this.a, 2)`, TS2554;
-  `const n: boolean = this.k`, TS2322; the base's; round 4).
+  `const n: boolean = this.k`, TS2322; the base's; round 4); and, since
+  INT-097 (D-595), a generic part's member as a destructuring assignment's
+  or a loop head's target written a value its type at the constraints
+  does not take (`({ a: this.a } = { a: 5 })`, `for (this.a of [5])` of an
+  `a: T`, `T extends string`), refused "… written a value its type at the
+  type parameters' constraints does not take".
 
 ## I-473 — A pattern of an unreached `this` of a computed name, or of an array pattern's element, is refused
 
@@ -4717,6 +4728,13 @@ INT-030.
   element; a name of a part of no class read off the instance as an own
   property (INT-075's `Reading::Own`).
 - Owner: INT-097 (D-552; INT-077 before: the audit's forms left).
+- Done by INT-097 (D-595): the pattern's value is checked at TypeScript's
+  type of `this` (`this & Other`, or the intersection of the classes and
+  parts), whose names a held pattern reads through the part that declares
+  each, a key of several names by the chain of its names; `this` as an
+  array's element whose slot is only the pattern's implied type is at its
+  own type; a name of a part of no class reads through that part (parity
+  `803_unreached_this_forms_left.ts`).
 
 ## I-474 — A `this` narrowed to a generic class in a branch no value reaches as a comma's value is refused
 
@@ -4738,6 +4756,12 @@ INT-030.
   (`narrowed_this`' `this_through_commas` in the receiver routes), or
   checked at the comma's place's type.
 - Owner: INT-097 (D-552; INT-077 before: the audit's forms left).
+- Done by INT-097 (D-595): a comma whose value holds `this` wraps it: a
+  receiver through it is the member's receiver, viewed as the part at its
+  constraints; any other use is checked at the comma's place, the comma's
+  left operands kept before the checked use (`EffectThen`, outermost
+  first), as JavaScript runs them (parity
+  `803_unreached_this_forms_left.ts`).
 
 ## I-476 — A value of TypeScript's `this & Other` held in a local, an element or a call's result, then taken apart by a pattern
 
@@ -4779,6 +4803,13 @@ INT-030.
   narrowed `this` held at the type `…`", owner INT-097) or read in two ways
   (`refuse_unread`). Of two parts the value stays refused (INT-097). Parity
   `794_patterns_of_held_narrowed_this.ts`.
+- Done by INT-097 (D-595): a value of TypeScript's `this & Other & …` is
+  checked at that type, which the tree writes as the intersection of the
+  class's instance and the parts; a pattern of it held reads each member
+  by name through the part that declares it as a property (the class's
+  own through its instance), a method read as a value refused as the
+  kept method it is (D-353, EXT-001); INT-077's refusal beside another
+  part is withdrawn (parity `803_unreached_this_forms_left.ts`).
 
 ## I-477 — The slot of each use of an unreached `this` in nested object literals asks the checker once per level
 
@@ -4825,6 +4856,12 @@ INT-030.
   type the written value fits, or the write's statement checked whole
   where the target is the pattern's first evaluated part.
 - Owner: INT-097 (D-552; INT-077 before: the audit's forms left).
+- Done by INT-097 (D-595): such a target (with a default too) is written
+  through the first of the class's instance and the parts that declares
+  it writable at a type TypeScript's type of the access is assignable to;
+  of a generic part, at its constraints, where each write route refuses a
+  value its type there does not take (TypeScript's `any`, I-287) (parity
+  `803_unreached_this_forms_left.ts`).
 
 ## I-288 — A function declared in a catch block of the catch variable's name
 
@@ -7710,3 +7747,68 @@ said:
   is then the value's own, which JavaScript gives.
 - Owner: INT-099 (error roots): the note of an instantiation the checker's
   suppressed error leaves with no instance.
+
+## I-522 — A target of an unreached `this` only a part of no class declares, and a member read at a type no part declares it at
+
+- Programs (found by INT-097's guard audit and its review, round 1,
+  2026-12-01): beside an interface's guard or an `in` guard (`this & Other
+  & I`, `this & Other & Record<"z", unknown>`) in a method of a class `C {
+  c = 3 }`, `[this.q] = [1];` and `[this.z] = [1];`; and with `class Other
+  { a = 1; }`, `class Third { a = "x"; }` and `this instanceof Other &&
+  this instanceof Third`, `const u = this; const { a } = u;` and `const n:
+  never = u.a;` (TypeScript types `a` as `number & string`, `never`); so
+  for any read TypeScript types narrower than every part's declaration
+  (`k: number | string` beside `k: number | boolean`, read as `number`;
+  `o?: number` beside `o?: string`, read as `undefined`; INT-097's
+  behavior review, round 2).
+- TypeScript: accepts them. JavaScript: the branch is never taken.
+- Ours: the target is refused, STC0025 "the member `this.q` of `this`
+  narrowed in a branch no value reaches, which neither its class nor one
+  class it is narrowed to has at the access's type" (a target is written
+  through a class that declares it, and only an interface's or an object
+  type's part does), with this note's owner; the read lowers through the
+  first part that declares the member, typed TypeScript's (`never`,
+  `number`, `undefined`), a type that part's field does not hold, as the base reads a held `this &
+  Other`'s one part (D-595 (5), D-596): no value reaches it, but the tree's
+  read is typed as no field is.
+- Fix: a write of an own property no class declares (INT-075's
+  `Reading::Own`) or the write checked whole as a `this`'s use is (D-543);
+  a read typed by the part's declaration and cast to TypeScript's type
+  where that is a view, or the use checked whole.
+- Owner: INT-102 (D-596).
+
+## I-523 — A held `this & Other` read by a key TypeScript reduces to `never`, and a class's method beside a part's field read by a pattern beside an `in` guard, fail internally
+
+- Programs (found by INT-097's rust review, round 2, 2026-12-01; the base
+  fails the same): with `class Other { kind: "o" = "o"; t = 1; }` and `class
+  C { kind: "c" = "c"; c = 1; }`, under `this instanceof Other`, `const u =
+  this; size(u["t"]);` (and `"z" in this` beside it, a private member
+  beside a public one); with `class Other { k = (): number => 3; }` and `C`
+  declaring `k(): number`, under `this instanceof Other && "z" in this`,
+  `const { k } = this; size(k());` (held too, and as a value).
+- TypeScript: accepts them. JavaScript: the branch is never taken.
+- Ours: "internal compiler failure … an element read of a value no element
+  is read of" (the checker reduces `this & Other` to `never` at the access,
+  which TypeScript reads by the key unchecked, and the held value is the
+  class's instance refined by the part, which reads no element); "… a cast
+  that is no view of a held receiver" (the method's group views the held
+  value as no part). Of two classes the value itself is refused since
+  INT-097 (D-597), as at the base.
+- Fix: the key's read by its name through the part (as `this["k"]` reads
+  it), or the value refused where the checker reduces its type to `never`;
+  the class's method read through the class's instance.
+- So, the base's too (INT-097's rust review, round 3, and behavior fix
+  check, 2026-12-01): a held `this & D & E` of two classes along one chain
+  (`this instanceof D && this instanceof E`) read by a pattern, and a held
+  reachable `this & Record<"z", unknown>` or `this & J` whose class's own
+  method a pattern reads, fail with "a cast that is no view of a held
+  receiver"; a held reachable `this & Record<"z", unknown>` read by an
+  element access fails with "an element read of a value no element is read
+  of"; `for (this[k] of [1])` of a `k: "t" | "r"` whose `r` is readonly
+  (TS2540) fails with "a field read names no property of the global scope";
+  a held `this & D` beside an `in` guard keyed by a key of several names,
+  and a held `this & D` keyed by names one of which is a method, fail too.
+  A held `this & D` beside another part read by a pattern is refused, the
+  base's refusal ("a member of a narrowed `this` held at the type `…`")
+  kept since D-598.
+- Owner: INT-102 (D-597, D-598).

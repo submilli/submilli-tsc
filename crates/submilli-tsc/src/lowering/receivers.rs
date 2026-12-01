@@ -73,10 +73,12 @@ pub(super) enum UnreachedThis {
     /// Of the part it would be viewed as, where neither a view nor a
     /// checked use types it ([`Lowerer::unreached_use`] gives none: a use
     /// of a type the tree has none of, TypeScript's `any`, I-287; a value
-    /// of TypeScript's `this & Other`, I-476; a target of a pattern or a
-    /// loop head, I-475; a pattern of a computed name or a part of no
-    /// class, I-473): refused when it is lowered
-    /// ([`Lowerer::refuse_unreached`]); the routes before read it so.
+    /// of TypeScript's `this & Other & …` the checker reduces to `never`,
+    /// D-597; a member's target of a pattern or a loop head that no
+    /// candidate declares writable at TypeScript's type, I-475, I-522):
+    /// refused when it is
+    /// lowered ([`Lowerer::refuse_unreached`]); the routes before read it
+    /// so.
     Refused(crate::prelude::TypeId),
     /// A use of the `this` that no candidate's view types (I-448, I-449,
     /// I-471: a place only the intersection fits, `both(this)`; a member
@@ -128,6 +130,17 @@ pub(super) struct ViewedMember {
     /// The checker's type of the access where it is not TypeScript's: the
     /// part's member's (of a key of several names, the union of each's).
     pub(super) ty: Option<crate::prelude::TypeId>,
+}
+
+/// The part of a held value of TypeScript's `this & Other & …` that a
+/// member is read through ([`Lowerer::class_this_part`]).
+#[derive(Clone, Copy)]
+pub(super) enum ClassThisPart {
+    /// The checker's type of a part that declares it as a property.
+    Property(crate::prelude::TypeId),
+    /// The checker's type of the first part that declares it, as a method,
+    /// where no part declares it as a property.
+    Method(crate::prelude::TypeId),
 }
 
 /// A class part of a `this` narrowed in a branch no value reaches
@@ -514,6 +527,7 @@ impl<'l> Lowerer<'l, '_> {
                                 around.kind(ast),
                                 SyntaxKind::ParenthesizedExpression
                                     | SyntaxKind::SatisfiesExpression
+                                    | SyntaxKind::NonNullExpression
                             )
                         {
                             break;
@@ -581,15 +595,25 @@ impl<'l> Lowerer<'l, '_> {
         let candidates: Vec<UnreachedPart> = std::iter::once(instance)
             .chain(parts.iter().copied())
             .collect();
-        if self.is_member_receiver(node) {
+        // (A comma's value that is a member's receiver, `(f(), this).t`, is
+        // that member's receiver: I-474.)
+        let through_comma = self
+            .comma_of_value(node)
+            .filter(|comma| self.is_member_receiver(*comma));
+        if self.is_member_receiver(node) || through_comma.is_some() {
             // (Its class's own member: the instance as it is, as
             // `lower_this` takes it, where the instance's member is the one
             // TypeScript reads: of the signature the call resolved to, or
             // at a type the access's holds; else the candidates', review
             // round 2.)
             let own = self.class_context.as_ref()?.instance.clone();
-            let access = self.out_of_parentheses_and_assertions(node).parent(ast);
+            let receiver = through_comma.unwrap_or(node);
+            let access = self.out_of_parentheses_and_assertions(receiver).parent(ast);
+            // (A pattern's or a loop head's target, its own member too, is
+            // the target's view, `unreached_receiver_view`: the write's
+            // type, I-475.)
             if self.receives_own_class_member(node, &own)
+                && !is_pattern_target(ast, self.out_of_parentheses_and_assertions(access))
                 && self.instance_reads_member(access, instance.checker)
             {
                 return Some(UnreachedThis::Viewed(instance.checker));
@@ -728,6 +752,7 @@ impl<'l> Lowerer<'l, '_> {
         access: Node,
         candidates: &[UnreachedPart],
     ) -> Option<UnreachedThis> {
+        let ast = self.ast;
         let facts = self.expression_facts(access)?;
         // (TypeScript's type of the access before the flow walk, and
         // before a chain's `?.` narrows it.)
@@ -774,6 +799,58 @@ impl<'l> Lowerer<'l, '_> {
                 }
                 return Some(UnreachedThis::Viewed(part.checker));
             }
+        }
+        // A target of a destructuring assignment or of a loop's head,
+        // which its write route lowers part by part (I-475): the first
+        // candidate that declares the member writable at a type
+        // TypeScript's type of the access is assignable to (every value
+        // written is one of TypeScript's type, so a value of the part's).
+        // Of a part at its constraints, where TypeScript types the access
+        // `any`, at the member's type there, which the write route holds
+        // the value written to (`assignment_patterns`, `loops`).
+        if is_pattern_target(ast, self.out_of_parentheses_and_assertions(access)) {
+            // (TypeScript's `any`, of a generic part's `any` arguments,
+            // takes any value: the member's own type is the write's, which
+            // each value is held to, as at the constraints.)
+            // (Of a generic part's: an `any` a directive hides the error
+            // of is the access's own, refused as its type.)
+            let any_access = self
+                .checker
+                .ty(access_ty)
+                .flags
+                .intersects(crate::prelude::TypeFlags::ANY)
+                && candidates.iter().any(|part| part.at_constraints);
+            // (A part at its type's own arguments before one at its
+            // constraints, whose type is no TypeScript's.)
+            let mut ordered = candidates
+                .iter()
+                .filter(|part| !part.at_constraints)
+                .chain(candidates.iter().filter(|part| part.at_constraints))
+                .copied();
+            let (part, property, member) = ordered.find_map(|part| {
+                let written = if part.at_constraints || any_access {
+                    None
+                } else {
+                    Some(access_ty)
+                };
+                let (property, member) = self.writable_member(part.checker, name, written)?;
+                Some((part, property, member))
+            })?;
+            let retype = (part.at_constraints || any_access) && member != access_ty;
+            if retype
+                || facts
+                    .symbol
+                    .is_some_and(|symbol| !self.same_declarations(symbol, property))
+            {
+                self.unreached_members.insert(
+                    access,
+                    ViewedMember {
+                        symbol: Some(property),
+                        ty: retype.then_some(member),
+                    },
+                );
+            }
+            return Some(UnreachedThis::Viewed(part.checker));
         }
         let found = candidates.iter().find_map(|part| {
             let property = self
@@ -851,6 +928,48 @@ impl<'l> Lowerer<'l, '_> {
         Some(UnreachedThis::Viewed(part.checker))
     }
 
+    /// Whether `target` (in parentheses) is a member of an unreached `this`
+    /// retyped at a generic part's constraints
+    /// ([`Self::check_unreached_write`]).
+    pub(super) fn is_unreached_retyped(&self, target: Node) -> bool {
+        let target = written_access(self.ast, target);
+        self.unreached_members
+            .get(&target)
+            .is_some_and(|member| member.ty.is_some())
+    }
+
+    /// Refuses the write of a value of the checker's type `written` to
+    /// `target` (in parentheses), a pattern's or a loop head's target that
+    /// [`Self::unreached_receiver_view`] views as a generic part's member
+    /// at the type parameters' constraints (TypeScript's `any` of the
+    /// part's `any` arguments, I-475), where the value is no value of the
+    /// member's type there, which the tree writes it at: TypeScript's
+    /// `any` is row `any-ban`'s (I-287, PRF-002). Any other write is left
+    /// to its route.
+    pub(super) fn check_unreached_write(
+        &mut self,
+        target: Node,
+        written: crate::prelude::TypeId,
+    ) -> Step<()> {
+        let target = written_access(self.ast, target);
+        // (Only a pattern's or a loop head's target is retyped, which its
+        // callers write.)
+        let Some(ViewedMember {
+            ty: Some(member), ..
+        }) = self.unreached_members.get(&target).copied()
+        else {
+            return Ok(());
+        };
+        if self.checker.is_type_assignable_to_exported(written, member) {
+            return Ok(());
+        }
+        let text = self.source_text(target);
+        let construct = format!(
+            "the member `{text}` of `this` narrowed to a generic class in a branch no value reaches, which TypeScript types by `any` type arguments, written a value its type at the type parameters' constraints does not take"
+        );
+        Err(self.refuse(target, &construct))
+    }
+
     /// Whether the access `access` of an unreached `this` reads the
     /// instance's member as TypeScript does, the instance's checker type
     /// being `instance`: called, where the signature the call resolved to is
@@ -890,6 +1009,23 @@ impl<'l> Lowerer<'l, '_> {
         names: &[String],
         access_ty: crate::prelude::TypeId,
     ) -> Option<UnreachedThis> {
+        // A pattern's or a loop head's target (I-475): the first candidate
+        // that declares each name writable at a type TypeScript's type of
+        // the access is assignable to, written by the key on its view.
+        let ast = self.ast;
+        if is_pattern_target(ast, self.out_of_parentheses_and_assertions(access)) {
+            let part = candidates
+                .iter()
+                .copied()
+                .filter(|part| !part.at_constraints)
+                .find(|part| {
+                    names.iter().all(|name| {
+                        self.writable_member(part.checker, name, Some(access_ty))
+                            .is_some()
+                    })
+                })?;
+            return Some(UnreachedThis::Viewed(part.checker));
+        }
         let (part, members) = candidates
             .iter()
             .copied()
@@ -1001,8 +1137,67 @@ impl<'l> Lowerer<'l, '_> {
     /// back end tests it (as a written cast's, `casts`' `untested_part`),
     /// none of a type with a part it does not test (a class's, a function's,
     /// an erased form's, row `cast-targets`). A statement's value (`place`
-    /// none) is the view itself.
+    /// none) is the view itself. The left operand of each comma whose value
+    /// holds `this` on the way to the use runs before it, as JavaScript runs
+    /// it (`(f(), this).t`, I-474): `EffectThen` of each, outermost first,
+    /// a level each.
     pub(super) fn lower_unreached_checked(
+        &mut self,
+        node: Node,
+        this: Node,
+        part: crate::prelude::TypeId,
+        place: Option<crate::prelude::TypeId>,
+    ) -> Step<(TypedExprKind, Type)> {
+        let commas = commas_before(self.ast, this, node);
+        self.lower_checked_after(&commas, node, this, (part, place))
+    }
+
+    /// [`Self::lower_unreached_checked`] after the left operands of
+    /// `commas`, outermost first, each a level below the last (a recursion
+    /// [`Self::enter`] bounds).
+    fn lower_checked_after(
+        &mut self,
+        commas: &[Node],
+        node: Node,
+        this: Node,
+        (part, place): (crate::prelude::TypeId, Option<crate::prelude::TypeId>),
+    ) -> Step<(TypedExprKind, Type)> {
+        let Some((comma, inner)) = commas.split_first() else {
+            return self.lower_checked_view(node, this, part, place);
+        };
+        let comma = *comma;
+        let span = self.span(comma.right(self.ast))?;
+        self.enter(comma)?;
+        let built = self.lower_checked_effect(comma, inner, node, this, (part, place), span);
+        self.leave();
+        built
+    }
+
+    /// The `EffectThen` of the comma `comma`'s left operand and the checked
+    /// use after `inner`'s, at the current level.
+    fn lower_checked_effect(
+        &mut self,
+        comma: Node,
+        inner: &[Node],
+        node: Node,
+        this: Node,
+        use_of: (crate::prelude::TypeId, Option<crate::prelude::TypeId>),
+        span: submilli_front_end::Span,
+    ) -> Step<(TypedExprKind, Type)> {
+        let effect = super::statements::sibling(self.lower_expression(comma.left(self.ast)))?;
+        let (kind, ty) = self.lower_checked_after(inner, node, this, use_of)?;
+        // (A left operand refused: the use lowered for its own diagnostics,
+        // nothing pushed of it.)
+        let Some((effect, _)) = effect else {
+            return Err(Stop::Refused);
+        };
+        let result = self.push_expr(kind, span, ty.clone())?;
+        Ok((TypedExprKind::EffectThen { effect, result }, ty))
+    }
+
+    /// [`Self::lower_unreached_checked`] past the commas: the cast of the
+    /// view, or the view itself.
+    fn lower_checked_view(
         &mut self,
         node: Node,
         this: Node,
@@ -1067,17 +1262,20 @@ impl<'l> Lowerer<'l, '_> {
     /// target to the write (`this.a = 5`, `this.k.length = 0`, `++`, `--`,
     /// `delete`, a logical assignment); then, of a value, a statement's
     /// (the view itself), or the type of its place (`generic_conversions`'
-    /// `slot_type`), or TypeScript's type of it, where the tree has the
-    /// type, or `unknown` where its place takes any value (a condition, a
-    /// template's substitution); else, where it is the operand its parent
-    /// reads first (a binary operator's left, a unary operator's, a
-    /// condition's), the parent's. The use is read off the first part of a
+    /// `slot_type`; of a literal's part whose slot the tree has no type of,
+    /// none), or TypeScript's type of it (TypeScript's `this & Other & …`
+    /// too, I-473, I-476), where the tree has the type, or `unknown` where
+    /// its place takes any value (a condition, a template's substitution);
+    /// else, where it is the operand its parent reads first (a binary
+    /// operator's left, a unary operator's, a condition's), the parent's. A
+    /// comma's value is of the comma's place, the comma kept, its left
+    /// operand run first (I-474). The use is read off the first part of a
     /// class its class neither is nor extends nor is extended by (`this
     /// instanceof Other` gives one). `None` where none is so (a value of no
-    /// place whose type holds `any`, a pattern's value of an intersection
-    /// of classes or of a computed name, a target of a destructuring
-    /// assignment or of a loop's head: refused, [`Self::refuse_unreached`]).
-    /// The walk goes up the ancestors once.
+    /// place whose type holds `any`; a comma read through or read first; a
+    /// target of a destructuring assignment or of a loop's head that
+    /// [`Self::unreached_view`] views as no part: refused,
+    /// [`Self::refuse_unreached`]). The walk goes up the ancestors once.
     fn unreached_use(
         &mut self,
         node: Node,
@@ -1085,13 +1283,6 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Option<(Vec<Node>, UnreachedThis)> {
         let ast = self.ast;
         let part = self.unrelated_part(found.instance, &found.parts)?;
-        // (A pattern of a computed name holds the value at TypeScript's
-        // type, which its keyed read views as no part: refused, I-473.)
-        if let Some(pattern) = self.pattern_of_value(node)
-            && self.pattern_names(pattern).is_none()
-        {
-            return None;
-        }
         let mut used = node;
         loop {
             let outer = wrapped(ast, used);
@@ -1101,7 +1292,8 @@ impl<'l> Lowerer<'l, '_> {
                 continue;
             }
             // (A target of a destructuring assignment or of a loop's head,
-            // which its write route lowers part by part: refused, I-475.)
+            // which its write route lowers part by part, and which
+            // `unreached_view` viewed as no part: refused, I-475.)
             if crate::ast::is_assignment_target(ast, outer) {
                 return None;
             }
@@ -1129,6 +1321,20 @@ impl<'l> Lowerer<'l, '_> {
             // (An operand read first whose slot is its operator's own type,
             // `this.a && flag` of `any`, goes up to the operator, below.)
             let slot_lowers = slot.map(|slot| matches!(self.lower_type(slot), Ok(Some(_))));
+            // (`this` as a literal's element or property, whose slot is only
+            // its contextual type, an array pattern's implied `{ k: any }`:
+            // at its own type, of which TypeScript types the literal, I-473.
+            // An operator's use, `[this instanceof Y]`, keeps its own.)
+            let literal_part = used == node
+                && matches!(
+                    parent.kind(ast),
+                    SyntaxKind::ArrayLiteralExpression | SyntaxKind::PropertyAssignment
+                );
+            let (slot, slot_lowers) = if slot_lowers == Some(false) && literal_part {
+                (None, None)
+            } else {
+                (slot, slot_lowers)
+            };
             if slot_lowers == Some(false)
                 && !takes_any_value(ast, parent, outer)
                 && !is_read_first(ast, parent, outer)
@@ -1136,12 +1342,16 @@ impl<'l> Lowerer<'l, '_> {
                 return None;
             }
             for ty in [slot, own_type].into_iter().flatten() {
-                // (No value of TypeScript's `this & Other`, which the tree
-                // types as the class's instance refined by the parts and no
-                // route reads as a part's (a pattern of it, held in a local
-                // or an array, I-476; a pattern of a name of a part of no
-                // class, I-473).)
-                let fits = !self.holds_class_this(ty) && matches!(self.lower_type(ty), Ok(Some(_)));
+                // (A value of TypeScript's `this & Other & …` too, which the
+                // tree types as the intersection of the class's instance and
+                // the parts, whose members a pattern reads through the part
+                // that declares each, `dispatch`, I-476.)
+                // (Not of one TypeScript reduces to `never` at its accesses,
+                // two parts' literal discriminants or a private member beside
+                // a public one, which no part's view reads by a key: refused,
+                // as at the base, I-522.)
+                let fits = !self.is_never_reduced_class_this(ty)
+                    && matches!(self.lower_type(ty), Ok(Some(_)));
                 // (An operand its parent reads first whose parent's own
                 // type the tree has none of, `this.get() ?? 0` of `any`:
                 // the parent's use.)
@@ -1163,15 +1373,117 @@ impl<'l> Lowerer<'l, '_> {
         }
     }
 
-    /// Whether the checker's type `ty` is an intersection that holds a
-    /// class's `this` type (TypeScript's type of a narrowed `this`, `this &
-    /// Other`), or an array of one.
-    pub(super) fn holds_class_this(&mut self, ty: crate::prelude::TypeId) -> bool {
-        let ty = if self.checker.is_array_type(ty) {
-            self.checker.get_element_type_of_array_type(ty)
-        } else {
-            ty
+    /// The member of the intersection `ty` that holds a class's `this` type
+    /// (TypeScript's type of a narrowed `this` held, `this & Other &
+    /// Third`) that declares `name`, first in the checker's order: the
+    /// class's `this` (the class's instance in the tree) for its own
+    /// member, else a part; one that declares it as a property (a field or
+    /// an accessor) at a type TypeScript's type of the read holds (`k:
+    /// number` before an optional `k?: number`), which the read is typed
+    /// by, before one that declares it as a method, which is no field to
+    /// read by name ([`ClassThisPart`]); where no part declares it at such
+    /// a type (`a: number` beside `a: string`, TypeScript's `never`), the
+    /// first that declares it as a property, as a held `this & Other`'s
+    /// one part is read (I-522). `dispatch` reads a held value's member
+    /// through its view as that part, which the tree's intersection holds
+    /// (I-476). `None` for any other type
+    /// ([`Self::holds_unreached_class_this`]).
+    pub(super) fn class_this_part(
+        &mut self,
+        ty: crate::prelude::TypeId,
+        name: &str,
+        write: bool,
+    ) -> Option<ClassThisPart> {
+        if !self.holds_unreached_class_this(ty) {
+            return None;
+        }
+        let crate::prelude::TypeData::Intersection(intersection) = &self.checker.ty(ty).data else {
+            return None;
         };
+        let members = intersection.union_or_intersection.types.to_vec();
+        // (TypeScript's type of the read, the intersection of the parts'.)
+        let read = self.checker.get_type_of_property_of_type_exported(ty, name);
+        let mut method = None;
+        let mut first = None;
+        for member in members {
+            let apparent = self.checker.get_apparent_type_exported(member);
+            let property = self.checker.get_property_of_type_exported(apparent, name);
+            if property.is_nil() {
+                continue;
+            }
+            if self
+                .checker
+                .sym(property)
+                .flags
+                .intersects(crate::prelude::SymbolFlags::METHOD)
+            {
+                method = method.or(Some(ClassThisPart::Method(member)));
+                continue;
+            }
+            // (A write: a part that declares it writable at a type
+            // TypeScript's takes, `writable_member`.)
+            if write {
+                if !read.is_nil() && self.writable_member(apparent, name, Some(read)).is_some() {
+                    return Some(ClassThisPart::Property(member));
+                }
+                continue;
+            }
+            let own = self
+                .checker
+                .get_type_of_property_of_type_exported(apparent, name);
+            if !read.is_nil()
+                && (own == read || self.checker.is_type_assignable_to_exported(own, read))
+            {
+                return Some(ClassThisPart::Property(member));
+            }
+            first = first.or(Some(ClassThisPart::Property(member)));
+        }
+        first.or(method)
+    }
+
+    /// The property `name` of the checker's type `part` and its write type
+    /// (a setter's) where `part` declares it writable (not readonly) at a
+    /// type the checker's type `written` is assignable to; any writable one
+    /// where `written` is `None` (TypeScript's `any`, a part at its
+    /// constraints): the one criterion of a write through a part (I-475,
+    /// I-476).
+    fn writable_member(
+        &mut self,
+        part: crate::prelude::TypeId,
+        name: &str,
+        written: Option<crate::prelude::TypeId>,
+    ) -> Option<(crate::prelude::SymbolId, crate::prelude::TypeId)> {
+        let property = self.checker.get_property_of_type_exported(part, name);
+        if property.is_nil() || self.checker.is_readonly_symbol_exported(property) {
+            return None;
+        }
+        let member = self.checker.get_write_type_of_symbol(property);
+        written
+            .is_none_or(|written| self.checker.is_type_assignable_to_exported(written, member))
+            .then_some((property, member))
+    }
+
+    /// Whether the checker's type `ty` is TypeScript's type of a `this`
+    /// narrowed in a branch no value reaches held
+    /// ([`Self::holds_unreached_class_this`]) that the checker reduces to
+    /// `never` (`getReducedType`: two parts' literal discriminants, a
+    /// private member beside a public one).
+    fn is_never_reduced_class_this(&mut self, ty: crate::prelude::TypeId) -> bool {
+        if !self.holds_unreached_class_this(ty) {
+            return false;
+        }
+        let reduced = self.checker.get_reduced_type_exported(ty);
+        self.checker
+            .ty(reduced)
+            .flags
+            .intersects(crate::prelude::TypeFlags::NEVER)
+    }
+
+    /// Whether the checker's type `ty` is an intersection that holds a
+    /// class's `this` type (`this & D` of a narrowed `this` held, `this &
+    /// J`, `this & Other`), whose members the tree reads off the class's
+    /// instance or its parts.
+    pub(super) fn holds_class_this_type(&self, ty: crate::prelude::TypeId) -> bool {
         match &self.checker.ty(ty).data {
             crate::prelude::TypeData::Intersection(intersection) => intersection
                 .union_or_intersection
@@ -1182,13 +1494,17 @@ impl<'l> Lowerer<'l, '_> {
         }
     }
 
-    /// Whether the checker's type `ty` is TypeScript's `this & Other & …`
-    /// of a `this` narrowed to one class (beside parts of no class, an `in`
-    /// test's): an intersection that holds a class's `this` type and the
-    /// instance of one class but its own. (A `this` narrowed to two classes
-    /// is refused as a value, `UnreachedThis::Refused`, D-545.)
+    /// Whether the checker's type `ty` is a held `this` narrowed to one
+    /// class it may be an instance of (`this & D` of a subclass's
+    /// `instanceof`, beside another part: an `in` test's, an interface's,
+    /// `this & D & J`): an intersection that holds a class's `this` type and
+    /// the instance of one class, and is no unreached `this`'s
+    /// ([`Self::holds_unreached_class_this`], read through its parts). Its
+    /// member read through the base constraint of its `this`, which the
+    /// tree holds no type parameter for, is refused
+    /// ([`Self::refuse_held_class_this`]).
     pub(super) fn holds_one_class_this(&mut self, ty: crate::prelude::TypeId) -> bool {
-        if !self.holds_class_this(ty) {
+        if !self.holds_class_this_type(ty) || self.holds_unreached_class_this(ty) {
             return false;
         }
         let crate::prelude::TypeData::Intersection(intersection) = &self.checker.ty(ty).data else {
@@ -1215,19 +1531,47 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The STC0025 error at `node`, a member read off a held value of the
-    /// checker's type `held`, TypeScript's `this & Other & …` of a `this`
-    /// narrowed to a class and beside another guard (an `in` test's
-    /// part), through the base constraint of its `this`, which the tree
-    /// holds as the class's instance (I-476, owner INT-097).
+    /// checker's type `held` ([`Self::holds_one_class_this`]), through the
+    /// base constraint of its `this`, which the tree holds as the class's
+    /// instance (I-476's, the base's; owner INT-102).
     pub(super) fn refuse_held_class_this(
         &mut self,
         node: Node,
         held: crate::prelude::TypeId,
-    ) -> super::script::Stop {
+    ) -> Stop {
         let text = self.type_text(held);
         let construct = format!("a member of a narrowed `this` held at the type `{text}`");
-        let note = "TypeScript types a narrowed `this` held in a local, an element or a call's result as the intersection of the class's `this` and the classes and parts it is narrowed to; the lowering reads its members through the class it is narrowed to only where no other part is beside it (I-476, owner INT-097); read the member off `this` itself".to_string();
+        let note = "TypeScript types a narrowed `this` held in a local, an element or a call's result as the intersection of the class's `this` and the classes and parts it is narrowed to; the lowering reads its members through the class it is narrowed to only where no other part is beside it (I-523, owner INT-102); read the member off `this` itself".to_string();
         self.refuse_with_note(node, &construct, note)
+    }
+
+    /// Whether the checker's type `ty` is TypeScript's type of a `this`
+    /// narrowed in a branch no value reaches, held
+    /// ([`ThisNarrowing::Unreached`]): an intersection that holds a class's
+    /// `this` type and the instance of a class that class neither is nor
+    /// extends nor is extended by (`this & Other`, `this & Other & Third`,
+    /// `this & Other & Record<"z", unknown>`); not a value of `this & J` of
+    /// an interface `J` (a generic call's result, a guard that tells the
+    /// truth), which an instance of the class may be.
+    pub(super) fn holds_unreached_class_this(&mut self, ty: crate::prelude::TypeId) -> bool {
+        let crate::prelude::TypeData::Intersection(intersection) = &self.checker.ty(ty).data else {
+            return false;
+        };
+        let members = intersection.union_or_intersection.types.to_vec();
+        let Some(own) = members
+            .iter()
+            .find_map(|member| self.class_this_types.get(member).copied())
+            .and_then(|declared| self.instance_class_entry(declared))
+        else {
+            return false;
+        };
+        members.into_iter().any(|member| {
+            self.instance_class_entry(member).is_some_and(|entry| {
+                matches!(entry.kind, TypeKind::Class { .. })
+                    && !self.entry_extends(entry, own)
+                    && !self.entry_extends(own, entry)
+            })
+        })
     }
 
     /// Whether TypeScript's type of the expression `node` is one the tree
@@ -1253,7 +1597,9 @@ impl<'l> Lowerer<'l, '_> {
                 comma = Some(parent);
             } else if !matches!(
                 parent.kind(ast),
-                SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression
+                SyntaxKind::ParenthesizedExpression
+                    | SyntaxKind::SatisfiesExpression
+                    | SyntaxKind::NonNullExpression
             ) {
                 return comma;
             }
@@ -1474,9 +1820,9 @@ impl<'l> Lowerer<'l, '_> {
     /// ([`Self::unreached_use`]): a member's receiver, a pattern's value,
     /// or a value, of a use TypeScript types `any` (a generic part's, row
     /// `any-ban`'s, PRF-002, I-287), of a value of TypeScript's `this &
-    /// Other` (I-476, a comma's of two parts too), of a target of a
-    /// pattern or a loop head (I-475), or of a pattern of a computed name
-    /// or of a part of no class (I-473); covered by an error at the use,
+    /// Other & …` the checker reduces to `never` (D-597), or of a target
+    /// of a pattern or a loop head no candidate declares writable at
+    /// TypeScript's type (I-475, I-522); covered by an error at the use,
     /// at its operator or in its pattern.
     fn refuse_unreached(&mut self, node: Node) -> Stop {
         let ast = self.ast;
@@ -1510,6 +1856,13 @@ impl<'l> Lowerer<'l, '_> {
                     "the member `{text}` of `this` narrowed in a branch no value reaches, by a key that names no one member"
                 ),
             };
+            // (A pattern's or a loop head's target that no class of the
+            // candidates declares writable, a part of no class's member:
+            // with its owner, I-522.)
+            if is_pattern_target(ast, self.out_of_parentheses_and_assertions(access)) {
+                let note = "TypeScript writes the member of a narrowed `this` through the intersection of its class and the parts it is narrowed to; the lowering writes it through a class that declares it writable at TypeScript's type, which none here does (a branch no value reaches; I-522, owner INT-102); write the member with `=` instead".to_string();
+                return self.refuse_with_note(access, &construct, note);
+            }
             return self.refuse(access, &construct);
         }
         // (A use the checker reports an error at, or at the operator whose
@@ -1971,7 +2324,7 @@ impl<'l> Lowerer<'l, '_> {
     /// outermost: the expression a member access takes as its receiver (a
     /// `satisfies` is its operand, `expressions`' `transparent_operand`,
     /// I-450).
-    fn out_of_parentheses_and_assertions(&self, node: Node) -> Node {
+    pub(super) fn out_of_parentheses_and_assertions(&self, node: Node) -> Node {
         let ast = self.ast;
         let mut receiver = node;
         while matches!(
@@ -2358,10 +2711,63 @@ fn this_parameter_note() -> String {
 /// is.
 fn wrapped(ast: &crate::prelude::Ast, node: Node) -> Node {
     let mut outer = node;
-    while is_wrapper(ast, outer.parent(ast)) {
+    while wraps(ast, outer.parent(ast), outer) {
         outer = outer.parent(ast);
     }
     outer
+}
+
+/// Whether the expression `node` (out of its wrappers) is a target that a
+/// write route lowers part by part: of a destructuring assignment's
+/// pattern (with a default too, `[this.a = 5] = []`, whose element is an
+/// assignment), or of a `for…in` or `for…of` head; not an assignment's
+/// left operand nor the operand of `++`, `--` or `delete` ([`is_written`]).
+fn is_pattern_target(ast: &crate::prelude::Ast, node: Node) -> bool {
+    let parent = node.parent(ast);
+    let defaulted = parent.kind(ast) == SyntaxKind::BinaryExpression
+        && parent.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+        && parent.left(ast) == node
+        && crate::ast::is_assignment_target(ast, parent);
+    defaulted || (crate::ast::is_assignment_target(ast, node) && !is_written(ast, node))
+}
+
+/// The member access a write's target `node` writes: out of its
+/// parentheses and `!` (`(this.a)!`).
+fn written_access(ast: &crate::prelude::Ast, node: Node) -> Node {
+    let mut at = node;
+    while matches!(
+        at.kind(ast),
+        SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
+    ) {
+        at = at.expression(ast);
+    }
+    at
+}
+
+/// The commas between the expression `this` and its ancestor `node` whose
+/// right operand holds `this` (whose left operand runs before it),
+/// outermost first; none where `node` is no ancestor of `this` (a
+/// pattern's element whose checked read views the `this` its value holds,
+/// `patterns`' `unreached_checked_read`: the value, commas and all, is
+/// held before it). The walk goes up the ancestors once.
+fn commas_before(ast: &crate::prelude::Ast, this: Node, node: Node) -> Vec<Node> {
+    let mut commas = Vec::new();
+    let mut at = this;
+    while at != node {
+        if at.kind(ast) == SyntaxKind::SourceFile {
+            return Vec::new();
+        }
+        let parent = at.parent(ast);
+        if parent.kind(ast) == SyntaxKind::BinaryExpression
+            && parent.operator_token(ast).kind(ast) == SyntaxKind::CommaToken
+            && parent.right(ast) == at
+        {
+            commas.push(parent);
+        }
+        at = parent;
+    }
+    commas.reverse();
+    commas
 }
 
 /// The expression `node` and the wrappers around it up to `outer`
@@ -2369,23 +2775,30 @@ fn wrapped(ast: &crate::prelude::Ast, node: Node) -> Node {
 fn wrapped_nodes(ast: &crate::prelude::Ast, node: Node, outer: Node) -> Vec<Node> {
     let mut nodes = vec![node];
     let mut at = node;
-    while at != outer && is_wrapper(ast, at.parent(ast)) {
+    while at != outer && wraps(ast, at.parent(ast), at) {
         at = at.parent(ast);
         nodes.push(at);
     }
     nodes
 }
 
-/// Whether `node` is a wrapper that holds its operand's value.
-fn is_wrapper(ast: &crate::prelude::Ast, node: Node) -> bool {
-    matches!(
-        node.kind(ast),
+/// Whether `node` is a wrapper whose value is its operand `operand`'s: a
+/// parenthesized expression, `!`, `satisfies`, an assertion, or a comma
+/// whose right operand it is (whose left operand runs before it, I-474,
+/// which [`Lowerer::lower_unreached_checked`] keeps).
+fn wraps(ast: &crate::prelude::Ast, node: Node, operand: Node) -> bool {
+    match node.kind(ast) {
         SyntaxKind::ParenthesizedExpression
-            | SyntaxKind::NonNullExpression
-            | SyntaxKind::SatisfiesExpression
-            | SyntaxKind::AsExpression
-            | SyntaxKind::TypeAssertionExpression
-    )
+        | SyntaxKind::NonNullExpression
+        | SyntaxKind::SatisfiesExpression
+        | SyntaxKind::AsExpression
+        | SyntaxKind::TypeAssertionExpression => true,
+        SyntaxKind::BinaryExpression => {
+            node.operator_token(ast).kind(ast) == SyntaxKind::CommaToken
+                && node.right(ast) == operand
+        }
+        _ => false,
+    }
 }
 
 /// Whether the expression `node` (out of its wrappers) is read through by

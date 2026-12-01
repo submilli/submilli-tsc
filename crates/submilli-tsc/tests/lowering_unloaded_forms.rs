@@ -577,63 +577,21 @@ fn a_pattern_of_a_held_this_narrowed_to_one_class_reads_its_members() {
 }
 
 #[test]
-fn a_member_of_a_held_this_beside_another_part_is_refused_with_its_owner() {
+fn a_member_of_a_held_this_beside_another_part_reads_through_its_part() {
     // Beside an `in` guard's part, the value's members are read through
-    // the base constraint of its `this`, which the tree holds no type
-    // parameter for: refused, owner INT-097 (I-476).
-    // (Of a class of no method typed by its `this`: one that has one reads
-    // `t` in two ways, `refuse_unread`'s, below.)
-    let source = narrowed(
-        "this instanceof Other && \"z\" in this",
-        "const u = this;\n      const { t } = u;\n      return t;",
-    )
-    .replace("  self(): this | undefined {\n    return this;\n  }\n", "");
-    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-    assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
-    assert_eq!(
-        diagnostics[0].message,
-        not_lowered(
-            "a member of a narrowed `this` held at the type `this & Other & Record<\"z\", unknown>`"
-        ),
-        "{source}"
-    );
-    assert!(
-        diagnostics[0].notes[0].1.contains("I-476, owner INT-097"),
-        "{diagnostics:#?}"
-    );
-    // Of a class that has a method typed by its `this`, held or an array's
-    // element (a `for…of` head): the pattern's read of a value of that
-    // type, refused as at the base's other parts.
+    // the part of TypeScript's `this & Other & Record<"z", unknown>` that
+    // declares each, which the tree's intersection holds (refused with
+    // owner INT-097 at the base; I-476), held or an array's element (a
+    // `for…of` head), of a class of a method typed by its `this` or not.
     for body in [
         "const u = this;\n      const { t } = u;\n      return t;",
         "for (const { t } of [this]) {\n        return t;\n      }\n      return 1;",
-    ] {
-        let source = narrowed("this instanceof Other && \"z\" in this", body);
-        assert_eq!(
-            located(&source),
-            [(
-                "t".to_string(),
-                not_lowered(
-                    "the read of `t` in a pattern, of a value of the type `this & Other & Record<\"z\", unknown>`"
-                )
-            )],
-            "{source}"
-        );
-        // (With its owner, round 2.)
-        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-        assert!(
-            diagnostics[0].notes[0].1.contains("I-476, owner INT-097"),
-            "{diagnostics:#?}"
-        );
-    }
-    // Its own property beside the part, the `in` guard's name, and a
-    // member read off `this` itself or off the held value by name, lower.
-    for body in [
         "const u = this;\n      const { z } = u;\n      return z;",
         "const { t } = this;\n      return t;",
         "const u = this;\n      return u.t;",
     ] {
         let source = narrowed("this instanceof Other && \"z\" in this", body);
         lowered(&source);
+        lowered(&source.replace("  self(): this | undefined {\n    return this;\n  }\n", ""));
     }
 }

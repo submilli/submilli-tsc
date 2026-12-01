@@ -377,22 +377,19 @@ fn a_value_of_several_parts_is_the_instance_where_any_object_or_the_cast_takes_i
         "{uses:?}"
     );
     // A value of TypeScript's `this & Other & Third` with no place, held in
-    // a local (`satisfies` or not), which the tree would type as the
-    // classes' intersection that no pattern of it reads (round 2):
-    // refused, as at the base (I-476).
+    // a local (`satisfies` or not), or an array's element: checked at that
+    // type, which the tree writes as the classes' intersection, whose
+    // members a pattern reads through the part that declares each (refused
+    // at the base, round 2; I-476, INT-097).
     for body in [
         "const u = this;\n        return u.t + u.c;",
         "const u = this satisfies Other;\n        return u;",
-        "for (const { a } of [this]) {\n          return a;\n        }\n        return 1;",
+        "for (const { x } of [this]) {\n          return x;\n        }\n        return 1;",
     ] {
-        let found = located(&twice(body));
-        assert_eq!(found.len(), 1, "{body}: {found:#?}");
-        assert_eq!(
-            found[0].1,
-            not_lowered(
-                "`this` narrowed in a branch no value reaches, read as a value where no one class it may be an instance of is taken"
-            ),
-            "{body}"
+        let uses = checked_uses(&lowered(&twice(body)));
+        assert!(
+            matches!(uses.as_slice(), [(viewed, Type::Intersection(_), false)] if viewed == "Other"),
+            "{body}: {uses:?}"
         );
     }
 }
@@ -431,16 +428,15 @@ fn a_place_only_the_intersection_fits_is_the_part_checked_as_the_place() {
     let uses = checked_uses(&lowered(&source));
     assert_eq!(uses.len(), 1);
     assert!(!uses[0].2, "{uses:?}");
-    // A place the tree has no type of (an array pattern's implied element
-    // `{ k: any; j: any }`): refused by the value's construct.
-    assert_eq!(
-        located(&once("const [{ k, j }] = [this];\n      return k + j;")),
-        [(
-            "this".to_string(),
-            not_lowered(
-                "`this` narrowed in a branch no value reaches, read as a value where no one class it may be an instance of is taken"
-            )
-        )]
+    // `this` as an array's element whose place is only the array pattern's
+    // implied element `{ k: any; j: any }`: at its own type, TypeScript's
+    // `this & Other`, which the array holds (refused at the base, I-473).
+    let uses = checked_uses(&lowered(&once(
+        "const [{ k, j }] = [this];\n      return k + j;",
+    )));
+    assert!(
+        matches!(uses.as_slice(), [(viewed, Type::Refined { .. }, false)] if viewed == "Other"),
+        "{uses:?}"
     );
     // A place of a class's instance no candidate is (I-471): the cast to
     // the class, unchecked.
@@ -886,17 +882,13 @@ fn a_comma_whose_value_is_an_unreached_this_is_its_view() {
         field_reads(&typed_ast, "k"),
         [("Other".into(), Type::Number)]
     );
-    // Of two parts, the comma's `this` a value of TypeScript's `this &
-    // Other & Third`, of no place: refused (I-476, round 2).
-    let source = twice("return (both({ a: 1, c: 2 }), this).t;");
+    // Of two parts, the comma's `this` the receiver of `t`, which `Third`
+    // alone declares: viewed as `Third` through the comma (refused at the
+    // base, I-474, I-476).
+    let typed_ast = lowered(&twice("return (both({ a: 1, c: 2 }), this).t;"));
     assert_eq!(
-        located(&source),
-        [(
-            "this".to_string(),
-            not_lowered(
-                "`this` narrowed in a branch no value reaches, read as a value where no one class it may be an instance of is taken"
-            )
-        )]
+        field_reads(&typed_ast, "t"),
+        [("Third".into(), Type::Number)]
     );
 }
 
@@ -1008,39 +1000,29 @@ fn a_logical_assignment_and_a_logical_operand_are_checked_whole() {
 }
 
 #[test]
-fn a_member_target_of_a_pattern_or_a_loop_head_is_refused() {
+fn a_member_target_of_a_pattern_or_a_loop_head_writes_its_part() {
     // (Round 1, I-475.) A member of an unreached `this` as a target of a
     // destructuring assignment or of a `for…of` head, which its write route
-    // lowers part by part: refused as at the base, no internal failure.
-    let member = not_lowered(
-        "the member `this.a` of `this` narrowed in a branch no value reaches, which neither its class nor one class it is narrowed to has at the access's type",
-    );
+    // lowers part by part: written through the part that declares it at a
+    // type TypeScript's type of the access, `never`, is assignable to
+    // (refused at the base; INT-097).
     for body in [
         "[this.a] = [1 as never];\n        return 1;",
         "({ p: this.a } = { p: 1 as never });\n        return 1;",
         "for (this.a of [] as never[]) {\n          return 1;\n        }\n        return 2;",
     ] {
-        let found = located(&twice(body));
-        assert_eq!(found, [("this.a".to_string(), member.clone())], "{body}");
+        let typed_ast = lowered(&twice(body));
+        assert_eq!(this_narrowed_to(&typed_ast), ["Other", "Other"], "{body}");
     }
-    // A pattern of a name only a part of no class has (`"z" in this`, an
-    // interface's guard): refused as at the base (I-473), no internal
-    // failure.
-    let source = once("const { z, k } = this;\n      return k;")
-        .replace(
-            "if (this instanceof Other) {",
-            "if (this instanceof Other && \"q\" in this) {",
-        )
-        .replace("const { z, k }", "const { q, k }");
-    assert_eq!(
-        located(&source),
-        [(
-            "this".to_string(),
-            not_lowered(
-                "a pattern of `this` narrowed in a branch no value reaches, whose names no one class has"
-            )
-        )]
+    // A pattern of a name only a part of no class has (`"q" in this`):
+    // checked at TypeScript's `this & Other & Record<"q", unknown>`, each
+    // name read through the part that declares it (refused at the base,
+    // I-473).
+    let source = once("const { q, k } = this;\n      return k;").replace(
+        "if (this instanceof Other) {",
+        "if (this instanceof Other && \"q\" in this) {",
     );
+    assert_eq!(checked_uses(&lowered(&source)).len(), 1);
 }
 
 #[test]
