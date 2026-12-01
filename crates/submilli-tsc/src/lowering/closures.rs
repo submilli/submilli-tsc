@@ -463,9 +463,23 @@ impl Lowerer<'_, '_> {
         let parameters = node.parameters(ast);
         let count = parameters.len();
         let mut params = Vec::with_capacity(count);
+        // A part an error covers stops the header, but after the rest of
+        // it is asked for refusals of its own (`x = f(1)` beside a result
+        // of `symbol`, I-524): `covered`.
+        let mut covered = false;
         for (index, parameter) in parameters.iter().enumerate() {
             let last = index.saturating_add(1) == count;
-            params.push(self.lower_parameter_header(parameter, last)?);
+            match self.lower_parameter_header(parameter, last) {
+                Ok(header) => params.push(header),
+                Err(Stop::Covered) if crate::ast::is_this_parameter(ast, parameter) => {
+                    // (A `this` parameter's reads, which the covering walk does
+                    // not link to it, may make the result: it stops the header,
+                    // as at the base.)
+                    return Err(Stop::Covered);
+                }
+                Err(Stop::Covered) => covered = true,
+                Err(stop) => return Err(stop),
+            }
         }
         let signature = self.checker.get_signature_from_declaration(node);
         let result = self.checker.get_return_type_of_signature(signature);
@@ -474,7 +488,17 @@ impl Lowerer<'_, '_> {
         } else {
             present(node.type_(ast))
         };
-        let ret = self.lower_annotated_type_at(result, node, site)?;
+        let ret = match self.lower_annotated_type_at(result, node, site) {
+            Ok(ret) => ret,
+            Err(Stop::Covered) => {
+                covered = true;
+                Type::Error
+            }
+            Err(stop) => return Err(stop),
+        };
+        if covered {
+            return Err(Stop::Covered);
+        }
         // The function's own type, which its reads have: the checker's, a
         // function type of these parameters' slots (`parameters`) and this
         // result, with the predicate of a type guard or an assertion, and

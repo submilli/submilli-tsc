@@ -108,10 +108,16 @@ impl Lowerer<'_, '_> {
         // What the checker typed through its error recovery is a
         // placeholder, with nothing under it walked (INT-026).
         if reported_around || self.is_erroneous(node)? {
+            if !reported_around && let Some(stop) = self.refuse_rejected_cast_type(node)? {
+                return Err(stop);
+            }
             if matches!(higher_order, Some(FreeCall::Held)) {
                 return self.held_placeholder(node);
             }
             return self.unwalked_placeholder(node);
+        }
+        if let Some(stop) = self.refuse_silent_error_read(node)? {
+            return Err(stop);
         }
         let mark = self.kept_mark();
         let lowered = self.reach(|lowerer| {
@@ -711,7 +717,12 @@ impl Lowerer<'_, '_> {
         if !self.covering().has_errors() {
             return Ok(false);
         }
-        if self.is_error_typed(node) || self.is_reported_at(node)? {
+        // (Of the error type with no error of its root reported, under a
+        // suppression directive or an object rest target's, no error's:
+        // `covering`'s recovered expressions, I-524.)
+        if (self.is_error_typed(node) && self.covering().is_recovered(self.span(node)?))
+            || self.is_reported_at(node)?
+        {
             return Ok(true);
         }
         if matches!(
@@ -723,6 +734,63 @@ impl Lowerer<'_, '_> {
             return self.matched_no_signature(node);
         }
         Ok(false)
+    }
+
+    /// The refusal of the cast `node` for the type it writes, where the
+    /// pin rejects the cast for its conversion alone (TS2352 at it, no
+    /// other error) and the type has no lowering: the cast is of its
+    /// written type whatever the conversion is, which stays refused once
+    /// the conversion is fixed (`"a" as unknown as symbol`, I-524). `None`
+    /// for any other node, or a type that lowers (the cast a placeholder).
+    fn refuse_rejected_cast_type(&mut self, node: Node) -> Step<Option<Stop>> {
+        if !matches!(
+            node.kind(self.ast),
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+        ) {
+            return Ok(None);
+        }
+        let span = self.span(node)?;
+        if !self.covering().is_at(span)
+            || self.covering().is_other_than_conversion_at(span)
+            || self.is_error_typed(node)
+        {
+            return Ok(None);
+        }
+        let Some(ty) = self.expression_facts(node).map(|facts| facts.ty) else {
+            return Ok(None);
+        };
+        match self.lowers(ty) {
+            Ok(false) => Ok(Some(self.refuse_type(node, ty))),
+            Ok(true) => Ok(None),
+            // (A type past the contract's limits fails at the cast, as its
+            // lowering does.)
+            Err(limit) => Err(Stop::Failed(limit.into_failure(Some(span)))),
+        }
+    }
+
+    /// The refusal of the expression `node` that the checker typed with its
+    /// error type for no error reported (`covering`'s expressions of no
+    /// root: an object rest target's read, `({ ...v } = o)`, which
+    /// `getAssignedType` has no case for, or a member of one; one on a line
+    /// a suppression directive covers), in a program with errors:
+    /// TypeScript's `any`, refused as in a program of none (row
+    /// `any-ban`), where the error type is otherwise the contract's `Error`
+    /// (I-524). A name not found is refused as a reference, as in a program
+    /// of none. `None` for any other node.
+    fn refuse_silent_error_read(&mut self, node: Node) -> Step<Option<Stop>> {
+        if !self.covering().has_errors() || !self.is_error_typed(node) {
+            return Ok(None);
+        }
+        let unknown = node.kind(self.ast) == SyntaxKind::Identifier
+            && self
+                .expression_facts(node)
+                .and_then(|facts| facts.symbol)
+                .is_some_and(|symbol| symbol == self.checker.unknown_symbol);
+        if unknown || self.covering().is_recovered(self.span(node)?) {
+            return Ok(None);
+        }
+        let any = self.checker.any_type;
+        Ok(Some(self.refuse_type(node, any)))
     }
 
     /// Whether the checker typed `node` with its error type.
@@ -1337,7 +1405,7 @@ impl Lowerer<'_, '_> {
     /// `void x`: `undefined` after the operand (`EffectThen`, upstream's
     /// `infer_void`), of the checker's type of it.
     fn lower_void(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
-        let (effect, _) = self.lower_expression(node.expression(self.ast))?;
+        let (effect, _) = self.lower_dropped(node.expression(self.ast))?;
         let span = self.span(node)?;
         let ty = self.recorded_type(node)?;
         self.enter(node)?;
@@ -1356,13 +1424,58 @@ impl Lowerer<'_, '_> {
     /// TypeScript's of the comma (row `comma`, the operator's O-53: no
     /// contract row, CD-007).
     fn lower_comma(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        self.lower_comma_of(node, false)
+    }
+
+    /// [`Self::lower_comma`], its right operand's value dropped too where
+    /// `dropped` says (the comma's own value is: a statement's, `void`'s).
+    fn lower_comma_of(&mut self, node: Node, dropped: bool) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
-        let effect = super::statements::sibling(self.lower_expression(node.left(ast)))?;
-        let result = super::statements::sibling(self.lower_expression(node.right(ast)))?;
+        let effect = super::statements::sibling(self.lower_dropped(node.left(ast)))?;
+        let right = node.right(ast);
+        let result = super::statements::sibling(if dropped {
+            self.lower_dropped(right)
+        } else {
+            self.lower_expression(right)
+        })?;
         let (Some((effect, _)), Some((result, ty))) = (effect, result) else {
             return Err(super::script::Stop::Refused);
         };
         Ok((TypedExprKind::EffectThen { effect, result }, ty))
+    }
+
+    /// The expression `node`, whose value is dropped (a comma's left
+    /// operand, `void`'s operand, a statement's expression): a logical
+    /// assignment of an evolving variable in it, in parentheses or as a
+    /// comma's operand (`v ??= 1, v ??= 2;`, `void (v ??= 1)`), writes
+    /// the slot's value as its statement form does
+    /// (`lower_write_statement`, I-481, I-524), held at the slot's
+    /// `unknown`; any other is lowered as a value. Bounded as the walk: a comma nests as
+    /// the walk enters it.
+    pub(super) fn lower_dropped(&mut self, node: Node) -> Step<(ExprId, Type)> {
+        let ast = self.ast;
+        let inner = skip_parentheses(ast, node);
+        if inner.kind(ast) == SyntaxKind::BinaryExpression
+            && inner.operator_token(ast).kind(ast) == SyntaxKind::CommaToken
+        {
+            let span = self.span(inner)?;
+            self.enter(inner)?;
+            let lowered = self.lower_comma_of(inner, true);
+            self.leave();
+            let (kind, ty) = lowered?;
+            let id = self.push_expr(kind, span, ty.clone())?;
+            return Ok((id, ty));
+        }
+        let write = self
+            .name_write(inner)
+            .filter(|write| self.is_evolving_logical_write(*write));
+        let Some(write) = write else {
+            return self.lower_expression(node);
+        };
+        let span = self.span(inner)?;
+        let (kind, ty) = self.lower_dropped_write_sequence(write)?;
+        let id = self.push_expr(kind, span, ty.clone())?;
+        Ok((id, ty))
     }
 
     /// The decimal digits of the bigint literal `node`, from the literal

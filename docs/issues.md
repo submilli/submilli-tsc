@@ -7893,6 +7893,7 @@ said:
   construct's covered stop that searches what is under it for refusals of
   their own.
 - Owner: INT-105 (the part-wise covering, D-602, D-607; split from INT-103).
+- Done by INT-105 (D-617): a type refusal is covered only where no part of its own refused for itself (a `symbol`, a written `any`, a class's value, a type the lowering has no form for) is held by what is refused; a covered header asks the rest of itself and a function's body; the walk's marks take each form above (writing marks, predicate guards, a conditional's condition, rest targets, error types of no root, TS2352, the inferring arguments' holders, built-in methods read as values, dropped evolving writes). The object rest target's refusal is at its read (`v`), where the fixed program's is at `{ v }`. Tests: `lowering_part_wise_covering.rs`, parity `808_dropped_evolving_writes.ts`.
 
 ## I-525 — An error in a body inside a generic call's argument makes the call a placeholder, with a derived `any` refused beside it
 
@@ -7914,7 +7915,7 @@ said:
   placeholder's search and hid their refusals (D-608 (4)).
 - Fix: a checker query that tells a failed resolution (I-252's), or the
   covering walk's derived `any`s asked under a placeholder's search too.
-- Owner: INT-105 (the part-wise covering, D-607).
+- Owner: INT-106 (the roots outside the covering walk, D-607, D-616).
 
 ## I-526 — Uses written through a refused alias that the alias-root walk does not follow, or follows too far
 
@@ -7982,7 +7983,7 @@ said:
   operator's type asked of its instance with the alias's parts lowerable,
   and the walk's questions inside type declarations with no trace on
   their builds.
-- Owner: INT-105 (the precision of the roots, D-607, D-609 to D-614).
+- Owner: INT-106 (the precision of the roots, D-607, D-609 to D-614, D-616).
 
 ## I-527 — A generic `toString` member's test reads a union's members once per object type
 
@@ -8001,3 +8002,118 @@ said:
   charge the union's size.
 - Owner: HRD-002 (the lowering's work bounds, D-204, D-613).
 
+
+## I-528 — A composite of a shape the lowering refuses whatever its parts, beside an error in a part, is covered
+
+- Program (found by INT-105's corpus sweep, 2026-12-01): the pin's
+  `returnInfiniteIntersection.ts`, `function recursive() { let x = <T>(subkey:
+  T) => recursive(); return x as typeof x & { p }; }` (TS7008 at `p`).
+- TypeScript: TS7008 alone; fixed (`{ p: number }`), the function's type is
+  an intersection of a function type and an object of a member, which the
+  lowering refuses whatever its parts are (row `not-lowered`).
+- Ours: TS7008 alone: the error in the cast's type node makes the part the
+  result is (D-617's writing mark), and the intersection's shape is no part
+  of its own the walk asks (its members lower). The base reported the
+  refusal (the cast's type node was under a type of its own, its error
+  counted for nothing), at the price of the cascades D-617 removes.
+- Fix: ask a marked composite's shape apart from its parts (an
+  intersection of a callable and members, a tuple of a rest element, a
+  constructor type: `alias_roots`' "no lowering whatever their parts are"),
+  as a part of its own.
+- Owner: INT-106 (the precision of the roots, D-616, D-617).
+
+## I-529 — Covered stops that still hide the refusals of their own: a body after a covered parameter, a class method's header, a class's fields
+
+- Programs (found by INT-105's behavior review, round 1, 2026-12-01; the
+  base gives the same), each with `const f = (x) => x;` (TS7006):
+  `const g = (y = f(1)) => { const a = []; a.push(1); return 1; };`, the
+  same body as `function g(y = f(1)) {…}` and as a class method (the fixed
+  programs refuse `[]`); `class C { m(y = f(1)): symbol { return 1 as
+  unknown as symbol; } }` and `class C { a = f(1); m(): symbol { … } }`
+  (the fixed programs refuse `symbol`); `class C { a = f(1); s = 1 as
+  unknown as symbol; } const c = new C(); const r = [c];` (the fixed
+  program refuses `s = …;`).
+- TypeScript: TS7006 alone; the fixed programs refuse what is named.
+- Ours: TS7006 alone. D-617 (4) asks the rest of a function's or a
+  closure's header after a covered part, and a function's body after a
+  covered result; a covered parameter's default is lowered in the body's
+  prologue, where it stops the body again, and classes' members keep the
+  first stop.
+- Fix: a covered parameter's binding as a placeholder (its default's
+  covered value too), and the class lowering's members asked past a
+  covered one, as D-617 (4) does for functions.
+- Owner: INT-107 (D-618).
+
+## I-530 — Narrowing by a predicate of a type an error made, beyond `if`, `?:` and `&&`
+
+- Programs (found by INT-105's behavior review, round 1, 2026-12-01; the
+  base gives the same), each with `function isK(u: unknown): u is keyof
+  Nope` and `const u: unknown = 1;`: `if (isK(u) && u) { const o = [u]; }`,
+  `while (isK(u)) { const o = [u]; break; }`, `if (!isK(u)) {} else {
+  const o = [u]; }`, `if (!isK(u)) { throw 1; } const o = [u];`; a property
+  argument (`if (isK(o.p)) { const w = [o.p]; }` of an `o: { p: unknown }`,
+  INT-105's rust review, round 6).
+- TypeScript: TS2304 alone; fixed (`keyof { a: 1 }`), no refusal.
+- Ours: `[u]` refused as `(string | number | symbol)[]` beside TS2304:
+  D-617's guards take a call that is the whole condition of an `if`, a
+  conditional or an `&&`, in the branch it guards.
+- Fix: the checker's flow narrowing (`getTypeOfExpression`'s flow nodes)
+  asked of each narrowed read, its predicate's call found through it, in
+  one place.
+- Owner: INT-107 (D-618).
+
+## I-531 — A left-out function's shapes stay in the tree
+
+- Program (found by INT-105's rust review, round 1, 2026-12-01): `const f
+  = (x) => x; function g() { const o = { q: 1, r: "a" }; return f(1); }`:
+  the function is left out (its result is the error's), and the tree's
+  `shapes` hold `{ q: number; r: string }` from its body, lowered after the
+  covered result (D-617 (4)); at the base, a covered `[{ q: 1, r: "a"
+  }].map((o) => f(o))` keeps its shapes too (`discard_since` takes no
+  shape back).
+- TypeScript: n/a (the tree's side tables); the validator accepts it.
+- Fix: `kept_mark`/`discard_since` take the shapes collected since the
+  mark back.
+- Owner: INT-107 (D-618).
+
+## I-532 — Parts of their own the covering walk does not link
+
+- Programs (found by INT-105's behavior review, round 2, 2026-12-01; the
+  base gives the same), each with `const f = (x) => x;` (TS7006) and `S`
+  for `(1 as unknown as symbol)`: binding elements (`const { a } = { a: S,
+  b: f(1) }; const o = { a };`, `const [a, b] = [S, f(1)]`); an `as const`
+  operand (`const v = [f(1), S] as const; const o = { v };`); called
+  closures (`const v = (() => [f(1), S])(); const o = { v };`, `((y) =>
+  [y, S])(f(1))`); a generic call's argument (`id([f(1), S])` of an
+  `id<T>(x: T): T`); a cast to `any` of an erroneous operand (`const v =
+  f(1) as any; const o = { v };`); a body after a covered result outside a
+  top-level function (`const g = () => { const a = []; a.push(1); return
+  f(1); };`, a nested `function g`, an object literal's method); a
+  directive's line behind an operand's taint (`const v = f(1);` then `//
+  @ts-ignore` then `const w = v + nope2;`).
+- TypeScript: TS7006 alone; the fixed programs refuse the literal and its
+  use (`{ a }`, `{ v }`), the cast, `[]`, or the reference `nope2`.
+- Ours: TS7006 and the part's own refusal alone (or a parameter's `any`):
+  D-617's parts are a declaration's value, annotation and returns, and
+  their branches; a pattern's elements, a called closure's result, a
+  generic call's instance and a `const` assertion are none, and D-617 (4)
+  walks a top-level function's body alone.
+- Fix: parts through patterns (each element of the value's part at its
+  key), through a called closure's and a generic call's result, a `const`
+  assertion's operand, and the closures' bodies after a covered result.
+- Owner: INT-107 (D-619).
+
+## I-533 — A callback's parameter of a derived `any` refused beside the error
+
+- Programs (found by INT-105's behavior review, round 2, 2026-12-01; the
+  base gives the same): `const f = (x) => x; const a = [f(1)];
+  a.map((e) => 1);` and its kin (an element of `[f(1)]` given to a
+  callback): `e` refused for "the type `any`" beside TS7006.
+- TypeScript: TS7006 alone; fixed (`x: number`), no refusal.
+- Ours: the callback's parameter, contextually typed by the array's
+  element, is of the error's `any`, which no read of an error's taints:
+  the walk links no contextual type to the value that gives it.
+- Fix: a closure's contextual parameter typed from an argument's receiver
+  or the call's other arguments, tainted where they are (the derived `any`s
+  of I-525's area).
+- Owner: INT-106 (D-619).

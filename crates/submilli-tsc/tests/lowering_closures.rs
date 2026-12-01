@@ -1806,7 +1806,7 @@ fn a_nested_function_an_error_covers_is_searched_header_and_body() {
     // The parameter's type has the pin's error, which covers the
     // function; what the lowering would refuse in it is still reported.
     let found = messages(
-        "function main(): number { function f(a: { s: symbol; x: Missing }): number { class C {} return 1; } return 1; }",
+        "function main(): number { function f(a: { s: keyof Missing }): number { class C {} return 1; } return 1; }",
     );
     assert_eq!(found.len(), 2, "{found:#?}");
     assert!(found[0].contains("Missing"), "{found:#?}");
@@ -1986,7 +1986,7 @@ fn an_empty_statement_runs_nothing() {
     // One in a statement an error covers is no refusal either.
     assert_eq!(
         messages(
-            "function main(): number { function f(a: { s: symbol; x: Missing }): number { ; return 1; } return 1; }"
+            "function main(): number { function f(a: { s: keyof Missing }): number { ; return 1; } return 1; }"
         ),
         ["Cannot find name 'Missing'."]
     );
@@ -2396,7 +2396,7 @@ fn the_search_of_a_covered_functions_header_reports_what_the_walk_would_first() 
         ),
     ] {
         let source = format!(
-            "function main(): number {{ function f(a: {{ s: symbol; x: Missing }}): number {{ {body} return 1; }} return 0; }}"
+            "function main(): number {{ function f(a: {{ s: keyof Missing }}): number {{ {body} return 1; }} return 0; }}"
         );
         assert_eq!(refusals(&source), expected, "{source}");
     }
@@ -2537,7 +2537,7 @@ fn a_read_the_checker_typed_by_a_failed_calls_candidate_is_refused() {
 fn each_refusal_of_closures_is_at_the_construct_it_names() {
     let covered = |body: &str| {
         format!(
-            "function main(): number {{ function f(a: {{ s: symbol; x: Missing }}): number {{ {body} return 1; }} return 0; }}"
+            "function main(): number {{ function f(a: {{ s: keyof Missing }}): number {{ {body} return 1; }} return 0; }}"
         )
     };
     for (source, text, construct) in [

@@ -795,7 +795,10 @@ impl<'l> Lowerer<'l, '_> {
         let note = format!(
             "JavaScript reads `{text}` off its receiver unbound: a call of it runs the built-in on the receiver the call gives (with none, on `undefined`, where most built-ins throw `TypeError`), which the runtime's typed AST has no form for yet (the operator's decision on CD-020, owner EXT-001); call the method where it is read, or pass a function that calls it on its receiver"
         );
-        self.refuse_with_note(node, &construct, note)
+        // (The method is the receiver's built-in whatever an error made of
+        // its parts, `a.push` of an evolving `any[]`: covered by an error
+        // inside it alone, I-524.)
+        self.refuse_unless_within_with_note(node, &construct, note)
     }
 
     /// Whether the member read `node` is, out of parentheses, the operand

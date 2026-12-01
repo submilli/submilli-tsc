@@ -359,11 +359,28 @@ impl Lowerer<'_, '_> {
         &mut self,
         write: Write,
     ) -> Step<(TypedExprKind, Type)> {
+        self.lower_write_sequence(write, Used::Value)
+    }
+
+    /// [`Self::lower_write_value_sequence`] of a write whose value is
+    /// dropped (a comma's left operand, `void`'s operand,
+    /// `expressions::lower_dropped`): of a logical assignment of an
+    /// evolving variable, the temporary holds the slot's value.
+    pub(super) fn lower_dropped_write_sequence(
+        &mut self,
+        write: Write,
+    ) -> Step<(TypedExprKind, Type)> {
+        self.lower_write_sequence(write, Used::Discarded)
+    }
+
+    /// [`Self::lower_write_value_sequence`] of a write whose value is
+    /// `used`.
+    fn lower_write_sequence(&mut self, write: Write, used: Used) -> Step<(TypedExprKind, Type)> {
         let node = write.node;
         let span = self.span(node)?;
         let (assigned, ident) = self.assignment_target(write.target)?;
         self.enter(node)?;
-        let built = self.held_write(write, assigned, ident, span);
+        let built = self.held_write(write, used, assigned, ident, span);
         self.leave();
         let (stmts, temporary) = built?;
         self.enter(node)?;
@@ -383,12 +400,13 @@ impl Lowerer<'_, '_> {
     fn held_write(
         &mut self,
         write: Write,
+        used: Used,
         assigned: Assigned,
         ident: Ident,
         span: Span,
     ) -> Step<(Vec<StmtId>, Temporary)> {
         let deferred = self.defer_conversion(write);
-        let lowered = self.lower_write_value(write);
+        let lowered = self.lower_write_value_of(write, used);
         if let Some(value) = deferred {
             self.deferred_conversions.remove(&value);
         }
@@ -528,18 +546,7 @@ impl Lowerer<'_, '_> {
         // slot's, which holds any value (`unknown`, as
         // `script::lower_uninitialized` has it, I-481); a value used is
         // TypeScript's `any`, refused (row `any-ban`, PRF-002).
-        let evolving = used == Used::Discarded
-            && matches!(
-                write.kind,
-                WriteKind::Coalesce { .. }
-                    | WriteKind::Compound {
-                        op: BinOp::Or | BinOp::And,
-                        ..
-                    }
-            )
-            && self
-                .expression_facts(write.read)
-                .is_some_and(|facts| facts.ty == self.checker.auto_type);
+        let evolving = used == Used::Discarded && self.is_evolving_logical_write(write);
         let ty = if evolving {
             Type::Unknown
         } else {
@@ -569,6 +576,23 @@ impl Lowerer<'_, '_> {
         };
         let id = self.push_expr(kind, span, ty.clone())?;
         Ok((id, ty))
+    }
+
+    /// Whether `write` is a logical assignment (`&&=`, `||=`, `??=`) of
+    /// an evolving variable, whose target TypeScript types by the auto
+    /// type ([`Self::lower_write_value`]): its value used is TypeScript's
+    /// `any`, its value dropped the slot's.
+    pub(super) fn is_evolving_logical_write(&self, write: Write) -> bool {
+        matches!(
+            write.kind,
+            WriteKind::Coalesce { .. }
+                | WriteKind::Compound {
+                    op: BinOp::Or | BinOp::And,
+                    ..
+                }
+        ) && self
+            .expression_facts(write.read)
+            .is_some_and(|facts| facts.ty == self.checker.auto_type)
     }
 
     /// The node of the operator `op` of `write` (not `=`), of the type

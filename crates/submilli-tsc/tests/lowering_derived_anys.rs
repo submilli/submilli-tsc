@@ -110,13 +110,19 @@ fn what_is_no_evolving_arrays_operation_decides_nothing() {
     );
     // An element's assignment by a key of no number is no operation of it
     // (TypeScript's TS7053-like implicit `any` of the element, TS7034 and
-    // TS7005 at the array): the errors beside the error, no refusal.
+    // TS7005 at the array): the errors beside the error, and the written
+    // `any`'s refusal of its own alone, which stays once they are fixed
+    // (I-524).
     for operation in ["a[\"k\"] = f(1);", "a.concat(f(1));"] {
         let source = format!(
             "const f = (x) => x;\nfunction t() {{\n  const a = [];\n  {operation}\n  a.push(1 as any);\n  return {{ a }};\n}}\nfunction main(): void {{}}\n"
         );
         let found = located(&source);
-        assert!(refusals(&found).is_empty(), "{source}\n{found:#?}");
+        assert_eq!(
+            refusals(&found),
+            [("1 as any".to_string(), not_lowered("the type `any`"))],
+            "{source}\n{found:#?}"
+        );
     }
 }
 
@@ -588,16 +594,19 @@ fn a_type_of_no_any_an_error_in_a_type_node_made_is_its_through_a_read() {
 #[test]
 fn an_operand_closure_is_the_errors_only_where_the_error_decides_its_type() {
     // An error in the body that is no part of what it returns leaves the
-    // refusal of the written `any` reported (at the operator).
+    // refusal of the written `any` reported: at the closure, whose result
+    // it is a part of its own of, as in the fixed program (I-524).
     for body in ["nope;", "const z: Nope = 1;"] {
         let source = format!(
             "let h = undefined as (() => number) | undefined;\nconst x = h ?? (() => {{\n  {body}\n  return 1 as any;\n}});\nfunction main(): void {{}}\n"
         );
         let found = located(&source);
-        assert!(
-            found
-                .iter()
-                .any(|(_, message)| message == &not_lowered("the type `() => any`")),
+        assert_eq!(
+            refusals(&found),
+            [(
+                format!("() => {{\n  {body}\n  return 1 as any;\n}}"),
+                not_lowered("the type `any`")
+            )],
             "{source}\n{found:#?}"
         );
     }

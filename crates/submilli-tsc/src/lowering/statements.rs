@@ -351,8 +351,16 @@ impl Lowerer<'_, '_> {
             let (value, _) = self.lower_expression(expression)?;
             return self.push_stmt(TypedStmtKind::Expr(value), span);
         }
-        if let Some(write) = self.name_write(expression) {
+        if let Some(write) = self.name_write(inner) {
             return self.lower_write_statement(write, span);
+        }
+        // A comma whose value is dropped drops its operands' values
+        // (`v ??= 1, v ??= 2;`, `lower_dropped`).
+        if inner.kind(ast) == SyntaxKind::BinaryExpression
+            && inner.operator_token(ast).kind(ast) == SyntaxKind::CommaToken
+        {
+            let (value, _) = self.lower_dropped(inner)?;
+            return self.push_stmt(TypedStmtKind::Expr(value), span);
         }
         // An assignment pattern (`[a, b] = [b, a]`, `({ a } = o)`, in
         // parentheses as an object literal's must be): a block of its
