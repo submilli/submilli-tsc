@@ -7915,7 +7915,8 @@ said:
   placeholder's search and hid their refusals (D-608 (4)).
 - Fix: a checker query that tells a failed resolution (I-252's), or the
   covering walk's derived `any`s asked under a placeholder's search too.
-- Owner: INT-106 (the roots outside the covering walk, D-607, D-616).
+- Owner: INT-108 (the derived `any`s left of INT-105, D-616, D-625;
+  split from INT-106).
 
 ## I-526 — Uses written through a refused alias that the alias-root walk does not follow, or follows too far
 
@@ -7984,6 +7985,23 @@ said:
   and the walk's questions inside type declarations with no trace on
   their builds.
 - Owner: INT-106 (the precision of the roots, D-607, D-609 to D-614, D-616).
+- Done by INT-106 (D-626): the walk follows binding elements (the member
+  of the pattern's source at its key), `for…of` and evolving variables
+  (their values, `value_decided`'s, indexed once), closures' and calls'
+  returned values, a generic call's or an instance member's arguments and
+  receiver, `typeof o.k`, a literal's methods, interfaces' members, and a
+  `const` of a union annotation read at its initializer's type; an
+  operator is refused for itself where a part of its own reaches its
+  result (a conditional's branches and what an `infer` takes of the check
+  type, a generic alias's arguments its body keeps, by the instance's
+  members for `Partial`/`Pick`/`Omit`, its defaults and the body's own
+  parts; an intersection's members); a type parameter of the use's scope
+  is asked of its own type; where no answer is kept, the checker's type
+  tells each part (a `symbol` refused for itself, a primitive or a literal
+  lowered); what is under a rooted use is searched for refusals of its own,
+  and a function's body after a rooted result. Tests:
+  `lowering_alias_roots.rs`. The forms left: I-534 (owner INT-107), I-535
+  (owner INT-108), and an intersection's shape beside the alias (I-528).
 
 ## I-527 — A generic `toString` member's test reads a union's members once per object type
 
@@ -8020,7 +8038,14 @@ said:
   intersection of a callable and members, a tuple of a rest element, a
   constructor type: `alias_roots`' "no lowering whatever their parts are"),
   as a part of its own.
-- Owner: INT-106 (the precision of the roots, D-616, D-617).
+- The alias-root walk's form (INT-106, D-626): an intersection beside a
+  refused alias is the alias's where its members lower, though its shape
+  may have none whatever they are (`(<T>(x: T) => T) & { p: S }`, the
+  fixed program's `(<T>(x: T) => T) & { p: number }`): its members are the
+  walk's parts, and its shape is asked of nothing (a callable beside
+  members lowers, `((y: number) => void) & { p: number }`, so the shape
+  question is the lowering's own, of the type with the alias fixed).
+- Owner: INT-108 (D-617, D-625; split from INT-106).
 
 ## I-529 — Covered stops that still hide the refusals of their own: a body after a covered parameter, a class method's header, a class's fields
 
@@ -8116,4 +8141,179 @@ said:
 - Fix: a closure's contextual parameter typed from an argument's receiver
   or the call's other arguments, tainted where they are (the derived `any`s
   of I-525's area).
-- Owner: INT-106 (D-619).
+- Owner: INT-108 (D-619, D-625; split from INT-106).
+
+## I-534 — What a use rooted at a refused alias stops before: its siblings, an interface's later members, a closure's body
+
+- Programs (found by INT-106, 2026-12-01; the base gives the same), each
+  with `type S = symbol;`: `function f(a: S, g: () => void): void {}
+  f(1 as unknown as S, () => { const z = [1 as unknown as symbol]; });`
+  (a sibling after the rooted argument); `interface P { k: S; j: symbol }`
+  (a later member of a declaration whose build stops at the rooted one);
+  `const g = () => { const z = [1 as unknown as symbol]; return 1 as
+  unknown as S; };` (a closure's body after a rooted result).
+- TypeScript: accepts them; the fixed programs (`type S = number`) refuse
+  `[1 as unknown as symbol]` and `j`'s `symbol`.
+- Ours: the alias's refusal alone: a use rooted at the alias is refused
+  as rooted elsewhere (`Stop::Refused`), which stops its statement, a
+  declaration's build and a closure's header; INT-106 searches what is
+  under the rooted use itself and walks a top-level function's body after
+  a rooted result (D-626), not what comes after it.
+- More forms (INT-106's reviews, round 1, D-627; the base gives the
+  same): a rooted callee hides every argument (`function k(f: () =>
+  number, s?: S): number {…}` then `k(() => { const z = [1 as unknown as
+  symbol]; return 1; })`); a rooted receiver does too (`const arr: S[] =
+  []; arr.map((x) => [x, 1 as unknown as symbol]);`, `reduce`'s
+  accumulator); a function's body after a rooted parameter (`function f(x:
+  S): S { const z = [1 as unknown as symbol]; return x; }`); bodies after
+  a rooted result beyond top-level functions (a nested function, a class
+  method `m(): S {…}`, a class field's closure); an interface's member
+  after a rooted one (`interface I { k: S; f: new () => void }`); an
+  immediately invoked closure, whose callee the search takes for its
+  syntax alone (`const v: S = (() => { const z = [1 as unknown as symbol];
+  return 1 as unknown as S; })();`); a binding element's default (`const {
+  a = (() => {…})() } = k;`); a closure typed by a refused alias's type
+  (`type F = (x: S) => S; const f: F = (x) => { const z = [1 as unknown as
+  symbol]; return x; };`, rooted at `F`'s declaration).
+- Fix: a rooted stop that searches the rest of its statement, a
+  declaration's build that asks its other members past a rooted one, and
+  a closure's body walked after a rooted result, as D-617 (4) does for a
+  covered header (I-529, I-532).
+- More forms (INT-106's reviews, round 2, D-628; the base gives the
+  same): a closure under a rooted use whose body holds a checker error
+  (`[1 as unknown as S, (() => { const z: number = "a"; const w = [1 as
+  unknown as symbol]; return 1; })()]`, TS2322 alone; the search takes a
+  value an error is in for its syntax alone); a parameter's default under
+  a rooted annotation (`function f(x: S[] = [1 as unknown as S, [1 as
+  unknown as symbol].length as unknown as S]): void {}`: a default may read
+  the parameters before it, which the search has no bindings of); a
+  function's result after a rooted parameter (`function f(x: S): [S,
+  symbol] {}`).
+- Owner: INT-107 (the stops that hide refusals of their own, D-626; after
+  INT-106, whose search it extends, D-627).
+
+## I-535 — The alias-root walk's fail-safe forms: parts that do not reach a value, an accessor's literal, an access into an application
+
+- Programs (found by INT-106, 2026-12-01; the base gives the same or
+  refuses at the literal), each with `type S = symbol;`: `function mk<T>(x:
+  T, y: symbol): T { return x; } const v = [mk(1 as unknown as S, 1 as
+  unknown as symbol)];` (an argument that does not reach the instance's
+  result); `const o = { a: 1 as unknown as S, get g() { return 1; } };`
+  (refused at the literal, where the fixed program refuses the accessor);
+  `function f(x: Readonly<{ a: S; b: symbol }>["a"]): void {}` (an indexed
+  access into an application); `type Ap<T> = T extends (...args: [infer A,
+  ...any[]]) => any ? A : never;` of a rest element matched by a variadic
+  tuple; a pattern of a catch clause; a literal of a shorthand's default
+  (`{ a: 1 as unknown as S, t = 1 }`, the pin's TS1312).
+- TypeScript: accepts them; the fixed programs refuse none of the uses
+  (the accessor at its own place).
+- Ours: the use refused beside the alias (fail-safe, no root hidden): the
+  walk takes every argument of a generic call for a part of its result,
+  a literal of an accessor for refused whatever its type, and an access
+  into anything but a type literal or an interface for of all its parts.
+- Fix: the instance's parameters a result is written of (an argument
+  whose parameter's type parameter the return type does not write is no
+  part), an accessor's literal by its members' types with the accessor's
+  own refusal at its place, and an access into an application by the
+  instance's member (its declaration, as `kept_members` reads it).
+- More forms (INT-106's reviews, round 1, D-627). Cascades the base
+  lacked: `S & symbol` (`never` once fixed), an untaken branch decided by
+  the alias (`S extends number ? 1 : symbol`), `keyof` of a part of its
+  own (`type U = S | keyof { a: symbol }`), an `infer` taken but not in the
+  branch (`T extends (x: infer A) => infer R ? R : never` of `(x: symbol)
+  => S`; `[T, U] extends [infer A, infer B] ? A : never` of `S, symbol`),
+  `T extends [infer A, ...infer B] ? A : never` of `[S, symbol]`; the
+  base's: a binding from a source that is no literal (`const o = { k: S,
+  j: symbol }; const { k } = o;`), a tuple's element read (`t[0]` of `[S,
+  symbol]`), a widened literal's member beside another of its own (`o.k`,
+  `typeof o.k`, `mk().k`), an instance's member of a returned type
+  literal, `new` of a generic class and its members, `typeof mk` of a
+  function, a `let` narrowed by its initializer, evolving reads of every
+  assignment rather than the flow's, composite literals in generic arrows
+  (`[S, { k: 1 }]`); fail-safe places: an async or generator value in a
+  literal, a literal method reading `this`, a binding default refused at
+  the default. Hidden roots where no answer is kept, the base's rule (a
+  part the checker's type does not tell is the alias's): `[S, Uppercase<T &
+  string>]` in a generic arrow, a generic class's field, a generic
+  interface's member and a generic alias's body (the fixed program refuses
+  `[number, Uppercase<…>]`).
+- More forms (INT-106's reviews, round 2, D-628). Cascades the base
+  lacked: a conditional check reached through another alias (`type H<T> =
+  T extends { a: infer A } ? A : never; type F<T> = H<T>;` of `{ a: S; b:
+  symbol }`, the check taken whole), `type F<T, K extends keyof T> = T[K]`
+  of `{ a: S; b: symbol }, "a"` (no object instance, the argument whole),
+  a branch left out by an argument of no alias (`type F<T, U> = U extends
+  symbol ? T : [U]` of `S, symbol`), `{ a: S } & { a: symbol }` through an
+  `infer`; the base's: a pattern of an annotated declaration refused for a
+  part of its own (`const { k }: { k: S | symbol } = { k: 1 as unknown as S
+  }; const v = [k];`, and its array and `for…of` forms: TypeScript narrows
+  the element by the initializer), a member a later property of a literal
+  overrides beside a spread's of its own, a recursive function of no
+  written return type (`function mk(n: number) { if (n === 0) return 1 as
+  unknown as S; return mk(n - 1); }`, its result circular), an enum of
+  computed members where no answer is kept.
+- Owner: INT-108 (the alias-root walk's remaining precision, D-626 to
+  D-628).
+
+## I-536 — A use whose type lowers beside the refused alias is never walked
+
+- Programs (found by INT-106's behavior review, round 1, 2026-12-01; the
+  base gives the same), each with `type S = symbol;`: `function f(x:
+  Exclude<S | symbol, S>): void {}` (`never` here, `symbol` once `S` is
+  `number`); `function f(x: S extends number ? any : 1): void {}`; `type F<T>
+  = T extends number ? any : T` with `F<S>`.
+- TypeScript: accepts them; the fixed programs refuse the uses (`symbol`,
+  `any`).
+- Ours: the alias's refusal alone: the walk weighs refused uses only, and
+  these types lower while the alias is refused.
+- Fix: a use whose type an operator decides by a refused alias asked of
+  its type with the alias fixed (the alias-root walk's question of a use
+  that lowers), where an operator's branch or result depends on it.
+- Owner: INT-108 (D-627).
+
+## I-537 — A cast literal's refusal hidden behind a binding of it
+
+- Program (found by INT-106's behavior review, round 1, 2026-12-01; the
+  base gives the same): `type S = symbol; const { k } = { k: 1 as unknown
+  as S, k2: 1 } as { k: S | symbol, k2: number }; const v = [k];`
+- TypeScript: accepts it; the fixed program (`type S = number`) refuses
+  the cast's literal type (`{ k: number | symbol; k2: number; }`) and
+  `[k]`.
+- Ours: `[k]` alone beside the alias: the declaration's refusal is rooted
+  at the alias through the cast's type, whose part of its own (`symbol` of
+  `k`) the pattern's selection drops.
+- Fix: a declaration of a pattern weighed by its source whole, not by the
+  members its elements select.
+- Owner: INT-108 (D-627).
+
+## I-538 — A nesting limit the fixed program meets, hidden behind a rooted use
+
+- Program (found by INT-106's rust review, round 1, 2026-12-01; the base
+  refuses the outer array instead): `type S = symbol; const v = [1 as
+  unknown as S, () => [1 as unknown as S, () => … 1]];` nested 200 levels.
+- TypeScript: accepts it; the fixed program (`type S = number`) fails with
+  "type nesting exceeds the compiler limit of 512 levels".
+- Ours: the alias's refusal alone: the use is rooted at the alias and
+  nothing under it reaches the type limit.
+- Fix: a rooted use whose type is past the contract's limits reports the
+  limit (the lowering's `TypeLimit` asked of it).
+- Owner: HRD-002 (the lowering's limits and bounds, D-627).
+
+## I-539 — An application of a generic declaration refused through the alias, beside an argument of its own
+
+- Programs (found by INT-106's behavior review, round 2, 2026-12-01; the
+  base gives the same), each with `type S = symbol;`: `interface I<T> { a:
+  S; b: T } function f(x: I<symbol>): void {}`; `class B<T> { a: S =
+  null!; b: T = null!; }` with `B<symbol>`; `type G<T> = [S, T]` with
+  `G<symbol>`.
+- TypeScript: accepts them; the fixed programs (`type S = number`) refuse
+  `I<symbol>`, `B<symbol>` and `G<symbol>`.
+- Ours: the alias's refusal alone: the generic declaration is refused
+  through the alias, and its applications are rooted at that declaration
+  (`Outside::ScriptDeclaration`), whatever their arguments are; the walk is
+  never asked.
+- Fix: an application of a declaration refused through a refused alias
+  weighed by its arguments too (the alias-root walk asked of a use rooted
+  at a declaration, its arguments' parts of their own refused beside it).
+- Owner: INT-108 (D-628).
+

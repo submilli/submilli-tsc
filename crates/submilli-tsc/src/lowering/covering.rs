@@ -1820,10 +1820,10 @@ fn own_questions(ast: &Ast, node: Node) -> Vec<Node> {
 
 /// A value that decides the type of declarations that do not hold it
 /// ([`value_decided`]).
-struct Decided {
-    declarations: Vec<Node>,
+pub(super) struct Decided {
+    pub(super) declarations: Vec<Node>,
     /// The values, children of the node that decides.
-    values: Vec<Node>,
+    pub(super) values: Vec<Node>,
     by: DecidedBy,
     /// The targets the node writes (an evolving variable's names an
     /// assignment writes): no reads.
@@ -1865,7 +1865,7 @@ enum DecidedBy {
 /// ambient, not a catch clause's; `getTypeForVariableLikeDeclaration`),
 /// as the check of its read recorded its declared type: the walk asks the
 /// checker only whether an element's key is number-like.
-fn value_decided(ast: &Ast, checker: &mut Checker<'_>, node: Node) -> Option<Decided> {
+pub(super) fn value_decided(ast: &Ast, checker: &mut Checker<'_>, node: Node) -> Option<Decided> {
     match node.kind(ast) {
         SyntaxKind::ForOfStatement => {
             let head = node.initializer(ast);

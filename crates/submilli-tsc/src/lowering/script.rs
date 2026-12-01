@@ -475,13 +475,16 @@ pub(super) struct Lowerer<'l, 'a> {
     /// What the uses' types are written of, as far as a refused alias
     /// goes, once the script's types are declared (`alias_roots`).
     pub(super) alias_causes: super::alias_roots::AliasCauses,
+    /// The search under the uses rooted at a refused alias (D-626 (5)).
+    pub(super) rooted_search: super::expressions::RootedSearch,
     /// What holds a part of its own refused for itself, which no error
     /// covers (`covering`'s `Mixed`, I-524): asked of no lowering while
     /// the script's types are declared, then of the lowering's own question
     /// ([`Self::settle_mixed`]).
     mixed: super::covering::Mixed,
-    /// The top-level functions whose result an error covers and whose body
-    /// was walked all the same (`lower_signature_and_body`): the search of
+    /// The top-level functions whose result an error covers, or is rooted
+    /// at a refused alias (D-626 (5)), and whose body was walked all the
+    /// same (`lower_signature_and_body`): the search of
     /// what is left out takes their header alone, the walk reported the
     /// rest.
     walked_bodies: FxHashSet<Node>,
@@ -971,6 +974,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             unkept_outside: FxHashMap::default(),
             leave_to_aliases: true,
             alias_causes: super::alias_roots::AliasCauses::default(),
+            rooted_search: super::expressions::RootedSearch::default(),
             mixed: super::covering::Mixed::default(),
             walked_bodies: FxHashSet::default(),
             #[cfg(test)]
@@ -1447,13 +1451,20 @@ impl Lowerer<'_, '_> {
             self.bind_parameters(&headers)?
         };
         let return_type = self.checker.get_return_type_of_signature(signature);
-        let (return_type, covered_result) = match self.lower_annotated_type_at(
+        let rooted_before = self.rooted_search.rooted();
+        // (A result rooted at a refused alias of the script it is written
+        // through is walked past as a covered one: the fixed program lowers
+        // its body, whose refusals of their own are reported, D-626.)
+        let (return_type, stopped_result) = match self.lower_annotated_type_at(
             return_type,
             declaration,
             return_site(ast, declaration),
         ) {
-            Ok(lowered) => (lowered, false),
-            Err(Stop::Covered) => (Type::Error, true),
+            Ok(lowered) => (lowered, None),
+            Err(Stop::Covered) => (Type::Error, Some(Stop::Covered)),
+            Err(Stop::Refused) if self.rooted_search.rooted() > rooted_before => {
+                (Type::Error, Some(Stop::Refused))
+            }
             Err(stop) => return Err(stop),
         };
         if covered_parameter {
@@ -1474,11 +1485,11 @@ impl Lowerer<'_, '_> {
         self.in_function = false;
         self.current_function = None;
         let lowered_body = lowered_body?;
-        if covered_result {
+        if let Some(stop) = stopped_result {
             // (Walked whole: what it refuses is reported; a body stopped
             // inside is searched as before.)
             self.walked_bodies.insert(declaration);
-            return Err(Stop::Covered);
+            return Err(stop);
         }
         Ok((params, return_type, type_predicate, lowered_body))
     }
@@ -3051,6 +3062,37 @@ impl Lowerer<'_, '_> {
             // Written through an alias that was refused, the alias's where
             // the alias is its whole cause (`alias_roots`, I-456, I-482).
             super::types::Outside::Unexpressed if self.is_rooted_at_refused_alias(node) => {
+                // (An expression's refusals of their own under it are
+                // reported, and a declaration's initializer's: the fixed
+                // program lowers what is inside, D-626.)
+                let ast = self.ast;
+                let under = if crate::ast::is_expression_node(ast, node) {
+                    Some(node)
+                } else if matches!(
+                    node.kind(ast),
+                    SyntaxKind::VariableDeclaration | SyntaxKind::PropertyDeclaration
+                ) && node.initializer(ast).is_some()
+                {
+                    Some(node.initializer(ast))
+                } else if crate::ast::is_type_node(ast, node)
+                    && matches!(
+                        node.parent(ast).kind(ast),
+                        SyntaxKind::VariableDeclaration | SyntaxKind::PropertyDeclaration
+                    )
+                    && node.parent(ast).type_(ast) == node
+                    && node.parent(ast).initializer(ast).is_some()
+                {
+                    // (A declaration refused at its annotation: its value.)
+                    Some(node.parent(ast).initializer(ast))
+                } else {
+                    None
+                };
+                self.rooted_search.note_rooted();
+                if let Some(under) = under
+                    && let Err(failure) = self.search_under_rooted(under)
+                {
+                    return Stop::Failed(failure);
+                }
                 return self.refused_elsewhere();
             }
             super::types::Outside::Unexpressed => {}

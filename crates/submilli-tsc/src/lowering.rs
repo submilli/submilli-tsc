@@ -85,7 +85,9 @@
     clippy::cast_precision_loss
 )]
 
+mod alias_operators;
 mod alias_roots;
+mod alias_values;
 mod assignment_patterns;
 mod assignments;
 mod callees;

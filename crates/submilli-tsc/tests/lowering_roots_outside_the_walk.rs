@@ -207,13 +207,20 @@ fn a_type_written_of_the_alias_and_a_part_of_its_own_is_refused_too() {
 #[test]
 fn an_alias_of_the_alias_and_a_part_of_its_own_is_refused_at_its_body() {
     // While the script's types are declared, a type that writes the alias
-    // anywhere is the alias's (the base's rule, D-610, I-526): `U`'s body
-    // is rooted at `S`, though its `symbol` stays once `S` is fixed; and
-    // `U`'s use is `U`'s.
+    // is the alias's (the base's rule, D-610) but where a part the
+    // checker's type tells is refused for itself (a `symbol`, D-626,
+    // I-526): `U`'s body is refused for its `symbol`, which stays once `S`
+    // is fixed; and `U`'s use is `U`'s.
     let source = program(&format!(
         "{SYMBOL}type U = S | symbol;\nfunction f(x: U): void {{}}"
     ));
-    assert_eq!(located(&source), [alias_refusal()]);
+    assert_eq!(
+        located(&source),
+        [
+            alias_refusal(),
+            ("S | symbol".to_string(), not_lowered("the type `symbol`"))
+        ]
+    );
     // `U` the alias's alone: a use of `U` beside a part of its own is
     // refused for that part.
     rooted_at_alias_and_use(
@@ -305,9 +312,9 @@ fn a_value_whose_type_is_written_elsewhere_than_the_walk_follows_is_refused_too(
     );
     // The use refused beside the alias: a read of a member of an
     // instance (`Box<symbol>`'s `k`, whose declaration writes `T`: of its
-    // own type, `symbol`, which stays once the alias is fixed); fail-safe,
-    // as at the base, a call of a generic signature (its return type `T`)
-    // and a method of a literal (whose type the walk does not take apart).
+    // receiver, whose `symbol` stays once the alias is fixed). (A call of
+    // a generic signature and a literal's method are followed since
+    // INT-106: `lowering_alias_roots.rs`' `a_closures_and_a_calls_values_are_of_their_returns_and_instances`.)
     for (body, at) in [
         (
             "interface Box<T> {\n  k: T;\n}\nfunction wrap<T>(x: T): Box<T> {\n  return { k: x };\n}\nconst o = { a: wrap(1 as unknown as symbol).k, c: 1 as unknown as S };",
@@ -323,14 +330,6 @@ fn a_value_whose_type_is_written_elsewhere_than_the_walk_follows_is_refused_too(
         (
             "const f: <T>(x: T) => T | S = 1 as unknown as <T>(x: T) => T | S;\ntype Q = typeof f<number>;\nfunction h(q: Q): void {}",
             "typeof f<number>",
-        ),
-        (
-            "function mk<T>(x: T): T {\n  return x;\n}\nconst o = { t: mk(1 as unknown as S) };",
-            "{ t: mk(1 as unknown as S) }",
-        ),
-        (
-            "const o = { k: 1 as unknown as S, m() {\n  return 1;\n} };",
-            "{ k: 1 as unknown as S, m() {\n  return 1;\n} }",
         ),
     ] {
         let source = program(&format!("{SYMBOL}{body}"));
@@ -648,11 +647,20 @@ fn the_questions_asked_while_types_are_declared_leave_no_trace() {
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
         assert!(found[0].1.contains("the type `A`"), "{source}\n{found:#?}");
     }
-    // Beside a refused alias `S`, `A` is `S`'s (the base's rule while the
-    // types are declared, D-610), and `B` is `A`'s: the alias's refusal
-    // alone.
+    // Beside a refused alias `S`, `A` is `S`'s where no part of its own is
+    // a `symbol` (the base's rule while the types are declared, D-610,
+    // D-626), and `B` is `A`'s: `A` refused for its `symbol`, as once `S`
+    // is fixed; `B` rooted at `A`.
     let source = program(&format!(
         "{SYMBOL}type A = {{ b: B; s: S }} | symbol;\ntype B = {{ a: A; n: number }};\nfunction f(x: B): void {{}}"
+    ));
+    let found = located(&source);
+    assert!(
+        found.len() == 2 && found[0] == alias_refusal() && found[1].0 == "{ b: B; s: S } | symbol",
+        "{source}\n{found:#?}"
+    );
+    let source = program(&format!(
+        "{SYMBOL}type A = {{ b: B; s: S }} | string;\ntype B = {{ a: A; n: number }};\nfunction f(x: B): void {{}}"
     ));
     assert_eq!(located(&source), [alias_refusal()], "{source}");
     // While they are declared, the walk roots a use at the alias where
@@ -690,15 +698,10 @@ fn the_rooting_does_not_depend_on_the_order_of_the_statements() {
         .iter()
         .map(|body| located(&program(&format!("{SYMBOL}{body}"))))
         .collect();
+    // (Since INT-106 the indexed access of a literal key is its member's
+    // type, the alias's: `{ k: number }["k"]` lowers once it is fixed.)
     for (body, found) in orders.iter().zip(&found) {
-        assert_eq!(
-            found,
-            &pairs(&[
-                ("symbol", &not_lowered("the type `symbol`")),
-                ("typeof a", &not_lowered("the type `symbol`")),
-            ]),
-            "{body}"
-        );
+        assert_eq!(found, &[alias_refusal()], "{body}");
     }
 }
 
@@ -717,26 +720,16 @@ fn the_walks_guards_by_their_programs() {
         "{found:#?}"
     );
     // Fail-safe, refused beside the alias as at the base: a literal of a
-    // hole (refused for its hole too), `typeof` of a qualified name, a
-    // variable of a pattern.
-    for (body, at) in [
-        (
-            "const s = 1 as unknown as S;\nconst o = [s, , s];",
-            "[s, , s]",
-        ),
-        (
-            "const o = { k: 1 as unknown as S };\ntype Q = typeof o.k;\nfunction f(x: Q): void {}",
-            "typeof o.k",
-        ),
-        ("const [a] = [1 as unknown as S];\nconst o = [a];", "[a]"),
-    ] {
-        let source = program(&format!("{SYMBOL}{body}"));
-        let found = located(&source);
-        assert!(
-            found.first() == Some(&alias_refusal()) && found.iter().any(|(text, _)| text == at),
-            "{source}\n{found:#?}"
-        );
-    }
+    // hole (refused for its hole too). (`typeof` of a qualified name and a
+    // variable of a pattern are followed since INT-106.)
+    let source = program(&format!(
+        "{SYMBOL}const s = 1 as unknown as S;\nconst o = [s, , s];"
+    ));
+    let found = located(&source);
+    assert!(
+        found.first() == Some(&alias_refusal()) && found.iter().any(|(text, _)| text == "[s, , s]"),
+        "{source}\n{found:#?}"
+    );
 }
 
 #[test]

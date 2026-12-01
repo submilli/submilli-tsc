@@ -227,6 +227,32 @@ impl Lowerer<'_, '_> {
         self.expression_placeholder(node)
     }
 
+    /// Reports the refusals of their own under the expression `node`,
+    /// refused for a type rooted at a refused alias (`alias_roots`): what
+    /// the fixed program lowers under it, as under a placeholder no error
+    /// is in (D-626). A rooted use met while one is searched is searched
+    /// after it, from a work list: no search nests in another.
+    pub(super) fn search_under_rooted(
+        &mut self,
+        node: Node,
+    ) -> Result<(), submilli_front_end::compiler_error::CompilerFailure> {
+        self.rooted_search.pending.push(node);
+        if self.rooted_search.searching {
+            return Ok(());
+        }
+        self.rooted_search.searching = true;
+        let mut searched = Ok(());
+        while let Some(next) = self.rooted_search.pending.pop() {
+            if let Err(Stop::Failed(failure)) = self.search_under(next, false) {
+                searched = Err(failure);
+                break;
+            }
+        }
+        self.rooted_search.pending.clear();
+        self.rooted_search.searching = false;
+        searched
+    }
+
     /// [`report_unlowered_under`](Self::report_unlowered_under) of the
     /// expression `node`, walked as a value where `walk_root` says.
     pub(super) fn report_unlowered_under(&mut self, node: Node) -> Step<()> {
@@ -2510,4 +2536,29 @@ pub(super) fn skip_parentheses(ast: &crate::ast::Ast, mut node: Node) -> Node {
         node = node.expression(ast);
     }
     node
+}
+
+/// What is still to be searched under the uses rooted at a refused alias
+/// (`search_under_rooted`), and how many uses were so refused.
+#[derive(Debug, Default)]
+pub(super) struct RootedSearch {
+    /// The rooted uses whose refusals of their own are still to be
+    /// searched.
+    pending: Vec<Node>,
+    /// Whether a search is under way (one met during it is queued).
+    searching: bool,
+    /// The constructs refused as rooted at a refused alias so far.
+    rooted: usize,
+}
+
+impl RootedSearch {
+    /// Notes a construct refused as rooted at a refused alias.
+    pub(super) fn note_rooted(&mut self) {
+        self.rooted = self.rooted.saturating_add(1);
+    }
+
+    /// How many constructs were refused as rooted at a refused alias.
+    pub(super) fn rooted(&self) -> usize {
+        self.rooted
+    }
 }
