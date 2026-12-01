@@ -472,6 +472,9 @@ pub(super) struct Lowerer<'l, 'a> {
     /// Whether such a failure is left to the alias; off while a
     /// declaration is built again to report its own (`declare_types`).
     pub(super) leave_to_aliases: bool,
+    /// What the uses' types are written of, as far as a refused alias
+    /// goes, once the script's types are declared (`alias_roots`).
+    pub(super) alias_causes: super::alias_roots::AliasCauses,
     /// For the tests that lower the types of the global scope's own
     /// declarations: a type parameter of any declaration lowers by its
     /// name.
@@ -622,6 +625,7 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         self.note_circular_reads();
         self.declare_types()?;
+        self.alias_causes.settle();
         self.note_class_this_types();
         self.note_static_shadows();
         self.declare_functions()?;
@@ -954,6 +958,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             left_to_aliases: Vec::new(),
             unkept_outside: FxHashMap::default(),
             leave_to_aliases: true,
+            alias_causes: super::alias_roots::AliasCauses::default(),
             #[cfg(test)]
             any_type_parameter: false,
         }
@@ -2959,8 +2964,9 @@ impl Lowerer<'_, '_> {
                     .to_string();
                 return self.refuse_with_note(node, &construct, note);
             }
-            // Written through an alias that was refused, the alias's.
-            super::types::Outside::Unexpressed if self.names_refused_alias(node) => {
+            // Written through an alias that was refused, the alias's where
+            // the alias is its whole cause (`alias_roots`, I-456, I-482).
+            super::types::Outside::Unexpressed if self.is_rooted_at_refused_alias(node) => {
                 return self.refused_elsewhere();
             }
             super::types::Outside::Unexpressed => {}

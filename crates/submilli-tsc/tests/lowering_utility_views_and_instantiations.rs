@@ -585,22 +585,14 @@ fn an_instantiation_of_a_generic_intersection_or_an_indexed_access_is_through_it
 #[test]
 fn the_refusals_left_name_their_owners() {
     // (INT-100, round 2.) An instantiation of a generic intersection beside
-    // an object type (TypeScript instantiates it part by part, I-517); one
-    // whose type arguments' error a directive suppresses, which the checker
-    // instantiates nothing of (I-521); and a member of a narrowed utility
-    // over a bound of an array beside a primitive (I-518).
+    // an object type (TypeScript instantiates it part by part, I-517); and
+    // a member of a narrowed utility over a bound of an array beside a
+    // primitive (I-518). (One whose type arguments' error a directive
+    // suppresses is its value, I-521: `lowering_roots_outside_the_walk`.)
     for (body, note) in [
         (
             "function f<F extends typeof id>(h: F & Gen): number {\n  const k = h<number>;\n  return k(3);\n}\n",
             "owner INT-101, I-517",
-        ),
-        (
-            "function f(h: Gen): number {\n  // @ts-ignore\n  const k = h<number, string>;\n  return 0;\n}\n",
-            "owner INT-103, I-521",
-        ),
-        (
-            "function f<F extends typeof id, K extends \"a\">(o: { a: F }, k: K): number {\n  // @ts-ignore\n  const n = o[k]<number, string>;\n  return 1;\n}\n",
-            "owner INT-103, I-521",
         ),
         (
             "type R = typeof id | ReturnType<() => void>;\nfunction f<F extends R>(h: F): number {\n  if (h) {\n    const k = h<number>;\n    return typeof k === \"function\" ? k(3) : 2;\n  }\n  return 0;\n}\n",

@@ -297,6 +297,23 @@ impl Lowerer<'_, '_> {
         }
     }
 
+    /// Whether `t` has a lowering, as [`lower_type`](Self::lower_type)
+    /// answers it, with no copy made of a kept one (a kept type was built
+    /// within the limits, so it fits at a root too): `Ok(false)` where it
+    /// is outside the subset ([`Self::kept_outside`] says why).
+    ///
+    /// # Errors
+    ///
+    /// The type limit a lowering of `t` met.
+    pub(super) fn lowers(&mut self, t: TypeId) -> Result<bool, TypeLimit> {
+        let at = self.at_instance(t);
+        match self.lowered_types.get(&at) {
+            Some(Ok(_)) => Ok(true),
+            Some(Err(_)) => Ok(false),
+            None => Ok(self.lower_type(t)?.is_some()),
+        }
+    }
+
     /// Why `t`, which [`lower_type`](Self::lower_type) gave no lowering
     /// of, is outside the subset, as [`lower_type_within`] said it: a
     /// failure left to an alias of the script is that alias's
@@ -304,8 +321,19 @@ impl Lowerer<'_, '_> {
     ///
     /// [`lower_type_within`]: Self::lower_type_within
     pub(super) fn outside(&mut self, t: TypeId) -> Outside {
+        let outside = self.kept_outside(t);
         let t = self.at_instance(t);
-        let outside = match self.lowered_types.get(&t) {
+        self.leave_to_alias(t, outside)
+    }
+
+    /// Why `t`, which [`lower_type`](Self::lower_type) gave no lowering
+    /// of, is outside the subset, as [`lower_type_within`] kept it, with
+    /// no failure left to an alias here ([`Self::outside`] leaves it).
+    ///
+    /// [`lower_type_within`]: Self::lower_type_within
+    pub(super) fn kept_outside(&mut self, t: TypeId) -> Outside {
+        let t = self.at_instance(t);
+        match self.lowered_types.get(&t) {
             Some(Err(outside)) => *outside,
             // A failure left to an alias of the script, not kept
             // (`lower_type_within`); a defence otherwise: a type with no
@@ -315,8 +343,7 @@ impl Lowerer<'_, '_> {
                 .get(&t)
                 .copied()
                 .unwrap_or(Outside::Unexpressed),
-        };
-        self.leave_to_alias(t, outside)
+        }
     }
 
     /// `t` lowered as a part at `depth` (the root at 1) of the type `walk`

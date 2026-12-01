@@ -371,7 +371,7 @@ impl Lowerer<'_, '_> {
     /// the host's formatting) of a type with a generic call signature:
     /// such a call passes no type arguments, from any place the value
     /// reaches (D-339).
-    fn calls_a_generic_member_implicitly(&mut self, t: TypeId) -> bool {
+    pub(super) fn calls_a_generic_member_implicitly(&mut self, t: TypeId) -> bool {
         let properties = self.checker.get_properties_of_type(t);
         for property in properties.iter() {
             let name = text_of(self.ast.names.text(&self.checker.sym(*property).name));

@@ -778,7 +778,7 @@ fn an_instantiation_expression_read_as_a_value_instantiates_its_function() {
 }
 
 #[test]
-fn an_instantiation_expression_of_a_class_or_of_no_generic_value_is_refused() {
+fn an_instantiation_expression_of_a_class_is_refused_and_of_no_generic_value_is_its_value() {
     // A class's value is row `class-values`' (EXT-001): its read's refusal.
     let source = format!("{GENERICS}function main(): unknown {{\n  return G<number>;\n}}\n");
     assert_eq!(
@@ -789,15 +789,10 @@ fn an_instantiation_expression_of_a_class_or_of_no_generic_value_is_refused() {
         )]
     );
     // A value of no generic signature (the pin's TS2635, hidden by a
-    // directive): refused as such.
+    // directive): the checker instantiates nothing of it, and JavaScript
+    // erases the instantiation: the value itself (I-521).
     let source = "function plain(x: number): number {\n  return x;\n}\nfunction main(): unknown {\n  // @ts-ignore\n  return plain<number>;\n}\n";
-    assert_eq!(
-        located(source),
-        [(
-            "plain<number>".to_string(),
-            not_lowered("an instantiation expression of a value of type `(x: number) => number`")
-        )]
-    );
+    assert_eq!(located(source), []);
 }
 
 #[test]

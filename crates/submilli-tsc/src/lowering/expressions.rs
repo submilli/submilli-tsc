@@ -94,16 +94,9 @@ impl Lowerer<'_, '_> {
         // (`casts`, INT-023): the operand, in the node's place, stepped
         // through here so that a chain of them is no recursion.
         let converted = node;
-        while let Some(inner) = self
-            .sole_left_operand(node)
-            .or_else(|| self.transparent_operand(node))
-            .or_else(|| self.instantiated_call(node))
-        {
-            reported_around = reported_around
-                || self.is_reported_at(node)?
-                || self.is_reported_at_parentheses(inner)?;
-            node = skip_parentheses(self.ast, inner);
-        }
+        let (inner, reported_at_step) = self.step_to_value(node)?;
+        reported_around = reported_around || reported_at_step;
+        node = inner;
         // A call whose generic result TypeScript infers from a generic
         // argument, instantiated once where it is used, is lowered at that
         // instance; one whose result is held (with its type arguments free
@@ -167,6 +160,28 @@ impl Lowerer<'_, '_> {
             }
             Err(stop) => Err(stop),
         }
+    }
+
+    /// The expression whose value `node` (with no parentheses) is, down
+    /// the operators the walk steps through ([`Self::lower_expression`]):
+    /// an `&&`, `||` or `??` of its left operand's type, a `satisfies` or
+    /// a cast to its operand's own type, an instantiated call, an
+    /// instantiation expression the checker instantiated nothing of; with
+    /// whether an error is reported at one of them (or at parentheses
+    /// inside one), which makes what is inside a placeholder.
+    fn step_to_value(&mut self, mut node: Node) -> Step<(Node, bool)> {
+        let mut reported = false;
+        while let Some(inner) = self
+            .sole_left_operand(node)
+            .or_else(|| self.transparent_operand(node))
+            .or_else(|| self.instantiated_call(node))
+            .or_else(|| self.uninstantiated_operand(node))
+        {
+            reported =
+                reported || self.is_reported_at(node)? || self.is_reported_at_parentheses(inner)?;
+            node = skip_parentheses(self.ast, inner);
+        }
+        Ok((node, reported))
     }
 
     /// The placeholder of a held call whose type arguments are free at it,
@@ -257,6 +272,24 @@ impl Lowerer<'_, '_> {
                     self.discard_since(mark);
                 }
                 continue;
+            }
+            // A value the walk reaches through operators it steps through,
+            // one of which an error is reported at, is the walk's
+            // placeholder of what is inside them, which it searches as no
+            // value (`lower_expression`, `unwalked_placeholder`): the rule's
+            // error at a cast of a generic value is that value's (I-514).
+            // (Where none is, the walk's value is what is inside, as the
+            // walk steps to it: searched from there, each step once.)
+            if value {
+                let (inner, reported) = self.step_to_value(next)?;
+                if reported {
+                    pending.push((inner, false));
+                    continue;
+                }
+                if inner != next {
+                    pending.push((inner, true));
+                    continue;
+                }
             }
             let refusal = match next.kind(ast) {
                 SyntaxKind::NumericLiteral
@@ -737,20 +770,23 @@ impl Lowerer<'_, '_> {
         // is reported within it, not at it. Where the call has a closure
         // argument, which the pin types again by the candidate it picks for
         // the failure (a record of another check than the call's, I-212),
-        // such an error makes the call one that matched no signature, its
-        // closures searched for their syntax alone: fail-safe, any error
-        // within an argument that is not of an expression of the error
-        // type nor of a code only the argument's own check reports (D-343,
-        // I-251: TS1117, TS18004, TS2352).
-        let closure = arguments.iter().any(|argument| {
+        // or infers its type arguments, which the pin infers again from
+        // arguments it checks again for the candidate (an object literal's
+        // record of another check than the call's, I-519), such an error
+        // makes the call one that matched no signature, its closures
+        // searched for their syntax alone: fail-safe, any error within an
+        // argument that is not of an expression of the error type nor of
+        // a code only the argument's own check reports (D-343, I-251:
+        // TS1117, TS18004, TS2352).
+        let rechecked = arguments.iter().any(|argument| {
             argument.written().is_some_and(|written| {
                 crate::ast::is_function_expression_or_arrow_function(
                     ast,
                     skip_parentheses(ast, written),
                 )
             })
-        });
-        if closure {
+        }) || super::covering::infers_type_arguments(ast, self.checker, node);
+        if rechecked {
             for argument in &arguments {
                 if let Some(written) = argument.written()
                     && self.is_elaborated_into(written)?

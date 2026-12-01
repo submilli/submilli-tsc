@@ -3237,62 +3237,6 @@ impl Lowerer<'_, '_> {
         Outside::ScriptDeclaration
     }
 
-    /// Whether the type `node` writes names an alias of the script whose
-    /// declaration was refused (I-456): a type outside the subset written
-    /// through it (`x: S` of a `type S = symbol`, `S[]`, `S | number`, `x is
-    /// S`, a cast `as S`) is the alias's type, whose refusal is its root,
-    /// though the checker labels no such type with the alias (an intrinsic,
-    /// an array or a union it builds at the use), and fixing the alias
-    /// fixes it; an application of a generic alias is not such a use.
-    /// Bounded by the size of the types written: of a cast or a
-    /// `satisfies`, the type it writes; of a call or a `new`, its type
-    /// arguments; any other node that is no type writes none.
-    pub(super) fn names_refused_alias(&mut self, node: Node) -> bool {
-        let ast = self.ast;
-        let Some(script) = self.library.script() else {
-            return false;
-        };
-        let mut pending: Vec<Node> = match node.kind(ast) {
-            SyntaxKind::AsExpression
-            | SyntaxKind::TypeAssertionExpression
-            | SyntaxKind::SatisfiesExpression => vec![node.type_(ast)],
-            // A call's or a `new`'s written type arguments (`new Map<string,
-            // S>()`, whose type is of them).
-            SyntaxKind::CallExpression
-            | SyntaxKind::NewExpression
-            | SyntaxKind::TaggedTemplateExpression => node.type_arguments(ast).iter().collect(),
-            _ if crate::ast::is_type_node(ast, node) => vec![node],
-            _ => return false,
-        };
-        pending.retain(|written| !written.is_nil());
-        while let Some(written) = pending.pop() {
-            if written.kind(ast) == SyntaxKind::TypeReference {
-                let symbol = self
-                    .checker
-                    .get_symbol_at_location(written.type_name(ast), true);
-                // (Of an alias that declares type parameters, a reference is
-                // an application, of the checker's instance, which the
-                // alias's refusal need not be the cause of: `First<[symbol,
-                // string]>` of a conditional `First` is `symbol`, and so is
-                // `G` of a `G<T = symbol>`. One a function's block declares
-                // is read at the function's own type parameters: its body.)
-                let refused_alias = script.of_symbol(symbol).is_some_and(|script_type| {
-                    script_type.kind() == DeclarationKind::Alias
-                        && script_type.is_refused()
-                        && script_type.declaration.type_parameters(ast).is_empty()
-                });
-                if refused_alias {
-                    return true;
-                }
-            }
-            written.for_each_child(ast, |child| {
-                pending.push(child);
-                false
-            });
-        }
-        false
-    }
-
     /// Whether `entry` is an alias the script declares in a function's
     /// block that lifts the function's type parameters. The checker keeps
     /// no argument for those in the alias's applications (its alias type

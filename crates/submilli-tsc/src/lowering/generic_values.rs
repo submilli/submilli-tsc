@@ -650,6 +650,15 @@ impl Lowerer<'_, '_> {
             at = parent;
             parent = at.parent(ast);
         }
+        // A call or a `new` resolves its signatures against its callee's
+        // type with no `null` or `undefined` (`checkNonNullExpression`'s
+        // `getNonNullableType`, which reports TS2721 to TS2723 where it
+        // strips one, or nothing under a directive): the callee its fix
+        // calls (`f!(t)`, `(x?.h.at!)(t)`, I-455, I-483).
+        let called = matches!(
+            parent.kind(ast),
+            SyntaxKind::CallExpression | SyntaxKind::NewExpression
+        );
         let receiver = match parent.kind(ast) {
             SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
                 if !parent.arguments(ast).iter().any(|argument| argument == at) {
@@ -680,6 +689,11 @@ impl Lowerer<'_, '_> {
         let Some(ty) = self.expression_facts(receiver).map(|facts| facts.ty) else {
             // A defence: an unrecorded receiver may be anything.
             return true;
+        };
+        let ty = if called {
+            self.checker.get_non_nullable_type(ty)
+        } else {
+            ty
         };
         let apparent = self.checker.get_apparent_type_exported(ty);
         self.checker
@@ -872,7 +886,7 @@ impl Lowerer<'_, '_> {
                 "an instantiation expression of a value of type `{}`",
                 self.recorded_text(inner)
             );
-            let note = self.instantiation_refusal_note(inner_ty, instantiated);
+            let note = self.instantiation_refusal_note(inner_ty);
             return Err(self.refuse_with_note(node, &construct, note.to_string()));
         };
         // A generic call signature of an interface (`h<string>` of an `h:
@@ -1122,6 +1136,58 @@ impl Lowerer<'_, '_> {
             || crate::generic_conversions::is_generic_function_type(self.checker, t)
     }
 
+    /// The operand of the instantiation expression `node` (with no
+    /// parentheses) where the checker instantiated nothing of it, which
+    /// JavaScript erases: an error at its type arguments (their count or
+    /// bounds, `getInstantiationExpressionType`'s TS2635, TS2558, TS2344)
+    /// that a directive suppresses leaves its type the operand's own (no
+    /// signature instantiated) or an instance of no member (no signature
+    /// takes the arguments' count), of a union each member so, and its
+    /// value is the operand's (I-521). `None` for any other, and for one an error is reported in,
+    /// whose placeholder is the walk's (INT-026).
+    pub(super) fn uninstantiated_operand(&mut self, node: Node) -> Option<Node> {
+        let ast = self.ast;
+        if node.kind(ast) != crate::prelude::SyntaxKind::ExpressionWithTypeArguments {
+            return None;
+        }
+        // (A span that does not fit its file is no step here: the
+        // expression's own route takes the same span and propagates its
+        // failure.)
+        if self
+            .span(node)
+            .map_or(true, |span| self.covering().is_within(span))
+        {
+            return None;
+        }
+        let inner = super::expressions::skip_parentheses(ast, node.expression(ast));
+        let operand = self.expression_facts(inner)?.ty;
+        let instance = self.expression_facts(node)?.ty;
+        // (Of a union, member by member, as `getInstantiatedType` maps it:
+        // each the operand's own member or an object of no member.)
+        let members = |lowerer: &Self, t: TypeId| -> Vec<TypeId> {
+            match &lowerer.checker.ty(t).data {
+                TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+                _ => vec![t],
+            }
+        };
+        let own: rustc_hash::FxHashSet<TypeId> = members(self, operand).into_iter().collect();
+        let nothing = instance == operand
+            || members(self, instance).into_iter().all(|member| {
+                own.contains(&member)
+                    || (self.checker.ty(member).flags.intersects(TypeFlags::OBJECT)
+                        && self
+                            .checker
+                            .get_signatures_of_type(member, SignatureKind::CALL)
+                            .is_empty()
+                        && self
+                            .checker
+                            .get_signatures_of_type(member, SignatureKind::CONSTRUCT)
+                            .is_empty()
+                        && self.checker.get_properties_of_type(member).is_empty())
+            });
+        nothing.then_some(inner)
+    }
+
     /// The note of an instantiation expression's refusal, of a value of the
     /// checker's type `inner_ty`: a union of generic function types is
     /// EXT-001's (CD-033, rejected for now, D-537); a type parameter's or
@@ -1129,37 +1195,10 @@ impl Lowerer<'_, '_> {
     /// beside other values), and an interface's generic call signature
     /// beside other members, wait for INT-101 (I-517); any other is a
     /// class's value (row `class-values`, EXT-001).
-    fn instantiation_refusal_note(
-        &mut self,
-        inner_ty: Option<TypeId>,
-        instantiated: Option<TypeId>,
-    ) -> &'static str {
+    fn instantiation_refusal_note(&mut self, inner_ty: Option<TypeId>) -> &'static str {
         let Some(ty) = inner_ty else {
             return CLASS_VALUE_NOTE;
         };
-        // (The checker instantiated nothing: an error at the type arguments
-        // a directive suppresses leaves the value as it is, or an instance
-        // of no signature, where none takes the arguments' count.)
-        let nothing = instantiated.is_some_and(|instance| {
-            instance == ty
-                || (self
-                    .checker
-                    .ty(instance)
-                    .flags
-                    .intersects(TypeFlags::OBJECT)
-                    && self
-                        .checker
-                        .get_signatures_of_type(instance, SignatureKind::CALL)
-                        .is_empty()
-                    && self
-                        .checker
-                        .get_signatures_of_type(instance, SignatureKind::CONSTRUCT)
-                        .is_empty()
-                    && self.checker.get_properties_of_type(instance).is_empty())
-        });
-        if nothing {
-            return "an instantiation expression is lowered of a value of one generic call signature; here the type checker instantiated nothing (its error at the type arguments, their count or bounds, which a directive suppresses, leaves the value as it is), which is not lowered yet (owner INT-103, I-521)";
-        }
         let present = self.present_value(ty);
         let parameter = self
             .checker

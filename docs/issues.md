@@ -6999,6 +6999,7 @@ said:
   (the use's type with the alias's body lowerable), and follow a value's
   type to the alias it is written through.
 - Owner: INT-103 (D-558, D-600).
+- Done by INT-103 (D-608 (1)): `alias_roots` follows a use's type to where it is written (type nodes by their parts, a cast's type, a call's type arguments or declared return type, a read's annotation or initializer, a literal's parts) and roots the use at the alias only where no part is refused for itself; `S | symbol`, `[S, symbol]`, `{ a: S; b: symbol }` are refused beside the alias, `{ t }` of an `mk(): S`, `{ k: 1 as unknown as S }`, `[s]` and `typeof s` of a cast to `S` are the alias's alone. Fail-safe as at the base: a call of a generic signature, a literal's method; inside type declarations the base's rule, or the walk where every part is the alias's (D-610), the rest recorded in I-526. Tests: `lowering_roots_outside_the_walk.rs`.
 
 ## I-483 — A generic argument check of a call under TS2722 lowered as its fix reads the callee before the `!`
 
@@ -7014,6 +7015,7 @@ said:
   (`chains`' `parenthesized_member_chain`, D-557 (1)) at the callee's
   non-nullable type.
 - Owner: INT-103 (D-558, D-600).
+- Done by INT-103 (D-608 (2)): the argument check reads the callee's `getNonNullableType`, as `checkNonNullExpression` resolves every call (TS2721 to TS2723 where it strips one; under a directive too, D-610) (`(x?.h.at)(t)`, `f(t)` of an `f: F | undefined`); a callee present of a union stays refused, as its fix is. Tests: `lowering_roots_outside_the_walk.rs`, parity `807_error_roots_left.ts`.
 
 ## I-484 — A body's unreturned read of a name of a type an error made marks its function
 
@@ -7611,6 +7613,7 @@ said:
   T]` used as `((x: number) => number)[]`".
 - Owner: INT-103 (error roots, D-600): the rule's error at the spread's operand
   covers the lowering's refusal of the spread.
+- Done by INT-103 (D-608 (3)): the search under the statement's placeholder steps through the cast as the walk does, and the rule's error at it makes the value inside searched as none. Tests: `lowering_roots_outside_the_walk.rs`.
 
 ## I-515 — A class's numeric method called beside an array's element is refused as a read
 
@@ -7716,6 +7719,8 @@ said:
   the checker's (INT-026 says none of the lowering's own).
 - Owner: INT-103 (error roots, D-600): the record the closure's body is lowered
   by, or the error's covering of the literal.
+- Cause (INT-103): not the closure; the call's record and its `{}` argument's (`f({ w: 1 }, {})` fails alike): the pin infers the type arguments again from arguments it checks again for its candidate.
+- Done by INT-103 (D-608 (4)): an error within an argument of a call that infers its type arguments makes it one that matched no signature (D-343's fail-safe), a placeholder. Under a directive it is I-252's (PRF-002). Tests: `lowering_roots_outside_the_walk.rs`, parity `807_error_roots_left.ts`.
 
 ## I-520 — An instantiation of a value of a bound that may be `void` is not TypeScript's
 
@@ -7757,6 +7762,7 @@ said:
   is then the value's own, which JavaScript gives.
 - Owner: INT-103 (error roots, D-600): the note of an instantiation the checker's
   suppressed error leaves with no instance.
+- Done by INT-103 (D-608 (5)): such an instantiation (the type the operand's own, or an object of no member) is its operand, which JavaScript erases it to. An instance of members beside (`{ <T>(x: T): T; tag: number }`) stays refused (I-517, INT-101); a call of such an instance, `(id<number, string>)(3)` (TS2349 hidden too), stays refused as a call of no signature, as at the base (I-252, PRF-002). Tests: `lowering_roots_outside_the_walk.rs`, `lowering_calls_and_chains.rs`, parity `807_error_roots_left.ts`.
 
 ## I-522 — A target of an unreached `this` only a part of no class declares, and a member read at a type no part declares it at
 
@@ -7886,5 +7892,112 @@ said:
   or the lowering's question asked of each part), and an enclosing
   construct's covered stop that searches what is under it for refusals of
   their own.
-- Owner: INT-103 (error roots, D-602).
+- Owner: INT-105 (the part-wise covering, D-602, D-607; split from INT-103).
+
+## I-525 — An error in a body inside a generic call's argument makes the call a placeholder, with a derived `any` refused beside it
+
+- Program (found by INT-103's corpus sweep, 2026-12-01): the pin's
+  `thislessFunctionsNotContextSensitive2.ts`, `result5 = defineOptions({
+  context: …, consume(_data) {}, produce() { function inner() { return
+  this; } return inner(); } })` of a `defineOptions<Context, Data>(options:
+  Options<Context, Data>)`.
+- TypeScript: TS2683 at `this`; fixed (`inner(this: void)`), `Data` is
+  inferred from what `produce` returns, of no `any`.
+- Ours: TS2683 and STC0025 "the type `any`" at `_data`: D-343's fail-safe
+  (I-519, D-608 (4)) takes any error within an argument of a call that
+  infers its type arguments for a failed resolution, the call is a
+  placeholder, and the search under it reports `_data`'s parameter type,
+  the `any` the error made (`Data`), which the covering walk would have
+  covered in the call's lowering. The base gave the same for a call with a
+  closure argument (D-343). A narrower test (no function's block body
+  searched, where the pin elaborates nothing) moved other calls off the
+  placeholder's search and hid their refusals (D-608 (4)).
+- Fix: a checker query that tells a failed resolution (I-252's), or the
+  covering walk's derived `any`s asked under a placeholder's search too.
+- Owner: INT-105 (the part-wise covering, D-607).
+
+## I-526 — Uses written through a refused alias that the alias-root walk does not follow, or follows too far
+
+- Programs (found by INT-103's reviews, round 1, 2026-12-01; the base
+  gives the same refusals), each with `type S = symbol;`:
+  - values the walk does not follow (`alias_roots`), refused beside the
+    alias where the fixed program (`type S = number`) refuses none: an
+    element read `[arr[0]]` of an `arr = [1 as unknown as S]`, a binding
+    element (`const { k } = o; [k]`, `const [a] = …; [a]`), an evolving
+    variable's read (`let u; u = a; [u]`), a called closure (`[(() =>
+    a)()]`), `typeof o.k` of a literal's member, a literal's method, a call
+    of a generic signature (`mk(1 as unknown as S)` of an `mk<T>(x: T):
+    T`), and a value through a type a generic alias or an operator builds
+    (`[mk()]` of an `mk(): Partial<{ a: S }>`, a conditional, a mapped
+    type), refused for itself too where the walk cannot tell what the
+    operator makes of the part;
+  - inside a generic signature's names (a generic arrow function, a
+    generic function expression, a generic method of an object literal,
+    a generic closure in a generic function) and at a higher-order call's
+    instance, where no answer is kept, the base's rule (D-613): hidden,
+    `const a: S | symbol = …`, a parameter `(x: S | symbol) => 1`, `const
+    a: [S, T, symbol] = …`; cascades, `[s, 1]`, `{ s, n: null }`, `[1 as
+    unknown as S, "x"]` (INT-103's behavior fix check of D-613);
+  - an alias application decided by its generic parts: `[S,
+    Uppercase<T & string>]` of a function's `T`, the alias's alone, where
+    the fixed program refuses `[number, Uppercase<T & string>]`
+    (INT-103's rust review, round 6);
+  - a type read through an interface's member that writes the alias,
+    refused beside it where the fixed program refuses none: `[S, P["k"]]`
+    and `[S, P extends { k: infer U } ? U : never]` of an `interface P {
+    k: S }` (the walk does not read an interface's members; INT-103's rust
+    fix check of D-615);
+  - a `for…of` variable (`for (const x of [1 as unknown as S]) {}`),
+    refused at `x` beside the alias, a declaration of no annotation and no
+    initializer (D-612);
+  - a read of a declaration refused for a part of its own: `const a: S |
+    symbol = …; const v = [a];` refuses `S | symbol` and `[a]`, where the
+    fixed program refuses `S | symbol` alone;
+  - type nodes the walk leaves the alias's as the base did, though the
+    fixed program refuses the use: `F<S>` of a `type F<T> = T extends
+    number ? symbol : T`, `S extends string ? 1 : symbol`.
+  - while the script's types are declared (an alias's body, an
+    interface's or a class's member), the base's rule (D-610): a type
+    that writes the alias anywhere is the alias's, `type U = S | symbol`
+    and `type A = { b: B; s: S } | symbol` rooted at `S` alone, though
+    their `symbol` stays once `S` is fixed;
+  - an application of a generic alias whose own part the instance keeps
+    (`Partial<{ a: S; b: symbol }>`, `Readonly<[S, symbol]>`, `Omit<{ a:
+    S; b: symbol }, "a">`), the alias's alone, where `Pick<…, "a">` of
+    the dropped part is rightly so, and so an intersection's (`{ a: S }
+    & { b: symbol }`, D-611; through a value, `[{} as unknown as { a: S }
+    & { b: number }]`, refused for itself too, as at the base) (found by
+    INT-103's behavior review,
+    round 2);
+  - a cascade: `S | { [K in keyof T]: T[K] }` of a function's `T` refused
+    beside the alias (`symbol | { [K in keyof T]: T[K]; }`), the fixed
+    program none (the mapped type asked out of its signature; INT-103's
+    rust review, round 2).
+- TypeScript: accepts the declarations; the lowering refuses `symbol` (row
+  `not-lowered`).
+- Fix: follow the remaining forms (an element's type through its array's
+  written element type, a pattern's element, an evolving variable's
+  assignments as the covering walk's deciding values do), a read of a
+  refused declaration rooted at it where its refusal is its own, an
+  operator's type asked of its instance with the alias's parts lowerable,
+  and the walk's questions inside type declarations with no trace on
+  their builds.
+- Owner: INT-105 (the precision of the roots, D-607, D-609 to D-614).
+
+## I-527 — A generic `toString` member's test reads a union's members once per object type
+
+- Program (found by INT-103's rust review, round 5, 2026-12-01; the base
+  gives the same cost where it lowers such types): `type Big = ((a0: 0)
+  => 0) | … (20,000 members)` with `function f(x: { k: S; c0: {
+  toString: Big }; …; c40000: { toString: Big } }): void {}`, or 40,000
+  functions of a `{ toString: Big }` parameter (4.7 s at the base).
+- TypeScript: accepts it.
+- Ours: `structures`' `calls_a_generic_member_implicitly` asks
+  `has_a_generic_call_signature` of `Big` once for each object type that
+  holds it, reading its members each time: work of the object types times
+  the union's size (`alias_roots`' `callable_by_type` keeps the answer per
+  object type, D-612, not per member type).
+- Fix: keep `has_a_generic_call_signature`'s answer per member type, or
+  charge the union's size.
+- Owner: HRD-002 (the lowering's work bounds, D-204, D-613).
 

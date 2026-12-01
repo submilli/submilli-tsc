@@ -1308,22 +1308,14 @@ fn an_application_of_a_generic_alias_is_no_use_of_its_refusal() {
     let source = "type G<T = symbol> = T extends string ? symbol : T;\nfunction f(x: G): void {}\nfunction main(): void {}\n";
     let found = located(source);
     assert!(found.iter().any(|(at, _)| at == "G"), "{found:#?}");
-    // A value written through the alias outside a type node (a cast's
-    // operand's object literal) is no use of it: refused for itself too,
-    // the alias's and the literal's, I-482's two roots (the arm of
-    // `names_refused_alias` that takes no other value is the one INT-103
-    // changes).
+    // A value written through the alias outside a type node (an object
+    // literal's member of a cast to it) is a use of it too (I-482):
+    // `lowering_roots_outside_the_walk`.
     let source =
         "type S = symbol;\nconst o = { k: 1 as unknown as S };\nfunction main(): void {}\n";
     assert_eq!(
         located(source),
-        pairs(&[
-            ("symbol", &not_lowered("the type `symbol`")),
-            (
-                "{ k: 1 as unknown as S }",
-                &not_lowered("the type `{ k: symbol; }`")
-            ),
-        ])
+        pairs(&[("symbol", &not_lowered("the type `symbol`"))])
     );
     // A refused alias inside an application of the global scope's
     // generic, and a call's written type arguments: the alias's.
