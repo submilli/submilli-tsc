@@ -932,12 +932,13 @@ impl Lowerer<'_, '_> {
         }
         let declared = self.checker.get_type_of_symbol(symbol);
         // A `let` without an initializer is of its slot (INT-022): of
-        // `unknown` for TypeScript's evolving `let x;`, else of its type
-        // with `undefined` where that holds none.
+        // `unknown` for TypeScript's evolving `let x;` (and `let x = null;`
+        // or `undefined`, `autoType` too, I-485), else of its type with
+        // `undefined` where that holds none.
         let declaration = pending.name.parent(self.ast);
         let uninitialized = declaration.kind(self.ast) == SyntaxKind::VariableDeclaration
             && declaration.initializer(self.ast).is_nil();
-        let ty = if uninitialized && declared == self.checker.auto_type {
+        let ty = if declared == self.checker.auto_type {
             Type::Unknown
         } else {
             // (A generic function type is written there, INT-038, as

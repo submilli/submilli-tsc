@@ -596,11 +596,11 @@ fn the_refusals_left_name_their_owners() {
         ),
         (
             "function f(h: Gen): number {\n  // @ts-ignore\n  const k = h<number, string>;\n  return 0;\n}\n",
-            "owner INT-099, I-521",
+            "owner INT-103, I-521",
         ),
         (
             "function f<F extends typeof id, K extends \"a\">(o: { a: F }, k: K): number {\n  // @ts-ignore\n  const n = o[k]<number, string>;\n  return 1;\n}\n",
-            "owner INT-099, I-521",
+            "owner INT-103, I-521",
         ),
         (
             "type R = typeof id | ReturnType<() => void>;\nfunction f<F extends R>(h: F): number {\n  if (h) {\n    const k = h<number>;\n    return typeof k === \"function\" ? k(3) : 2;\n  }\n  return 0;\n}\n",

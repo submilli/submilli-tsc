@@ -1875,21 +1875,25 @@ impl Lowerer<'_, '_> {
             return Ok(());
         }
         for member in declaration.members(ast).iter() {
-            let refused = match member.kind(ast) {
+            let reported = match member.kind(ast) {
+                // (Of a computed name, refused for the name's type, as
+                // `build_interface` refuses it: covered by an error in it,
+                // I-488.)
                 SyntaxKind::PropertySignature | SyntaxKind::MethodSignature => {
-                    self.declared_member_name(member).is_none()
-                }
-                SyntaxKind::CallSignature | SyntaxKind::IndexSignature => false,
-                _ => true,
-            };
-            if refused {
-                match self.report_unlowered(member, &super::kind_phrase(member.kind(ast))) {
-                    Ok(()) => {}
-                    Err(Stop::Failed(failure)) => return Err(failure),
-                    // A defence: a report refuses nothing.
-                    Err(Stop::Refused | Stop::Covered) => {
-                        return Err(internal("the search of a type left out was refused"));
+                    if self.declared_member_name(member).is_some() {
+                        continue;
                     }
+                    self.report_once(member, |lowerer| lowerer.refuse_unnamed_member(member))
+                }
+                SyntaxKind::CallSignature | SyntaxKind::IndexSignature => continue,
+                _ => self.report_unlowered(member, &super::kind_phrase(member.kind(ast))),
+            };
+            match reported {
+                Ok(()) => {}
+                Err(Stop::Failed(failure)) => return Err(failure),
+                // A defence: a report refuses nothing.
+                Err(Stop::Refused | Stop::Covered) => {
+                    return Err(internal("the search of a type left out was refused"));
                 }
             }
         }
@@ -2276,7 +2280,7 @@ impl Lowerer<'_, '_> {
             match member.kind(ast) {
                 SyntaxKind::PropertySignature => {
                     let Some(name) = self.declared_member_name(member) else {
-                        return Err(self.refuse_syntax_kind(member));
+                        return Err(self.refuse_unnamed_member(member));
                     };
                     // A property a later declaration declares again, of
                     // the same type (the pin's TS2717 otherwise), is the
@@ -2318,7 +2322,7 @@ impl Lowerer<'_, '_> {
                 }
                 SyntaxKind::MethodSignature => {
                     let Some(name) = self.declared_member_name(member) else {
-                        return Err(self.refuse_syntax_kind(member));
+                        return Err(self.refuse_unnamed_member(member));
                     };
                     if methods.contains_key(&name) {
                         // TypeScript's overloads have no form in the
@@ -3159,6 +3163,30 @@ impl Lowerer<'_, '_> {
             script_type.name
         );
         Err(self.refuse(declaration, &construct))
+    }
+
+    /// The refusal of the interface's member `member` of no name a
+    /// property has ([`Self::declared_member_name`]), a computed name of
+    /// no literal type (a `unique symbol`'s, or the pin's TS1169): covered
+    /// by an error in the name, or a read in it of a type an error made
+    /// (`[nope]: number`, whose fix may give the member its name, I-488);
+    /// else for its syntax, whatever else in the member holds an error
+    /// (`[k]: Nope` of a `unique symbol` `k` stays refused once fixed).
+    fn refuse_unnamed_member(&mut self, member: Node) -> Stop {
+        let name = member.name(self.ast);
+        if self.covering().has_errors() {
+            match self.span(name) {
+                Ok(span)
+                    if self.covering().is_within(span)
+                        || self.covering().is_tainted_within(span) =>
+                {
+                    return Stop::Covered;
+                }
+                Ok(_) => {}
+                Err(stop) => return stop,
+            }
+        }
+        self.refuse_syntax_kind(member)
     }
 
     /// The name the member `member` of an interface declares, as the

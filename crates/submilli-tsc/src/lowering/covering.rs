@@ -20,20 +20,32 @@
 //! declaration, what decides that type: a variable's, a parameter's or a
 //! property's annotation where it has one, else the whole of it; a
 //! function's or a method's signature and, where it writes no return
-//! type, the reads of its body and what it returns (any other error in a
-//! body is no part of the type, but an implicit `any` of a declaration
-//! inside it is, through that declaration). An error counts at the node
+//! type, what it returns, with the reads in it (any other error or read
+//! in a body is no part of the type, I-484, but an implicit `any` of a
+//! declaration inside it is, through that declaration's reads in what it
+//! returns); of a closure a call's type is what it returns (a closure
+//! called where it is written, `closures_deciding`), what it returns
+//! alone, not its parameters (I-490). An error counts at the node
 //! it is reported at; at a declaration's plain name only an implicit
-//! `any`'s; and in a part that decides a type by its value (an unannotated
+//! `any`'s; at an annotated declaration's own span none, an error of its
+//! initializer's check (I-487); and in a part that decides a type by its
+//! value (an unannotated
 //! declaration's value, a returned expression) only where the checker
 //! typed the value there `any` or with its error type: an argument's
 //! error leaves its call at the declared return type (I-457); at a value
 //! iterated, an error of its iteration, which makes its elements `any`.
 //! A value decides declarations that do not hold it too (I-458): a
-//! `for…of` head's, its variables; an assignment's, a variable TypeScript
-//! types by its assignments (its auto type: a `let` of no annotation and
-//! no initializer, or one of `null`, `undefined` or `[]`), whose reads are
-//! of a type an error made only where the checker typed them `any`.
+//! `for…of` head's, its variables, or the variables it assigns; an
+//! assignment's (`=`, a logical assignment, a destructuring one), a
+//! variable TypeScript types by its assignments (its auto type: a `let`
+//! of no annotation and no initializer, or one of `null`, `undefined` or
+//! `[]`); an evolving array's `push` or `unshift` arguments, or the value
+//! of an element's assignment by a number (I-481). An evolving variable's
+//! reads are of a type an error made only where the type the checker gave
+//! the read holds an `any` ([`holds_any`], I-494).
+//!
+//! A read's declaration is its symbol's value declaration, or, of an
+//! export's local (`export let v`), its exported symbol's (I-489).
 //!
 //! What it does not own: deciding what a construct is (the walk's), and
 //! the errors themselves (the checks', reported as they are).
@@ -42,8 +54,10 @@ use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::{Diagnostic, Severity, Span};
 
 use crate::ast::Ast;
-use crate::ast::skip_parentheses;
-use crate::prelude::{Checker, Node, SyntaxKind, TypeFlags, TypeId};
+use crate::ast::{is_type_node, skip_parentheses};
+use crate::prelude::{
+    Checker, Node, ObjectFlags, SignatureKind, SymbolFlags, SymbolId, SyntaxKind, TypeFlags, TypeId,
+};
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -163,6 +177,23 @@ pub(crate) struct Covering {
     /// refusal of what one declares (a function's return type of an
     /// implicit `any`, at its name) is the error's too.
     tainted_declarations: Vec<(u32, u32, u32)>,
+    /// The spans of every property or method signature the walk met,
+    /// sorted: whether an error decides the type of one is the walk's
+    /// (I-486), by what it writes.
+    walked_signatures: Vec<(u32, u32, u32)>,
+    /// The spans of the errors of the checks beside the checker (of no
+    /// code: the rules', the gates'), sorted.
+    beside: Vec<(u32, u32, u32)>,
+    /// The spans of the arguments of the calls that infer their type
+    /// arguments ([`infers_type_arguments`]), sorted: an error in one may
+    /// make the call's type, whatever it holds (`g(nope)` of a `g<T>(x: T):
+    /// (keyof T)[]`).
+    inferred_arguments: Vec<(u32, u32, u32)>,
+    /// The spans of the outermost type nodes of the script (an annotation,
+    /// a type argument, an alias's type), sorted: a type written there of
+    /// an error (`keyof Nope`, `y is string` of no `y`) is the error's
+    /// whatever it holds.
+    type_nodes: Vec<(u32, u32, u32)>,
     /// Whether any error was reported, located or not: a tree with a
     /// placeholder is only made then.
     reported: bool,
@@ -186,6 +217,7 @@ impl Covering {
         let mut iteration = Vec::new();
         let mut nullish_calls = Vec::new();
         let mut not_nullish_calls = Vec::new();
+        let mut beside = Vec::new();
         for (index, diagnostic) in diagnostics.iter().enumerate() {
             if diagnostic.severity != Severity::Error {
                 continue;
@@ -198,6 +230,9 @@ impl Covering {
             let key = (span.file.0, span.start, span.end);
             spans.push(key);
             let code = codes.get(index).copied();
+            if code.is_none() {
+                beside.push(key);
+            }
             if !code.is_some_and(is_own_error_code) {
                 elaborable.push(key);
             }
@@ -225,6 +260,8 @@ impl Covering {
         nullish_calls.dedup();
         not_nullish_calls.sort_unstable();
         not_nullish_calls.dedup();
+        beside.sort_unstable();
+        beside.dedup();
         Covering {
             errors: spans,
             elaborable,
@@ -235,6 +272,10 @@ impl Covering {
             recovered: Vec::new(),
             tainted: Vec::new(),
             tainted_declarations: Vec::new(),
+            walked_signatures: Vec::new(),
+            beside,
+            type_nodes: Vec::new(),
+            inferred_arguments: Vec::new(),
             reported,
         }
     }
@@ -267,6 +308,9 @@ impl Covering {
         // The closures whose bodies decide a call of a type of its own
         // (`closures_deciding`), each with the counting around the call.
         let mut closures: FxHashMap<Node, Counting> = FxHashMap::default();
+        // The values that decide declarations that do not hold them
+        // (`value_decided`), each with its holders and place.
+        let mut deciding: FxHashMap<Node, (Holders, Place)> = FxHashMap::default();
         let mut pending = vec![Walked {
             node: root,
             reads: None,
@@ -274,6 +318,7 @@ impl Covering {
             counting: Counting::Always,
             returns: None,
             place: Place::Other,
+            called: false,
         }];
         while let Some(mut walked) = pending.pop() {
             let node = walked.node;
@@ -287,9 +332,38 @@ impl Covering {
             if typed.is_some_and(|ty| checker.is_error_type(ty)) {
                 self.recovered.push(key);
             }
+            if is_type_node(ast, node) && !is_type_node(ast, node.parent(ast)) {
+                self.type_nodes.push(key);
+            }
+            if matches!(
+                node.kind(ast),
+                SyntaxKind::CallExpression | SyntaxKind::NewExpression
+            ) && infers_type_arguments(ast, checker, node)
+            {
+                for argument in node.arguments(ast).iter() {
+                    let start = starts.of(ast, argument, root);
+                    let span = files.span(root, start, argument.end(ast).max(start))?;
+                    self.inferred_arguments
+                        .push((span.file.0, span.start, span.end));
+                }
+            }
             let made = typed.is_some_and(|ty| is_made_by_error(checker, ty));
+            // A value decides its declarations whatever is around it (a call
+            // or a cast of a type of its own, a comma's left operand): a value
+            // part of its own.
+            let decided_value = deciding.remove(&node);
+            if let Some((held, place)) = decided_value {
+                walked = Walked {
+                    place,
+                    counting: Counting::Unmade,
+                    ..walked.value_held(node, held)
+                };
+            }
             if let Some(counting) = closures.remove(&node) {
                 walked.counting = counting;
+                // (A closure that is a value too, `(v = () => 1)()`, decides
+                // its variable by its parameters as well.)
+                walked.called = decided_value.is_none();
             }
             let around = walked.counting;
             if typed.is_some() {
@@ -298,22 +372,32 @@ impl Covering {
                 }
             }
             if let (Some(symbol), Some(ty), false) = (read, typed, written.contains(&node)) {
-                let declaration = checker.sym(symbol).value_declaration;
+                let declaration = value_declaration(checker, symbol);
                 if !declaration.is_nil() {
-                    // (An evolving array's read is of `any[]`, TypeScript's
-                    // auto array type. The element's query, the walk's one
-                    // that takes the checker `&mut`, reads an array's type
-                    // argument the check of the read resolved.)
-                    let read_made = made
-                        || (checker.is_array_type(ty) && {
-                            let element = checker.get_element_type_of_array_type(ty);
-                            is_made_by_error(checker, element)
-                        });
+                    // (Whether the read is of a type an error made is asked
+                    // of an evolving variable's alone, once the walk knows
+                    // them: `Declarations::tainted`.)
+                    let read_made = if made {
+                        ReadMade::Made
+                    } else {
+                        ReadMade::Asked(ty)
+                    };
                     declarations.note_read(declaration, (key, walked.reads), read_made);
                 }
+            } else if let Some(alias) = aliased_reference(ast, checker, node) {
+                // A type written through an alias of the script is of the
+                // alias's type: the alias's reads (`type T = typeof v` of a
+                // `v` an error typed, I-481) are its too.
+                declarations.note_read(alias, (key, walked.reads), ReadMade::Made);
             }
             let declared_until = decided_until(ast, node);
-            let at_node = self.counts_at(&walked, around, key, declared_until.is_some());
+            // (An annotated declaration's type is its annotation's: an error
+            // at its own span, past the annotation, is of its initializer's
+            // check, `p: number = v = "a"`, I-487.)
+            let whole = declared_until.is_some_and(|until| until >= node.end(ast));
+            let annotated_declaration = declared_until.is_some() && !whole;
+            let at_node = !annotated_declaration
+                && self.counts_at(&walked, around, key, declared_until.is_some());
             // An error at a node that declares nothing is of the
             // declaration around it.
             if declared_until.is_none()
@@ -324,10 +408,30 @@ impl Covering {
             }
             if let Some(decided) = value_decided(ast, checker, node) {
                 let held = add_decided(&mut declarations, &walked, &decided, &mut written);
-                push_value_children(ast, node, &walked, held, &decided, &mut pending);
+                let place = match decided.by {
+                    DecidedBy::Iteration => Place::Iterated,
+                    DecidedBy::Assignment | DecidedBy::ArrayOperation => Place::Other,
+                };
+                for value in &decided.values {
+                    deciding.insert(*value, (held, place));
+                }
+                push_children(ast, node, &walked, None, &mut pending);
                 continue;
             }
             let Some(until) = declared_until else {
+                // A closure of no written return type is a pseudo-declaration
+                // of the walk, held as the errors around it are: what decides
+                // its type (what it returns, its parameters) marks it, and so
+                // what holds it as before, and a value of it is of a type the
+                // error made (an operand, `f ?? (() => [...5])`, I-491).
+                if matches!(
+                    node.kind(ast),
+                    SyntaxKind::FunctionExpression | SyntaxKind::ArrowFunction
+                ) && node.type_(ast).is_nil()
+                {
+                    let closure = declarations.add(node, vec![key], walked.errors, false, false);
+                    walked.errors = Some(closure);
+                }
                 push_children(ast, node, &walked, None, &mut pending);
                 continue;
             };
@@ -339,15 +443,44 @@ impl Covering {
                 let span = files.span(root, start, name.end(ast).max(start))?;
                 keys.push((span.file.0, span.start, span.end));
             }
-            // Held by the declaration whose type it decides: in a body of
-            // no written return type none, which reaches the function by the
-            // body's reads alone; under a node of a type of its own none,
+            // Held by the declaration whose type it decides: in a body
+            // none, which reaches the function by its reads in what the body
+            // returns alone; under a node of a type of its own none,
             // whose type it is no part of (a closure's parameter passed to
             // a call of a declared return type).
+            // (A signature's type is decided by what it writes, which the
+            // walk reads exactly; a value's by what the checker typed, of
+            // which an error at a closure of a type of no `any` it reads as
+            // undecided, `async () => …` of no `Promise`.)
+            if matches!(
+                node.kind(ast),
+                SyntaxKind::PropertySignature | SyntaxKind::MethodSignature
+            ) {
+                self.walked_signatures.push(key);
+            }
             let entry = declarations.add(node, keys, walked.errors_around(), element, at_node);
             push_children(ast, node, &walked, Some((entry, until)), &mut pending);
         }
-        (self.tainted, self.tainted_declarations) = declarations.tainted();
+        (self.tainted, self.tainted_declarations) = declarations.tainted(checker);
+        self.walked_signatures.sort_unstable();
+        self.walked_signatures.dedup();
+        // (A type node inside an expression inside a type node, a
+        // parameter's type inside a function type, is within the outer one:
+        // only the outermost are kept, which do not overlap.)
+        self.type_nodes
+            .sort_unstable_by_key(|&(file, start, end)| (file, start, std::cmp::Reverse(end)));
+        let mut outermost: Vec<(u32, u32, u32)> = Vec::with_capacity(self.type_nodes.len());
+        for node in std::mem::take(&mut self.type_nodes) {
+            let within = outermost
+                .last()
+                .is_some_and(|last| last.0 == node.0 && node.2 <= last.2);
+            if !within {
+                outermost.push(node);
+            }
+        }
+        self.type_nodes = outermost;
+        self.inferred_arguments.sort_unstable();
+        self.inferred_arguments.dedup();
         self.recovered.sort_unstable();
         self.recovered.dedup();
         Ok(())
@@ -357,8 +490,9 @@ impl Covering {
     /// declaration that decides with it: at a declaration's plain name, an
     /// implicit `any`'s alone; at a declaration itself (`declaration`), any
     /// but under a value of a declared type, whose own type it is no part
-    /// of; in a part that decides by its value, one where the checker typed
-    /// the value `any` or with its error type, and an error of its
+    /// of (an annotated one's own span the walk leaves out); in a part that
+    /// decides by its value, one where the checker typed the value `any`
+    /// or with its error type, and an error of its
     /// iteration at a value iterated (a spread's, a `for…of` head's), which
     /// makes its elements `any` though the value's own type is the
     /// checker's. (An implicit `any`'s error is of an `any` the checker
@@ -441,6 +575,70 @@ impl Covering {
             .is_ok()
     }
 
+    /// Whether an error that may make a type of no `any` lies within
+    /// `span`: one of the checks beside the checker (a rule's, STC0036 at a
+    /// generic call its refusal holds, or a gate's), or one within a type node, where a
+    /// type operator makes a type of the error's (`keyof Nope` is `string |
+    /// number | symbol`).
+    pub(crate) fn is_writing_error_within(&self, span: Span) -> bool {
+        if first_within(&self.beside, span, None).is_some() {
+            return true;
+        }
+        let file = span.file.0;
+        let from = self
+            .errors
+            .partition_point(|error| *error < (file, span.start, 0));
+        self.errors
+            .get(from..)
+            .into_iter()
+            .flatten()
+            .take_while(|(error_file, start, _)| *error_file == file && *start <= span.end)
+            .filter(|(_, _, end)| *end <= span.end)
+            .any(|&(_, start, end)| {
+                // The type node that starts last at or before the error.
+                let at = self
+                    .type_nodes
+                    .partition_point(|node| *node <= (file, start, u32::MAX));
+                at.checked_sub(1)
+                    .and_then(|index| self.type_nodes.get(index))
+                    .is_some_and(|&(node_file, node_start, node_end)| {
+                        node_file == file && node_start <= start && end <= node_end
+                    })
+            })
+    }
+
+    /// Whether an error lies within an argument, within `span`, of a call
+    /// that infers its type arguments: the call's type is of the error's
+    /// `any` instantiated, which may hold no `any` (`{ r: g(nope) }`).
+    /// Linear in the arguments and errors within `span`.
+    pub(crate) fn is_inferred_argument_error_within(&self, span: Span) -> bool {
+        let file = span.file.0;
+        let from = self
+            .inferred_arguments
+            .partition_point(|argument| *argument < (file, span.start, 0));
+        self.inferred_arguments
+            .get(from..)
+            .into_iter()
+            .flatten()
+            .take_while(|(argument_file, start, _)| *argument_file == file && *start <= span.end)
+            .filter(|(_, _, end)| *end <= span.end)
+            .any(|&(argument_file, start, end)| {
+                Span::new(submilli_front_end::FileId(argument_file), start, end)
+                    .is_ok_and(|argument| first_within(&self.errors, argument, None).is_some())
+            })
+    }
+
+    /// Whether `span` is of a property or method signature the walk met
+    /// that no error decides the type of (it holds none that counts for
+    /// it, nor a read of a type an error made): an error inside it is
+    /// about something else (its type parameter's constraint beside its
+    /// implicit `any`, I-486).
+    pub(crate) fn is_undecided_declaration(&self, span: Span) -> bool {
+        let key = (span.file.0, span.start, span.end);
+        self.walked_signatures.binary_search(&key).is_ok()
+            && self.tainted_declarations.binary_search(&key).is_err()
+    }
+
     /// [`is_tainted_within`](Self::is_tainted_within), but for what lies
     /// within one of `holes` (spans inside `span` sorted by start that do
     /// not overlap: a call's arguments, an operator's operands).
@@ -493,7 +691,8 @@ impl Covering {
 /// whose type what it holds decides: by its reads (`reads`) and by an
 /// error at it (`errors`, as `counting` says), the declaration a `return`
 /// in the body around it decides (`returns`: a body of no written return
-/// type), and its [`Place`].
+/// type), its [`Place`], and whether it is a closure a call's type is
+/// what it returns (`called`, [`closures_deciding`]).
 struct Walked {
     node: Node,
     reads: Option<usize>,
@@ -501,6 +700,7 @@ struct Walked {
     counting: Counting,
     returns: Option<usize>,
     place: Place,
+    called: bool,
 }
 
 /// Where a node of the walk is, for the errors at it that count
@@ -590,6 +790,7 @@ impl Walked {
             counting: self.counting,
             returns: self.returns,
             place: Place::Other,
+            called: false,
         }
     }
 
@@ -630,10 +831,12 @@ impl Walked {
 /// element's or an object literal's property, the errors by its value);
 /// past it (an annotated variable's initializer), the declaration's around
 /// it. A function's body decides nothing where its return type is written,
-/// and, where it is not, decides by its reads and by the errors of what it
-/// returns (the type it returns; any other error in it is no part of the
-/// function's type, but an implicit `any` of a declaration inside it is,
-/// through that declaration's reads).
+/// and, where it is not, decides by the reads and the errors of what it
+/// returns (the type it returns; any other error or read in it is no part
+/// of the function's type, I-484, but an implicit `any` of a declaration
+/// inside it is, through that declaration's reads in what it returns). A
+/// closure a call's type is what it returns (`called`) decides it by that
+/// alone, its parameters held by nothing (I-490).
 fn push_children(
     ast: &Ast,
     node: Node,
@@ -650,7 +853,13 @@ fn push_children(
         .then(|| node.body(ast))
         .filter(|body| !body.is_nil());
     let annotated = !node.type_(ast).is_nil();
-    let counting = if function || annotated {
+    // An alias's type is written: what its reads (`typeof v`) are decides
+    // it, an error in it none (the error's type is in its uses, and an
+    // alias of an error of its own, `new (...args?: any[]) => T`, decides
+    // nothing of what is refused of them).
+    let counting = if node.kind(ast) == SyntaxKind::TypeAliasDeclaration {
+        Counting::Declared
+    } else if function || annotated {
         Counting::Always
     } else {
         Counting::Unmade
@@ -687,13 +896,10 @@ fn push_children(
         } else if Some(child) == body {
             // What the body returns decides the declaration of the errors
             // around it (a closure that declares nothing, inside a body, none:
-            // `[1].forEach(() => nope)` is no part of the body's function);
-            // its reads, the reads' holder.
-            let (returns, body_reads) = if annotated {
-                (None, None)
-            } else {
-                (errors, reads)
-            };
+            // `[1].forEach(() => nope)` is no part of the body's function),
+            // by its errors and its reads; the rest of the body decides
+            // nothing of it (`f(1);` beside `return 1`, I-484).
+            let returns = if annotated { None } else { errors };
             match (returns, child.kind(ast) == SyntaxKind::Block) {
                 // An arrow function's expression body is what it returns.
                 (Some(holder), false) => Walked {
@@ -701,11 +907,20 @@ fn push_children(
                     ..walked.value(child, holder)
                 },
                 _ => Walked {
-                    reads: body_reads,
+                    reads: None,
                     errors: None,
                     returns,
                     ..walked.child(child)
                 },
+            }
+        } else if walked.called && child.kind(ast) == SyntaxKind::Parameter {
+            // A closure a call's type is what it returns: its parameters
+            // decide nothing of the call, as the call's arguments do not
+            // (`((x = nope) => s)()`, I-490).
+            Walked {
+                reads: None,
+                errors: None,
+                ..walked.child(child)
             }
         } else if returning && let Some(holder) = walked.returns {
             walked.value(child, holder)
@@ -741,8 +956,15 @@ fn push_children(
 /// ([`value_decided`]).
 struct Decided {
     declarations: Vec<Node>,
-    value: Node,
+    /// The values, children of the node that decides.
+    values: Vec<Node>,
     by: DecidedBy,
+    /// The targets the node writes (an evolving variable's names an
+    /// assignment writes): no reads.
+    written: Vec<Node>,
+    /// Whether the declarations are of evolving variables, whose reads are
+    /// of the type their assignments give them where each is.
+    evolving: bool,
 }
 
 /// How a value of [`value_decided`] decides its declarations.
@@ -750,57 +972,230 @@ struct Decided {
 enum DecidedBy {
     /// A `for…of` head's: its elements are the variables'.
     Iteration,
-    /// An assignment's, to `target`, of an evolving variable, whose reads
-    /// are of the type its assignments give it where each read is.
-    Assignment { target: Node },
+    /// An assignment's, of evolving variables, whose reads are of the type
+    /// their assignments give them where each read is.
+    Assignment,
+    /// An evolving array's `push` or `unshift` arguments, or an element's
+    /// assigned value, whose types its element type takes.
+    ArrayOperation,
 }
 
-/// Where `node` holds a value that decides the type of declarations that
-/// do not hold it, those declarations and the value (I-458): a `for…of`
-/// head's iterated value, of the variables its list declares; and the
-/// assigned value of an assignment to a variable the checker types by
-/// its assignments (TypeScript's auto type, `autoType` or `autoArrayType`:
-/// a `let` or `var` of no annotation and no initializer, or one of `null`
-/// or `undefined` (`autoType`) or `[]` (`autoArrayType`), not a pattern,
-/// not exported, not ambient, not a catch clause's;
-/// `getTypeForVariableLikeDeclaration`).
-fn value_decided(ast: &Ast, checker: &Checker<'_>, node: Node) -> Option<Decided> {
+/// Where `node` holds values that decide the type of declarations that do
+/// not hold them, those declarations and the values (I-458, I-481): a
+/// `for…of` head's iterated value, of the variables its list declares or
+/// of the evolving variables it assigns (a name, or one in a pattern);
+/// the assigned value of an assignment (`=`, `&&=`, `||=`, `??=`) to an
+/// evolving variable, or of a destructuring assignment to evolving
+/// variables in its pattern; and an evolving array's operation
+/// (`isEvolvingArrayOperationTarget`: `a.push(…)`, `a.unshift(…)`, the
+/// arguments; `a[i] = v` of a number-like `i`, the value). An evolving
+/// variable is one the checker types by its assignments (TypeScript's auto
+/// type, `autoType` or `autoArrayType`: a `let` or `var` of no annotation
+/// and no initializer, or one of `null` or `undefined` (`autoType`), or
+/// a variable of `[]` (`autoArrayType`), not a pattern, not exported, not
+/// ambient, not a catch clause's; `getTypeForVariableLikeDeclaration`),
+/// as the check of its read recorded its declared type: the walk asks the
+/// checker only whether an element's key is number-like.
+fn value_decided(ast: &Ast, checker: &mut Checker<'_>, node: Node) -> Option<Decided> {
     match node.kind(ast) {
         SyntaxKind::ForOfStatement => {
-            let list = node.initializer(ast);
-            if list.kind(ast) != SyntaxKind::VariableDeclarationList {
-                return None;
-            }
+            let head = node.initializer(ast);
+            let listed = head.kind(ast) == SyntaxKind::VariableDeclarationList;
+            let declarations = if listed {
+                head.declarations(ast).nodes(ast).iter().collect()
+            } else {
+                // (The head's names are the elements' reads, typed as the
+                // elements are: no target written.)
+                let (declarations, _, _) = evolving_targets(ast, checker, head);
+                if declarations.is_empty() {
+                    return None;
+                }
+                declarations
+            };
             Some(Decided {
-                declarations: list.declarations(ast).nodes(ast).iter().collect(),
-                value: node.expression(ast),
+                declarations,
+                values: vec![node.expression(ast)],
                 by: DecidedBy::Iteration,
+                written: Vec::new(),
+                evolving: !listed,
             })
         }
-        SyntaxKind::BinaryExpression
-            if node.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken =>
-        {
-            let target = skip_parentheses(ast, node.left(ast));
-            if target.kind(ast) != SyntaxKind::Identifier {
+        SyntaxKind::BinaryExpression => {
+            let operator = node.operator_token(ast).kind(ast);
+            let left = node.left(ast);
+            let target = skip_parentheses(ast, left);
+            let assigns = matches!(
+                operator,
+                SyntaxKind::EqualsToken
+                    | SyntaxKind::AmpersandAmpersandEqualsToken
+                    | SyntaxKind::BarBarEqualsToken
+                    | SyntaxKind::QuestionQuestionEqualsToken
+            );
+            if !assigns {
                 return None;
             }
-            let facts = checker.typed_facts().expression(target)?;
-            let declaration = checker.sym(facts.symbol?).value_declaration;
-            if declaration.is_nil() || declaration.kind(ast) != SyntaxKind::VariableDeclaration {
+            // (An element's assignment in parentheses, `(a[0]) = v`, is no
+            // operation of the array: `isEvolvingArrayOperationTarget` takes
+            // the element access as the assignment's own left operand.)
+            if operator == SyntaxKind::EqualsToken
+                && left.kind(ast) == SyntaxKind::ElementAccessExpression
+            {
+                let array = evolving_array(ast, checker, left.expression(ast))?;
+                let key = checker
+                    .typed_facts()
+                    .expression(left.argument_expression(ast))?
+                    .ty;
+                if !checker.is_type_assignable_to_kind(key, TypeFlags::NUMBER_LIKE) {
+                    return None;
+                }
+                return Some(Decided {
+                    declarations: vec![array],
+                    values: vec![node.right(ast)],
+                    by: DecidedBy::ArrayOperation,
+                    written: Vec::new(),
+                    evolving: true,
+                });
+            }
+            // (A logical assignment's target is TypeScript's definite one:
+            // typed by the declared type, as `=`'s. Of a pattern, the
+            // pin's TS2364, the binder still assigns its names the value.)
+            let (declarations, written, defaults) = evolving_targets(ast, checker, target);
+            let mut values = vec![node.right(ast)];
+            values.extend(defaults);
+            (!declarations.is_empty()).then(|| Decided {
+                declarations,
+                values,
+                by: DecidedBy::Assignment,
+                written,
+                evolving: true,
+            })
+        }
+        SyntaxKind::CallExpression => {
+            // (A callee in parentheses, `(a.push)(v)`, is no operation of
+            // the array: `isEvolvingArrayOperationTarget` takes the call's
+            // own callee; its receiver's parentheses, `(a).push`, are the
+            // reference's, `getReferenceRoot`.)
+            let callee = node.expression(ast);
+            if callee.kind(ast) != SyntaxKind::PropertyAccessExpression {
                 return None;
             }
-            // (The variable's declared type, as the check of the target
-            // recorded it: the walk asks the checker nothing.)
-            let declared = facts.declared?;
-            let auto = declared == checker.auto_type || declared == checker.auto_array_type;
-            auto.then(|| Decided {
-                declarations: vec![declaration],
-                value: node.right(ast),
-                by: DecidedBy::Assignment { target },
+            let name = callee.name(ast);
+            let pushes = name.kind(ast) == SyntaxKind::Identifier
+                && matches!(name.text(ast).as_ref(), "push" | "unshift");
+            if !pushes {
+                return None;
+            }
+            let array = evolving_array(ast, checker, callee.expression(ast))?;
+            Some(Decided {
+                declarations: vec![array],
+                values: node.arguments(ast).iter().collect(),
+                by: DecidedBy::ArrayOperation,
+                written: Vec::new(),
+                evolving: true,
             })
         }
         _ => None,
     }
+}
+
+/// The declaration of the evolving array `node` reads (in parentheses):
+/// a name of TypeScript's auto array type ([`value_decided`]).
+fn evolving_array(ast: &Ast, checker: &Checker<'_>, node: Node) -> Option<Node> {
+    let name = skip_parentheses(ast, node);
+    if name.kind(ast) != SyntaxKind::Identifier {
+        return None;
+    }
+    let facts = checker.typed_facts().expression(name)?;
+    let declaration = value_declaration(checker, facts.symbol?);
+    (!declaration.is_nil()
+        && declaration.kind(ast) == SyntaxKind::VariableDeclaration
+        && facts.declared? == checker.auto_array_type)
+        .then_some(declaration)
+}
+
+/// The declarations of the evolving variables ([`value_decided`]) that
+/// the assignment target `target` writes, the names that write them, and
+/// the shorthands' defaults, which decide them too
+/// (`getAssignedTypeOfShorthandPropertyAssignment`): a name, or the names
+/// of an array or object literal's pattern (an element, a property's
+/// value, a shorthand, a spread or rest, a default's target), in
+/// parentheses. Linear in the target's size.
+fn evolving_targets(
+    ast: &Ast,
+    checker: &Checker<'_>,
+    target: Node,
+) -> (Vec<Node>, Vec<Node>, Vec<Node>) {
+    let mut declarations = Vec::new();
+    let mut written = Vec::new();
+    let mut defaults = Vec::new();
+    let mut pending = vec![target];
+    while let Some(node) = pending.pop() {
+        let node = skip_parentheses(ast, node);
+        match node.kind(ast) {
+            SyntaxKind::Identifier => {
+                let Some(facts) = checker.typed_facts().expression(node) else {
+                    continue;
+                };
+                let Some(symbol) = facts.symbol else {
+                    continue;
+                };
+                let declaration = value_declaration(checker, symbol);
+                let evolving = !declaration.is_nil()
+                    && declaration.kind(ast) == SyntaxKind::VariableDeclaration
+                    && facts.declared.is_some_and(|declared| {
+                        declared == checker.auto_type || declared == checker.auto_array_type
+                    });
+                if evolving {
+                    declarations.push(declaration);
+                    written.push(node);
+                }
+            }
+            SyntaxKind::ArrayLiteralExpression => {
+                pending.extend(node.elements(ast).iter());
+            }
+            SyntaxKind::ObjectLiteralExpression => {
+                for property in node.properties(ast).iter() {
+                    match property.kind(ast) {
+                        SyntaxKind::PropertyAssignment => pending.push(property.initializer(ast)),
+                        SyntaxKind::ShorthandPropertyAssignment => {
+                            pending.push(property.name(ast));
+                            let default = property.object_assignment_initializer(ast);
+                            if !default.is_nil() {
+                                defaults.push(default);
+                            }
+                        }
+                        SyntaxKind::SpreadAssignment => pending.push(property.expression(ast)),
+                        _ => {}
+                    }
+                }
+            }
+            SyntaxKind::SpreadElement => pending.push(node.expression(ast)),
+            // A default's target (`[v = 1] = []`; its value is an
+            // assignment of its own, which `value_decided` meets).
+            SyntaxKind::BinaryExpression
+                if node.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken =>
+            {
+                pending.push(node.left(ast));
+            }
+            _ => {}
+        }
+    }
+    (declarations, written, defaults)
+}
+
+/// The value declaration of the symbol `symbol` a read resolved to: of an
+/// export's local (`export let v`, of no value declaration of its own),
+/// the exported symbol's (`getExportSymbolOfValueSymbolIfExported`, I-489).
+fn value_declaration(checker: &Checker<'_>, symbol: SymbolId) -> Node {
+    let declaration = checker.sym(symbol).value_declaration;
+    if !declaration.is_nil() {
+        return declaration;
+    }
+    let exported = checker.get_export_symbol_of_value_symbol_if_exported(symbol);
+    if exported.is_nil() {
+        return Node::NIL;
+    }
+    checker.sym(exported).value_declaration
 }
 
 /// Adds the pseudo-declarations of the value `decided` of
@@ -809,7 +1204,7 @@ fn value_decided(ast: &Ast, checker: &Checker<'_>, node: Node) -> Option<Decided
 /// its errors, held as the errors around it are (in a body none: an error
 /// there is no part of the function's type; under a node of a type of its
 /// own none: no part of that type). Each decides `decided`'s declarations;
-/// an assignment's target is written, no read.
+/// an assignment's targets are written, no reads.
 fn add_decided(
     declarations: &mut Declarations,
     walked: &Walked,
@@ -824,48 +1219,110 @@ fn add_decided(
     for holder in [held.reads, held.errors] {
         declarations.note_decided(holder, decided.declarations.clone());
     }
-    if let DecidedBy::Assignment { target } = decided.by {
+    if decided.evolving {
         declarations.note_evolving(&decided.declarations);
-        written.insert(target);
     }
+    written.extend(decided.written.iter().copied());
     held
-}
-
-/// Pushes the children of `node`, the pseudo-declarations `held` of the
-/// value `decided` of [`value_decided`]: the value decides them, the rest
-/// is `walked`'s.
-fn push_value_children(
-    ast: &Ast,
-    node: Node,
-    walked: &Walked,
-    held: Holders,
-    decided: &Decided,
-    pending: &mut Vec<Walked>,
-) {
-    node.for_each_child(ast, |child| {
-        // The value decides its declarations whatever is around it (a call
-        // or a cast of a type of its own, a comma's left operand): a value
-        // part of its own.
-        pending.push(if child == decided.value {
-            Walked {
-                place: match decided.by {
-                    DecidedBy::Iteration => Place::Iterated,
-                    DecidedBy::Assignment { .. } => Place::Other,
-                },
-                counting: Counting::Unmade,
-                ..walked.value_held(child, held)
-            }
-        } else {
-            walked.child(child)
-        });
-        false
-    });
 }
 
 /// Whether the checker's type `ty` of a value is `any` or its error type:
 /// one an error may have made.
 fn is_made_by_error(checker: &Checker<'_>, ty: TypeId) -> bool {
     checker.is_error_type(ty) || checker.ty(ty).flags.intersects(TypeFlags::ANY)
+}
+
+/// The most types [`holds_any`] reaches (pushed to its walk) before it
+/// stops undecided.
+const MAX_HELD_TYPES: usize = 512;
+
+/// Whether the checker's type `ty` holds `any` or its error type, one an
+/// error may have made ([`is_made_by_error`]): itself, a member of a union
+/// or an intersection, a type argument of a reference (an array's or a
+/// tuple's element, a generic instance's argument), and, of an anonymous
+/// object type (an object literal's, a function type's), a property's
+/// type, a call or construct signature's parameters and return type, an
+/// index signature's value, and so a mapped type of no generic resolved
+/// to its members (I-486, I-494). A declared interface's or class's
+/// members are written, not made, and a generic type (a type parameter, a
+/// generic mapped or a conditional type) is a leaf. `None` past
+/// [`MAX_HELD_TYPES`] parts reached, each counted before it is asked for:
+/// the walk is bounded whatever the type's size, and each type is
+/// expanded once.
+pub(crate) fn holds_any(checker: &mut Checker<'_>, ty: TypeId) -> Option<bool> {
+    let mut seen: FxHashSet<TypeId> = FxHashSet::default();
+    let mut walk = HeldWalk {
+        pending: vec![ty],
+        reached: 1,
+    };
+    while let Some(t) = walk.pending.pop() {
+        if !seen.insert(t) {
+            continue;
+        }
+        if is_made_by_error(checker, t) {
+            return Some(true);
+        }
+        if let Some(data) = checker.ty(t).data.as_union_or_intersection_type() {
+            let parts: Vec<TypeId> = data.types.iter().take(MAX_HELD_TYPES).copied().collect();
+            for part in parts {
+                walk.reach()?;
+                walk.pending.push(part);
+            }
+        }
+        let object_flags = checker.ty(t).object_flags;
+        if object_flags.intersects(ObjectFlags::REFERENCE) {
+            for part in checker.get_type_arguments(t).iter().copied() {
+                walk.reach()?;
+                walk.pending.push(part);
+            }
+            continue;
+        }
+        // An anonymous object type (an object literal's, a function type's)
+        // and a mapped type of no generic (`Partial<{ a: any }>`, resolved
+        // to its members) are made of their members.
+        let anonymous = object_flags.intersects(ObjectFlags::ANONYMOUS);
+        let resolved_mapped =
+            object_flags.intersects(ObjectFlags::MAPPED) && !checker.is_generic_mapped_type(t);
+        if !checker.ty(t).flags.intersects(TypeFlags::OBJECT) || !(anonymous || resolved_mapped) {
+            continue;
+        }
+        for property in checker.get_properties_of_type(t).iter() {
+            walk.reach()?;
+            walk.pending.push(checker.get_type_of_symbol(*property));
+        }
+        for kind in [SignatureKind::CALL, SignatureKind::CONSTRUCT] {
+            for signature in checker.get_signatures_of_type(t, kind).iter() {
+                walk.reach()?;
+                walk.pending
+                    .push(checker.get_return_type_of_signature(*signature));
+                let parameters = checker.sig(*signature).parameters.clone();
+                for parameter in parameters {
+                    walk.reach()?;
+                    walk.pending.push(checker.get_type_of_symbol(parameter));
+                }
+            }
+        }
+        for info in checker.get_index_infos_of_type(t).iter() {
+            walk.reach()?;
+            walk.pending.push(checker.index_info(*info).value_type);
+        }
+    }
+    Some(false)
+}
+
+/// The parts [`holds_any`] has yet to visit, and how many it has reached.
+struct HeldWalk {
+    pending: Vec<TypeId>,
+    reached: usize,
+}
+
+impl HeldWalk {
+    /// Counts one more part, before it is asked for: `None` past
+    /// [`MAX_HELD_TYPES`].
+    fn reach(&mut self) -> Option<()> {
+        self.reached = self.reached.saturating_add(1);
+        (self.reached <= MAX_HELD_TYPES).then_some(())
+    }
 }
 
 /// Of the call or tagged template `node` whose signature it resolved to is
@@ -893,8 +1350,17 @@ fn closures_deciding(ast: &Ast, checker: &Checker<'_>, node: Node) -> Vec<Node> 
     else {
         return Vec::new();
     };
-    let declaration = checker.sig(signature).declaration;
-    if declaration.is_nil() || !is_unannotated_function(ast, declaration) {
+    // (Of a union's signature, `(f ?? (() => [...5]))()` of an `f` of
+    // `(() => number) | undefined`, each member's, I-492.)
+    let members = match &checker.sig(signature).composite {
+        Some(composite) if composite.is_union => composite.signatures.clone(),
+        _ => vec![signature],
+    };
+    let unannotated = members.iter().any(|member| {
+        let declaration = checker.sig(*member).declaration;
+        !declaration.is_nil() && is_unannotated_function(ast, declaration)
+    });
+    if !unannotated {
         return Vec::new();
     }
     let mut closures = Vec::new();
@@ -974,6 +1440,30 @@ pub(crate) fn infers_type_arguments(ast: &Ast, checker: &Checker<'_>, node: Node
     !target.is_nil() && !checker.sig(target).type_parameters.is_empty()
 }
 
+/// The alias declaration of the script that the type reference `node`
+/// names, as the check resolved it (the link `getTypeFromTypeReference`
+/// keeps: the walk resolves nothing).
+fn aliased_reference(ast: &Ast, checker: &Checker<'_>, node: Node) -> Option<Node> {
+    if node.kind(ast) != SyntaxKind::TypeReference {
+        return None;
+    }
+    let symbol = checker.symbol_node_links.try_get(node)?.resolved_symbol;
+    if symbol.is_nil()
+        || !checker
+            .sym(symbol)
+            .flags
+            .intersects(SymbolFlags::TYPE_ALIAS)
+    {
+        return None;
+    }
+    checker
+        .sym(symbol)
+        .declarations
+        .iter()
+        .copied()
+        .find(|declaration| declaration.kind(ast) == SyntaxKind::TypeAliasDeclaration)
+}
+
 /// Whether `node` is a function, an arrow function, a method, an
 /// accessor or a constructor: its body decides the type it returns.
 fn is_function_like(ast: &Ast, node: Node) -> bool {
@@ -995,7 +1485,8 @@ fn is_function_like(ast: &Ast, node: Node) -> bool {
 /// property's annotation where it has one (its name and type), else the
 /// whole of it (its initializer, a binding element's default, a
 /// property's value); a function's, a method's or an accessor's whole,
-/// whose body [`push_children`] reads apart.
+/// whose body [`push_children`] reads apart; a type alias's whole, whose
+/// reads (a type query's) decide it.
 fn decided_until(ast: &Ast, node: Node) -> Option<i32> {
     match node.kind(ast) {
         SyntaxKind::VariableDeclaration
@@ -1011,7 +1502,8 @@ fn decided_until(ast: &Ast, node: Node) -> Option<i32> {
         SyntaxKind::BindingElement
         | SyntaxKind::PropertyAssignment
         | SyntaxKind::ShorthandPropertyAssignment
-        | SyntaxKind::PropertySignature => Some(node.end(ast)),
+        | SyntaxKind::PropertySignature
+        | SyntaxKind::TypeAliasDeclaration => Some(node.end(ast)),
         SyntaxKind::FunctionDeclaration
         | SyntaxKind::MethodDeclaration
         | SyntaxKind::MethodSignature
@@ -1064,7 +1556,16 @@ struct Declarations {
 struct Read {
     span: (u32, u32, u32),
     around: Option<usize>,
-    made: bool,
+    made: ReadMade,
+}
+
+/// Whether the checker typed a read [`Read`] `any` or with its error type
+/// (`Made`), or else of which type, whose `any` (an evolving variable's
+/// read of an `any` deeper, I-494) [`holds_any`] decides where it matters.
+#[derive(Clone, Copy)]
+enum ReadMade {
+    Made,
+    Asked(TypeId),
 }
 
 impl Declarations {
@@ -1115,7 +1616,7 @@ impl Declarations {
         &mut self,
         declaration: Node,
         (span, around): ((u32, u32, u32), Option<usize>),
-        made: bool,
+        made: ReadMade,
     ) {
         self.reads
             .entry(declaration)
@@ -1135,43 +1636,65 @@ impl Declarations {
     /// of its value), and the reads of a marked one mark the declarations
     /// that hold them, and one that decides others' types those. Each
     /// declaration is marked once.
-    fn tainted(mut self) -> (Vec<(u32, u32, u32)>, Vec<(u32, u32, u32)>) {
-        let mut marked = vec![false; self.entries.len()];
+    ///
+    /// An evolving variable's read is of a type an error made where the
+    /// type the checker gave it holds an `any` ([`holds_any`]: an evolving
+    /// array's `any[]`, an object's member, a function's return, I-494);
+    /// past the walk's bound it is not, which leaves its refusal beside the
+    /// error rather than hide one.
+    fn tainted(self, checker: &mut Checker<'_>) -> (Vec<(u32, u32, u32)>, Vec<(u32, u32, u32)>) {
         let by_node: FxHashMap<Node, usize> = self
             .entries
             .iter()
             .enumerate()
             .map(|(index, entry)| (entry.node, index))
             .collect();
-        let mut work: Vec<usize> = self
+        let seeds = self
             .entries
             .iter()
             .enumerate()
             .filter_map(|(index, entry)| entry.holds_error.then_some(index))
             .collect();
+        self.propagate(seeds, &by_node, checker)
+    }
+
+    /// The spans of the reads of the declarations `work` marks, and of
+    /// those declarations and their names, sorted ([`Self::tainted`]):
+    /// each declaration is marked once, so the work is linear.
+    fn propagate(
+        &self,
+        mut work: Vec<usize>,
+        by_node: &FxHashMap<Node, usize>,
+        checker: &mut Checker<'_>,
+    ) -> (Vec<(u32, u32, u32)>, Vec<(u32, u32, u32)>) {
+        let mut marked = vec![false; self.entries.len()];
         let mut tainted = Vec::new();
         let mut declarations = Vec::new();
         while let Some(index) = work.pop() {
-            let (Some(mark), Some(entry)) = (marked.get_mut(index), self.entries.get_mut(index))
-            else {
+            let (Some(mark), Some(entry)) = (marked.get_mut(index), self.entries.get(index)) else {
                 continue;
             };
             if *mark {
                 continue;
             }
             *mark = true;
-            declarations.append(&mut entry.spans);
+            declarations.extend(entry.spans.iter().copied());
             work.extend(entry.around);
             work.extend(
-                std::mem::take(&mut entry.decides)
-                    .into_iter()
-                    .filter_map(|decided| by_node.get(&decided).copied()),
+                entry
+                    .decides
+                    .iter()
+                    .filter_map(|decided| by_node.get(decided).copied()),
             );
-            let node = entry.node;
-            work.extend(self.elements.remove(&index).unwrap_or_default());
-            let evolving = self.evolving.contains(&node);
-            for read in self.reads.remove(&node).unwrap_or_default() {
-                if evolving && !read.made {
+            work.extend(self.elements.get(&index).into_iter().flatten().copied());
+            let evolving = self.evolving.contains(&entry.node);
+            for read in self.reads.get(&entry.node).into_iter().flatten() {
+                let of_error = match read.made {
+                    ReadMade::Made => true,
+                    ReadMade::Asked(_) if !evolving => true,
+                    ReadMade::Asked(ty) => holds_any(checker, ty) == Some(true),
+                };
+                if !of_error {
                     continue;
                 }
                 tainted.push(read.span);

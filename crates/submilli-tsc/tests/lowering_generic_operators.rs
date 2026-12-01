@@ -463,7 +463,7 @@ fn a_circular_read_whose_place_no_criterion_decides_is_refused_with_its_owner() 
             w,
             "id((w[s] ??= 2))",
             "[\"a\" as const]",
-            "I-496, owner INT-099",
+            "I-496, owner INT-104",
         ),
         // (INT-095's round 9) An element of a destructuring assignment's
         // target, of an array and of an index signature; a computed key
@@ -472,19 +472,19 @@ fn a_circular_read_whose_place_no_criterion_decides_is_refused_with_its_owner() 
             "let o = [1, 2, 3];",
             "id([o[s]] = [4])",
             "[0]",
-            "I-496, owner INT-099",
+            "I-496, owner INT-104",
         ),
         (
             "let o: { [k: string]: number } = {};",
             "id([o[s]] = [4])",
             "[\"a\"]",
-            "I-496, owner INT-099",
+            "I-496, owner INT-104",
         ),
         (
             "let q = 0;\nconst src: { [k: string]: number } = { a: 1 };",
             "id(({ [s]: q } = src))",
             "[\"a\"]",
-            "I-496, owner INT-099",
+            "I-496, owner INT-104",
         ),
     ] {
         let source = format!(

@@ -1628,11 +1628,19 @@ impl Lowerer<'_, '_> {
             }
             None => {
                 let (value, value_ty) = lower_value(self)?;
+                // A `let` of `null` or `undefined` (no annotation) is
+                // TypeScript's evolving variable, as one of no initializer
+                // (`autoType`, `getTypeForVariableLikeDeclaration`): its
+                // slot holds any value (`unknown`), the initializer is of
+                // its own type, and each read is of the type the flow walk
+                // gives it there (I-485).
+                let ty = if declared == self.checker.auto_type {
+                    Type::Unknown
                 // Typed from a placeholder, the declared type is what the
                 // checker's error recovery gave (a failed call's
                 // candidate): where it has no lowering it is `Error`, no
                 // refusal of its own (INT-026).
-                let ty = if value_ty == Type::Error {
+                } else if value_ty == Type::Error {
                     match self.lower_type(declared) {
                         Ok(Some(ty)) => ty,
                         Ok(None) => Type::Error,
@@ -2573,7 +2581,7 @@ impl Lowerer<'_, '_> {
     /// `Stop::Covered` where an error covers the refusal of `node` for its
     /// facts ([`is_covered`](Self::is_covered)), the failure of its span,
     /// or `None`.
-    fn covered_stop(&self, node: Node) -> Option<Stop> {
+    fn covered_stop(&mut self, node: Node) -> Option<Stop> {
         match self.is_covered(node) {
             Ok(true) => Some(Stop::Covered),
             Ok(false) => None,
@@ -2644,7 +2652,7 @@ impl Lowerer<'_, '_> {
     /// at an expression that only wraps `node` as a call's callee
     /// (parentheses, a cast, `satisfies`, `!`), which is about the value
     /// `node` gives the call (I-436, I-440).
-    pub(super) fn is_covered(&self, node: Node) -> Result<bool, CompilerFailure> {
+    pub(super) fn is_covered(&mut self, node: Node) -> Result<bool, CompilerFailure> {
         if !self.covering.has_errors() {
             return Ok(false);
         }
@@ -2652,6 +2660,74 @@ impl Lowerer<'_, '_> {
         if self.is_reported_at_wrapper(node)? || self.covering.is_tainted_declaration(span) {
             return Ok(true);
         }
+        let ast = self.ast;
+        let Some(Holes {
+            operands,
+            holes,
+            operator,
+            reads_inside,
+        }) = self.holes(node)?
+        else {
+            return Ok(self.covering.is_within(span) || self.covering.is_tainted_within(span));
+        };
+        let tainted_holes: &[Span] = if reads_inside { &[] } else { &holes };
+        if self.covering.is_within_outside(span, &holes, operator)
+            || self.covering.is_tainted_within_outside(span, tainted_holes)
+        {
+            return Ok(true);
+        }
+        // An operand of `any` that holds such a read: the `any` the error
+        // made, which the operator's refusal reads (I-200). And an operand
+        // that is a closure of a type that holds an `any` (`() => any[]`)
+        // whose type an error decides, which made it (`f ?? (() =>
+        // [...5])`, `h ?? (() => [f(1)])`, I-491).
+        if operator {
+            for (operand, hole) in operands.iter().zip(&holes) {
+                let Some(ty) = self
+                    .expression_facts(crate::ast::skip_parentheses(ast, *operand))
+                    .map(|facts| facts.ty)
+                else {
+                    continue;
+                };
+                let any = self.checker.ty(ty).flags.intersects(TypeFlags::ANY);
+                if any && self.covering.is_tainted_within(*hole) {
+                    return Ok(true);
+                }
+                // (A closure the error's `any` holds is one an error decides
+                // the type of: of what it returns or its parameters, not an
+                // error elsewhere in its body, `() => { nope; return 1 as any;
+                // }`.)
+                let inner = crate::ast::skip_parentheses(ast, *operand);
+                let closure = matches!(
+                    inner.kind(ast),
+                    SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+                ) && self.covering.is_tainted_declaration(self.node_span(inner)?);
+                if closure && super::covering::holds_any(self.checker, ty) == Some(true) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether a read of a type an error made lies within `node`, as
+    /// [`is_covered`](Self::is_covered) takes it (outside its operands and
+    /// arguments, but a call's that infers its type arguments).
+    fn is_tainted_cover(&mut self, node: Node, span: Span) -> Result<bool, CompilerFailure> {
+        Ok(match self.holes(node)? {
+            Some(Holes {
+                reads_inside: false,
+                holes,
+                ..
+            }) => self.covering.is_tainted_within_outside(span, &holes),
+            _ => self.covering.is_tainted_within(span),
+        })
+    }
+
+    /// The operands or arguments of the call or operator `node`, whose
+    /// errors inside are their own ([`is_covered`](Self::is_covered)),
+    /// with their spans; `None` for any other node.
+    fn holes(&mut self, node: Node) -> Result<Option<Holes>, CompilerFailure> {
         let ast = self.ast;
         let operands: Vec<Node> = match node.kind(ast) {
             SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
@@ -2662,9 +2738,7 @@ impl Lowerer<'_, '_> {
             SyntaxKind::TaggedTemplateExpression => vec![node.template(ast)],
             SyntaxKind::BinaryExpression => vec![node.left(ast), node.right(ast)],
             SyntaxKind::PrefixUnaryExpression => vec![node.operand(ast)],
-            _ => {
-                return Ok(self.covering.is_within(span) || self.covering.is_tainted_within(span));
-            }
+            _ => return Ok(None),
         };
         let operator = !matches!(
             node.kind(ast),
@@ -2680,32 +2754,14 @@ impl Lowerer<'_, '_> {
         // arguments decide its type, and a read inside one of a type an
         // error made may be what the call's type holds (I-458: `new Map([[1,
         // f(1)]])`, `xs.map(() => f(1))` of an `f` of an implicit `any`).
-        let tainted_holes: &[Span] =
-            if !operator && super::covering::infers_type_arguments(ast, self.checker, node) {
-                &[]
-            } else {
-                &holes
-            };
-        if self.covering.is_within_outside(span, &holes, operator)
-            || self.covering.is_tainted_within_outside(span, tainted_holes)
-        {
-            return Ok(true);
-        }
-        // An operand of `any` that holds such a read: the `any` the error
-        // made, which the operator's refusal reads (I-200).
-        if operator {
-            for (operand, hole) in operands.iter().zip(&holes) {
-                let any = self
-                    .expression_facts(crate::ast::skip_parentheses(ast, *operand))
-                    .is_some_and(|facts| {
-                        self.checker.ty(facts.ty).flags.intersects(TypeFlags::ANY)
-                    });
-                if any && self.covering.is_tainted_within(*hole) {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
+        let reads_inside =
+            !operator && super::covering::infers_type_arguments(ast, self.checker, node);
+        Ok(Some(Holes {
+            operands,
+            holes,
+            operator,
+            reads_inside,
+        }))
     }
 
     /// Whether an error is reported at an expression that only wraps
@@ -2910,7 +2966,53 @@ impl Lowerer<'_, '_> {
             super::types::Outside::Unexpressed => {}
         }
         let construct = format!("the type `{}`", self.type_text(t));
-        self.refuse(node, &construct)
+        match self.covers_type_refusal(node, t) {
+            Ok(true) => Stop::Covered,
+            Ok(false) => self.refuse_syntax(node, &construct),
+            Err(failure) => Stop::Failed(failure),
+        }
+    }
+
+    /// Whether an error reported before the lowering covers the refusal of
+    /// `node` for the checker's type `t` (INT-026's rule, by what decides
+    /// the type, I-486): an error inside `node` covers it only where it
+    /// may have made `t`, which then holds an `any` or the error type
+    /// (`covering::holds_any`; undecided past its bound, as made), and,
+    /// at a declaration the covering walk met, where the walk found an
+    /// error that decides its type (a method signature's implicit `any`
+    /// is no error of its type parameter's constraint). Else an error at
+    /// `node` itself or at an expression that only wraps it as a callee
+    /// covers it ([`is_covered`](Self::is_covered)'s first rules), and,
+    /// but at such a declaration, an error inside it in an argument of a
+    /// call that infers its type arguments (`{ r: g(nope) }` of a `g<T>(x:
+    /// T): (keyof T)[]`, the error's `any` instantiated), a read inside it
+    /// of a name whose type an error made (the walk's tainted reads, of a
+    /// type of no `any` where an
+    /// instantiation maps the error's `any` to one: `(keyof T)[]` of a
+    /// `g(f(1))`, or a predicate of no parameter), and an error inside it
+    /// that makes a type of no `any` (a rule's or a gate's, or the
+    /// checker's in a type node: `keyof Nope`,
+    /// `covering`'s `is_writing_error_within`): a value's type of no `any`
+    /// is no type an error made (`(x = nope) => s`'s `symbol`, I-490; `{
+    /// g: () => symbol }` of a `g` whose body holds an error, I-484), and
+    /// the refusal stays once the error is fixed.
+    fn covers_type_refusal(&mut self, node: Node, t: TypeId) -> Result<bool, CompilerFailure> {
+        if !self.covering.has_errors() {
+            return Ok(false);
+        }
+        let span = self.node_span(node)?;
+        let undecided = self.covering.is_undecided_declaration(span);
+        let made = super::covering::holds_any(self.checker, t) != Some(false);
+        if made && !undecided {
+            return self.is_covered(node);
+        }
+        if self.covering.is_at(span) || self.is_reported_at_wrapper(node)? {
+            return Ok(true);
+        }
+        Ok(!undecided
+            && (self.covering.is_writing_error_within(span)
+                || self.covering.is_inferred_argument_error_within(span)
+                || self.is_tainted_cover(node, span)?))
     }
 
     /// The error at `node` of a type that names the type `placeholder`
@@ -3155,4 +3257,15 @@ pub(super) fn binding_kind(ast: &Ast, list: Node) -> Option<GlobalKind> {
     } else {
         None
     }
+}
+
+/// The operands or arguments of a call or an operator
+/// ([`Lowerer::holes`]): their spans, whether the node is an operator,
+/// and whether a read inside its arguments decides its type (a call that
+/// infers its type arguments).
+struct Holes {
+    operands: Vec<Node>,
+    holes: Vec<Span>,
+    operator: bool,
+    reads_inside: bool,
 }

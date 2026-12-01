@@ -304,7 +304,8 @@ impl Lowerer<'_, '_> {
             return self.push_stmt(TypedStmtKind::Expr(read), span);
         }
         let (assigned, ident) = self.assignment_target(write.target)?;
-        let ((value, _), reached) = self.reach(|lowerer| lowerer.lower_write_value(write))?;
+        let ((value, _), reached) =
+            self.reach(|lowerer| lowerer.lower_write_value_of(write, Used::Discarded))?;
         self.write_statement(write.node, assigned, ident, (value, reached), span)
     }
 
@@ -501,6 +502,12 @@ impl Lowerer<'_, '_> {
     /// a property or an element writes conditionally (`member_writes`),
     /// and a postfix update holds its read: neither reaches here.
     pub(super) fn lower_write_value(&mut self, write: Write) -> Step<(ExprId, Type)> {
+        self.lower_write_value_of(write, Used::Value)
+    }
+
+    /// [`Self::lower_write_value`] of a write whose value is `used` as a
+    /// value or discarded (a statement's, `lower_write_statement`).
+    fn lower_write_value_of(&mut self, write: Write, used: Used) -> Step<(ExprId, Type)> {
         let node = write.node;
         let op = match write.kind {
             WriteKind::Assign { value } => {
@@ -513,7 +520,31 @@ impl Lowerer<'_, '_> {
             WriteKind::Compound { op, .. } | WriteKind::Step { op, .. } => op,
             WriteKind::Coalesce { .. } => BinOp::NullishCoalesce,
         };
-        let ty = self.recorded_type(node)?;
+        // A logical assignment of an evolving variable (`let v; v ??= 1;`)
+        // is a definite assignment, whose target TypeScript types by its
+        // declared type, the auto type (`checkIdentifier`'s
+        // `AssignmentKind.Definite`), and so the operator `any`: as a
+        // statement, whose value is dropped, the value written is the
+        // slot's, which holds any value (`unknown`, as
+        // `script::lower_uninitialized` has it, I-481); a value used is
+        // TypeScript's `any`, refused (row `any-ban`, PRF-002).
+        let evolving = used == Used::Discarded
+            && matches!(
+                write.kind,
+                WriteKind::Coalesce { .. }
+                    | WriteKind::Compound {
+                        op: BinOp::Or | BinOp::And,
+                        ..
+                    }
+            )
+            && self
+                .expression_facts(write.read)
+                .is_some_and(|facts| facts.ty == self.checker.auto_type);
+        let ty = if evolving {
+            Type::Unknown
+        } else {
+            self.recorded_type(node)?
+        };
         let span = self.span(node)?;
         self.enter(node)?;
         let kind = self.lower_operation(write, op, &ty);
@@ -1098,4 +1129,12 @@ impl Assigned {
             },
         }
     }
+}
+
+/// Whether the value of a write is used as a value, or discarded (the
+/// write is a statement's).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Used {
+    Value,
+    Discarded,
 }

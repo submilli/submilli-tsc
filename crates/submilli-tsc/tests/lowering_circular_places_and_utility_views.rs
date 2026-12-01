@@ -692,7 +692,7 @@ const AUDITED_GUARDS: [(&str, &str, &str, Expected); 40] = [
         "let n = 1;",
         "const [s, t = id((n -= s))]",
         "[2]",
-        Expected::Refused("I-496, owner INT-099"),
+        Expected::Refused("I-496, owner INT-104"),
     ),
     // A compound result that does not fit the target (TS2322).
     (
@@ -888,7 +888,7 @@ const AUDITED_GUARDS: [(&str, &str, &str, Expected); 40] = [
         "const o: Record<string, number> = { a: 1 };",
         "const [s, { [s]: q } = o]",
         "[\"a\"]",
-        Expected::Refused("I-496, owner INT-099"),
+        Expected::Refused("I-496, owner INT-104"),
     ),
     ("", "let [s, t = id(delete s)]", "[1]", Expected::Decided),
     // A callee declared to return `any` is decided by its parameters

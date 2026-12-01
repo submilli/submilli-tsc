@@ -1158,7 +1158,7 @@ impl Lowerer<'_, '_> {
                     && self.checker.get_properties_of_type(instance).is_empty())
         });
         if nothing {
-            return "an instantiation expression is lowered of a value of one generic call signature; here the type checker instantiated nothing (its error at the type arguments, their count or bounds, which a directive suppresses, leaves the value as it is), which is not lowered yet (owner INT-099, I-521)";
+            return "an instantiation expression is lowered of a value of one generic call signature; here the type checker instantiated nothing (its error at the type arguments, their count or bounds, which a directive suppresses, leaves the value as it is), which is not lowered yet (owner INT-103, I-521)";
         }
         let present = self.present_value(ty);
         let parameter = self

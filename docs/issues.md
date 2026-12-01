@@ -6979,6 +6979,7 @@ said:
   variable, a loop over a declared variable, a type query), and taint an
   evolving variable's read where its type holds the tainted assignment's.
 - Owner: INT-099 (D-558).
+- Done by INT-099 (D-601): the walk's deciding values (`value_decided`) take an evolving array's `push`, `unshift` and numbered element assignment, a destructuring and a logical assignment of evolving names and a loop over declared ones; a type alias is a declaration whose reads (`typeof v`) decide it and a type reference to it is its read; an evolving read whose type holds the `any` is the error's (`holds_any`). The `[]` of an evolving array stays refused for its type, as in the fixed program (row `no-evolving-any`, PRF-002); a logical assignment of an evolving variable is lowered at the slot's `unknown` (`v ??= 1`). Tests: `lowering_derived_anys.rs`, parity `804_derived_anys_fixed.ts`.
 
 ## I-482 — A type through a refused alias beside a cause of its own, or written outside a type node
 
@@ -6997,7 +6998,7 @@ said:
 - Fix: root a use at the alias only where the alias is its whole cause
   (the use's type with the alias's body lowerable), and follow a value's
   type to the alias it is written through.
-- Owner: INT-099 (D-558).
+- Owner: INT-103 (D-558, D-600).
 
 ## I-483 — A generic argument check of a call under TS2722 lowered as its fix reads the callee before the `!`
 
@@ -7012,7 +7013,7 @@ said:
 - Fix: the argument check of a call lowered as its asserted chain
   (`chains`' `parenthesized_member_chain`, D-557 (1)) at the callee's
   non-nullable type.
-- Owner: INT-099 (D-558).
+- Owner: INT-103 (D-558, D-600).
 
 ## I-484 — A body's unreturned read of a name of a type an error made marks its function
 
@@ -7027,6 +7028,7 @@ said:
 - Fix: a body's reads decide its function only where they reach what it
   returns, as its errors do.
 - Owner: INT-099 (D-558).
+- Done by INT-099 (D-601): a body's reads decide its function only in what it returns; and a refusal of a type of no `any` (`symbol`, `{ g: () => symbol; }`) is not covered by an error inside it that did not make it (`covers_type_refusal`). Test: `a_bodys_reads_decide_its_function_only_in_what_it_returns`.
 
 ## I-485 — An auto-typed variable initialized with `null` or `undefined` is refused as `any`
 
@@ -7041,7 +7043,7 @@ said:
 - Fix: the initializer of an auto-typed variable at its own type, as the
   declaration of no initializer is lowered.
 - Owner: INT-099 (D-558).
-
+- Done by INT-099 (D-601): the initializer is of its own type and the slot `unknown`, as `let v;` (`lower_declarator`, `closures`' `ahead`). Tests: `an_auto_typed_variables_initializer_is_of_its_own_type`, parity 804.
 
 ## I-486 — A refusal of a construct an error lies inside is covered though the error decides nothing of it
 
@@ -7066,6 +7068,7 @@ said:
   error inside its span, nor by a tainted read of a part the refusal is
   not of.
 - Owner: INT-099 (D-561, D-564).
+- Done by INT-099 (D-601) for the first form: a type refusal at an interface's property or method signature the walk found no error deciding is reported beside the error (`is_undecided_declaration`). The second form already gives a root of its own at the base and now: the `symbol` cast's refusal beside TS2304 (the array's refusal is covered by `g`'s `() => any`, which holds the error's `any`; the fixed program reports the array). Test: `a_signatures_refusal_is_not_covered_by_an_error_that_decides_nothing_of_it`.
 
 ## I-487 — A default's error reported at its parameter marks the function
 
@@ -7080,6 +7083,7 @@ said:
 - Fix: an error at an annotated declaration's span past its annotation
   (its initializer's check) is no part of its type.
 - Owner: INT-099 (D-562).
+- Done by INT-099 (D-601): an error at an annotated declaration's own span counts for nothing of its type (`whole`). Test: `an_error_at_an_annotated_declarations_initializer_is_no_part_of_its_type`.
 
 ## I-488 — A computed name of an unresolved name in an interface is refused beside the error
 
@@ -7092,6 +7096,7 @@ said:
   "k";`), the program lowers.
 - Fix: the member's refusal covered by an error in its computed name.
 - Owner: INT-099 (D-562).
+- Done by INT-099 (D-601): such a member is refused for its facts (`refuse_kind`, in `build_interface` and the search of a type left out), covered by an error in its name. Test: `a_computed_names_error_covers_its_member`.
 
 ## I-489 — A read of an exported variable of an implicit `any` is refused beside its error
 
@@ -7106,6 +7111,7 @@ said:
 - Fix: a read of an export's local resolved to its exported symbol's
   declaration before it is noted.
 - Owner: INT-099 (D-563).
+- Done by INT-099 (D-601): `covering`'s `value_declaration`. Test: `a_read_of_an_exports_local_is_a_read_of_its_declaration`.
 
 ## I-490 — A called closure's parameter default marks the closure
 
@@ -7122,6 +7128,7 @@ said:
 - Fix: of a closure that decides a call, only its returned values count,
   not its parameters (as a call's arguments do not).
 - Owner: INT-099 (D-565).
+- Done by INT-099 (D-601): a called closure's parameters are held by nothing (`Walked::called`), and the closure's `symbol` is no type the error made. Test: `a_refusal_of_a_type_of_no_any_is_not_covered_by_an_error_inside`.
 
 ## I-491 — A callee's own refusal of a type an error made is reported beside it
 
@@ -7138,6 +7145,7 @@ said:
   closure of no written return type) covered as the reads of a marked
   declaration are.
 - Owner: INT-099 (D-565).
+- Done by INT-099 (D-601): an operand whose type holds an `any`, with an error inside it, covers the operator's refusal (`is_covered`). Test: `a_callee_of_a_type_the_errors_closure_made_is_covered`.
 
 ## I-492 — A call through a union of a written function type and a closure keeps its reads' refusals
 
@@ -7156,6 +7164,7 @@ said:
   declared type. The fixed program lowers.
 - Fix: of a union signature, the closures of its members' declarations.
 - Owner: INT-099 (D-566, D-567).
+- Done by INT-099 (D-601): `closures_deciding` reads a union signature's members' declarations. Test: the same.
 
 ## I-493 — The check's time grows with the square of its errors
 
@@ -7192,6 +7201,7 @@ said:
   (a signature's return and parameters, elements, members), with the
   checker's resolved types only.
 - Owner: INT-099 (D-568).
+- Done by INT-099 (D-601): `Read::made` by `holds_any`, bounded at 512 types reached. Tests: `an_evolving_variables_read_of_a_type_holding_the_errors_any_is_its`, `the_walks_new_questions_are_bounded`.
 
 ## I-495 — The check's time grows with the cube of a `||` chain of closures
 
@@ -7251,7 +7261,7 @@ said:
   short circuit; the rest's tuple of every argument is not made again per
   spread past the bound), or "the type `any`" where a route asks the
   read's type first.
-- Owner: INT-099 (D-572, D-573): the logical assignment's criterion (the
+- Owner: INT-104 (D-572, D-573, D-600): the logical assignment's criterion (the
   right operand of the target's type at the resolved key, where it runs;
   an accessor pair by the getter's and setter's types as TypeScript
   relates them);
@@ -7314,7 +7324,7 @@ said:
   nor the lowering's criterion sees it; with `(x: number) => x`, a
   variable or a cast the read is seen and rejected (TS1117 at the resolved
   key, D-574).
-- Owner: INT-099 (derived `any`s, D-574): find such a read by the
+- Owner: INT-104 (D-574, D-600): find such a read by the
   literal's recorded type (its computed member made of the key `any`), and
   decide it as the place's criterion does.
 
@@ -7451,7 +7461,7 @@ said:
   `s = 2` is rejected by O-171's rule (STC0039, since INT-095's `=` arm,
   D-571); the identifier of a destructuring assignment's target is never
   met as a read of the circular variable, so no place of it is asked.
-- Owner: INT-099 (D-583): the targets of a destructuring assignment in a
+- Owner: INT-104 (D-583, D-600): the targets of a destructuring assignment in a
   default (array and object patterns, rests, defaults) met as writes of
   the circular variable, each decided as `=` is, or refused. O-171's
   approved rule covers it (a write of the variable whose value its
@@ -7599,7 +7609,7 @@ said:
 - Expected: STC0036 alone (one root).
 - Ours: STC0036 and STC0025 "a value of the type `readonly [<T>(x: T) =>
   T]` used as `((x: number) => number)[]`".
-- Owner: INT-099 (error roots): the rule's error at the spread's operand
+- Owner: INT-103 (error roots, D-600): the rule's error at the spread's operand
   covers the lowering's refusal of the spread.
 
 ## I-515 — A class's numeric method called beside an array's element is refused as a read
@@ -7704,7 +7714,7 @@ said:
   closure's record, made by the check of the call's inference, and its
   body's differ; a program with errors gets one internal diagnostic beside
   the checker's (INT-026 says none of the lowering's own).
-- Owner: INT-099 (error roots): the record the closure's body is lowered
+- Owner: INT-103 (error roots, D-600): the record the closure's body is lowered
   by, or the error's covering of the literal.
 
 ## I-520 — An instantiation of a value of a bound that may be `void` is not TypeScript's
@@ -7745,7 +7755,7 @@ said:
   since INT-100 (D-594) naming this note: the checker leaves the value as
   it is, or an instance of no member. TypeScript's type of the expression
   is then the value's own, which JavaScript gives.
-- Owner: INT-099 (error roots): the note of an instantiation the checker's
+- Owner: INT-103 (error roots, D-600): the note of an instantiation the checker's
   suppressed error leaves with no instance.
 
 ## I-522 — A target of an unreached `this` only a part of no class declares, and a member read at a type no part declares it at
@@ -7812,3 +7822,69 @@ said:
   base's refusal ("a member of a narrowed `this` held at the type `…`")
   kept since D-598.
 - Owner: INT-102 (D-597, D-598).
+
+## I-524 — A refusal of a type an error made in part hides the refusal of its other parts
+
+- Programs (found by INT-099's guard audit, 2026-12-01), each with `const
+  f = (x) => x;` (TS7006): `const a = []; a.push(f(1)); a.push(1 as
+  unknown as symbol); const o = { a };` (the base reported `{ a }`, which
+  INT-099's evolving reads of an `any` deeper now cover); `let v; v = (y =
+  f(1)) => 1 as unknown as symbol; const o = { v };` and `let v; v = class
+  { constructor(p = f(1)) {} }; const o = { v };` (the same); the base
+  already hides the `const` forms (`const v = (y = f(1)) => …`), `[g, 1 as
+  unknown as symbol]` of a `g = () => nope` (I-486's second form, rooted
+  at the cast), and an alias type literal holding a tainted `typeof v`
+  beside `symbol`.
+- TypeScript: TS7006 alone; fixed, the refusals of `{ a }` (`(number |
+  symbol)[]`), of the closure and `{ v }`, of `{ v }` (`typeof v`) stay.
+- Ours: TS7006 alone: the refused type holds the error's `any` (an
+  element, a parameter, a constructor's parameter), so the refusal is
+  covered, though a part of it the error did not make (`symbol`, a class's
+  value) keeps it refused once the error is fixed. Holding the error's
+  `any` is needed for a type to be the error's, not enough.
+- Also met by the audit, each the base's too: a covered refusal of an
+  enclosing construct (a function's return type of the error's `any`, a
+  closure's parameter of the error's default) stops the walk before an
+  inner refusal of its own (`[]` of an evolving array in a body, a
+  closure's `symbol` return); an object rest target's silent error type
+  (`({ ...v } = { a: f(1) })`) covers `{ v }`; `m<T extends Nope>(): any`
+  hides `[r]`; TS2352 at `"a" as symbol` covers the cast's own `symbol`
+  refusal; an alias's own TS1047 covers its refusal of a written `any`.
+- Also (INT-099's review, round 1, D-603): an evolving read whose type
+  holds a written `any` that a later assignment of no error gives it
+  (`let v; v = f(1); v = { a: 1 as any }; const o = { v };`: `{ v }`
+  hidden, the fixed program refuses it); a read of an evolving array
+  before the push of the error's value (`foo(a.push); a.push(f(1));`:
+  the method read as a value hidden); and a logical assignment of an
+  evolving variable whose value is dropped by a comma or a `for` update
+  (`v ??= 1, v ??= 2;`), refused as TypeScript's `any` where the statement
+  form lowers.
+- Also (INT-099's review, round 2, D-604; each the base's): an error
+  that makes a type of no `any` reaching an evolving read (`function k(x:
+  unknown): y is string`, then `let v; v = k; const o = { v };`, or `a.push(k)`,
+  or `for (e of ks)` of a `ks: (keyof Nope)[]`: `{ v }` and `[e]` refused
+  beside the error) or in a type node in an unannotated value (`const i = {
+  p: "a" as keyof Nope }; const o = { i };`) or through an alias (`type K =
+  keyof Nope; const r2: K[] = []; const o = { r2 };`) or narrowing by a
+  predicate of such a type (`isK(u)` of `v is keyof Nope`): the use refused
+  beside it; such an error, or a gate's, covering parts it does not make
+  (`type M = { [P in keyof Nope]: symbol }`'s `M`; `((x: Nope) => 1 as
+  unknown as symbol)(1)`'s closure; `function k(x = Symbol) { return 1 as
+  unknown as symbol; }`'s `symbol`); a returned conditional's condition
+  deciding its function (`return [f(1)].length > 0 ? s : 2;` hides `{ g
+  }`); an evolving `??=` statement in parentheses or under `void`, refused
+  as the `any` of a used value; and a refusal under `@ts-ignore` (a read of
+  `nope`) covered by an unrelated error elsewhere in the program.
+- Also (the fix check of D-605): D-605's cover by an error in an
+  argument of a call that infers its type arguments takes any such error,
+  where the call's type is not made of it (`{ r: h(nope) }` of an `h<T>(x:
+  T): symbol[]`; `{ r: h(() => { nope; return s; }) }` of an `h<T>(x: T):
+  T`, the error in a statement of the closure's body): the refusal the
+  fixed program keeps is hidden, as at the base.
+- Fix: a refusal covered only where the refused type is refused for the
+  parts the error made (the type with those parts at the fixed program's,
+  or the lowering's question asked of each part), and an enclosing
+  construct's covered stop that searches what is under it for refusals of
+  their own.
+- Owner: INT-103 (error roots, D-602).
+

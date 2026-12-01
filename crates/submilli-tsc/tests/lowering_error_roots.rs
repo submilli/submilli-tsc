@@ -1128,24 +1128,15 @@ fn only_a_variable_the_checker_types_by_its_assignments_is_decided_by_them() {
     // or one of `null` or `undefined`, no catch clause's. Each program has
     // TS7006 at `x`.
     let f = "const f = (x) => x;\n";
-    // Auto typed: the error alone (beside an initializer of `null` or
-    // `undefined`, which is refused without the error too, as `any`).
-    for (body, initializer) in [
-        ("let v;\n  v = f(1);\n  const o = { v };", None),
-        (
-            "let v = null;\n  v = f(1);\n  const o = { v };",
-            Some("null"),
-        ),
-        (
-            "let v = undefined;\n  v = f(1);\n  const o = { v };",
-            Some("undefined"),
-        ),
+    // Auto typed: the error alone (an initializer of `null` or `undefined`
+    // is of its own type, its slot `unknown`, I-485).
+    for body in [
+        "let v;\n  v = f(1);\n  const o = { v };",
+        "let v = null;\n  v = f(1);\n  const o = { v };",
+        "let v = undefined;\n  v = f(1);\n  const o = { v };",
     ] {
         let source = format!("{f}function main(): void {{\n  {body}\n}}\n");
-        let any = not_lowered("the type `any`");
-        let mut expected = vec![("x", IMPLICIT_ANY)];
-        expected.extend(initializer.map(|at| (at, any.as_str())));
-        assert_eq!(located(&source), pairs(&expected), "{source}");
+        assert_eq!(located(&source), pairs(&[("x", IMPLICIT_ANY)]), "{source}");
     }
     // Not auto typed: the variable keeps its type, its uses' refusals stay.
     let source = format!(
@@ -1320,7 +1311,7 @@ fn an_application_of_a_generic_alias_is_no_use_of_its_refusal() {
     // A value written through the alias outside a type node (a cast's
     // operand's object literal) is no use of it: refused for itself too,
     // the alias's and the literal's, I-482's two roots (the arm of
-    // `names_refused_alias` that takes no other value is the one INT-099
+    // `names_refused_alias` that takes no other value is the one INT-103
     // changes).
     let source =
         "type S = symbol;\nconst o = { k: 1 as unknown as S };\nfunction main(): void {}\n";
