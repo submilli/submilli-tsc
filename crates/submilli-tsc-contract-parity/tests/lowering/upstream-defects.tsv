@@ -79,3 +79,5 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 782_optional_fields_named_after_object_members.ts	SUB-2526	result	1	1\n3\n
 784_object_members_of_a_getter.ts	SUB-2528	result	[object Object] [object Object]	(nothing)
 800_inherited_object_member_by_name.ts	SUB-2526	throws	non-null assertion failed	(nothing)
+805_spread_class_methods_in.ts	SUB-2578	result	1	(nothing)
+806_interface_to_string_arguments.ts	SUB-2579	result	t	(nothing)

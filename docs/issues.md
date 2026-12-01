@@ -6924,9 +6924,9 @@ said:
 - Proposed fix (a runtime change): `in` (and every own-property question)
   of a spread's copy answers by the copied fields, not the source class's
   prototype.
-- Upstream issue: to file (no Linear access in this session); row
-  `spread-class-methods` (runtime). A parity script and its ledger entry
-  come with the issue's id (D-219).
+- Upstream issue: SUB-2578 (filed 2026-12-01); row
+  `spread-class-methods` (runtime); parity script
+  `805_spread_class_methods_in.ts`, listed in the ledger (D-219).
 
 ## I-479 — An element of a union of a class's instance and a typed array, or of an array by a numeric name that is no index, does not load
 
@@ -7509,9 +7509,9 @@ said:
 - Proposed fix (a runtime change): a call of an interface's `toString`
   (or `toJson`) passes its arguments, the universal slot serving only the
   call of no argument.
-- Upstream issue: to file (no Linear access in this session); row
-  `interface-to-string-arguments` (runtime). A parity script and its ledger
-  entry come with the issue's id (D-219).
+- Upstream issue: SUB-2579 (filed 2026-12-01); row
+  `interface-to-string-arguments` (runtime); parity script
+  `806_interface_to_string_arguments.ts`, listed in the ledger (D-219).
 
 ## I-509 — A member read of an indexed access of a generic mapped type of the script is refused by a defence's phrase
 
