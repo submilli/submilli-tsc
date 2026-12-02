@@ -1848,7 +1848,9 @@ fn the_views_bound_counts_every_position_of_a_member() {
     // (Round 10's audit) The chain in a member's conditional type, a
     // template literal over one, an index signature's value, a function's
     // return, an array's element: read at eight levels, past the bound at
-    // twenty (I-498), in bounded time.
+    // twenty (I-498), in bounded time. The bound is 5 s, as the function
+    // member's (D-637): at twenty levels the last three forms take about
+    // 2.3 s in a release build, which the full gate's load pushed past 3 s.
     let forms = [
         "T extends L{levels}<T> ? 1 : 2",
         "`x${T extends L{levels}<T> ? \"a\" : \"b\"}`",
@@ -1866,7 +1868,7 @@ fn the_views_bound_counts_every_position_of_a_member() {
             let started = Instant::now();
             let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
             assert!(
-                started.elapsed() < Duration::from_secs(3),
+                started.elapsed() < Duration::from_secs(5),
                 "{member}: {:?}",
                 started.elapsed()
             );

@@ -7306,7 +7306,13 @@ said:
   lowering writes the type out at its uses (D-204), and the checker's
   relation of `Required<Lk<T>>` to its instantiation, which the pin asks
   when a program assigns one to the other, is itself steep (0.28 s at
-  `k` 16).
+  `k` 16). The refusal itself is not cheap either (measured 2026-12-02,
+  release build, D-637): with `L20<T>` under `Partial<T & { a: … }>` as
+  an index signature's value, a function's return or an array's element,
+  the compile takes about 2.3 s (the same before and after INT-109),
+  against about 0.2 s with `L20<T>` as the member's type itself; the
+  test `the_views_bound_counts_every_position_of_a_member` bounds it at
+  5 s.
 - Owner: HRD-002 (the lowering's work and memory, budgets): a bound of
   the lowering's type writing and the views' questions as a `Limit`, and
   views of such types within it.
