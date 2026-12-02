@@ -13,6 +13,11 @@ publish = false
 
 [workspace]
 
+# As the main workspace's (D-639): debug builds keep file and line tables
+# only.
+[profile.dev]
+debug = "line-tables-only"
+
 [dependencies]
 # Upstream at the contract pin (D-081, D-224). Keep both `rev`s equal to
 # `CONTRACT_PIN` of scripts/fetch-references.sh (the `contract` stage checks

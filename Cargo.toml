@@ -28,3 +28,9 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 redundant_clone = "warn"
 
+# Debug builds (and tests, which inherit them) keep file and line tables
+# only (D-639): no gate stage runs a debug build, panics and backtraces keep
+# their files and lines, and full debug info filled the disk.
+[profile.dev]
+debug = "line-tables-only"
+
