@@ -24,6 +24,7 @@ use submilli_front_end::{
 use super::covering::Covering;
 use super::declarations::ScriptTypes;
 use super::declared::Library;
+use super::parameters::{HeaderParameters, PastStop};
 use super::structures::SignaturePredicate;
 use super::validate::Externals;
 
@@ -142,6 +143,11 @@ enum Kept {
     /// A static read or called through a subclass that inherits it
     /// (`inherited_static_receivers`, `inheritance`, INT-063).
     InheritedStaticReceiver(ExprId),
+    /// A structural type first met (`collect_shapes`): it is no longer
+    /// `shaped`, and the tree's shapes are again those before it, so a
+    /// type met only in a walk a placeholder replaces brings no shape
+    /// (I-531), and one met again after it brings its own.
+    Shaped(Type, usize),
 }
 
 /// The state of the walk of one script.
@@ -482,12 +488,19 @@ pub(super) struct Lowerer<'l, 'a> {
     /// the script's types are declared, then of the lowering's own question
     /// ([`Self::settle_mixed`]).
     mixed: super::covering::Mixed,
-    /// The top-level functions whose result an error covers, or is rooted
-    /// at a refused alias (D-626 (5)), and whose body was walked all the
-    /// same (`lower_signature_and_body`): the search of
-    /// what is left out takes their header alone, the walk reported the
-    /// rest.
-    walked_bodies: FxHashSet<Node>,
+    /// The closures whose body was walked whole, or past their header's
+    /// stop (D-617 (4), I-529, I-534, `closures`' `lower_closure_expression`):
+    /// a search that meets one again takes its syntax alone, its walk's
+    /// refusals reported (`expressions`' `search_under`).
+    pub(super) walked_bodies: FxHashSet<Node>,
+    /// The functions whose syntax a search reported
+    /// (`closures`' `report_unlowered_in_closure`): each is searched once,
+    /// so that nested ones a walk and the searches around it meet are not
+    /// searched again at each level. (As `unlowered_reported`, it keeps a
+    /// function a question's search met, whose refusals the question takes
+    /// back, `take_back_refusals`: those questions, `own_calls`' and an
+    /// interface's inherited members', lower types alone.)
+    pub(super) searched_functions: FxHashSet<Node>,
     /// For the tests that lower the types of the global scope's own
     /// declarations: a type parameter of any declaration lowers by its
     /// name.
@@ -655,12 +668,20 @@ impl Lowerer<'_, '_> {
             .partition(|statement| statement.kind(ast) == SyntaxKind::FunctionDeclaration);
         for statement in others {
             let mark = self.kept_mark();
+            let uses = self.rooted_search.uses_mark();
             match self.lower_top_level(statement) {
-                Ok(()) => {}
+                Ok(()) => self.rooted_search.forget_uses(uses),
                 Err(stop @ (Stop::Refused | Stop::Covered)) => {
+                    // (Searched past a use rooted at a refused alias it
+                    // stopped at, as a block's statement is.)
+                    let rooted = self.is_stopped_at_rooted(&stop, uses, statement);
                     self.refuse_declarations(statement);
-                    if matches!(stop, Stop::Covered) {
+                    if matches!(stop, Stop::Covered) || rooted {
+                        let searched = self.refusal_mark();
                         self.report_in_left_out(statement)?;
+                        if rooted {
+                            self.note_rooted_declarators(statement, searched)?;
+                        }
                     }
                     if let Some(placeholder) = self.statement_placeholder(statement, mark)? {
                         self.typed_ast.top_level_statements.push(placeholder);
@@ -775,8 +796,12 @@ impl Lowerer<'_, '_> {
                 });
             }
         }
+        // (A body walked past its header's stop, D-617 (4), is searched
+        // too: the search reports every construct the walk refuses for
+        // its syntax, where the walk stops at a statement's first; one
+        // reported by both is reported once, `sorted_refusals`.)
         let body = declaration.body(ast);
-        if body.is_nil() || self.walked_bodies.contains(&declaration) {
+        if body.is_nil() {
             return Ok(());
         }
         let walks = std::mem::replace(&mut self.search_walks, false);
@@ -857,6 +882,12 @@ impl Lowerer<'_, '_> {
             }
         }
         refusals.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+        // Each once at its place: a walk past a stop (a body after its
+        // header's, `parameters`' `PastStop`; a statement's search past a
+        // rooted use) and the search of what it stopped may meet one
+        // construct both.
+        let mut seen: FxHashSet<((u32, u32, u32), String)> = FxHashSet::default();
+        refusals.retain(|refusal| seen.insert((span_key(refusal.span), refusal.message.clone())));
         refusals
     }
 }
@@ -977,6 +1008,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             rooted_search: super::expressions::RootedSearch::default(),
             mixed: super::covering::Mixed::default(),
             walked_bodies: FxHashSet::default(),
+            searched_functions: FxHashSet::default(),
             #[cfg(test)]
             any_type_parameter: false,
         }
@@ -1094,6 +1126,94 @@ impl Lowerer<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the refused declaration `symbol` is refused for a use rooted
+    /// at a refused alias, or a header's part an error covers, and nothing
+    /// of its own (I-529, I-534): a statement's declarator, a parameter, a
+    /// nested function or a closure's own name so refused
+    /// (`RootedSearch::note_declarations`), or a
+    /// top-level function whose signature has no lowering only for such
+    /// parts ([`Self::is_rooted_function`], asked once: its calls may be
+    /// lowered before it is). A read of one is such a use too, which the
+    /// fixed program lowers.
+    pub(super) fn is_rooted_declaration(&mut self, symbol: SymbolId) -> Step<bool> {
+        if self.rooted_search.is_rooted_declaration(symbol) {
+            return Ok(true);
+        }
+        if !matches!(self.bindings.get(&symbol), Some(Binding::Function(_))) {
+            return Ok(false);
+        }
+        if let Some(rooted) = self.rooted_search.rooted_function(symbol) {
+            return Ok(rooted);
+        }
+        // (Not one with properties, O-84: that refusal is its own, which
+        // the fixed program reports, `lower_function`.)
+        let own = self.checker.get_type_of_symbol(symbol);
+        let declaration = self.checker.sym(symbol).value_declaration;
+        let rooted = declaration.is_some()
+            && declaration.kind(self.ast) == SyntaxKind::FunctionDeclaration
+            && !self.has_function_properties(own)
+            && self.is_rooted_function(declaration)?;
+        self.rooted_search.note_function(symbol, rooted);
+        Ok(rooted)
+    }
+
+    /// Whether the signature of the top-level function `declaration` has no
+    /// lowering for parts rooted at a refused alias alone: of a header of
+    /// the subset, with no documentation comment, each of its parameters'
+    /// and its result's types lowered or so rooted, and one so rooted
+    /// (`lower_function` refuses it at that part, with no error of its
+    /// own), its type parameters' bounds too; of no predicate.
+    fn is_rooted_function(&mut self, declaration: Node) -> Step<bool> {
+        let ast = self.ast;
+        if !self.header_is_lowerable(declaration) || self.is_documented(declaration)? {
+            return Ok(false);
+        }
+        let mut parts = Vec::new();
+        for type_parameter in declaration.type_parameters(ast).iter() {
+            if let Some(constraint) = present(type_parameter.constraint(ast)) {
+                let bound = self.checker.get_type_from_type_node(constraint);
+                parts.push((bound, constraint));
+            }
+        }
+        for parameter in declaration.parameters(ast).iter() {
+            if !parameter_is_lowerable(ast, parameter) {
+                return Ok(false);
+            }
+            let symbol = self.checker.get_symbol_of_declaration(parameter);
+            let declared = self.checker.get_type_of_symbol(symbol);
+            parts.push((declared, present(parameter.type_(ast)).unwrap_or(parameter)));
+        }
+        let signature = self.checker.get_signature_from_declaration(declaration);
+        if !matches!(
+            self.signature_predicate(signature),
+            SignaturePredicate::Absent
+        ) {
+            return Ok(false);
+        }
+        let result = self.checker.get_return_type_of_signature(signature);
+        parts.push((result, return_site(ast, declaration).unwrap_or(declaration)));
+        // (A type limit fails at its part, as `lowerable_signature`'s and
+        // the fixed program's lowering of it do.)
+        let mut rooted = false;
+        for (t, at) in parts {
+            match self.lower_type(t) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    let outside = self.outside(t);
+                    if !self.is_rooted_type(t, outside, at) {
+                        return Ok(false);
+                    }
+                    rooted = true;
+                }
+                Err(exceeded) => {
+                    let span = self.span(at)?;
+                    return Err(Stop::Failed(exceeded.into_failure(Some(span))));
+                }
+            }
+        }
+        Ok(rooted)
     }
 
     /// The parameters' and the result's types of the function
@@ -1422,54 +1542,32 @@ impl Lowerer<'_, '_> {
     ) -> Step<(Vec<TypedParam>, Type, Option<TypePredicate>, StmtId)> {
         let ast = self.ast;
         let body = declaration.body(ast);
-        let parameters = declaration.parameters(ast);
-        let count = parameters.len();
-        let mut headers = Vec::with_capacity(count);
-        // A part an error covers stops the function, but after the rest of
-        // its header is asked for refusals of its own (`x = f(1)` beside a
-        // result of `symbol`), and, where it is the result alone, after its
-        // body is (`const a = []` beside a result of the error's `any`,
-        // I-524): what is refused there stays once the error is fixed.
-        let mut covered_parameter = false;
-        for (index, parameter) in parameters.iter().enumerate() {
-            let last = index.saturating_add(1) == count;
-            match self.lower_parameter_header(parameter, last) {
-                Ok(header) => headers.push(header),
-                Err(Stop::Covered) if crate::ast::is_this_parameter(ast, parameter) => {
-                    // (A `this` parameter's reads, which the covering walk does
-                    // not link to it, may make the result: it stops the header,
-                    // as at the base.)
-                    return Err(Stop::Covered);
-                }
-                Err(Stop::Covered) => covered_parameter = true,
-                Err(stop) => return Err(stop),
-            }
-        }
-        let params = if covered_parameter {
-            Vec::new()
-        } else {
-            self.bind_parameters(&headers)?
-        };
+        // A part an error covers, or one rooted at a refused alias, stops
+        // the function, but after the rest of its header and its body are
+        // walked for refusals of their own (`x = f(1)` beside a result of
+        // `symbol`, `const a = []` beside a result of the error's `any`,
+        // I-524; a body after such a parameter, I-529, I-534): what is
+        // refused there stays once the error is fixed, or the alias is.
+        let HeaderParameters {
+            lowered: headers,
+            stopped,
+            stop: mut past,
+        } = self.lower_header_parameters(declaration)?;
+        let params = self.bind_parameters(&headers)?;
+        self.set_aside_parameters(&stopped)?;
         let return_type = self.checker.get_return_type_of_signature(signature);
-        let rooted_before = self.rooted_search.rooted();
-        // (A result rooted at a refused alias of the script it is written
-        // through is walked past as a covered one: the fixed program lowers
-        // its body, whose refusals of their own are reported, D-626.)
-        let (return_type, stopped_result) = match self.lower_annotated_type_at(
+        let mark = self.part_mark();
+        let return_type = match self.lower_annotated_type_at(
             return_type,
             declaration,
             return_site(ast, declaration),
         ) {
-            Ok(lowered) => (lowered, None),
-            Err(Stop::Covered) => (Type::Error, Some(Stop::Covered)),
-            Err(Stop::Refused) if self.rooted_search.rooted() > rooted_before => {
-                (Type::Error, Some(Stop::Refused))
+            Ok(lowered) => lowered,
+            Err(stop) => {
+                past = Some(self.past_stop(past, stop, mark)?);
+                Type::Error
             }
-            Err(stop) => return Err(stop),
         };
-        if covered_parameter {
-            return Err(Stop::Covered);
-        }
         self.collect_shapes(&return_type);
         let symbol = self.checker.get_symbol_of_declaration(declaration);
         let own = self.checker.get_type_of_symbol(symbol);
@@ -1484,13 +1582,15 @@ impl Lowerer<'_, '_> {
         let lowered_body = self.lower_function_body(&headers, body);
         self.in_function = false;
         self.current_function = None;
-        let lowered_body = lowered_body?;
-        if let Some(stop) = stopped_result {
-            // (Walked whole: what it refuses is reported; a body stopped
-            // inside is searched as before.)
-            self.walked_bodies.insert(declaration);
-            return Err(stop);
+        if let Some(past) = past {
+            // (Walked whole: what it refuses is reported; the search of a
+            // covered function's syntax follows, `report_in_left_out_function`.)
+            if let Err(Stop::Failed(failure)) = lowered_body {
+                return Err(Stop::Failed(failure));
+            }
+            return Err(past.stop());
         }
+        let lowered_body = lowered_body?;
         Ok((params, return_type, type_predicate, lowered_body))
     }
 
@@ -1852,6 +1952,8 @@ impl Lowerer<'_, '_> {
                 if self.shaped.contains(ty) {
                     continue;
                 }
+                self.kept
+                    .push(Kept::Shaped(ty.clone(), self.typed_ast.shapes.len()));
                 if let Some(shape) = Shape::from_type(ty) {
                     self.typed_ast.shapes.push(shape);
                 }
@@ -1905,6 +2007,7 @@ impl Lowerer<'_, '_> {
     /// root.
     pub(super) fn refused_elsewhere(&mut self) -> Stop {
         self.note_rooted_elsewhere();
+        self.rooted_search.note_plain_stop();
         Stop::Refused
     }
 
@@ -1962,6 +2065,66 @@ impl Lowerer<'_, '_> {
     /// or the declaration's own name; of a labeled statement, its
     /// statement's (`labels`).
     pub(super) fn refuse_declarations(&mut self, statement: Node) {
+        for (_, symbol) in self.declared_symbols(statement) {
+            self.refused.insert(symbol);
+        }
+    }
+
+    /// Notes the names `statement` declares, refused and stopped at a use
+    /// rooted at a refused alias, as refused for it alone where a
+    /// declarator the use lies in declares them and the search past the use
+    /// (begun when `searched` refusals were reported) reported none of the
+    /// declarator's own: a read of one is such a use too (I-534). One of
+    /// another declarator (refused for its own, or never walked) is not.
+    /// Linear in the statement's refusals and names (the refusals sorted
+    /// once).
+    pub(super) fn note_rooted_declarators(
+        &mut self,
+        statement: Node,
+        searched: usize,
+    ) -> Result<(), CompilerFailure> {
+        let mut own: Vec<(u32, u32)> = self
+            .refusals
+            .get(searched..)
+            .unwrap_or_default()
+            .iter()
+            .map(|refusal| (refusal.span.start, refusal.span.end))
+            .collect();
+        own.sort_unstable();
+        for (declaration, symbol) in self.declared_symbols(statement) {
+            let declarator = declarator_of(self.ast, declaration);
+            if !self.rooted_search.reaches(declaration) && !self.rooted_search.reaches(declarator) {
+                continue;
+            }
+            let span = self.node_span(declarator)?;
+            let first = own.partition_point(|(start, _)| *start < span.start);
+            let holds_own = own
+                .get(first..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|(start, _)| *start < span.end)
+                .any(|(_, end)| *end <= span.end);
+            if !holds_own {
+                self.rooted_search.note_declarations([symbol]);
+            }
+        }
+        Ok(())
+    }
+
+    /// [`refuse_declarations`](Self::refuse_declarations) of `declaration`
+    /// (a parameter, a nested function, a closure's own name) whose header a
+    /// covered or rooted part stopped, which the fixed program lowers: a
+    /// read of one of its names is a rooted use (I-529, I-534).
+    pub(super) fn refuse_stopped_declarations(&mut self, declaration: Node) {
+        for (_, symbol) in self.declared_symbols(declaration) {
+            self.refused.insert(symbol);
+            self.rooted_search.note_declarations([symbol]);
+        }
+    }
+
+    /// The names `statement` declares, each with its declaration
+    /// ([`refuse_declarations`](Self::refuse_declarations)).
+    fn declared_symbols(&mut self, statement: Node) -> Vec<(Node, SymbolId)> {
         let ast = self.ast;
         let statement = super::labels::construct_of(ast, statement);
         let mut pending: Vec<Node> = match statement.kind(ast) {
@@ -1977,6 +2140,7 @@ impl Lowerer<'_, '_> {
             SyntaxKind::ImportDeclaration => import_bindings(ast, statement),
             _ => vec![statement],
         };
+        let mut symbols = Vec::new();
         // A work list: a pattern nests as deep as the parser allows.
         while let Some(declaration) = pending.pop() {
             if !is_declaration(ast, declaration) || declaration.name(ast).is_nil() {
@@ -1992,9 +2156,10 @@ impl Lowerer<'_, '_> {
             }
             let symbol = self.checker.get_symbol_of_declaration(declaration);
             if symbol.is_some() {
-                self.refused.insert(symbol);
+                symbols.push((declaration, symbol));
             }
         }
+        symbols
     }
 
     // ------------------------------------------------------------------
@@ -2171,6 +2336,10 @@ impl Lowerer<'_, '_> {
                 }
                 Kept::InheritedStaticReceiver(read) => {
                     self.typed_ast.inherited_static_receivers.remove(&read);
+                }
+                Kept::Shaped(ty, shapes) => {
+                    self.shaped.remove(&ty);
+                    self.typed_ast.shapes.truncate(shapes);
                 }
             }
         }
@@ -3032,6 +3201,12 @@ impl Lowerer<'_, '_> {
         outside: super::types::Outside,
     ) -> Stop {
         match outside {
+            // (The type of a refused alias of the script, one of a type of
+            // its own, `type F = (x: S) => S`, whose use is the alias's
+            // too: as below, I-534.)
+            super::types::Outside::ScriptDeclaration if self.is_rooted_type(t, outside, node) => {
+                return self.refuse_rooted(node);
+            }
             super::types::Outside::ScriptDeclaration => {
                 self.note_rooted_elsewhere();
                 return Stop::Refused;
@@ -3061,39 +3236,8 @@ impl Lowerer<'_, '_> {
             }
             // Written through an alias that was refused, the alias's where
             // the alias is its whole cause (`alias_roots`, I-456, I-482).
-            super::types::Outside::Unexpressed if self.is_rooted_at_refused_alias(node) => {
-                // (An expression's refusals of their own under it are
-                // reported, and a declaration's initializer's: the fixed
-                // program lowers what is inside, D-626.)
-                let ast = self.ast;
-                let under = if crate::ast::is_expression_node(ast, node) {
-                    Some(node)
-                } else if matches!(
-                    node.kind(ast),
-                    SyntaxKind::VariableDeclaration | SyntaxKind::PropertyDeclaration
-                ) && node.initializer(ast).is_some()
-                {
-                    Some(node.initializer(ast))
-                } else if crate::ast::is_type_node(ast, node)
-                    && matches!(
-                        node.parent(ast).kind(ast),
-                        SyntaxKind::VariableDeclaration | SyntaxKind::PropertyDeclaration
-                    )
-                    && node.parent(ast).type_(ast) == node
-                    && node.parent(ast).initializer(ast).is_some()
-                {
-                    // (A declaration refused at its annotation: its value.)
-                    Some(node.parent(ast).initializer(ast))
-                } else {
-                    None
-                };
-                self.rooted_search.note_rooted();
-                if let Some(under) = under
-                    && let Err(failure) = self.search_under_rooted(under)
-                {
-                    return Stop::Failed(failure);
-                }
-                return self.refused_elsewhere();
+            super::types::Outside::Unexpressed if self.is_rooted_type(t, outside, node) => {
+                return self.refuse_rooted(node);
             }
             super::types::Outside::Unexpressed => {}
         }
@@ -3103,6 +3247,92 @@ impl Lowerer<'_, '_> {
             Ok(false) => self.refuse_syntax(node, &construct),
             Err(failure) => Stop::Failed(failure),
         }
+    }
+
+    /// The stop of `node`, refused for a type written through an alias of
+    /// the script that was refused, the alias its whole cause
+    /// (`alias_roots`, I-456, I-482): no error of its own; the use is
+    /// noted, so that a walk it stops is searched past it (I-534).
+    fn refuse_rooted(&mut self, node: Node) -> Stop {
+        // (An expression's refusals of their own under it are
+        // reported, and a declaration's initializer's: the fixed
+        // program lowers what is inside, D-626.)
+        let ast = self.ast;
+        // Each with whether it is walked as a value: a variable's value is,
+        // as the fixed program walks it where it is declared (its closure's
+        // body too, I-534); the rooted expression itself is gone through,
+        // and a class field's value is searched for its syntax where the
+        // class is built, before the bindings it reads (its walk is the
+        // class body's).
+        let under = if crate::ast::is_expression_node(ast, node) {
+            Some((node, false))
+        } else if matches!(
+            node.kind(ast),
+            SyntaxKind::VariableDeclaration | SyntaxKind::PropertyDeclaration
+        ) && node.initializer(ast).is_some()
+        {
+            let variable = node.kind(ast) == SyntaxKind::VariableDeclaration;
+            Some((node.initializer(ast), variable))
+        } else if crate::ast::is_type_node(ast, node)
+            && matches!(
+                node.parent(ast).kind(ast),
+                SyntaxKind::VariableDeclaration | SyntaxKind::PropertyDeclaration
+            )
+            && node.parent(ast).type_(ast) == node
+            && node.parent(ast).initializer(ast).is_some()
+        {
+            // (A declaration refused at its annotation: its value.)
+            let declaration = node.parent(ast);
+            let variable = declaration.kind(ast) == SyntaxKind::VariableDeclaration;
+            Some((declaration.initializer(ast), variable))
+        } else {
+            None
+        };
+        if let Some((under, walk)) = under
+            && let Err(failure) = self.search_under_rooted(under, walk)
+        {
+            return Stop::Failed(failure);
+        }
+        // (After its search: what that reports is no refusal of the stop's,
+        // `RootedSearch::is_rooted_stop`.)
+        self.note_rooted_elsewhere();
+        let refusals = self.refusal_mark();
+        self.rooted_search.note_rooted(node, refusals);
+        Stop::Refused
+    }
+
+    /// Whether the refusal at `node` of `t`, outside the subset as
+    /// `outside` says, is rooted at a refused alias of the script alone: a
+    /// type of no lowering written through one (`alias_roots`), or the
+    /// alias's own type (`type F = (x: S) => S`, I-534).
+    pub(super) fn is_rooted_type(
+        &mut self,
+        t: TypeId,
+        outside: super::types::Outside,
+        node: Node,
+    ) -> bool {
+        match outside {
+            super::types::Outside::Unexpressed => self.is_rooted_at_refused_alias(node),
+            super::types::Outside::ScriptDeclaration => {
+                self.is_refused_alias_type(t) && self.is_rooted_at_refused_alias(node)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `t` is the type of an alias of the script that was
+    /// refused (one of a type of its own, which carries the alias).
+    fn is_refused_alias_type(&self, t: TypeId) -> bool {
+        let Some(alias) = self.checker.ty(t).alias.as_ref() else {
+            return false;
+        };
+        self.library
+            .script()
+            .and_then(|script| script.of_symbol(alias.symbol))
+            .is_some_and(|script_type| {
+                script_type.kind() == super::declarations::DeclarationKind::Alias
+                    && script_type.is_refused()
+            })
     }
 
     /// Finds what holds a part of its own refused for itself (`covering`'s
@@ -3594,4 +3824,20 @@ struct Holes {
     holes: Vec<Span>,
     operator: bool,
     reads_inside: bool,
+}
+
+/// The declarator a declaration of a name is part of: a binding element's
+/// variable declaration or parameter, out of the patterns around it;
+/// `declaration` itself otherwise.
+fn declarator_of(ast: &Ast, declaration: Node) -> Node {
+    let mut node = declaration;
+    while matches!(
+        node.kind(ast),
+        SyntaxKind::BindingElement
+            | SyntaxKind::ObjectBindingPattern
+            | SyntaxKind::ArrayBindingPattern
+    ) {
+        node = node.parent(ast);
+    }
+    node
 }

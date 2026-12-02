@@ -827,7 +827,7 @@ pub(super) enum Keyed {
 }
 
 /// `node` out of its parenthesized types.
-fn skip_parenthesized_types(ast: &crate::ast::Ast, mut node: Node) -> Node {
+pub(super) fn skip_parenthesized_types(ast: &crate::ast::Ast, mut node: Node) -> Node {
     while node.is_some() && node.kind(ast) == SyntaxKind::ParenthesizedType {
         node = node.type_(ast);
     }

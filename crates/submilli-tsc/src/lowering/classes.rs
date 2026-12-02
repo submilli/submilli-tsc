@@ -94,6 +94,7 @@ use submilli_front_end::{
 };
 
 use super::declarations::{ScriptType, StaticAccessor};
+use super::parameters::PastStop;
 use super::script::{Lowerer, Step, Stop, present};
 use super::structures::without_undefined;
 use crate::prelude::{ModifierFlags, Node, SyntaxKind};
@@ -231,8 +232,50 @@ impl Lowerer<'_, '_> {
         self.refuse_unimplemented_abstract(script_type, base.as_ref())?;
         let implements = self.implemented_interfaces(declaration)?;
         let mut members = Members::default();
+        // A member an error covers, or one rooted at a refused alias,
+        // stops the build, but after the other members are asked for
+        // refusals of their own (I-529, I-534), as a function's header is
+        // (D-617 (4)).
+        // A later member of a stopped one's name (an overload, an
+        // accessor's other half) is that member's symbol's, typed by it: no
+        // refusal of its own; so is one whose type reads it.
+        let mut past = None;
+        let mut stopped: rustc_hash::FxHashSet<(String, bool)> = rustc_hash::FxHashSet::default();
         for member in declaration.members(ast).iter() {
-            self.build_class_member(script_type, member, &mut members)?;
+            // (Of a member of a name: a property, a method or an accessor.)
+            let named = matches!(
+                member.kind(ast),
+                SyntaxKind::PropertyDeclaration
+                    | SyntaxKind::MethodDeclaration
+                    | SyntaxKind::GetAccessor
+                    | SyntaxKind::SetAccessor
+            )
+            .then(|| self.class_member_name(member))
+            .flatten()
+            .map(|name| {
+                let is_static = member.modifier_flags(ast).intersects(ModifierFlags::STATIC);
+                (name, is_static)
+            });
+            if named.as_ref().is_some_and(|named| stopped.contains(named)) {
+                continue;
+            }
+            // (So is one typed by a stopped member's type, `C["a"]`.)
+            if !stopped.is_empty()
+                && self.reads_stopped_member(member, declaration, &|name| {
+                    stopped.contains(&(name.to_string(), false))
+                        || stopped.contains(&(name.to_string(), true))
+                })
+            {
+                continue;
+            }
+            let mark = self.part_mark();
+            if let Err(stop) = self.build_class_member(script_type, member, &mut members) {
+                past = Some(self.past_stop(past, stop, mark)?);
+                stopped.extend(named);
+            }
+        }
+        if let Some(past) = past {
+            return Err(past.stop());
         }
         let Members {
             declared: _,
@@ -819,14 +862,38 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse(member, &construct));
         }
         let generics = self.type_parameters_of(member)?;
-        let params = self.class_parameters(member)?;
+        // A parameter an error covers, or one rooted at a refused alias,
+        // stops the method after its result is asked (D-617 (4), I-529).
+        let mark = self.part_mark();
+        // (Not past a `this` parameter's stop: its reads, which the
+        // covering walk does not link to it, may make the result, as a
+        // function's header stops at once, `lower_header_parameters`.)
+        let has_this = member
+            .parameters(ast)
+            .iter()
+            .any(|parameter| crate::ast::is_this_parameter(ast, parameter));
+        let (params, mut past) = match self.class_parameters(member) {
+            Ok(params) => (params, None),
+            Err(stop) if has_this => return Err(stop),
+            Err(stop) => (Vec::new(), Some(self.past_stop(None, stop, mark)?)),
+        };
         let signature = self.checker.get_signature_from_declaration(member);
         let return_type = self.checker.get_return_type_of_signature(signature);
-        let ret = self.lower_annotated_type_at(
+        let mark = self.part_mark();
+        let ret = match self.lower_annotated_type_at(
             return_type,
             member,
             super::script::return_site(ast, member),
-        )?;
+        ) {
+            Ok(ret) => ret,
+            Err(stop) => {
+                past = Some(self.past_stop(past, stop, mark)?);
+                Type::Error
+            }
+        };
+        if let Some(past) = past {
+            return Err(past.stop());
+        }
         // A type guard or an assertion of a parameter is the method's
         // predicate.
         let predicate = match self
@@ -880,11 +947,26 @@ impl Lowerer<'_, '_> {
         let parameters = member.parameters(ast);
         let count = parameters.len();
         let mut params = Vec::with_capacity(count);
+        // A parameter an error covers, or one rooted at a refused alias,
+        // stops the member after the others are asked (D-617 (4), I-529).
+        let mut past = None;
         for (index, parameter) in parameters.iter().enumerate() {
             let last = index.saturating_add(1) == count;
             // A parameter's decorator is row `decorators`' (PRF-001).
             self.refuse_decorators(parameter)?;
-            let header = self.lower_parameter_header(parameter, last)?;
+            let mark = self.part_mark();
+            let header = match self.lower_parameter_header(parameter, last) {
+                Ok(header) => header,
+                // (A `this` parameter's, at once, as a function's header
+                // stops: `parameters`' `lower_header_parameters`.)
+                Err(Stop::Covered) if crate::ast::is_this_parameter(ast, parameter) => {
+                    return Err(Stop::Covered);
+                }
+                Err(stop) => {
+                    past = Some(self.past_stop(past, stop, mark)?);
+                    continue;
+                }
+            };
             let form = header.form;
             params.push(Param {
                 name: header.name.name,
@@ -899,7 +981,10 @@ impl Lowerer<'_, '_> {
                 rest: form == super::parameters::Form::Rest,
             });
         }
-        Ok(params)
+        match past {
+            Some(past) => Err(past.stop()),
+            None => Ok(params),
+        }
     }
 
     /// The constructor `member` of the class `class`: its parameters,
@@ -1251,7 +1336,11 @@ impl Lowerer<'_, '_> {
     /// the walk kept is taken back.
     fn lower_member_initializer(&mut self, initializer: Node) -> Step<submilli_front_end::ExprId> {
         let mark = self.kept_mark();
-        match self.lower_expression(initializer) {
+        let uses = self.rooted_search.uses_mark();
+        let lowered = self.lower_expression(initializer);
+        // (Searched past a use rooted at a refused alias it stops at, as a
+        // statement is, I-534.)
+        match self.search_past_rooted(lowered, uses, initializer) {
             Ok((value, _)) => Ok(value),
             Err(Stop::Refused) => {
                 self.discard_since(mark);

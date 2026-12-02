@@ -32,7 +32,7 @@
 //! string members (row `enum-forms`) or of a member computed at run time.
 
 use std::cell::{Cell, OnceCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
@@ -45,6 +45,7 @@ use submilli_front_end::{
     PropertySig, Span, Type, TypeKind, TypeSymbol, mangle,
 };
 
+use super::parameters::PastStop;
 use super::script::{Lowerer, Step, Stop, present};
 use super::structures::{SignaturePredicate, without_undefined};
 use super::types::{Lowered, NotLowered, Outside, Walk};
@@ -1702,6 +1703,23 @@ fn member_name(ast: &Ast, member: Node) -> Option<String> {
     }
 }
 
+/// The own members of an interface as its build collects them
+/// (`build_interface`), of each of its declarations in the source's order.
+#[derive(Default)]
+struct OwnMembers {
+    methods: BTreeMap<String, MethodSig>,
+    call: Option<MethodSig>,
+    properties: BTreeMap<String, PropertySig>,
+    members: Vec<TypedInterfaceMember>,
+    first_index: Option<Node>,
+    /// The names of the members whose build stopped, asked past (a later
+    /// declaration of one is its symbol's again).
+    stopped: BTreeSet<String>,
+    /// Whether a call signature's build stopped (a later one is its
+    /// overload).
+    stopped_call: bool,
+}
+
 impl Lowerer<'_, '_> {
     /// Builds the entry and the `TypedTypeDecl` of every type the script
     /// declares, in the order of the source; a declaration the lowering
@@ -2255,6 +2273,209 @@ impl Lowerer<'_, '_> {
         Ok(generics)
     }
 
+    /// The own and inherited index signatures of the interface
+    /// `script_type`, as the checker resolves them, each its own (CD-013),
+    /// refused at `at` where a key or a value has no lowering.
+    fn interface_index_signatures(
+        &mut self,
+        script_type: &ScriptType,
+        at: Node,
+    ) -> Step<(Option<IndexSignature>, Vec<IndexSignature>)> {
+        let declared = self.checker.get_declared_type_of_symbol(script_type.symbol);
+        let infos = self.checker.get_index_infos_of_type(declared);
+        let lowered =
+            self.lower_part_or_why(|lowerer, walk| lowerer.lower_index_signatures(&infos, 1, walk));
+        match lowered {
+            // An interface's `keyof` holds `number` beside a `string`
+            // signature, wherever the signature comes from (one inherited
+            // from `Record<string, V>`, a mapped type's, too): only a mapped
+            // type's own `keyof` is its key. Stored again after (the order
+            // `split_index_signatures` gives reads the flag), as the
+            // interface's runtime test stores them.
+            Ok(Ok((index, more_indexes))) => {
+                let of_interface = |mut signature: IndexSignature| {
+                    signature.string_keyof_includes_number = true;
+                    signature
+                };
+                Ok(submilli_front_end::split_index_signatures(
+                    index
+                        .into_iter()
+                        .chain(more_indexes)
+                        .map(of_interface)
+                        .collect(),
+                ))
+            }
+            // A type the script declares, refused at its own declaration.
+            Ok(Err(Outside::ScriptDeclaration)) => Err(self.refused_elsewhere()),
+            // A key or value of no lowering.
+            Ok(Err(_)) => {
+                let construct = format!(
+                    "the index signatures of the interface `{}`",
+                    script_type.name
+                );
+                Err(self.refuse(at, &construct))
+            }
+            Err(limit) => {
+                let span = self.span(at)?;
+                Err(Stop::Failed(limit.into_failure(Some(span))))
+            }
+        }
+    }
+
+    /// Whether the type the member `member` of the declaration `owner`
+    /// writes is a member of `owner` (`I["k"]`, `this["k"]`) of a name
+    /// `stopped` holds: a member whose build stopped, asked past (I-529,
+    /// I-534), whose type it is; the fixed program lowers both, so it is no
+    /// refusal of its own. (One that holds it beside parts of its own,
+    /// `I["k"] | symbol`, is asked.)
+    pub(super) fn reads_stopped_member(
+        &mut self,
+        member: Node,
+        owner: Node,
+        stopped: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        let ast = self.ast;
+        // (Of a member whose whole type its written type is, a property or
+        // a getter: a method's or a signature's is its result, beside its
+        // parameters, which are asked.)
+        if !matches!(
+            member.kind(ast),
+            SyntaxKind::PropertyDeclaration
+                | SyntaxKind::PropertySignature
+                | SyntaxKind::GetAccessor
+        ) {
+            return false;
+        }
+        let Some(written) = present(member.type_(ast)) else {
+            return false;
+        };
+        let owner_symbol = self.checker.get_symbol_of_declaration(owner);
+        let node = super::alias_operators::skip_parenthesized_types(ast, written);
+        if node.kind(ast) != SyntaxKind::IndexedAccessType {
+            return false;
+        }
+        let object = super::alias_operators::skip_parenthesized_types(ast, node.object_type(ast));
+        let index = super::alias_operators::skip_parenthesized_types(ast, node.index_type(ast));
+        let of_owner = object.kind(ast) == SyntaxKind::ThisType
+            || (object.kind(ast) == SyntaxKind::TypeReference
+                && self
+                    .checker
+                    .get_symbol_at_location(object.type_name(ast), true)
+                    == owner_symbol);
+        let key = (index.kind(ast) == SyntaxKind::LiteralType)
+            .then(|| index.literal(ast))
+            .filter(|literal| {
+                matches!(
+                    literal.kind(ast),
+                    SyntaxKind::StringLiteral | SyntaxKind::NumericLiteral
+                )
+            })
+            .map(|literal| literal.text(ast).to_string());
+        of_owner && key.is_some_and(|key| stopped(&key))
+    }
+
+    /// The member `member` of the interface `script_type`, into `own`, or
+    /// its refusal ([`Self::build_interface`]).
+    fn build_interface_member(
+        &mut self,
+        script_type: &ScriptType,
+        member: Node,
+        own: &mut OwnMembers,
+    ) -> Step<()> {
+        let ast = self.ast;
+        match member.kind(ast) {
+            SyntaxKind::PropertySignature => {
+                let Some(name) = self.declared_member_name(member) else {
+                    return Err(self.refuse_unnamed_member(member));
+                };
+                // A property a later declaration declares again, of
+                // the same type (the pin's TS2717 otherwise), is the
+                // one property of the merged symbol.
+                // (So is one whose first declaration stopped the build,
+                // asked past it, `build_interface`: its type is that one's.)
+                if own.properties.contains_key(&name) || own.stopped.contains(&name) {
+                    return Ok(());
+                }
+                let symbol = self.checker.get_symbol_of_declaration(member);
+                let declared = self.checker.get_type_of_symbol(symbol);
+                let ty = self
+                    .lower_annotated_type_at(declared, member, present(member.type_(ast)))
+                    .inspect_err(|_| {
+                        own.stopped.insert(name.clone());
+                    })?;
+                let optional = member.question_token(ast).is_some();
+                let readonly = member
+                    .modifier_flags(ast)
+                    .intersects(ModifierFlags::READONLY);
+                // An optional member's type is written without the
+                // `undefined` the checker adds.
+                let ty = if optional { without_undefined(ty) } else { ty };
+                own.members.push(TypedInterfaceMember::Property {
+                    name: Ident {
+                        name: name.clone(),
+                        span: self.span(member.name(ast))?,
+                    },
+                    ty: ty.clone(),
+                    readonly,
+                    optional,
+                    doc: None,
+                });
+                own.properties.insert(
+                    name,
+                    PropertySig {
+                        ty,
+                        readonly,
+                        optional,
+                        intrinsic: false,
+                        doc: None,
+                    },
+                );
+            }
+            SyntaxKind::MethodSignature => {
+                let Some(name) = self.declared_member_name(member) else {
+                    return Err(self.refuse_unnamed_member(member));
+                };
+                if own.methods.contains_key(&name) || own.stopped.contains(&name) {
+                    // TypeScript's overloads have no form in the
+                    // contract (one signature a method).
+                    let construct = format!(
+                        "the overloads of `{name}` of the interface `{}`",
+                        script_type.name
+                    );
+                    return Err(self.refuse(member, &construct));
+                }
+                let (sig, typed) = self
+                    .interface_method(member, MemberKey::Named(&name))
+                    .inspect_err(|_| {
+                        own.stopped.insert(name.clone());
+                    })?;
+                own.methods.insert(name, sig);
+                own.members.push(typed);
+            }
+            SyntaxKind::CallSignature => {
+                if own.call.is_some() || own.stopped_call {
+                    let construct = format!(
+                        "the overloads of the call signature of the interface `{}`",
+                        script_type.name
+                    );
+                    return Err(self.refuse(member, &construct));
+                }
+                let (sig, typed) = self
+                    .interface_method(member, MemberKey::Call)
+                    .inspect_err(|_| own.stopped_call = true)?;
+                own.call = Some(sig);
+                own.members.push(typed);
+            }
+            SyntaxKind::IndexSignature => {
+                own.first_index.get_or_insert(member);
+            }
+            // A construct signature (CD-008's class values) and an
+            // accessor, whatever their types.
+            _ => return Err(self.refuse_syntax_kind(member)),
+        }
+        Ok(())
+    }
+
     /// An interface: its members in the order of the source, each of the
     /// checker's type of the member in the declaration (of its own type
     /// parameters), its call signature (the entry's `call`, SUB-1524), and
@@ -2265,98 +2486,51 @@ impl Lowerer<'_, '_> {
         let declaration = script_type.declaration;
         let generics = self.declared_generics(script_type)?;
         let (extends, heritage) = self.interface_bases(script_type)?;
-        let mut methods: BTreeMap<String, MethodSig> = BTreeMap::new();
-        let mut call: Option<MethodSig> = None;
-        let mut properties: BTreeMap<String, PropertySig> = BTreeMap::new();
-        let mut members = Vec::new();
-        let mut first_index = None;
         // Its own members, of each of its declarations in the source's
         // order (O-73).
         let members_of: Vec<Node> = std::iter::once(declaration)
             .chain(script_type.parts.iter().copied())
             .flat_map(|declaration| declaration.members(ast).iter())
             .collect();
+        let mut own = OwnMembers::default();
+        // A member an error covers, or one rooted at a refused alias,
+        // stops the build, but after the other members are asked for
+        // refusals of their own (I-529, I-534), as a function's header is
+        // (D-617 (4)).
+        let mut past = None;
         for member in members_of {
-            match member.kind(ast) {
-                SyntaxKind::PropertySignature => {
-                    let Some(name) = self.declared_member_name(member) else {
-                        return Err(self.refuse_unnamed_member(member));
-                    };
-                    // A property a later declaration declares again, of
-                    // the same type (the pin's TS2717 otherwise), is the
-                    // one property of the merged symbol.
-                    if properties.contains_key(&name) {
-                        continue;
-                    }
-                    let symbol = self.checker.get_symbol_of_declaration(member);
-                    let declared = self.checker.get_type_of_symbol(symbol);
-                    let ty =
-                        self.lower_annotated_type_at(declared, member, present(member.type_(ast)))?;
-                    let optional = member.question_token(ast).is_some();
-                    let readonly = member
-                        .modifier_flags(ast)
-                        .intersects(ModifierFlags::READONLY);
-                    // An optional member's type is written without the
-                    // `undefined` the checker adds.
-                    let ty = if optional { without_undefined(ty) } else { ty };
-                    members.push(TypedInterfaceMember::Property {
-                        name: Ident {
-                            name: name.clone(),
-                            span: self.span(member.name(ast))?,
-                        },
-                        ty: ty.clone(),
-                        readonly,
-                        optional,
-                        doc: None,
-                    });
-                    properties.insert(
-                        name,
-                        PropertySig {
-                            ty,
-                            readonly,
-                            optional,
-                            intrinsic: false,
-                            doc: None,
-                        },
-                    );
+            // (One typed by a stopped member's type is that member's.)
+            if !own.stopped.is_empty() {
+                let owner = member.parent(ast);
+                let stopped = &own.stopped;
+                if self.reads_stopped_member(member, owner, &|name| stopped.contains(name)) {
+                    continue;
                 }
-                SyntaxKind::MethodSignature => {
-                    let Some(name) = self.declared_member_name(member) else {
-                        return Err(self.refuse_unnamed_member(member));
-                    };
-                    if methods.contains_key(&name) {
-                        // TypeScript's overloads have no form in the
-                        // contract (one signature a method).
-                        let construct = format!(
-                            "the overloads of `{name}` of the interface `{}`",
-                            script_type.name
-                        );
-                        return Err(self.refuse(member, &construct));
-                    }
-                    let (sig, typed) = self.interface_method(member, MemberKey::Named(&name))?;
-                    methods.insert(name, sig);
-                    members.push(typed);
-                }
-                SyntaxKind::CallSignature => {
-                    if call.is_some() {
-                        let construct = format!(
-                            "the overloads of the call signature of the interface `{}`",
-                            script_type.name
-                        );
-                        return Err(self.refuse(member, &construct));
-                    }
-                    let (sig, typed) = self.interface_method(member, MemberKey::Call)?;
-                    call = Some(sig);
-                    members.push(typed);
-                }
-                SyntaxKind::IndexSignature => {
-                    first_index.get_or_insert(member);
-                }
-                // A construct signature (CD-008's class values) and an
-                // accessor, whatever their types.
-                _ => return Err(self.refuse_syntax_kind(member)),
+            }
+            let mark = self.part_mark();
+            if let Err(stop) = self.build_interface_member(script_type, member, &mut own) {
+                past = Some(self.past_stop(past, stop, mark)?);
             }
         }
+        if let Some(past) = past {
+            // (Its own index signatures are asked too.)
+            if let Some(at) = own.first_index {
+                let mark = self.part_mark();
+                if let Err(stop) = self.interface_index_signatures(script_type, at) {
+                    return Err(self.past_stop(Some(past), stop, mark)?.stop());
+                }
+            }
+            return Err(past.stop());
+        }
+        let OwnMembers {
+            mut methods,
+            mut call,
+            mut properties,
+            members,
+            first_index,
+            stopped: _,
+            stopped_call: _,
+        } = own;
         // The members TypeScript's checker resolves beside the own ones
         // (`resolveObjectTypeMembers`, D-220): each base's properties
         // and methods of a name not present yet, its call signatures after
@@ -2373,50 +2547,7 @@ impl Lowerer<'_, '_> {
         // The own and inherited index signatures, as the checker resolves
         // them, each its own (CD-013).
         let (index, more_indexes) = match first_index.or(heritage) {
-            Some(at) => {
-                let declared = self.checker.get_declared_type_of_symbol(script_type.symbol);
-                let infos = self.checker.get_index_infos_of_type(declared);
-                let lowered = self.lower_part_or_why(|lowerer, walk| {
-                    lowerer.lower_index_signatures(&infos, 1, walk)
-                });
-                match lowered {
-                    // An interface's `keyof` holds `number` beside a
-                    // `string` signature, wherever the signature comes
-                    // from (one inherited from `Record<string, V>`, a
-                    // mapped type's, too): only a mapped type's own
-                    // `keyof` is its key. Stored again after (the order
-                    // `split_index_signatures` gives reads the flag), as
-                    // the interface's runtime test stores them.
-                    Ok(Ok((index, more_indexes))) => {
-                        let of_interface = |mut signature: IndexSignature| {
-                            signature.string_keyof_includes_number = true;
-                            signature
-                        };
-                        submilli_front_end::split_index_signatures(
-                            index
-                                .into_iter()
-                                .chain(more_indexes)
-                                .map(of_interface)
-                                .collect(),
-                        )
-                    }
-                    // A type the script declares, refused at its own
-                    // declaration.
-                    Ok(Err(Outside::ScriptDeclaration)) => return Err(self.refused_elsewhere()),
-                    // A key or value of no lowering.
-                    Ok(Err(_)) => {
-                        let construct = format!(
-                            "the index signatures of the interface `{}`",
-                            script_type.name
-                        );
-                        return Err(self.refuse(at, &construct));
-                    }
-                    Err(limit) => {
-                        let span = self.span(at)?;
-                        return Err(Stop::Failed(limit.into_failure(Some(span))));
-                    }
-                }
-            }
+            Some(at) => self.interface_index_signatures(script_type, at)?,
             None => (None, Vec::new()),
         };
         let property_names = properties.keys().cloned().collect();

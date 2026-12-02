@@ -44,7 +44,7 @@ use submilli_front_end::typed_ast::{
 };
 use submilli_front_end::{ExprId, GenericParameters, StmtId, Type, mangle};
 
-use super::parameters::{Parameter, typed_param};
+use super::parameters::{HeaderParameters, Parameter, PastStop, typed_param};
 use super::script::{
     Binding, Lowerer, Step, Stop, binding_kind, parameter_is_lowerable, present, return_site,
 };
@@ -118,6 +118,14 @@ struct ClosureHeader {
     /// Its own type parameters (a generic closure's, INT-038): the
     /// checker's, and their names and bounds as its type writes them.
     own: OwnTypeParameters,
+    /// The part an error covers, or one rooted at a refused alias, that
+    /// stops the closure once its body is walked for refusals of its own
+    /// (D-617 (4), I-529, I-534): `params` are then those lowered, and
+    /// `ret` and `ty` the error's.
+    past: Option<PastStop>,
+    /// The parameters that part stopped (`parameters`'
+    /// `set_aside_parameters`).
+    stopped: Vec<Node>,
 }
 
 /// The type parameters of a generic closure: the checker's type
@@ -191,6 +199,9 @@ struct Hoisted {
     declaration: Node,
     /// The place of its declaration among the block's statements.
     statement: usize,
+    /// Whether a covered or rooted part stopped its header: it has no
+    /// binding (`ClosureHeader::past`).
+    stopped: bool,
     params: Vec<Parameter>,
     ret: Type,
     ty: Type,
@@ -302,7 +313,32 @@ impl Lowerer<'_, '_> {
                 .initialized_const(node, &ty)
                 .map(|(symbol, name)| (symbol, name, false)),
         };
-        let (kind, name_used) = self.lower_closure(node, header, bound.map(|bound| bound.0))?;
+        let past = header.past;
+        let lowered = self.lower_closure(node, header, bound.map(|bound| bound.0));
+        // One whose header a covered or rooted part stopped, its body
+        // walked for refusals of their own, is that stop's, whatever its
+        // body's walk met (a read of a parameter set aside is the stop's
+        // too): the search of the placeholder that takes its place reports
+        // its syntax, as at the base, and walks it no more
+        // (`walked_bodies`).
+        if let Some(past) = past {
+            if let Err(Stop::Failed(failure)) = lowered {
+                return Err(Stop::Failed(failure));
+            }
+            self.walked_bodies.insert(node);
+            // (One a rooted part stopped is a rooted use, noted after its
+            // body's refusals: they are its body's, not the stop's, which
+            // the unit around it is searched past.)
+            if past == PastStop::Rooted {
+                let refusals = self.refusal_mark();
+                self.rooted_search.note_rooted(node, refusals);
+            }
+            return Err(past.stop());
+        }
+        let (kind, name_used) = lowered?;
+        // (Walked whole: a search past a rooted use beside it walks it no
+        // more, `walked_bodies`.)
+        self.walked_bodies.insert(node);
         let span = self.span(node)?;
         let id = self.push_expr(kind, span, ty.clone())?;
         // A function expression and an object literal's method have a
@@ -416,7 +452,33 @@ impl Lowerer<'_, '_> {
         // parameters; the rest of the header is written by those names.
         let at = if is_declaration { node.name(ast) } else { node };
         let own_id = self.closure_type(node);
-        let ty = self.lower_closure_own_type(at, own_id)?;
+        let mark = self.part_mark();
+        let ty = match self.lower_closure_own_type(at, own_id) {
+            Ok(ty) => ty,
+            // An own type an error covers, or one rooted at a refused
+            // alias, of type parameters the closure declares: its header
+            // and its body are asked by those names all the same, as a
+            // plain closure's are (D-617 (4), I-529).
+            Err(stop) => {
+                let past = self.past_stop(None, stop, mark)?;
+                if node.type_parameters(ast).len() != parameters.len() {
+                    return Err(past.stop());
+                }
+                let generics = self.type_parameters_of(node)?;
+                let own = OwnTypeParameters {
+                    parameters: parameters.clone(),
+                    generics: generics.clone(),
+                };
+                let header =
+                    self.with_named_type_parameters(&parameters, &generics.names, |lowerer| {
+                        lowerer.closure_header_parts(node, Some(Type::Error), own)
+                    })?;
+                return Ok(ClosureHeader {
+                    past: Some(PastStop::join(header.past, past)),
+                    ..header
+                });
+            }
+        };
         let Type::Function { generics, .. } = ty.peel() else {
             return Err(self.refuse_type(at, own_id));
         };
@@ -460,27 +522,15 @@ impl Lowerer<'_, '_> {
     ) -> Step<ClosureHeader> {
         let ast = self.ast;
         let is_declaration = node.kind(ast) == SyntaxKind::FunctionDeclaration;
-        let parameters = node.parameters(ast);
-        let count = parameters.len();
-        let mut params = Vec::with_capacity(count);
-        // A part an error covers stops the header, but after the rest of
-        // it is asked for refusals of its own (`x = f(1)` beside a result
-        // of `symbol`, I-524): `covered`.
-        let mut covered = false;
-        for (index, parameter) in parameters.iter().enumerate() {
-            let last = index.saturating_add(1) == count;
-            match self.lower_parameter_header(parameter, last) {
-                Ok(header) => params.push(header),
-                Err(Stop::Covered) if crate::ast::is_this_parameter(ast, parameter) => {
-                    // (A `this` parameter's reads, which the covering walk does
-                    // not link to it, may make the result: it stops the header,
-                    // as at the base.)
-                    return Err(Stop::Covered);
-                }
-                Err(Stop::Covered) => covered = true,
-                Err(stop) => return Err(stop),
-            }
-        }
+        // A part an error covers, or one rooted at a refused alias, stops
+        // the closure, but after the rest of its header and its body are
+        // walked for refusals of their own (`x = f(1)` beside a result of
+        // `symbol`, I-524; the body, I-529, I-532, I-534): `past`.
+        let HeaderParameters {
+            lowered: params,
+            stopped,
+            stop: mut past,
+        } = self.lower_header_parameters(node)?;
         let signature = self.checker.get_signature_from_declaration(node);
         let result = self.checker.get_return_type_of_signature(signature);
         let site = if is_declaration {
@@ -488,16 +538,23 @@ impl Lowerer<'_, '_> {
         } else {
             present(node.type_(ast))
         };
+        let mark = self.part_mark();
         let ret = match self.lower_annotated_type_at(result, node, site) {
             Ok(ret) => ret,
-            Err(Stop::Covered) => {
-                covered = true;
+            Err(stop) => {
+                past = Some(self.past_stop(past, stop, mark)?);
                 Type::Error
             }
-            Err(stop) => return Err(stop),
         };
-        if covered {
-            return Err(Stop::Covered);
+        if past.is_some() {
+            return Ok(ClosureHeader {
+                params,
+                ret,
+                ty: Type::Error,
+                own,
+                past,
+                stopped,
+            });
         }
         // The function's own type, which its reads have: the checker's, a
         // function type of these parameters' slots (`parameters`) and this
@@ -518,6 +575,8 @@ impl Lowerer<'_, '_> {
             ret,
             ty,
             own,
+            past: None,
+            stopped: Vec::new(),
         })
     }
 
@@ -550,9 +609,16 @@ impl Lowerer<'_, '_> {
         // (Nothing binds the name before, and nothing reads it after the
         // body but what is declared after: a function expression's name
         // is its own, and a `const` is bound again by its declaration.)
+        // (One whose header a covered or rooted part stopped has no type:
+        // a read of its name is that stop's.)
         if let Some(symbol) = own {
             self.closure_state.own_names.insert(symbol, false);
-            self.bind_local(symbol, header.ty.clone());
+            if header.past.is_some() {
+                self.refuse_symbol(symbol);
+                self.rooted_search.note_declarations([symbol]);
+            } else {
+                self.bind_local(symbol, header.ty.clone());
+            }
         }
         // A generic closure's body is written by its type parameters'
         // names, which closures inside it list among those in scope.
@@ -600,6 +666,7 @@ impl Lowerer<'_, '_> {
     ) -> Step<(Vec<TypedParam>, ClosureBody)> {
         let ast = self.ast;
         let params = self.bind_parameters(&header.params)?;
+        self.set_aside_parameters(&header.stopped)?;
         let body = node.body(ast);
         let body = if body.kind(ast) == SyntaxKind::Block {
             ClosureBody::Block(self.lower_function_body(&header.params, body)?)
@@ -615,13 +682,20 @@ impl Lowerer<'_, '_> {
     /// form), each a level of the tree.
     fn lower_expression_body(&mut self, params: &[Parameter], body: Node) -> Step<ClosureBody> {
         let prologue = self.below(body, 1, |lowerer| lowerer.lower_parameter_prologue(params))?;
+        // (Searched past a use rooted at a refused alias it stops at, as a
+        // statement is, I-534.)
+        let uses = self.rooted_search.uses_mark();
         if prologue.is_empty() {
-            return Ok(ClosureBody::Expr(self.lower_expression(body)?.0));
+            let lowered = self.lower_expression(body);
+            return Ok(ClosureBody::Expr(
+                self.search_past_rooted(lowered, uses, body)?.0,
+            ));
         }
         let span = self.span(body)?;
         // The `return` is a level below the block, its value one below it.
         let returned = self.below(body, 2, |lowerer| {
-            let (value, _) = lowerer.lower_expression(body)?;
+            let lowered = lowerer.lower_expression(body);
+            let (value, _) = lowerer.search_past_rooted(lowered, uses, body)?;
             lowerer.push_stmt(TypedStmtKind::Return(Some(value)), span)
         })?;
         // (The block is a level above its statements, each entered below
@@ -1275,6 +1349,11 @@ impl Lowerer<'_, '_> {
     /// parameters bind nothing).
     pub(super) fn report_unlowered_in_closure(&mut self, node: Node) -> Step<()> {
         let ast = self.ast;
+        // (Once: what it reports is the same wherever it is searched from,
+        // `searched_functions`.)
+        if !self.searched_functions.insert(node) {
+            return Ok(());
+        }
         self.report_unlowered_in_closure_header(node)?;
         let body = node.body(ast);
         if body.is_nil() {
@@ -1409,7 +1488,7 @@ impl Lowerer<'_, '_> {
         let mut bindings = Vec::with_capacity(hoisted.len());
         let mut assignments = Vec::new();
         for (function, wait) in hoisted.into_iter().zip(waits) {
-            bindings.push(self.nested_function_binding(&function)?);
+            bindings.extend(self.nested_function_binding(&function)?);
             let assignment = match function.closure {
                 HoistedClosure::Assigned(assignment) => assignment,
                 HoistedClosure::LeftOut(placeholder) => {
@@ -1471,7 +1550,7 @@ impl Lowerer<'_, '_> {
             let function = self.guarding_everywhere(|lowerer| {
                 lowerer.hoist_nested_function(index, declaration, symbol, header)
             })?;
-            bindings.push(self.nested_function_binding(&function)?);
+            bindings.extend(self.nested_function_binding(&function)?);
             match function.closure {
                 HoistedClosure::Assigned(assignment) => assignments.push(assignment),
                 HoistedClosure::LeftOut(placeholder) => left_out.extend(placeholder),
@@ -1499,6 +1578,14 @@ impl Lowerer<'_, '_> {
             self.closure_header(declaration)
         };
         match header {
+            // One whose header a covered or rooted part stopped is hoisted
+            // with the others, so that its body is walked where theirs are
+            // (`hoist_nested_function`), and left out: a read of its name
+            // is that stop's.
+            Ok(header) if header.past.is_some() => {
+                self.refuse_stopped_declarations(declaration);
+                Ok(Declared::Bound(header))
+            }
             Ok(header) => {
                 self.bind_local(symbol, header.ty.clone());
                 Ok(Declared::Bound(header))
@@ -1539,9 +1626,19 @@ impl Lowerer<'_, '_> {
             names: Vec::new(),
         });
         let mark = self.kept_mark();
+        let past = header.past;
         let assigned = self.assign_nested_function(declaration, header);
         let hoisting = self.closure_state.hoisting.pop();
         let closure = match assigned {
+            // (Its body walked past its header's stop, D-617 (4): left out,
+            // and searched for its syntax, as at the base.)
+            Ok(_) if past.is_some() => {
+                let placeholder = self.statement_placeholder(declaration, mark)?;
+                if past == Some(PastStop::Covered) {
+                    self.report_unlowered_in(declaration)?;
+                }
+                HoistedClosure::LeftOut(placeholder)
+            }
             Ok(assignment) => HoistedClosure::Assigned(assignment),
             // A defence: a closure whose header is taken lowers (each
             // statement of its body takes its own refusal); one that did
@@ -1558,6 +1655,7 @@ impl Lowerer<'_, '_> {
             symbol,
             declaration,
             statement,
+            stopped: past.is_some(),
             params,
             ret,
             ty,
@@ -1598,7 +1696,11 @@ impl Lowerer<'_, '_> {
     /// body, until its closure is assigned (`placeholder_closures`).
     /// Nothing calls the placeholder: a use of the name before the
     /// assignment is refused ([`Self::note_use_of`]).
-    fn nested_function_binding(&mut self, function: &Hoisted) -> Step<StmtId> {
+    fn nested_function_binding(&mut self, function: &Hoisted) -> Step<Option<StmtId>> {
+        // (One left out for its header's stop has none.)
+        if function.stopped {
+            return Ok(None);
+        }
         let ast = self.ast;
         let name_node = function.declaration.name(ast);
         let name = self.ident(name_node)?;
@@ -1636,6 +1738,7 @@ impl Lowerer<'_, '_> {
             },
             span,
         )
+        .map(Some)
     }
 }
 

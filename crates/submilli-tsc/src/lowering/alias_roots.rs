@@ -77,8 +77,10 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::alias_operators::skip_parenthesized_types;
 use super::declarations::DeclarationKind;
-use super::script::Lowerer;
+use super::expressions::skip_parentheses;
+use super::script::{Lowerer, present};
 use super::types::Outside;
 use crate::ast::is_type_node;
 use crate::prelude::{ElementFlags, Node, SyntaxKind, TypeData, TypeFlags, TypeId};
@@ -361,6 +363,227 @@ impl Lowerer<'_, '_> {
         }
         // (A written `any` of a branch no type decided stays its own.)
         cause.alias && !cause.own && !cause.any_branch
+    }
+
+    /// Where the type of the parameter `parameter` of a closure (of no
+    /// written type, not an implicit `any`) is written, as TypeScript
+    /// types it by the closure's context (`getContextuallyTypedParameterType`):
+    /// for an argument of a call, the type the resolved signature's
+    /// declaration writes its parameter of ([`Self::written_parameter_type`]),
+    /// else the other arguments and a member's callee (an instance's, of
+    /// what infers its type arguments and of its receiver); the annotation of
+    /// the declaration it initializes; an assignment's target; a closure's
+    /// written result, of which it is the returned value; through a value it
+    /// is a part of (an object literal's property, an array literal's
+    /// element, a conditional's branch, a returned value), that value's
+    /// context (the whole of the type written there).
+    fn contextual_source(&mut self, parameter: Node) -> Option<Vec<Node>> {
+        let ast = self.ast;
+        if parameter.kind(ast) != SyntaxKind::Parameter {
+            return None;
+        }
+        let symbol = self.checker.get_symbol_of_declaration(parameter);
+        let ty = self.checker.get_type_of_symbol(symbol);
+        if self.checker.ty(ty).flags.intersects(TypeFlags::ANY) {
+            return None;
+        }
+        let function = parameter.parent(ast);
+        // (An object literal's method too, its literal's property.)
+        let method = function.kind(ast) == SyntaxKind::MethodDeclaration
+            && function.parent(ast).kind(ast) == SyntaxKind::ObjectLiteralExpression;
+        if !method
+            && !matches!(
+                function.kind(ast),
+                SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+            )
+        {
+            return None;
+        }
+        let index = function
+            .parameters(ast)
+            .iter()
+            .position(|each| each == parameter)?;
+        // (The closure, then each value it is a part of whose type
+        // TypeScript takes from that value's context (an object literal's
+        // property, an array literal's element, a conditional's branch, a
+        // closure's returned value), out to the context that writes it: a
+        // work loop up the parents, as deep as the source nests. Past a
+        // part, the context's whole type.)
+        let mut value = function;
+        let mut nested = false;
+        loop {
+            while value.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+                value = value.parent(ast);
+            }
+            let holder = value.parent(ast);
+            match holder.kind(ast) {
+                SyntaxKind::PropertyAssignment if holder.initializer(ast) == value => {
+                    value = holder.parent(ast);
+                    nested = true;
+                }
+                // (An object literal's method is its literal's property.)
+                SyntaxKind::ObjectLiteralExpression
+                    if value.kind(ast) == SyntaxKind::MethodDeclaration =>
+                {
+                    value = holder;
+                    nested = true;
+                }
+                SyntaxKind::ArrayLiteralExpression => {
+                    value = holder;
+                    nested = true;
+                }
+                SyntaxKind::ConditionalExpression if holder.condition(ast) != value => {
+                    value = holder;
+                }
+                // (A `new`'s argument is none: a class of the script is
+                // refused through its rooted member, its `new` no rooted use,
+                // I-542, and walked only with its class's body, INT-110; the
+                // global scope's constructors are generic, of no written
+                // parameter type and no member callee.)
+                SyntaxKind::CallExpression => {
+                    let argument = holder
+                        .arguments(ast)
+                        .iter()
+                        .position(|each| each == value)?;
+                    let written = if nested {
+                        self.written_argument_type(holder, argument)
+                    } else {
+                        self.written_parameter_type(holder, argument, index)
+                    };
+                    // (Else of the other arguments, which instantiate a
+                    // generic signature, and of a member's callee, whose
+                    // receiver instantiates its type's; a function named as
+                    // the callee is no value the parameter's type is of.)
+                    return Some(written.map_or_else(
+                        || {
+                            let callee = holder.expression(ast);
+                            let member = matches!(
+                                skip_parentheses(ast, callee).kind(ast),
+                                SyntaxKind::PropertyAccessExpression
+                                    | SyntaxKind::ElementAccessExpression
+                            );
+                            let mut sources: Vec<Node> = holder
+                                .arguments(ast)
+                                .iter()
+                                .filter(|each| *each != value)
+                                .collect();
+                            if member || sources.is_empty() {
+                                sources.push(callee);
+                            }
+                            sources
+                        },
+                        |written| vec![written],
+                    ));
+                }
+                // (A class field's closure is walked only with its class's
+                // body, INT-110: its initializer is none of these.)
+                SyntaxKind::VariableDeclaration | SyntaxKind::Parameter
+                    if holder.initializer(ast) == value =>
+                {
+                    return present(holder.type_(ast)).map(|written| vec![written]);
+                }
+                // An assignment's value: of its target's type.
+                SyntaxKind::BinaryExpression
+                    if holder.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+                        && holder.right(ast) == value =>
+                {
+                    return Some(vec![holder.left(ast)]);
+                }
+                // A closure's returned value (its expression body or a
+                // `return`'s): of the function's written result, else of
+                // its own context (a closure's, an object literal's
+                // method's; a declaration's has none).
+                SyntaxKind::ArrowFunction if holder.body(ast) == value => {
+                    if let Some(result) = present(holder.type_(ast)) {
+                        return Some(vec![result]);
+                    }
+                    value = holder;
+                    nested = true;
+                }
+                SyntaxKind::ReturnStatement => {
+                    let returning = enclosing_function(ast, holder)?;
+                    if let Some(result) = present(returning.type_(ast)) {
+                        return Some(vec![result]);
+                    }
+                    value = returning;
+                    nested = true;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// The type node the declaration of the signature `call` resolved to
+    /// writes for the parameter of index `index` of its closure argument of
+    /// index `argument`: of the function type its own parameter is written
+    /// of, the parameter's (`(x: S) => void`'s `S`), else the whole; none
+    /// for a generic signature (its instance decides), a rest parameter or
+    /// one of no written type; a member of a generic type is such an
+    /// instance too.
+    fn written_parameter_type(&self, call: Node, argument: usize, index: usize) -> Option<Node> {
+        let ast = self.ast;
+        let written = self.written_argument_type(call, argument)?;
+        let mut inner = written;
+        while inner.kind(ast) == SyntaxKind::ParenthesizedType {
+            inner = inner.type_(ast);
+        }
+        if inner.kind(ast) == SyntaxKind::FunctionType {
+            let own = inner.parameters(ast).iter().nth(index)?;
+            return present(own.type_(ast));
+        }
+        Some(written)
+    }
+
+    /// The type node the declaration of the signature `call` resolved to
+    /// writes for its parameter of index `argument`; none for a generic
+    /// signature (its instance decides; a member of a generic type is read
+    /// at its receiver's type arguments, `Array<T>`'s `forEach`) or a
+    /// parameter of no written type; for a rest parameter, its written
+    /// array's element.
+    fn written_argument_type(&self, call: Node, argument: usize) -> Option<Node> {
+        let ast = self.ast;
+        let signature = self.resolved_signature(call)?;
+        let declaration = self.checker.sig(signature).declaration;
+        if declaration.is_nil()
+            || !declaration.type_parameters(ast).is_empty()
+            || !declaration.parent(ast).type_parameters(ast).is_empty()
+        {
+            return None;
+        }
+        let parameters: Vec<Node> = declaration.parameters(ast).iter().collect();
+        // (An argument at or past a rest parameter is of its array type's
+        // element, `...cbs: ((s: S) => void)[]`'s `(s: S) => void`, or
+        // `Array<…>`'s; of no such written array, none.)
+        let rest = parameters
+            .last()
+            .copied()
+            .filter(|last| last.dot_dot_dot_token(ast).is_some());
+        let rest_index = parameters.len().saturating_sub(1);
+        if let Some(rest) = rest
+            && argument >= rest_index
+        {
+            let written = skip_parenthesized_types(ast, present(rest.type_(ast))?);
+            return match written.kind(ast) {
+                SyntaxKind::ArrayType => Some(written.element_type(ast)),
+                // (`Array<CB>`, `ReadonlyArray<CB>`: its element.)
+                SyntaxKind::TypeReference => {
+                    let name = written.type_name(ast);
+                    let arguments: Vec<Node> = written.type_arguments(ast).iter().collect();
+                    let array = name.kind(ast) == SyntaxKind::Identifier
+                        && matches!(
+                            crate::sources::text_of(name.text(ast)).as_str(),
+                            "Array" | "ReadonlyArray"
+                        );
+                    match arguments.as_slice() {
+                        [element] if array => Some(*element),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+        }
+        let parameter = parameters.get(argument).copied()?;
+        present(parameter.type_(ast))
     }
 
     /// Charges `count` reads to the walks' budget.
@@ -807,6 +1030,15 @@ impl Lowerer<'_, '_> {
                 {
                     // (A parameter of no written type is of its default's.)
                     Parts::Of(vec![node.initializer(ast)])
+                } else if let Some(source) = self.contextual_source(node) {
+                    // (A closure's parameter of no written type, typed by
+                    // the closure's context, is made of where the checker
+                    // reads that type from, I-534.)
+                    // (Each source charged to the walks' budget: a call's
+                    // other arguments may be many, for each of many
+                    // closures.)
+                    self.charge_alias_walk(source.len());
+                    Parts::Made(source)
                 } else {
                     Parts::Own
                 }
@@ -1182,4 +1414,26 @@ impl Lowerer<'_, '_> {
                     && script_type.declaration.type_parameters(ast).is_empty()
             })
     }
+}
+
+/// The function a `return` statement `statement` returns from: the
+/// innermost function-like declaration around it.
+fn enclosing_function(ast: &crate::ast::Ast, statement: Node) -> Option<Node> {
+    let mut node = statement.parent(ast);
+    while !node.is_nil() {
+        if matches!(
+            node.kind(ast),
+            SyntaxKind::FunctionDeclaration
+                | SyntaxKind::FunctionExpression
+                | SyntaxKind::ArrowFunction
+                | SyntaxKind::MethodDeclaration
+                | SyntaxKind::GetAccessor
+                | SyntaxKind::SetAccessor
+                | SyntaxKind::Constructor
+        ) {
+            return Some(node);
+        }
+        node = node.parent(ast);
+    }
+    None
 }

@@ -177,6 +177,50 @@ pub(super) fn has_rest(forms: &[Form]) -> bool {
     forms.last() == Some(&Form::Rest)
 }
 
+/// A part of a function's header that stops the function only after the
+/// rest of its header and its body are walked for refusals of their own
+/// (D-617 (4), I-529, I-534): one an error covers, or one refused as
+/// rooted at a refused alias, which the fixed program lowers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum PastStop {
+    Covered,
+    Rooted,
+}
+
+impl PastStop {
+    /// The function's stop: the error's where one covers a part (its
+    /// root, whose search reports the header's syntax), else the alias's.
+    pub(super) fn stop(self) -> Stop {
+        match self {
+            PastStop::Covered => Stop::Covered,
+            PastStop::Rooted => Stop::Refused,
+        }
+    }
+
+    /// `found` with `next` met too: an error's cover where one is.
+    pub(super) fn join(found: Option<Self>, next: Self) -> Self {
+        match found {
+            Some(PastStop::Covered) => PastStop::Covered,
+            _ => next,
+        }
+    }
+}
+
+/// Where a part's walk started: how many uses were refused as rooted at a
+/// refused alias ([`PastStop`]).
+#[derive(Clone, Copy)]
+pub(super) struct PartMark {
+    rooted: usize,
+}
+
+/// The parameters of a function's header: those lowered, and those a
+/// covered or rooted part of stopped ([`PastStop`]), with the stop.
+pub(super) struct HeaderParameters {
+    pub(super) lowered: Vec<Parameter>,
+    pub(super) stopped: Vec<Node>,
+    pub(super) stop: Option<PastStop>,
+}
+
 impl Lowerer<'_, '_> {
     /// The parameter `parameter` of a function the lowering takes, the
     /// function's last where `last` says, with its types, refused where its
@@ -262,6 +306,91 @@ impl Lowerer<'_, '_> {
             initialized,
             form,
         })
+    }
+
+    /// Where a part's walk starts ([`Self::past_stop`]).
+    pub(super) fn part_mark(&self) -> PartMark {
+        PartMark {
+            rooted: self.rooted_search.rooted(),
+        }
+    }
+
+    /// The stop of a construct's parts so far, `found`, with `stop`, of a
+    /// part whose walk started at `mark`: an error's cover or a refusal
+    /// rooted at a refused alias, no error of its own after it, is a stop
+    /// the rest of the construct is walked past ([`PastStop`]); any other
+    /// stop ends the construct, an error's cover still where one covers a
+    /// part before (its root, whose search reports what the construct
+    /// holds that the walk refuses for its syntax, as at the base), else
+    /// itself.
+    pub(super) fn past_stop(
+        &self,
+        found: Option<PastStop>,
+        stop: Stop,
+        mark: PartMark,
+    ) -> Result<PastStop, Stop> {
+        match stop {
+            Stop::Covered => Ok(PastStop::join(found, PastStop::Covered)),
+            Stop::Refused
+                if self
+                    .rooted_search
+                    .is_rooted_stop(mark.rooted, self.refusal_mark()) =>
+            {
+                Ok(PastStop::join(found, PastStop::Rooted))
+            }
+            Stop::Refused if found == Some(PastStop::Covered) => Err(Stop::Covered),
+            stop => Err(stop),
+        }
+    }
+
+    /// The parameters of the function `declaration`'s header: each lowered,
+    /// or, where a covered or rooted part stops it, set aside with the
+    /// stop, the rest asked all the same (D-617 (4)). A `this` parameter an
+    /// error covers stops the header at once, as at the base: its reads,
+    /// which the covering walk does not link to it, may make the result.
+    pub(super) fn lower_header_parameters(&mut self, declaration: Node) -> Step<HeaderParameters> {
+        let ast = self.ast;
+        let parameters = declaration.parameters(ast);
+        let count = parameters.len();
+        let mut header = HeaderParameters {
+            lowered: Vec::with_capacity(count),
+            stopped: Vec::new(),
+            stop: None,
+        };
+        for (index, parameter) in parameters.iter().enumerate() {
+            let last = index.saturating_add(1) == count;
+            let mark = self.part_mark();
+            match self.lower_parameter_header(parameter, last) {
+                Ok(lowered) => header.lowered.push(lowered),
+                Err(Stop::Covered) if crate::ast::is_this_parameter(ast, parameter) => {
+                    return Err(Stop::Covered);
+                }
+                Err(stop) => {
+                    header.stop = Some(self.past_stop(header.stop, stop, mark)?);
+                    header.stopped.push(parameter);
+                }
+            }
+        }
+        Ok(header)
+    }
+
+    /// The parameters `stopped` a covered or rooted part of stopped
+    /// ([`Self::lower_header_parameters`]), before their function's body is
+    /// walked: their names are refused (a read of one is their stop's, a use
+    /// the fixed program lowers, which its statement is searched past), and
+    /// each default is searched for refusals of its own as under a
+    /// placeholder, where the fixed program lowers it (in the prologue,
+    /// after the parameters before it, which are bound).
+    pub(super) fn set_aside_parameters(&mut self, stopped: &[Node]) -> Step<()> {
+        for parameter in stopped {
+            self.refuse_stopped_declarations(*parameter);
+        }
+        for parameter in stopped {
+            if let Some(initializer) = present(parameter.initializer(self.ast)) {
+                self.report_unlowered_under(initializer)?;
+            }
+        }
+        Ok(())
     }
 
     /// The symbol the body's references to `parameter` resolve to: its
@@ -562,7 +691,11 @@ impl Lowerer<'_, '_> {
     /// tree and its calls name it; what the walk kept is taken back.
     fn lower_default(&mut self, initializer: Node) -> Step<(ExprId, Type)> {
         let mark = self.kept_mark();
-        match self.lower_expression(initializer) {
+        let uses = self.rooted_search.uses_mark();
+        let lowered = self.lower_expression(initializer);
+        // (Searched past a use rooted at a refused alias it stops at, as a
+        // statement is, I-534.)
+        match self.search_past_rooted(lowered, uses, initializer) {
             Err(Stop::Refused) => {
                 self.discard_since(mark);
                 self.expression_placeholder(initializer)

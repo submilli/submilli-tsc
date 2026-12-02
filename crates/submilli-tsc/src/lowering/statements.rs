@@ -152,12 +152,24 @@ impl Lowerer<'_, '_> {
                 continue;
             }
             let mark = self.kept_mark();
+            let uses = self.rooted_search.uses_mark();
             match self.lower_statement(statement) {
-                Ok(lowered) => statements.extend(lowered),
+                Ok(lowered) => {
+                    self.rooted_search.forget_uses(uses);
+                    statements.extend(lowered);
+                }
                 Err(stop @ (Stop::Refused | Stop::Covered)) => {
+                    // One stopped at a use rooted at a refused alias is
+                    // searched past it, as one an error covers is: the
+                    // fixed program lowers the rest (I-534).
+                    let rooted = self.is_stopped_at_rooted(&stop, uses, statement);
                     self.refuse_declarations(statement);
-                    if matches!(stop, Stop::Covered) {
+                    if matches!(stop, Stop::Covered) || rooted {
+                        let searched = self.refusal_mark();
                         self.report_unlowered_in(statement)?;
+                        if rooted {
+                            self.note_rooted_declarators(statement, searched)?;
+                        }
                     }
                     statements.extend(self.statement_placeholder(statement, mark)?);
                     statements.extend(self.declare_read_ahead(statement)?);

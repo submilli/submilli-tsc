@@ -27,6 +27,7 @@ use super::script::{Binding, Lowerer, Step, Stop};
 use crate::prelude::{LiteralValue, Node, SymbolId, SyntaxKind, TypeData, TypeFlags};
 use crate::scanner_util::token_to_string;
 use crate::sources::literal_text;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 impl Lowerer<'_, '_> {
     /// The expression `node` with its type.
@@ -235,15 +236,16 @@ impl Lowerer<'_, '_> {
     pub(super) fn search_under_rooted(
         &mut self,
         node: Node,
+        walk_root: bool,
     ) -> Result<(), submilli_front_end::compiler_error::CompilerFailure> {
-        self.rooted_search.pending.push(node);
+        self.rooted_search.pending.push((node, walk_root));
         if self.rooted_search.searching {
             return Ok(());
         }
         self.rooted_search.searching = true;
         let mut searched = Ok(());
-        while let Some(next) = self.rooted_search.pending.pop() {
-            if let Err(Stop::Failed(failure)) = self.search_under(next, false) {
+        while let Some((next, walk_root)) = self.rooted_search.pending.pop() {
+            if let Err(Stop::Failed(failure)) = self.search_under(next, walk_root) {
                 searched = Err(failure);
                 break;
             }
@@ -294,14 +296,34 @@ impl Lowerer<'_, '_> {
             // in it) is walked for its refusals alone, nothing of it kept:
             // what the walk refuses there, for its syntax or its facts, no
             // error covers.
-            if value && self.search_walks && !self.covering().is_within(self.span(written)?) {
-                if self.unlowered_reported.insert(next) {
+            // (One on the way from a use rooted at a refused alias, whose
+            // walk stopped at it, is gone through, as one an error is in:
+            // what is beside the use is walked, as in the fixed program,
+            // I-534.)
+            if value
+                && self.search_walks
+                && !self.covering().is_within(self.span(written)?)
+                && !self.rooted_search.is_through(next)
+            {
+                // (Not a closure walked whole already, whose refusals are
+                // reported: a search past a rooted use after it, at each
+                // level of closures nested so, would walk it again.)
+                if !self.walked_bodies.contains(&next) && self.unlowered_reported.insert(next) {
                     let mark = self.kept_mark();
-                    match self.lower_expression(next) {
-                        Ok(_) | Err(Stop::Refused | Stop::Covered) => {}
+                    let uses = self.rooted_search.uses_mark();
+                    let lowered = self.lower_expression(next);
+                    self.discard_since(mark);
+                    match lowered {
+                        Ok(_) | Err(Stop::Covered) => {
+                            self.mark_through(uses, next);
+                        }
+                        Err(Stop::Refused) => {
+                            if self.mark_through(uses, next) {
+                                pending.push((written, value));
+                            }
+                        }
                         Err(Stop::Failed(failure)) => return Err(Stop::Failed(failure)),
                     }
-                    self.discard_since(mark);
                 }
                 continue;
             }
@@ -444,7 +466,38 @@ impl Lowerer<'_, '_> {
                     None
                 }
                 // A closure an error is in, or of a function left out
-                // (`closures`): its header and its body.
+                // (`closures`): its header and its body. Under a use rooted
+                // at a refused alias, where the search walks, it is walked as
+                // the fixed program walks it (an error in its body covers
+                // the statement it is in; one in its header is walked past,
+                // D-617 (4): I-534), as a value or as the callee it is
+                // called as (not as an argument of a call that matched no
+                // signature, whose candidate typed it, `argument_operands`;
+                // nor under an error's placeholder, whose closures' types
+                // the error may make, I-533); then searched for its syntax.
+                SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+                    if self.search_walks
+                        && self.rooted_search.searching
+                        && (value || is_called(ast, written)) =>
+                {
+                    // (Not one walked already: walked whole or past its
+                    // header's stop, `walked_bodies`, or one whose walk
+                    // stopped at a rooted use, on its way: each level of
+                    // closures nested so would walk the rest again.)
+                    if !self.walked_bodies.contains(&next)
+                        && !self.rooted_search.is_through(next)
+                        && self.unlowered_reported.insert(next)
+                    {
+                        let mark = self.kept_mark();
+                        let lowered = self.lower_expression(next);
+                        self.discard_since(mark);
+                        if let Err(Stop::Failed(failure)) = lowered {
+                            return Err(Stop::Failed(failure));
+                        }
+                    }
+                    self.report_unlowered_in_closure(next)?;
+                    None
+                }
                 SyntaxKind::ArrowFunction
                 | SyntaxKind::FunctionExpression
                 | SyntaxKind::MethodDeclaration => {
@@ -1174,7 +1227,14 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(node));
         };
         if self.is_refused(symbol) {
-            // Its declaration's error is the root.
+            // Its declaration's error is the root; one refused for a use
+            // rooted at a refused alias alone makes this read such a use.
+            if self.is_rooted_declaration(symbol)? {
+                let refusals = self.refusal_mark();
+                self.rooted_search.note_rooted(node, refusals);
+            } else {
+                self.rooted_search.note_plain_stop();
+            }
             return Err(super::script::Stop::Refused);
         }
         // A name a `case` clause declares, used outside it (`switches`).
@@ -2530,6 +2590,17 @@ fn regular_expression_parts(text: &str) -> (String, String) {
     }
 }
 
+/// Whether the expression `node` (in parentheses or not) is the callee of
+/// a call.
+fn is_called(ast: &crate::ast::Ast, node: Node) -> bool {
+    let mut callee = node;
+    while callee.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+        callee = callee.parent(ast);
+    }
+    let call = callee.parent(ast);
+    call.kind(ast) == SyntaxKind::CallExpression && call.expression(ast) == callee
+}
+
 /// `node` without the parentheses around it.
 pub(super) fn skip_parentheses(ast: &crate::ast::Ast, mut node: Node) -> Node {
     while node.kind(ast) == SyntaxKind::ParenthesizedExpression {
@@ -2539,26 +2610,199 @@ pub(super) fn skip_parentheses(ast: &crate::ast::Ast, mut node: Node) -> Node {
 }
 
 /// What is still to be searched under the uses rooted at a refused alias
-/// (`search_under_rooted`), and how many uses were so refused.
+/// (`search_under_rooted`), how many uses were so refused, and what a
+/// walk stopped at one is searched past (I-534).
 #[derive(Debug, Default)]
 pub(super) struct RootedSearch {
     /// The rooted uses whose refusals of their own are still to be
-    /// searched.
-    pending: Vec<Node>,
+    /// searched, each with whether it is walked as a value (a
+    /// declaration's value is, the rooted expression itself is not).
+    pending: Vec<(Node, bool)>,
     /// Whether a search is under way (one met during it is queued).
     searching: bool,
     /// The constructs refused as rooted at a refused alias so far.
     rooted: usize,
+    /// How many refusals were reported when the last was noted.
+    refusals_at_last: usize,
+    /// Whether a plain stop came after the last (`note_plain_stop`).
+    plain_after_last: bool,
+    /// The rooted uses met since the walk of the innermost unit that
+    /// catches a stop (a statement, an expression body, a default) began
+    /// ([`RootedSearch::mark_through`]).
+    uses: Vec<Node>,
+    /// The nodes on the way from a rooted use up to the unit it stopped:
+    /// a search past the use goes through them, each of the others beside
+    /// them walked whole, as the fixed program walks them
+    /// (`search_under`).
+    through: FxHashSet<Node>,
+    /// The rooted uses met so far.
+    used: FxHashSet<Node>,
+    /// The declarations refused for a stop the fixed program lacks and
+    /// nothing of their own (a use rooted at a refused alias, a header's
+    /// part an error covers): a read of one is a rooted use too, which the
+    /// fixed program lowers.
+    declarations: FxHashSet<SymbolId>,
+    /// The functions of the script asked whether they are refused for
+    /// such a use alone (`is_rooted_declaration`).
+    functions: FxHashMap<SymbolId, bool>,
 }
 
 impl RootedSearch {
-    /// Notes a construct refused as rooted at a refused alias.
-    pub(super) fn note_rooted(&mut self) {
+    /// Notes a construct refused as rooted at a refused alias, at `node`,
+    /// once `refusals` refusals were reported (those of its search under
+    /// it among them).
+    pub(super) fn note_rooted(&mut self, node: Node, refusals: usize) {
         self.rooted = self.rooted.saturating_add(1);
+        self.refusals_at_last = refusals;
+        self.plain_after_last = false;
+        self.uses.push(node);
+        self.used.insert(node);
+    }
+
+    /// Notes a stop of no error of its own and no rooted use: a use of a
+    /// declaration refused for its own refusal elsewhere (`refused_elsewhere`,
+    /// a read of a refused name), which the fixed program stops at too.
+    pub(super) fn note_plain_stop(&mut self) {
+        self.plain_after_last = true;
+    }
+
+    /// Whether `node` is a rooted use, or lies on the way from one to the
+    /// unit it stopped.
+    pub(super) fn reaches(&self, node: Node) -> bool {
+        self.used.contains(&node) || self.through.contains(&node)
+    }
+
+    /// Whether a stop is a refusal rooted at a refused alias: one was noted
+    /// since `rooted` were, and no refusal was reported after the last,
+    /// `refusals` being reported now (a refusal of its own after it is the
+    /// stop's; one taken back since, `take_back_refusals`, is none), and no
+    /// plain stop after it (`note_plain_stop`).
+    pub(super) fn is_rooted_stop(&self, rooted: usize, refusals: usize) -> bool {
+        self.rooted > rooted && refusals <= self.refusals_at_last && !self.plain_after_last
     }
 
     /// How many constructs were refused as rooted at a refused alias.
     pub(super) fn rooted(&self) -> usize {
         self.rooted
+    }
+
+    /// Where the walk of a unit that catches a stop begins.
+    pub(super) fn uses_mark(&self) -> usize {
+        self.uses.len()
+    }
+
+    /// Forgets the rooted uses met since `from` (`uses_mark`), in a unit
+    /// that did not stop: each was weighed inside it, by a unit or a search
+    /// it holds.
+    pub(super) fn forget_uses(&mut self, from: usize) {
+        self.uses.truncate(from);
+    }
+
+    /// Whether `node` lies on the way from a rooted use to the unit it
+    /// stopped.
+    pub(super) fn is_through(&self, node: Node) -> bool {
+        self.through.contains(&node)
+    }
+
+    /// Notes the declarations `symbols` as refused for a rooted use alone.
+    pub(super) fn note_declarations(&mut self, symbols: impl IntoIterator<Item = SymbolId>) {
+        self.declarations.extend(symbols);
+    }
+
+    /// Whether the declaration `symbol` was noted as refused for a rooted
+    /// use alone.
+    pub(super) fn is_rooted_declaration(&self, symbol: SymbolId) -> bool {
+        self.declarations.contains(&symbol)
+    }
+
+    /// Whether the function `symbol` was asked and found refused for a
+    /// rooted use alone, if it was asked.
+    pub(super) fn rooted_function(&self, symbol: SymbolId) -> Option<bool> {
+        self.functions.get(&symbol).copied()
+    }
+
+    /// Notes the answer for the function `symbol`.
+    pub(super) fn note_function(&mut self, symbol: SymbolId, rooted: bool) {
+        self.functions.insert(symbol, rooted);
+    }
+}
+
+impl Lowerer<'_, '_> {
+    /// Whether the walk of the unit `unit` (a statement, an expression
+    /// body, a default), begun where [`RootedSearch::uses_mark`] was
+    /// `from`, stopped with `stop` at a use rooted at a refused alias
+    /// inside it ([`Self::mark_through`]), no error of its own reported
+    /// but under such uses: its search then goes past them (I-534). (A
+    /// stop an error covers, its root the error's, is searched anyway.)
+    pub(super) fn is_stopped_at_rooted(&mut self, stop: &Stop, from: usize, unit: Node) -> bool {
+        let inside = self.mark_through(from, unit);
+        inside
+            && matches!(stop, Stop::Refused)
+            && self.rooted_search.is_rooted_stop(0, self.refusal_mark())
+    }
+
+    /// The walk `lowered` of the unit `unit` (an expression body, a
+    /// default, a field's initializer), begun where
+    /// [`RootedSearch::uses_mark`] was `from`: where it stopped at a use
+    /// rooted at a refused alias inside it, `unit` is searched past the
+    /// use, as a statement is (`statements`' `lower_block_statements`,
+    /// I-534).
+    pub(super) fn search_past_rooted<T>(
+        &mut self,
+        lowered: Step<T>,
+        from: usize,
+        unit: Node,
+    ) -> Step<T> {
+        match &lowered {
+            Err(stop) => {
+                if self.is_stopped_at_rooted(stop, from, unit) {
+                    self.report_unlowered_under(unit)?;
+                    // (Its stop, passed on, is a rooted use's for the unit
+                    // around it, an expression body's: noted at it, after
+                    // its search.)
+                    let refusals = self.refusal_mark();
+                    self.rooted_search.note_rooted(unit, refusals);
+                }
+            }
+            Ok(_) => self.rooted_search.forget_uses(from),
+        }
+        lowered
+    }
+
+    /// Whether the walk of the unit `unit`, begun where
+    /// [`RootedSearch::uses_mark`] was `from`, met a use rooted at a
+    /// refused alias inside it (not `unit` itself): the nodes from each
+    /// such use up to `unit` are then gone through by a search past it
+    /// ([`RootedSearch::is_through`]). The uses met since `from` are
+    /// handled: each is weighed once, by the innermost unit around it, up
+    /// a chain of parents as deep as the source.
+    pub(super) fn mark_through(&mut self, from: usize, unit: Node) -> bool {
+        let ast = self.ast;
+        let uses = self
+            .rooted_search
+            .uses
+            .get(from..)
+            .map(<[Node]>::to_vec)
+            .unwrap_or_default();
+        self.rooted_search.uses.truncate(from);
+        let mut inside = false;
+        let mut way = Vec::new();
+        for using in uses {
+            if using == unit {
+                continue;
+            }
+            way.clear();
+            let mut node = using.parent(ast);
+            while !node.is_nil() && node != unit {
+                way.push(node);
+                node = node.parent(ast);
+            }
+            if node == unit {
+                inside = true;
+                self.rooted_search.through.extend(way.iter().copied());
+                self.rooted_search.through.insert(unit);
+            }
+        }
+        inside
     }
 }

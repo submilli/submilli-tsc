@@ -8067,7 +8067,16 @@ said:
 - Fix: a covered parameter's binding as a placeholder (its default's
   covered value too), and the class lowering's members asked past a
   covered one, as D-617 (4) does for functions.
-- Owner: INT-107 (D-618).
+- Owner: INT-107 (D-618), but a class method's body (the class refused
+  for a covered member): INT-110 (D-629).
+- Done by INT-107 (D-630 (1), (2)): a covered parameter is set aside (its
+  names refused, its default searched) and the rest of the header and the
+  body are walked, of a top-level function, a closure, a function
+  expression, a nested function, an object literal's method and a generic
+  closure of the type parameters it declares; a class's and an interface's
+  build asks its other members, a method its other parameters and its
+  result. Left: a class method's body (the class refused), INT-110.
+  Tests: `lowering_covered_and_rooted_stops.rs`.
 
 ## I-530 — Narrowing by a predicate of a type an error made, beyond `if`, `?:` and `&&`
 
@@ -8085,7 +8094,7 @@ said:
 - Fix: the checker's flow narrowing (`getTypeOfExpression`'s flow nodes)
   asked of each narrowed read, its predicate's call found through it, in
   one place.
-- Owner: INT-107 (D-618).
+- Owner: INT-109 (D-618; split from INT-107, D-629).
 
 ## I-531 — A left-out function's shapes stay in the tree
 
@@ -8100,6 +8109,10 @@ said:
 - Fix: `kept_mark`/`discard_since` take the shapes collected since the
   mark back.
 - Owner: INT-107 (D-618).
+- Done by INT-107 (D-630 (5)): `discard_since` takes back the shapes the
+  walk collected since the mark (`Kept::Shaped`), so a type met again
+  later brings its shape. Tests: `lowering_covered_and_rooted_stops.rs`'
+  `a_left_out_functions_shapes_are_taken_back`.
 
 ## I-532 — Parts of their own the covering walk does not link
 
@@ -8126,7 +8139,12 @@ said:
 - Fix: parts through patterns (each element of the value's part at its
   key), through a called closure's and a generic call's result, a `const`
   assertion's operand, and the closures' bodies after a covered result.
-- Owner: INT-107 (D-619).
+- Owner: INT-109 (D-619; split from INT-107, D-629), but the bodies
+  after a covered result outside a top-level function: INT-107 (D-629).
+- Done by INT-107 (D-630 (1)) for the bodies after a covered result
+  outside a top-level function (a closure's, a nested function's, an
+  object literal's method's); the other forms are INT-109's. Tests:
+  `lowering_covered_and_rooted_stops.rs`.
 
 ## I-533 — A callback's parameter of a derived `any` refused beside the error
 
@@ -8190,7 +8208,20 @@ said:
   function's result after a rooted parameter (`function f(x: S): [S,
   symbol] {}`).
 - Owner: INT-107 (the stops that hide refusals of their own, D-626; after
-  INT-106, whose search it extends, D-627).
+  INT-106, whose search it extends, D-627), but a class method's body
+  after a rooted result and a class field's closure (the class refused
+  for a rooted member): INT-110 (D-629).
+- Done by INT-107 (D-630 (1), (3), (4)): a rooted use is noted at its
+  node; a statement, an expression body, a default or a field's
+  initializer stopped at one is searched past it; a read of a declaration
+  refused for such a use alone (a top-level function's too, asked of its
+  signature) is such a use; a header's rooted part is walked past as a
+  covered one; an interface's build asks its other members; under a
+  rooted use a closure is walked (a called one, one whose body holds an
+  error) and a variable's value whole; a closure's parameter of no
+  written type is of the type its context writes. Left: a class method's
+  body after a rooted result and a class field's closure (the class
+  refused), INT-110. Tests: `lowering_covered_and_rooted_stops.rs`.
 
 ## I-535 — The alias-root walk's fail-safe forms: parts that do not reach a value, an accessor's literal, an access into an application
 
@@ -8316,4 +8347,79 @@ said:
   weighed by its arguments too (the alias-root walk asked of a use rooted
   at a declaration, its arguments' parts of their own refused beside it).
 - Owner: INT-108 (D-628).
+
+## I-540 — Stops INT-107 does not walk past
+
+- Forms (INT-107 and its review, round 1, 2026-12-01; the base gives the
+  same, the alias's or the error's refusal alone):
+  - a generic closure whose type parameters its context gives (no `<T>` of
+    its own), whose own type an error covers or a refused alias roots,
+    hides its body (`const g: <T>(y: T, s: S) => T = (y, s) => { const z =
+    [1 as unknown as symbol]; return y; };`);
+  - a type parameter's bound an error covers or a refused alias roots stops
+    its function before its header's rest and body (`function g<T extends
+    S>(t: T): symbol {…}`, its `typeof f` form beside TS7006, a class's
+    method's, `const g = <T extends S>(t: T) => { const z = [1 as unknown as
+    symbol]; return 1; };`);
+  - an interface whose heritage an error covers stops before its members
+    (`interface I extends Array<typeof f> { b: symbol }`);
+  - a top-level function with properties (O-84) whose signature is rooted
+    at the alias is refused silently (`declare_functions` asks no own type
+    of a signature of no lowering), where the fixed program refuses it at
+    its name.
+- TypeScript: the fixed programs refuse what the body, the header or the
+  members refuse, and the function with properties at its name.
+- Fix: the generic closure's type parameters named from its contextual
+  signature where it declares none; a bound, a heritage clause asked as a
+  header's part past which the rest is walked (D-630 (1), (2)); the own
+  type of a function whose signature is rooted asked.
+- Owner: INT-108 (D-630, D-631).
+
+## I-541 — Covering forms INT-107's walks past a stop expose or keep
+
+- Programs (found by INT-107's behavior review, round 2, 2026-12-02), each
+  with `const f = (x) => x;` (TS7006) and its fixed form (`x: number`):
+  - a closure's or an object literal method's result (or a generic
+    closure's own type) an error covers, refused at the closure or the
+    literal, which holds its body: a local of a type refused for itself in
+    the body makes the error's `any` look like the construct's own (`const
+    g = () => { const a = [1 as unknown as symbol]; return f(1); };` gives
+    "the type `any`" at the closure, the fixed program `[1 as unknown as
+    symbol]`; `const o = { m(y = f(1)) { … } };`, `<T,>(y = f(1)) => …`);
+    the base gives the same;
+  - a class's covered first overload hides the overloads' refusal (`class C
+    { m(y: typeof f): void; m(): number; m(y?: any): any { return 1; } }`,
+    nothing; the fixed program refuses the overloads at the first), and an
+    own refusal of a later member is reported where the fixed program stops
+    at the overloads first (`n(): symbol`); the base gives the first;
+  - `typeof this.x` of a parameter property an error types is not linked
+    to the error (`class E { b: typeof this.x; constructor(public x) {} }`
+    refuses "the type `any`" at it; the fixed program nothing); the base
+    gives the same, and a member before it covered (`a = this.x`) now
+    reaches it.
+- TypeScript: the fixed programs refuse what is named.
+- Fix: a closure's result covered by its returned values alone (the
+  covering walk's links of a body's returns, not its locals); a construct's
+  syntax refusal (the overloads) told from its covered parts; `typeof
+  this.x` linked to the parameter property's type.
+- Owner: INT-109 (the covering walk's links, D-632).
+
+## I-542 — A read of a declaration refused for a rooted member is silent
+
+- Program (found by INT-107's behavior review, round 2, 2026-12-02; the
+  base gives the same): `type S = symbol; interface I { a: S } function
+  g(i: I): number { return 1; } function m(a: number, b: number): number {
+  return 1; } const w = m(g({ a: 1 as unknown as S }), [2 as unknown as
+  symbol].length);` (also an interface of a call signature `(s: S): void`
+  as a callback's context, a class `K` of a method `m2(s: S)` read as `new
+  K().n()`).
+- TypeScript: the fixed program (`type S = number`) refuses `[2 as unknown
+  as symbol]`.
+- Ours: the alias's refusal alone: the function or class refused through
+  the declaration refused for its rooted member is no rooted declaration,
+  so the statement is not searched past the read.
+- Fix: a type declaration refused for rooted members alone taken as a
+  rooted declaration (its uses rooted uses), as `is_rooted_function` takes
+  a function.
+- Owner: INT-108 (D-632).
 
