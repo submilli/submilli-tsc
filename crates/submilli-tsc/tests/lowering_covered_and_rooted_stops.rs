@@ -722,13 +722,10 @@ fn nested_closures_before_a_rooted_use_are_walked_once() {
 
 #[test]
 fn a_later_member_of_a_stopped_ones_name_or_type_is_its() {
-    // An overload of a covered one (the overloads' refusal is the error's,
-    // at the first), an accessor's other half, a member typed by an indexed
-    // access of a covered one: no refusal of their own; a member of its own
-    // after them is still asked, as in the fixed program.
+    // An accessor's other half, a member typed by an indexed access of a
+    // covered one: no refusal of their own; a member of its own after them
+    // is still asked, as in the fixed program.
     for program in [
-        "class C { private foo(x: number); private foo(x: string); private foo(x: any) { } }",
-        "class C { m(a): void; m(): void; m(a?: unknown): void {} }",
         "class C { get a() { return f(1); } set a(v) {} }",
         "class C { a = f(1); b: C[\"a\"] = 1; }",
         "class C { a = f(1); b: this[\"a\"] = 1; }",
@@ -737,6 +734,45 @@ fn a_later_member_of_a_stopped_ones_name_or_type_is_its() {
         let found = located(&source);
         sound(&source, &found);
         assert!(refused_at(&found).is_empty(), "{program}: {found:#?}");
+    }
+    // Overloads an error types are refused for their syntax, at the first,
+    // as the fixed program (each annotated) refuses them (I-541).
+    for (program, fixed) in [
+        (
+            "class C { private foo(x: number); private foo(x: string); private foo(x: any) { } }",
+            "class C { private foo(x: number): void; private foo(x: string): void; private foo(x: any): void { } }",
+        ),
+        (
+            "class C { m(a): void; m(): void; m(a?: unknown): void {} }",
+            "class C { m(a: number): void; m(): void; m(a?: unknown): void {} }",
+        ),
+    ] {
+        let source = format!("{program}\nfunction main(): void {{}}\n");
+        let found = located(&source);
+        sound(&source, &found);
+        let fixed = located(&format!("{fixed}\nfunction main(): void {{}}\n"));
+        assert!(
+            fixed.iter().all(|(_, message)| is_refusal(message)),
+            "{fixed:#?}"
+        );
+        let first = |found: &[(String, String)]| {
+            refused_at(found)
+                .iter()
+                .map(|place| {
+                    place
+                        .split(';')
+                        .next()
+                        .unwrap_or_default()
+                        .split('(')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(first(&found), first(&fixed), "{program}: {found:#?}");
+        assert_eq!(refused_at(&found).len(), 1, "{program}: {found:#?}");
     }
     for program in [
         "class C { get a() { return f(1); } set a(v) {} b: symbol = 1 as unknown as symbol; }",

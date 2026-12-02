@@ -76,7 +76,8 @@ use submilli_front_end::{Diagnostic, Severity, Span};
 use crate::ast::Ast;
 use crate::ast::{is_type_node, skip_parentheses};
 use crate::prelude::{
-    Checker, Node, ObjectFlags, SignatureKind, SymbolFlags, SymbolId, SyntaxKind, TypeFlags, TypeId,
+    Checker, FlowFlags, FlowNodeId, Node, ObjectFlags, SignatureId, SignatureKind, SymbolFlags,
+    SymbolId, SyntaxKind, TypeFlags, TypeId,
 };
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
@@ -227,6 +228,16 @@ pub(crate) struct Covering {
     /// an error (`keyof Nope`, `y is string` of no `y`) is the error's
     /// whatever it holds.
     type_nodes: Vec<(u32, u32, u32)>,
+    /// The spans of the expressions the checker typed with its error type
+    /// on a line a suppression directive covers, of no error within them
+    /// and reading no declaration, sorted: the directive hides their
+    /// error, which no error reported is the root of (I-532).
+    hidden: Vec<(u32, u32, u32)>,
+    /// The bodies of the script's functions, each with its function's
+    /// span, sorted by start and then by the longest first: a body's
+    /// statements are no part of the type of what holds the function
+    /// ([`Mixed::is_within_outside`], I-541).
+    bodies: Vec<((u32, u32, u32), (u32, u32, u32))>,
     /// Whether any error was reported, located or not: a tree with a
     /// placeholder is only made then.
     reported: bool,
@@ -322,6 +333,8 @@ impl Covering {
             beside,
             type_nodes: Vec::new(),
             inferred_arguments: Vec::new(),
+            hidden: Vec::new(),
+            bodies: Vec::new(),
             reported,
             graph: Declarations::default(),
             marked: Vec::new(),
@@ -354,8 +367,22 @@ impl Covering {
         // The targets of evolving variables' assignments: written, no read.
         let mut written: FxHashSet<Node> = FxHashSet::default();
         // The closures whose bodies decide a call of a type of its own
-        // (`closures_deciding`), each with the counting around the call.
-        let mut closures: FxHashMap<Node, Counting> = FxHashMap::default();
+        // (`closures_deciding`), each with the counting around the call and
+        // the part the call is of: the closure's result is the call's
+        // value (I-532).
+        let mut closures: FxHashMap<Node, (Counting, Option<usize>)> = FxHashMap::default();
+        // The arguments of the calls that infer their type arguments into
+        // the type they return, parts of the call's type (I-532).
+        let mut argument_parts: FxHashSet<Node> = FxHashSet::default();
+        // What `type_argument_parts` reads of each call's target signature.
+        let mut target_names: FxHashMap<SignatureId, Option<TargetNames>> = FxHashMap::default();
+        // The binding elements of unannotated declarations' patterns, each
+        // with the nodes of the literal value at its key (`pattern_links`).
+        let mut links: Vec<(Vec<Node>, Vec<Node>)> = Vec::new();
+        // The type predicates' calls met, by their nodes (`predicate_call`).
+        let mut guard_calls: FxHashMap<Node, usize> = FxHashMap::default();
+        let mut guard_classes: FxHashMap<(Node, Option<(u32, u32, u32)>), usize> =
+            FxHashMap::default();
         // The values that decide declarations that do not hold them
         // (`value_decided`), each with its holders and place.
         let mut deciding: FxHashMap<Node, (Holders, Place)> = FxHashMap::default();
@@ -364,6 +391,9 @@ impl Covering {
         // those reads have no error for their root.
         let mut auto_recovered: Vec<((u32, u32, u32), Node)> = Vec::new();
         let suppressed = SuppressedLines::of(ast, root);
+        // The checker's errors on the lines a directive covers, which the
+        // program drops (`SuppressedLines::errors`).
+        let suppressed_errors = suppressed.errors(checker, files, root)?;
         // The root of each member, element or call chain met, by its nodes:
         // each chain is walked down once (`rest_read`).
         let mut spine_roots: FxHashMap<Node, Node> = FxHashMap::default();
@@ -390,20 +420,23 @@ impl Covering {
             let start = starts.of(ast, node, root);
             let span = files.span(root, start, node.end(ast).max(start))?;
             let key = (span.file.0, span.start, span.end);
-            let (typed, read, auto_typed) = match checker.typed_facts().expression(node) {
+            let (typed, read, auto_typed, narrowed) = match checker.typed_facts().expression(node) {
                 Some(facts) => (
                     Some(facts.ty),
                     facts.symbol,
                     facts.declared.is_some_and(|declared| {
                         declared == checker.auto_type || declared == checker.auto_array_type
                     }),
+                    facts.declared.is_some_and(|declared| declared != facts.ty),
                 ),
-                None => (None, None, false),
+                None => (None, None, false, false),
             };
+            let mut hidden_error = false;
             // An expression of the error type is the error's: its root is an
             // error reported elsewhere (I-200), but for one on a line a
-            // suppression directive covers with no error within it (its own
-            // error is the one hidden: no root), and a read of an object
+            // suppression directive covers with no error within it but one
+            // the directive hides (its own error is the one hidden: no root),
+            // and a read of an object
             // rest's evolving target, or a member or call of one (whose error
             // type, `({ ...v } = o)`, is silent: no error's, I-524).
             if typed.is_some_and(|ty| checker.is_error_type(ty)) {
@@ -412,9 +445,13 @@ impl Covering {
                 let hidden = suppressed.is_suppressed(start)
                     && span.start < span.end
                     && read.is_none_or(|symbol| symbol == checker.unknown_symbol)
-                    && first_within(&self.errors, span, None).is_none();
+                    && first_within(&self.errors, span, None).is_none()
+                    && first_within(&suppressed_errors, span, None).is_some();
                 match rest_read(ast, checker, (node, read, auto_typed), &mut spine_roots) {
-                    _ if hidden => {}
+                    _ if hidden => {
+                        self.hidden.push(key);
+                        hidden_error = true;
+                    }
                     Some(declaration) => auto_recovered.push((key, declaration)),
                     None => self.recovered.push(key),
                 }
@@ -429,8 +466,22 @@ impl Covering {
                 && returns_type_variables(checker, node)
             {
                 arguments.extend(node.arguments(ast).iter());
+                argument_parts.extend(type_argument_parts(ast, checker, &mut target_names, node));
             }
-            if let Some((callee, declaration, region)) = predicate_guard(ast, checker, node) {
+            // A function's body (its statements, or the expression it
+            // returns), which [`Mixed::is_within_outside`] leaves out of the
+            // type of what holds the function.
+            if is_function_like(ast, node) {
+                let body = node.body(ast);
+                if !body.is_nil() {
+                    let start = starts.of(ast, body, root);
+                    let span = files.span(root, start, body.end(ast).max(start))?;
+                    self.bodies.push(((span.file.0, span.start, span.end), key));
+                }
+            }
+            if let Some((callee, declaration, argument, asserts)) =
+                predicate_call(ast, checker, node)
+            {
                 let mut key_of = |node: Node| -> Result<(u32, u32, u32), CompilerFailure> {
                     let start = starts.of(ast, node, root);
                     let span = files.span(root, start, node.end(ast).max(start))?;
@@ -452,12 +503,20 @@ impl Covering {
                     .filter(|written| {
                         !written.is_nil() && written.kind(ast) == SyntaxKind::TypePredicate
                     });
+                let written = written.map(&mut key_of).transpose()?;
+                let classes = guard_classes.len();
+                let class = *guard_classes
+                    .entry((predicate.unwrap_or(Node::NIL), written))
+                    .or_insert(classes);
                 let guard = Guard {
                     callee: key_of(callee)?,
-                    written: written.map(&mut key_of).transpose()?,
+                    written,
                     declaration,
-                    region: key_of(region)?,
+                    argument,
+                    asserts,
+                    class,
                 };
+                guard_calls.insert(node, declarations.guards.len());
                 declarations.guards.push(guard);
             }
             let made = typed.is_some_and(|ty| is_made_by_error(checker, ty));
@@ -472,17 +531,26 @@ impl Covering {
                     ..walked.value_held(node, held)
                 };
             }
-            if let Some(counting) = closures.remove(&node) {
+            if let Some((counting, part_of)) = closures.remove(&node) {
                 walked.counting = counting;
                 // (A closure that is a value too, `(v = () => 1)()`, decides
                 // its variable by its parameters as well.)
                 walked.called = decided_value.is_none();
+                // (What it returns is the call's value: a part of what the
+                // call is a part of, I-532.)
+                if walked.called {
+                    walked.part_of = part_of;
+                }
             }
             // An inferring call's argument holds the errors that decide its
-            // type, held as the errors around it are.
+            // type, held as the errors around it are; it is a part of the
+            // call's type, which its type arguments make (I-532).
             if arguments.remove(&node) {
                 let entry = declarations.add_argument(node, key, walked.errors_around());
                 walked.errors = Some(entry);
+            }
+            if argument_parts.remove(&node) {
+                walked.part = true;
             }
             // A value part of its own (a returned expression, an initializer,
             // a value that decides declarations that do not hold it, and their
@@ -509,17 +577,48 @@ impl Covering {
             // makes, refused for itself (`v = { a: 1 as any }`, `m(): any`),
             // and so is a class expression's value, a constructor the
             // lowering has no type of whatever its parts are.
+            // (So is an error type a directive hides, no error's: its `any`
+            // stays once the program's errors are fixed, I-532.)
             if let Some(holder) = walked.part_of.filter(|_| !walked.built) {
                 match node.kind(ast) {
                     SyntaxKind::AnyKeyword => declarations.note_written_any(holder),
                     SyntaxKind::ClassExpression => declarations.note_class_value(holder),
+                    _ if hidden_error => declarations.note_written_any(holder),
                     _ => {}
                 }
             }
             let around = walked.counting;
             if typed.is_some() {
+                let part_of = walked.part_of.filter(|_| !walked.built);
                 for closure in walked.enter_typed(ast, checker, made) {
-                    closures.insert(closure, around);
+                    closures.insert(closure, (around, part_of));
+                }
+            }
+            // An immediately invoked closure's parameters of no written type
+            // are of its arguments' types (`getContextuallyTypedParameterType`):
+            // each group of arguments decides its parameters, as values that
+            // decide a declaration that does not hold them, of no part of the
+            // call's type (I-532).
+            for (group, parameters) in invoked_parameters(ast, node) {
+                let Some(&first) = group.first() else {
+                    continue;
+                };
+                let held = Holders {
+                    reads: declarations.add(first, Vec::new(), walked.reads, false, false),
+                    errors: declarations.add(
+                        first,
+                        Vec::new(),
+                        walked.errors_around(),
+                        false,
+                        false,
+                    ),
+                };
+                declarations.set_part(held.reads, None, group.clone());
+                for holder in [held.reads, held.errors] {
+                    declarations.note_decided(holder, parameters.clone());
+                }
+                for argument in group {
+                    deciding.insert(argument, (held, Place::Other));
                 }
             }
             if let (Some(symbol), Some(ty), false) = (read, typed, written.contains(&node)) {
@@ -535,8 +634,8 @@ impl Covering {
                     };
                     declarations.note_read(
                         declaration,
-                        (key, walked.reads, walked.part_of),
-                        (read_made, flows_into_part(ast, node, &walked)),
+                        (node, key, walked.reads, walked.part_of),
+                        (read_made, flows_into_part(ast, node, &walked), narrowed),
                     );
                 }
             } else if let Some(alias) = aliased_reference(ast, checker, node) {
@@ -545,8 +644,16 @@ impl Covering {
                 // `v` an error typed, I-481) are its too.
                 declarations.note_read(
                     alias,
-                    (key, walked.reads, walked.part_of),
-                    (ReadMade::Made, flows_into_part(ast, node, &walked)),
+                    (node, key, walked.reads, walked.part_of),
+                    (ReadMade::Made, flows_into_part(ast, node, &walked), false),
+                );
+            } else if let Some(declaration) = queried_member(ast, checker, node) {
+                // A type query's member (`typeof this.x`, `typeof o.p`) is of
+                // the member's type: a read of its declaration (I-541).
+                declarations.note_read(
+                    declaration,
+                    (node, key, walked.reads, walked.part_of),
+                    (ReadMade::Made, flows_into_part(ast, node, &walked), false),
                 );
             }
             let declared_until = decided_until(ast, node);
@@ -653,6 +760,15 @@ impl Covering {
                 walked.part_of.filter(|_| !walked.built),
                 own_questions(ast, node),
             );
+            // (An unannotated declaration's pattern takes its value apart:
+            // each of its elements is of the value's part at its key, I-532.)
+            if matches!(
+                node.kind(ast),
+                SyntaxKind::VariableDeclaration | SyntaxKind::Parameter
+            ) && node.type_(ast).is_nil()
+            {
+                pattern_links(ast, name, node.initializer(ast), &mut links);
+            }
             push_children(
                 (ast, &*checker),
                 node,
@@ -661,6 +777,8 @@ impl Covering {
                 &mut pending,
             );
         }
+        declarations.link_patterns(&links);
+        declarations.guard_reads(ast, checker, &guard_calls);
         self.recovered.extend(
             auto_recovered
                 .into_iter()
@@ -692,7 +810,21 @@ impl Covering {
         self.type_nodes = outermost;
         self.recovered.sort_unstable();
         self.recovered.dedup();
+        self.hidden.sort_unstable();
+        self.hidden.dedup();
+        self.bodies
+            .sort_unstable_by_key(|&((file, start, end), _)| (file, start, std::cmp::Reverse(end)));
+        self.bodies.dedup();
         Ok(())
+    }
+
+    /// Whether `span` is of an expression the checker typed with its error
+    /// type whose error a suppression directive hides (see `hidden`): the
+    /// lowering takes it as a program of no error does (I-532).
+    pub(crate) fn is_hidden(&self, span: Span) -> bool {
+        self.hidden
+            .binary_search(&(span.file.0, span.start, span.end))
+            .is_ok()
     }
 
     /// Whether an error at `walked`'s node, whose span is `key`, is of the
@@ -912,6 +1044,9 @@ pub(crate) struct Mixed {
     /// Those of a type around them (of a parent, [`Declared::parent`]),
     /// and the reads: what makes a type that holds them mixed too.
     within: Vec<(u32, u32, u32)>,
+    /// The script's function bodies, with their functions' spans
+    /// ([`Covering::bodies`]).
+    bodies: Vec<((u32, u32, u32), (u32, u32, u32))>,
 }
 
 impl Mixed {
@@ -924,9 +1059,49 @@ impl Mixed {
 
     /// Whether such a read, or such a declaration or part of a type
     /// around it, lies within `span`, not within one of `holes` (as
-    /// [`Covering::is_tainted_within_outside`] takes them).
+    /// [`Covering::is_tainted_within_outside`] takes them) nor within the
+    /// body of a function inside `span`: a body's statements are no part of
+    /// the type of what holds the function, which holds what it returns
+    /// and its parameters through the function itself (a closure's
+    /// pseudo-declaration, a method), mixed where they are (I-541). Each
+    /// body met first inside `span` is asked once, each nested one not at
+    /// all: logarithmic in the bodies for each.
     pub(crate) fn is_within_outside(&self, span: Span, holes: &[Span]) -> bool {
-        any_within_outside(&self.within, span, holes, false)
+        let file = span.file.0;
+        let operands: Vec<(u32, u32)> = holes
+            .iter()
+            .filter(|hole| hole.file.0 == file)
+            .map(|hole| (hole.start, hole.end))
+            .collect();
+        let in_hole = |(start, end): (u32, u32)| {
+            hole_at(&operands, start).is_some_and(|(_, hole_end)| end <= hole_end)
+        };
+        // (A body is in an operand or none is in it: no two overlap.)
+        let mut cut = operands.clone();
+        let mut from = self.bodies.partition_point(|((body_file, start, _), _)| {
+            (*body_file, *start) < (file, span.start)
+        });
+        while let Some(&((body_file, start, end), function)) = self.bodies.get(from) {
+            if body_file != file || start > span.end {
+                break;
+            }
+            // (The next body that is none of this one's.)
+            let next = self
+                .bodies
+                .partition_point(|((body_file, body_start, _), _)| {
+                    (*body_file, *body_start) < (file, end)
+                })
+                .max(from.saturating_add(1));
+            if end <= span.end && !in_hole((start, end)) {
+                if self.declarations.binary_search(&function).is_ok() {
+                    return true;
+                }
+                cut.push((start, end));
+            }
+            from = next;
+        }
+        cut.sort_unstable();
+        any_within_outside_keys(&self.within, (file, span.start, span.end), &cut, false)
     }
 }
 
@@ -992,6 +1167,7 @@ impl Covering {
                 .filter_map(|(index, entry)| entry.class_value.then_some(index)),
         );
         let mut seen = vec![false; graph.entries.len()];
+        let mut linked_groups = vec![false; graph.link_groups.len()];
         let mut declarations = Vec::new();
         let mut within = Vec::new();
         // (A predicate of a type of its own narrows its names to it: their
@@ -1055,6 +1231,7 @@ impl Covering {
                     .iter()
                     .filter_map(|decided| by_node.get(decided).copied()),
             );
+            graph.extend_linked(index, &mut linked_groups, &mut work);
             // (A use of an alias of the script is rooted at the alias's own
             // refusal, I-482.)
             if part_span.is_some() || entry.node.kind(ast) == SyntaxKind::TypeAliasDeclaration {
@@ -1082,6 +1259,7 @@ impl Covering {
         Mixed {
             declarations,
             within,
+            bodies: self.bodies.clone(),
         }
     }
 }
@@ -1535,7 +1713,7 @@ fn may_be_nullish(checker: &Checker<'_>, ty: TypeId) -> bool {
 
 /// Whether the cast `node` is a `const` assertion (`as const`, `<const>`),
 /// whose type is its operand's (`isConstTypeReference`).
-fn is_const_assertion(ast: &Ast, node: Node) -> bool {
+pub(crate) fn is_const_assertion(ast: &Ast, node: Node) -> bool {
     let written = node.type_(ast);
     !written.is_nil()
         && written.kind(ast) == SyntaxKind::TypeReference
@@ -1548,13 +1726,20 @@ fn is_const_assertion(ast: &Ast, node: Node) -> bool {
 
 /// The children of the value part `node` whose types its own is made of
 /// (its branches, each a part of it in turn): the expression in
-/// parentheses, a conditional's branches, a logical operator's operands
+/// parentheses or under a `const` assertion, a conditional's branches, a logical operator's operands
 /// (of `&&` the right one: its left one's is a falsy part), a comma's
 /// right operand, an array literal's elements (its element type's); of a
 /// type node, the types it is written of.
 fn branches(ast: &Ast, checker: &Checker<'_>, node: Node) -> Vec<Node> {
     match node.kind(ast) {
         SyntaxKind::ParenthesizedExpression => vec![node.expression(ast)],
+        // (A `const` assertion's type is its operand's, at its literal
+        // types, I-532.)
+        SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+            if is_const_assertion(ast, node) =>
+        {
+            vec![node.expression(ast)]
+        }
         SyntaxKind::ConditionalExpression => vec![node.when_true(ast), node.when_false(ast)],
         SyntaxKind::BinaryExpression => match node.operator_token(ast).kind(ast) {
             SyntaxKind::BarBarToken => vec![node.left(ast), node.right(ast)],
@@ -1656,6 +1841,37 @@ impl SuppressedLines {
         }
     }
 
+    /// The spans of the checker's errors of the script `root` on the lines
+    /// a directive covers, sorted: an expression of the error type there
+    /// whose own error the directive hides holds one (`nope()`, `o.nope`);
+    /// one that holds none (`g()` of a `g(): Nope`) has its error elsewhere.
+    ///
+    /// # Errors
+    ///
+    /// An internal failure for an error whose range does not fit its file.
+    fn errors(
+        &self,
+        checker: &mut Checker<'_>,
+        files: &Files<'_>,
+        root: Node,
+    ) -> Result<Vec<(u32, u32, u32)>, CompilerFailure> {
+        if self.suppressed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ast = files.ast();
+        let mut spans = Vec::new();
+        for diagnostic in checker.diagnostics.get_diagnostics_for_file(ast, root) {
+            if !self.is_suppressed(diagnostic.pos) {
+                continue;
+            }
+            let span = files.span(root, diagnostic.pos, diagnostic.end.max(diagnostic.pos))?;
+            spans.push((span.file.0, span.start, span.end));
+        }
+        spans.sort_unstable();
+        spans.dedup();
+        Ok(spans)
+    }
+
     /// Whether the line of `position` is one a directive covers.
     fn is_suppressed(&self, position: i32) -> bool {
         if self.suppressed.is_empty() {
@@ -1739,24 +1955,22 @@ fn rest_read(
     (!declaration.is_nil()).then_some(declaration)
 }
 
-/// Of a condition `node` that guards a branch by a call of a type
-/// predicate of a parameter (`if (isK(u)) …`, `isK(u) ? … : …`), the
-/// call's callee, the declaration of the name the call passes
-/// for the parameter, and the branch, where the checker narrows the name
-/// to the predicate's type.
-fn predicate_guard(ast: &Ast, checker: &mut Checker<'_>, node: Node) -> Option<(Node, Node, Node)> {
-    let (condition, region) = match node.kind(ast) {
-        SyntaxKind::IfStatement => (node.expression(ast), node.then_statement(ast)),
-        SyntaxKind::ConditionalExpression => (node.condition(ast), node.when_true(ast)),
-        // (Not `isK(u) && …`: the operator's refusal is its left
-        // operand's, whose read of a type an error made covers it, D-620.)
-        _ => return None,
-    };
-    let call = skip_parentheses(ast, condition);
-    if call.kind(ast) != SyntaxKind::CallExpression || region.is_nil() {
+/// Of a call `node` of a type predicate of a parameter (`isK(u)` of an
+/// `isK(x: unknown): x is K`, or of an assertion, `asserts x is K`), the
+/// callee (out of parentheses), the declaration of the reference it passes
+/// for the parameter, that reference and whether it asserts: where the
+/// checker's flow walk meets the call in a condition (a predicate's) or as
+/// a statement (an assertion's), it narrows the reference's reads past it
+/// to the predicate's type (I-530).
+fn predicate_call(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    node: Node,
+) -> Option<(Node, Node, Node, bool)> {
+    if node.kind(ast) != SyntaxKind::CallExpression {
         return None;
     }
-    let signature = checker.typed_facts().expression(call)?.signature?;
+    let signature = checker.typed_facts().expression(node)?.signature?;
     let predicate = checker.get_type_predicate_of_signature(signature);
     if predicate.is_nil() {
         return None;
@@ -1765,26 +1979,1145 @@ fn predicate_guard(ast: &Ast, checker: &mut Checker<'_>, node: Node) -> Option<(
         let predicate = checker.pred(predicate);
         (predicate.kind, predicate.parameter_index)
     };
-    if kind != crate::prelude::TypePredicateKind::IDENTIFIER {
+    if !matches!(
+        kind,
+        crate::prelude::TypePredicateKind::IDENTIFIER
+            | crate::prelude::TypePredicateKind::ASSERTS_IDENTIFIER
+    ) {
         return None;
     }
-    let argument = call
+    let argument = node
         .arguments(ast)
         .iter()
         .nth(usize::try_from(index).ok()?)?;
     let argument = skip_parentheses(ast, argument);
-    if argument.kind(ast) != SyntaxKind::Identifier {
-        return None;
-    }
     let symbol = checker.typed_facts().expression(argument)?.symbol?;
     let declaration = value_declaration(checker, symbol);
     (!declaration.is_nil()).then(|| {
         (
-            skip_parentheses(ast, call.expression(ast)),
+            skip_parentheses(ast, node.expression(ast)),
             declaration,
-            region,
+            argument,
+            kind == crate::prelude::TypePredicateKind::ASSERTS_IDENTIFIER,
         )
     })
+}
+
+/// A key of the reference `node` and the depth of its chain: the names
+/// and literal keys of the chain, through parentheses and `!`. The reads of
+/// a declaration are grouped by it before they are compared
+/// (`isMatchingReference`), so only reads of one key are: two references
+/// that do not match but share a key (a name declared again in a block)
+/// cost their comparison, charged by the depth, and two that match keyed
+/// apart (a name written with an escape) a graph of each, of the same
+/// result. Linear in the chain, which is the read's own text.
+fn reference_key(ast: &Ast, node: Node) -> (String, usize) {
+    let mut key = String::new();
+    let mut depth = 0usize;
+    let mut node = node;
+    loop {
+        depth = depth.saturating_add(1);
+        match node.kind(ast) {
+            SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression => {
+                node = node.expression(ast);
+            }
+            SyntaxKind::PropertyAccessExpression => {
+                key.push_str(&node.name(ast).text(ast));
+                key.push('.');
+                node = node.expression(ast);
+            }
+            SyntaxKind::ElementAccessExpression => {
+                let argument = node.argument_expression(ast);
+                if matches!(
+                    argument.kind(ast),
+                    SyntaxKind::Identifier
+                        | SyntaxKind::StringLiteral
+                        | SyntaxKind::NoSubstitutionTemplateLiteral
+                        | SyntaxKind::NumericLiteral
+                ) {
+                    key.push_str(&argument.text(ast));
+                }
+                key.push('.');
+                node = node.expression(ast);
+            }
+            SyntaxKind::Identifier => {
+                key.push_str(&node.text(ast));
+                break;
+            }
+            _ => break,
+        }
+    }
+    (key, depth)
+}
+
+/// The most flow nodes, condition nodes and reference comparisons all of
+/// [`Declarations::guard_reads`]' analyses visit: past it a read is guarded
+/// by nothing (the base's: its refusal beside the error).
+const MAX_FLOW_STEPS: usize = 1 << 23;
+
+/// The most steps one reference's analysis ([`GuardWalk::group_guards`])
+/// takes of [`MAX_FLOW_STEPS`]: past it that reference's reads are guarded
+/// by nothing, and the others' analyses go on.
+const MAX_GROUP_FLOW_STEPS: usize = 1 << 20;
+
+/// A flow node of a reference's graph ([`GuardWalk::group_guards`]).
+struct GuardNode {
+    /// Whether the checker's walk ends at it with the reference's declared
+    /// (or initial) type: an assignment of the reference or of what it is a
+    /// member of, a start it does not go on from, unreachable code.
+    terminal: bool,
+    /// The classes of the guards that narrow the reference at it to their
+    /// predicates' types whichever way the checker's narrowing takes
+    /// ([`Narrowing`]), sorted.
+    positive: Vec<usize>,
+    /// The nodes whose antecedent it is (the walk goes on from them to it).
+    successors: Vec<usize>,
+}
+
+/// The reads of one reference whose walks begin at one function
+/// ([`GuardWalk::group_reads`]).
+struct ReadGroup {
+    /// The first read, which the others match.
+    rep: Node,
+    /// The function the walks begin at ([`GuardWalk::flow_container`]).
+    container: Node,
+    /// The depth of `rep`'s chain ([`reference_key`]).
+    depth: usize,
+    /// The reads, by their indices among the declaration's.
+    members: Vec<usize>,
+}
+
+/// What a condition's narrowing of a reference by predicates is made of
+/// (the checker's `narrowType` of an expression assumed true or false),
+/// each operand keyed by its node, its assumption and how many `const`
+/// names it was read through ([`NarrowingKey`]).
+enum Narrowing {
+    /// Of no predicate's type (a comparison of no boolean literal, a
+    /// truthiness test, a call assumed false).
+    Unnarrowed,
+    /// A predicate's call assumed true: of the classes of its guards.
+    Call,
+    /// As one operand's (parentheses, `!`, `satisfies`, a comma's or an
+    /// assignment's right operand, the operand a boolean literal is
+    /// compared with, an inlined `const` name).
+    Same(NarrowingKey),
+    /// Both narrowings in turn (`a && b` assumed true, `a || b` false).
+    Both(NarrowingKey, NarrowingKey),
+    /// The union of the first and of the other two in turn (`a && b`
+    /// assumed false: `!a`, or `a` then `!b`; `a || b` true): of what each
+    /// way narrows by.
+    Either(NarrowingKey, (NarrowingKey, NarrowingKey)),
+}
+
+type NarrowingKey = (Node, bool, usize);
+
+/// The walks of [`Declarations::guard_reads`], which share their budget and
+/// the predicate calls found in each condition.
+struct GuardWalk<'g> {
+    /// The guards by their calls' nodes.
+    calls: &'g FxHashMap<Node, usize>,
+    guards: &'g [Guard],
+    /// The predicate calls each condition holds, whatever they test
+    /// ([`condition_calls`]), kept per condition: one none of whose calls
+    /// tests the reference's declaration narrows it by none.
+    conditions: FxHashMap<Node, Vec<Node>>,
+    /// The flow nodes, condition nodes and comparisons visited, of
+    /// [`MAX_FLOW_STEPS`].
+    steps: usize,
+    /// Those of the current reference's analysis, of
+    /// [`MAX_GROUP_FLOW_STEPS`].
+    group_steps: usize,
+}
+
+impl GuardWalk<'_> {
+    /// Counts `count` more steps: `None` past [`MAX_FLOW_STEPS`] or the
+    /// current reference's [`MAX_GROUP_FLOW_STEPS`].
+    fn charge(&mut self, count: usize) -> Option<()> {
+        self.steps = self.steps.saturating_add(count);
+        self.group_steps = self.group_steps.saturating_add(count);
+        (self.steps <= MAX_FLOW_STEPS && self.group_steps <= MAX_GROUP_FLOW_STEPS).then_some(())
+    }
+
+    /// Whether the budget of every analysis is spent.
+    fn spent(&self) -> bool {
+        self.steps > MAX_FLOW_STEPS
+    }
+
+    /// The function at whose start the checker's walk of the read `read`
+    /// begins (`flowContainer`, `checkIdentifier`): its own; of a name read
+    /// in a closure (a function expression, an arrow, an object literal's
+    /// or a class expression's method or accessor) of a constant (not an
+    /// evolving array) or of a parameter or a mutable local past its last
+    /// assignment, the functions around it up to its declaration's.
+    fn flow_container(&mut self, ast: &Ast, checker: &mut Checker<'_>, read: Node) -> Option<Node> {
+        let mut container = checker.get_control_flow_container(read);
+        if read.kind(ast) != SyntaxKind::Identifier {
+            return Some(container);
+        }
+        let Some((Some(symbol), declared)) = checker
+            .typed_facts()
+            .expression(read)
+            .map(|facts| (facts.symbol, facts.declared))
+        else {
+            return Some(container);
+        };
+        let symbol = checker.get_export_symbol_of_value_symbol_if_exported(symbol);
+        if symbol.is_nil() {
+            return Some(container);
+        }
+        let declaration = checker.sym(symbol).value_declaration;
+        if declaration.is_nil() {
+            return Some(container);
+        }
+        let declaration_container = checker.get_control_flow_container(declaration);
+        let evolving_array = declared == Some(checker.auto_array_type);
+        while container != declaration_container
+            && (crate::ast::is_function_expression_or_arrow_function(ast, container)
+                || crate::ast::is_object_literal_or_class_expression_method_or_accessor(
+                    ast, container,
+                ))
+            && (checker.is_constant_variable(symbol) && !evolving_array
+                || checker.is_parameter_or_mutable_local_variable(symbol)
+                    && checker.is_past_last_assignment(symbol, read))
+        {
+            self.charge(1)?;
+            container = checker.get_control_flow_container(container);
+        }
+        Some(container)
+    }
+
+    /// The narrowed reads `reads` of a declaration (by their indices) in
+    /// groups of one reference and flow container: by that container and
+    /// the reference's key ([`reference_key`]), then by the reference
+    /// (`isMatchingReference`), each comparison charged by the chains'
+    /// depth. `None` past the budget.
+    fn group_reads(
+        &mut self,
+        ast: &Ast,
+        checker: &mut Checker<'_>,
+        reads: &[Read],
+    ) -> Option<Vec<ReadGroup>> {
+        let mut groups: Vec<ReadGroup> = Vec::new();
+        let mut by_key: FxHashMap<(Node, String), Vec<usize>> = FxHashMap::default();
+        for (index, read) in reads.iter().enumerate() {
+            if !read.narrowed || read.node.flow_node(ast).is_nil() {
+                continue;
+            }
+            let container = self.flow_container(ast, checker, read.node)?;
+            let (key, depth) = reference_key(ast, read.node);
+            self.charge(depth)?;
+            let candidates = by_key.entry((container, key)).or_default();
+            let mut placed = false;
+            for group in candidates.iter().copied() {
+                let Some(group) = groups.get_mut(group) else {
+                    continue;
+                };
+                self.charge(depth.min(group.depth))?;
+                if checker.is_matching_reference(group.rep, read.node) {
+                    group.members.push(index);
+                    placed = true;
+                    break;
+                }
+            }
+            if !placed {
+                candidates.push(groups.len());
+                groups.push(ReadGroup {
+                    rep: read.node,
+                    container,
+                    depth,
+                    members: vec![index],
+                });
+            }
+        }
+        Some(groups)
+    }
+
+    /// Of the reads at the flow nodes `starts` of the reference `rep` (each
+    /// a matching reference of it) of `declaration` whose walks begin at
+    /// `container`, the classes of the guards that narrow each one to their
+    /// predicates' types on every path back of the checker's walk
+    /// (`getTypeAtFlowNode`): a read is guarded by a class where no path back
+    /// from it reaches a terminal ([`GuardNode::terminal`]) but through a
+    /// node that narrows it by that class. A path the class does not narrow
+    /// joins the declared type in, which holds what the narrowing makes
+    /// (`if (isK(u)) {}` then `u` is `unknown`), so a read of such a join is
+    /// its declared type's (I-530). The graph is built once, back from all
+    /// the reads, and not past a node that narrows by every class of `all`
+    /// (the classes that test the declaration, sorted); each class's
+    /// analysis is one pass forward from the terminals: linear in the graph
+    /// and the classes. The classes are kept per flow node a read is at
+    /// (reads at one node share them): each read's index into the sets,
+    /// and the sets. `None` past the budget.
+    fn group_guards(
+        &mut self,
+        ast: &Ast,
+        checker: &mut Checker<'_>,
+        (rep, container, declaration): (Node, Node, Node),
+        (starts, all): (&[FlowNodeId], &[usize]),
+    ) -> Option<(Vec<usize>, Vec<Vec<usize>>)> {
+        self.group_steps = 0;
+        // (The checker's walk of a member reference stops at its function's
+        // start; of a name, it goes on there into the function around a
+        // closure up to the flow container.)
+        let member = matches!(
+            rep.kind(ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        );
+        // (A `const` name is inlined into a condition only of a constant
+        // reference, `isConstantReference`.)
+        let constant = checker.is_constant_reference(rep);
+        let mut index: FxHashMap<FlowNodeId, usize> = FxHashMap::default();
+        let mut nodes: Vec<GuardNode> = Vec::new();
+        let mut pending: Vec<FlowNodeId> = Vec::new();
+        let mut of =
+            |flow: FlowNodeId, nodes: &mut Vec<GuardNode>, pending: &mut Vec<FlowNodeId>| {
+                *index.entry(flow).or_insert_with(|| {
+                    nodes.push(GuardNode {
+                        terminal: false,
+                        positive: Vec::new(),
+                        successors: Vec::new(),
+                    });
+                    pending.push(flow);
+                    nodes.len().saturating_sub(1)
+                })
+            };
+        let reads: Vec<usize> = starts
+            .iter()
+            .map(|start| of(*start, &mut nodes, &mut pending))
+            .collect();
+        let mut next: Vec<FlowNodeId> = Vec::new();
+        while let Some(flow) = pending.pop() {
+            self.charge(1)?;
+            let at = of(flow, &mut nodes, &mut pending);
+            let data = flow.get_flow(ast);
+            let flags = data.flags;
+            let mut terminal = false;
+            let mut positive = Vec::new();
+            next.clear();
+            if flags.intersects(FlowFlags::ASSIGNMENT) {
+                let target = data.node;
+                if !target.is_nil()
+                    && (checker.is_matching_reference(rep, target)
+                        || checker.contains_matching_reference(rep, target))
+                {
+                    terminal = true;
+                } else {
+                    next.push(data.antecedent);
+                }
+            } else if flags.intersects(FlowFlags::CALL) {
+                // (An assertion's call narrows where it is a statement; a
+                // predicate's narrows only in a condition.)
+                positive = self.call_classes(checker, rep, data.node, true);
+                next.push(data.antecedent);
+            } else if flags.intersects(FlowFlags::CONDITION) {
+                let assume = flags.intersects(FlowFlags::TRUE_CONDITION);
+                positive = self.condition_classes(
+                    ast,
+                    checker,
+                    (rep, declaration, constant),
+                    data.node,
+                    assume,
+                )?;
+                next.push(data.antecedent);
+            } else if flags.intersects(FlowFlags::SWITCH_CLAUSE) {
+                positive = self.clause_classes(ast, checker, (rep, declaration, constant), flow)?;
+                next.push(data.antecedent);
+            } else if flags.intersects(FlowFlags::LABEL) {
+                next.extend(data.antecedents.iter().copied());
+            } else if flags.intersects(FlowFlags::ARRAY_MUTATION | FlowFlags::REDUCE_LABEL) {
+                next.push(data.antecedent);
+            } else if flags.intersects(FlowFlags::START) {
+                let start = data.node;
+                if !start.is_nil() && start != container && !member {
+                    next.push(start.flow_node(ast));
+                } else {
+                    terminal = true;
+                }
+            } else {
+                // (Unreachable code: the declared type.)
+                terminal = true;
+            }
+            // (A node that narrows by every class that tests the declaration
+            // ends each class's way back: what is behind it decides no read,
+            // so the graph is not built past it. A read under its test is
+            // decided there, whatever flow comes before.)
+            let decides = !all.is_empty()
+                && all
+                    .iter()
+                    .all(|class| positive.binary_search(class).is_ok());
+            if decides {
+                next.clear();
+            } else if next.is_empty() {
+                terminal = true;
+            }
+            for antecedent in next.iter().copied() {
+                if antecedent.is_nil() {
+                    terminal = true;
+                    continue;
+                }
+                let before = of(antecedent, &mut nodes, &mut pending);
+                if let Some(node) = nodes.get_mut(before) {
+                    node.successors.push(at);
+                }
+            }
+            if let Some(node) = nodes.get_mut(at) {
+                node.terminal = terminal;
+                node.positive = positive;
+            }
+        }
+        let mut classes: Vec<usize> = nodes
+            .iter()
+            .flat_map(|node| node.positive.iter().copied())
+            .collect();
+        classes.sort_unstable();
+        classes.dedup();
+        // (The distinct nodes the reads are at, each read's among them.)
+        let mut at_reads = reads.clone();
+        at_reads.sort_unstable();
+        at_reads.dedup();
+        let slots: Vec<usize> = reads
+            .iter()
+            .map(|at| at_reads.binary_search(at).unwrap_or_default())
+            .collect();
+        let mut guards = vec![Vec::new(); at_reads.len()];
+        let mut reached = vec![false; nodes.len()];
+        let mut work = Vec::new();
+        for class in classes {
+            self.charge(nodes.len())?;
+            reached.fill(false);
+            work.clear();
+            for (at, node) in nodes.iter().enumerate() {
+                if node.terminal && node.positive.binary_search(&class).is_err() {
+                    if let Some(slot) = reached.get_mut(at) {
+                        *slot = true;
+                    }
+                    work.push(at);
+                }
+            }
+            while let Some(at) = work.pop() {
+                let Some(node) = nodes.get(at) else {
+                    continue;
+                };
+                self.charge(node.successors.len())?;
+                for successor in node.successors.iter().copied() {
+                    let narrows = nodes
+                        .get(successor)
+                        .is_some_and(|node| node.positive.binary_search(&class).is_ok());
+                    if let Some(slot) = reached.get_mut(successor) {
+                        if !*slot && !narrows {
+                            *slot = true;
+                            work.push(successor);
+                        }
+                    }
+                }
+            }
+            for (set, at) in guards.iter_mut().zip(&at_reads) {
+                if !reached.get(*at).copied().unwrap_or(true) {
+                    set.push(class);
+                }
+            }
+        }
+        Some((slots, guards))
+    }
+
+    /// The classes of the guards of the call `call` whose reference is
+    /// `rep`'s (`isMatchingReference`), of assertions (`asserts`, at a call's
+    /// flow node) or of predicates (in a condition).
+    fn call_classes(
+        &self,
+        checker: &mut Checker<'_>,
+        rep: Node,
+        call: Node,
+        asserts: bool,
+    ) -> Vec<usize> {
+        let guard = self
+            .calls
+            .get(&call)
+            .and_then(|index| self.guards.get(*index));
+        match guard {
+            Some(guard)
+                if guard.asserts == asserts
+                    && checker.is_matching_reference(rep, guard.argument) =>
+            {
+                vec![guard.class]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The classes the condition `node`, assumed `assume`, narrows the
+    /// reference `rep` (of `declaration`) by on every way ([`Narrowing`]):
+    /// none where no call it holds tests the declaration, which is asked
+    /// once per condition.
+    fn condition_classes(
+        &mut self,
+        ast: &Ast,
+        checker: &mut Checker<'_>,
+        (rep, declaration, constant): (Node, Node, bool),
+        node: Node,
+        assume: bool,
+    ) -> Option<Vec<usize>> {
+        if !self.conditions.contains_key(&node) {
+            let mut visited = 0usize;
+            let calls = condition_calls(ast, checker, node, &mut || {
+                visited = visited.saturating_add(1);
+                visited <= MAX_GROUP_FLOW_STEPS
+            });
+            self.charge(visited)?;
+            self.conditions.insert(node, calls);
+        }
+        let held = self.conditions.get(&node).map_or(0, Vec::len);
+        self.charge(held)?;
+        let tests = self.conditions.get(&node).is_some_and(|calls| {
+            calls.iter().any(|call| {
+                self.calls
+                    .get(call)
+                    .and_then(|index| self.guards.get(*index))
+                    .is_some_and(|guard| guard.declaration == declaration && !guard.asserts)
+            })
+        });
+        if !tests {
+            return Some(Vec::new());
+        }
+        self.narrowing_classes(ast, checker, (rep, constant), (node, assume, 0))
+    }
+
+    /// The classes a `switch (true)`'s clause flow node `flow` narrows the
+    /// reference by (`narrowTypeBySwitchOnTrue`): of its clauses' tests
+    /// assumed true, those of every one; none where a default is among
+    /// them (or it is the implied default), which narrows by the others
+    /// assumed false.
+    fn clause_classes(
+        &mut self,
+        ast: &Ast,
+        checker: &mut Checker<'_>,
+        (rep, declaration, constant): (Node, Node, bool),
+        flow: FlowNodeId,
+    ) -> Option<Vec<usize>> {
+        let clause = flow.get_flow(ast).as_flow_switch_clause_data(ast);
+        let switch = clause.switch_statement;
+        if switch.is_nil()
+            || skip_parentheses(ast, switch.expression(ast)).kind(ast) != SyntaxKind::TrueKeyword
+        {
+            return Some(Vec::new());
+        }
+        let from = usize::try_from(clause.clause_start).unwrap_or(0);
+        let to = usize::try_from(clause.clause_end).unwrap_or(0);
+        if to <= from {
+            return Some(Vec::new());
+        }
+        let clauses = switch.case_block(ast).clauses(ast).nodes(ast);
+        let mut classes: Option<Vec<usize>> = None;
+        for case in clauses.iter().skip(from).take(to.saturating_sub(from)) {
+            self.charge(1)?;
+            let tested = case.expression(ast);
+            if case.kind(ast) != SyntaxKind::CaseClause || tested.is_nil() {
+                return Some(Vec::new());
+            }
+            let of_case =
+                self.condition_classes(ast, checker, (rep, declaration, constant), tested, true)?;
+            classes = Some(match classes {
+                None => of_case,
+                Some(classes) => intersection(&classes, &of_case),
+            });
+            if classes.as_ref().is_some_and(Vec::is_empty) {
+                break;
+            }
+        }
+        Some(classes.unwrap_or_default())
+    }
+
+    /// The classes the expression of `root` narrows the reference `rep` by
+    /// on every way the checker's `narrowType` takes ([`Narrowing`]), each
+    /// operand evaluated once: a work list, linear in the expression and
+    /// the `const` names read through (at most [`MAX_INLINED_CONDITIONS`]
+    /// deep).
+    fn narrowing_classes(
+        &mut self,
+        ast: &Ast,
+        checker: &mut Checker<'_>,
+        (rep, constant): (Node, bool),
+        root: NarrowingKey,
+    ) -> Option<Vec<usize>> {
+        let mut values: FxHashMap<NarrowingKey, Vec<usize>> = FxHashMap::default();
+        let mut pending = vec![(root, false)];
+        while let Some((key, expanded)) = pending.pop() {
+            if values.contains_key(&key) {
+                continue;
+            }
+            self.charge(1)?;
+            let narrowing = narrowing_of(ast, checker, (rep, constant), key);
+            let operands: Vec<NarrowingKey> = match &narrowing {
+                Narrowing::Unnarrowed | Narrowing::Call => Vec::new(),
+                Narrowing::Same(operand) => vec![*operand],
+                Narrowing::Both(first, second) => vec![*first, *second],
+                Narrowing::Either(first, (second, third)) => vec![*first, *second, *third],
+            };
+            let missing: Vec<NarrowingKey> = operands
+                .iter()
+                .copied()
+                .filter(|operand| !values.contains_key(operand))
+                .collect();
+            if !missing.is_empty() && !expanded {
+                pending.push((key, true));
+                pending.extend(missing.into_iter().map(|operand| (operand, false)));
+                continue;
+            }
+            let value_of =
+                |operand: &NarrowingKey| values.get(operand).cloned().unwrap_or_default();
+            let value = match &narrowing {
+                Narrowing::Unnarrowed => Vec::new(),
+                Narrowing::Call => self.call_classes(checker, rep, key.0, false),
+                Narrowing::Same(operand) => value_of(operand),
+                Narrowing::Both(first, second) => union(&value_of(first), &value_of(second)),
+                Narrowing::Either(first, (second, third)) => intersection(
+                    &value_of(first),
+                    &union(&value_of(second), &value_of(third)),
+                ),
+            };
+            values.insert(key, value);
+        }
+        Some(values.remove(&root).unwrap_or_default())
+    }
+}
+
+/// What the operand `key` of a condition is made of ([`Narrowing`]), as the
+/// checker's `narrowType` reads it of the reference `rep`.
+fn narrowing_of(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    (rep, constant): (Node, bool),
+    (node, assume, inlined): NarrowingKey,
+) -> Narrowing {
+    if node.is_nil() {
+        return Narrowing::Unnarrowed;
+    }
+    match node.kind(ast) {
+        SyntaxKind::ParenthesizedExpression
+        | SyntaxKind::NonNullExpression
+        | SyntaxKind::SatisfiesExpression => {
+            Narrowing::Same((node.expression(ast), assume, inlined))
+        }
+        SyntaxKind::PrefixUnaryExpression if node.operator(ast) == SyntaxKind::ExclamationToken => {
+            Narrowing::Same((node.operand(ast), !assume, inlined))
+        }
+        SyntaxKind::BinaryExpression => {
+            let (left, right) = (node.left(ast), node.right(ast));
+            match (node.operator_token(ast).kind(ast), assume) {
+                (SyntaxKind::AmpersandAmpersandToken, true) => {
+                    Narrowing::Both((left, true, inlined), (right, true, inlined))
+                }
+                (SyntaxKind::AmpersandAmpersandToken, false) => Narrowing::Either(
+                    (left, false, inlined),
+                    ((left, true, inlined), (right, false, inlined)),
+                ),
+                (SyntaxKind::BarBarToken, true) => Narrowing::Either(
+                    (left, true, inlined),
+                    ((left, false, inlined), (right, true, inlined)),
+                ),
+                (SyntaxKind::BarBarToken, false) => {
+                    Narrowing::Both((left, false, inlined), (right, false, inlined))
+                }
+                (SyntaxKind::CommaToken, _) => Narrowing::Same((right, assume, inlined)),
+                // (An assignment narrows by its value, then by its target's
+                // truthiness.)
+                (
+                    SyntaxKind::EqualsToken
+                    | SyntaxKind::BarBarEqualsToken
+                    | SyntaxKind::AmpersandAmpersandEqualsToken
+                    | SyntaxKind::QuestionQuestionEqualsToken,
+                    _,
+                ) => Narrowing::Same((right, assume, inlined)),
+                (operator, _) => match boolean_comparison(ast, checker, rep, node, operator) {
+                    Some((operand, same)) => Narrowing::Same((operand, assume == same, inlined)),
+                    None => Narrowing::Unnarrowed,
+                },
+            }
+        }
+        SyntaxKind::CallExpression if assume => Narrowing::Call,
+        SyntaxKind::Identifier
+            if constant
+                && inlined < MAX_INLINED_CONDITIONS
+                && !checker.is_matching_reference(rep, node) =>
+        {
+            let initializer = inlined_initializer(ast, checker, node);
+            if initializer.is_nil() {
+                Narrowing::Unnarrowed
+            } else {
+                Narrowing::Same((initializer, assume, inlined.saturating_add(1)))
+            }
+        }
+        _ => Narrowing::Unnarrowed,
+    }
+}
+
+/// Of the equality `node` (of `operator`), the operand compared with a
+/// boolean literal that the checker's `narrowTypeByBinaryExpression` narrows
+/// by (`narrowTypeByBooleanComparison`: no access expression, after its
+/// `typeof` and reference tests, which no predicate's call is), and whether
+/// it is assumed as the comparison is (`isK(u) === true`, `!== false`) or
+/// the other way. Each side is read as the checker reads it
+/// (`getReferenceCandidate`: through parentheses, to an assignment's target
+/// and a comma's right operand): `(b = isK(u)) === true` narrows by `b`.
+fn boolean_comparison(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    rep: Node,
+    node: Node,
+    operator: SyntaxKind,
+) -> Option<(Node, bool)> {
+    let negated = match operator {
+        SyntaxKind::EqualsEqualsToken | SyntaxKind::EqualsEqualsEqualsToken => false,
+        SyntaxKind::ExclamationEqualsToken | SyntaxKind::ExclamationEqualsEqualsToken => true,
+        _ => return None,
+    };
+    let left = checker.get_reference_candidate(node.left(ast));
+    let right = checker.get_reference_candidate(node.right(ast));
+    let boolean = |node: Node| {
+        matches!(
+            node.kind(ast),
+            SyntaxKind::TrueKeyword | SyntaxKind::FalseKeyword
+        )
+    };
+    let access = |node: Node| {
+        matches!(
+            node.kind(ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        )
+    };
+    let (operand, literal) = if boolean(right) && !access(left) {
+        (left, right)
+    } else if boolean(left) && !access(right) {
+        (right, left)
+    } else {
+        return None;
+    };
+    // (A comparison of the reference itself narrows it by equality.)
+    if checker.is_matching_reference(rep, left) || checker.is_matching_reference(rep, right) {
+        return None;
+    }
+    let same = (literal.kind(ast) == SyntaxKind::TrueKeyword) != negated;
+    Some((operand, same))
+}
+
+/// The initializer the checker's `narrowType` reads the name `node` of a
+/// condition through: of a `const` of no written type and an initializer.
+fn inlined_initializer(ast: &Ast, checker: &Checker<'_>, node: Node) -> Node {
+    let declaration = checker
+        .typed_facts()
+        .expression(node)
+        .and_then(|facts| facts.symbol)
+        .map(|symbol| value_declaration(checker, symbol))
+        .unwrap_or(Node::NIL);
+    if !declaration.is_nil()
+        && declaration.kind(ast) == SyntaxKind::VariableDeclaration
+        && declaration.type_(ast).is_nil()
+        && crate::ast::is_var_const(ast, declaration)
+    {
+        declaration.initializer(ast)
+    } else {
+        Node::NIL
+    }
+}
+
+/// The union of the sorted sets `a` and `b`, sorted.
+fn union(a: &[usize], b: &[usize]) -> Vec<usize> {
+    let mut all: Vec<usize> = a.iter().chain(b).copied().collect();
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+/// The classes of both sorted sets `a` and `b`.
+fn intersection(a: &[usize], b: &[usize]) -> Vec<usize> {
+    a.iter()
+        .copied()
+        .filter(|class| b.binary_search(class).is_ok())
+        .collect()
+}
+
+/// How deep a condition's names are read through their constant
+/// initializers (the checker's `inlineLevel < 5`).
+const MAX_INLINED_CONDITIONS: usize = 5;
+
+/// The predicate calls the condition `node` may narrow a reference by as
+/// the checker's `narrowType` reads it, whichever way it is assumed
+/// ([`Narrowing`] decides how): through parentheses, `!`, `!` after an
+/// expression and `satisfies`, both operands of `&&`, `||` and an equality
+/// (a comparison with `true` or `false`), the right one of a comma and of
+/// an assignment, and a name of a `const` of no written type and an
+/// initializer (`const ok = isK(u)`, at most [`MAX_INLINED_CONDITIONS`]
+/// deep). Each node is visited once at each depth of names read through
+/// (an alias read by many conditions of an alias is searched once): at
+/// most [`MAX_INLINED_CONDITIONS`] and one times. Each visit is counted by
+/// `step`, which ends the search when it returns false.
+fn condition_calls(
+    ast: &Ast,
+    checker: &Checker<'_>,
+    node: Node,
+    step: &mut dyn FnMut() -> bool,
+) -> Vec<Node> {
+    let mut calls = Vec::new();
+    let mut pending = vec![(node, 0usize)];
+    let mut visited: FxHashSet<(Node, usize)> = FxHashSet::default();
+    while let Some((node, inlined)) = pending.pop() {
+        if node.is_nil() || !visited.insert((node, inlined)) {
+            continue;
+        }
+        if !step() {
+            break;
+        }
+        match node.kind(ast) {
+            SyntaxKind::ParenthesizedExpression
+            | SyntaxKind::NonNullExpression
+            | SyntaxKind::SatisfiesExpression => pending.push((node.expression(ast), inlined)),
+            SyntaxKind::PrefixUnaryExpression
+                if node.operator(ast) == SyntaxKind::ExclamationToken =>
+            {
+                pending.push((node.operand(ast), inlined));
+            }
+            SyntaxKind::BinaryExpression => match node.operator_token(ast).kind(ast) {
+                SyntaxKind::AmpersandAmpersandToken | SyntaxKind::BarBarToken => {
+                    pending.push((node.right(ast), inlined));
+                    pending.push((node.left(ast), inlined));
+                }
+                SyntaxKind::CommaToken
+                | SyntaxKind::EqualsToken
+                | SyntaxKind::BarBarEqualsToken
+                | SyntaxKind::AmpersandAmpersandEqualsToken
+                | SyntaxKind::QuestionQuestionEqualsToken => {
+                    pending.push((node.right(ast), inlined));
+                }
+                SyntaxKind::EqualsEqualsToken
+                | SyntaxKind::EqualsEqualsEqualsToken
+                | SyntaxKind::ExclamationEqualsToken
+                | SyntaxKind::ExclamationEqualsEqualsToken => {
+                    pending.push((node.right(ast), inlined));
+                    pending.push((node.left(ast), inlined));
+                }
+                _ => {}
+            },
+            SyntaxKind::CallExpression => calls.push(node),
+            SyntaxKind::Identifier if inlined < MAX_INLINED_CONDITIONS => {
+                let initializer = inlined_initializer(ast, checker, node);
+                if !initializer.is_nil() {
+                    pending.push((initializer, inlined.saturating_add(1)));
+                }
+            }
+            _ => {}
+        }
+    }
+    calls
+}
+
+/// The binding elements of `pattern` (an unannotated declaration's name)
+/// and the nodes of the literal `value` (its initializer; in parentheses,
+/// under a `const` assertion or `satisfies`) whose types make each one's
+/// own, added to `links` (I-532): of an object pattern, an element the
+/// property of its key (each property of that name), a rest every property
+/// of no other element's key; of an array pattern, an element the
+/// literal's element at its index, a rest every element from it; and, of
+/// a nested pattern of no default, the same of the value at its key. A
+/// key written before a spread, an accessor or a computed name of no
+/// literal (any of which may write it), a rest beside one, an array
+/// element past a spread and a pattern's computed key of no literal link
+/// nothing: such an element stays of the whole declaration's, as at the
+/// base. A work list, linear in the patterns and the literals.
+fn pattern_links(ast: &Ast, pattern: Node, value: Node, links: &mut Vec<(Vec<Node>, Vec<Node>)>) {
+    let mut pending = vec![(pattern, value)];
+    while let Some((pattern, value)) = pending.pop() {
+        if pattern.is_nil() || value.is_nil() {
+            continue;
+        }
+        let value = literal_value(ast, value);
+        match (pattern.kind(ast), value.kind(ast)) {
+            (SyntaxKind::ObjectBindingPattern, SyntaxKind::ObjectLiteralExpression) => {
+                // The properties of each key, past the last spread or key
+                // the walk cannot read before them (which may write it).
+                let mut keys: FxHashMap<String, Vec<Node>> = FxHashMap::default();
+                let mut order: Vec<Node> = Vec::new();
+                let mut spread = false;
+                for property in value.properties(ast).iter() {
+                    let key = match property.kind(ast) {
+                        SyntaxKind::PropertyAssignment
+                        | SyntaxKind::ShorthandPropertyAssignment
+                        | SyntaxKind::MethodDeclaration => static_key(ast, property.name(ast)),
+                        _ => None,
+                    };
+                    match key {
+                        Some(key) => {
+                            keys.entry(key).or_default().push(property);
+                            order.push(property);
+                        }
+                        // (An accessor's key is linked to nothing.)
+                        None if matches!(
+                            property.kind(ast),
+                            SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
+                        ) && static_key(ast, property.name(ast)).is_some() =>
+                        {
+                            if let Some(key) = static_key(ast, property.name(ast)) {
+                                keys.remove(&key);
+                            }
+                            spread = true;
+                        }
+                        None => {
+                            keys.clear();
+                            spread = true;
+                        }
+                    }
+                }
+                let elements: Vec<Node> = pattern.elements(ast).iter().collect();
+                let named: Option<FxHashSet<String>> = elements
+                    .iter()
+                    .filter(|element| element.dot_dot_dot_token(ast).is_nil())
+                    .map(|element| element_key(ast, *element))
+                    .collect();
+                let Some(named) = named else {
+                    continue;
+                };
+                // (The elements of each key share one link of its
+                // properties, and the rests one of the properties no other
+                // element names: more than one is an error, TS2462, each of
+                // those properties.)
+                let mut of_key: FxHashMap<String, usize> = FxHashMap::default();
+                let mut rests: Option<usize> = None;
+                for element in elements {
+                    if element.kind(ast) != SyntaxKind::BindingElement {
+                        continue;
+                    }
+                    if !element.dot_dot_dot_token(ast).is_nil() {
+                        if spread {
+                            continue;
+                        }
+                        match rests.and_then(|link| links.get_mut(link)) {
+                            Some((linked, _)) => linked.push(element),
+                            None => {
+                                let rest: Vec<Node> = order
+                                    .iter()
+                                    .copied()
+                                    .filter(|property| {
+                                        static_key(ast, property.name(ast))
+                                            .is_none_or(|key| !named.contains(&key))
+                                    })
+                                    .collect();
+                                rests = Some(links.len());
+                                links.push((vec![element], rest));
+                            }
+                        }
+                        continue;
+                    }
+                    let Some((key, sources)) = element_key(ast, element)
+                        .and_then(|key| keys.get(&key).map(|sources| (key, sources)))
+                    else {
+                        continue;
+                    };
+                    match of_key.get(&key).and_then(|link| links.get_mut(*link)) {
+                        Some((linked, _)) => linked.push(element),
+                        None => {
+                            of_key.insert(key, links.len());
+                            links.push((vec![element], sources.clone()));
+                        }
+                    }
+                    if let ([source], true) =
+                        (sources.as_slice(), element.initializer(ast).is_nil())
+                        && source.kind(ast) == SyntaxKind::PropertyAssignment
+                    {
+                        pending.push((element.name(ast), source.initializer(ast)));
+                    }
+                }
+            }
+            (SyntaxKind::ArrayBindingPattern, SyntaxKind::ArrayLiteralExpression) => {
+                let values: Vec<Node> = value.elements(ast).iter().collect();
+                // (Past a spread an index names no element of the literal.)
+                let spread = values
+                    .iter()
+                    .position(|value| value.kind(ast) == SyntaxKind::SpreadElement)
+                    .unwrap_or(values.len());
+                // (The rests share one link of the elements from the first
+                // of them: more than one is an error, TS2462, and a later
+                // one is linked to the elements before it too, which marks
+                // no less.)
+                let mut rests: Option<usize> = None;
+                for (index, element) in pattern.elements(ast).iter().enumerate() {
+                    if element.kind(ast) != SyntaxKind::BindingElement || element.name(ast).is_nil()
+                    {
+                        continue;
+                    }
+                    if !element.dot_dot_dot_token(ast).is_nil() {
+                        if index <= spread {
+                            match rests.and_then(|link| links.get_mut(link)) {
+                                Some((linked, _)) => linked.push(element),
+                                None => {
+                                    let rest = values.get(index..).unwrap_or_default().to_vec();
+                                    rests = Some(links.len());
+                                    links.push((vec![element], rest));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if index >= spread {
+                        continue;
+                    }
+                    let Some(source) = values.get(index).copied() else {
+                        continue;
+                    };
+                    links.push((vec![element], vec![source]));
+                    if element.initializer(ast).is_nil() {
+                        pending.push((element.name(ast), source));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The literal a value is, out of parentheses, `const` assertions and
+/// `satisfies` (whose types are their operand's).
+fn literal_value(ast: &Ast, mut value: Node) -> Node {
+    loop {
+        value = skip_parentheses(ast, value);
+        let operand = match value.kind(ast) {
+            SyntaxKind::SatisfiesExpression => value.expression(ast),
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+                if is_const_assertion(ast, value) =>
+            {
+                value.expression(ast)
+            }
+            _ => return value,
+        };
+        value = operand;
+    }
+}
+
+/// The key a property name writes of itself (an identifier's, a private
+/// name's, a string's or a number's text, of a computed one of a string or
+/// a number too), `None` of any other computed one.
+fn static_key(ast: &Ast, name: Node) -> Option<String> {
+    let name = if !name.is_nil() && name.kind(ast) == SyntaxKind::ComputedPropertyName {
+        let written = skip_parentheses(ast, name.expression(ast));
+        if !matches!(
+            written.kind(ast),
+            SyntaxKind::StringLiteral | SyntaxKind::NumericLiteral
+        ) {
+            return None;
+        }
+        written
+    } else {
+        name
+    };
+    (!name.is_nil()
+        && matches!(
+            name.kind(ast),
+            SyntaxKind::Identifier
+                | SyntaxKind::PrivateIdentifier
+                | SyntaxKind::StringLiteral
+                | SyntaxKind::NumericLiteral
+        ))
+    .then(|| name.text(ast).to_string())
+}
+
+/// The key an object pattern's element `element` reads: its property name
+/// where it writes one (`a: x`), else its name (`a`); `None` of a computed
+/// one.
+fn element_key(ast: &Ast, element: Node) -> Option<String> {
+    let property = element.property_name(ast);
+    if property.is_nil() {
+        static_key(ast, element.name(ast))
+    } else {
+        static_key(ast, property)
+    }
+}
+
+/// Of a call `node` of an immediately invoked closure, the arguments that
+/// decide its parameters of no written type, which TypeScript types by
+/// them (`getContextuallyTypedParameterType`), in groups of the arguments
+/// and the parameters they decide. The arguments are the checker's
+/// effective ones (`getEffectiveCallArguments`): an array literal spread
+/// into the call is a tuple, one argument per element. A parameter is
+/// decided by the argument at its index, a rest parameter by every one from
+/// it. Past a spread of any other value (which may be a tuple of any
+/// length), an index names no one argument: the parameters there are
+/// decided together by every argument from it. Each argument node is of
+/// one group at most; linear in the arguments and the parameters.
+fn invoked_parameters(ast: &Ast, node: Node) -> Vec<(Vec<Node>, Vec<Node>)> {
+    if node.kind(ast) != SyntaxKind::CallExpression {
+        return Vec::new();
+    }
+    let function = skip_parentheses(ast, node.expression(ast));
+    if !matches!(
+        function.kind(ast),
+        SyntaxKind::FunctionExpression | SyntaxKind::ArrowFunction
+    ) {
+        return Vec::new();
+    }
+    // (TypeScript types the parameters by the arguments whether the call
+    // resolves or not: an argument too many decides nothing.) The effective
+    // arguments, each its node, up to the first spread of no
+    // array literal of no spread (`uncertain`), and every node from it.
+    let mut positions: Vec<Node> = Vec::new();
+    let mut uncertain: Option<usize> = None;
+    for argument in node.arguments(ast).iter() {
+        if uncertain.is_none() && argument.kind(ast) == SyntaxKind::SpreadElement {
+            let spread = skip_parentheses(ast, argument.expression(ast));
+            if spread.kind(ast) == SyntaxKind::ArrayLiteralExpression
+                && spread
+                    .elements(ast)
+                    .iter()
+                    .all(|element| element.kind(ast) != SyntaxKind::SpreadElement)
+            {
+                positions.extend(spread.elements(ast).iter());
+                continue;
+            }
+            uncertain = Some(positions.len());
+        }
+        positions.push(argument);
+    }
+    let uncertain = uncertain.unwrap_or(positions.len());
+    let mut decided: Vec<(Vec<Node>, Vec<Node>)> = Vec::new();
+    let mut tail: Vec<Node> = Vec::new();
+    for (index, parameter) in function.parameters(ast).iter().enumerate() {
+        if !parameter.type_(ast).is_nil() {
+            continue;
+        }
+        if index >= uncertain {
+            tail.push(parameter);
+        } else if !parameter.dot_dot_dot_token(ast).is_nil() {
+            let rest = positions.get(index..).unwrap_or_default().to_vec();
+            decided.push((rest, vec![parameter]));
+        } else if let Some(argument) = positions.get(index) {
+            decided.push((vec![*argument], vec![parameter]));
+        }
+    }
+    let from_uncertain = positions.get(uncertain..).unwrap_or_default();
+    if !tail.is_empty() && !from_uncertain.is_empty() {
+        decided.push((from_uncertain.to_vec(), tail));
+    }
+    decided
+}
+
+/// The declaration of the member a qualified name in a type query reads
+/// (`typeof this.x`, `typeof o.p`), as the check resolved it (the link
+/// `checkPropertyAccessExpressionOrQualifiedName` keeps): its type is the
+/// query's.
+fn queried_member(ast: &Ast, checker: &Checker<'_>, node: Node) -> Option<Node> {
+    if node.kind(ast) != SyntaxKind::QualifiedName {
+        return None;
+    }
+    let mut around = node.parent(ast);
+    while !around.is_nil() && around.kind(ast) == SyntaxKind::QualifiedName {
+        around = around.parent(ast);
+    }
+    if around.is_nil() || around.kind(ast) != SyntaxKind::TypeQuery {
+        return None;
+    }
+    let symbol = checker.symbol_node_links.try_get(node)?.resolved_symbol;
+    if symbol.is_nil() {
+        return None;
+    }
+    let declaration = value_declaration(checker, symbol);
+    (!declaration.is_nil()).then_some(declaration)
 }
 
 /// The nodes whose types are the declaration `node`'s own, asked where no
@@ -2141,7 +3474,7 @@ fn add_decided(
 
 /// Whether the checker's type `ty` of a value is `any` or its error type:
 /// one an error may have made.
-fn is_made_by_error(checker: &Checker<'_>, ty: TypeId) -> bool {
+pub(crate) fn is_made_by_error(checker: &Checker<'_>, ty: TypeId) -> bool {
     checker.is_error_type(ty) || checker.ty(ty).flags.intersects(TypeFlags::ANY)
 }
 
@@ -2373,6 +3706,171 @@ fn returns_type_variables(checker: &mut Checker<'_>, node: Node) -> bool {
     checker.could_contain_type_variables(returned)
 }
 
+/// The arguments of the inferring call `node` ([`infers_type_arguments`],
+/// [`returns_type_variables`]) that make its type (I-532): those whose
+/// parameters' written types name a type parameter that the written return
+/// type of the signature's declaration names, of which the inferred type
+/// arguments are; an argument of a parameter of a type of its own (`y:
+/// symbol[]` of a `k<T>(x: T, y: symbol[]): T`) makes nothing of it, nor
+/// one of no parameter, nor one of a type parameter inferred `any` (of the
+/// error, which swallows the other candidates: `s` of `Array.of(f(1), s)`)
+/// whose own type holds no `any`. Where
+/// the declaration writes no return type (or names none in it) or a
+/// parameter no type, and from a spread argument on, each argument is one.
+fn type_argument_parts(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    names: &mut FxHashMap<SignatureId, Option<TargetNames>>,
+    node: Node,
+) -> Vec<Node> {
+    let arguments: Vec<Node> = node.arguments(ast).iter().collect();
+    let Some(signature) = checker
+        .typed_facts()
+        .expression(node)
+        .and_then(|facts| facts.signature)
+    else {
+        return arguments;
+    };
+    let target = checker.sig(signature).target;
+    if target.is_nil() {
+        return arguments;
+    }
+    // (Each declaration's type nodes are walked once, at its first call.)
+    let Some(target_names) = names
+        .entry(target)
+        .or_insert_with(|| TargetNames::of(ast, checker, target))
+        .as_ref()
+    else {
+        return arguments;
+    };
+    // (Each with whether it was inferred `any`, the error's, which swallows
+    // every other candidate: an argument of its parameter makes nothing of
+    // it but where its own type holds the `any`. Asked once per call, of
+    // the type parameters an argument's parameter names.)
+    let mapper = checker.sig(signature).mapper;
+    let mut swallowed: FxHashMap<usize, bool> = FxHashMap::default();
+    // (Of each parameter met: whether it names a type parameter not
+    // swallowed, and whether it names any.)
+    let mut of_parameter: FxHashMap<usize, (bool, bool)> = FxHashMap::default();
+    let mut parts = Vec::new();
+    for (index, argument) in arguments.iter().copied().enumerate() {
+        if argument.kind(ast) == SyntaxKind::SpreadElement {
+            parts.extend(arguments.iter().skip(index).copied());
+            break;
+        }
+        let parameter = match target_names.rest {
+            Some(rest) if index >= rest => rest,
+            _ if index < target_names.parameters.len() => index,
+            _ => continue,
+        };
+        let Some(named) = target_names.parameters.get(parameter) else {
+            continue;
+        };
+        let Some(named) = named else {
+            // (A parameter of no written type.)
+            parts.push(argument);
+            continue;
+        };
+        let (unswallowed, any) = *of_parameter.entry(parameter).or_insert_with(|| {
+            let unswallowed = named.iter().any(|named| {
+                !*swallowed.entry(*named).or_insert_with(|| {
+                    !mapper.is_nil()
+                        && target_names.named.get(*named).is_some_and(|parameter| {
+                            let inferred = checker.instantiate_type(*parameter, mapper);
+                            is_made_by_error(checker, inferred)
+                        })
+                })
+            });
+            (unswallowed, !named.is_empty())
+        });
+        let makes = unswallowed
+            || any
+                && checker
+                    .typed_facts()
+                    .expression(argument)
+                    .map(|facts| facts.ty)
+                    .is_none_or(|ty| holds_any(checker, ty) != Some(false));
+        if makes {
+            parts.push(argument);
+        }
+    }
+    parts
+}
+
+/// What [`type_argument_parts`] reads of a call's target signature, once
+/// per signature: the type parameters its declaration's written return
+/// type names, and of each parameter the ones its written type names.
+struct TargetNames {
+    /// The type parameters the written return type names (none: a
+    /// signature [`type_argument_parts`] takes every argument of).
+    named: Vec<TypeId>,
+    /// The index of a rest parameter, the last.
+    rest: Option<usize>,
+    /// Of each parameter, the indices of [`Self::named`] its written type
+    /// names (`None`: no written type).
+    parameters: Vec<Option<Vec<usize>>>,
+}
+
+impl TargetNames {
+    /// `None` where the target has no declaration, written return type or
+    /// type parameter named there.
+    fn of(ast: &Ast, checker: &mut Checker<'_>, target: SignatureId) -> Option<Self> {
+        let declaration = checker.sig(target).declaration;
+        if declaration.is_nil() {
+            return None;
+        }
+        let returned = declaration.type_(ast);
+        if returned.is_nil() {
+            return None;
+        }
+        let type_parameters = checker.sig(target).type_parameters.clone();
+        let named: Vec<TypeId> = type_parameters
+            .into_iter()
+            .filter(|parameter| checker.is_type_parameter_possibly_referenced(*parameter, returned))
+            .collect();
+        if named.is_empty() {
+            return None;
+        }
+        let symbols = checker.sig(target).parameters.clone();
+        let declarations: Vec<Node> = symbols
+            .iter()
+            .map(|symbol| checker.sym(*symbol).value_declaration)
+            .collect();
+        let rest = declarations
+            .last()
+            .filter(|last| !last.is_nil() && !last.dot_dot_dot_token(ast).is_nil())
+            .map(|_| declarations.len().saturating_sub(1));
+        let parameters = declarations
+            .iter()
+            .map(|declaration| {
+                let written = if declaration.is_nil() {
+                    Node::NIL
+                } else {
+                    declaration.type_(ast)
+                };
+                if written.is_nil() {
+                    return None;
+                }
+                Some(
+                    named
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, parameter)| {
+                            checker.is_type_parameter_possibly_referenced(**parameter, written)
+                        })
+                        .map(|(index, _)| index)
+                        .collect(),
+                )
+            })
+            .collect();
+        Some(Self {
+            named,
+            rest,
+            parameters,
+        })
+    }
+}
+
 /// The alias declaration of the script that the type reference `node`
 /// names, as the check resolved it (the link `getTypeFromTypeReference`
 /// keeps: the walk resolves nothing).
@@ -2523,16 +4021,32 @@ struct Declarations {
     /// is of `h`'s type; a read of a type holding an `any` deeper,
     /// `() => any`, is I-494's).
     evolving: FxHashSet<Node>,
-    /// The tests of type predicates in conditions: a read of the name one
-    /// narrows in what it guards is of the type of the predicate, which an
-    /// error may have made (`isK(u)` of a `u is keyof Nope`, I-524).
+    /// The calls of type predicates: a read the checker narrowed by one is
+    /// of the type of the predicate, which an error may have made (`isK(u)`
+    /// of a `u is keyof Nope`, I-524, I-530).
     guards: Vec<Guard>,
+    /// The reads a guard narrows ([`Self::guard_reads`]), each by its
+    /// declaration and its index among the declaration's reads.
+    guarded: Vec<(Node, usize)>,
+    /// The sets of classes the guarded reads are guarded by
+    /// ([`Read::guards`]), each kept once for the reads at one flow node.
+    guard_sets: Vec<Vec<usize>>,
+    /// The groups ([`Self::link_groups`]) of binding elements of a pattern
+    /// each part of the pattern's value makes the type of ([`pattern_links`]),
+    /// by the part's index: an element so linked is no element of its
+    /// declaration's (`elements`).
+    keyed: FxHashMap<usize, Vec<usize>>,
+    /// The binding elements of each link, by its index: the elements of a
+    /// key, made by the same parts.
+    link_groups: Vec<Vec<usize>>,
 }
 
 /// A read of [`Declarations`]: its span, the declaration that holds it, if
 /// any, and whether the checker typed it `any` or with its error type.
 #[derive(Debug)]
 struct Read {
+    /// The read itself (a name, a member access).
+    node: Node,
     span: (u32, u32, u32),
     around: Option<usize>,
     /// The declaration (or part) whose type the read is a part of
@@ -2544,6 +4058,12 @@ struct Read {
     /// s`).
     flows: bool,
     made: ReadMade,
+    /// Whether the checker narrowed it (its type is not its declared one).
+    narrowed: bool,
+    /// The classes of the guards ([`Guard::class`]) that narrow it on every
+    /// path of the checker's walk of its flow ([`GuardWalk::group_guards`]),
+    /// by their index in [`Declarations::guard_sets`] (none: no class).
+    guards: Option<usize>,
 }
 
 /// Whether the checker typed a read [`Read`] `any` or with its error type
@@ -2667,16 +4187,191 @@ impl Declarations {
     fn note_read(
         &mut self,
         declaration: Node,
-        (span, around, part_of): ((u32, u32, u32), Option<usize>, Option<usize>),
-        (made, flows): (ReadMade, bool),
+        (node, span, around, part_of): (Node, (u32, u32, u32), Option<usize>, Option<usize>),
+        (made, flows, narrowed): (ReadMade, bool, bool),
     ) {
         self.reads.entry(declaration).or_default().push(Read {
+            node,
             span,
             around,
             part_of,
             flows,
             made,
+            narrowed,
+            guards: None,
         });
+    }
+
+    /// Adds to `work` the binding elements the part `index` makes the type
+    /// of ([`Self::keyed`]), each group once in a walk (`expanded`, of
+    /// [`Self::link_groups`]).
+    fn extend_linked(&self, index: usize, expanded: &mut [bool], work: &mut Vec<usize>) {
+        for group in self.keyed.get(&index).into_iter().flatten() {
+            if let Some(done) = expanded.get_mut(*group) {
+                if !*done {
+                    *done = true;
+                    work.extend(self.link_groups.get(*group).into_iter().flatten().copied());
+                }
+            }
+        }
+    }
+
+    /// Links each binding element of `links` ([`pattern_links`]) to the
+    /// parts of the value whose types make its own: marked or mixed, each
+    /// marks it; it is no element of its declaration's then, which an error
+    /// elsewhere in the value marks (I-532). An element some part of which
+    /// the walk met as none (a value of no part) is left as it was. The
+    /// elements of one link (of one key) are one group ([`Self::link_groups`])
+    /// that its parts point at: linear in the links.
+    fn link_patterns(&mut self, links: &[(Vec<Node>, Vec<Node>)]) {
+        if links.is_empty() {
+            return;
+        }
+        let by_node = self.by_node();
+        // (A part with a twin holds its reads there: each is the part's.)
+        let mut parts: FxHashMap<Node, Vec<usize>> = FxHashMap::default();
+        for (index, entry) in self.entries.iter().enumerate() {
+            if let EntryKind::Part { twin, .. } = entry.kind {
+                let of_node = parts.entry(entry.node).or_default();
+                of_node.push(index);
+                of_node.extend(twin);
+            }
+        }
+        let mut linked: FxHashSet<usize> = FxHashSet::default();
+        for (elements, sources) in links {
+            let elements: Vec<usize> = elements
+                .iter()
+                .filter_map(|element| by_node.get(element).copied())
+                .collect();
+            if elements.is_empty() {
+                continue;
+            }
+            let mut holders = Vec::new();
+            let found = sources.iter().all(|source| {
+                match (by_node.get(source), parts.get(source)) {
+                    (Some(declared), _) => holders.push(*declared),
+                    (None, Some(parted)) => holders.extend(parted.iter().copied()),
+                    (None, None) => return false,
+                }
+                true
+            });
+            if !found {
+                continue;
+            }
+            let group = self.link_groups.len();
+            holders.sort_unstable();
+            holders.dedup();
+            for holder in holders {
+                self.keyed.entry(holder).or_default().push(group);
+            }
+            linked.extend(elements.iter().copied());
+            self.link_groups.push(elements);
+        }
+        for elements in self.elements.values_mut() {
+            elements.retain(|element| !linked.contains(element));
+        }
+    }
+
+    /// Notes, of each read the checker narrowed of a declaration a guard
+    /// tests, the classes of the guards that narrow it on every path of the
+    /// checker's walk of its flow ([`GuardWalk::group_guards`], I-530). The
+    /// reads of one reference whose walks begin at one function share one
+    /// graph, each of a share ([`MAX_GROUP_FLOW_STEPS`]) of one budget
+    /// ([`MAX_FLOW_STEPS`]); past either a read is guarded by nothing (the
+    /// base's: its refusal beside the error).
+    fn guard_reads(
+        &mut self,
+        ast: &Ast,
+        checker: &mut Checker<'_>,
+        calls: &FxHashMap<Node, usize>,
+    ) {
+        if self.guards.is_empty() {
+            return;
+        }
+        // (The classes of the guards that test each declaration, sorted, in
+        // one pass over the guards.)
+        let mut tested: FxHashMap<Node, Vec<usize>> = FxHashMap::default();
+        for guard in &self.guards {
+            tested
+                .entry(guard.declaration)
+                .or_default()
+                .push(guard.class);
+        }
+        let mut declarations: Vec<(Node, Vec<usize>)> = tested.into_iter().collect();
+        // (In source order: the budget is spent the same way each time.)
+        declarations.sort_unstable_by_key(|(declaration, _)| (declaration.pos(ast), *declaration));
+        let mut walk = GuardWalk {
+            calls,
+            guards: &self.guards,
+            conditions: FxHashMap::default(),
+            steps: 0,
+            group_steps: 0,
+        };
+        let mut guarded = Vec::new();
+        let mut guard_sets = Vec::new();
+        'declarations: for (declaration, mut all) in declarations {
+            let Some(reads) = self.reads.get_mut(&declaration) else {
+                continue;
+            };
+            all.sort_unstable();
+            all.dedup();
+            walk.group_steps = 0;
+            // (Each group: a reference, the function its walks begin at and
+            // the reads of it; by that function and the reference's key,
+            // then by the reference.)
+            let Some(groups) = walk.group_reads(ast, checker, reads) else {
+                // (Past the declaration's share: its reads are guarded by
+                // nothing.)
+                if walk.spent() {
+                    break 'declarations;
+                }
+                continue;
+            };
+            for ReadGroup {
+                rep,
+                container,
+                members,
+                ..
+            } in groups
+            {
+                let starts: Vec<FlowNodeId> = members
+                    .iter()
+                    .filter_map(|index| reads.get(*index))
+                    .map(|read| read.node.flow_node(ast))
+                    .collect();
+                let Some((slots, sets)) =
+                    walk.group_guards(ast, checker, (rep, container, declaration), (&starts, &all))
+                else {
+                    // (Past this reference's share its reads are guarded by
+                    // nothing; the others go on until the whole is spent.)
+                    if walk.spent() {
+                        break 'declarations;
+                    }
+                    continue;
+                };
+                // (Each nonempty set kept once, its reads pointing at it.)
+                let ids: Vec<Option<usize>> = sets
+                    .into_iter()
+                    .map(|set| {
+                        (!set.is_empty()).then(|| {
+                            guard_sets.push(set);
+                            guard_sets.len().saturating_sub(1)
+                        })
+                    })
+                    .collect();
+                for (index, slot) in members.into_iter().zip(slots) {
+                    let id = ids.get(slot).copied().flatten();
+                    if let Some(read) = reads.get_mut(index) {
+                        if id.is_some() {
+                            guarded.push((declaration, index));
+                        }
+                        read.guards = id;
+                    }
+                }
+            }
+        }
+        self.guarded = guarded;
+        self.guard_sets = guard_sets;
     }
 
     /// Notes that `declarations` are of evolving variables.
@@ -2804,41 +4499,35 @@ impl Declarations {
             .collect()
     }
 
-    /// The reads of the names the guards `taken` (by their indices) narrow,
-    /// in what each guards ([`Self::guarded_reads`]).
+    /// The reads the guards `taken` (by their indices) narrow
+    /// ([`Self::guarded_reads`]).
     fn guarded_reads_of(&self, taken: &[bool]) -> Vec<&Read> {
-        let mut regions: FxHashMap<Node, Vec<(u32, u32, u32)>> = FxHashMap::default();
-        for (guard, _) in self.guards.iter().zip(taken).filter(|(_, taken)| **taken) {
-            regions
-                .entry(guard.declaration)
-                .or_default()
-                .push(guard.region);
-        }
-        let mut guarded = Vec::new();
-        for (declaration, mut places) in regions {
-            places.sort_unstable();
-            let mut merged: Vec<(u32, u32, u32)> = Vec::with_capacity(places.len());
-            for place in places {
-                match merged.last_mut() {
-                    Some(last) if last.0 == place.0 && place.1 <= last.2 => {
-                        last.2 = last.2.max(place.2);
-                    }
-                    _ => merged.push(place),
-                }
+        let mut classes: Vec<bool> = Vec::new();
+        for (guard, taken) in self.guards.iter().zip(taken) {
+            if classes.len() <= guard.class {
+                classes.resize(guard.class.saturating_add(1), false);
             }
-            for read in self.reads.get(&declaration).into_iter().flatten() {
-                let (file, start, end) = read.span;
-                let at = merged.partition_point(|place| (place.0, place.1) <= (file, start));
-                let inside = at
-                    .checked_sub(1)
-                    .and_then(|index| merged.get(index))
-                    .is_some_and(|place| place.0 == file && end <= place.2);
-                if inside {
-                    guarded.push(read);
-                }
+            if let Some(class) = classes.get_mut(guard.class) {
+                *class |= *taken;
             }
         }
-        guarded
+        // (Each set asked once, of the classes taken.)
+        let sets: Vec<bool> = self
+            .guard_sets
+            .iter()
+            .map(|set| {
+                set.iter()
+                    .any(|class| classes.get(*class).copied().unwrap_or(false))
+            })
+            .collect();
+        self.guarded
+            .iter()
+            .filter_map(|(declaration, index)| self.reads.get(declaration)?.get(*index))
+            .filter(|read| {
+                read.guards
+                    .is_some_and(|set| sets.get(set).copied().unwrap_or(false))
+            })
+            .collect()
     }
 
     /// [`Self::propagate`]'s walk of `work`, into `marks`.
@@ -2856,6 +4545,7 @@ impl Declarations {
             arguments,
             marked,
         } = marks;
+        let mut linked_groups = vec![false; self.link_groups.len()];
         while let Some(index) = work.pop() {
             let (Some(mark), Some(entry)) = (marked.get_mut(index), self.entries.get(index)) else {
                 continue;
@@ -2877,6 +4567,7 @@ impl Declarations {
                     .filter_map(|decided| by_node.get(decided).copied()),
             );
             work.extend(self.elements.get(&index).into_iter().flatten().copied());
+            self.extend_linked(index, &mut linked_groups, &mut work);
             // (An evolving variable's reads, of the type its assignments give
             // them, are of a type an error made where it holds the error's
             // `any`, or where an error in a type node decides it: of the
@@ -2900,9 +4591,9 @@ impl Declarations {
     }
 }
 
-/// A test of a type predicate in a condition ([`Declarations::guards`]):
-/// the read of the callee, the declaration of the name it tests, and the
-/// place where the name is narrowed (the branch the condition guards).
+/// A call of a type predicate ([`Declarations::guards`]): the read of the
+/// callee, the declaration of the reference it tests and that reference
+/// (the argument the predicate names).
 #[derive(Debug)]
 struct Guard {
     callee: (u32, u32, u32),
@@ -2910,7 +4601,18 @@ struct Guard {
     /// it writes one.
     written: Option<(u32, u32, u32)>,
     declaration: Node,
-    region: (u32, u32, u32),
+    argument: Node,
+    /// Whether the predicate asserts (`asserts u is K`): it narrows at its
+    /// call's flow node, a statement, and not in a condition, as a
+    /// predicate's narrows only there.
+    asserts: bool,
+    /// The guards of one predicate's declaration and written type are of
+    /// one class: a read is noted guarded by the class, and a class taken
+    /// where one of its guards is ([`Declarations::guarded_reads_of`]),
+    /// which keeps a graph's analyses and a read's guards linear in the
+    /// classes, not the calls (the reads of one predicate's name are of one
+    /// type).
+    class: usize,
 }
 
 /// What [`Declarations::propagate`] marks, each list of spans sorted.
@@ -2936,24 +4638,44 @@ fn any_within_outside(
     at_holes: bool,
 ) -> bool {
     let file = span.file.0;
+    let holes: Vec<(u32, u32)> = holes
+        .iter()
+        .filter(|hole| hole.file.0 == file)
+        .map(|hole| (hole.start, hole.end))
+        .collect();
+    any_within_outside_keys(sorted, (file, span.start, span.end), &holes, at_holes)
+}
+
+/// The hole of `holes` (sorted by start, none overlapping) that starts
+/// last at or before `start`: the only one that may hold what starts there.
+fn hole_at(holes: &[(u32, u32)], start: u32) -> Option<(u32, u32)> {
+    let index = holes.partition_point(|(hole_start, _)| *hole_start <= start);
+    index
+        .checked_sub(1)
+        .and_then(|before| holes.get(before))
+        .copied()
+}
+
+/// [`any_within_outside`] of the span `(file, start, end)`, with `holes`
+/// of that file (sorted by start, none overlapping).
+fn any_within_outside_keys(
+    sorted: &[(u32, u32, u32)],
+    (file, span_start, span_end): (u32, u32, u32),
+    holes: &[(u32, u32)],
+    at_holes: bool,
+) -> bool {
     let outside = |(_, start, end): &(u32, u32, u32)| {
-        let index = holes.partition_point(|hole| hole.start <= *start);
-        !index
-            .checked_sub(1)
-            .and_then(|before| holes.get(before))
-            .is_some_and(|hole| {
-                hole.file.0 == file
-                    && *end <= hole.end
-                    && !(at_holes && (hole.start, hole.end) == (*start, *end))
-            })
+        !hole_at(holes, *start).is_some_and(|(hole_start, hole_end)| {
+            *end <= hole_end && !(at_holes && (hole_start, hole_end) == (*start, *end))
+        })
     };
-    let from = sorted.partition_point(|key| *key < (file, span.start, 0));
+    let from = sorted.partition_point(|key| *key < (file, span_start, 0));
     sorted
         .get(from..)
         .into_iter()
         .flatten()
-        .take_while(|(key_file, start, _)| *key_file == file && *start <= span.end)
-        .any(|key| key.2 <= span.end && outside(key))
+        .take_while(|(key_file, start, _)| *key_file == file && *start <= span_end)
+        .any(|key| key.2 <= span_end && outside(key))
 }
 
 /// The first span of `sorted`, by start, that lies within `span` and not

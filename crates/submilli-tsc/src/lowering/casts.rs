@@ -68,8 +68,34 @@ impl Lowerer<'_, '_> {
         {
             return Err(stop);
         }
-        let (value, value_ty) = self.lower_expression(written)?;
+        let (value, value_ty) = match self.lower_expression(written) {
+            Err(Stop::Covered) => return Err(self.refuse_written_cast_type(node)),
+            lowered => lowered?,
+        };
         self.cast_value(node, written, value, value_ty)
+    }
+
+    /// The stop of the cast `node` whose operand an error covers: the cast
+    /// is of the type it writes whatever its operand is (but a `const`
+    /// assertion, of its operand's), which the fixed program lowers its
+    /// operand to and then refuses where it has no lowering (`f(1) as
+    /// any`, I-532): refused for it then, as the covering takes a cast's
+    /// type (`script`'s `covers_type_refusal`); else covered.
+    fn refuse_written_cast_type(&mut self, node: Node) -> Stop {
+        if super::covering::is_const_assertion(self.ast, node) {
+            return Stop::Covered;
+        }
+        let Some(ty) = self.expression_facts(node).map(|facts| facts.ty) else {
+            return Stop::Covered;
+        };
+        match self.lowers(ty) {
+            Ok(true) => Stop::Covered,
+            Ok(false) => self.refuse_type(node, ty),
+            Err(limit) => match self.span(node) {
+                Ok(span) => Stop::Failed(limit.into_failure(Some(span))),
+                Err(stop) => stop,
+            },
+        }
     }
 
     /// The cast `node` of `value`, of `value_ty`, the lowered read of its
@@ -355,12 +381,28 @@ impl Lowerer<'_, '_> {
         match node.kind(self.ast) {
             SyntaxKind::SatisfiesExpression => Some(node.expression(self.ast)),
             SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
-                if self.is_identity_cast(node) =>
+                if self.is_identity_cast(node) && !self.is_identity_by_error(node) =>
             {
                 Some(node.expression(self.ast))
             }
             _ => None,
         }
+    }
+
+    /// Whether the identity cast `node` is one only of the error's `any`: a
+    /// cast to `any` (not a `const` assertion) of an operand the checker
+    /// typed `any` or with its error type, in a program with errors. The
+    /// fixed program's operand is of a type of its own, and the cast to
+    /// `any` is refused for its `any` (I-532), as [`Self::lower_cast`] then
+    /// takes it.
+    fn is_identity_by_error(&self, node: Node) -> bool {
+        self.covering().has_errors()
+            && !super::covering::is_const_assertion(self.ast, node)
+            && self
+                .checker
+                .typed_facts()
+                .expression(skip_parentheses(self.ast, node.expression(self.ast)))
+                .is_some_and(|facts| super::covering::is_made_by_error(self.checker, facts.ty))
     }
 
     /// The operand of a cast callee `node` of a member access (`(C.m as

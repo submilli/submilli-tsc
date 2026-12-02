@@ -3485,7 +3485,8 @@ impl Lowerer<'_, '_> {
     /// such a part of a type (a parameter of a function type, a member of
     /// an object literal) or a read of one lies within it, outside its
     /// operands and arguments as [`is_covered`](Self::is_covered) takes
-    /// them. Its refusal stays once
+    /// them, nor in the body of a function inside it (whose statements are
+    /// no part of its type, I-541). Its refusal stays once
     /// the program's errors are fixed, and no error inside it covers it
     /// (I-524).
     fn is_mixed_within(&mut self, node: Node, span: Span) -> Result<bool, CompilerFailure> {
@@ -3531,6 +3532,21 @@ impl Lowerer<'_, '_> {
             return Ok(false);
         }
         let span = self.node_span(node)?;
+        // (A cast's type is the type it writes, whatever its operand is: it
+        // stays refused once an error in the operand is fixed, covered by an
+        // error in what it writes (or a read there of a type an error made,
+        // `as typeof v`) or at the cast but its conversion, I-524, I-532. A
+        // `const` assertion's type is its operand's.)
+        if self.is_cast(node)
+            && !super::covering::is_const_assertion(self.ast, node)
+            && self.expression_facts(node).map(|facts| facts.ty) == Some(t)
+        {
+            let written = self.node_span(node.type_(self.ast))?;
+            return Ok(self.covering.is_other_than_conversion_at(span)
+                || self.is_reported_at_wrapper(node)?
+                || self.covering.is_within(written)
+                || self.covering.is_tainted_within(written));
+        }
         // (A type that holds a part of its own refused for itself stays
         // refused once the errors are fixed: an error at it or at its
         // callee's wrapper alone covers it, I-524.)

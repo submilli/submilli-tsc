@@ -587,7 +587,7 @@ impl Lowerer<'_, '_> {
             SyntaxKind::MethodDeclaration if is_method_signature(ast, member) => {
                 if self.has_other_method_named(member, &name) {
                     let construct = format!("the overloads of `{name}` of the class `{class}`");
-                    return Err(self.refuse(member, &construct));
+                    return Err(self.refuse_syntax(member, &construct));
                 }
                 let symbol = self.checker.get_symbol_of_declaration(member);
                 let declared = self.checker.get_type_of_symbol(symbol);
@@ -859,6 +859,13 @@ impl Lowerer<'_, '_> {
         };
         if overloaded {
             let construct = format!("the overloads of `{name}` of the class `{class}`");
+            // (Beside another method of the name, the overloads are refused
+            // for their syntax, which no error inside a signature makes: a
+            // covered first one hides none, I-541. A lone signature's error,
+            // TS2391's missing body, covers it.)
+            if is_abstract || self.has_other_method_named(member, name) {
+                return Err(self.refuse_syntax(member, &construct));
+            }
             return Err(self.refuse(member, &construct));
         }
         let generics = self.type_parameters_of(member)?;
@@ -993,8 +1000,33 @@ impl Lowerer<'_, '_> {
     /// overload's signature.
     fn build_constructor(&mut self, class: &str, member: Node, members: &mut Members) -> Step<()> {
         let ast = self.ast;
-        if member.body(ast).is_nil() || members.constructor.is_some() {
+        // (A second body is the overloads' too where the first was stopped
+        // before it was built, as where it was: the fixed program builds
+        // the first, I-541.)
+        let second_body = !member.body(ast).is_nil()
+            && members.constructor.is_none()
+            && member
+                .parent(ast)
+                .members(ast)
+                .iter()
+                .take_while(|other| *other != member)
+                .any(|other| {
+                    other.kind(ast) == SyntaxKind::Constructor && !other.body(ast).is_nil()
+                });
+        if member.body(ast).is_nil() || members.constructor.is_some() || second_body {
             let construct = format!("the overloads of the constructor of the class `{class}`");
+            // (Beside another constructor, the overloads are refused for
+            // their syntax, as a method's are, which no error inside a
+            // signature makes: a covered first one hides none, I-541. A
+            // lone signature's error, TS2390's missing body, covers it.)
+            let overloaded = member
+                .parent(ast)
+                .members(ast)
+                .iter()
+                .any(|other| other != member && other.kind(ast) == SyntaxKind::Constructor);
+            if overloaded {
+                return Err(self.refuse_syntax(member, &construct));
+            }
             return Err(self.refuse(member, &construct));
         }
         let flags = member.modifier_flags(ast);

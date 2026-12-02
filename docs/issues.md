@@ -8095,6 +8095,19 @@ said:
   asked of each narrowed read, its predicate's call found through it, in
   one place.
 - Owner: INT-109 (D-618; split from INT-107, D-629).
+- Done by INT-109 (D-635 (8)): a read the checker narrowed is guarded by
+  a predicate where every path back of the checker's flow walk narrows it
+  to the predicate's type (`GuardWalk::group_guards`, a must-analysis over
+  one graph per reference and flow container): conditions by their
+  polarity (`!`, `&&`, `||`, a comma, an assignment, a comparison with a
+  boolean literal, `const` aliases of a constant reference), loops,
+  `else`, early returns, assertions at their calls, `switch (true)`
+  clauses, closures by the checker's flow container and member
+  references, up to an assignment. The forms it leaves (a union of a
+  predicate's way and another narrowing's, a `try`'s `finally` reduce
+  label) are I-543's. Tests: `lowering_covering_links.rs`'
+  `a_read_a_predicate_of_an_errors_type_narrows_is_the_errors` and the
+  tests after it.
 
 ## I-531 — A left-out function's shapes stay in the tree
 
@@ -8145,6 +8158,11 @@ said:
   outside a top-level function (a closure's, a nested function's, an
   object literal's method's); the other forms are INT-109's. Tests:
   `lowering_covered_and_rooted_stops.rs`.
+- Done by INT-109 (D-635 (1) to (7)) for the other forms: binding
+  elements by key and index, `const` assertions, called closures, an
+  immediately invoked closure's parameters, an inferring call's arguments,
+  a cast's written type, a directive's hidden error type; the forms left
+  are I-543's. Tests: `lowering_covering_links.rs`.
 
 ## I-533 — A callback's parameter of a derived `any` refused beside the error
 
@@ -8403,6 +8421,11 @@ said:
   syntax refusal (the overloads) told from its covered parts; `typeof
   this.x` linked to the parameter property's type.
 - Owner: INT-109 (the covering walk's links, D-632).
+- Done by INT-109 (D-635 (9) to (11)): a function's body inside a refused
+  construct is a hole of it; a class's overloads are refused for their
+  syntax; a type query's member is a read of its declaration. Tests:
+  `lowering_covering_links.rs`' `a_body_inside_a_refused_construct_is_its_own`,
+  `overloads_are_refused_for_their_syntax`, `a_type_querys_member_is_read`.
 
 ## I-542 — A read of a declaration refused for a rooted member is silent
 
@@ -8423,3 +8446,148 @@ said:
   a function.
 - Owner: INT-108 (D-632).
 
+
+## I-543 — Covering forms INT-109 leaves
+
+- Programs (found by INT-109's probes and corpus sweep, 2026-12-02), each
+  with `const f = (x) => x;` (TS7006) and `S` for `(1 as unknown as
+  symbol)`, and its fixed form (`x: number`):
+  - an error type lowered as `Error` in a program with errors hides an
+    element's `any`: `const v = f(1);` then `// @ts-ignore` then `const w
+    = [v, nope2];` refuses `nope2` alone, the fixed program `[v, nope2]`
+    (`any[]`); so `const o = { a: 1 };` then `// @ts-ignore` then `const
+    y = [o.nope, 1];` (or `{ k: o.nope }`) refuses `o.nope`, the fixed
+    program the composite;
+  - reads in a declared call's arguments mark the declaration: `function
+    k(x: any): symbol { return S; } const v = k(f(1)); const o = { v };`
+    hides `{ v }` (the fixed program refuses it);
+  - a member access on a cast to `any` of the error's operand: `const v =
+    (f(1) as any).x;` refuses nothing, the fixed program `(f(1) as any).x`;
+  - an array spread before the index a pattern element reads: `const [a,
+    b] = [...[S], f(1)]; const o = { a };` refuses `[S]`, the fixed
+    program the literal and `{ a }`;
+  - a key overwritten by a later spread of the error's part: `const w = {
+    a: S, ...{ a: f(1) } };` refuses the literal for `{ a: any; }`, the
+    fixed program `1 as unknown as symbol` (the base's);
+  - from INT-109's first review round (the reviewer's probes, each held
+    to the base and the fixed program; the base's unless named):
+    - a read narrowed by the predicate on one way of a test only (`if
+      (typeof u === 'string' || isK(u)) { const o = [u]; }`, `u:
+      unknown`, of an `isK(u): u is keyof Nope`) keeps its refusal `[u]`,
+      the fixed program none (the must-analysis of D-635 (8) takes no
+      union of a predicate's way and another narrowing's; INT-109's own);
+    - a predicate's call whose callee's type the error writes hides its
+      argument: `if (typeof u === 'symbol') { isK(u); }` refuses nothing,
+      the fixed program `u`;
+    - a generic call's argument of a parameter of a type of its own beside
+      the error's argument: `function k<T>(x: T, y: symbol[]): T { return
+      x; } const v = k(f(1), [S]); const o = { v };` refuses `{ v }` too,
+      and `[k(S, f(1))]` of a `k<T>(y: symbol, x: T): T` the array;
+    - composites of a hidden root under a directive refuse the root, the
+      fixed program the composite: `[...nope2]`, `[nope2]`, `{ k: nope2
+      }`, `() => nope2`, `[o.nope]`, and `for (const z of nope2) {}`
+      (the fixed program refuses `z` too);
+    - a binding element's default (`const [a = S] = …` refuses `S`, the
+      fixed program `a = S` and `{ a }`), a key before a spread (`{ a: S,
+      ...{ b: f(1) } }`, the fixed program `{ a }` too), `for…of` and
+      object patterns over an array literal, destructuring assignments
+      and an element of a `const` tuple, each one refusal short of the
+      fixed program's;
+    - a closure called two deep (`(() => () => [f(1), S])()()`, the fixed
+      program `{ v }` too);
+    - a cast's operand literal (`[f(1), S] as unknown[]`) and a spread of
+      a cast to `any` (`[...(f(1) as any)]` refuses `f(1) as any`, the
+      fixed program the array);
+    - `let w: typeof q.b;` of a `const q = { a: f(1), b: S }` then `[w!]`
+      refuses `typeof q.b` (INT-109's) but not `[w!]`;
+  - from INT-109's second review round:
+    - a narrowing through a `try`'s `finally` (`try { if (!isK(u)) {
+      throw 1; } } finally {} const o = [u];`) keeps the refusal `[u]`,
+      the fixed program none: the checker's walk reads the `finally`'s
+      reduce label (`REDUCE_LABEL`) by the way it came, which one graph
+      per reference does not keep (it takes every antecedent: no hiding);
+    - a generic method of a class's type parameter in its return type
+      (`class B<T> { m<U>(x: U, y: T[]): T[] { return y; } } const v = new
+      B<symbol>().m(f(1), [S]); const o = { v };`) refuses `new
+      B<symbol>()` alone, the fixed program `{ v }` too;
+    - a spread argument of a literal into a generic rest (`function
+      id<T>(...xs: T[]): T[] { return xs; } const v = id(...[f(1), S]);`)
+      refuses `S`, the fixed program the literal.
+  - from INT-109's third review round:
+    - an element access under a directive whose receiver's type holds the
+      error in a part the access does not read refuses the key, the fixed
+      program the access (the base nothing): `const o: { k: Nope } = …;`
+      then `// @ts-ignore` then `const w = [o[nope2]];`, `m[nope2]` of a
+      `Map<string, Nope>`, `a[nope2].x` of an `a: Nope[]` (INT-109's
+      receiver test counts any error the receiver's type holds; the fix:
+      whether the element the receiver gives for the key holds it);
+    - two predicates of two classes joined (`if (isK(u) && isS(u)) {
+      const o = [u]; }`, an `isS(u): u is symbol`) keep the refusal `[u]`
+      (`symbol[]`), the fixed program none (the base's);
+    - a predicate called as a member (`const r = { f: isK }; if (r.f(u) ===
+      true) { const o = [u]; }`) keeps the refusal `[u]`, the fixed program none
+      (the base's: a guard is of a call of a name).
+  - from INT-109's fourth behavior fix check (the base's; over-reports,
+    nothing hidden):
+    - an element access read of a literal key after a test of the
+      property access (`if (isK(o.a)) { const w = [o["a"]]; }`, `o["0"]`
+      after `isK(o[0])`) keeps its refusal, the fixed program none;
+    - `const g = () => { if (isK(u!)) { const w = [(u)]; } }` keeps the
+      refusal `[(u)]`, the fixed program none.
+- TypeScript: TS7006 alone; the fixed programs refuse what is named.
+- Fix: the error type of an element asked as its fixed type would be; a
+  call's arguments linked to its result only through type arguments or
+  the signature's parameters it returns; a cast's member access read of
+  its written type; array spreads of a literal expanded as the pattern
+  reads them; a literal's parts taken by the keys its type keeps.
+- Owner: INT-108 (D-636).
+
+## I-544 — The guard analysis's budget past large functions
+
+- Program (INT-109's third rust review, 2026-12-02): `function isK(u:
+  unknown): u is keyof Nope` and an `isJ` of the same type, then
+  `function g(w0: unknown, …, w999: unknown) { let z = 0;` and 8,000
+  statements `z = 1;`, then for each parameter `if (isK(wI)) { const oI =
+  [wI]; } else if (isJ(wI)) { const pI = [wI]; }` (about 157 KB): 1,624
+  refusals of `[wI]`, the fixed program (`keyof { a: 1 }`) none; 500
+  parameters past 16,000 statements 798, 200 past 40,000 318; a stray
+  `isJ(wI);` before a lone `if (isK(wI))` the same (300 past 30,000: 208).
+- And (INT-109's fourth rust review): one statement `const ok = isP0(u)
+  && … && isP899(u);` of about 900 predicates of a `u is keyof Nope`
+  (67 KB), then `if (ok) { const o = [u]; }`, refuses `[u]`, the fixed
+  program nothing (800 predicates: guarded): each call's argument is a
+  narrowed read of the reference, and no node narrows by all the classes,
+  so the pass is charged about the classes squared and the share is
+  spent.
+- Cause: the graph of `GuardWalk::group_guards` stops at a node that
+  narrows by every class testing the declaration (D-635 (8)); with two
+  classes no node does, so each reference's graph runs back over the
+  prefix to the function's start, and the references together spend
+  `MAX_FLOW_STEPS`. Past it a read is guarded by nothing: its refusal
+  beside the error (the base's; nothing hidden, the process bounded).
+- TypeScript: the reads are narrowed; the fixed program refuses nothing.
+- Fix: a cutoff per class (a node a class narrows at ends that class's
+  way back), or the straight-line runs of no node of the reference's
+  skipped, so that the graph is of the reference's own flow.
+- Owner: HRD-005 (the lowering's work against real programs).
+
+## I-545 — A pattern of many object rests takes memory beyond the source
+
+- Program (INT-109's fourth rust review, 2026-12-02): `const { ...r0, …,
+  ...r199 } = { a0: 1, …, a199: 1 };` (3.4 KB, TS2462 at each rest but
+  the last): 0.65 s and 2.5 GB RSS; 400 rests past 6.9 GB (stopped by a
+  watchdog), 2,000 about 30 GB. The same of a named value (`const o =
+  {…}; const { ...r0, … } = o;`), so not INT-109's `pattern_links`. The
+  time is in dropping the `TypedAst`'s `BTreeMap<String, ObjectField>`:
+  each rest's type written out at its use (D-204's class). Not checked at
+  the base; INT-109 does not touch the rest's lowering. The array form
+  too (INT-109's fifth rust fix check): `const [...r0, …, ...r2999] =
+  [f(1), …];` (TS2462) takes 7.05 s and 1.26 GB, and with `f` typed (no
+  error, the covering walk not run) past 4.8 GB (stopped by a watchdog);
+  over a named value (`= v`) 0.04 s.
+- TypeScript: TS2462 at each rest but the last.
+- Hazard: a probe of it exhausts the machine's memory (cap it with a
+  watchdog).
+- Fix: the lowering's types shared, not written out at each use (HRD-002's
+  work and memory budget).
+- Owner: HRD-002 (D-204).

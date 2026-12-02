@@ -570,6 +570,12 @@ impl Lowerer<'_, '_> {
             None => self.lower_closure_own_type(at, own_id)?,
         };
         let ty = own_rest_type(&params, ty);
+        let invoked = crate::ast::get_immediately_invoked_function_expression(ast, node);
+        let ty = if !invoked.is_nil() && self.spreads_fixed_tuples(invoked) {
+            invoked_closure_type(&params, ty)
+        } else {
+            ty
+        };
         Ok(ClosureHeader {
             params,
             ret,
@@ -578,6 +584,31 @@ impl Lowerer<'_, '_> {
             past: None,
             stopped: Vec::new(),
         })
+    }
+
+    /// Whether every spread argument of the call `call` is of a tuple type
+    /// of fixed length (a spread array literal's, `...[1, 2]`): its
+    /// elements are the arguments the closure's one call passes. One of a
+    /// tuple of a rest element is refused at the spread, as before.
+    fn spreads_fixed_tuples(&mut self, call: Node) -> bool {
+        let ast = self.ast;
+        call.arguments(ast)
+            .iter()
+            .filter(|argument| argument.kind(ast) == SyntaxKind::SpreadElement)
+            .all(|spread| {
+                let Some(ty) = self
+                    .expression_facts(spread.expression(ast))
+                    .map(|facts| facts.ty)
+                else {
+                    return false;
+                };
+                self.checker.is_tuple_type(ty)
+                    && !self
+                        .checker
+                        .target_tuple_type(ty)
+                        .combined_flags
+                        .intersects(crate::prelude::ElementFlags::VARIABLE)
+            })
     }
 
     /// The checker's type of the function `node`: its symbol's, which is
@@ -1739,6 +1770,45 @@ impl Lowerer<'_, '_> {
             span,
         )
         .map(Some)
+    }
+}
+
+/// The type of the immediately invoked closure of the parameters `params`
+/// and the checker's type `own`: of their slots, a call leaving out the
+/// omittable ones their forms count (a closure of a rest parameter keeps
+/// its own, [`own_rest_type`]). The checker counts the arguments where it
+/// makes the closure's signature before a spread array literal is typed a
+/// tuple of its elements, and types the parameters after
+/// (`((y, z) => z)(...[1, 2])` is of `(y: number, z?: number | undefined)`
+/// with a `z` of `number`): the closure's one call passes every argument
+/// its parameters' types count, so the parameters' own type is its.
+fn invoked_closure_type(params: &[super::parameters::Parameter], own: Type) -> Type {
+    if params
+        .iter()
+        .any(|param| param.form == super::parameters::Form::Rest)
+    {
+        return own;
+    }
+    match own {
+        Type::Function {
+            generics,
+            ret,
+            predicate,
+            has_rest,
+            ..
+        } => {
+            let forms: Vec<super::parameters::Form> =
+                params.iter().map(|param| param.form).collect();
+            Type::Function {
+                generics,
+                params: params.iter().map(|param| param.slot.clone()).collect(),
+                optional: super::parameters::omittable_count(&forms),
+                ret,
+                predicate,
+                has_rest,
+            }
+        }
+        other => other,
     }
 }
 

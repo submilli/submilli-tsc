@@ -850,12 +850,14 @@ impl Lowerer<'_, '_> {
     /// The refusal of the expression `node` that the checker typed with its
     /// error type for no error reported (`covering`'s expressions of no
     /// root: an object rest target's read, `({ ...v } = o)`, which
-    /// `getAssignedType` has no case for, or a member of one; one on a line
-    /// a suppression directive covers), in a program with errors:
-    /// TypeScript's `any`, refused as in a program of none (row
-    /// `any-ban`), where the error type is otherwise the contract's `Error`
-    /// (I-524). A name not found is refused as a reference, as in a program
-    /// of none. `None` for any other node.
+    /// `getAssignedType` has no case for, or a member of one), in a program
+    /// with errors: TypeScript's `any`, refused as in a program of none
+    /// (row `any-ban`), where the error type is otherwise the contract's
+    /// `Error` (I-524). A name not found, and an expression on a line a
+    /// suppression directive covers (`covering`'s hidden ones) of an
+    /// operand of the error type, are lowered as in a program of none,
+    /// where what is under them is refused (a name not found as a
+    /// reference, I-532). `None` for any other node.
     fn refuse_silent_error_read(&mut self, node: Node) -> Step<Option<Stop>> {
         if !self.covering().has_errors() || !self.is_error_typed(node) {
             return Ok(None);
@@ -865,11 +867,51 @@ impl Lowerer<'_, '_> {
                 .expression_facts(node)
                 .and_then(|facts| facts.symbol)
                 .is_some_and(|symbol| symbol == self.checker.unknown_symbol);
-        if unknown || self.covering().is_recovered(self.span(node)?) {
+        // (One a suppression directive hides whose error type is of what is
+        // under it, `nope` of `v + nope` or of `nope()`, is lowered as a
+        // program of no error lowers it, what is under it refused as there,
+        // I-532; where the error is its own, `o.nope`, it is refused here,
+        // at the place that program refuses it.)
+        let span = self.span(node)?;
+        if unknown
+            || self.covering().is_recovered(span)
+            || (self.covering().is_hidden(span) && self.has_error_typed_operand(node))
+        {
             return Ok(None);
         }
         let any = self.checker.any_type;
         Ok(Some(self.refuse_type(node, any)))
+    }
+
+    /// Whether an expression directly under `node` (not a member access's
+    /// name, nor an element access's key where its receiver's type holds no
+    /// error: the access's error type is then the key's own, `o[nope]`
+    /// refused where a program of no error refuses it) is of the checker's
+    /// error type: the error type of `node` is then that operand's.
+    fn has_error_typed_operand(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        let name = match node.kind(ast) {
+            SyntaxKind::PropertyAccessExpression => node.name(ast),
+            SyntaxKind::ElementAccessExpression => {
+                let receiver = self
+                    .expression_facts(skip_parentheses(ast, node.expression(ast)))
+                    .map(|facts| facts.ty);
+                let erroneous = receiver
+                    .is_some_and(|ty| super::covering::holds_any(self.checker, ty) != Some(false));
+                if erroneous {
+                    Node::NIL
+                } else {
+                    node.argument_expression(ast)
+                }
+            }
+            _ => Node::NIL,
+        };
+        let mut found = false;
+        node.for_each_child(ast, |child| {
+            found = child != name && self.is_error_typed(skip_parentheses(ast, child));
+            found
+        });
+        found
     }
 
     /// Whether the checker typed `node` with its error type.

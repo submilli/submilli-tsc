@@ -531,10 +531,11 @@ fn an_aliases_own_error_makes_no_use_of_it_the_errors() {
 #[test]
 fn an_error_type_on_a_line_a_directive_covers_is_refused_as_any() {
     // A member, a call, a `new` of a name not found or of no member, whose
-    // error the directive hides: refused as in a program of no other error.
+    // error the directive hides: refused as in a program of no other error
+    // (the callee `nope` of `nope()`, I-532).
     for (line, at) in [
         ("const y = nope.foo;", "nope.foo"),
-        ("nope();", "nope()"),
+        ("nope();", "nope"),
         ("const y = new Nope();", "new Nope()"),
         (
             "const o = { a: 1 };\n// @ts-ignore\nconst y = o.nope;",
@@ -549,6 +550,12 @@ fn an_error_type_on_a_line_a_directive_covers_is_refused_as_any() {
         let source =
             format!("{directive}{line}\nconst f = (x) => x;\nfunction main(): void {{}}\n");
         let found = located(&source);
+        let fixed = located(&source.replace("(x) =>", "(x: number) =>"));
+        assert_eq!(
+            refused_at(&found),
+            refused_at(&fixed),
+            "{source}\n{found:#?}"
+        );
         assert!(
             refused_at(&found).contains(&at.to_string()),
             "{source}\n{found:#?}"
