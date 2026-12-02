@@ -1880,6 +1880,13 @@ impl Lowerer<'_, '_> {
         // A class's members, as the search of its statement left out finds
         // them (`class A<T, T>`, I-366).
         if declaration.kind(ast) == SyntaxKind::ClassDeclaration {
+            // (Not of one whose bodies are walked past its stop, which
+            // reports what the fixed program does there: this search refuses
+            // their locals, whose reads the walk would take for stops,
+            // INT-110.)
+            if self.classes_past_stop.contains_key(&declaration) {
+                return Ok(());
+            }
             return match self.report_unlowered_in_class_members(declaration) {
                 Ok(()) => Ok(()),
                 Err(Stop::Failed(failure)) => Err(failure),

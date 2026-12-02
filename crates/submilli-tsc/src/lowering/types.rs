@@ -705,7 +705,9 @@ impl Lowerer<'_, '_> {
     }
 
     /// The declared type of the class whose `this` type `t` is, where `t`
-    /// is the `this` type of a class of the script that was built.
+    /// is the `this` type of a class of the script that was built, or of
+    /// the class whose bodies the walk past its stop is in
+    /// (`classes`' `PastClass`).
     pub(super) fn class_of_this_type(&mut self, t: TypeId) -> Option<TypeId> {
         let data = self.checker.ty(t);
         let TypeData::TypeParameter(parameter) = &data.data else {
@@ -716,8 +718,15 @@ impl Lowerer<'_, '_> {
         }
         let symbol = data.symbol;
         let script_type = self.library.script()?.of_symbol(symbol)?;
+        // (In the bodies of a class refused for a covered or rooted member
+        // alone, walked past its stop, the class too, whose type then
+        // fails as its declaration: `classes`' `PastClass`, INT-110.)
+        let walked = self
+            .past_class
+            .as_ref()
+            .is_some_and(|past| past.declaration() == script_type.declaration);
         if script_type.kind() != super::declarations::DeclarationKind::Class
-            || script_type.is_refused()
+            || (script_type.is_refused() && !walked)
         {
             return None;
         }

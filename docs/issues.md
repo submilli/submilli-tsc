@@ -8083,6 +8083,12 @@ said:
   build asks its other members, a method its other parameters and its
   result. Left: a class method's body (the class refused), INT-110.
   Tests: `lowering_covered_and_rooted_stops.rs`.
+- Done by INT-110 (D-640): a class refused for a covered member alone has
+  its members' bodies walked past its stop (its methods', constructor's
+  and accessors', its fields' initializers, its static blocks), nothing of
+  them kept, a use of the class there its stop's. Left: a covered bound of
+  a method's type parameter (I-540) and a class refused through another
+  declaration (I-542), INT-108. Tests: `lowering_refused_class_bodies.rs`.
 
 ## I-530 — Narrowing by a predicate of a type an error made, beyond `if`, `?:` and `&&`
 
@@ -8246,6 +8252,11 @@ said:
   written type is of the type its context writes. Left: a class method's
   body after a rooted result and a class field's closure (the class
   refused), INT-110. Tests: `lowering_covered_and_rooted_stops.rs`.
+- Done by INT-110 (D-640): a class refused for a member rooted at a
+  refused alias alone has its members' bodies walked past its stop (a
+  method's after a rooted result or parameter, a field's closure), a use
+  of the class there its stop's, searched past. Tests:
+  `lowering_refused_class_bodies.rs`.
 
 ## I-535 — The alias-root walk's fail-safe forms: parts that do not reach a value, an accessor's literal, an access into an application
 
@@ -8391,6 +8402,11 @@ said:
     at the alias is refused silently (`declare_functions` asks no own type
     of a signature of no lowering), where the fixed program refuses it at
     its name.
+  - a method's type parameter bounded by a class refused for a covered or
+    rooted member stops the method in that class's walked bodies (INT-110's
+    review, round 1: `class C { a = f(1); b = 1; m<T extends C>(t: T) {
+    return k(t.b, [1 as unknown as symbol].length); } }` refuses nothing
+    past `f`, the fixed program the array; D-642);
 - TypeScript: the fixed programs refuse what the body, the header or the
   members refuse, and the function with properties at its name.
 - Fix: the generic closure's type parameters named from its contextual
@@ -8447,10 +8463,30 @@ said:
 - Ours: the alias's refusal alone: the function or class refused through
   the declaration refused for its rooted member is no rooted declaration,
   so the statement is not searched past the read.
+- More forms (INT-110's probes, 2026-12-02; the base gives the same): a
+  class refused through such a declaration is no class refused for a
+  rooted member, so its bodies are not walked (INT-110 walks only those,
+  D-640): a member typed by an alias or an interface refused for a rooted
+  member (`type A = { s: S }; class C { b: A | undefined = undefined; m()
+  { const a = []; a.push(1); return 1; } }`, also with `A` and `C` in a
+  cycle, `type A = { c: C; s: S }`); a subclass of a class refused for a
+  covered or rooted member (`class D extends C { m() { const a = [];
+  a.push(1); return 1; } }` beside `class C { a = f(1); }`): the fixed
+  programs refuse `[]`.
+- More forms (INT-110's review, round 1, 2026-12-02; D-642): two classes
+  each refused for a covered member that use each other's members in their
+  bodies (`class C { a = f(1); m() { return new D().b + R; } } class D { a
+  = f(1); b = 1; n() { return new C().a + R; } }`, `R` for `[1 as unknown
+  as symbol].length`) report nothing past `f`, where the fixed program
+  reports both arrays: a use of the other class is no use of the walked
+  one, and the other is refused, so its read stops silently; so a covered
+  class's uses outside its own bodies (`function g(d: D) { return k(d.b,
+  R); }`), as the rooted form above.
 - Fix: a type declaration refused for rooted members alone taken as a
   rooted declaration (its uses rooted uses), as `is_rooted_function` takes
-  a function.
-- Owner: INT-108 (D-632).
+  a function; a class refused through one (or through its base so
+  refused) walked as D-640 walks a class past its own stop.
+- Owner: INT-108 (D-632, D-641).
 
 
 ## I-543 — Covering forms INT-109 leaves
@@ -8547,6 +8583,11 @@ said:
   its written type; array spreads of a literal expanded as the pattern
   reads them; a literal's parts taken by the keys its type keeps.
 - Owner: INT-108 (D-636).
+- From INT-110's review, round 1 (2026-12-02; D-642): a cast whose
+  operand is a rooted use of a walked class hides the cast's own refusal
+  (`(this as unknown as symbol)` in a class refused for a rooted member
+  refuses nothing at the cast, the fixed program the cast), as the
+  covering walk's rooted operands elsewhere. Owner: INT-108.
 
 ## I-544 — The guard analysis's budget past large functions
 
@@ -8597,3 +8638,67 @@ said:
 - Fix: the lowering's types shared, not written out at each use (HRD-002's
   work and memory budget).
 - Owner: HRD-002 (D-204).
+
+## I-546 — Covering forms around a class refused for a covered or rooted member
+
+- Programs (INT-110's probes, 2026-12-02; the base gives the same), each
+  with `const f = (x) => x;` (TS7006), or `type S = symbol;` and `(1 as
+  unknown as S)`, and its fixed form (`x: number`, `type S = number`):
+  - a type that flattens the members of a class refused for a covered or
+    rooted member is refused for the stopped member's type, as its own
+    (`class C { a = f(1); b = 1; } function g(v: C & { z: number }) {
+    return k(v.b, [1 as unknown as symbol].length); }` refuses `C & { z:
+    number }`; in the class's walked bodies the same, `const v: C & { z:
+    number } = …`); the fixed program refuses `[1 as unknown as symbol]`;
+  - a setter before its getter whose result an error covers refuses its
+    parameter's `any` at the class's build (`class C { set a(v) { const a
+    = []; a.push(1); } get a() { return f(1); } }` refuses `v`, the fixed
+    program `[]`);
+  - a `for…of` whose iterable is stopped at a rooted use hides the reads
+    of its pattern's bindings in the body (`for (const { b } of [{ b: 1,
+    s: 1 as unknown as S }]) { return k(b, [1 as unknown as
+    symbol].length); }` refuses nothing past the alias, the fixed program
+    `[1 as unknown as symbol]`), in a class's walked bodies too (`for
+    (const { b } of [this])`).
+  - from INT-110's review, round 1 (D-642): a method under `// @ts-ignore`
+    whose result is the `any` of an unknown member (`// @ts-ignore` then
+    `m() { const z = [1 as unknown as symbol]; return this.q; }`) reports
+    the array, the fixed program `m` (its `any` result) alone; so `//
+    @ts-ignore` then `const q = this.zz;` in a walked body is the stop's,
+    the fixed program refuses `this.zz` (its `any`); a method read as a
+    value through a cast of `this` (`k((this as C).n.length, [1 as unknown
+    as symbol].length)` in a walked body) is the stop's, the fixed program
+    refuses `(this as C).n` (a cast is no link of a use's chain, so the read
+    is taken as a use of the class through `past_receiver_stop`; fix: ask
+    the method's own criterion there too, INT-110's fix check);
+    `C.prototype.n`
+    is refused at `C` (read as a value), the fixed program at the access;
+    a `const { n } = this` pattern is the stop's, the fixed program refuses
+    the method read as a value; a generator's `yield`, an async method's
+    `await` and a `#p in o` in a class refused for one of them (so not
+    walked) are reported by the class's syntax search, where the fixed
+    program refuses the member whole.
+- TypeScript: the fixed programs refuse what is named.
+- Fix: an intersection's flattened member of a stopped one's type linked
+  to its stop (the covering walk's composite, as I-528); an accessor's
+  half typed by a later covered one asked after it, as the build leaves a
+  later half to an earlier stopped one; a `for…of`'s pattern bindings set
+  aside where its iterable is stopped at a rooted use, as a stopped
+  parameter is.
+- Owner: INT-108 (D-641).
+
+## I-547 — Nested object-literal methods using `this` are superlinear
+
+- Program (INT-110's rust review, round 1, 2026-12-02; the base gives the
+  same, in both the fixed and the covered program): a class method holding
+  object literals nested through a member, each with a method returning
+  `this` (`m() { const o = { g() { return this; }, h: { g() { return this;
+  }, h: … this.b } }; }`).
+- Times at the base (release): 80 levels 0.11 s, 120 levels 0.59 s, 160
+  levels 2.0 s; 800 levels had not finished after 9 minutes. The stage
+  (checker or lowering) is not located.
+- TypeScript: linear in the nesting.
+- Fix: locate the stage (a doubling-ratio test of check and lowering
+  apart), then the repeated work (a `this` type or a contextual type asked
+  from the root at each level).
+- Owner: HRD-005.

@@ -501,6 +501,17 @@ pub(super) struct Lowerer<'l, 'a> {
     /// back, `take_back_refusals`: those questions, `own_calls`' and an
     /// interface's inherited members', lower types alone.)
     pub(super) searched_functions: FxHashSet<Node>,
+    /// The classes of the script whose build a member an error covers, or
+    /// one rooted at a refused alias, stopped (`classes`' `build_class`),
+    /// each with the members the build left to a stopped one's (of its
+    /// name, or typed by its type): refused, their members' bodies are
+    /// walked all the same for the refusals of their own the fixed program
+    /// reports there (I-529, I-534, D-629), those members' parameters set
+    /// aside, nothing of them kept.
+    pub(super) classes_past_stop: FxHashMap<Node, FxHashSet<Node>>,
+    /// The class whose bodies such a walk is in: a use of it the fixed
+    /// program lowers is its stop's (`classes`' `PastClass`).
+    pub(super) past_class: Option<super::classes::PastClass>,
     /// For the tests that lower the types of the global scope's own
     /// declarations: a type parameter of any declaration lowers by its
     /// name.
@@ -1009,6 +1020,8 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             mixed: super::covering::Mixed::default(),
             walked_bodies: FxHashSet::default(),
             searched_functions: FxHashSet::default(),
+            classes_past_stop: FxHashMap::default(),
+            past_class: None,
             #[cfg(test)]
             any_type_parameter: false,
         }
@@ -3207,6 +3220,11 @@ impl Lowerer<'_, '_> {
             super::types::Outside::ScriptDeclaration if self.is_rooted_type(t, outside, node) => {
                 return self.refuse_rooted(node);
             }
+            // (A type of the class whose bodies are walked past its stop,
+            // which the fixed program lowers: its stop's, INT-110.)
+            super::types::Outside::ScriptDeclaration if self.names_past_class(t) => {
+                return self.refuse_rooted(node);
+            }
             super::types::Outside::ScriptDeclaration => {
                 self.note_rooted_elsewhere();
                 return Stop::Refused;
@@ -3253,7 +3271,7 @@ impl Lowerer<'_, '_> {
     /// the script that was refused, the alias its whole cause
     /// (`alias_roots`, I-456, I-482): no error of its own; the use is
     /// noted, so that a walk it stops is searched past it (I-534).
-    fn refuse_rooted(&mut self, node: Node) -> Stop {
+    pub(super) fn refuse_rooted(&mut self, node: Node) -> Stop {
         // (An expression's refusals of their own under it are
         // reported, and a declaration's initializer's: the fixed
         // program lowers what is inside, D-626.)

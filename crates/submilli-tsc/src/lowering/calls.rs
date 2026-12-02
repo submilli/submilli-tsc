@@ -661,8 +661,13 @@ impl<'l> Lowerer<'l, '_> {
             let refused = self
                 .expression_facts(super::expressions::skip_parentheses(ast, callee))
                 .and_then(|facts| facts.symbol)
-                .is_some_and(|symbol| self.is_refused(symbol));
-            if refused {
+                .filter(|&symbol| self.is_refused(symbol));
+            if let Some(symbol) = refused {
+                // (The class whose bodies are walked past its stop: a
+                // rooted use, which the fixed program lowers, INT-110.)
+                if self.is_past_class(symbol) {
+                    return Err(self.refuse_rooted(node));
+                }
                 return Err(super::script::Stop::Refused);
             }
             // `new this(…)` in a static member: the class it runs on

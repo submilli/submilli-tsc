@@ -39,6 +39,13 @@ impl Lowerer<'_, '_> {
         // expression inside (INT-026).
         let mut reported_around = self.is_reported_at_parentheses(node)?;
         let mut node = skip_parentheses(self.ast, node);
+        // A use of the `this` or `super` of a class whose bodies are walked
+        // past its stop (`classes`' `PastClass`, INT-110): its stop's.
+        if self.past_class.is_some()
+            && let Some(stop) = self.refuse_past_class_use(node)
+        {
+            return Err(stop);
+        }
         // A use of a `this` in a branch no value reaches that the walk
         // lowers whole as its checked view (`receivers`, I-449): before any
         // step below, which would read into it (a logical assignment's
@@ -1269,6 +1276,12 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(node));
         };
         if self.is_refused(symbol) {
+            // The class whose bodies are walked past its stop, read as a
+            // value in them: what the fixed program refuses there
+            // (`lower_reference`; `classes`' `PastClass`, INT-110).
+            if self.is_past_class(symbol) {
+                return Err(self.refuse_class_value(node));
+            }
             // Its declaration's error is the root; one refused for a use
             // rooted at a refused alias alone makes this read such a use.
             if self.is_rooted_declaration(symbol)? {
@@ -1338,11 +1351,7 @@ impl Lowerer<'_, '_> {
                 if self.is_refused(symbol) {
                     return Err(self.refused_elsewhere());
                 }
-                if let Some(stop) = self.refuse_static_member_through_class(node) {
-                    return Err(stop);
-                }
-                let name = crate::sources::text_of(node.text(self.ast));
-                return Err(self.refuse(node, &format!("the class `{name}` read as a value")));
+                return Err(self.refuse_class_value(node));
             }
             return self.lower_global_reference(node, symbol);
         }
