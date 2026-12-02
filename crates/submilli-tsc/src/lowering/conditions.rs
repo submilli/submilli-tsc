@@ -76,9 +76,15 @@ impl Lowerer<'_, '_> {
     /// none in another.
     pub(super) fn lower_conditional(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
-        let cond = super::statements::sibling(self.lower_expression(node.condition(ast)))?;
-        let then_ = super::statements::sibling(self.lower_expression(node.when_true(ast)))?;
-        let else_ = super::statements::sibling(self.lower_expression(node.when_false(ast)))?;
+        let (condition, when_true, when_false) = (
+            node.condition(ast),
+            node.when_true(ast),
+            node.when_false(ast),
+        );
+        let cond = self.sibling_unit(condition, |lowerer| lowerer.lower_expression(condition))?;
+        let then_ = self.sibling_unit(when_true, |lowerer| lowerer.lower_expression(when_true))?;
+        let else_ =
+            self.sibling_unit(when_false, |lowerer| lowerer.lower_expression(when_false))?;
         let (Some((cond, _)), Some((then_, _)), Some((else_, _))) = (cond, then_, else_) else {
             return Err(super::script::Stop::Refused);
         };
@@ -273,8 +279,9 @@ impl Lowerer<'_, '_> {
     /// `a ?? b`: a `NullishCoalesce`, of the type the checker gave it.
     pub(super) fn lower_nullish_coalesce(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
-        let lhs = super::statements::sibling(self.lower_expression(node.left(ast)))?;
-        let rhs = super::statements::sibling(self.lower_expression(node.right(ast)))?;
+        let (left, right) = (node.left(ast), node.right(ast));
+        let lhs = self.sibling_unit(left, |lowerer| lowerer.lower_expression(left))?;
+        let rhs = self.sibling_unit(right, |lowerer| lowerer.lower_expression(right))?;
         let (Some((lhs, _)), Some((rhs, _))) = (lhs, rhs) else {
             return Err(super::script::Stop::Refused);
         };

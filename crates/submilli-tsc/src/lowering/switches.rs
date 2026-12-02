@@ -236,9 +236,11 @@ impl<'l> Lowerer<'l, '_> {
         let discriminant_node = statement.expression(ast);
         // A level below the `switch` of the dispatch, or below the hold's
         // `const` (`lower_expression` enters its node's level).
-        let discriminant = sibling(self.below(statement, inner, |lowerer| {
-            lowerer.lower_expression(discriminant_node)
-        }))?;
+        let discriminant = self.sibling_unit(discriminant_node, |lowerer| {
+            lowerer.below(statement, inner, |lowerer| {
+                lowerer.lower_expression(discriminant_node)
+            })
+        })?;
         let held = match (needs_hold, &discriminant) {
             (true, Some((value, ty))) => {
                 let (value, ty) = (*value, ty.clone());

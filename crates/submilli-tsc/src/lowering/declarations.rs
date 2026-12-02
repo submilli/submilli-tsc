@@ -953,7 +953,7 @@ impl ScriptTypes {
             .collect();
     }
 
-    fn types(&self) -> &[ScriptType] {
+    pub(super) fn types(&self) -> &[ScriptType] {
         &self.types
     }
 
@@ -1773,6 +1773,7 @@ impl Lowerer<'_, '_> {
             }
             for Refusal { script_type, .. } in refused.into_iter().flatten() {
                 script_type.state.set(State::Refused);
+                self.note_refused_script_type(script_type);
                 self.refuse_symbol(script_type.symbol);
                 // The alias's type, which its build lowered, is kept as a
                 // type of a refused declaration: its uses are no error of
@@ -2018,6 +2019,7 @@ impl Lowerer<'_, '_> {
                     continue;
                 }
                 script_type.state.set(State::Refused);
+                self.note_refused_script_type(script_type);
                 self.refuse_symbol(script_type.symbol);
                 self.note_rooted_elsewhere();
                 pending.push(naming);

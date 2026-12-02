@@ -48,7 +48,18 @@
 //!   (D-626): a `symbol` is refused for itself (it has no lowering
 //!   anywhere, row `symbols`), a primitive or a literal is not; any other
 //!   is refused for itself in a value the walk weighs, and, in a type that
-//!   writes the alias, the alias's (the base's rule, I-456).
+//!   writes the alias, the alias's (the base's rule, I-456). An object
+//!   literal type, an array and a tuple of required elements are told by
+//!   their parts (INT-111).
+//! - **A type that lowers.** One the alias decides (a conditional, an
+//!   `Exclude`) may drop a part of its own the fixed program keeps
+//!   (`Exclude<S | symbol, S>`): an annotation and a cast that write a
+//!   refused alias are asked of their type though it lowers
+//!   ([`Lowerer::is_decided_by_refused_alias`], I-536).
+//! - **An application of a refused declaration.** A use rooted at a
+//!   declaration of the script refused through the alias (`I<symbol>` of
+//!   an `interface I<T> { a: S; b: T }`) is weighed by its arguments too
+//!   (`WalkMode::Applying`, I-539): one of its own is refused for itself.
 //! - **Bounds.** Each node met is weighed once for the whole lowering
 //!   ([`AliasCauses`]), but a type parameter's and what holds one; a node
 //!   met again inside itself (a circular `typeof`) adds nothing to the
@@ -76,14 +87,18 @@
 )]
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use submilli_front_end::{FileId, Span};
 
 use super::alias_operators::skip_parenthesized_types;
-use super::declarations::DeclarationKind;
+use super::declarations::{DeclarationKind, ScriptType};
 use super::expressions::skip_parentheses;
-use super::script::{Lowerer, present};
+use super::script::{Lowerer, Step, Stop, present};
 use super::types::Outside;
 use crate::ast::is_type_node;
-use crate::prelude::{ElementFlags, Node, SyntaxKind, TypeData, TypeFlags, TypeId};
+use crate::prelude::{
+    ElementFlags, Node, ObjectFlags, SignatureKind, SymbolId, SyntaxKind, TypeData, TypeFlags,
+    TypeId,
+};
 
 /// What makes a use's type refused, as far as a refused alias goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -155,6 +170,10 @@ fn merge_scopes(left: Option<Vec<Node>>, right: Option<Vec<Node>>) -> Option<Vec
     Some(left)
 }
 
+/// How many levels of an object literal's, an array's or a tuple's parts
+/// [`Lowerer::told`] reads.
+const MAX_TOLD_DEPTH: u32 = 4;
+
 /// How many nodes the walks of one lowering enter at most, together.
 const WALK_BUDGET: usize = 1 << 20;
 
@@ -184,6 +203,27 @@ pub(super) struct AliasCauses {
     /// no form for whatever its parts are (`is_callable_object`'s
     /// question of the checker alone, kept for the whole lowering).
     callable_by_type: FxHashMap<TypeId, bool>,
+    /// Whether each refused declaration of the script asked of writes a
+    /// refused alias ([`Lowerer::is_refused_through_alias`]).
+    through_alias: FxHashMap<SymbolId, bool>,
+    /// Whether each alias asked of writes a refused alias, there or
+    /// through another it names ([`Lowerer::writes_alias_through`]).
+    writes_through: FxHashMap<SymbolId, bool>,
+    /// Whether each type node, or a node below it, writes an `infer` or
+    /// the alias ([`Lowerer::written_below`]).
+    written: FxHashMap<(Node, Written), bool>,
+    /// The type nodes the I-536 gate met where no answer was kept, of the
+    /// alias and of no part of its own by the checker's types alone: not
+    /// decided, an answer that stands for the rest of the lowering
+    /// ([`Lowerer::is_decided_by_refused_alias`]), each asked again at the
+    /// end in the order met.
+    undecided: FxHashSet<Node>,
+    undecided_order: Vec<Node>,
+    /// Whether an alias of the script of no type parameters was refused
+    /// so far: noted where its declaration is refused
+    /// ([`Lowerer::note_refused_script_type`]), so asked in constant time
+    /// while the script's types are declared.
+    any_refused_alias: bool,
     /// What the walk reads of the script once for the whole lowering
     /// (`alias_values`, `alias_operators`).
     pub(super) values: super::alias_values::ValueIndex,
@@ -218,6 +258,11 @@ enum WalkMode {
     /// (the base's rule, in a type that writes the alias where no answer
     /// is kept): such a walk keeps nothing and reads no kept answer.
     Lenient,
+    /// As `Lenient`, a reference to a refused declaration of the script
+    /// made of the arguments it is applied to alone (that declaration's
+    /// refusal is the root of the rest): whether a use of one applies it
+    /// to a part refused for itself (I-539).
+    Applying,
 }
 
 impl AliasCauses {
@@ -225,6 +270,60 @@ impl AliasCauses {
     /// kept.
     pub(super) fn settle(&mut self) {
         self.settled = true;
+        // (Asked again of the refusals all known: an answer kept while
+        // they were declared may miss one.)
+        self.writes_through.clear();
+        self.written.clear();
+    }
+}
+
+/// What [`Lowerer::written_below`] asks a type node writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Written {
+    /// An `infer`.
+    Infer,
+    /// A refused alias of the script, or an alias that writes one.
+    Alias,
+}
+
+/// The spans of refusals, ordered, each with the greatest end of those of
+/// its file ordered before it: whether one overlaps a span is a binary
+/// search ([`Self::overlaps`]).
+pub(super) struct RefusalSpans {
+    /// Each refusal's file and start, and the greatest end so far.
+    by_start: Vec<(FileId, u32, u32)>,
+}
+
+impl RefusalSpans {
+    /// The spans `spans`, ordered.
+    pub(super) fn of(spans: impl Iterator<Item = Span>) -> Self {
+        let mut by_start: Vec<(FileId, u32, u32)> = spans
+            .map(|span| (span.file, span.start, span.end))
+            .collect();
+        by_start.sort_unstable();
+        let mut reach: Option<(FileId, u32)> = None;
+        for (file, _, end) in &mut by_start {
+            let farthest = match reach {
+                Some((at, farthest)) if at == *file => farthest.max(*end),
+                _ => *end,
+            };
+            *end = farthest;
+            reach = Some((*file, farthest));
+        }
+        Self { by_start }
+    }
+
+    /// Whether one of the spans is at `span`, around it or inside it: of
+    /// those of its file that start before it ends, the last reaches
+    /// farthest.
+    pub(super) fn overlaps(&self, span: Span) -> bool {
+        let before = self
+            .by_start
+            .partition_point(|(file, start, _)| (*file, *start) < (span.file, span.end));
+        before
+            .checked_sub(1)
+            .and_then(|last| self.by_start.get(last))
+            .is_some_and(|(file, _, reach)| *file == span.file && span.start < *reach)
     }
 }
 
@@ -248,19 +347,23 @@ pub(super) enum Parts {
     /// is; otherwise the node's own type decides.
     Built(Vec<Node>),
     /// A conditional type: of `all` (its check and extends types decide
-    /// which branch it is), its result one of `branches`; `any_branch`
-    /// where a branch is a written `any`, left out of `branches`.
+    /// which branch it is, `deciding`), its result one of `branches`;
+    /// `any_branch` where a branch is a written `any`, left out of
+    /// `branches`.
     Branches {
         all: Vec<Node>,
+        deciding: Vec<Node>,
         branches: Vec<Node>,
         any_branch: bool,
     },
     /// An application of a generic alias: of its `arguments`, of which
     /// `reaching` (or their members the instance keeps) reach the
-    /// instance, and of the parts of its own in the alias's `body`.
+    /// instance, and `deciding` decide which branch of a conditional body
+    /// it is; and of the parts of its own in the alias's `body`.
     Applied {
         arguments: Vec<Node>,
         reaching: Vec<Node>,
+        deciding: Vec<Node>,
         body: Option<Node>,
     },
     /// An intersection of these parts (its members' members): the alias's
@@ -271,6 +374,11 @@ pub(super) enum Parts {
     /// literal, a parameter or a type parameter of a signature): of these
     /// parts alone.
     Of(Vec<Node>),
+    /// A reference to an alias of the script of no type parameters that
+    /// lowers and writes a refused alias: of its body, which the alias may
+    /// decide, but for its parts of its own, which are reported at the
+    /// body (I-536).
+    Body(Node),
     /// Anything else: its own type decides.
     Own,
     /// A form the lowering refuses whatever its type is (a literal's
@@ -288,14 +396,17 @@ impl Parts {
             Parts::Applied {
                 arguments,
                 reaching,
+                deciding,
                 body,
             } => arguments
                 .iter()
                 .chain(reaching)
+                .chain(deciding)
                 .chain(body)
                 .copied()
                 .collect(),
             Parts::Intersection(parts) => parts.clone(),
+            Parts::Body(body) => vec![*body],
             Parts::Alias
             | Parts::TypeParameter(_)
             | Parts::ScopedParameter
@@ -363,6 +474,373 @@ impl Lowerer<'_, '_> {
         }
         // (A written `any` of a branch no type decided stays its own.)
         cause.alias && !cause.own && !cause.any_branch
+    }
+
+    /// Whether the type node `node`, whose type lowers, writes a refused
+    /// alias of the script that an operator of it is decided by, beside a
+    /// part refused for itself the fixed program would keep (`Exclude<S |
+    /// symbol, S>`, `S extends number ? any : 1`): the fixed program, the
+    /// alias fixed, refuses it there (I-536). Asked only of a type that
+    /// writes such an alias (or applies a generic alias that does), by the
+    /// walk's mode where it is asked. Where no answer is kept (while the
+    /// script's types are declared, in a generic signature's names), by
+    /// the checker's types alone, and the same answer later (a class's
+    /// entry and its body agree); a type the alias reaches there is asked
+    /// again once the script is lowered ([`Self::report_undecided_types`]).
+    pub(super) fn is_decided_by_refused_alias(&mut self, node: Node) -> bool {
+        if !self.has_refused_alias()
+            || !is_type_node(self.ast, node)
+            || !(self.writes_refused_alias(node) || self.applies_alias_writing_alias(node))
+        {
+            return false;
+        }
+        if self.alias_causes.undecided.contains(&node) {
+            return false;
+        }
+        if !self.keeps_answers() {
+            let decided = self.decided_cause_of(node, WalkMode::Lenient);
+            if decided.is_none() {
+                self.alias_causes.undecided.insert(node);
+                self.alias_causes.undecided_order.push(node);
+            }
+            return decided == Some(true);
+        }
+        self.decided_cause_of(node, self.alias_causes.mode) == Some(true)
+    }
+
+    /// Whether the walk in `mode` finds the type node `node` decided by a
+    /// refused alias beside a part of its own (`Some(true)`), of the alias
+    /// and of none of its own (`None`: asked again where answers are
+    /// kept), or of no alias, or past the walks' budget (`Some(false)`,
+    /// the base's rule: the type lowers).
+    fn decided_cause_of(&mut self, node: Node, mode: WalkMode) -> Option<bool> {
+        let mode = std::mem::replace(&mut self.alias_causes.mode, mode);
+        let cause = self.cause_of(node);
+        self.alias_causes.mode = mode;
+        if self.alias_causes.entered >= WALK_BUDGET || !cause.alias {
+            return Some(false);
+        }
+        (cause.own || cause.any_branch).then_some(true)
+    }
+
+    /// Whether the script declares a refused alias of no type parameters,
+    /// of those refused so far.
+    fn has_refused_alias(&self) -> bool {
+        self.alias_causes.any_refused_alias
+    }
+
+    /// Notes that the declaration of the script's type `script_type` was
+    /// refused: an alias of no type parameters is one the I-536 gate
+    /// reads ([`Self::has_refused_alias`]).
+    pub(super) fn note_refused_script_type(&mut self, script_type: &ScriptType) {
+        if script_type.kind() == DeclarationKind::Alias
+            && script_type.declaration.type_parameters(self.ast).is_empty()
+        {
+            self.alias_causes.any_refused_alias = true;
+        }
+    }
+
+    /// Reports each type node the walk met where no answer was kept, of a
+    /// refused alias and no part of its own by the checker's types alone,
+    /// that the walk now finds decided by the alias beside a part of its
+    /// own, where no refusal is at it, around it or inside it: the fixed
+    /// program refuses it there (I-536). Its construct was lowered as the
+    /// base lowers it (the script is refused for the alias either way).
+    /// Then the body of each alias of the script that lowered, asked the
+    /// same (a generic alias's at its own type parameters).
+    pub(super) fn report_undecided_types(&mut self) -> Step<()> {
+        if !self.has_refused_alias() || !self.keeps_answers() {
+            return Ok(());
+        }
+        let ast = self.ast;
+        let mut asked = std::mem::take(&mut self.alias_causes.undecided_order);
+        let bodies: Vec<Node> = self
+            .library
+            .script()
+            .map(|script| {
+                script
+                    .types()
+                    .iter()
+                    .filter(|script_type| {
+                        script_type.kind() == DeclarationKind::Alias && !script_type.is_refused()
+                    })
+                    .map(|script_type| script_type.declaration.type_(ast))
+                    .collect()
+            })
+            .unwrap_or_default();
+        asked.extend(bodies);
+        let mut spans = Vec::new();
+        for node in asked {
+            if is_type_node(ast, node)
+                && (self.writes_refused_alias(node) || self.applies_alias_writing_alias(node))
+            {
+                spans.push((self.span(node)?, node));
+            }
+        }
+        // (By end, an inner node before the one around it: one refused
+        // here overlaps a later one exactly where it ends past that one's
+        // start.)
+        spans.sort_by_key(|(span, _)| (span.file, span.end, std::cmp::Reverse(span.start)));
+        let reported = self.refusal_spans();
+        let mut refused_here: Option<Span> = None;
+        for (span, node) in spans {
+            if reported.overlaps(span)
+                || refused_here.is_some_and(|last| last.file == span.file && span.start < last.end)
+                || self.decided_cause_of(node, WalkMode::Asking) != Some(true)
+            {
+                continue;
+            }
+            let t = self.checker.get_type_from_type_node(node);
+            if let Stop::Failed(failure) = self.refuse_written_type(node, node, t) {
+                return Err(Stop::Failed(failure));
+            }
+            refused_here = Some(span);
+        }
+        Ok(())
+    }
+
+    /// Whether the type node `node` names an alias (generic or not) whose
+    /// declaration writes a refused alias of the script, there or through
+    /// another alias it names (`type F<T> = T extends S ? 1 : [T]`, whose
+    /// `S` decides the branch `F<symbol>` is; `type Q = S extends number ?
+    /// 1 : 2`, which lowers and decides `Q extends 1 ? symbol : 1`, I-536).
+    /// A walk of the type as written (as [`Self::writes_refused_alias`]'s),
+    /// each alias's answer found once for the whole lowering: no charge to
+    /// the walks' budget, which a program of many annotations would spend.
+    fn applies_alias_writing_alias(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut pending = vec![node];
+        while let Some(written) = pending.pop() {
+            if written.kind(ast) == SyntaxKind::TypeReference {
+                let symbol = self
+                    .checker
+                    .get_symbol_at_location(written.type_name(ast), true);
+                if self.writes_alias_through(symbol) {
+                    return true;
+                }
+            }
+            written.for_each_child(ast, |child| {
+                pending.push(child);
+                false
+            });
+        }
+        false
+    }
+
+    /// Whether the declaration of the alias `symbol` writes a refused
+    /// alias of the script, there or through another alias it names
+    /// ([`Self::applies_alias_writing_alias`]). Each
+    /// alias's declaration is read once: the aliases met from `symbol` and
+    /// the ones each applies are found, and each answered (and kept) at
+    /// once, by the ones that write such an alias themselves.
+    fn writes_alias_through(&mut self, symbol: SymbolId) -> bool {
+        if let Some(known) = self.alias_causes.writes_through.get(&symbol) {
+            return *known;
+        }
+        let ast = self.ast;
+        // The aliases met, in order; of each, the aliases it applies.
+        let mut met: Vec<SymbolId> = Vec::new();
+        let mut applied: FxHashMap<SymbolId, Vec<SymbolId>> = FxHashMap::default();
+        let mut writes: FxHashSet<SymbolId> = FxHashSet::default();
+        let mut found = vec![symbol];
+        while let Some(at) = found.pop() {
+            if applied.contains_key(&at) || self.alias_causes.writes_through.contains_key(&at) {
+                continue;
+            }
+            met.push(at);
+            let mut targets = Vec::new();
+            if let Some(declaration) = self.declared_alias(at) {
+                let mut pending = vec![declaration.type_(ast)];
+                while let Some(written) = pending.pop() {
+                    if written.kind(ast) == SyntaxKind::TypeReference {
+                        if self.is_refused_alias_reference(written) {
+                            writes.insert(at);
+                        } else {
+                            targets.push(
+                                self.checker
+                                    .get_symbol_at_location(written.type_name(ast), true),
+                            );
+                        }
+                    }
+                    written.for_each_child(ast, |child| {
+                        pending.push(child);
+                        false
+                    });
+                }
+            }
+            found.extend(targets.iter().copied());
+            applied.insert(at, targets);
+        }
+        // (An alias writes one where an alias it applies does: from each
+        // that writes one, back to the aliases that apply it, each met
+        // once.)
+        let mut users: FxHashMap<SymbolId, Vec<SymbolId>> = FxHashMap::default();
+        let mut reached: Vec<SymbolId> = Vec::new();
+        for at in &met {
+            let targets = applied.get(at).map(Vec::as_slice).unwrap_or_default();
+            for target in targets {
+                users.entry(*target).or_default().push(*at);
+            }
+            let known = targets
+                .iter()
+                .any(|target| self.alias_causes.writes_through.get(target) == Some(&true));
+            if writes.contains(at) || (known && writes.insert(*at)) {
+                reached.push(*at);
+            }
+        }
+        while let Some(at) = reached.pop() {
+            for user in users.get(&at).map(Vec::as_slice).unwrap_or_default() {
+                if writes.insert(*user) {
+                    reached.push(*user);
+                }
+            }
+        }
+        for at in met {
+            self.alias_causes
+                .writes_through
+                .insert(at, writes.contains(&at));
+        }
+        self.alias_causes
+            .writes_through
+            .get(&symbol)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// The declaration of the alias `symbol`, generic or not.
+    fn declared_alias(&self, symbol: SymbolId) -> Option<Node> {
+        let ast = self.ast;
+        if symbol.is_nil()
+            || !self
+                .checker
+                .sym(symbol)
+                .flags
+                .intersects(crate::prelude::SymbolFlags::TYPE_ALIAS)
+        {
+            return None;
+        }
+        self.checker
+            .sym(symbol)
+            .declarations
+            .iter()
+            .copied()
+            .find(|declaration| declaration.kind(ast) == SyntaxKind::TypeAliasDeclaration)
+    }
+
+    /// Whether the type node `node`, refused for a type that names a
+    /// refused declaration of the script (whose refusal is its root),
+    /// applies a generic declaration of the script to a part refused for
+    /// itself, or holds one beside it: the fixed program, that declaration
+    /// fixed, refuses it there (I-539). By the checker's types alone, as
+    /// the base's rule tells them (`WalkMode::Applying`).
+    pub(super) fn applies_own_arguments(&mut self, node: Node) -> bool {
+        if self.library.script().is_none() || !is_type_node(self.ast, node) {
+            return false;
+        }
+        self.writes_declaration_through_alias(node) && self.applying_cause(node).own
+    }
+
+    /// Whether the type node `node` names a refused declaration of the
+    /// script that writes a refused alias ([`Self::is_refused_through_alias`])
+    /// anywhere in it, each node charged to the walks' budget.
+    fn writes_declaration_through_alias(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut pending = vec![node];
+        while let Some(written) = pending.pop() {
+            self.charge_alias_walk(1);
+            if self.is_alias_walk_spent() {
+                return false;
+            }
+            if written.kind(ast) == SyntaxKind::TypeReference {
+                let symbol = self
+                    .checker
+                    .get_symbol_at_location(written.type_name(ast), true);
+                if self.is_refused_through_alias(symbol) {
+                    return true;
+                }
+            }
+            written.for_each_child(ast, |child| {
+                pending.push(child);
+                false
+            });
+        }
+        false
+    }
+
+    /// The first of the written type arguments `arguments` of a `new` of
+    /// the refused class `class` of the script that is refused for itself,
+    /// where the class is refused through a refused alias (I-539).
+    pub(super) fn own_type_argument(
+        &mut self,
+        class: SymbolId,
+        arguments: &[Node],
+    ) -> Option<Node> {
+        if arguments.is_empty() || !self.is_refused_through_alias(class) {
+            return None;
+        }
+        arguments
+            .iter()
+            .copied()
+            .find(|argument| self.applying_cause(*argument).own)
+    }
+
+    /// The [`Cause`] of `node` in the `Applying` mode.
+    fn applying_cause(&mut self, node: Node) -> Cause {
+        let mode = std::mem::replace(&mut self.alias_causes.mode, WalkMode::Applying);
+        let cause = self.cause_of(node);
+        self.alias_causes.mode = mode;
+        cause
+    }
+
+    /// Whether `symbol` names a declaration of the script that was refused.
+    fn is_refused_declaration(&self, symbol: SymbolId) -> bool {
+        self.library
+            .script()
+            .and_then(|script| script.of_symbol(symbol))
+            .is_some_and(super::declarations::ScriptType::is_refused)
+    }
+
+    /// Whether `symbol` names a declaration of the script that was refused
+    /// and that writes a refused alias of the script (a reference to one
+    /// anywhere in it): its applications are weighed by their arguments
+    /// (I-539). (One refused for a part of its own, or through another
+    /// declaration alone, keeps the base's one error, `leave_to_alias`.)
+    /// Found once per declaration, its nodes charged to the walks' budget;
+    /// past it, none.
+    pub(super) fn is_refused_through_alias(&mut self, symbol: SymbolId) -> bool {
+        if let Some(known) = self.alias_causes.through_alias.get(&symbol) {
+            return *known;
+        }
+        let declaration = self
+            .library
+            .script()
+            .and_then(|script| script.of_symbol(symbol))
+            .filter(|script_type| script_type.is_refused())
+            .map(|script_type| script_type.declaration);
+        let Some(declaration) = declaration else {
+            return false;
+        };
+        let ast = self.ast;
+        let mut writes = false;
+        let mut pending = vec![declaration];
+        while let Some(node) = pending.pop() {
+            self.charge_alias_walk(1);
+            if self.is_alias_walk_spent() {
+                writes = false;
+                break;
+            }
+            if node.kind(ast) == SyntaxKind::TypeReference && self.is_refused_alias_reference(node)
+            {
+                writes = true;
+                break;
+            }
+            node.for_each_child(ast, |child| {
+                pending.push(child);
+                false
+            });
+        }
+        self.alias_causes.through_alias.insert(symbol, writes);
+        writes
     }
 
     /// Where the type of the parameter `parameter` of a closure (of no
@@ -601,7 +1079,10 @@ impl Lowerer<'_, '_> {
     fn cause_of(&mut self, root: Node) -> Cause {
         self.alias_causes.root = root;
         let asking = self.is_asking();
-        let lenient = self.alias_causes.mode == WalkMode::Lenient;
+        let lenient = matches!(
+            self.alias_causes.mode,
+            WalkMode::Lenient | WalkMode::Applying
+        );
         if !lenient && let Some((cause, _)) = self.kept_cause(root, asking) {
             return cause;
         }
@@ -703,6 +1184,14 @@ impl Lowerer<'_, '_> {
                 scoped: true,
                 ..self.own_cause(node)
             },
+            // (A value made only of nodes met again inside themselves, a
+            // recursive call of a function of no written result, is what
+            // their other parts make: nothing of its own, I-535.)
+            Parts::Made(inner)
+                if !inner.is_empty() && inner.iter().all(|part| !weighed.contains_key(part)) =>
+            {
+                Cause::default()
+            }
             Parts::Made(inner) => {
                 let all = of(&inner);
                 if all.alias || all.generic {
@@ -721,6 +1210,7 @@ impl Lowerer<'_, '_> {
             }
             Parts::Branches {
                 all,
+                deciding,
                 branches,
                 any_branch,
             } => {
@@ -734,11 +1224,21 @@ impl Lowerer<'_, '_> {
                     any_branch: any_branch || branches.any_branch,
                     ..all
                 };
-                self.decide_any_branch(node, cause)
+                // (A function type decides it where no `infer` takes its
+                // parts whatever they are; asked only where the deciding
+                // types reach the alias.)
+                let by_alias = of(&deciding).alias && {
+                    let functions_decide = !deciding
+                        .iter()
+                        .any(|node| self.written_below(*node, Written::Infer));
+                    self.is_the_alias(&deciding, functions_decide)
+                };
+                self.decide_any_branch(node, cause, by_alias)
             }
             Parts::Applied {
                 arguments,
                 reaching,
+                deciding,
                 body,
             } => {
                 let all = of(&arguments);
@@ -761,7 +1261,8 @@ impl Lowerer<'_, '_> {
                     scoped: all.scoped || body.scoped,
                     any_branch: reaching.any_branch || body.any_branch,
                 };
-                self.decide_any_branch(node, cause)
+                let by_alias = of(&deciding).alias && self.is_the_alias(&deciding, false);
+                self.decide_any_branch(node, cause, by_alias)
             }
             Parts::Intersection(parts) => {
                 let all = of(&parts);
@@ -772,6 +1273,11 @@ impl Lowerer<'_, '_> {
                 }
             }
             Parts::Of(inner) => of(&inner),
+            Parts::Body(body) => Cause {
+                own: false,
+                any_branch: false,
+                ..of(&[body])
+            },
             Parts::Own => self.own_cause(node),
             Parts::Refused => Cause::OWN,
         }
@@ -794,10 +1300,21 @@ impl Lowerer<'_, '_> {
     /// `cause` of the operator type `node`, its written `any` branches
     /// decided where its own type is of no type variable: a part of its
     /// own where that type holds `any` (or where `holds_any` cannot tell,
-    /// fail-safe), none where it holds none.
-    fn decide_any_branch(&mut self, node: Node, cause: Cause) -> Cause {
+    /// fail-safe), none where it holds none. Where the alias decides which
+    /// branch it is (`by_alias`: a check or extends type of its value,
+    /// [`Self::is_the_alias`]), the branch its fix takes is not this
+    /// type's: a written `any` branch is a part of its own (fail-safe,
+    /// I-536, D-649).
+    fn decide_any_branch(&mut self, node: Node, cause: Cause, by_alias: bool) -> Cause {
         if !cause.any_branch {
             return cause;
+        }
+        if by_alias {
+            return Cause {
+                own: true,
+                any_branch: false,
+                ..cause
+            };
         }
         let ty = self.checker.get_type_from_type_node(node);
         if self.checker.could_contain_type_variables(ty) {
@@ -809,6 +1326,143 @@ impl Lowerer<'_, '_> {
             any_branch: false,
             ..cause
         }
+    }
+
+    /// Whether one of the type nodes `deciding` (a conditional's check or
+    /// extends type, or the argument of a parameter one names) is of the
+    /// value of a refused alias of the script: the alias itself, or a
+    /// union, an intersection, a tuple, an array, a type literal's member,
+    /// an indexed access or a type operator of it, or a conditional, an
+    /// application or an alias that writes it in any form (`W<S>`, `IsNum<S>`,
+    /// `ReturnType<() => S>`, `Q` of `type Q = S extends number ? 1 :
+    /// 2`): the alias decides the branch taken (`S extends number ? any :
+    /// 1`). A function type's (a constructor type's, a method's)
+    /// parameters and result decide it only where `functions_decide` (a
+    /// conditional whose extends type has no `infer`, `(() => S) extends
+    /// (() => number) ? any : 1`): an `infer` may take them whatever they
+    /// are (`ReturnType<(y: symbol) => S>`, an application whose
+    /// conditional is not read here). Each node charged to the walks'
+    /// budget.
+    fn is_the_alias(&mut self, deciding: &[Node], functions_decide: bool) -> bool {
+        let ast = self.ast;
+        let mut pending: Vec<Node> = deciding.to_vec();
+        while let Some(node) = pending.pop() {
+            self.charge_alias_walk(1);
+            if self.is_alias_walk_spent() {
+                return true;
+            }
+            match node.kind(ast) {
+                // (An application, or an alias that writes it: the alias in
+                // any form below, each node's answer kept.)
+                SyntaxKind::TypeReference => {
+                    if self.names_alias_written(node) {
+                        return true;
+                    }
+                    for argument in node.type_arguments(ast).iter() {
+                        if self.written_below(argument, Written::Alias) {
+                            return true;
+                        }
+                    }
+                }
+                SyntaxKind::ParenthesizedType
+                | SyntaxKind::NamedTupleMember
+                | SyntaxKind::OptionalType
+                | SyntaxKind::RestType
+                | SyntaxKind::TypeOperator
+                | SyntaxKind::PropertySignature => pending.push(node.type_(ast)),
+                SyntaxKind::ArrayType => pending.push(node.element_type(ast)),
+                SyntaxKind::UnionType | SyntaxKind::IntersectionType => {
+                    pending.extend(node.types(ast).nodes(ast).iter());
+                }
+                SyntaxKind::TupleType => pending.extend(node.elements(ast).iter()),
+                SyntaxKind::TypeLiteral => pending.extend(node.members(ast).iter()),
+                SyntaxKind::IndexedAccessType => {
+                    pending.push(node.object_type(ast));
+                    pending.push(node.index_type(ast));
+                }
+                SyntaxKind::FunctionType
+                | SyntaxKind::ConstructorType
+                | SyntaxKind::MethodSignature
+                | SyntaxKind::CallSignature
+                | SyntaxKind::ConstructSignature
+                    if functions_decide =>
+                {
+                    if self.written_below(node, Written::Alias) {
+                        return true;
+                    }
+                }
+                // (A conditional the alias decides is of its value: `(S
+                // extends number ? 1 : 2) extends 1 ? any : 1`.)
+                SyntaxKind::ConditionalType => {
+                    if self.written_below(node, Written::Alias) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Whether the type reference `node` names a refused alias of the
+    /// script, or an alias that writes one ([`Self::writes_alias_through`]).
+    fn names_alias_written(&mut self, node: Node) -> bool {
+        if self.is_refused_alias_reference(node) {
+            return true;
+        }
+        let symbol = self
+            .checker
+            .get_symbol_at_location(node.type_name(self.ast), true);
+        self.writes_alias_through(symbol)
+    }
+
+    /// Whether the type node `root`, or a node below it, writes `what`
+    /// (an `infer`, or a reference [`Self::names_alias_written`]). Each
+    /// node's answer is kept for the lowering (a nested conditional is
+    /// read once, whichever conditionals around it ask), each node charged
+    /// to the walks' budget once; past it, it is taken to write one.
+    pub(super) fn written_below(&mut self, root: Node, what: Written) -> bool {
+        let ast = self.ast;
+        let mut pending = vec![(root, false)];
+        while let Some((node, children_known)) = pending.pop() {
+            if self.alias_causes.written.contains_key(&(node, what)) {
+                continue;
+            }
+            if children_known {
+                let written = &self.alias_causes.written;
+                let mut any = false;
+                node.for_each_child(ast, |child| {
+                    any = any || written.get(&(child, what)) == Some(&true);
+                    false
+                });
+                self.alias_causes.written.insert((node, what), any);
+                continue;
+            }
+            self.charge_alias_walk(1);
+            if self.is_alias_walk_spent() {
+                return true;
+            }
+            let itself = match what {
+                Written::Infer => node.kind(ast) == SyntaxKind::InferType,
+                Written::Alias => {
+                    node.kind(ast) == SyntaxKind::TypeReference && self.names_alias_written(node)
+                }
+            };
+            if itself {
+                self.alias_causes.written.insert((node, what), true);
+                continue;
+            }
+            pending.push((node, true));
+            node.for_each_child(ast, |child| {
+                pending.push((child, false));
+                false
+            });
+        }
+        self.alias_causes
+            .written
+            .get(&(root, what))
+            .copied()
+            .unwrap_or(true)
     }
 
     /// Whether the type operator `node` is a conditional type the checker
@@ -879,7 +1533,10 @@ impl Lowerer<'_, '_> {
             let own = match self.told(ty) {
                 Told::Own => true,
                 Told::Lowered => false,
-                Told::Untold => self.alias_causes.mode != WalkMode::Lenient,
+                Told::Untold => !matches!(
+                    self.alias_causes.mode,
+                    WalkMode::Lenient | WalkMode::Applying
+                ),
             };
             return Cause {
                 own,
@@ -943,11 +1600,20 @@ impl Lowerer<'_, '_> {
     }
 
     /// How the checker's type `ty` tells a part where no question is
-    /// asked: a `symbol` has no lowering anywhere (row `symbols`), a
-    /// primitive or a literal one everywhere.
-    fn told(&self, ty: TypeId) -> Told {
+    /// asked: a `symbol` or an `any` has no lowering anywhere (rows
+    /// `symbols`, `any-ban`), a
+    /// primitive or a literal one everywhere, and so does an object
+    /// literal's type of properties alone, an array or a tuple, each of
+    /// parts so told (I-535), to [`MAX_TOLD_DEPTH`] levels, each part
+    /// charged to the walks' budget.
+    fn told(&mut self, ty: TypeId) -> Told {
+        self.told_within(ty, 0)
+    }
+
+    /// [`Self::told`] of `ty`, `depth` levels below the part's type.
+    fn told_within(&mut self, ty: TypeId, depth: u32) -> Told {
         let flags = self.checker.ty(ty).flags;
-        if flags.intersects(TypeFlags::ES_SYMBOL_LIKE) {
+        if flags.intersects(TypeFlags::ES_SYMBOL_LIKE | TypeFlags::ANY) {
             return Told::Own;
         }
         let lowered = TypeFlags::UNDEFINED
@@ -977,7 +1643,69 @@ impl Lowerer<'_, '_> {
         {
             return Told::Lowered;
         }
-        Told::Untold
+        if depth >= MAX_TOLD_DEPTH || !flags.intersects(TypeFlags::OBJECT) {
+            return Told::Untold;
+        }
+        let parts: Vec<TypeId> =
+            if self.checker.is_array_type(ty) || self.is_tuple_of_required_elements(ty) {
+                self.checker
+                    .get_type_arguments(ty)
+                    .iter()
+                    .copied()
+                    .collect()
+            } else if self
+                .checker
+                .ty(ty)
+                .object_flags
+                .intersects(ObjectFlags::OBJECT_LITERAL)
+                && self
+                    .checker
+                    .get_signatures_of_type(ty, SignatureKind::CALL)
+                    .is_empty()
+                && self
+                    .checker
+                    .get_signatures_of_type(ty, SignatureKind::CONSTRUCT)
+                    .is_empty()
+                && self.checker.get_index_infos_of_type(ty).is_empty()
+            {
+                let properties = self.checker.get_properties_of_type(ty);
+                properties
+                    .iter()
+                    .map(|property| self.checker.get_type_of_symbol(*property))
+                    .collect()
+            } else {
+                return Told::Untold;
+            };
+        self.charge_alias_walk(parts.len());
+        for part in parts {
+            if self.is_alias_walk_spent()
+                || !matches!(
+                    self.told_within(part, depth.saturating_add(1)),
+                    Told::Lowered
+                )
+            {
+                return Told::Untold;
+            }
+        }
+        Told::Lowered
+    }
+
+    /// Whether `ty` is a tuple of required elements alone (one of an
+    /// optional, a rest or a variadic element is not told).
+    fn is_tuple_of_required_elements(&self, ty: TypeId) -> bool {
+        if !self.checker.is_tuple_type(ty) {
+            return false;
+        }
+        let TypeData::TypeReference(reference) = &self.checker.ty(ty).data else {
+            return false;
+        };
+        let TypeData::Tuple(tuple) = &self.checker.ty(reference.object.target).data else {
+            return false;
+        };
+        tuple
+            .element_infos
+            .iter()
+            .all(|info| info.flags == ElementFlags::REQUIRED)
     }
 
     /// What `node`'s type is written of ([`Parts`]), for the use `root`;
@@ -1052,6 +1780,15 @@ impl Lowerer<'_, '_> {
             SyntaxKind::IntersectionType => self.intersection_parts(node),
             SyntaxKind::ConditionalType => self.conditional_parts(node),
             SyntaxKind::IndexedAccessType => self.indexed_access_parts(node),
+            // `keyof` of a type literal of members of written names is a
+            // union of those names, whatever the members' types are: of
+            // its own type (I-535).
+            SyntaxKind::TypeOperator
+                if node.operator(ast) == SyntaxKind::KeyOfKeyword
+                    && self.is_literal_of_written_names(node.type_(ast)) =>
+            {
+                Parts::Own
+            }
             SyntaxKind::TypeOperator
             | SyntaxKind::MappedType
             | SyntaxKind::TemplateLiteralType
@@ -1131,7 +1868,31 @@ impl Lowerer<'_, '_> {
         let symbol = self
             .checker
             .get_symbol_at_location(node.type_name(ast), true);
+        // (Applying: a refused declaration of the script is of the
+        // arguments that reach its instance alone.)
+        // (One refused for itself or through another declaration alone is
+        // that refusal's, nothing of the use's.)
+        if self.alias_causes.mode == WalkMode::Applying && self.is_refused_declaration(symbol) {
+            if !self.is_refused_through_alias(symbol) {
+                return Parts::Of(Vec::new());
+            }
+            return match self.application_parts(node, symbol, arguments) {
+                Parts::Applied { reaching, .. } => Parts::Of(reaching),
+                Parts::Built(arguments) => Parts::Of(arguments),
+                _ => Parts::Of(Vec::new()),
+            };
+        }
         if arguments.is_empty() {
+            // (An alias of no type parameters that lowers and writes the
+            // alias, there or through another it names: of its body, which
+            // the alias may decide, I-536, but not of the body's own parts,
+            // which are refused at the body.)
+            if self.writes_alias_through(symbol)
+                && let Some(declaration) = self.declared_alias(symbol)
+                && declaration.type_parameters(ast).is_empty()
+            {
+                return Parts::Body(declaration.type_(ast));
+            }
             // (An interface of the script: of its members, which may write
             // the alias.)
             return match self.script_interface(symbol) {
@@ -1298,6 +2059,30 @@ impl Lowerer<'_, '_> {
             }
         };
         literal || implicit_generic
+    }
+
+    /// Whether the type node `node` is a type literal of properties and
+    /// methods alone, each of a name written literally (whose keys are
+    /// those names), each member read charged.
+    fn is_literal_of_written_names(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        let literal = skip_parenthesized_types(ast, node);
+        if literal.kind(ast) != SyntaxKind::TypeLiteral {
+            return false;
+        }
+        let members = literal.members(ast);
+        self.charge_alias_walk(members.len());
+        members.iter().all(|member| {
+            let name = member.name(ast);
+            matches!(
+                member.kind(ast),
+                SyntaxKind::PropertySignature | SyntaxKind::MethodSignature
+            ) && name.is_some()
+                && matches!(
+                    name.kind(ast),
+                    SyntaxKind::Identifier | SyntaxKind::StringLiteral | SyntaxKind::NumericLiteral
+                )
+        })
     }
 
     /// The type nodes `node` is written of: its children that are type

@@ -100,15 +100,6 @@ fn rooted_at_alias(body: &str) {
     assert!(found.is_empty(), "{body}: {found:?}");
 }
 
-/// Asserts that `body` stays refused at `at` beside the alias where the
-/// fixed program refuses nothing: a fail-safe cascade the walk does not
-/// take apart (no root hidden).
-fn refused_beside_the_alias(body: &str, at: &str) {
-    let (found, fixed) = places(body);
-    assert!(fixed.is_empty(), "{body}: {fixed:?}");
-    assert_eq!(found, [at.to_string()], "{body}");
-}
-
 /// Asserts that `source` gives its diagnostics in under 20 seconds.
 fn bounded(source: &str) -> Vec<(String, String)> {
     let started = Instant::now();
@@ -195,29 +186,17 @@ fn a_closures_and_a_calls_values_are_of_their_returns_and_instances() {
     ] {
         refused_as_once_fixed(body);
     }
-    // Fail-safe: an argument that does not reach the instance's result is
-    // a part of it all the same (the cast's own refusal stays, and the use
-    // is refused beside it); a literal's accessor, which the lowering
-    // refuses whatever its type is, refuses the literal for itself, where
-    // the fixed program refuses the accessor.
-    let (found, fixed) = places(
+    // An argument that does not reach the instance's result (by its
+    // declaration's written return type) is no part of it, and a
+    // literal's accessor is refused at its place, as the fixed program
+    // refuses them (INT-111, I-535; these were fail-safe cascades before).
+    as_once_fixed(
         "function mk<T>(x: T, y: symbol): T {\n  return x;\n}\nconst v = [mk(1 as unknown as S, 1 as unknown as symbol)];",
-    );
-    assert_eq!(
-        found,
-        [
-            fixed.as_slice(),
-            &["[mk(1 as unknown as S, 1 as unknown as symbol)]".to_string()]
-        ]
-        .concat()
     );
     let (found, fixed) =
         places("const o = { a: 1 as unknown as S, get g() {\n  return 1;\n} };\nconst v = [o];");
     assert_eq!(fixed, ["get g() {\n  return 1;\n}"]);
-    assert_eq!(
-        found.first().map(String::as_str),
-        Some("{ a: 1 as unknown as S, get g() {\n  return 1;\n} }")
-    );
+    assert_eq!(found, fixed);
 }
 
 #[test]
@@ -487,18 +466,16 @@ fn the_walks_other_arms_by_their_programs() {
     ] {
         as_once_fixed(body);
     }
-    // Fail-safe (I-535): a check type of parameters an `infer` takes
-    // parts of reaches whole, though the branch takes `A` alone (`g40`).
-    refused_beside_the_alias(
+    // A check type of parameters an `infer` takes parts of reaches by
+    // the parts the branch names (`g40`), and an indexed access into an
+    // application by the member its key names (`g46`): as the fixed
+    // program (INT-111, I-535; fail-safe cascades before).
+    rooted_at_alias(
         "type V<T, U> = [T, U] extends [infer A, infer B] ? A : never;\nfunction f(x: V<S, symbol>): void {}",
-        "V<S, symbol>",
     );
-    // Fail-safe: an indexed access into an application is of all its
-    // parts (the instance's other member, `b`'s `symbol`, is read too).
-    refused_beside_the_alias(
+    rooted_at_alias(
         // g46
         "function f(x: Readonly<{ a: S; b: symbol }>[\"a\"]): void {}",
-        "Readonly<{ a: S; b: symbol }>[\"a\"]",
     );
 }
 

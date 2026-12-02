@@ -209,6 +209,13 @@ impl Lowerer<'_, '_> {
         // A type the subset lacks is located where it is written.
         let at = annotation.unwrap_or(node);
         match self.lower_type(t) {
+            // (One written of a refused alias that decides it, beside a part
+            // of its own the fixed program keeps, is refused there, I-536.)
+            Ok(Some(_))
+                if annotation.is_some_and(|written| self.is_decided_by_refused_alias(written)) =>
+            {
+                Err(self.refuse_written_type(at, at, t))
+            }
             Ok(Some(lowered)) => Ok(lowered),
             Ok(None) => Err(self.refuse_type(at, t)),
             Err(exceeded) => {

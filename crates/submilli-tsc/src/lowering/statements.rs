@@ -205,7 +205,9 @@ impl Lowerer<'_, '_> {
     /// in one hides none in another.
     fn lower_if(&mut self, statement: Node) -> Step<StmtId> {
         let ast = self.ast;
-        let condition = sibling(self.lower_condition(statement.expression(ast)))?;
+        let expression = statement.expression(ast);
+        let condition =
+            self.sibling_unit(expression, |lowerer| lowerer.lower_condition(expression))?;
         let then_block = sibling(self.lower_body(statement.then_statement(ast)))?;
         let otherwise = statement.else_statement(ast);
         let else_block = if otherwise.is_nil() {

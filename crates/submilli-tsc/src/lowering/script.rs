@@ -742,6 +742,9 @@ impl Lowerer<'_, '_> {
         // After the tests, whose interfaces' members may meet an
         // application inside itself too.
         self.go_on(Lowerer::declare_synthesized_aliases)?;
+        // The types a refused alias decides that were met where no answer
+        // was kept (I-536).
+        self.go_on(Lowerer::report_undecided_types)?;
         self.refuse_unvisited_class_expressions()
     }
 
@@ -1392,7 +1395,9 @@ impl Lowerer<'_, '_> {
         self.signature_type_located(lowered, node, annotation)
     }
 
-    /// `lowered`, with its type limit failing at `annotation` of `node`.
+    /// `lowered`, with its type limit failing at `annotation` of `node`;
+    /// none where the I-536 gate refuses the annotation, as
+    /// `lower_annotated_type_at` does where `lower_function` lowers it.
     fn signature_type_located(
         &mut self,
         lowered: Result<Option<Type>, super::types::TypeLimit>,
@@ -1400,6 +1405,11 @@ impl Lowerer<'_, '_> {
         annotation: Option<Node>,
     ) -> Result<Option<Type>, CompilerFailure> {
         match lowered {
+            Ok(Some(_))
+                if annotation.is_some_and(|written| self.is_decided_by_refused_alias(written)) =>
+            {
+                Ok(None)
+            }
             Ok(lowered) => Ok(lowered),
             Err(exceeded) => {
                 let at = annotation.unwrap_or(node);
@@ -2253,6 +2263,12 @@ impl Lowerer<'_, '_> {
             self.left_out_main = true;
         }
         Ok(())
+    }
+
+    /// The spans of the refusals reported so far, which tell whether one
+    /// is at a span, around it or inside it.
+    pub(super) fn refusal_spans(&self) -> super::alias_roots::RefusalSpans {
+        super::alias_roots::RefusalSpans::of(self.refusals.iter().map(|refusal| refusal.span))
     }
 
     /// How many refusals have been reported ([`Self::take_back_refusals`]'s
@@ -3214,6 +3230,14 @@ impl Lowerer<'_, '_> {
         outside: super::types::Outside,
     ) -> Stop {
         match outside {
+            // (A cast to a declaration of the script refused through the
+            // alias, applied to a part refused for itself, `null! as
+            // I<symbol>`, as an annotation of it, I-539.)
+            super::types::Outside::ScriptDeclaration
+                if matches!(
+                    node.kind(self.ast),
+                    SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+                ) && self.applies_own_arguments(node.type_(self.ast)) => {}
             // (The type of a refused alias of the script, one of a type of
             // its own, `type F = (x: S) => S`, whose use is the alias's
             // too: as below, I-534.)
@@ -3225,6 +3249,9 @@ impl Lowerer<'_, '_> {
             super::types::Outside::ScriptDeclaration if self.names_past_class(t) => {
                 return self.refuse_rooted(node);
             }
+            // (One that applies a declaration of the script to a part
+            // refused for itself is refused for itself too, I-539.)
+            super::types::Outside::ScriptDeclaration if self.applies_own_arguments(node) => {}
             super::types::Outside::ScriptDeclaration => {
                 self.note_rooted_elsewhere();
                 return Stop::Refused;
@@ -3265,7 +3292,26 @@ impl Lowerer<'_, '_> {
             }
             super::types::Outside::Unexpressed => {}
         }
+        self.refuse_type_for_itself(node, t)
+    }
+
+    /// The refusal at `node` of `t`, refused for itself: its error, or the
+    /// stop of an error that covers it.
+    pub(super) fn refuse_type_for_itself(&mut self, node: Node, t: TypeId) -> Stop {
         let construct = format!("the type `{}`", self.type_text(t));
+        match self.covers_type_refusal(node, t) {
+            Ok(true) => Stop::Covered,
+            Ok(false) => self.refuse_syntax(node, &construct),
+            Err(failure) => Stop::Failed(failure),
+        }
+    }
+
+    /// The refusal at `node` of the type `t` written `written`, which
+    /// lowers but which a refused alias of the script decides (I-536): its
+    /// error, naming the type as written, or the stop of an error that
+    /// covers it.
+    pub(super) fn refuse_written_type(&mut self, node: Node, written: Node, t: TypeId) -> Stop {
+        let construct = format!("the type `{}`", self.source_text(written));
         match self.covers_type_refusal(node, t) {
             Ok(true) => Stop::Covered,
             Ok(false) => self.refuse_syntax(node, &construct),

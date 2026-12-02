@@ -92,7 +92,9 @@ impl<'l> Lowerer<'l, '_> {
     /// `while`: its condition, then its body.
     pub(super) fn lower_while(&mut self, statement: Node) -> Step<StmtId> {
         let ast = self.ast;
-        let condition = sibling(self.lower_condition(statement.expression(ast)))?;
+        let expression = statement.expression(ast);
+        let condition =
+            self.sibling_unit(expression, |lowerer| lowerer.lower_condition(expression))?;
         let body = sibling(self.lower_body(statement.statement(ast)))?;
         let (Some(condition), Some(body)) = (condition, body) else {
             return Err(Stop::Refused);
@@ -105,7 +107,9 @@ impl<'l> Lowerer<'l, '_> {
     pub(super) fn lower_do(&mut self, statement: Node) -> Step<StmtId> {
         let ast = self.ast;
         let body = sibling(self.lower_body(statement.statement(ast)))?;
-        let condition = sibling(self.lower_condition(statement.expression(ast)))?;
+        let expression = statement.expression(ast);
+        let condition =
+            self.sibling_unit(expression, |lowerer| lowerer.lower_condition(expression))?;
         let (Some(body), Some(condition)) = (body, condition) else {
             return Err(Stop::Refused);
         };
@@ -126,11 +130,15 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         let init = sibling(self.lower_for_initializer(statement.initializer(ast)))?;
         let condition = match present(statement.condition(ast)) {
-            Some(condition) => sibling(self.lower_condition(condition))?.map(Some),
+            Some(condition) => self
+                .sibling_unit(condition, |lowerer| lowerer.lower_condition(condition))?
+                .map(Some),
             None => Some(None),
         };
         let update = match present(statement.incrementor(ast)) {
-            Some(update) => sibling(self.lower_for_effect(update))?.map(Some),
+            Some(update) => self
+                .sibling_unit(update, |lowerer| lowerer.lower_for_effect(update))?
+                .map(Some),
             None => Some(None),
         };
         let body = sibling(self.lower_body(statement.statement(ast)))?;
@@ -251,7 +259,8 @@ impl<'l> Lowerer<'l, '_> {
         if binding.is_none() {
             self.refuse_declarations(statement.initializer(ast));
         }
-        let iterated = sibling(self.lower_iterated(statement.expression(ast)));
+        let expression = statement.expression(ast);
+        let iterated = self.sibling_unit(expression, |lowerer| lowerer.lower_iterated(expression));
         // The head's names are the loop's from here on.
         self.end_head_guards(statement);
         let iterated = iterated?;
@@ -861,7 +870,9 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         let head = self.loop_head(statement);
         let object = statement.expression(ast);
-        let held = sibling(self.below(statement, 1, |lowerer| lowerer.hold_object(object)));
+        let held = self.sibling_unit(object, |lowerer| {
+            lowerer.below(statement, 1, |lowerer| lowerer.hold_object(object))
+        });
         // The head's names are the loop's from here on.
         self.end_head_guards(statement);
         let held = held?;

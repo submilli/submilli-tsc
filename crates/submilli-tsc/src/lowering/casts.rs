@@ -118,6 +118,14 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(node));
         };
         let target_ty = self.lower_type_at(target, node)?;
+        // (A written type a refused alias decides, beside a part of its own
+        // the fixed program keeps, is refused at the cast, I-536.)
+        let written = node.type_(self.ast);
+        if node.kind(self.ast) != SyntaxKind::SatisfiesExpression
+            && self.is_decided_by_refused_alias(written)
+        {
+            return Err(self.refuse_written_type(node, written, target));
+        }
         if target_ty == value_ty {
             return Ok((value, value_ty));
         }

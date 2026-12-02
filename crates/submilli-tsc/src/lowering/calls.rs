@@ -668,6 +668,19 @@ impl<'l> Lowerer<'l, '_> {
                 if self.is_past_class(symbol) {
                     return Err(self.refuse_rooted(node));
                 }
+                // (Applied to a type argument refused for itself: the fixed
+                // program, the class fixed, refuses it there, I-539.)
+                let arguments: Vec<Node> = node.type_arguments(ast).iter().collect();
+                if let Some(argument) = self.own_type_argument(symbol, &arguments) {
+                    let ty = self.checker.get_type_from_type_node(argument);
+                    return Err(self.refuse_type_for_itself(node, ty));
+                }
+                // (A class refused through a refused alias, which the fixed
+                // program lowers: a rooted use, its arguments searched past
+                // it, I-539.)
+                if self.is_refused_through_alias(symbol) {
+                    return Err(self.refuse_rooted(node));
+                }
                 return Err(super::script::Stop::Refused);
             }
             // `new this(…)` in a static member: the class it runs on

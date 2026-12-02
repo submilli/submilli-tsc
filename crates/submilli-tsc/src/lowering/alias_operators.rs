@@ -30,6 +30,15 @@
 //!   (`keyof`, a mapped type, a template literal, an indexed access) of
 //!   all its parts.
 //!
+//! INT-111 (I-535): an application whose body forwards to another alias
+//! (`type F<T> = H<T>`) is that alias's application; a body of `T[K]` of
+//! literal keys is of the members they name; a conditional whose check
+//! is decided by an argument of nothing of the script is of the branch
+//! taken; an `infer` reaches by the check's parts it matches and the true
+//! branch names; an intrinsic string mapping of no string is refused for
+//! itself. A conditional decided by the alias is of both branches and of
+//! the parts that decide it, an `any` branch of its own (I-536).
+//!
 //! Each alias's reaching parameters are found once per lowering; every
 //! node, member and property read is charged to the walks' budget, and
 //! past it (or past [`MAX_ALIAS_DEPTH`] applications nested in bodies)
@@ -55,9 +64,9 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::alias_roots::Parts;
+use super::alias_roots::{Parts, Written};
 use super::script::Lowerer;
-use crate::prelude::{Node, SymbolFlags, SymbolId, SyntaxKind, TypeFlags};
+use crate::prelude::{Node, SymbolFlags, SymbolId, SyntaxKind, TypeData, TypeFlags};
 
 /// How deep the search of an alias's reaching parameters goes through the
 /// applications of other aliases in its body.
@@ -89,6 +98,18 @@ impl Lowerer<'_, '_> {
         symbol: SymbolId,
         arguments: Vec<Node>,
     ) -> Parts {
+        self.applied_at(node, symbol, arguments, 0)
+    }
+
+    /// [`Self::application_parts`] through `depth` aliases whose bodies
+    /// apply the next to their parameters.
+    fn applied_at(
+        &mut self,
+        node: Node,
+        symbol: SymbolId,
+        arguments: Vec<Node>,
+        depth: u32,
+    ) -> Parts {
         let ast = self.ast;
         let Some(declaration) = self
             .checker
@@ -102,12 +123,61 @@ impl Lowerer<'_, '_> {
         };
         let body = skip_parenthesized_types(ast, declaration.type_(ast));
         let intrinsic = body.kind(ast) == SyntaxKind::IntrinsicKeyword;
-        let reach = if intrinsic {
-            Reach::default()
-        } else {
-            self.reaching_parameters(declaration, 0, true)
-        };
         let parameters: Vec<Node> = declaration.type_parameters(ast).iter().collect();
+        // (A string mapping of an operand the lowering writes none of,
+        // `Uppercase<T & string>`: no lowering whatever its parts are.)
+        if intrinsic && self.is_unlowered_string_mapping(node) {
+            return Parts::Refused;
+        }
+        // (A body that applies another alias to the parameters, `type F<T>
+        // = H<T>`: that application, of these arguments, I-535.)
+        if !intrinsic
+            && depth < MAX_ALIAS_DEPTH
+            && let Some((inner, substituted)) = self.forwarded(&parameters, body, &arguments)
+        {
+            match self.applied_at(node, inner, substituted, depth.saturating_add(1)) {
+                Parts::Applied {
+                    arguments: written,
+                    reaching,
+                    deciding,
+                    body,
+                } => {
+                    let mut all = arguments;
+                    for each in written {
+                        if !all.contains(&each) {
+                            all.push(each);
+                        }
+                    }
+                    return Parts::Applied {
+                        arguments: all,
+                        reaching,
+                        deciding,
+                        body,
+                    };
+                }
+                Parts::Refused => return Parts::Refused,
+                _ => {}
+            }
+        }
+        // (`type F<T, K extends keyof T> = T[K]` of a literal key: the
+        // members it names, I-535.)
+        if let Some(reaching) = self.indexed_body_members(&parameters, body, &arguments) {
+            return Parts::Applied {
+                arguments,
+                reaching,
+                deciding: Vec::new(),
+                body: None,
+            };
+        }
+        // (A conditional body whose check type is a parameter its argument,
+        // written of nothing of the script, decides: the branch the checker
+        // takes, I-535.)
+        let decided = self.decided_branch(&parameters, body, &arguments);
+        let reach = match decided {
+            Some(branch) => self.branch_reach(declaration, branch),
+            None if intrinsic => Reach::default(),
+            None => self.reaching_parameters(declaration, 0, true),
+        };
         let mut reaching = Vec::new();
         // (A missing argument's default reaches as its parameter does, and
         // so do the parameters it names, `U = T`.)
@@ -131,21 +201,239 @@ impl Lowerer<'_, '_> {
                 reaching.extend(self.kept_members(node, *argument));
             }
         }
-        // (A conditional body whose check type is a parameter: what its
-        // extends type's `infer`s take of the argument.)
+        let mut deciding = Vec::new();
         if body.kind(ast) == SyntaxKind::ConditionalType {
+            // (A conditional body whose check type is a parameter: what its
+            // extends type's `infer`s take of the argument, where the true
+            // branch may be the instance.)
             let check = skip_parenthesized_types(ast, body.check_type(ast));
-            if let Some(index) = self.parameter_index(&parameters, check)
+            if decided.is_none_or(|branch| branch == body.true_type(ast))
+                && let Some(index) = self.parameter_index(&parameters, check)
                 && let Some(argument) = arguments.get(index)
             {
-                self.infer_matched(body.extends_type(ast), *argument, &mut reaching);
+                let used = self.infers_used(body);
+                self.infer_matched(body.extends_type(ast), *argument, &used, &mut reaching);
+            }
+            // (Where no branch is decided, the arguments of the parameters
+            // its check and extends types name decide which it is, I-536.)
+            if decided.is_none() {
+                for written in [body.check_type(ast), body.extends_type(ast)] {
+                    for index in self.alias_parameters_named(&parameters, written) {
+                        if let Some(argument) = arguments.get(index)
+                            && !deciding.contains(argument)
+                        {
+                            deciding.push(*argument);
+                        }
+                    }
+                }
             }
         }
+        let root = decided.unwrap_or(body);
         Parts::Applied {
             arguments,
             reaching,
-            body: (!intrinsic && body.is_some()).then_some(body),
+            deciding,
+            body: (!intrinsic && root.is_some()).then_some(root),
         }
+    }
+
+    /// Where the alias body `body` applies another generic alias to the
+    /// type parameters `parameters` (each argument a parameter alone, or
+    /// written of none), that alias and its arguments with `arguments` put
+    /// for the parameters; `None` otherwise, or where a parameter so passed
+    /// is given no argument.
+    fn forwarded(
+        &mut self,
+        parameters: &[Node],
+        body: Node,
+        arguments: &[Node],
+    ) -> Option<(SymbolId, Vec<Node>)> {
+        let ast = self.ast;
+        if body.kind(ast) != SyntaxKind::TypeReference || body.type_arguments(ast).len() == 0 {
+            return None;
+        }
+        let symbol = self
+            .checker
+            .get_symbol_at_location(body.type_name(ast), true);
+        self.applied_alias(symbol)?;
+        let mut substituted = Vec::new();
+        for argument in body.type_arguments(ast).iter() {
+            self.charge_alias_walk(1);
+            if let Some(index) =
+                self.parameter_index(parameters, skip_parenthesized_types(ast, argument))
+            {
+                substituted.push(*arguments.get(index)?);
+            } else if self.alias_parameters_named(parameters, argument).is_empty() {
+                substituted.push(argument);
+            } else {
+                return None;
+            }
+        }
+        Some((symbol, substituted))
+    }
+
+    /// Of the alias body `body` that is an indexed access of a parameter
+    /// by a parameter (`T[K]`), where `K`'s argument is a literal key (or
+    /// a union of them) and `T`'s a type literal or an interface of the
+    /// script that writes each member it names: those members, and the
+    /// key's argument.
+    fn indexed_body_members(
+        &mut self,
+        parameters: &[Node],
+        body: Node,
+        arguments: &[Node],
+    ) -> Option<Vec<Node>> {
+        let ast = self.ast;
+        if body.kind(ast) != SyntaxKind::IndexedAccessType {
+            return None;
+        }
+        let object = self.parameter_index(
+            parameters,
+            skip_parenthesized_types(ast, body.object_type(ast)),
+        )?;
+        let index = self.parameter_index(
+            parameters,
+            skip_parenthesized_types(ast, body.index_type(ast)),
+        )?;
+        let (object, key) = (*arguments.get(object)?, *arguments.get(index)?);
+        let keys = self.literal_keys(key)?;
+        let holder = self.keyed_holder(object)?;
+        let keyed = self.keyed_of(holder);
+        let mut members = Vec::new();
+        for name in keys {
+            match keyed.get(&name) {
+                Some(Keyed::Written(member)) => members.push(*member),
+                _ => return None,
+            }
+        }
+        members.push(key);
+        Some(members)
+    }
+
+    /// The literal keys the type node `node` writes: a string or numeric
+    /// literal type, or a union of them; `None` otherwise.
+    fn literal_keys(&mut self, node: Node) -> Option<Vec<String>> {
+        let ast = self.ast;
+        let node = skip_parenthesized_types(ast, node);
+        let members: Vec<Node> = if node.kind(ast) == SyntaxKind::UnionType {
+            node.types(ast).nodes(ast).iter().collect()
+        } else {
+            vec![node]
+        };
+        self.charge_alias_walk(members.len());
+        members
+            .into_iter()
+            .map(|member| literal_key(ast, skip_parenthesized_types(ast, member)))
+            .collect()
+    }
+
+    /// Of the conditional alias body `body` whose check type is a
+    /// parameter alone, the branch the checker takes for its argument
+    /// among `arguments`, where neither the argument nor the extends type
+    /// is written of anything of the script (a refused alias, a type that
+    /// may write one, a value's type) or of a type variable, the extends
+    /// type holds no `infer` and no parameter, and the argument is no
+    /// union (which distributes), `any` or `never`: TypeScript's true
+    /// branch where the argument is assignable to the extends type, its
+    /// false branch otherwise (`getConditionalType` of types of no type
+    /// variable). `None` otherwise.
+    fn decided_branch(
+        &mut self,
+        parameters: &[Node],
+        body: Node,
+        arguments: &[Node],
+    ) -> Option<Node> {
+        let ast = self.ast;
+        if body.kind(ast) != SyntaxKind::ConditionalType {
+            return None;
+        }
+        let check = skip_parenthesized_types(ast, body.check_type(ast));
+        let argument = *arguments.get(self.parameter_index(parameters, check)?)?;
+        let extends = body.extends_type(ast);
+        if !self.is_written_of_nothing_of_the_script(argument)
+            || !self.is_written_of_nothing_of_the_script(extends)
+            || self.holds_infer(extends)
+            || !self.alias_parameters_named(parameters, extends).is_empty()
+        {
+            return None;
+        }
+        let checked = self.checker.get_type_from_type_node(argument);
+        let pattern = self.checker.get_type_from_type_node(extends);
+        if self.checker.could_contain_type_variables(checked)
+            || self.checker.could_contain_type_variables(pattern)
+            || self
+                .checker
+                .ty(checked)
+                .flags
+                .intersects(TypeFlags::ANY | TypeFlags::NEVER | TypeFlags::UNION)
+        {
+            return None;
+        }
+        Some(if self.checker.is_type_assignable_to(checked, pattern) {
+            body.true_type(ast)
+        } else {
+            body.false_type(ast)
+        })
+    }
+
+    /// Whether the type node `node` names nothing the script declares and
+    /// no value's type (`typeof`, an import): what a fix of a refused alias
+    /// cannot change. Each node read charged; past the budget, it names
+    /// something.
+    fn is_written_of_nothing_of_the_script(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut pending = vec![node];
+        while let Some(at) = pending.pop() {
+            if at.is_nil() {
+                continue;
+            }
+            self.charge_alias_walk(1);
+            if self.is_alias_walk_spent()
+                || matches!(at.kind(ast), SyntaxKind::TypeQuery | SyntaxKind::ImportType)
+            {
+                return false;
+            }
+            if matches!(
+                at.kind(ast),
+                SyntaxKind::TypeReference | SyntaxKind::ExpressionWithTypeArguments
+            ) {
+                let name = if at.kind(ast) == SyntaxKind::TypeReference {
+                    at.type_name(ast)
+                } else {
+                    at.expression(ast)
+                };
+                let symbol = self.checker.get_symbol_at_location(name, true);
+                if self
+                    .library
+                    .script()
+                    .is_some_and(|script| script.of_symbol(symbol).is_some())
+                {
+                    return false;
+                }
+            }
+            at.for_each_child(ast, |child| {
+                pending.push(child);
+                false
+            });
+        }
+        true
+    }
+
+    /// Whether the application `node` of an intrinsic alias is a string
+    /// mapping of an operand the lowering writes none of (`named`'s
+    /// `lower_string_mapping`: of a string, a type variable or a `keyof`
+    /// alone): no lowering whatever its parts are.
+    fn is_unlowered_string_mapping(&mut self, node: Node) -> bool {
+        let ty = self.checker.get_type_from_type_node(node);
+        let TypeData::StringMapping(mapping) = &self.checker.ty(ty).data else {
+            return false;
+        };
+        let target = mapping.target;
+        !self
+            .checker
+            .ty(target)
+            .flags
+            .intersects(TypeFlags::STRING | TypeFlags::TYPE_VARIABLE | TypeFlags::INDEX)
     }
 
     /// The index of the type parameter of `parameters` that the type
@@ -221,12 +509,43 @@ impl Lowerer<'_, '_> {
         if depth >= MAX_ALIAS_DEPTH || !self.alias_causes.operators.finding.insert(declaration) {
             return all;
         }
+        let reach = self.reaching_walk(declaration, declaration.type_(ast), depth, top);
+        self.alias_causes.operators.finding.remove(&declaration);
+        let Some(reach) = reach else {
+            return all;
+        };
+        if reach.capped {
+            self.alias_causes
+                .operators
+                .capped
+                .insert(key, reach.clone());
+        } else {
+            self.alias_causes
+                .operators
+                .reaching
+                .insert(key, reach.clone());
+        }
+        reach
+    }
+
+    /// How each type parameter of the alias `declaration` reaches the
+    /// result of `root`, its body or a branch of it the instance takes
+    /// ([`Self::reaching_parameters`]); `None` past the walks' budget.
+    fn reaching_walk(
+        &mut self,
+        declaration: Node,
+        root: Node,
+        depth: u32,
+        top: bool,
+    ) -> Option<Reach> {
+        let ast = self.ast;
+        let parameters: Vec<Node> = declaration.type_parameters(ast).iter().collect();
         let mut reach = Reach {
             reaching: vec![false; parameters.len()],
             whole: vec![false; parameters.len()],
             capped: false,
         };
-        let body = declaration.type_(ast);
+        let body = root;
         // Each with whether it reaches the result, and whether it is the
         // object of an indexed access or the operand of `keyof` (a use of
         // the parameter by its members, not whole).
@@ -237,8 +556,7 @@ impl Lowerer<'_, '_> {
             }
             self.charge_alias_walk(1);
             if self.is_alias_walk_spent() {
-                self.alias_causes.operators.finding.remove(&declaration);
-                return all;
+                return None;
             }
             match node.kind(ast) {
                 SyntaxKind::TypeReference => {
@@ -263,7 +581,7 @@ impl Lowerer<'_, '_> {
                         // (A parameter passed alone to one the other alias
                         // reads by its members is read by its members, where
                         // that application is this body, its instance.)
-                        let alone = node == skip_parenthesized_types(ast, body)
+                        let alone = node == skip_parenthesized_types(ast, root)
                             && self.parameter_index(&parameters, argument).is_some();
                         pending.push((argument, reaches && through, alone && !whole));
                     }
@@ -272,12 +590,19 @@ impl Lowerer<'_, '_> {
                     let check = node.check_type(ast);
                     let extends = node.extends_type(ast);
                     let matched = top
-                        && node == skip_parenthesized_types(ast, body)
+                        && node == skip_parenthesized_types(ast, root)
                         && self
                             .parameter_index(&parameters, skip_parenthesized_types(ast, check))
                             .is_some();
-                    let taken = !matched && self.holds_infer(extends);
-                    pending.push((check, reaches && taken, false));
+                    // (What an `infer` the true branch names takes of the
+                    // check type reaches it, matched form by form, I-535.)
+                    if !matched && reaches {
+                        let used = self.infers_used(node);
+                        let mut taken = Vec::new();
+                        self.infer_matched(extends, check, &used, &mut taken);
+                        pending.extend(taken.into_iter().map(|part| (part, true, false)));
+                    }
+                    pending.push((check, false, false));
                     pending.push((extends, false, false));
                     pending.push((node.true_type(ast), reaches, false));
                     pending.push((node.false_type(ast), reaches, false));
@@ -287,7 +612,8 @@ impl Lowerer<'_, '_> {
                 // key `P`; `T[keyof T]` or `T["b"]` reads other members, so
                 // whole. `keyof T` reads its keys alone, no member's type.)
                 SyntaxKind::IndexedAccessType => {
-                    let by_key = self.is_mapped_key_of(node.index_type(ast), node, declaration);
+                    let by_key =
+                        self.is_mapped_key_of(node.index_type(ast), node, (declaration, root));
                     pending.push((node.object_type(ast), reaches, by_key));
                     pending.push((node.index_type(ast), reaches, false));
                 }
@@ -305,25 +631,41 @@ impl Lowerer<'_, '_> {
                 }
             }
         }
-        self.alias_causes.operators.finding.remove(&declaration);
-        if reach.capped {
-            self.alias_causes
-                .operators
-                .capped
-                .insert(key, reach.clone());
-        } else {
-            self.alias_causes
-                .operators
-                .reaching
-                .insert(key, reach.clone());
+        Some(reach)
+    }
+
+    /// [`Self::reaching_walk`] of the branch `branch` of the alias
+    /// `declaration`'s conditional body, the one its instance takes: kept
+    /// for no later use; every parameter reaching past a bound or in a
+    /// cycle.
+    fn branch_reach(&mut self, declaration: Node, branch: Node) -> Reach {
+        let count = declaration.type_parameters(self.ast).len();
+        let all = Reach {
+            reaching: vec![true; count],
+            whole: vec![true; count],
+            capped: true,
+        };
+        // (A top-level search, as `reaching_parameters` at depth 0: no
+        // `reaching_walk` applies an alias, so none runs inside another.)
+        self.alias_causes.operators.capped.clear();
+        if !self.alias_causes.operators.finding.insert(declaration) {
+            return all;
         }
-        reach
+        let reach = self.reaching_walk(declaration, branch, 0, false);
+        self.alias_causes.operators.finding.remove(&declaration);
+        reach.unwrap_or(all)
     }
 
     /// Whether the type node `index` names the key parameter of the mapped
-    /// type that is the alias `declaration`'s body and encloses `node`,
-    /// each ancestor read charged.
-    fn is_mapped_key_of(&mut self, index: Node, node: Node, declaration: Node) -> bool {
+    /// type that is the alias `declaration`'s `root` (its body, or the
+    /// branch of it the instance takes) and encloses `node`, each ancestor
+    /// read charged.
+    fn is_mapped_key_of(
+        &mut self,
+        index: Node,
+        node: Node,
+        (declaration, root): (Node, Node),
+    ) -> bool {
         let ast = self.ast;
         let index = skip_parenthesized_types(ast, index);
         if index.kind(ast) != SyntaxKind::TypeReference || index.type_arguments(ast).len() > 0 {
@@ -343,7 +685,7 @@ impl Lowerer<'_, '_> {
         // `kept_members` reads: a nested one's keys are all of them.)
         if key.kind(ast) != SyntaxKind::TypeParameter
             || mapped.kind(ast) != SyntaxKind::MappedType
-            || mapped != skip_parenthesized_types(ast, declaration.type_(ast))
+            || mapped != skip_parenthesized_types(ast, root)
         {
             return false;
         }
@@ -359,7 +701,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// The declaration of `symbol` where it is a generic alias.
-    fn applied_alias(&mut self, symbol: SymbolId) -> Option<Node> {
+    pub(super) fn applied_alias(&mut self, symbol: SymbolId) -> Option<Node> {
         let ast = self.ast;
         if symbol.is_nil()
             || !self
@@ -449,21 +791,30 @@ impl Lowerer<'_, '_> {
                 branches.push(branch);
             }
         }
-        self.infer_matched(extends, check, &mut branches);
+        let used = self.infers_used(node);
+        self.infer_matched(extends, check, &used, &mut branches);
         let mut all = vec![check, extends, node.true_type(ast), node.false_type(ast)];
         all.extend(branches.iter().copied());
         Parts::Branches {
             all,
+            deciding: vec![check, extends],
             branches,
             any_branch,
         }
     }
 
     /// Adds to `out` the parts of `checked` that an `infer` of the extends
-    /// type `pattern` takes: matched form by form where both write the
-    /// same one, `checked` whole where they do not and the pattern holds an
+    /// type `pattern` takes, of the `infer`s `used` names (those its true
+    /// branch reads): matched form by form where both write the same one,
+    /// `checked` whole where they do not and the pattern holds such an
     /// `infer`, none where it holds none. Each node met is charged.
-    fn infer_matched(&mut self, pattern: Node, checked: Node, out: &mut Vec<Node>) {
+    fn infer_matched(
+        &mut self,
+        pattern: Node,
+        checked: Node,
+        used: &FxHashSet<SymbolId>,
+        out: &mut Vec<Node>,
+    ) {
         let ast = self.ast;
         let mut pending = vec![(pattern, checked)];
         while let Some((pattern, checked)) = pending.pop() {
@@ -477,17 +828,32 @@ impl Lowerer<'_, '_> {
             }
             let pattern = skip_parenthesized_types(ast, pattern);
             let checked = skip_parenthesized_types(ast, checked);
+            // (An `infer` the true branch names takes its part; one it does
+            // not names nothing of the result, I-535.)
             if pattern.kind(ast) == SyntaxKind::InferType {
-                out.push(checked);
+                let declared = pattern.type_parameter(ast);
+                let symbol = self.checker.get_symbol_of_declaration(declared);
+                if used.contains(&symbol) {
+                    out.push(checked);
+                }
                 continue;
             }
-            if !self.holds_infer(pattern) {
+            if !self.holds_used_infer(pattern, used) {
                 continue;
             }
             let pairs = match (pattern.kind(ast), checked.kind(ast)) {
                 (SyntaxKind::FunctionType, SyntaxKind::FunctionType)
                 | (SyntaxKind::ConstructorType, SyntaxKind::ConstructorType) => {
                     self.signature_pairs(pattern, checked)
+                }
+                // (Tuples of required elements alone, of other lengths: no
+                // match, nothing taken.)
+                (SyntaxKind::TupleType, SyntaxKind::TupleType)
+                    if pattern.elements(ast).len() != checked.elements(ast).len()
+                        && is_of_required_elements(ast, pattern)
+                        && is_of_required_elements(ast, checked) =>
+                {
+                    Some(Vec::new())
                 }
                 (SyntaxKind::TupleType, SyntaxKind::TupleType)
                     if pattern.elements(ast).len() == checked.elements(ast).len() =>
@@ -648,8 +1014,21 @@ impl Lowerer<'_, '_> {
         !left.is_nil() && left == right
     }
 
-    /// Whether the type node `node` holds an `infer`, each node charged.
+    /// Whether the type node `node` holds an `infer`, each node's answer
+    /// kept for the walk (a nested conditional is read once, whichever
+    /// conditionals around it ask), each node charged once (past the
+    /// budget, it does).
     fn holds_infer(&mut self, node: Node) -> bool {
+        !node.is_nil() && self.written_below(node, Written::Infer)
+    }
+
+    /// Whether the type node `node` holds an `infer` of `used`, each node
+    /// charged (past the budget, it does).
+    fn holds_used_infer(&mut self, node: Node, used: &FxHashSet<SymbolId>) -> bool {
+        // (A part of no `infer` holds none of them, asked once.)
+        if used.is_empty() || !self.holds_infer(node) {
+            return false;
+        }
         let ast = self.ast;
         let mut pending = vec![node];
         while let Some(at) = pending.pop() {
@@ -657,15 +1036,76 @@ impl Lowerer<'_, '_> {
                 continue;
             }
             self.charge_alias_walk(1);
-            if at.kind(ast) == SyntaxKind::InferType || self.is_alias_walk_spent() {
+            if self.is_alias_walk_spent() {
                 return true;
             }
+            if at.kind(ast) == SyntaxKind::InferType {
+                let symbol = self
+                    .checker
+                    .get_symbol_of_declaration(at.type_parameter(ast));
+                if used.contains(&symbol) {
+                    return true;
+                }
+            }
+            push_in_infer_scope(ast, at, &mut pending);
+        }
+        false
+    }
+
+    /// The `infer`s of the conditional type `node`'s extends type that its
+    /// true branch names (the only branch in their scope), each node read
+    /// charged; past the budget, all of them.
+    pub(super) fn infers_used(&mut self, node: Node) -> FxHashSet<SymbolId> {
+        let ast = self.ast;
+        let mut declared = FxHashSet::default();
+        // (An extends type of no `infer` declares none, asked once.)
+        if !self.holds_infer(node.extends_type(ast)) {
+            return declared;
+        }
+        let mut pending = vec![node.extends_type(ast)];
+        while let Some(at) = pending.pop() {
+            if at.is_nil() {
+                continue;
+            }
+            self.charge_alias_walk(1);
+            if at.kind(ast) == SyntaxKind::InferType {
+                declared.insert(
+                    self.checker
+                        .get_symbol_of_declaration(at.type_parameter(ast)),
+                );
+            }
+            push_in_infer_scope(ast, at, &mut pending);
+        }
+        if declared.is_empty() || self.is_alias_walk_spent() {
+            return declared;
+        }
+        // (Breadth first, done once each is named: a nested conditional's
+        // branch is read only where an `infer` is named no nearer.)
+        let mut used = FxHashSet::default();
+        let mut pending = std::collections::VecDeque::from([node.true_type(ast)]);
+        while let Some(at) = pending.pop_front() {
+            if at.is_nil() {
+                continue;
+            }
+            self.charge_alias_walk(1);
+            if self.is_alias_walk_spent() {
+                return declared;
+            }
+            if at.kind(ast) == SyntaxKind::TypeReference {
+                let symbol = self.checker.get_symbol_at_location(at.type_name(ast), true);
+                if declared.contains(&symbol) {
+                    used.insert(symbol);
+                    if used.len() == declared.len() {
+                        return used;
+                    }
+                }
+            }
             at.for_each_child(ast, |child| {
-                pending.push(child);
+                pending.push_back(child);
                 false
             });
         }
-        false
+        used
     }
 
     /// The parts of the intersection type `node`: its members' members (a
@@ -689,47 +1129,58 @@ impl Lowerer<'_, '_> {
 
     /// The parts of the indexed access type `node`: of a literal key into
     /// a type literal or an interface of the script, the member's type and
-    /// the key; else its object and index types.
+    /// the key; into an application of a generic alias, that application's
+    /// parts, of the instance's member at the key where the instance keeps
+    /// the argument's members apart (I-535); else its object and index
+    /// types.
     pub(super) fn indexed_access_parts(&mut self, node: Node) -> Parts {
         let ast = self.ast;
         let object = skip_parenthesized_types(ast, node.object_type(ast));
         let index = skip_parenthesized_types(ast, node.index_type(ast));
-        let key = (index.kind(ast) == SyntaxKind::LiteralType)
-            .then(|| index.literal(ast))
-            .filter(|literal| {
-                matches!(
-                    literal.kind(ast),
-                    SyntaxKind::StringLiteral | SyntaxKind::NumericLiteral
-                )
-            })
-            .map(|literal| literal.text(ast).to_string());
-        let Some(key) = key else {
+        let Some(key) = literal_key(ast, index) else {
             return Parts::Built(self.type_parts(node));
         };
-        let holder = match object.kind(ast) {
-            SyntaxKind::TypeLiteral => object,
-            SyntaxKind::TypeReference if object.type_arguments(ast).len() == 0 => {
-                let symbol = self
-                    .checker
-                    .get_symbol_at_location(object.type_name(ast), true);
-                match self.script_interface(symbol) {
-                    Some(declaration) => declaration,
-                    None => return Parts::Built(self.type_parts(node)),
+        if object.kind(ast) == SyntaxKind::TypeReference && object.type_arguments(ast).len() > 0 {
+            let symbol = self
+                .checker
+                .get_symbol_at_location(object.type_name(ast), true);
+            if self.applied_alias(symbol).is_some() {
+                let arguments: Vec<Node> = object.type_arguments(ast).iter().collect();
+                if let Parts::Applied {
+                    arguments,
+                    reaching,
+                    deciding,
+                    body,
+                } = self.application_parts(object, symbol, arguments)
+                {
+                    // (A member the instance keeps apart is read at its key
+                    // alone; an argument it takes whole stays, and so does a
+                    // member of no written name, `["b"]`, which may be the
+                    // key's: fail-safe.)
+                    let reaching = reaching
+                        .into_iter()
+                        .filter(|part| {
+                            !matches!(
+                                part.kind(ast),
+                                SyntaxKind::PropertySignature | SyntaxKind::MethodSignature
+                            ) || written_name(ast, part.name(ast))
+                                .is_none_or(|name| name == key.as_str())
+                        })
+                        .collect();
+                    return Parts::Applied {
+                        arguments,
+                        reaching,
+                        deciding,
+                        body,
+                    };
                 }
             }
-            _ => return Parts::Built(self.type_parts(node)),
+            return Parts::Built(self.type_parts(node));
+        }
+        let Some(holder) = self.keyed_holder(object) else {
+            return Parts::Built(self.type_parts(node));
         };
-        let keyed = match self.alias_causes.operators.keyed.get(&holder) {
-            Some(keyed) => std::rc::Rc::clone(keyed),
-            None => {
-                let keyed = std::rc::Rc::new(self.keyed_members(holder));
-                self.alias_causes
-                    .operators
-                    .keyed
-                    .insert(holder, std::rc::Rc::clone(&keyed));
-                keyed
-            }
-        };
+        let keyed = self.keyed_of(holder);
         match keyed.get(&key) {
             Some(Keyed::Written(member)) => Parts::Built(vec![*member, node.index_type(ast)]),
             // (A second declaration of the name, a method's overloads or a
@@ -738,6 +1189,37 @@ impl Lowerer<'_, '_> {
             Some(Keyed::Many) => Parts::Own,
             Some(Keyed::Unwritten) | None => Parts::Built(self.type_parts(node)),
         }
+    }
+
+    /// The type literal or interface of the script (of no type arguments)
+    /// the type node `object` writes, whose members an indexed access reads
+    /// by their keys.
+    fn keyed_holder(&mut self, object: Node) -> Option<Node> {
+        let ast = self.ast;
+        let object = skip_parenthesized_types(ast, object);
+        match object.kind(ast) {
+            SyntaxKind::TypeLiteral => Some(object),
+            SyntaxKind::TypeReference if object.type_arguments(ast).len() == 0 => {
+                let symbol = self
+                    .checker
+                    .get_symbol_at_location(object.type_name(ast), true);
+                self.script_interface(symbol)
+            }
+            _ => None,
+        }
+    }
+
+    /// [`Self::keyed_members`] of `holder`, found once per holder.
+    fn keyed_of(&mut self, holder: Node) -> std::rc::Rc<FxHashMap<String, Keyed>> {
+        if let Some(keyed) = self.alias_causes.operators.keyed.get(&holder) {
+            return std::rc::Rc::clone(keyed);
+        }
+        let keyed = std::rc::Rc::new(self.keyed_members(holder));
+        self.alias_causes
+            .operators
+            .keyed
+            .insert(holder, std::rc::Rc::clone(&keyed));
+        keyed
     }
 
     /// The members of the type literal or interface `holder` by the names
@@ -826,10 +1308,64 @@ pub(super) enum Keyed {
     Many,
 }
 
+/// The key the literal type node `node` writes: a string or numeric
+/// literal's text.
+fn literal_key(ast: &crate::ast::Ast, node: Node) -> Option<String> {
+    if node.kind(ast) != SyntaxKind::LiteralType {
+        return None;
+    }
+    let literal = node.literal(ast);
+    matches!(
+        literal.kind(ast),
+        SyntaxKind::StringLiteral | SyntaxKind::NumericLiteral
+    )
+    .then(|| literal.text(ast).to_string())
+}
+
+/// The name `name` of a member where it is written literally (an
+/// identifier, a string or a numeric literal).
+fn written_name(ast: &crate::ast::Ast, name: Node) -> Option<String> {
+    (name.is_some()
+        && matches!(
+            name.kind(ast),
+            SyntaxKind::Identifier | SyntaxKind::StringLiteral | SyntaxKind::NumericLiteral
+        ))
+    .then(|| name.text(ast).to_string())
+}
+
 /// `node` out of its parenthesized types.
 pub(super) fn skip_parenthesized_types(ast: &crate::ast::Ast, mut node: Node) -> Node {
     while node.is_some() && node.kind(ast) == SyntaxKind::ParenthesizedType {
         node = node.type_(ast);
     }
     node
+}
+
+/// Whether the tuple type node `tuple` is of required elements alone (no
+/// rest, optional or named element), whose length its type has.
+fn is_of_required_elements(ast: &crate::ast::Ast, tuple: Node) -> bool {
+    tuple.elements(ast).iter().all(|element| {
+        !matches!(
+            element.kind(ast),
+            SyntaxKind::RestType | SyntaxKind::OptionalType | SyntaxKind::NamedTupleMember
+        )
+    })
+}
+
+/// Pushes onto `pending` the children of the type node `at` an `infer` of
+/// the conditional around it may be declared in: a nested conditional's
+/// extends type declares its own (TypeScript's scope), so its `infer`s are
+/// none of the walk's, and the walk reads each node once however deep the
+/// conditionals nest.
+fn push_in_infer_scope(ast: &crate::ast::Ast, at: Node, pending: &mut Vec<Node>) {
+    if at.kind(ast) == SyntaxKind::ConditionalType {
+        pending.push(at.check_type(ast));
+        pending.push(at.true_type(ast));
+        pending.push(at.false_type(ast));
+        return;
+    }
+    at.for_each_child(ast, |child| {
+        pending.push(child);
+        false
+    });
 }

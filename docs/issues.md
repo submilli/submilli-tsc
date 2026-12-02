@@ -4023,7 +4023,10 @@ INT-030.
   an `a: T`, `vcMixed(c: boolean): StringConstructor | ((v: unknown) =>
   string)`), which INT-097's long seed of the causes fuzz meets
   (`CAUSES_FUZZ=6000 CAUSES_FUZZ_SEED=9097`, 2026-12-01; the base refuses
-  it too): the fuzz's one refused script, not INT-097's.
+  it too): the fuzz's one refused script, not INT-097's. INT-111's seed
+  (`CAUSES_FUZZ_SEED=9113`, 2026-12-02; the base refuses it too) meets the
+  same through `vcPick(!!z)(({ w: h.c, v: h.a }).v)` of a union of two
+  function types (`String(vcPick(true)(a))` of an `a: T` alone shows it).
 
 ## I-259 — STC0036's bound text names a union bound whose generic member takes type arguments
 
@@ -8338,6 +8341,11 @@ said:
   computed members where no answer is kept.
 - Owner: INT-111 (D-643; the alias-root walk's remaining precision, D-626 to
   D-628).
+- Done by INT-111 (D-649 (1) to (5)): every form above but those D-650
+  keeps fail-safe (`S & symbol`, an untaken branch of its own the alias
+  decides, `{ a: S } & { a: symbol }` through an `infer`) or records in
+  I-549. Tests: `lowering_alias_root_forms.rs`, and the fail-safe
+  expectations of `lowering_alias_roots.rs` now as the fixed program.
 
 ## I-536 — A use whose type lowers beside the refused alias is never walked
 
@@ -8354,6 +8362,12 @@ said:
   its type with the alias fixed (the alias-root walk's question of a use
   that lowers), where an operator's branch or result depends on it.
 - Owner: INT-111 (D-643; D-627).
+- Done by INT-111 (D-649 (6)): an annotation or a cast whose type lowers
+  and writes a refused alias that decides it beside a part of its own is
+  refused at the written type, through the aliases it names, and a
+  top-level function's header so refused leaves the function out with
+  its calls. A later read of a binding or a function so refused is
+  I-549's. Tests: `lowering_alias_root_forms.rs`.
 
 ## I-537 — A cast literal's refusal hidden behind a binding of it
 
@@ -8369,6 +8383,10 @@ said:
 - Fix: a declaration of a pattern weighed by its source whole, not by the
   members its elements select.
 - Owner: INT-111 (D-643; D-627).
+- Done by INT-111 (D-649 (7)): a node gone through by the search past a
+  rooted use is refused for its own type where nothing under it is, and
+  the operands a construct lowers each are searched at once. Tests:
+  `lowering_alias_root_forms.rs`.
 
 ## I-538 — A nesting limit the fixed program meets, hidden behind a rooted use
 
@@ -8400,6 +8418,12 @@ said:
   weighed by its arguments too (the alias-root walk asked of a use rooted
   at a declaration, its arguments' parts of their own refused beside it).
 - Owner: INT-111 (D-643; D-628).
+- Done by INT-111 (D-649 (8)): weighed by its arguments where the
+  declaration writes the refused alias (`WalkMode::Applying`); a `new` of
+  such a class is a rooted use; an `any` argument is one of its own. A
+  declaration refused only through another declaration, an application
+  inside a literal or a member read, and a later read of a binding so
+  refused are I-549's. Tests: `lowering_alias_root_forms.rs`.
 
 ## I-540 — Stops INT-107 does not walk past
 
@@ -8790,3 +8814,168 @@ said:
   them; a refused shape under a reference's type arguments marked as the
   annotation's is.
 - Owner: INT-113 (D-645, D-646, D-647).
+
+## I-549 — The alias-root walk's cascades and hidden roots INT-111 leaves
+
+- Programs (found by INT-111's probes and mutated corpus sweep,
+  2026-12-02), each with `type S = symbol;` and its fixed form (`type S =
+  number;`); `C` is `(1 as unknown as S)`, `Y` is `(1 as unknown as
+  symbol)`:
+  - the search past a rooted use reports a sibling the fixed program's
+    walk stops before: `const o = { a: C, get g() { return 1; }, set g(x:
+    number) {} }; const v = [o];` refuses the getter and the setter, the
+    fixed program the getter; `g(C as S | symbol, Y)` refuses both
+    arguments, the fixed program the first;
+  - a later spread or a computed key is not taken as overriding a
+    spread's member: `const o = { ...s, ...t }` of `s = { j: Y }`, `t = {
+    j: C }`, and `{ ...s, [key]: C }` of `const key = "j"` refuse the
+    literal, the fixed program `s`'s alone;
+  - a call of no written return type, or of a `typeof` in it, keeps every
+    argument: `function mk<T>(x: T, y: symbol) { return x; }` with `[mk(C,
+    Y)]` refuses the call, the fixed program nothing of it; so does a type
+    parameter constrained by another (`mk<T, U extends T>(x: T, y: U): U`,
+    the base's, D-628);
+  - a cast inside an expression an error of both programs covers:
+    `(n ?? (C as S | symbol)) ?? Y` of a `number | undefined` `n`
+    (TS2869) hides the cast's `number | symbol`, which the fixed program
+    refuses;
+  - an application of a declaration refused only through another one
+    that writes the alias (`interface J<T> { i: I<T> }` of `interface I<T>
+    { a: S; b: T }`, with `J<symbol>`): the base's one error, where the
+    fixed program refuses `J<symbol>`;
+  - the forms the guard audit measured (2026-12-02), each refused beside
+    the alias where the fixed program refuses nothing of it: a
+    conditional of a union argument (`F<S, symbol | number>` of `type F<T,
+    U> = U extends string ? [U] : T`); an indexed access of no literal key
+    of a parameter (`T["a"]`, `{ a: S; b: symbol }[K]`, a default key,
+    `keyof { a: 1 }`), into a tuple (`F<[S, symbol], "0">`, `[S,
+    symbol]["0"]`, `Readonly<[S, symbol]>["0"]`), or into an application
+    beside a member of no written name (`Readonly<{ a: S; ["b"]: symbol
+    }>["a"]`); `keyof` of a computed name (`S | keyof { ["a"]: symbol }`);
+    a rest `infer` of another length (`F<[S, symbol, number]>` of `[infer
+    A, ...infer B]`); where no answer is kept, a composite past the told
+    depth, a literal of methods, a tuple of an optional element; a call
+    inferring a type parameter of a bound or of a `typeof` bound, or of a
+    parameter of no annotation (`mk<T>(x: T, y = Y)`); a spread of no
+    written members (`{ ...mk(true), j: C }`); an evolving array's
+    mutation (`x.push(C)`) and assignments of no written value (`x ||=
+    C`, `[x] = [C]`, `for (x of [C])`);
+  - the review's forms (round 1, 2026-12-02), each with the base's
+    result: an application of a declaration refused through the alias
+    that no written type applies, or that is no annotation or cast:
+    `f<symbol>(null!)` of `function f<T>(x: I<T>)`, `class D extends
+    B<symbol> {}`, `new (G<symbol>)()`, `G.make<symbol>()` of a `static
+    make<U>(): G<U>`, a field's `m = new B<symbol>()`, `I` of an
+    `interface I<T = symbol>`, each hidden where the fixed program
+    refuses it; a type the alias decides refused at another place than
+    the fixed program's: a generic closure's written result (`<T,>(x: T):
+    (S extends number ? symbol : 1) => …`, the fixed program the
+    closure), a decided cast inside a literal (`[null! as unknown as (S
+    extends number ? symbol : 1)]`, the fixed program the literal), an
+    object literal method's parameter; a `for…of` head variable after a
+    decided cast (`for (const q of [] as (S extends number ? symbol :
+    1)[])`, the fixed program refuses `q` too); fail-safe cascades of the
+    walks' budget: the flow walks of thousands of variables of union
+    annotations (each read's walk back over the whole flow, `[xI, C]` of
+    `let xI: number | string`), a call of a hundred thousand arguments,
+    and a `try`/`finally` flow (`let x: S | symbol = Y; try { x = C; }
+    finally {} const v = [x];`);
+  - the review's forms (round 2, 2026-12-02): an application of a
+    declaration refused through the alias inside a literal or a member
+    read (`[new B<symbol>()]`, `{ k: new B<symbol>() }`, `(new
+    B<symbol>()).b`, `[null! as I<symbol>]`, `[null! as G<symbol>]` of
+    `class B<T> { a: S = null!; b: T = null!; }`, `interface I<T> { a: S;
+    b: T }`, `type G<T> = [S, T]`), hidden where the fixed program
+    refuses the literal or the read; a later read of a binding whose
+    `new`, cast or annotation is so refused (`const b = new B<symbol>();
+    const c = [b];`, `const b: I<symbol> = null!;` with `[b]`, `let v; v =
+    null! as Exclude<S | symbol, S>; const w = [v];`) or of a function
+    whose header the I-536 gate refuses (`const g = [f]` of `function
+    f(x?: Exclude<S | symbol, S>)`), hidden where the fixed program
+    refuses the read too; a cast that is the receiver of a member read
+    (`([C] as (S | symbol)[]).length + [Y].length`, the same in `if`,
+    `while` and `switch` heads, and `v += ([C] as (S | symbol)[]).length`,
+    which hides everything; the base's); a template literal's later span
+    past a rooted use (`` `${[C] as (S | symbol)[]}${[Y]}` `` refuses both,
+    the fixed program the first: a call's later argument's class), and an
+    `&&`'s later operand (`(C as S | symbol) && Y` refuses both, in a
+    declaration and in `if`, `while` and conditional heads, the fixed
+    program the cast);
+    fail-safe cascades: a conditional of a `never` or `any` argument
+    (`F<S, never>` of `type F<T, U> = U extends string ? T : symbol`), a
+    string mapping of the alias (`F<S>` of `type F<T> = Uppercase<T &
+    string>`), and a check type that is a conditional or an application
+    writing the alias only in a branch other types decide not to take
+    (`(string extends number ? S : 2) extends 2 ? 1 : any`, `G<S, 2>
+    extends 2 ? 1 : any` of `type G<A, B> = string extends number ? A :
+    B`; round 2's fourth fix check), and an `infer` written inside a
+    conditional of an extends type (`F<{ a: S; b: symbol }>` of `type F<T>
+    = T extends (1 extends 1 ? { a: infer A } : never) ? A : never`,
+    whose fixed program lowers it; round 2's fifth fix check), and, as a
+    class, a part the walk takes as reaching the result where it only
+    decides which branch a nested conditional takes (an outer `infer`
+    named only in a nested conditional's check or extends type: `F<[S,
+    symbol]>` of `type F<T> = T extends [infer A, infer B] ? (1 extends B ?
+    A : A) : never`, of `… ? (1 extends [B] ? 1 : 2) : never`, and `F<[S,
+    [symbol]]>` of `… ? (B extends [infer C] ? A : 1) : 1`, each lowered
+    by the fixed program; round 2's sixth fix check); hidden: a
+    check type of the alias's
+    value written as a
+    constructor type (`(new () => S) extends (new () => number) ? any :
+    1`, whose parts the walk does not read) or as a function type an
+    application's conditional checks (`F<() => S>` of `type F<T> = T
+    extends (() => number) ? any : 1`, whose extends type the walk does
+    not read for an `infer`), and an `infer` that takes a function type's
+    result or parameter in a conditional whose branch checks it (`(() =>
+    S) extends (() => infer R) ? (R extends number ? any : 1) : 1`, `((y:
+    S) => void) extends ((y: infer P) => void) ? (P extends number ? any :
+    1) : 1`; a type literal member's `infer` is followed), each refused by
+    the fixed program (round 2's fix checks); past the walks' budget, the
+    base's answer for annotations of nested conditional check types in
+    very large programs (depth 10 × 8000 annotations refuses 1318, the
+    fixed program 8000; round 3's fix check), and so for conditionals
+    nested in true branches whose `infer`s are named only at the deepest
+    level (each level's breadth-first read of its true branch); and an
+    `any` argument of
+    a declaration refused through the alias and through another
+    declaration too (`KnockoutObservableArray<any>` of the mutated
+    `genericClassPropertyInheritanceSpecialization.ts`, whose interface
+    the fixed program refuses through `KnockoutObservableBase`'s
+    overloads, covering the use); and the I-536 refusal's
+    text, which names the written type with no note of the alias that
+    decides it (a note naming the alias, and what the type is once it
+    lowers, would give the fact and the fix);
+  - (owner INT-112) a class field's initializer searched past a rooted
+    read refuses `this` (`class Bar { num!: S; Value = (this as
+    Bar).num; }`), where the fixed program refuses nothing; a method's
+    cast of `this` behind the class's refusal (`class Bar<T> { num!: S;
+    m(): void { const v = [(this as Bar<any>).num]; } }`) is hidden, where
+    the fixed program refuses `this as Bar<any>` (the base gives the same
+    for both).
+- TypeScript: accepts them (or reports the same errors in both forms); the
+  fixed programs refuse what is named.
+- Ours: the first three forms, the guard audit's and round 2's
+  cascades are fail-safe beside the alias's refusal; the others hide a root the fixed program reports (the program
+  is still refused, at the alias).
+- Fix: the search stops where the walk stops for a sibling; a later
+  spread's written members override; a call's inferred return type read
+  by its returned values; the covering of a cast under an error asked of
+  its written type; the through-alias test followed through declarations
+  (a bounded work list); the class context in a field's syntax search.
+- Owner: INT-114 (D-650), the class forms INT-112.
+
+## I-550 — A generic function value passed where a `symbol` index signature fails inside the lowering
+
+- Program (found by INT-111's mutated corpus sweep, 2026-12-02; the base
+  gives the same): the pin's `underscoreMapFirst.ts` with its `List<T>`'s
+  `[index: number]: T` written `[index: symbol]: T` (no alias needed):
+  `return _.map(allSeries, _.first);` in `MyView.getDataSeries`, of
+  `allSeries: ISeries[][]`. A function of the same call outside the class,
+  of `number[][]`, does not fail.
+- TypeScript: TS2345 at `allSeries` ("not assignable to parameter of type
+  'List<unknown>'").
+- Ours: TS2345 and an internal failure, "the record of the expression at
+  <the call> is of another check than its operand's", where INT-026 says
+  none of the lowering's own.
+- Owner: INT-113 (the covering of a call whose argument the error is at,
+  D-343's fail-safe).

@@ -185,9 +185,16 @@ impl Lowerer<'_, '_> {
     /// inside one), which makes what is inside a placeholder.
     fn step_to_value(&mut self, mut node: Node) -> Step<(Node, bool)> {
         let mut reported = false;
+        // (Not a cast whose written type a refused alias decides beside a
+        // part of its own: it is lowered as a cast, and refused, I-536.)
         while let Some(inner) = self
             .sole_left_operand(node)
-            .or_else(|| self.transparent_operand(node))
+            .or_else(|| {
+                let operand = self.transparent_operand(node)?;
+                let decided = node.kind(self.ast) != SyntaxKind::SatisfiesExpression
+                    && self.is_decided_by_refused_alias(node.type_(self.ast));
+                (!decided).then_some(operand)
+            })
             .or_else(|| self.instantiated_call(node))
             .or_else(|| self.uninstantiated_operand(node))
         {
@@ -262,6 +269,36 @@ impl Lowerer<'_, '_> {
         searched
     }
 
+    /// Reports the refusal of the value `node`, on the way from a use
+    /// rooted at a refused alias to the unit it stopped, for its own type:
+    /// where that type has no lowering for a reason of its own
+    /// (`Outside::Unexpressed`) and is not rooted at the alias itself
+    /// (`alias_roots`), as the fixed program, which lowers the use,
+    /// refuses it there (I-537). A type past the contract's limits is
+    /// reported where it is lowered.
+    fn report_type_through(&mut self, node: Node) -> Step<()> {
+        // (Once: a unit searched past its rooted use is gone through again
+        // by the search of the unit around it, `sibling_unit`.)
+        if !self.unlowered_reported.insert(node) {
+            return Ok(());
+        }
+        let Some(facts) = self.expression_facts(node) else {
+            return Ok(());
+        };
+        let ty = facts.ty;
+        if !matches!(self.lower_type(ty), Ok(None)) {
+            return Ok(());
+        }
+        let outside = self.outside(ty);
+        if outside != super::types::Outside::Unexpressed || self.is_rooted_type(ty, outside, node) {
+            return Ok(());
+        }
+        match self.refuse_type_outside(node, ty, outside) {
+            Stop::Failed(failure) => Err(Stop::Failed(failure)),
+            Stop::Refused | Stop::Covered => Ok(()),
+        }
+    }
+
     /// [`report_unlowered_under`](Self::report_unlowered_under) of the
     /// expression `node`, walked as a value where `walk_root` says.
     pub(super) fn report_unlowered_under(&mut self, node: Node) -> Step<()> {
@@ -283,7 +320,39 @@ impl Lowerer<'_, '_> {
         // member's receiver are not (the walk reads a name of a function,
         // a namespace or an enum through its declaration), only searched.
         let mut pending = vec![(node, walk_root)];
-        while let Some((written, value)) = pending.pop() {
+        // The nodes gone through met, each with the length of `pending`
+        // its operands are pushed above and the refusals reported before
+        // them: its own type is weighed after them, where none of them was
+        // refused (the fixed program, an operand of it refused, stops
+        // there, I-537).
+        let mut gone_through: Vec<(Node, usize, usize)> = Vec::new();
+        loop {
+            while let Some(&(through, depth, refusals)) = gone_through.last()
+                && pending.len() <= depth
+            {
+                gone_through.pop();
+                if self.refusal_mark() <= refusals
+                    && !self.rooted_search.refused_under.contains(&through)
+                {
+                    self.report_type_through(through)?;
+                }
+                if self.refusal_mark() > refusals
+                    || self.rooted_search.refused_under.contains(&through)
+                {
+                    // (Itself too: a later search through it, of the
+                    // statement around a unit searched first, finds its
+                    // refusals reported already, I-537.)
+                    self.rooted_search.refused_under.insert(through);
+                    let mut parent = through.parent(ast);
+                    while parent.kind(ast) == SyntaxKind::ParenthesizedExpression {
+                        parent = parent.parent(ast);
+                    }
+                    self.rooted_search.refused_under.insert(parent);
+                }
+            }
+            let Some((written, value)) = pending.pop() else {
+                break;
+            };
             let next = skip_parentheses(ast, written);
             // A use of a `this` in a branch no value reaches that the walk
             // lowers whole as its checked view (`receivers`, I-449): nothing
@@ -333,6 +402,16 @@ impl Lowerer<'_, '_> {
                     }
                 }
                 continue;
+            }
+            // (One gone through is refused for its own type where the fixed
+            // program, its operands lowered, refuses it: a cast's written
+            // type of a part of its own beside the alias, I-537.)
+            if value
+                && self.search_walks
+                && self.rooted_search.is_through(next)
+                && crate::ast::is_expression_node(ast, next)
+            {
+                gone_through.push((next, pending.len(), self.refusal_mark()));
             }
             // A value the walk reaches through operators it steps through,
             // one of which an error is reported at, is the walk's
@@ -1568,12 +1647,15 @@ impl Lowerer<'_, '_> {
     /// `dropped` says (the comma's own value is: a statement's, `void`'s).
     fn lower_comma_of(&mut self, node: Node, dropped: bool) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
-        let effect = super::statements::sibling(self.lower_dropped(node.left(ast)))?;
+        let left = node.left(ast);
+        let effect = self.sibling_unit(left, |lowerer| lowerer.lower_dropped(left))?;
         let right = node.right(ast);
-        let result = super::statements::sibling(if dropped {
-            self.lower_dropped(right)
-        } else {
-            self.lower_expression(right)
+        let result = self.sibling_unit(right, |lowerer| {
+            if dropped {
+                lowerer.lower_dropped(right)
+            } else {
+                lowerer.lower_expression(right)
+            }
         })?;
         let (Some((effect, _)), Some((result, ty))) = (effect, result) else {
             return Err(super::script::Stop::Refused);
@@ -2686,6 +2768,11 @@ pub(super) struct RootedSearch {
     /// them walked whole, as the fixed program walks them
     /// (`search_under`).
     through: FxHashSet<Node>,
+    /// The nodes something under which a search past a rooted use refused
+    /// (the parentheses around it skipped): the fixed program stops at
+    /// such an operand, and never weighs the type of a node gone through
+    /// above it (`search_under`, I-537).
+    refused_under: FxHashSet<Node>,
     /// The rooted uses met so far.
     used: FxHashSet<Node>,
     /// The declarations refused for a stop the fixed program lacks and
@@ -2818,6 +2905,22 @@ impl Lowerer<'_, '_> {
             Ok(_) => self.rooted_search.forget_uses(from),
         }
         lowered
+    }
+
+    /// [`sibling`](super::statements::sibling) of the walk `lower` of
+    /// `operand`, one of the operands a construct lowers each (a
+    /// conditional's, a loop's head): `operand` is a unit, searched past a
+    /// use rooted at a refused alias it stops at, at once. (A sibling's
+    /// refusal after it would leave the construct's stop no rooted one, and
+    /// what the fixed program refuses beside the use unsearched, I-537.)
+    pub(super) fn sibling_unit<T>(
+        &mut self,
+        operand: Node,
+        lower: impl FnOnce(&mut Self) -> Step<T>,
+    ) -> Result<Option<T>, Stop> {
+        let from = self.rooted_search.uses_mark();
+        let lowered = lower(self);
+        super::statements::sibling(self.search_past_rooted(lowered, from, operand))
     }
 
     /// Whether the walk of the unit `unit`, begun where
