@@ -24,7 +24,7 @@
 //!   (`symbol` of a `type W<T> = { a: T; b: symbol }`) reach it as well;
 //!   an intrinsic body (`Uppercase`) is its arguments'.
 //! - **An intersection** is of its members' members. (A shape of no
-//!   lowering whatever its members are is I-528's, INT-108's.)
+//!   lowering whatever its members are is I-548's, INT-113's.)
 //! - **An indexed access** of a literal key into a type literal or an
 //!   interface of the script is the member's type; any other operator
 //!   (`keyof`, a mapped type, a template literal, an indexed access) of

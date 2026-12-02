@@ -1082,7 +1082,7 @@ fn a_stopped_function_expressions_own_name_is_read_past() {
 #[test]
 fn a_generic_closure_of_contextual_type_parameters_stops_as_at_the_base() {
     // Its own type parameters are its context's, of no names it declares:
-    // its body is not walked past its stopped own type (I-540, INT-108),
+    // its body is not walked past its stopped own type (I-540, INT-112),
     // where the fixed program refuses the body's refusal.
     let (found, fixed) = places(&format!(
         "const g: <T>(y: T, s: S) => T = (y, s) => {{ const z = [{SYM}]; return y; }};"

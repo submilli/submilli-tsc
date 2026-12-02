@@ -3250,7 +3250,13 @@ impl Lowerer<'_, '_> {
                             owner INT-091); give the value the array type its elements are of \
                             (`number[]`), or the type parameter itself"
                     .to_string();
-                return self.refuse_with_note(node, &construct, note);
+                // (A shape of no lowering whatever its parts are, I-528.)
+                return match self.mixed_cover(node) {
+                    Ok(Some(true)) => Stop::Covered,
+                    Ok(Some(false)) => self.report_noted(node, &construct, None, (None, note)),
+                    Ok(None) => self.refuse_with_note(node, &construct, note),
+                    Err(failure) => Stop::Failed(failure),
+                };
             }
             // Written through an alias that was refused, the alias's where
             // the alias is its whole cause (`alias_roots`, I-456, I-482).
@@ -3559,21 +3565,33 @@ impl Lowerer<'_, '_> {
             && !super::covering::is_const_assertion(self.ast, node)
             && self.expression_facts(node).map(|facts| facts.ty) == Some(t)
         {
-            let written = self.node_span(node.type_(self.ast))?;
+            let written_type = node.type_(self.ast);
+            let written = self.node_span(written_type)?;
+            // (One that writes a shape of no lowering whatever its parts
+            // are, `as [number, ...T[]]`, stays refused once an error in a
+            // part is fixed, I-528.)
+            if self.is_mixed_within(written_type, written)? {
+                return Ok(self.covering.is_other_than_conversion_at(span)
+                    || self.is_reported_at_wrapper(node)?);
+            }
             return Ok(self.covering.is_other_than_conversion_at(span)
                 || self.is_reported_at_wrapper(node)?
                 || self.covering.is_within(written)
                 || self.covering.is_tainted_within(written));
         }
-        // (A type that holds a part of its own refused for itself stays
-        // refused once the errors are fixed: an error at it or at its
-        // callee's wrapper alone covers it, I-524.)
-        if self.is_mixed_within(node, span)? {
-            return Ok((self.covering.is_at(span) && !self.is_cast(node))
-                || self.is_reported_at_wrapper(node)?);
+        if let Some(covered) = self.mixed_cover(node)? {
+            return Ok(covered);
         }
         let undecided = self.covering.is_undecided_declaration(span);
         let made = super::covering::holds_any(self.checker, t) != Some(false);
+        // (A type that holds itself with no name between has no lowering
+        // whatever its parts are, the `any` an error made among them: it
+        // stays refused once the errors are fixed, covered by an error at
+        // it or at its callee's wrapper alone, I-528.)
+        if made && !undecided && super::covering::holds_itself(self.checker, t) == Some(true) {
+            return Ok((self.covering.is_at(span) && !self.is_cast(node))
+                || self.is_reported_at_wrapper(node)?);
+        }
         if made && !undecided {
             return self.is_covered(node);
         }
@@ -3595,6 +3613,26 @@ impl Lowerer<'_, '_> {
                 || self.covering.is_writing_error_within(span)
                 || self.covering.is_inferred_argument_error_within(span)
                 || self.is_tainted_cover(node, span)?))
+    }
+
+    /// Whether an error covers the refusal of `node` where its type holds a
+    /// part of its own refused for itself (a written `any`, a class
+    /// expression's value, a shape of no lowering whatever its parts are,
+    /// I-524, I-528): it stays refused once the errors are fixed, so an
+    /// error at it or at its callee's wrapper alone covers it. `None` where
+    /// it holds no such part, or the program has no error.
+    fn mixed_cover(&mut self, node: Node) -> Result<Option<bool>, CompilerFailure> {
+        if !self.covering.has_errors() {
+            return Ok(None);
+        }
+        let span = self.node_span(node)?;
+        if !self.is_mixed_within(node, span)? {
+            return Ok(None);
+        }
+        Ok(Some(
+            (self.covering.is_at(span) && !self.is_cast(node))
+                || self.is_reported_at_wrapper(node)?,
+        ))
     }
 
     /// Whether `node` is a cast (`as`, `<T>`).

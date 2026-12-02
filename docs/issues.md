@@ -7923,6 +7923,11 @@ said:
   covering walk's derived `any`s asked under a placeholder's search too.
 - Owner: INT-108 (the derived `any`s left of INT-105, D-616, D-625;
   split from INT-106).
+- Done by INT-108 (D-644 (1)): a closure's parameter the call's instance
+  types is decided by the callee and the arguments no context types, and
+  by the closures before it; where one of them is of a type an error made,
+  the parameter's `any` is covered, so `_data` is the error's beside
+  TS2683. The cascades it leaves are I-548's.
 
 ## I-526 — Uses written through a refused alias that the alias-root walk does not follow, or follows too far
 
@@ -8007,7 +8012,7 @@ said:
   lowered); what is under a rooted use is searched for refusals of its own,
   and a function's body after a rooted result. Tests:
   `lowering_alias_roots.rs`. The forms left: I-534 (owner INT-107), I-535
-  (owner INT-108), and an intersection's shape beside the alias (I-528).
+  (owner INT-111, D-643), and an intersection's shape beside the alias (I-528).
 
 ## I-527 — A generic `toString` member's test reads a union's members once per object type
 
@@ -8052,6 +8057,14 @@ said:
   members lowers, `((y: number) => void) & { p: number }`, so the shape
   question is the lowering's own, of the type with the alias fixed).
 - Owner: INT-108 (D-617, D-625; split from INT-106).
+- Done by INT-108 (D-644 (2), (3)) for a shape written in the script (a
+  tuple of a rest or variadic element, a constructor type, a type literal
+  of a construct signature or of a call signature beside members, in a
+  declaration's annotation or a cast) and for a type that holds itself
+  with no name between (`returnInfiniteIntersection.ts`' `typeof x & { p
+  }`): each stays refused beside an error in a part. The alias-root form,
+  a callable intersection the lowering decides by its members, and a shape
+  under a built reference, are I-548's.
 
 ## I-529 — Covered stops that still hide the refusals of their own: a body after a covered parameter, a class method's header, a class's fields
 
@@ -8088,7 +8101,7 @@ said:
   and accessors', its fields' initializers, its static blocks), nothing of
   them kept, a use of the class there its stop's. Left: a covered bound of
   a method's type parameter (I-540) and a class refused through another
-  declaration (I-542), INT-108. Tests: `lowering_refused_class_bodies.rs`.
+  declaration (I-542), INT-112 (D-643). Tests: `lowering_refused_class_bodies.rs`.
 
 ## I-530 — Narrowing by a predicate of a type an error made, beyond `if`, `?:` and `&&`
 
@@ -8190,6 +8203,11 @@ said:
   or the call's other arguments, tainted where they are (the derived `any`s
   of I-525's area).
 - Owner: INT-108 (D-619, D-625; split from INT-106).
+- Done by INT-108 (D-644 (1)): the call's receiver, its other arguments
+  and its earlier closures decide a context-sensitive closure's parameters
+  of a type that holds `any` (through parentheses, a conditional's
+  branches, object and array literals); the parameter is covered where
+  one of them is of a type an error made.
 
 ## I-534 — What a use rooted at a refused alias stops before: its siblings, an interface's later members, a closure's body
 
@@ -8318,7 +8336,7 @@ said:
   written return type (`function mk(n: number) { if (n === 0) return 1 as
   unknown as S; return mk(n - 1); }`, its result circular), an enum of
   computed members where no answer is kept.
-- Owner: INT-108 (the alias-root walk's remaining precision, D-626 to
+- Owner: INT-111 (D-643; the alias-root walk's remaining precision, D-626 to
   D-628).
 
 ## I-536 — A use whose type lowers beside the refused alias is never walked
@@ -8335,7 +8353,7 @@ said:
 - Fix: a use whose type an operator decides by a refused alias asked of
   its type with the alias fixed (the alias-root walk's question of a use
   that lowers), where an operator's branch or result depends on it.
-- Owner: INT-108 (D-627).
+- Owner: INT-111 (D-643; D-627).
 
 ## I-537 — A cast literal's refusal hidden behind a binding of it
 
@@ -8350,7 +8368,7 @@ said:
   `k`) the pattern's selection drops.
 - Fix: a declaration of a pattern weighed by its source whole, not by the
   members its elements select.
-- Owner: INT-108 (D-627).
+- Owner: INT-111 (D-643; D-627).
 
 ## I-538 — A nesting limit the fixed program meets, hidden behind a rooted use
 
@@ -8381,7 +8399,7 @@ said:
 - Fix: an application of a declaration refused through a refused alias
   weighed by its arguments too (the alias-root walk asked of a use rooted
   at a declaration, its arguments' parts of their own refused beside it).
-- Owner: INT-108 (D-628).
+- Owner: INT-111 (D-643; D-628).
 
 ## I-540 — Stops INT-107 does not walk past
 
@@ -8413,7 +8431,7 @@ said:
   signature where it declares none; a bound, a heritage clause asked as a
   header's part past which the rest is walked (D-630 (1), (2)); the own
   type of a function whose signature is rooted asked.
-- Owner: INT-108 (D-630, D-631).
+- Owner: INT-112 (D-643; D-630, D-631).
 
 ## I-541 — Covering forms INT-107's walks past a stop expose or keep
 
@@ -8486,7 +8504,7 @@ said:
   rooted declaration (its uses rooted uses), as `is_rooted_function` takes
   a function; a class refused through one (or through its base so
   refused) walked as D-640 walks a class past its own stop.
-- Owner: INT-108 (D-632, D-641).
+- Owner: INT-112 (D-643; D-632, D-641).
 
 
 ## I-543 — Covering forms INT-109 leaves
@@ -8582,12 +8600,12 @@ said:
   the signature's parameters it returns; a cast's member access read of
   its written type; array spreads of a literal expanded as the pattern
   reads them; a literal's parts taken by the keys its type keeps.
-- Owner: INT-108 (D-636).
+- Owner: INT-113 (D-643; D-636).
 - From INT-110's review, round 1 (2026-12-02; D-642): a cast whose
   operand is a rooted use of a walked class hides the cast's own refusal
   (`(this as unknown as symbol)` in a class refused for a rooted member
   refuses nothing at the cast, the fixed program the cast), as the
-  covering walk's rooted operands elsewhere. Owner: INT-108.
+  covering walk's rooted operands elsewhere. Owner: INT-113 (D-643).
 
 ## I-544 — The guard analysis's budget past large functions
 
@@ -8685,7 +8703,7 @@ said:
   later half to an earlier stopped one; a `for…of`'s pattern bindings set
   aside where its iterable is stopped at a rooted use, as a stopped
   parameter is.
-- Owner: INT-108 (D-641).
+- Owner: INT-112 (D-643; D-641).
 
 ## I-547 — Nested object-literal methods using `this` are superlinear
 
@@ -8702,3 +8720,73 @@ said:
   apart), then the repeated work (a `this` type or a contextual type asked
   from the root at each level).
 - Owner: HRD-005.
+
+## I-548 — Derived `any`s and composite shapes INT-108 leaves
+
+- Programs (found by INT-108's probes and corpus sweep, 2026-12-02), each
+  with `const f = (x) => x;` (TS7006) and its fixed form (`x: number`), or
+  `type S = symbol` and its fixed form (`type S = number`):
+  - a closure covered at a derived parameter that makes the call's type:
+    `const a = [f(1)]; const r = a.map((e) => 1 as unknown as symbol);`
+    refuses the closure and `a.map(…)` (`symbol[]`); the fixed program the
+    closure alone (the call's instance is the closure's result, refused at
+    the closure). After the covered `e`, the closure's own refusal is past
+    a stop (D-630), so the call is lowered on and refuses its type
+    argument. The base refused `e`.
+  - a cast to a callable intersection whose shape the lowering decides by
+    its members, beside an error or a refused alias in a member: `1 as
+    unknown as ((y: number) => void) & { p: ReturnType<typeof f> }`, `(<T>(x:
+    T) => T) & { p: ReturnType<typeof f> }` and the `p: S` forms refuse
+    nothing beside the error; the fixed programs refuse "a cast to …". The
+    shape's refusal depends on the members once fixed (a callable beside a
+    member lowers where both do), which is the fixed program's
+    assignability, not a shape of the syntax.
+  - a shape under a built type: `const v = 1 as unknown as
+    Array<new () => ReturnType<typeof f>>;`, `readonly [number,
+    ...ReturnType<typeof f>[]]`, `Readonly<[…]>`, `readonly (new () => …)[]`,
+    a script interface's type argument (`Box<new () => …>`), a call's
+    (`id<[number, ...ReturnType<typeof f>[]]>([1])`) and a type
+    parameter's constraint (`<T extends [number, ...…[]]>`) refuse nothing
+    beside the error; the fixed programs refuse the shape (the base gives
+    the same). The walk marks what an operator or a reference builds as no
+    part of its own (`built`).
+  - a read of a mixed declaration that flows into a use taking only a
+    clean part of it: `function g(v: new () => number): number { return
+    1; }` then `function h(v: [ReturnType<typeof g>, ReturnType<typeof
+    f>]) {}` refuses the tuple and the constructor type, the fixed program
+    the constructor type alone (INT-108 adds this instance; the base gives
+    the same for `g(v: any)`, and for `const c: [number, ...number[]] =
+    [1]; const o = { n: c[0], a: f(1) };`, which refuses the literal).
+  - contextual typing from outside a call: `const cb: (t:
+    ReturnType<typeof f>) => void = (t) => { const z = [t]; };`, the same
+    closure returned from a function of that written return type,
+    assigned to a variable of that type, a literal's member of an
+    annotated variable, and `id((t) => …)` inferred from the return type:
+    each refuses `t` (or the literal) for `any`, the fixed program nothing
+    (the base gives the same).
+  - a closure after a spread argument: `function k<T>(a: T, b: T, cb:
+    (t: T) => void): void {}` then `const v = f(1); k(...([v, v] as
+    const), (t) => { const z = [t]; });` refuses `t` (the base gives the
+    same); the fixed program refuses nothing. Past a spread the
+    arguments' positions are not the declared parameters', and no closure
+    there is taken (D-647).
+  - `this` reads beside an error in a `this` parameter's type: `function
+    g(this: { a: ReturnType<typeof f> }, y: number) { const q = [this.a,
+    this]; return this; }` refuses three `this` reads ("`this` outside a
+    class"), the fixed program the `this` parameter (the base gives the
+    same).
+  - a type parameter's default of `any` where an argument infers it:
+    `function k<T = any>(x: T, cb: (t: T) => void)` with `k(f(1), (t) =>
+    { const z = [t]; })` refuses `t`; the fixed program infers `number`
+    (D-646 (1): a default's `any` is not taken, fail-safe, D-339).
+- TypeScript: the errors alone; the fixed programs refuse what is named.
+- Fix: the built shapes marked as the annotation's are; the mixed read's
+  part taken by its use (an indexed access, `ReturnType`); contextual
+  parameters linked to the declaration or return type that types them; a
+  default told from an inference by the checker's inference context; the
+  call's own refusal after a covered closure taken as the
+  closure's (a stop through its result); the callable intersection's shape
+  asked of the type with its members' errors as the fixed program has
+  them; a refused shape under a reference's type arguments marked as the
+  annotation's is.
+- Owner: INT-113 (D-645, D-646, D-647).

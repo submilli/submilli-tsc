@@ -55,6 +55,12 @@
 //! made, so are the name's reads there. A conditional's condition decides
 //! nothing of its value.
 //!
+//! A closure's parameter of no written type is of the type the call it is
+//! an argument of gives it (`getContextuallyTypedParameterType`): of the
+//! callee and the arguments no context types, and of the closures before
+//! it ([`contextual_parameters`], I-533, I-525); where one of them is of a
+//! type an error made, so is the parameter's `any`.
+//!
 //! Parts of their own (I-524). A type is the error's only where the parts
 //! the error made are all that refuse it. The walk links each declaration
 //! and value part (a returned expression, an annotation, an unannotated
@@ -65,7 +71,9 @@
 //! a written `any` and a class expression's value are, whatever is asked)
 //! makes what holds it, and the reads of that which flow into a type,
 //! [`Mixed`]: a refusal of what holds such a part stays once the errors
-//! are fixed, and no error inside covers it.
+//! are fixed, and no error inside covers it. So does a type written of a
+//! shape the lowering has no form for whatever its parts are (a tuple of
+//! a rest element, a constructor type, [`is_refused_shape`], I-528).
 //!
 //! What it does not own: deciding what a construct is (the walk's), and
 //! the errors themselves (the checks', reported as they are).
@@ -76,8 +84,8 @@ use submilli_front_end::{Diagnostic, Severity, Span};
 use crate::ast::Ast;
 use crate::ast::{is_type_node, skip_parentheses};
 use crate::prelude::{
-    Checker, FlowFlags, FlowNodeId, Node, ObjectFlags, SignatureId, SignatureKind, SymbolFlags,
-    SymbolId, SyntaxKind, TypeFlags, TypeId,
+    Checker, ElementFlags, FlowFlags, FlowNodeId, Node, ObjectFlags, SignatureId, SignatureKind,
+    SymbolFlags, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId,
 };
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
@@ -401,6 +409,13 @@ impl Covering {
         // The arguments of the inferring calls not walked yet
         // (`inferred_arguments`).
         let mut arguments: FxHashSet<Node> = FxHashSet::default();
+        // The values a call's instance is made of that type its closures'
+        // parameters (`contextual_parameters`), not walked yet, each with
+        // the call's pseudo-declaration that decides those parameters.
+        let mut contextual: FxHashMap<Node, usize> = FxHashMap::default();
+        // (The answers `contextual_parameters` asks of types, kept for the
+        // walk: many closures and calls of one declaration ask the same.)
+        let mut instance_memo = InstanceMemo::default();
         let mut pending = vec![Walked {
             node: root,
             reads: None,
@@ -467,6 +482,17 @@ impl Covering {
             {
                 arguments.extend(node.arguments(ast).iter());
                 argument_parts.extend(type_argument_parts(ast, checker, &mut target_names, node));
+            }
+            // A closure's parameter of no written type that the call's
+            // instance types is decided by what the instance is made of: the
+            // callee (its receiver's type arguments) and the arguments no
+            // context types (I-533, I-525).
+            // (One pseudo-declaration of each closure's parameters, each
+            // passing its marks to the next closure's: a closure's
+            // parameters are of the values no context types and of the
+            // closures before it.)
+            if let Some(found) = contextual_parameters(ast, checker, &mut instance_memo, node) {
+                declarations.add_contextual(node, found, &mut contextual);
             }
             // A function's body (its statements, or the expression it
             // returns), which [`Mixed::is_within_outside`] leaves out of the
@@ -552,6 +578,20 @@ impl Covering {
             if argument_parts.remove(&node) {
                 walked.part = true;
             }
+            // (A contextual source's reads and errors pass to the call's
+            // pseudo-declaration of the parameters it decides too, through
+            // holders between it and those around it: what holds it holds
+            // them as before.)
+            if let Some(hub) = contextual.remove(&node) {
+                let reads = declarations.add_source(node, walked.reads, hub);
+                let errors = if walked.errors == walked.reads {
+                    reads
+                } else {
+                    declarations.add_source(node, walked.errors, hub)
+                };
+                walked.reads = Some(reads);
+                walked.errors = Some(errors);
+            }
             // A value part of its own (a returned expression, an initializer,
             // a value that decides declarations that do not hold it, and their
             // branches): what decides it (its errors and reads) is held apart,
@@ -584,6 +624,15 @@ impl Covering {
                     SyntaxKind::AnyKeyword => declarations.note_written_any(holder),
                     SyntaxKind::ClassExpression => declarations.note_class_value(holder),
                     _ if hidden_error => declarations.note_written_any(holder),
+                    // A type written of a shape the lowering has no form for
+                    // whatever its parts are is a part of its own, refused
+                    // for itself whatever an error makes of its parts (I-528):
+                    // what holds it stays refused once they are fixed.
+                    _ if is_refused_shape(ast, checker, node) => {
+                        let shape = declarations.add(node, vec![key], None, false, false);
+                        declarations.set_part(shape, Some(holder), Vec::new());
+                        declarations.note_class_value(shape);
+                    }
                     _ => {}
                 }
             }
@@ -1125,7 +1174,7 @@ impl Covering {
                 let marked = |index: usize| self.marked.get(index).copied().unwrap_or(false);
                 let twin = match entry.kind {
                     EntryKind::Part { twin, .. } => twin,
-                    EntryKind::Declaration | EntryKind::Argument { .. } => None,
+                    EntryKind::Declaration | EntryKind::Argument { .. } | EntryKind::Link => None,
                 };
                 !entry.own.is_empty() && !marked(*index) && !twin.is_some_and(marked)
             })
@@ -1212,7 +1261,7 @@ impl Covering {
             let part_span = match entry.kind {
                 EntryKind::Argument { .. } => continue,
                 EntryKind::Part { span, .. } => Some(span),
-                EntryKind::Declaration => None,
+                EntryKind::Declaration | EntryKind::Link => None,
             };
             if *mark || entry.implicit_any {
                 continue;
@@ -3508,55 +3557,115 @@ pub(crate) fn holds_any(checker: &mut Checker<'_>, ty: TypeId) -> Option<bool> {
         if is_made_by_error(checker, t) {
             return Some(true);
         }
-        if let Some(data) = checker.ty(t).data.as_union_or_intersection_type() {
-            let parts: Vec<TypeId> = data.types.iter().take(MAX_HELD_TYPES).copied().collect();
-            for part in parts {
-                walk.reach()?;
-                walk.pending.push(part);
-            }
-        }
-        let object_flags = checker.ty(t).object_flags;
-        if object_flags.intersects(ObjectFlags::REFERENCE) {
-            for part in checker.get_type_arguments(t).iter().copied() {
-                walk.reach()?;
-                walk.pending.push(part);
-            }
-            continue;
-        }
-        // An anonymous object type (an object literal's, a function type's)
-        // and a mapped type of no generic (`Partial<{ a: any }>`, resolved
-        // to its members) are made of their members.
-        let anonymous = object_flags.intersects(ObjectFlags::ANONYMOUS);
-        let resolved_mapped =
-            object_flags.intersects(ObjectFlags::MAPPED) && !checker.is_generic_mapped_type(t);
-        if !checker.ty(t).flags.intersects(TypeFlags::OBJECT) || !(anonymous || resolved_mapped) {
-            continue;
-        }
-        for property in checker.get_properties_of_type(t).iter() {
-            walk.reach()?;
-            walk.pending.push(checker.get_type_of_symbol(*property));
-        }
-        for kind in [SignatureKind::CALL, SignatureKind::CONSTRUCT] {
-            for signature in checker.get_signatures_of_type(t, kind).iter() {
-                walk.reach()?;
-                walk.pending
-                    .push(checker.get_return_type_of_signature(*signature));
-                let parameters = checker.sig(*signature).parameters.clone();
-                for parameter in parameters {
-                    walk.reach()?;
-                    walk.pending.push(checker.get_type_of_symbol(parameter));
-                }
-            }
-        }
-        for info in checker.get_index_infos_of_type(t).iter() {
-            walk.reach()?;
-            walk.pending.push(checker.index_info(*info).value_type);
-        }
+        held_parts(checker, t, &mut walk)?;
     }
     Some(false)
 }
 
-/// The parts [`holds_any`] has yet to visit, and how many it has reached.
+/// Pushes onto `walk` the parts the checker's type `t` is made of, as
+/// [`holds_any`] and [`holds_itself`] walk them: a union's or an
+/// intersection's members, a reference's type arguments, and of an
+/// anonymous object type (an object literal's, a function type's) or a
+/// mapped type of no generic (`Partial<{ a: any }>`, resolved to its
+/// members), its properties', its signatures' returns' and parameters', and
+/// its index infos' types. Each part is counted before it is asked for:
+/// `None` past [`MAX_HELD_TYPES`].
+fn held_parts(checker: &mut Checker<'_>, t: TypeId, walk: &mut HeldWalk) -> Option<()> {
+    if let Some(data) = checker.ty(t).data.as_union_or_intersection_type() {
+        let parts: Vec<TypeId> = data.types.iter().take(MAX_HELD_TYPES).copied().collect();
+        for part in parts {
+            walk.reach()?;
+            walk.pending.push(part);
+        }
+    }
+    let object_flags = checker.ty(t).object_flags;
+    if object_flags.intersects(ObjectFlags::REFERENCE) {
+        for part in checker.get_type_arguments(t).iter().copied() {
+            walk.reach()?;
+            walk.pending.push(part);
+        }
+        return Some(());
+    }
+    let anonymous = object_flags.intersects(ObjectFlags::ANONYMOUS);
+    let resolved_mapped =
+        object_flags.intersects(ObjectFlags::MAPPED) && !checker.is_generic_mapped_type(t);
+    if !checker.ty(t).flags.intersects(TypeFlags::OBJECT) || !(anonymous || resolved_mapped) {
+        return Some(());
+    }
+    for property in checker.get_properties_of_type(t).iter() {
+        walk.reach()?;
+        walk.pending.push(checker.get_type_of_symbol(*property));
+    }
+    for kind in [SignatureKind::CALL, SignatureKind::CONSTRUCT] {
+        for signature in checker.get_signatures_of_type(t, kind).iter() {
+            walk.reach()?;
+            walk.pending
+                .push(checker.get_return_type_of_signature(*signature));
+            let parameters = checker.sig(*signature).parameters.clone();
+            for parameter in parameters {
+                walk.reach()?;
+                walk.pending.push(checker.get_type_of_symbol(parameter));
+            }
+        }
+    }
+    for info in checker.get_index_infos_of_type(t).iter() {
+        walk.reach()?;
+        walk.pending.push(checker.index_info(*info).value_type);
+    }
+    Some(())
+}
+
+/// Whether the checker's type `ty` holds itself with no name between
+/// (I-528): an anonymous object type (a function type's, an object
+/// literal's), a union or an intersection, or a reference's type
+/// arguments, met again inside itself before an alias, an interface or a
+/// class names it, as the lowering's walk meets a type inside itself (a
+/// function that returns itself, `typeof x & { p }` of an `x` that returns
+/// that): a shape the lowering has no form for whatever its parts are.
+/// Its parts are [`held_parts`]'. `None` past [`MAX_HELD_TYPES`] parts
+/// reached, each counted before it is asked for: the walk is bounded
+/// whatever the type's size, and each type is expanded once.
+pub(crate) fn holds_itself(checker: &mut Checker<'_>, ty: TypeId) -> Option<bool> {
+    // (Each type entered with the parts it holds, and left once they are:
+    // a type met again while it is entered holds itself.)
+    let mut entered: FxHashSet<TypeId> = FxHashSet::default();
+    let mut left: FxHashSet<TypeId> = FxHashSet::default();
+    let mut walk = HeldWalk {
+        pending: Vec::new(),
+        reached: 1,
+    };
+    let mut stack: Vec<(TypeId, bool)> = vec![(ty, true)];
+    while let Some((t, entering)) = stack.pop() {
+        if !entering {
+            entered.remove(&t);
+            left.insert(t);
+            continue;
+        }
+        // (A named type ends the walk, but where it starts: the lowering
+        // writes its name, `type L = { n: L | null }`'s `L` inside itself.)
+        if !entered.is_empty() && checker.ty(t).alias.is_some() {
+            continue;
+        }
+        if entered.contains(&t) {
+            return Some(true);
+        }
+        if left.contains(&t) {
+            continue;
+        }
+        entered.insert(t);
+        stack.push((t, false));
+        held_parts(checker, t, &mut walk)?;
+        stack.extend(
+            std::mem::take(&mut walk.pending)
+                .into_iter()
+                .map(|part| (part, true)),
+        );
+    }
+    Some(false)
+}
+
+/// The parts a walk of [`held_parts`] has yet to visit, and how many it
+/// has reached.
 struct HeldWalk {
     pending: Vec<TypeId>,
     reached: usize,
@@ -3647,6 +3756,321 @@ fn closures_deciding(ast: &Ast, checker: &Checker<'_>, node: Node) -> Vec<Node> 
         }
     }
     closures
+}
+
+/// The values and the closures' parameters of a call that types the
+/// parameters from its context ([`contextual_parameters`]).
+struct Contextual {
+    /// What the context is made of before any closure is checked: the
+    /// callee (its signature, its receiver's type arguments), the type
+    /// arguments it is written with, and, where it infers its type
+    /// arguments, the arguments' values that no context types (the leaves
+    /// of [`contextual_parameters`]' descent).
+    sources: Vec<Node>,
+    /// The context-sensitive closures among the arguments (through object
+    /// and array literals, parentheses and a conditional's branches), in
+    /// order, each with its parameters of an `any` the instance makes.
+    closures: Vec<(Node, Vec<Node>)>,
+    /// Whether the call infers its type arguments, so that each closure is
+    /// typed by the ones before it too.
+    chained: bool,
+}
+
+/// The parameters of the closures among the arguments of the call or `new`
+/// `node` that the checker types from the call's signature
+/// (`getContextuallyTypedParameterType`), and the values that signature's
+/// instance is made of (I-533, I-525): where one is of a type an error made
+/// (`[f(1)]`'s `any[]`, the receiver of `a.map((e) => 1)`), so is a
+/// parameter's `any`. The instance is made of its callee (a member's
+/// receiver, a value of an instantiated signature), its written type
+/// arguments, and, where it infers them (`inferTypeArguments`), of its
+/// arguments: the values no context types first, then the context-sensitive
+/// closures (`isContextSensitive`) in order, each typed by what is inferred
+/// before it and inferred from in turn. A closure's parameter is taken only
+/// where the `any` its type holds is one the instance makes
+/// ([`InstanceMemo::is_instance_made`]): its declared contextual type, in the signature
+/// the instance is of, holds none (a written `any`, through an alias too, is
+/// the declaration's), and no type parameter there defaults to one (whose
+/// `any` is the default's where nothing is inferred). A closure directly an
+/// argument is asked of its parameter's declared type; one inside an
+/// argument (a literal's member) of the argument's whole. `None` for a call
+/// that types no such parameter. Each argument node is visited once: linear
+/// in the arguments.
+fn contextual_parameters(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    memo: &mut InstanceMemo,
+    node: Node,
+) -> Option<Contextual> {
+    if !matches!(
+        node.kind(ast),
+        SyntaxKind::CallExpression | SyntaxKind::NewExpression
+    ) {
+        return None;
+    }
+    let signature = checker
+        .typed_facts()
+        .expression(node)
+        .and_then(|facts| facts.signature)?;
+    let declared = declared_signature(checker, signature);
+    let chained = infers_type_arguments(ast, checker, node);
+    let mut sources = vec![node.expression(ast)];
+    sources.extend(node.type_arguments(ast).iter());
+    let mut closures = Vec::new();
+    let mut typed = false;
+    // (Each argument with its position in the declared signature, `None`
+    // past a spread, where positions are no longer the arguments'.)
+    let mut position = Some(0_usize);
+    for argument in node.arguments(ast).iter() {
+        if argument.kind(ast) == SyntaxKind::SpreadElement {
+            position = None;
+        }
+        let at = position.and_then(|index| declared_type_at(checker, declared, index));
+        position = position.map(|index| index.saturating_add(1));
+        let mut pending = vec![argument];
+        while let Some(value) = pending.pop() {
+            match value.kind(ast) {
+                SyntaxKind::ParenthesizedExpression => pending.push(value.expression(ast)),
+                SyntaxKind::ConditionalExpression => {
+                    pending.push(value.when_false(ast));
+                    pending.push(value.when_true(ast));
+                }
+                SyntaxKind::ArrayLiteralExpression => {
+                    pending.extend(value.elements(ast).iter().rev());
+                }
+                SyntaxKind::ObjectLiteralExpression => {
+                    for property in value.properties(ast).iter().rev() {
+                        match property.kind(ast) {
+                            SyntaxKind::PropertyAssignment => {
+                                pending.push(property.initializer(ast));
+                            }
+                            SyntaxKind::MethodDeclaration => pending.push(property),
+                            _ if chained => sources.push(property),
+                            _ => {}
+                        }
+                    }
+                }
+                SyntaxKind::ArrowFunction
+                | SyntaxKind::FunctionExpression
+                | SyntaxKind::MethodDeclaration
+                    if checker.is_context_sensitive(value) =>
+                {
+                    let direct = value == skip_parentheses(ast, argument);
+                    let parameters =
+                        instance_made_parameters(ast, checker, memo, value, at, direct);
+                    typed |= !parameters.is_empty();
+                    closures.push((value, parameters));
+                }
+                _ if chained => sources.push(value),
+                _ => {}
+            }
+        }
+    }
+    typed.then_some(Contextual {
+        sources,
+        closures,
+        chained,
+    })
+}
+
+/// The parameters of the context-sensitive closure `closure` whose type
+/// holds an `any` the call's instance makes ([`contextual_parameters`]):
+/// asked of each parameter's declared contextual type where the closure is
+/// `direct`ly an argument whose declared type `at` has one call signature,
+/// else of `at` whole; none where `at` is unknown.
+fn instance_made_parameters(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    memo: &mut InstanceMemo,
+    closure: Node,
+    at: Option<TypeId>,
+    direct: bool,
+) -> Vec<Node> {
+    let Some(at) = at else {
+        return Vec::new();
+    };
+    let contextual = if direct {
+        let signatures = checker.get_signatures_of_type(at, SignatureKind::CALL);
+        let mut iter = signatures.iter();
+        match (iter.next(), iter.next()) {
+            (Some(&one), None) => Some(one),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let mut parameters = Vec::new();
+    let mut index = 0_usize;
+    for parameter in closure.parameters(ast).iter() {
+        if crate::ast::is_this_parameter(ast, parameter) {
+            continue;
+        }
+        let position = index;
+        index = index.saturating_add(1);
+        // (A defence: a parameter declares a symbol.)
+        let symbol = checker.get_symbol_of_declaration(parameter);
+        if symbol.is_nil() {
+            continue;
+        }
+        let ty = checker.get_type_of_symbol(symbol);
+        if memo.holds_any(checker, ty) != Some(true) {
+            continue;
+        }
+        let declared = match contextual {
+            Some(signature) => declared_type_at(checker, signature, position),
+            None => Some(at),
+        };
+        if declared.is_some_and(|declared| memo.is_instance_made(checker, declared)) {
+            parameters.push(parameter);
+        }
+    }
+    parameters
+}
+
+/// The signature the checker's `signature` is an instance of, through every
+/// instantiation (a type argument's, a receiver's, an instantiated value's:
+/// `sig.target`), at most [`MAX_HELD_TYPES`] steps.
+fn declared_signature(checker: &Checker<'_>, signature: SignatureId) -> SignatureId {
+    let mut declared = signature;
+    for _ in 0..MAX_HELD_TYPES {
+        let target = checker.sig(declared).target;
+        if target.is_nil() || target == declared {
+            break;
+        }
+        declared = target;
+    }
+    declared
+}
+
+/// The declared type of the parameter at `index` of the signature
+/// `declared`, if it has one there (an index past `i32`, none).
+fn declared_type_at(
+    checker: &mut Checker<'_>,
+    declared: SignatureId,
+    index: usize,
+) -> Option<TypeId> {
+    let pos = i32::try_from(index).ok()?;
+    let ty = checker.try_get_type_at_position(declared, pos);
+    (!ty.is_nil()).then_some(ty)
+}
+
+/// The answers [`contextual_parameters`] asks of the checker's types, kept
+/// for one walk of [`Covering::add_recovered`]: each type is asked once
+/// however many closures, parameters and calls ask it, so the walk's work
+/// on them is bounded by the types it meets, each at most
+/// [`MAX_HELD_TYPES`] parts.
+#[derive(Default)]
+struct InstanceMemo {
+    /// [`holds_any`] of a type.
+    held: FxHashMap<TypeId, Option<bool>>,
+    /// [`InstanceMemo::is_instance_made`] of a type.
+    made: FxHashMap<TypeId, bool>,
+}
+
+impl InstanceMemo {
+    /// [`holds_any`] of `ty`, asked once.
+    fn holds_any(&mut self, checker: &mut Checker<'_>, ty: TypeId) -> Option<bool> {
+        if let Some(answer) = self.held.get(&ty) {
+            return *answer;
+        }
+        let answer = holds_any(checker, ty);
+        self.held.insert(ty, answer);
+        answer
+    }
+
+    /// Whether an `any` in the instance of the declared type `ty` is the
+    /// instance's ([`contextual_parameters`]): `ty` holds none of its own
+    /// and no type parameter of a default that holds one (past
+    /// [`MAX_HELD_TYPES`] parts, not). Asked once per type.
+    fn is_instance_made(&mut self, checker: &mut Checker<'_>, ty: TypeId) -> bool {
+        if let Some(answer) = self.made.get(&ty) {
+            return *answer;
+        }
+        let answer = self.ask_instance_made(checker, ty);
+        self.made.insert(ty, answer);
+        answer
+    }
+
+    /// [`InstanceMemo::is_instance_made`] of `ty`, not asked before.
+    fn ask_instance_made(&mut self, checker: &mut Checker<'_>, ty: TypeId) -> bool {
+        if self.holds_any(checker, ty) != Some(false) {
+            return false;
+        }
+        let mut seen: FxHashSet<TypeId> = FxHashSet::default();
+        let mut walk = HeldWalk {
+            pending: vec![ty],
+            reached: 1,
+        };
+        while let Some(t) = walk.pending.pop() {
+            if !seen.insert(t) {
+                continue;
+            }
+            if checker.ty(t).flags.intersects(TypeFlags::TYPE_PARAMETER) {
+                let default = checker.get_default_from_type_parameter(t);
+                if !default.is_nil() && self.holds_any(checker, default) != Some(false) {
+                    return false;
+                }
+            }
+            if held_parts(checker, t, &mut walk).is_none() {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Whether the type node `node` writes a shape the lowering has no form
+/// for whatever its parts are, as `alias_roots`' walk reads one (D-626
+/// (4)): a tuple of a rest or variadic element ([`has_rest_element`]), a
+/// constructor type, a type literal of a construct signature or of a call
+/// signature beside other members ([`is_callable_literal`]; a function
+/// type is one call signature alone), and a `this` parameter (O-60). (A literal
+/// of a generic member the runtime calls itself, `toString`, is asked of
+/// its type, the walk's own question, D-339.)
+fn is_refused_shape(ast: &Ast, checker: &mut Checker<'_>, node: Node) -> bool {
+    match node.kind(ast) {
+        SyntaxKind::ConstructorType => true,
+        SyntaxKind::Parameter => crate::ast::is_this_parameter(ast, node),
+        SyntaxKind::TypeLiteral => is_callable_literal(ast, node),
+        SyntaxKind::TupleType => has_rest_element(checker, node),
+        _ => false,
+    }
+}
+
+/// Whether the checker's tuple of the tuple type `node` has a rest or a
+/// variadic element (`[S, ...number[]]`, `[...T]`), which the lowering has
+/// no tuple for (`structures`); a spread of a tuple of fixed elements
+/// (`[...T0, ...T0]`) is none, and so is a tuple the checker reads as an
+/// array (`[...number[]]`) or as an error (`[...number]`).
+pub(super) fn has_rest_element(checker: &mut Checker<'_>, node: Node) -> bool {
+    let ty = checker.get_type_from_type_node(node);
+    let target = match &checker.ty(ty).data {
+        TypeData::TypeReference(reference) => reference.object.target,
+        _ => return false,
+    };
+    match &checker.ty(target).data {
+        TypeData::Tuple(tuple) => tuple.element_infos.iter().any(|info| {
+            info.flags
+                .intersects(ElementFlags::REST | ElementFlags::VARIADIC)
+        }),
+        _ => false,
+    }
+}
+
+/// Whether the type literal `node` has a construct signature, or a call
+/// signature beside other members: a shape the lowering has no form for
+/// whatever its parts are (D-626 (4); a function type is one call
+/// signature alone).
+pub(super) fn is_callable_literal(ast: &Ast, node: Node) -> bool {
+    let members = node.members(ast);
+    let calls = members
+        .iter()
+        .filter(|member| member.kind(ast) == SyntaxKind::CallSignature)
+        .count();
+    let constructs = members
+        .iter()
+        .any(|member| member.kind(ast) == SyntaxKind::ConstructSignature);
+    constructs || (calls > 0 && members.len() > 1)
 }
 
 /// Whether `node` is a function of no written return type.
@@ -3960,6 +4384,12 @@ enum EntryKind {
     /// An inferring call's argument (a holder of its errors), of its span
     /// ([`Covering::inferred_arguments`]).
     Argument { span: (u32, u32, u32) },
+    /// A link of contextual parameters ([`contextual_parameters`]): a
+    /// call's pseudo-declaration of the parameters its closures' context
+    /// decides, or a source's holder that passes its marks to one. No
+    /// value names it: out of [`Declarations::by_node`], whose call or
+    /// source node is a declaration's or a part's own.
+    Link,
 }
 
 /// A declaration of [`Declarations`].
@@ -3997,6 +4427,12 @@ struct Declared {
     /// error's whole (TypeScript could type none of it), whatever its parts
     /// are ([`Covering::mixed`]).
     implicit_any: bool,
+    /// The pseudo-declaration its marks pass to beside the one around it
+    /// ([`contextual_parameters`], I-533): of a holder of a contextual
+    /// source's reads or errors, the one that decides the first closure's
+    /// parameters (of a closure, the next one's); of that, the next
+    /// closure's.
+    hub: Option<usize>,
 }
 
 /// The declarations of a script a read may name, as a tree of what holds
@@ -4101,6 +4537,7 @@ impl Declarations {
             class_value: false,
             writing: false,
             implicit_any: false,
+            hub: None,
         });
         if let (true, Some(owner)) = (element, around) {
             self.elements.entry(owner).or_default().push(index);
@@ -4116,6 +4553,73 @@ impl Declarations {
             entry.kind = EntryKind::Argument { span };
         }
         index
+    }
+
+    /// Adds the pseudo-declaration of a contextual source `node`'s reads or
+    /// errors, held by `around`, whose marks pass to `hub` too; the index
+    /// it has.
+    fn add_source(&mut self, node: Node, around: Option<usize>, hub: usize) -> usize {
+        let index = self.add_link(node, around);
+        self.pass_marks(index, hub);
+        index
+    }
+
+    /// Adds a link of contextual parameters ([`EntryKind::Link`]) at
+    /// `node`, held by `around`; the index it has.
+    fn add_link(&mut self, node: Node, around: Option<usize>) -> usize {
+        let index = self.add(node, Vec::new(), around, false, false);
+        if let Some(entry) = self.entries.get_mut(index) {
+            entry.kind = EntryKind::Link;
+        }
+        index
+    }
+
+    /// Adds the pseudo-declarations of the call `node`'s contextual
+    /// parameters `found` ([`contextual_parameters`]), one per closure,
+    /// each deciding its parameters, and notes in `hubs` the hub each
+    /// source's marks pass to: the call's sources' the first closure's,
+    /// and, where the call infers its type arguments, each closure's the
+    /// next one's (one hub of every closure where it does not: none is
+    /// typed by another).
+    fn add_contextual(&mut self, node: Node, found: Contextual, hubs: &mut FxHashMap<Node, usize>) {
+        let Contextual {
+            sources: values,
+            closures,
+            chained,
+        } = found;
+        if !chained {
+            let hub = self.add_link(node, None);
+            let parameters = closures.into_iter().flat_map(|(_, parameters)| parameters);
+            self.note_decided(hub, parameters.collect());
+            for value in values {
+                hubs.insert(value, hub);
+            }
+            return;
+        }
+        let mut first = None;
+        let mut before: Option<(Node, usize)> = None;
+        for (closure, parameters) in closures {
+            let hub = self.add_link(node, None);
+            self.note_decided(hub, parameters);
+            if let Some((previous, previous_hub)) = before {
+                self.pass_marks(previous_hub, hub);
+                hubs.insert(previous, hub);
+            }
+            first.get_or_insert(hub);
+            before = Some((closure, hub));
+        }
+        if let Some(first) = first {
+            for value in values {
+                hubs.insert(value, first);
+            }
+        }
+    }
+
+    /// Notes that the marks of `index` pass to `hub` too.
+    fn pass_marks(&mut self, index: usize, hub: usize) {
+        if let Some(entry) = self.entries.get_mut(index) {
+            entry.hub = Some(hub);
+        }
     }
 
     /// Notes that the declaration `index`'s type is a part of `parent`'s,
@@ -4556,6 +5060,7 @@ impl Declarations {
             *mark = true;
             declarations.extend(entry.spans.iter().copied());
             work.extend(entry.around);
+            work.extend(entry.hub);
             if let EntryKind::Argument { span: argument } = entry.kind {
                 arguments.push(argument);
                 continue;

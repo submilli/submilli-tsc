@@ -193,7 +193,7 @@ fn each_body_of_a_class_refused_for_a_covered_or_rooted_member_is_walked() {
 #[test]
 fn a_methods_covered_type_parameter_bound_stops_it_at_once() {
     // Asked first, as its build asks it: the method's header and body are
-    // not walked (I-540, INT-108), and no part of its header is refused as
+    // not walked (I-540, INT-112), and no part of its header is refused as
     // its own (`t: T` of the error's bound).
     let body = format!("class C {{ m<T extends typeof f>(t: T) {{ {EVOLVE} return 1; }} }}");
     let (found, fixed) = covered_places(&body);

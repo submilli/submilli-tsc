@@ -992,7 +992,9 @@ impl Lowerer<'_, '_> {
             // call signature beside members have no lowering whatever their
             // parts are: refused for themselves, wherever they are (no
             // question needed, D-626 (4)).
-            SyntaxKind::TupleType if self.has_rest_element(node) => Parts::Refused,
+            SyntaxKind::TupleType if super::covering::has_rest_element(self.checker, node) => {
+                Parts::Refused
+            }
             SyntaxKind::TupleType => Parts::Made(self.type_parts(node)),
             SyntaxKind::ConstructorType => Parts::Refused,
             SyntaxKind::TypeLiteral if self.is_callable_object(node) => Parts::Refused,
@@ -1253,25 +1255,6 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// Whether the checker's tuple of the tuple type `node` has a rest or
-    /// a variadic element (`[S, ...number[]]`, `[...T]`), which the
-    /// lowering has no tuple for (`structures`); a spread of a tuple of
-    /// fixed elements (`[...T0, ...T0]`) is none.
-    fn has_rest_element(&mut self, node: Node) -> bool {
-        let ty = self.checker.get_type_from_type_node(node);
-        let target = match &self.checker.ty(ty).data {
-            TypeData::TypeReference(reference) => reference.object.target,
-            _ => return false,
-        };
-        match &self.checker.ty(target).data {
-            TypeData::Tuple(tuple) => tuple.element_infos.iter().any(|info| {
-                info.flags
-                    .intersects(ElementFlags::REST | ElementFlags::VARIADIC)
-            }),
-            _ => false,
-        }
-    }
-
     /// Whether the type literal `node` has a construct signature, a call
     /// signature beside other members, or a generic member the runtime
     /// calls itself (`toString`, `valueOf`, D-339, `structures`'
@@ -1279,17 +1262,9 @@ impl Lowerer<'_, '_> {
     /// type the lowering has no form for whatever its parts are (a function
     /// type is one call signature alone).
     fn is_callable_object(&mut self, node: Node) -> bool {
-        let ast = self.ast;
-        let members = node.members(ast);
-        let calls = members
-            .iter()
-            .filter(|member| member.kind(ast) == SyntaxKind::CallSignature)
-            .count();
-        let constructs = members
-            .iter()
-            .any(|member| member.kind(ast) == SyntaxKind::ConstructSignature);
+        let literal = super::covering::is_callable_literal(self.ast, node);
         let ty = self.checker.get_type_from_type_node(node);
-        self.is_callable_shape(ty, constructs, calls, members.len())
+        self.is_callable_shape(ty, literal)
     }
 
     /// Whether the interface `declaration` is of a generic member the
@@ -1303,23 +1278,17 @@ impl Lowerer<'_, '_> {
             return false;
         }
         let ty = self.checker.get_declared_type_of_symbol(symbol);
-        self.is_callable_shape(ty, false, 0, 0)
+        self.is_callable_shape(ty, false)
     }
 
     /// The shape of no lowering whatever its parts are, of an object type
     /// written as a literal (a construct signature, a call signature beside
-    /// other members: of `members`, the call signatures counted) or
+    /// other members: `literal`, `covering`'s `is_callable_literal`) or
     /// declared as an interface too (a generic member the runtime calls
     /// itself: `toString`, `valueOf`, D-339, `structures`'
     /// `calls_a_generic_member_implicitly`, of the checker's type `ty`,
     /// asked once per type).
-    fn is_callable_shape(
-        &mut self,
-        ty: TypeId,
-        constructs: bool,
-        calls: usize,
-        members: usize,
-    ) -> bool {
+    fn is_callable_shape(&mut self, ty: TypeId, literal: bool) -> bool {
         let implicit_generic = match self.alias_causes.callable_by_type.get(&ty) {
             Some(answer) => *answer,
             None => {
@@ -1328,7 +1297,7 @@ impl Lowerer<'_, '_> {
                 answer
             }
         };
-        constructs || (calls > 0 && members > 1) || implicit_generic
+        literal || implicit_generic
     }
 
     /// The type nodes `node` is written of: its children that are type
