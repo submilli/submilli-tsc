@@ -124,17 +124,17 @@ fn a_body_after_a_covered_parameter_is_walked() {
     // A top-level function, a closure, a function expression, an object
     // literal's method, a nested function and a generic closure, each of a
     // parameter whose default the error types: the body's refusal of its
-    // own (the evolving `[]` the fixed program refuses) is reported; so is
+    // own (the `symbol[]` the fixed program refuses) is reported; so is
     // one of a pattern parameter beside the covered one, bound.
     for program in [
-        "function g(y = f(1)) { const a = []; a.push(1); return 1; }",
-        "const g = (y = f(1)) => { const a = []; a.push(1); return 1; };",
-        "const g = function (y = f(1)) { const a = []; a.push(1); return 1; };",
-        "const o = { m(y = f(1)) { const a = []; a.push(1); return 1; } };",
-        "function h() { function g(y = f(1)) { const a = []; a.push(1); return 1; } return 1; }",
-        "const g = <T>(y = f(1)) => { const a = []; a.push(1); return 1; };",
-        "const g = (y = f(1), { a }: { a: number }) => { const b = []; b.push(a); return 1; };",
-        "const g = (y = f(1)) => { for (let i = 0; i < 1; i++) { const a = []; a.push(i); } return 1; };",
+        "function g(y = f(1)) { const a = [1 as unknown as symbol]; return 1; }",
+        "const g = (y = f(1)) => { const a = [1 as unknown as symbol]; return 1; };",
+        "const g = function (y = f(1)) { const a = [1 as unknown as symbol]; return 1; };",
+        "const o = { m(y = f(1)) { const a = [1 as unknown as symbol]; return 1; } };",
+        "function h() { function g(y = f(1)) { const a = [1 as unknown as symbol]; return 1; } return 1; }",
+        "const g = <T>(y = f(1)) => { const a = [1 as unknown as symbol]; return 1; };",
+        "const g = (y = f(1), { a }: { a: number }) => { const b = [a, 1 as unknown as symbol]; return 1; };",
+        "const g = (y = f(1)) => { for (let i = 0; i < 1; i++) { const a = [i, 1 as unknown as symbol]; } return 1; };",
     ] {
         covered_as_fixed(program);
     }
@@ -149,7 +149,7 @@ fn a_covered_parameters_reads_and_default_are_its_stop() {
     for program in [
         "function g(y = f(1)) { const a = [y, 1 as unknown as symbol]; return 1; }",
         "function g(y = f(1), z = [1 as unknown as symbol]) { return 1; }",
-        "function g(y = f(1), z = 1) { const a = []; a.push(z); return 1; }",
+        "function g(y = f(1), z = 1) { const a = [z, 1 as unknown as symbol]; return 1; }",
     ] {
         covered_as_fixed(program);
     }
@@ -175,9 +175,9 @@ fn a_body_after_a_covered_result_is_walked_outside_the_top_level() {
     // A closure's, a nested function's and an object literal's method's
     // (I-532, D-619).
     for program in [
-        "const g = () => { const a = []; a.push(1); return f(1); };",
-        "function h() { function g() { const a = []; a.push(1); return f(1); } return 1; }",
-        "const o = { m() { const a = []; a.push(1); return f(1); } };",
+        "const g = () => { const a = [1 as unknown as symbol]; return f(1); };",
+        "function h() { function g() { const a = [1 as unknown as symbol]; return f(1); } return 1; }",
+        "const o = { m() { const a = [1 as unknown as symbol]; return f(1); } };",
     ] {
         covered_as_fixed(program);
     }
@@ -188,11 +188,11 @@ fn a_covered_this_parameter_stops_its_header_at_once() {
     // Its reads may make the result, which the covering walk does not link
     // to it: the body is not walked (the fixed program refuses the `this`
     // parameter, O-60, and walks no body either).
-    let source = "function g(this: Nope, y: number) { const a = []; a.push(1); return 1; }\nfunction main(): void {}\n";
+    let source = "function g(this: Nope, y: number) { const a = [1 as unknown as symbol]; return 1; }\nfunction main(): void {}\n";
     let found = located(source);
     sound(source, &found);
     assert!(refused_at(&found).is_empty(), "{found:#?}");
-    let fixed = "function g(this: { a: 1 }, y: number) { const a = []; a.push(1); return 1; }\nfunction main(): void {}\n";
+    let fixed = "function g(this: { a: 1 }, y: number) { const a = [1 as unknown as symbol]; return 1; }\nfunction main(): void {}\n";
     let fixed_found = located(fixed);
     assert_eq!(
         refused_at(&fixed_found),

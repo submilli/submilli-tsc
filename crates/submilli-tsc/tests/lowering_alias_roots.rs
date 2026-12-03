@@ -145,19 +145,19 @@ fn a_binding_element_is_of_its_member_of_the_patterns_source() {
 
 #[test]
 fn an_iterated_or_evolving_variable_is_of_its_values() {
+    // (An evolving array's `[]` lowers since INT-119, D-665: its pushes
+    // decide its reads.)
     for body in [
         "for (const x of [1 as unknown as S]) {\n}",
         "const a = 1 as unknown as S;\nlet u;\nu = a;\nconst v = [u];",
         "let u = null;\nu = 1 as unknown as S;\nconst v = [u];",
+        "const a = [];\na.push(1 as unknown as S);\nconst v = [a];",
     ] {
         rooted_at_alias(body);
     }
-    for body in [
+    refused_as_once_fixed(
         "let u;\nu = 1 as unknown as S;\nu = 1 as unknown as symbol;\nconst v = [u];",
-        "const a = [];\na.push(1 as unknown as S);\nconst v = [a];",
-    ] {
-        refused_as_once_fixed(body);
-    }
+    );
 }
 
 #[test]

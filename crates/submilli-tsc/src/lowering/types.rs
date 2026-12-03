@@ -7,7 +7,9 @@
 //! A type lowers once per checker type and is copied at each later use.
 //! Every part built or copied counts to the contract's type limits, which
 //! bound the walk whatever the checker shares; what the copies hold is
-//! not bounded beyond them until HRD-002 (D-204). What the lowering does
+//! not bounded beyond them until HRD-002 (D-204). TypeScript's evolving
+//! markers lower as their slots' types, `unknown` and `unknown[]`
+//! (D-665). What the lowering does
 //! not express is an STC0025 error at the
 //! node whose type it is, each a planned refusal or a form the contract
 //! lacks:
@@ -576,6 +578,21 @@ impl Lowerer<'_, '_> {
         walk: &mut Walk,
     ) -> Lowered {
         let flags = self.checker.ty(t).flags;
+        // TypeScript's evolving markers, the declared type of `let x;`
+        // (`autoType`) and of an array declared empty (`autoArrayType`),
+        // and the type of the reads it types at the marker (`xs.push(…)`'s
+        // receiver, `xs.length`, `xs[i] = v`'s target): the slot's types,
+        // `unknown` and `unknown[]`, upstream's own evolving storage, from
+        // which every other read is viewed at the type the flow analysis
+        // evolved (`Narrowed`, D-665).
+        if t == self.checker.auto_type {
+            return Ok(Type::Unknown);
+        }
+        if t == self.checker.auto_array_type {
+            let element =
+                self.lower_type_within(self.checker.auto_type, depth.saturating_add(1), walk)?;
+            return Ok(Type::Array(Box::new(element)));
+        }
         // `any` is no type of the language's (row `any-ban`), and a symbol
         // is behind a flag (row `symbols`).
         if flags.intersects(TypeFlags::ANY | TypeFlags::ES_SYMBOL_LIKE) {

@@ -1297,7 +1297,7 @@ impl<'l> Lowerer<'l, '_> {
 /// The names every JavaScript object inherits from `Object.prototype`
 /// (ECMA-262 §20.1.3 and Annex B.2.2), which a value read by name may hold
 /// whatever its type declares.
-const OBJECT_PROTOTYPE_NAMES: [&str; 12] = [
+pub(super) const OBJECT_PROTOTYPE_NAMES: [&str; 12] = [
     "constructor",
     "hasOwnProperty",
     "isPrototypeOf",

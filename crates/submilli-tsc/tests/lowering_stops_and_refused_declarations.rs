@@ -149,7 +149,9 @@ fn rooted_as_fixed(body: &str) {
 
 const SYM: &str = "(1 as unknown as symbol)";
 const CAST: &str = "(1 as unknown as S)";
-const EVOLVE: &str = "const a = []; a.push(1);";
+/// A refusal of a body's own, which the fixed program reports too (the
+/// `symbol[]` of the array; an evolving array's `[]` until INT-119).
+const OWN_REFUSAL: &str = "const a = [1 as unknown as symbol];";
 
 /// A use that refuses a part of its own (`symbol[]`) after another.
 fn r() -> String {
@@ -296,7 +298,7 @@ fn a_declaration_refused_for_its_own_is_no_root() {
         "interface I { a: S; b: symbol }\nfunction g(i: I): number { return 1; }".to_string(),
         "interface I { a: symbol }\nclass C implements I { a!: symbol; s!: S; }".to_string(),
         "interface I { a: symbol }\ninterface J extends I { b: S }\nfunction g(j: J): number { return 1; }".to_string(),
-        format!("class C {{ a!: symbol; }}\nclass D extends C {{ s!: S; m() {{ {EVOLVE} return 1; }} }}"),
+        format!("class C {{ a!: symbol; }}\nclass D extends C {{ s!: S; m() {{ {OWN_REFUSAL} return 1; }} }}"),
         // A generic `toString`, of no lowering whatever its parts are.
         "interface I {\n  toString<T>(): string;\n  k: S;\n}\nfunction f(i: I): void {}".to_string(),
         "interface I {\n  toString<T>(): string;\n  k: S;\n}\ninterface J { i: I }\nfunction f(j: J): void {}".to_string(),
@@ -309,20 +311,22 @@ fn a_declaration_refused_for_its_own_is_no_root() {
 fn a_class_refused_through_a_declaration_refused_for_a_rooted_member_is_walked() {
     for body in [
         format!(
-            "type A = {{ s: S }};\nclass C {{ b: A | undefined = undefined; m() {{ {EVOLVE} return 1; }} }}"
+            "type A = {{ s: S }};\nclass C {{ b: A | undefined = undefined; m() {{ {OWN_REFUSAL} return 1; }} }}"
         ),
         format!(
-            "class C {{ b: A | undefined = undefined; m() {{ {EVOLVE} return 1; }} }}\ntype A = {{ c: C; s: S }};"
+            "class C {{ b: A | undefined = undefined; m() {{ {OWN_REFUSAL} return 1; }} }}\ntype A = {{ c: C; s: S }};"
         ),
         format!(
-            "interface I {{ c: C; s: S }}\nclass C {{ b: I | undefined = undefined; m() {{ {EVOLVE} return 1; }} }}"
+            "interface I {{ c: C; s: S }}\nclass C {{ b: I | undefined = undefined; m() {{ {OWN_REFUSAL} return 1; }} }}"
         ),
-        format!("class C {{ a!: S; }}\nclass D extends C {{ m() {{ {EVOLVE} return 1; }} }}"),
+        format!("class C {{ a!: S; }}\nclass D extends C {{ m() {{ {OWN_REFUSAL} return 1; }} }}"),
     ] {
         rooted_as_fixed(&body);
     }
     for body in [
-        format!("class C {{ a = f(1); }}\nclass D extends C {{ m() {{ {EVOLVE} return 1; }} }}"),
+        format!(
+            "class C {{ a = f(1); }}\nclass D extends C {{ m() {{ {OWN_REFUSAL} return 1; }} }}"
+        ),
         format!(
             "class C {{ a = f(1); m() {{ return new D().b + {}; }} }}\nclass D {{ a = f(1); b = 1; n() {{ return new C().a + {}; }} }}",
             r(),
@@ -387,10 +391,10 @@ fn a_setter_before_a_stopped_getter_is_the_getters() {
     // The setter's parameter, of no written type, is typed by the later
     // getter's result: covered, or rooted, it is that getter's stop.
     covered_as_fixed(&format!(
-        "class C {{ set a(v) {{ {EVOLVE} }} get a() {{ return f(1); }} }}"
+        "class C {{ set a(v) {{ {OWN_REFUSAL} }} get a() {{ return f(1); }} }}"
     ));
     covered_as_fixed(&format!(
-        "class C {{ static set a(v) {{ {EVOLVE} }} static get a() {{ return f(1); }} }}"
+        "class C {{ static set a(v) {{ {OWN_REFUSAL} }} static get a() {{ return f(1); }} }}"
     ));
     rooted_as_fixed(&format!(
         "class C {{ set a(v) {{ const z = [{SYM}]; }} get a(): S {{ return {CAST}; }} }}"
@@ -398,7 +402,7 @@ fn a_setter_before_a_stopped_getter_is_the_getters() {
     // (A getter whose result lowers, or one of a written type that lowers:
     // the setter's own refusals stand.)
     covered_as_fixed(&format!(
-        "class C {{ set a(v) {{ {EVOLVE} }} get a(): number {{ return 1; }} }}"
+        "class C {{ set a(v) {{ {OWN_REFUSAL} }} get a(): number {{ return 1; }} }}"
     ));
     covered_as_fixed(&format!(
         "class C {{ a0 = f(1); set z(v) {{ const q = [{SYM}]; }} get z() {{ return this.a0; }} }}"
@@ -676,19 +680,19 @@ fn a_class_past_a_stopped_base_or_interface_keeps_its_own_checks() {
         ),
         (
             ROOTED,
-            "abstract class B { a!: S; abstract n(): number; }\nclass D extends B { m() { const a = []; a.push(1); return 1; } }",
+            "abstract class B { a!: S; abstract n(): number; }\nclass D extends B { m() { const a = [1 as unknown as symbol]; return 1; } }",
         ),
         (
             ROOTED,
-            "class B { a!: S; n() { return 1; } }\nclass D extends B { n = 1; m() { const a = []; a.push(1); return 1; } }",
+            "class B { a!: S; n() { return 1; } }\nclass D extends B { n = 1; m() { const a = [1 as unknown as symbol]; return 1; } }",
         ),
         (
             ROOTED,
-            "abstract class B { a!: S; abstract n(): number; }\nclass D extends B { n() { return 1; } m() { const a = []; a.push(1); return 1; } }",
+            "abstract class B { a!: S; abstract n(): number; }\nclass D extends B { n() { return 1; } m() { const a = [1 as unknown as symbol]; return 1; } }",
         ),
         (
             COVERED,
-            "class B { a = f(1); }\nclass D extends B { z!: symbol; m() { const a = []; a.push(1); return 1; } }",
+            "class B { a = f(1); }\nclass D extends B { z!: symbol; m() { const a = [1 as unknown as symbol]; return 1; } }",
         ),
     ]);
 }
@@ -883,7 +887,7 @@ fn uses_and_receivers_of_root_declarations_are_rooted_uses() {
         ),
         (
             ROOTED,
-            "class K { a!: S; b = 1; }\nclass D { c!: K; m() { const a = []; a.push(1); return 1; } }",
+            "class K { a!: S; b = 1; }\nclass D { c!: K; m() { const a = [1 as unknown as symbol]; return 1; } }",
         ),
         (
             ROOTED,
@@ -1424,23 +1428,23 @@ fn components_of_declarations_left_to_rooted_aliases() {
     each_as_fixed(&[
         (
             ROOTED,
-            "class C { b: A | undefined = undefined; m() { const a = []; a.push(1); return 1; } }\ntype A = { c: C; s: S };\ntype B = { a: A; c: C };\nfunction g(b: B): number { return k(1, [1 as unknown as symbol].length); }",
+            "class C { b: A | undefined = undefined; m() { const a = [1 as unknown as symbol]; return 1; } }\ntype A = { c: C; s: S };\ntype B = { a: A; c: C };\nfunction g(b: B): number { return k(1, [1 as unknown as symbol].length); }",
         ),
         (
             COVERED,
-            "class C { b: A | undefined = undefined; m() { const a = []; a.push(1); return 1; } }\ntype A = { c: C; s: typeof f };",
+            "class C { b: A | undefined = undefined; m() { const a = [1 as unknown as symbol]; return 1; } }\ntype A = { c: C; s: typeof f };",
         ),
         (
             ROOTED,
-            "class C { b: A | undefined = undefined; z!: symbol; m() { const a = []; a.push(1); return 1; } }\ntype A = { c: C; s: S };",
+            "class C { b: A | undefined = undefined; z!: symbol; m() { const a = [1 as unknown as symbol]; return 1; } }\ntype A = { c: C; s: S };",
         ),
         (
             ROOTED,
-            "class C { b: A | undefined = undefined; m() { const a = []; a.push(1); return 1; } }\ntype A = { c: C; s: S; t: symbol };",
+            "class C { b: A | undefined = undefined; m() { const a = [1 as unknown as symbol]; return 1; } }\ntype A = { c: C; s: S; t: symbol };",
         ),
         (
             ROOTED,
-            "class C { b: A | undefined = undefined; m() { const a = []; a.push(1); return 1; } }\ntype A = { d: D; s: S };\nclass D { b: A | undefined = undefined; n() { const a = []; a.push(1); return 1; } }",
+            "class C { b: A | undefined = undefined; m() { const a = [1 as unknown as symbol]; return 1; } }\ntype A = { d: D; s: S };\nclass D { b: A | undefined = undefined; n() { const a = [1 as unknown as symbol]; return 1; } }",
         ),
         (COVERED, "interface I { a: typeof f; b: symbol; new (): I }"),
         (COVERED, "interface I { a: typeof f; new (): I; b: symbol }"),
@@ -1450,11 +1454,11 @@ fn components_of_declarations_left_to_rooted_aliases() {
         ),
         (
             ROOTED,
-            "class X { i!: I; q!: Q; m() { const a = []; a.push(1); return 1; } }\ninterface I { x: X; a: S }\ninterface Q { x: X; s: symbol }\nfunction g(x: X): number { return k(1, [1 as unknown as symbol].length); }",
+            "class X { i!: I; q!: Q; m() { const a = [1 as unknown as symbol]; return 1; } }\ninterface I { x: X; a: S }\ninterface Q { x: X; s: symbol }\nfunction g(x: X): number { return k(1, [1 as unknown as symbol].length); }",
         ),
         (
             ROOTED,
-            "class X { i!: I; j!: J; m() { const a = []; a.push(1); return 1; } }\ninterface I { x: X; a: S }\ninterface J { x: X; b: S }\nfunction g(x: X): number { return k(1, [1 as unknown as symbol].length); }",
+            "class X { i!: I; j!: J; m() { const a = [1 as unknown as symbol]; return 1; } }\ninterface I { x: X; a: S }\ninterface J { x: X; b: S }\nfunction g(x: X): number { return k(1, [1 as unknown as symbol].length); }",
         ),
         (
             ROOTED,
@@ -1466,15 +1470,15 @@ fn components_of_declarations_left_to_rooted_aliases() {
         ),
         (
             ROOTED,
-            "class C { b: A1 | undefined = undefined; m() { const a = []; a.push(1); return 1; } }\ntype A1 = { a2: A2 };\ntype A2 = { c: C; s: S };",
+            "class C { b: A1 | undefined = undefined; m() { const a = [1 as unknown as symbol]; return 1; } }\ntype A1 = { a2: A2 };\ntype A2 = { c: C; s: S };",
         ),
         (
             ROOTED,
-            "class C { b: A1 | undefined = undefined; m() { const a = []; a.push(1); return 1; } }\ntype A1 = { a2: A2; c: C };\ntype A2 = { a1: A1; s: S };",
+            "class C { b: A1 | undefined = undefined; m() { const a = [1 as unknown as symbol]; return 1; } }\ntype A1 = { a2: A2; c: C };\ntype A2 = { a1: A1; s: S };",
         ),
         (
             ROOTED,
-            "interface I { a: A; z: number }\ntype A = { i: I; s: S };\nclass C { i!: I; m() { const a = []; a.push(1); return 1; } }",
+            "interface I { a: A; z: number }\ntype A = { i: I; s: S };\nclass C { i!: I; m() { const a = [1 as unknown as symbol]; return 1; } }",
         ),
         (
             ROOTED,
@@ -1486,11 +1490,11 @@ fn components_of_declarations_left_to_rooted_aliases() {
         ),
         (
             ROOTED,
-            "class C { x: X | undefined = undefined; m() { const a = []; a.push(1); return 1; } }\ntype X = { y: Y; c: C };\ntype Y = { z: Z; x: X };\ntype Z = { x: X; s: S };",
+            "class C { x: X | undefined = undefined; m() { const a = [1 as unknown as symbol]; return 1; } }\ntype X = { y: Y; c: C };\ntype Y = { z: Z; x: X };\ntype Z = { x: X; s: S };",
         ),
         (
             ROOTED,
-            "class C { x: X | undefined = undefined; m() { const a = []; a.push(1); return 1; } }\ntype X = { y: Y; c: C };\ntype Y = { x: X; s: S };\nclass D { x: X | undefined = undefined; n() { const a = []; a.push(1); return 1; } }",
+            "class C { x: X | undefined = undefined; m() { const a = [1 as unknown as symbol]; return 1; } }\ntype X = { y: Y; c: C };\ntype Y = { x: X; s: S };\nclass D { x: X | undefined = undefined; n() { const a = [1 as unknown as symbol]; return 1; } }",
         ),
         (
             ROOTED,
@@ -1498,27 +1502,27 @@ fn components_of_declarations_left_to_rooted_aliases() {
         ),
         (
             ROOTED,
-            "class C { x: X | undefined = undefined; m() { const a = []; a.push(1); return 1; } }\ntype X = { c: C; s: S; t: T };\ntype T = { c: C; s: symbol };",
+            "class C { x: X | undefined = undefined; m() { const a = [1 as unknown as symbol]; return 1; } }\ntype X = { c: C; s: S; t: T };\ntype T = { c: C; s: symbol };",
         ),
         (
             ROOTED,
-            "class C { x: X | undefined = undefined; m() { const a = []; a.push(1); return 1; } }\ntype X = { c: C; s: S; t: T };\ntype T = { c: C; s: symbol };",
+            "class C { x: X | undefined = undefined; m() { const a = [1 as unknown as symbol]; return 1; } }\ntype X = { c: C; s: S; t: T };\ntype T = { c: C; s: symbol };",
         ),
         (
             ROOTED,
-            "class C { x: X | undefined = undefined; m() { const a = []; a.push(1); return 1; } }\ntype X = { c: C; s: S; t: T };\ntype T = { s: symbol };",
+            "class C { x: X | undefined = undefined; m() { const a = [1 as unknown as symbol]; return 1; } }\ntype X = { c: C; s: S; t: T };\ntype T = { s: symbol };",
         ),
         (
             ROOTED,
-            "class C { x: X | undefined = undefined; m() { const a = []; a.push(1); return 1; } }\ntype X = { c: C; t: T };\ntype T = { c: C; s: symbol };",
+            "class C { x: X | undefined = undefined; m() { const a = [1 as unknown as symbol]; return 1; } }\ntype X = { c: C; t: T };\ntype T = { c: C; s: symbol };",
         ),
         (
             ROOTED,
-            "class C { x: X | undefined = undefined; m() { const a = []; a.push(1); return 1; } }\ntype X = { s: S; t: T };\ntype T = { c: C; s: symbol };",
+            "class C { x: X | undefined = undefined; m() { const a = [1 as unknown as symbol]; return 1; } }\ntype X = { s: S; t: T };\ntype T = { c: C; s: symbol };",
         ),
         (
             ROOTED,
-            "type X = { c: C; s: S; t: T };\ntype T = { c: C; s: symbol };\nclass C { x: X | undefined = undefined; m() { const a = []; a.push(1); return 1; } }",
+            "type X = { c: C; s: S; t: T };\ntype T = { c: C; s: symbol };\nclass C { x: X | undefined = undefined; m() { const a = [1 as unknown as symbol]; return 1; } }",
         ),
     ]);
 }

@@ -992,9 +992,10 @@ function f(x: F<"a">): void {}"#,
         ),
         &["{ ...mk(true), j: (1 as unknown as S) }"],
     );
-    refused_beyond_the_fixed(
+    // (The fixed program's `x` of `x.push` lowers since INT-119, D-665.)
+    refused_beside_the_alias(
         &format!("let x;\nx = [];\nx.push({C});\nconst v = [x];"),
-        &["[x]"],
+        "[x]",
     );
     for assigned in [format!("x ||= {C};"), format!("[x] = [{C}];")] {
         refused_beyond_the_fixed(

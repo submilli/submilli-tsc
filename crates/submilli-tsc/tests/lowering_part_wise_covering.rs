@@ -303,12 +303,7 @@ fn an_error_in_a_type_node_makes_the_type_written_there() {
             found.iter().any(|(_, message)| message == error),
             "{source}\n{found:#?}"
         );
-        // (The fixed forms refuse what an evolving array's `[]` is alone.)
-        let refused: Vec<String> = refused_at(&found)
-            .into_iter()
-            .filter(|text| text != "[]")
-            .collect();
-        assert!(refused.is_empty(), "{source}\n{found:#?}");
+        assert!(refused_at(&found).is_empty(), "{source}\n{found:#?}");
     }
 }
 

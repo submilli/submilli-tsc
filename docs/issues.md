@@ -9387,3 +9387,42 @@ said:
   refusal (the fixed program drops it); find the site that refuses the
   unchecked literal (not `parameters::default_value`'s `lower_default`).
 - Owner: INT-098 (the audit that closes the full lowering).
+
+## I-557 — An element of a union of a tuple or an array and an object literal is refused
+
+- Program (INT-119's rust review, 2026-12-03): `function g(t?: [number,
+  string]): number | undefined {\n  return (t || {})[0];\n}` (and
+  `(t || {})["0"]`, and a `number[]` in place of the tuple).
+- Observed: STC0025 "the element `(t || {})[0]` of a union of types", at
+  the base too (the keyed route's `element_groups_of`: the tuple reads its
+  elements by index and the literal by name, two ways in one `typeof`
+  group).
+- TypeScript: accepted, `number | undefined` (the literal normalized,
+  `createUnionOrIntersectionProperty`, as INT-119 reads a member by name:
+  D-665 (2)). JavaScript: `undefined` for the literal, the element for the
+  tuple.
+- Fix: a run-time test that tells an array from the literal (`x
+  instanceof Array`, the host's `Array.isArray`) splits the group: the
+  array's values read by index, the literal's read `undefined` (the member
+  route's `Reading::Absent`). Found by both reviewers of INT-119's round 1
+  (`(t || {})[1]`: JavaScript `undefined`, then `"s"`).
+- Owner: INT-120 (the elements of a union whose objects read elements in
+  two ways `typeof` does not tell apart, told apart by `x instanceof
+  Array`).
+
+## I-558 — A member read off a deep `||` chain of object literals is super-linear in the checker
+
+- Program (INT-119's rust review, round 2, 2026-12-03): `function f(o?: {
+  a: number }): number | undefined { return (((o || { a: 1 }) || { a: 1 })
+  … || { a: 1 }).a; }` with the chain N deep.
+- Observed: at the base and on INT-119's candidate alike, N = 600 takes
+  6.1 s and N = 1,300 71 s (139 s with `{}` for `{ a: 1 }`, the read INT-119
+  lowers); without the `.a` read 0.1 s. About 95% of the time is in
+  `Checker::get_contextual_type_for_binary_operand` under the semantic
+  diagnostics, the pin's `getContextualTypeForBinaryOperand`
+  (`checker.go:30453`), which climbs the chain and calls an uncached
+  `getTypeOfExpression(binary.Left)` at each level.
+- TypeScript: the same algorithm (the checker stays the pin's).
+- Fix: a budget that ends such a check within the limits (HRD-002's
+  adversarial closure), or the shape listed as the pin's cost.
+- Owner: HRD-002.

@@ -432,8 +432,9 @@ fn the_walks_new_questions_are_bounded() {
         "{:?}",
         started.elapsed()
     );
-    // The errors, the `[]` refused for its type, and each array's `symbol`.
-    assert_eq!(refusals(&found).len(), 3_001, "{:#?}", &found[..10]);
+    // The errors, and each array's `symbol` (the `[]`, whose pushes are
+    // the errors', lowers since INT-119).
+    assert_eq!(refusals(&found).len(), 3_000, "{:#?}", &found[..10]);
 }
 
 // ---------------------------------------------------------------------

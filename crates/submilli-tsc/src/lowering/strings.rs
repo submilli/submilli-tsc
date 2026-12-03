@@ -7,7 +7,9 @@
 //! StringLike, true)`, the criterion by which `checkBinaryLikeExpression`
 //! types `+`) is converted by JavaScript's ToString, the runtime's
 //! `IntrinsicCall(ToString)` a level above it, right after it is
-//! evaluated, as a template converts it. `+` converts an operand by
+//! evaluated, as a template converts it; so is a substitution of
+//! `never`, which TypeScript reads as a string but which may hold any
+//! value at run time (D-665). `+` converts an operand by
 //! ToPrimitive first, then ToString: the two agree for a primitive, so an
 //! operand that cannot hold an object is converted the same way; one that
 //! may (`maybeTypeOfKindConsideringBaseConstraint` with an object's kinds,
@@ -86,6 +88,30 @@ impl Lowerer<'_, '_> {
         if self.is_string_like(node) {
             return Ok(self.lower_viewed_operand(node)?.0);
         }
+        self.lower_converted_to_string(node)
+    }
+
+    /// The substitution `node` of a template, a level below the current
+    /// one: as [`Self::lower_string_operand`] has it, but for a value
+    /// TypeScript types `never`, which it reads as a string (`never` is
+    /// assignable to every kind) and which may hold any value at run time
+    /// (a `never[]` that a `number[]` parameter filled): converted by
+    /// ToString, as the template converts it, since the halves of a
+    /// template's concatenation may otherwise add two such values as
+    /// numbers (`` `${a}${b}` ``, D-665).
+    fn lower_substitution(&mut self, node: Node) -> Step<ExprId> {
+        let never = self
+            .expression_facts(skip_parentheses(self.ast, node))
+            .is_some_and(|facts| self.checker.ty(facts.ty).flags.intersects(TypeFlags::NEVER));
+        if never {
+            return self.lower_converted_to_string(node);
+        }
+        self.lower_string_operand(node)
+    }
+
+    /// `node` converted by JavaScript's ToString, a level above it, a
+    /// level below the current one.
+    fn lower_converted_to_string(&mut self, node: Node) -> Step<ExprId> {
         let span = self.span(node)?;
         self.enter(node)?;
         let converted = self.lower_expression(node).and_then(|(id, _)| {
@@ -192,7 +218,7 @@ impl Lowerer<'_, '_> {
         match parts {
             // A defence: the halves of two parts or more are never empty.
             [] => Err(self.refuse_kind(node)),
-            [Part::Value(value)] => self.lower_string_operand(*value),
+            [Part::Value(value)] => self.lower_substitution(*value),
             [Part::Text(text)] => {
                 let value = literal_text(text.text(self.ast));
                 let span = self.span(*text)?;

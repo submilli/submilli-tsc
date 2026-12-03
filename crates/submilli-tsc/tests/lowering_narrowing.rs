@@ -553,15 +553,15 @@ fn the_contextual_type_read_from_a_left_operand_replaces_no_record() {
     // The right operand of `||` reads its contextual type from the left
     // one (`getContextualTypeForBinaryOperand`), after the `||` was typed
     // from the left operand's first check, which gave the unfinished
-    // `never` of the loop: the `||` is its left operand to the pin, and
-    // so in the tree.
+    // `never` of the loop: the `||` is of the type of that check, `never`,
+    // in the tree too, both of its operands kept (a left operand of
+    // `never` may hold any value, here a number, D-665).
     let source = "function id<T>(v: T): T {\n  return v;\n}\nfunction f(c: boolean): string {\n  let x: string | number | null = \"a\";\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x === \"string\") {\n      acc = acc.concat(\"s\");\n    }\n    if (typeof x === \"number\") {\n      const v = x! || id(7);\n      acc = acc.concat(String(v));\n    }\n    if (c) {\n      x = 5;\n    }\n  }\n  return acc;\n}\n";
     let typed_ast = lowered(source);
-    assert!(
-        expressions(&typed_ast)
-            .iter()
-            .all(|expr| !matches!(expr.kind, TypedExprKind::Binary { op: BinOp::Or, .. }))
-    );
+    let or = only(&typed_ast, |expr| {
+        matches!(expr.kind, TypedExprKind::Binary { op: BinOp::Or, .. }).then_some(expr)
+    });
+    assert_eq!(or.ty, Type::Never);
     let asserted = only(&typed_ast, |expr| {
         matches!(expr.kind, TypedExprKind::NonNullAssert { .. }).then_some(expr)
     });
@@ -693,9 +693,11 @@ fn a_check_first_reached_by_a_question_is_its_statements_own() {
     // that check is first reached it is the statement's own, and no
     // question inside it or after it replaces its records. The pin types
     // `x! || id(7)` as `never` here, from a left operand of the unfinished
-    // `never`: the expression is its left operand, and the question the
-    // right operand asks of the left one changes nothing.
-    let one = [("x!", Type::Never)];
+    // `never`, and the question the right operand asks of the left one
+    // changes nothing. (A left operand of `never` may hold any value, here
+    // a number: both operands are kept, as JavaScript evaluates them,
+    // D-665.)
+    let one = [("x!", Type::Never), ("||", Type::Never)];
     // First reached by a caller's check, which infers the return type of
     // a function declared after it and walks its flow.
     let h = "function h(c: boolean) {\n  let x: string | number | null = \"a\";\n  let w: string | number = 0;\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x === \"string\") {\n      acc = acc.concat(\"s\");\n    }\n    if (typeof x === \"number\") {\n      const v = x! || id(7);\n      w = v;\n      return acc.concat(String(w));\n    }\n    if (c) {\n      x = 5;\n    }\n  }\n  return acc;\n}\n";
@@ -748,7 +750,7 @@ fn a_returned_expression_is_of_the_check_its_functions_type_came_from() {
             "{ID}function main(): string {{\n  let t: number | string = 0;\n  let acc = \"\";\n  let i = 0;\n  while (i < 2) {{\n    i = i + 1;\n    if (typeof t === \"string\") {{\n      acc = acc.concat(\"T\");\n    }}\n    t = h(i === 1);\n    acc = acc.concat(String(t), \"|\");\n  }}\n  return acc;\n}}\nfunction h(c: boolean) {{\n  let x: string | number | null = \"a\";\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {{\n    i = i + 1;\n    if (typeof x === \"string\") {{\n      acc = acc.concat(\"s\");\n    }}\n    if (typeof x === \"number\") {{\n      return {returned};\n    }}\n    if (c) {{\n      x = 5;\n    }}\n  }}\n  return acc;\n}}\n"
         )
     };
-    let one = [("x!", Type::Never)];
+    let one = [("x!", Type::Never), ("||", Type::Never)];
     assert_eq!(or_and_non_null(&program("x! || id(7)")), one);
     assert_eq!(or_and_non_null(&program("(x! || id(7))")), one);
     assert_eq!(or_and_non_null(&program("((x! || id(7)))")), one);

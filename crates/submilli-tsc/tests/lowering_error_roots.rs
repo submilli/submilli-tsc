@@ -1765,19 +1765,13 @@ fn an_error_beside_a_nullish_call_at_its_callee_covers_nothing_of_the_call() {
 #[test]
 fn a_variable_of_an_empty_array_is_decided_by_its_assignments() {
     // INT-094's rust review, round 6: `let v = [];` is TypeScript's auto
-    // array type. Each program has TS7006 at `x` and the base's refusal of
-    // the evolving array `[]` (O-05).
+    // array type, whose slot is `unknown[]` (INT-119, D-665). Each program
+    // has TS7006 at `x`.
     let f = "const f = (x) => x;\n";
     let source = format!(
         "{f}function main(): void {{\n  let v = [];\n  v = f(1);\n  const o = {{ v }};\n}}\n"
     );
-    assert_eq!(
-        located(&source),
-        pairs(&[
-            ("x", IMPLICIT_ANY),
-            ("[]", &not_lowered("the type `any[]`"))
-        ])
-    );
+    assert_eq!(located(&source), pairs(&[("x", IMPLICIT_ANY)]));
     // Assigned a value of no error: its reads' refusals stay.
     let source = format!(
         "{f}function main(): void {{\n  let v = [];\n  v = f(1);\n  v = [1 as unknown as symbol];\n  const o = [v];\n}}\n"

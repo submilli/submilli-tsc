@@ -14,7 +14,9 @@
 //! test of a value's run-time type the contract has ([`Tag`]): a
 //! primitive's tag names one interface, and the values of objects are one
 //! group, which a field read by name serves whatever object it is
-//! (upstream's own form for a union of field-bearing types). Where every
+//! (upstream's own form for a union of field-bearing types). An object
+//! literal's value of no such property, which TypeScript normalizes
+//! against the union's other members, reads `undefined` (D-665). Where every
 //! value reads the member one way, that read is the lowering; otherwise
 //! the receiver (and a call's arguments, in order) are held in
 //! temporaries and a `Ternary` on each tag but the last picks the read of
@@ -54,7 +56,8 @@ use super::script::{Lowerer, Step};
 use super::spreads::GenericDefaults;
 use super::templates::Argument;
 use crate::prelude::{
-    Node, SignatureId, SignatureKind, SyntaxKind, TypeData, TypeFacts, TypeFlags, TypeId,
+    Node, ObjectFlags, SignatureId, SignatureKind, SyntaxKind, TypeData, TypeFacts, TypeFlags,
+    TypeId,
 };
 
 /// The levels the view of a held receiver takes in the tree (`view`): the
@@ -106,7 +109,9 @@ pub(super) enum Reading<'l> {
     Field,
     /// None: a primitive whose apparent type has no such property (`foo`
     /// of a string held at `{ foo?: number; length: number }`, D-234),
-    /// which JavaScript reads as `undefined`.
+    /// or an object literal's that TypeScript normalizes against a
+    /// union's other members (`(options || {}).a`, D-665), which
+    /// JavaScript reads as `undefined`.
     Absent,
     /// A string's element at an array index (`w[0]` of a string held at
     /// `{ 0?: string; length: number }`): its index signature's; an
@@ -341,7 +346,8 @@ impl<'l> Lowerer<'l, '_> {
         // (`classes`), and so are instances of classes that all read the
         // member from one declaration, viewed as its class's instance
         // (`classes`' `union_class_view`, `patterns`' `pattern_class_view`).
-        let by_class = values.len() > 1 && !self.one_declaring_class(&values, name);
+        let several = values.len() > 1;
+        let by_class = several && !self.one_declaring_class(&values, name);
         let mut groups: Vec<Group<'l>> = Vec::new();
         for (value, tag) in values {
             if by_class
@@ -381,7 +387,15 @@ impl<'l> Lowerer<'l, '_> {
             // through its bound (`viewed_type`).
             let primitive = primitive_of(&primitives, tag)
                 .filter(|_| !self.checker.ty(value).flags.intersects(PRIMITIVE_FLAGS));
-            let reading = self.reading_of(primitive.unwrap_or(value), name, tag, used)?;
+            let reading = match self.reading_of(primitive.unwrap_or(value), name, tag, used) {
+                Some(reading) => reading,
+                // A union's object literal of no such property, which
+                // TypeScript normalizes (`(options || {}).a`, D-665).
+                None if several && tag == Tag::Object => {
+                    self.literal_member_reading(value, name)?
+                }
+                None => return None,
+            };
             // A branded primitive's brand (`x.a` of a `string & I`,
             // `b.__brand`, and of a type parameter or a generic
             // intersection whose values are such a primitive: the pin finds
@@ -1275,6 +1289,42 @@ impl<'l> Lowerer<'l, '_> {
             Use::Call => Some(Reading::Absent),
             Use::Callee => None,
         }
+    }
+
+    /// How a value of a union's member `value`, of an object literal's
+    /// type (the literal as written: its widened type is none) of no
+    /// property `name` and no index signature for it, reads the member:
+    /// as `undefined`, which JavaScript finds there, as TypeScript
+    /// normalizes the literal against the union's other members
+    /// (`createUnionOrIntersectionProperty`: the property's type holds
+    /// `undefined` for such a member, `(options || {}).a`, D-665). Beside
+    /// objects that read it by name, in one group, the group reads it by
+    /// name, which finds no field of such an object (`groups_of_values`).
+    /// None for a literal with a spread (TypeScript's `ReadPartial`: the
+    /// property is no union's) or a name every object inherits from
+    /// `Object.prototype`, which JavaScript reads there (row
+    /// `optional-inherited-member-type`, O-176, PRF-007). Asked where
+    /// `reading_of` found no reading: an index signature for `name` it
+    /// reads by name; a property it found and could not read (a defence:
+    /// a literal's own property is a field) stays refused.
+    fn literal_member_reading(&mut self, value: TypeId, name: &str) -> Option<Reading<'l>> {
+        let apparent = self.checker.get_apparent_type_exported(value);
+        let absent = self
+            .checker
+            .get_property_of_type_exported(apparent, name)
+            .is_nil();
+        (absent && self.is_normalized_literal(apparent, name)).then_some(Reading::Absent)
+    }
+
+    /// Whether `apparent`, a union's member of no property `name` and no
+    /// index signature for it (the caller asked), is an object literal's
+    /// type that TypeScript normalizes against the union's other members,
+    /// reading `name` as `undefined` there ([`Self::literal_member_reading`]).
+    fn is_normalized_literal(&self, apparent: TypeId, name: &str) -> bool {
+        let flags = self.checker.ty(apparent).object_flags;
+        flags.intersects(ObjectFlags::OBJECT_LITERAL)
+            && !flags.intersects(ObjectFlags::CONTAINS_SPREAD)
+            && !super::pattern_reads::OBJECT_PROTOTYPE_NAMES.contains(&name)
     }
 
     /// The read `node` (`x.m`) of a member that is not one interface's
@@ -2666,7 +2716,9 @@ impl<'l> Lowerer<'l, '_> {
     /// The checker's type of the member `name` of a value of `ty`: its
     /// property's, or, where no property declares it, the type its
     /// applicable index signature reads (`getApplicableIndexInfoForName`,
-    /// as `reading_without_property` reads it); nil where it has neither.
+    /// as `reading_without_property` reads it), or `undefined` of an
+    /// object literal's that TypeScript normalizes; nil where it has none
+    /// of them.
     fn member_type_of(&mut self, ty: TypeId, name: &str) -> TypeId {
         let apparent = self.checker.get_apparent_type_exported(ty);
         let property = self
@@ -2678,10 +2730,15 @@ impl<'l> Lowerer<'l, '_> {
         let index = self
             .checker
             .get_applicable_index_info_for_name(apparent, name);
-        if index.is_nil() {
-            return TypeId::NIL;
+        if !index.is_nil() {
+            return self.checker.index_info(index).value_type;
         }
-        self.checker.index_info(index).value_type
+        // An object literal's member of the union, which TypeScript
+        // normalizes: `undefined` (`createUnionOrIntersectionProperty`).
+        if self.is_normalized_literal(apparent, name) {
+            return self.checker.undefined_type;
+        }
+        TypeId::NIL
     }
 
     /// The signature of the method `name` of the values of `types`, which

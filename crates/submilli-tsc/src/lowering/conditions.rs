@@ -16,7 +16,7 @@ use super::dispatch::Temporary;
 use super::expressions::skip_parentheses;
 use super::held_generics::{HeldGenerics, held_generics};
 use super::script::{Lowerer, Step};
-use crate::prelude::{Node, SyntaxKind, TypeFacts};
+use crate::prelude::{Node, SyntaxKind, TypeFacts, TypeFlags};
 use crate::sources::literal_text;
 
 /// `typeof x` compared with a string literal: `typeof x === "number"`,
@@ -257,6 +257,12 @@ impl Lowerer<'_, '_> {
             return None;
         }
         let left_ty = self.expression_facts(left).map(|facts| facts.ty)?;
+        // A left operand of `never` has no facts, and may hold any value
+        // at run time (a `never[]` a `number[]` parameter filled): both
+        // operands are kept, as JavaScript evaluates them (D-665).
+        if self.checker.ty(left_ty).flags.intersects(TypeFlags::NEVER) {
+            return None;
+        }
         (!self.checker.has_type_facts(left_ty, may_take_right)).then_some(left)
     }
 

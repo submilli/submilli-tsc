@@ -125,7 +125,9 @@ fn rooted_places(body: &str) -> (Vec<String>, Vec<String>) {
 
 const SYM: &str = "(1 as unknown as symbol)";
 const CAST: &str = "(1 as unknown as S)";
-const EVOLVE: &str = "const a = []; a.push(1);";
+/// A refusal of a body's own, which the fixed program reports too (the
+/// `symbol[]` of the array; an evolving array's `[]` until INT-119).
+const OWN_REFUSAL: &str = "const a = [1 as unknown as symbol];";
 
 /// The refusal places of a program and of its fixed form.
 type Places = fn(&str) -> (Vec<String>, Vec<String>);
@@ -162,29 +164,31 @@ fn each_body_of_a_class_refused_for_a_covered_or_rooted_member_is_walked() {
     // an instance field's closure, a static field's initializer, a static
     // block, a generic class's method, two members' each.
     for class in [
-        format!("class C {{ MEMBER m() {{ {EVOLVE} return 1; }} }}"),
-        format!("class C {{ MEMBER constructor() {{ {EVOLVE} }} }}"),
-        format!("class C {{ MEMBER get g() {{ {EVOLVE} return 1; }} }}"),
-        format!("class C {{ MEMBER set s(v: number) {{ {EVOLVE} }} }}"),
-        format!("class C {{ MEMBER b = () => {{ {EVOLVE} return 1; }}; }}"),
-        format!("class C {{ MEMBER static m() {{ {EVOLVE} return 1; }} }}"),
-        format!("class C {{ MEMBER static b = (() => {{ {EVOLVE} return 1; }})(); }}"),
-        format!("class C {{ MEMBER static {{ {EVOLVE} }} }}"),
+        format!("class C {{ MEMBER m() {{ {OWN_REFUSAL} return 1; }} }}"),
+        format!("class C {{ MEMBER constructor() {{ {OWN_REFUSAL} }} }}"),
+        format!("class C {{ MEMBER get g() {{ {OWN_REFUSAL} return 1; }} }}"),
+        format!("class C {{ MEMBER set s(v: number) {{ {OWN_REFUSAL} }} }}"),
+        format!("class C {{ MEMBER b = () => {{ {OWN_REFUSAL} return 1; }}; }}"),
+        format!("class C {{ MEMBER static m() {{ {OWN_REFUSAL} return 1; }} }}"),
+        format!("class C {{ MEMBER static b = (() => {{ {OWN_REFUSAL} return 1; }})(); }}"),
+        format!("class C {{ MEMBER static {{ {OWN_REFUSAL} }} }}"),
         format!("class C {{ MEMBER static b = [{SYM}]; }}"),
-        format!("class C<T> {{ MEMBER m(t: T) {{ {EVOLVE} return 1; }} }}"),
+        format!("class C<T> {{ MEMBER m(t: T) {{ {OWN_REFUSAL} return 1; }} }}"),
         format!(
-            "class C {{ MEMBER m() {{ {EVOLVE} return 1; }} n() {{ const z = [{SYM}]; return 1; }} }}"
+            "class C {{ MEMBER m() {{ {OWN_REFUSAL} return 1; }} n() {{ const z = [{SYM}]; return 1; }} }}"
         ),
-        format!("class C {{ m() {{ {EVOLVE} return 1; }} MEMBER }}"),
+        format!("class C {{ m() {{ {OWN_REFUSAL} return 1; }} MEMBER }}"),
         format!("class C {{ MEMBER }}\nconst c = new C();\nconst z = [{SYM}];"),
         // A method's own type parameters, a field of no initializer, an
         // empty member, an abstract method and a bodyless optional one
         // (no overloads) beside the walked bodies.
-        format!("class C {{ MEMBER m<U>(u: U) {{ {EVOLVE} return 1; }} }}"),
-        format!("class C {{ MEMBER c!: number; m() {{ {EVOLVE} return 1; }} }}"),
-        format!("class C {{ MEMBER ; m() {{ {EVOLVE} return 1; }} }}"),
-        format!("abstract class C {{ MEMBER abstract n(): number; m() {{ {EVOLVE} return 1; }} }}"),
-        format!("class C {{ MEMBER n?(): number; m() {{ {EVOLVE} return 1; }} }}"),
+        format!("class C {{ MEMBER m<U>(u: U) {{ {OWN_REFUSAL} return 1; }} }}"),
+        format!("class C {{ MEMBER c!: number; m() {{ {OWN_REFUSAL} return 1; }} }}"),
+        format!("class C {{ MEMBER ; m() {{ {OWN_REFUSAL} return 1; }} }}"),
+        format!(
+            "abstract class C {{ MEMBER abstract n(): number; m() {{ {OWN_REFUSAL} return 1; }} }}"
+        ),
+        format!("class C {{ MEMBER n?(): number; m() {{ {OWN_REFUSAL} return 1; }} }}"),
     ] {
         class_as_fixed(&class);
     }
@@ -196,10 +200,10 @@ fn a_methods_covered_type_parameter_bound_stops_it_at_once() {
     // (I-540, INT-112): the method's header and body are walked past it,
     // as the fixed program lowers them, and no part of its header is
     // refused as its own (`t: T` of the error's bound).
-    let body = format!("class C {{ m<T extends typeof f>(t: T) {{ {EVOLVE} return 1; }} }}");
+    let body = format!("class C {{ m<T extends typeof f>(t: T) {{ {OWN_REFUSAL} return 1; }} }}");
     let (found, fixed) = covered_places(&body);
     assert_eq!(found, fixed);
-    assert_eq!(fixed, ["[]".to_string()]);
+    assert_eq!(fixed, ["[1 as unknown as symbol]".to_string()]);
 }
 
 #[test]
@@ -208,9 +212,9 @@ fn a_body_after_a_covered_or_rooted_header_part_of_the_class_is_walked() {
     // a covered parameter (I-529), after a rooted result or parameter, and
     // a field's closure after a rooted type (I-534).
     for body in [
-        format!("class C {{ m(y = f(1)) {{ {EVOLVE} return 1; }} }}"),
+        format!("class C {{ m(y = f(1)) {{ {OWN_REFUSAL} return 1; }} }}"),
         format!(
-            "class C {{ m(y = f(1)) {{ {EVOLVE} return 1; }} n() {{ const z = [{SYM}]; return 1; }} }}"
+            "class C {{ m(y = f(1)) {{ {OWN_REFUSAL} return 1; }} n() {{ const z = [{SYM}]; return 1; }} }}"
         ),
     ] {
         let (found, fixed) = covered_places(&body);
@@ -234,7 +238,7 @@ fn a_class_refused_for_a_refusal_of_its_own_is_not_walked() {
     // Its refusal is the root, which the fixed program has too: its bodies
     // stay unwalked, as at the base.
     let source = program(&format!(
-        "class C {{ a: symbol = {SYM}; m() {{ {EVOLVE} return 1; }} }}"
+        "class C {{ a: symbol = {SYM}; m() {{ {OWN_REFUSAL} return 1; }} }}"
     ));
     let found = located(&source);
     sound(&source, &found);
@@ -243,26 +247,32 @@ fn a_class_refused_for_a_refusal_of_its_own_is_not_walked() {
     // or rooted member (a member's type, a method's result): the fixed
     // program refuses the class there and lowers no body.
     for class in [
-        format!("class C {{ MEMBER s: symbol = {SYM}; m() {{ {EVOLVE} return 1; }} }}"),
-        format!("class C {{ MEMBER m(): symbol {{ {EVOLVE} return {SYM}; }} }}"),
-        format!("class C {{ m(): symbol {{ {EVOLVE} return {SYM}; }} MEMBER }}"),
+        format!("class C {{ MEMBER s: symbol = {SYM}; m() {{ {OWN_REFUSAL} return 1; }} }}"),
+        format!("class C {{ MEMBER m(): symbol {{ {OWN_REFUSAL} return {SYM}; }} }}"),
+        format!("class C {{ m(): symbol {{ {OWN_REFUSAL} return {SYM}; }} MEMBER }}"),
     ] {
         class_as_fixed(&class);
         let (found, _) = covered_places(&class.replace("MEMBER", COVERED));
-        assert!(!found.contains(&"[]".to_string()), "{class}: {found:?}");
+        assert!(
+            !found.contains(&"[1 as unknown as symbol]".to_string()),
+            "{class}: {found:?}"
+        );
     }
     // What a rooted member's search finds under it is no such refusal:
     // the fixed program builds the class and lowers its bodies.
     for body in [
         format!(
-            "class C {{ a: S = ([{SYM}].length as unknown as S); m() {{ {EVOLVE} return 1; }} }}"
+            "class C {{ a: S = ([{SYM}].length as unknown as S); m() {{ {OWN_REFUSAL} return 1; }} }}"
         ),
         format!(
-            "class C {{ a: S = (() => {{ const z = [{SYM}]; return {CAST}; }})(); m() {{ {EVOLVE} return 1; }} }}"
+            "class C {{ a: S = (() => {{ const z = [{SYM}]; return {CAST}; }})(); m() {{ {OWN_REFUSAL} return 1; }} }}"
         ),
     ] {
         let (found, fixed) = rooted_places(&body);
-        assert!(found.contains(&"[]".to_string()), "{body}: {found:?}");
+        assert!(
+            found.contains(&"[1 as unknown as symbol]".to_string()),
+            "{body}: {found:?}"
+        );
         assert_eq!(found, fixed, "{body}");
     }
     let (found, fixed) = covered_places(&format!(
@@ -279,15 +289,16 @@ fn a_class_of_overloads_is_refused_for_their_syntax_alone() {
     for (member, places) in [(COVERED, covered_places as Places), (ROOTED, rooted_places)] {
         for (overloads, first) in [
             (
-                format!("m(): number; m(x?: number) {{ {EVOLVE} return 1; }}"),
+                format!("m(): number; m(x?: number) {{ {OWN_REFUSAL} return 1; }}"),
                 "m(): number;",
             ),
             (
-                format!("constructor(x: number); constructor(x?: number) {{ {EVOLVE} }}"),
+                format!("constructor(x: number); constructor(x?: number) {{ {OWN_REFUSAL} }}"),
                 "constructor(x: number);",
             ),
         ] {
-            let body = format!("class C {{ {member} {overloads} n() {{ {EVOLVE} return 1; }} }}");
+            let body =
+                format!("class C {{ {member} {overloads} n() {{ {OWN_REFUSAL} return 1; }} }}");
             let (found, fixed) = places(&body);
             assert_eq!(found, [first.to_string()], "{body}");
             assert_eq!(found, fixed, "{body}");
@@ -300,11 +311,11 @@ fn a_member_left_to_a_stopped_one_is_walked_with_its_parameters_set_aside() {
     // An accessor's other half, whose type is the stopped half's; a field
     // typed by a stopped one's type.
     for body in [
-        format!("class C {{ get a() {{ return f(1); }} set a(v) {{ {EVOLVE} }} }}"),
+        format!("class C {{ get a() {{ return f(1); }} set a(v) {{ {OWN_REFUSAL} }} }}"),
         format!(
-            "class C {{ get a() {{ return f(1); }} set a(v) {{ {EVOLVE} }} m() {{ {EVOLVE} return 1; }} }}"
+            "class C {{ get a() {{ return f(1); }} set a(v) {{ {OWN_REFUSAL} }} m() {{ {OWN_REFUSAL} return 1; }} }}"
         ),
-        format!("class C {{ a = f(1); b: C[\"a\"] = (() => {{ {EVOLVE} return 1; }})(); }}"),
+        format!("class C {{ a = f(1); b: C[\"a\"] = (() => {{ {OWN_REFUSAL} return 1; }})(); }}"),
         "class C { get a() { return f(1); } set a(v) { const w = [v, 1 as unknown as symbol]; } }"
             .to_string(),
     ] {
@@ -313,8 +324,10 @@ fn a_member_left_to_a_stopped_one_is_walked_with_its_parameters_set_aside() {
         assert_eq!(found, fixed, "{body}");
     }
     for body in [
-        format!("class C {{ get a(): S {{ return {CAST}; }} set a(v) {{ {EVOLVE} }} }}"),
-        format!("class C {{ {ROOTED} b: C[\"a\"] = (() => {{ {EVOLVE} return {CAST}; }})(); }}"),
+        format!("class C {{ get a(): S {{ return {CAST}; }} set a(v) {{ {OWN_REFUSAL} }} }}"),
+        format!(
+            "class C {{ {ROOTED} b: C[\"a\"] = (() => {{ {OWN_REFUSAL} return {CAST}; }})(); }}"
+        ),
     ] {
         let (found, fixed) = rooted_places(&body);
         assert!(!fixed.is_empty(), "{body}");
