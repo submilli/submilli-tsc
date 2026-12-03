@@ -245,9 +245,14 @@ pub(super) struct Lowerer<'l, 'a> {
     /// Whether the search under a placeholder walks an expression no error
     /// is in: not in a function left out, whose parameters bind nothing.
     pub(super) search_walks: bool,
-    /// The spans of the placeholders and of the functions left out, whose
-    /// records the lowering does not read (the audit's, D-230).
+    /// The spans of the placeholders and of the functions and classes left
+    /// out, whose records the lowering does not read (the audit's, D-230).
     unread: Vec<Span>,
+    /// The binding elements refused for their own type under a covered
+    /// value (`patterns`' `refuse_mixed_element`, I-543): a later search
+    /// of their pattern does not reach their defaults, as the fixed
+    /// program does not.
+    pub(super) typed_out_elements: FxHashSet<Node>,
     /// The class expressions whose instance a type the lowering asked of
     /// met (`declared`' `type_declaration`), in the order met, each once
     /// (`class_expressions_seen`): where a construct was rooted at a
@@ -956,6 +961,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             unlowered_reported: FxHashSet::default(),
             search_walks: true,
             unread: Vec::new(),
+            typed_out_elements: FxHashSet::default(),
             class_expressions_met: Vec::new(),
             class_expressions_seen: FxHashSet::default(),
             class_expressions_walked: FxHashSet::default(),
@@ -2241,6 +2247,15 @@ impl Lowerer<'_, '_> {
         }
     }
 
+    /// The class statement `statement`, refused or covered, left out of the
+    /// tree with none of its bodies walked (`lower_class_statement`): the
+    /// lowering reads no record in it (I-550).
+    pub(super) fn leave_out_class(&mut self, statement: Node) -> Step<()> {
+        let span = self.span(statement)?;
+        self.unread.push(span);
+        Ok(())
+    }
+
     /// The top-level function `declaration`, refused or covered, left out
     /// of the tree: its reads and calls were refused (`declare_functions`
     /// foresees each refusal), or name the first of its name. A `main` left
@@ -3018,6 +3033,30 @@ impl Lowerer<'_, '_> {
             SyntaxKind::PrefixUnaryExpression => vec![node.operand(ast)],
             // A conditional's condition is no part of its value (I-524).
             SyntaxKind::ConditionalExpression => vec![node.condition(ast)],
+            // A member of a cast is read of the type the cast writes,
+            // whatever its operand is (`(f(1) as any).x`, I-543): the
+            // operand's errors are its own.
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
+                let receiver = crate::ast::skip_parentheses(ast, node.expression(ast));
+                if !self.is_cast(receiver) || super::covering::is_const_assertion(ast, receiver) {
+                    return Ok(None);
+                }
+                vec![receiver.expression(ast)]
+            }
+            // An object literal's property a later member writes again is
+            // no part of its type (`{ a: s, ...{ a: f(1) } }`, I-543).
+            SyntaxKind::ObjectLiteralExpression => {
+                let mut overwritten = Vec::new();
+                for property in node.properties(ast).iter() {
+                    if self.covering.is_overwritten(self.node_span(property)?) {
+                        overwritten.push(property);
+                    }
+                }
+                if overwritten.is_empty() {
+                    return Ok(None);
+                }
+                overwritten
+            }
             _ => return Ok(None),
         };
         let operator = matches!(
@@ -3576,6 +3615,11 @@ impl Lowerer<'_, '_> {
     fn own_type_of(&mut self, node: Node) -> Option<TypeId> {
         if crate::ast::is_type_node(self.ast, node) {
             Some(self.checker.get_type_from_type_node(node))
+        } else if node.kind(self.ast) == SyntaxKind::SpreadElement {
+            // (A spread element, an array literal's branch, is of what it
+            // spreads: `[...nope2]`, I-543.)
+            let spread = crate::ast::skip_parentheses(self.ast, node.expression(self.ast));
+            self.expression_facts(spread).map(|facts| facts.ty)
         } else {
             self.expression_facts(node).map(|facts| facts.ty)
         }
@@ -3634,6 +3678,31 @@ impl Lowerer<'_, '_> {
             true => false,
             false => self.kept_outside(t) != super::types::Outside::ScriptDeclaration,
         })
+    }
+
+    /// Whether the checker's type `t` of `node` holds its error type where
+    /// what decides `node` holds a part of its own (`is_mixed_within`: a
+    /// written `any`, an expression a suppression directive hides) and
+    /// nothing within it is of an error the fixed program fixes (a read of
+    /// a declaration of the error type, an error, a recovered expression):
+    /// the error type there is a directive's hidden one, which the fixed
+    /// program reads as `any` (I-543).
+    pub(super) fn is_mixed_error_type(
+        &mut self,
+        t: TypeId,
+        node: Node,
+    ) -> Result<bool, CompilerFailure> {
+        if super::covering::holds_error_type(self.checker, t) != Some(true) {
+            return Ok(false);
+        }
+        let span = self.node_span(node)?;
+        Ok(!self.covering.is_error_type_source_within(span) && self.is_mixed_within(node, span)?)
+    }
+
+    /// [`Self::is_mixed_within`] of `node` at its own span.
+    pub(super) fn is_mixed_node(&mut self, node: Node) -> Result<bool, CompilerFailure> {
+        let span = self.node_span(node)?;
+        self.is_mixed_within(node, span)
     }
 
     /// Whether `node`, of `span`, holds a part of its own refused for

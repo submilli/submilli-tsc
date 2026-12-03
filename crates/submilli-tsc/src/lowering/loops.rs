@@ -621,7 +621,10 @@ impl<'l> Lowerer<'l, '_> {
     /// recovery (`any`), the head is covered (INT-026).
     fn lower_head_type(&mut self, statement: Node, t: TypeId, at: Node) -> Step<Type> {
         match self.lower_type(t) {
-            Ok(Some(ty)) => Ok(ty),
+            Ok(Some(ty)) => {
+                self.refuse_hidden_error_type(t, at)?;
+                Ok(ty)
+            }
             Ok(None) => {
                 let iterated = self.span(statement.expression(self.ast))?;
                 if self.covering().is_within(iterated) {

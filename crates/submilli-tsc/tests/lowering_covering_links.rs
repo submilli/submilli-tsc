@@ -609,12 +609,10 @@ fn a_directives_hidden_root_is_refused_where_the_fixed_program_refuses_it() {
         assert_eq!(refused_at(&found), refused_at(&fixed_found), "{program}");
         assert!(refused_at(&found).is_empty(), "{program}");
     }
-    // A composite of such an element refuses the element where the fixed
-    // program refuses the composite (I-543): no internal failure.
+    // A composite of such an element is refused as the fixed program
+    // refuses it, for the error type read as `any` (I-543, INT-113).
     for line in ["const y = [o.nope, 1];", "const y = { k: o.nope };"] {
-        let (found, _) =
-            beside_implicit_any(&format!("const o = {{ a: 1 }};\n// @ts-ignore\n{line}"));
-        assert_eq!(found, ["o.nope".to_string()], "{line}");
+        covered_as_fixed(&format!("const o = {{ a: 1 }};\n// @ts-ignore\n{line}"));
     }
 }
 

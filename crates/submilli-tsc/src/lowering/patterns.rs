@@ -355,7 +355,20 @@ impl Lowerer<'_, '_> {
         // its names refused with it; what the pattern refuses for its
         // syntax is reported beside the error.
         if self.is_error_value(held) {
-            self.report_unlowered_in_pattern(pattern)?;
+            // (An element of a name whose own type the fixed program
+            // refuses, as it lowers the value, is refused so, I-543; not
+            // where the pin rejects the value at the pattern, TS2488, which
+            // the fixed program keeps.)
+            let span = self.span(pattern)?;
+            if self.covering().is_at(span) {
+                self.report_unlowered_in_pattern(pattern)?;
+            } else {
+                for element in elements.iter().flatten() {
+                    if !self.refuse_mixed_element(element)? {
+                        self.report_unlowered_in_elements(vec![*element])?;
+                    }
+                }
+            }
             for element in elements.iter().flatten() {
                 self.refuse_element_names(element);
             }
@@ -405,7 +418,9 @@ impl Lowerer<'_, '_> {
                     // error covers is searched for what the walk refuses
                     // for its syntax (its default, its nested pattern),
                     // as a covered statement is.
-                    if matches!(stop, Stop::Covered) {
+                    // (One of a name whose own type the fixed program refuses
+                    // is refused so, I-543.)
+                    if matches!(stop, Stop::Covered) && !self.refuse_mixed_element(element)? {
                         self.report_unlowered_in_elements(vec![*element])?;
                     }
                     self.refuse_element_names(element);
@@ -1627,6 +1642,85 @@ impl Lowerer<'_, '_> {
         Ok(())
     }
 
+    /// Whether the binding element `element` of a name, whose read of a
+    /// covered value an error covers, was refused for its own
+    /// type as the fixed program refuses it: a type of no lowering whose
+    /// refusal no error covers, for it holds a part of its own
+    /// (`covering`'s `Mixed`: `const [a = s] = [f(1)]`, whose `a` is of
+    /// `number | symbol` once fixed, I-543). The fixed program lowers the
+    /// value and refuses the element's type before its default.
+    fn refuse_mixed_element(&mut self, element: &PatternElement) -> Step<bool> {
+        let ast = self.ast;
+        if element.node.kind(ast) != SyntaxKind::BindingElement
+            || element.target.kind(ast) != SyntaxKind::Identifier
+            || !self.covering().has_errors()
+        {
+            return Ok(false);
+        }
+        // (A rest of a pattern of more than one, TS2462, is linked with the
+        // others to the elements from the first's: no part of its own.)
+        if element.node.dot_dot_dot_token(ast).is_some() && !is_sole_rest(ast, element.node) {
+            return Ok(false);
+        }
+        // (Of a part of its own, not a type the error's `any` makes, which
+        // the fixed program may lower; and not of a default that is a
+        // name, whose type the checker may take from elsewhere than the
+        // read (a member read's is its member's, a part like any other):
+        // `fn2 = fn1` of a `fn1` read as `any` in the pattern, which the
+        // fixed program refuses at the read, the search's.)
+        let default = element
+            .default
+            .map(|default| super::expressions::skip_parentheses(ast, default));
+        if default.is_some_and(|default| default.kind(ast) == SyntaxKind::Identifier)
+            || !self.is_mixed_node(element.node)?
+        {
+            return Ok(false);
+        }
+        // (Nor of a default whose own type lowers: a part of its own
+        // within it decides nothing of the element's type, the default's
+        // type being written or made of it, `a = s as unknown as number`
+        // of a `number` once fixed, whose `s` the search refuses.)
+        if let Some(default) = default
+            && let Some(written) = self
+                .checker
+                .typed_facts()
+                .expression(default)
+                .map(|facts| facts.ty)
+        {
+            match self.lowers(written) {
+                Ok(true) => return Ok(false),
+                Ok(false) => {}
+                Err(limit) => {
+                    let span = self.span(element.node)?;
+                    return Err(Stop::Failed(limit.into_failure(Some(span))));
+                }
+            }
+        }
+        let symbol = self.checker.get_symbol_of_declaration(element.node);
+        if symbol.is_nil() {
+            return Ok(false);
+        }
+        let ty = self.checker.get_type_of_symbol(symbol);
+        match self.lowers(ty) {
+            Ok(true) => return Ok(false),
+            Ok(false) => {}
+            Err(limit) => {
+                let span = self.span(element.node)?;
+                return Err(Stop::Failed(limit.into_failure(Some(span))));
+            }
+        }
+        if self.covers_type_refusal(element.node, ty)? {
+            return Ok(false);
+        }
+        match self.refuse_type(element.node, ty) {
+            Stop::Failed(failure) => Err(Stop::Failed(failure)),
+            Stop::Refused | Stop::Covered => {
+                self.typed_out_elements.insert(element.node);
+                Ok(true)
+            }
+        }
+    }
+
     /// The operands the walk lowers as values of the pattern's elements
     /// `elements` and of the patterns they nest, in the order it lowers
     /// them: an assignment pattern's target's receiver and key
@@ -1653,7 +1747,10 @@ impl Lowerer<'_, '_> {
             if element.node.kind(ast) != SyntaxKind::BindingElement {
                 operands.extend(self.target_operands(target)?);
             }
-            operands.extend(element.default);
+            // (One refused for its own type reaches no default, I-543.)
+            if !self.typed_out_elements.contains(&element.node) {
+                operands.extend(element.default);
+            }
         }
         Ok(operands)
     }
@@ -1990,4 +2087,20 @@ pub(super) fn slot_read(held: &Held, span: Span) -> TypedExprKind {
             boxed: false,
         },
     }
+}
+
+/// Whether the rest element `element` is its pattern's last element and
+/// its only rest: one of more than one is an error (TS2462). Linear in the
+/// pattern, asked of its last element alone (any other is answered at
+/// once).
+fn is_sole_rest(ast: &crate::ast::Ast, element: Node) -> bool {
+    let elements = element.parent(ast).elements(ast);
+    if elements.last() != Some(element) {
+        return false;
+    }
+    elements
+        .iter()
+        .filter(|sibling| sibling.dot_dot_dot_token(ast).is_some())
+        .count()
+        == 1
 }

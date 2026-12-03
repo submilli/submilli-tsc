@@ -227,6 +227,13 @@ impl Lowerer<'_, '_> {
                 Err(failure) => Err(Stop::Failed(failure)),
             };
         }
+        // A type that holds the checker's error type where what decides it
+        // holds a part of its own (`covering`'s `Mixed`: a written `any`,
+        // an expression a suppression directive hides, `[nope2]`): the
+        // fixed program reads the error type there as `any`, refused for
+        // itself, where this one would lower the contract's `Error`
+        // (I-543). Covered as such a refusal is (`covers_type_refusal`).
+        self.refuse_hidden_error_type(t, at)?;
         match self.lower_type(t) {
             // (One written of a refused alias that decides it, beside a part
             // of its own the fixed program keeps, is refused there, I-536.)
@@ -242,6 +249,23 @@ impl Lowerer<'_, '_> {
                 Err(Stop::Failed(exceeded.into_failure(Some(span))))
             }
         }
+    }
+
+    /// The refusal at `at` of the checker's type `t`, which holds its error
+    /// type where what decides `at` holds a part of its own and no error
+    /// the fixed program fixes (`is_mixed_error_type`: an expression a
+    /// suppression directive hides, `[nope2]`): the fixed program reads
+    /// the error type there as `any`, refused for itself, where this one
+    /// would lower the contract's `Error` (I-543); covered as such a
+    /// refusal is (`covers_type_refusal`).
+    pub(super) fn refuse_hidden_error_type(&mut self, t: TypeId, at: Node) -> Step<()> {
+        if self.covering().has_errors()
+            && self.is_mixed_error_type(t, at)?
+            && !self.covers_type_refusal(at, t)?
+        {
+            return Err(self.refuse_type_for_itself(at, t));
+        }
+        Ok(())
     }
 
     /// `t`, a part of the body of the alias that labels `around`, lowered

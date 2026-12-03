@@ -8463,7 +8463,7 @@ said:
   with properties rooted at the alias is refused at its name; a method's
   `T extends C` bound in a walked class. Left: the generic closure's own
   type an error covers through its context's annotation (a contextual
-  parameter's covering link), I-551 (owner INT-113). Tests:
+  parameter's covering link), I-551 (owner INT-115, D-655). Tests:
   `lowering_stops_and_refused_declarations.rs`.
 
 ## I-541 — Covering forms INT-107's walks past a stop expose or keep
@@ -8642,7 +8642,29 @@ said:
   the signature's parameters it returns; a cast's member access read of
   its written type; array spreads of a literal expanded as the pattern
   reads them; a literal's parts taken by the keys its type keeps.
-- Owner: INT-113 (D-643; D-636).
+- Owner: INT-113 (D-643; D-636); the predicate forms INT-117 (D-656).
+- Done by INT-113 (D-657), but the predicate forms: an error type a
+  directive hides read as the `any` the fixed program reads where no
+  error the fixed program fixes is within what decides it; a spread
+  element of what it spreads; a member of a cast read of the type the
+  cast writes; a declared call's arguments and a cast's operand no part
+  of the declaration around them; a binding element's default a part of
+  its type; an array spread of a literal of a tuple's type read at its
+  indexes, an object literal's key a later member writes again no part of
+  it; a `for…of` pattern over an array literal linked to each row; a
+  closure called two deep; a generic call's argument that makes nothing
+  of its type no part of what holds the call, a callee's read of a
+  function of a written return type flowing through that type alone, and
+  an inferring call that returns no type variable of its type of its own;
+  a type query's receiver no read where the member's type holds no `any`;
+  a predicate's argument through `!`. Left to INT-117 (D-656): a read
+  narrowed on one way of a test only, two predicates of two classes
+  joined, a narrowing through a `try`'s `finally`, a predicate called as
+  a member, an element access of a literal key after a test of its
+  property access, and a predicate's call whose callee's declaration an
+  error covers (`if (typeof u === 'symbol') { isK(u); }`, which hides the
+  argument's refusal). No form: `id(...[f(1), S])`, whose fixed program
+  has an error of its own (TS2345, D-656).
 - From INT-110's review, round 1 (2026-12-02; D-642): a cast whose
   operand is a rooted use of a walked class hides the cast's own refusal
   (`(this as unknown as symbol)` in a class refused for a rooted member
@@ -8840,7 +8862,7 @@ said:
   asked of the type with its members' errors as the fixed program has
   them; a refused shape under a reference's type arguments marked as the
   annotation's is.
-- Owner: INT-113 (D-645, D-646, D-647).
+- Owner: INT-115 (D-655; D-645, D-646, D-647).
 
 ## I-549 — The alias-root walk's cascades and hidden roots INT-111 leaves
 
@@ -9007,6 +9029,14 @@ said:
   none of the lowering's own.
 - Owner: INT-113 (the covering of a call whose argument the error is at,
   D-343's fail-safe).
+- Cause: the class is refused (its method's `ISeries[]` holds `any[]`)
+  and left out of the tree, its bodies searched with no walk; the audit
+  (D-230) reads every record outside the spans the lowering notes as
+  unread, which held the placeholders and the functions left out but not
+  the classes left out. The call's record, of the candidate the pin picks
+  for the failure, is of another check than its operand's.
+- Done by INT-113 (D-657): a class left out with none of its bodies
+  walked notes its span as unread (`leave_out_class`).
 
 ## I-551 — Stops and roots INT-112 leaves
 
@@ -9014,7 +9044,7 @@ said:
   same), each with `const f = (x) => x;` (TS7006) or `type S = symbol;`,
   and its fixed form (`x: number`, `type S = number`); `R` is `[1 as
   unknown as symbol].length`:
-  - (owner INT-113) a closure's parameter of no written type whose
+  - (owner INT-115, D-655) a closure's parameter of no written type whose
     context's annotation an error covers is refused for its type as its
     own (`const h: (z: typeof f) => number = (z) => { const q = [1 as
     unknown as symbol]; return 1; };` refuses `z`, the fixed program the
@@ -9038,7 +9068,7 @@ said:
     G<number>): number { return k(x.t, R); }`) is no root: its uses hide
     the body, where the fixed program refuses `R`; an application is of
     its arguments too (`G<symbol>`), which the root's use must weigh;
-  - (owner INT-113) forms the guard audit's probes found beside an error,
+  - (owner INT-116, D-655) forms the guard audit's probes found beside an error,
     each hidden or misplaced where the fixed
     program refuses: a method read in a pattern of `this` other than the
     plain declaration's (`const { n } = this as C`, `({ n } = this)`, a
@@ -9067,7 +9097,7 @@ said:
     a class component left to an alias that is refused for its own part
     too (`type X = { c: C; s: S; t: Q }` with `interface Q { s: symbol }`)
     reports the alias where the fixed program reports `symbol` alone;
-  - (owner INT-113) the review's forms beside an error (round 1,
+  - (owner INT-116, D-655) the review's forms beside an error (round 1,
     2026-12-03; the base gives the same or hides more): a field or a
     parameter property over an abstract method of a base stopped by an
     error (`abstract class A { x = f(1); abstract m(): number; }`, `class
@@ -9110,7 +9140,7 @@ said:
     span), each misplace one of the two forms. Fix: the result's error
     type traced to the expression that makes it (the covering walk's
     link from a call to its callee's result), not by syntax;
-  - (owner INT-113) a `this` pattern's read of a covered field makes the
+  - (owner INT-116, D-655) a `this` pattern's read of a covered field makes the
     method's result `any`, refused at the method where the fixed program
     lowers it (`class B { b = f(1); m() { const { b } = this; return b;
     } }`, the base's too; `return this.b` and `const b = this.b` lower as
@@ -9160,7 +9190,8 @@ said:
   receivers, the static `this`, the covered default and enum member, the
   closure's whole type, a getter of a duplicate name, the component's
   alias of its own part).
-- Owner: INT-113 (the first form and the forms beside an error), INT-114
+- Owner: INT-115 (the first form), INT-116 (the forms beside an error)
+  (D-655), INT-114
   (the others) (D-653).
 
 ## I-552 — A long chain of subclasses of a rooted base grows the lowering's memory
@@ -9178,3 +9209,134 @@ said:
 - Fix: the lowering's work per class of a chain bounded by the chain once
   (a member or a base asked of each class once, not again per subclass).
 - Owner: HRD-002 (the lowering's work and memory, D-204).
+
+## I-553 — Covering forms INT-113's own probes leave
+
+- Programs (INT-113's probes `/tmp/int113/d20`, 2026-12-03; each beside
+  `const f = (x) => x;`, its fixed form `const f = (x: number) => x;`,
+  `S` for `(1 as unknown as symbol)`):
+  1. `const w = { a: S, get a() { return f(1); } };`: the fixed program
+     refuses the getter alone; the candidate refuses the getter and `S`
+     (the search under the covered literal reports every refusal within
+     it, the overwritten property's included); the base refused the
+     whole literal.
+  2. `let a: unknown; let b: unknown; for ([a, b] of [[S, f(1)]]) {}`
+     (a `for…of` of an assignment head): the fixed program refuses the
+     rows' literal and `[a, b]`, the candidate (and the base) `S` and
+     `[a, b]`.
+  3. `const k3 = <T,>(x: T, y: symbol[]): T => x; const v = k3(f(1),
+     [S]); const o = { v };`: the fixed program refuses `k3`'s arrow
+     alone; the candidate (and the base) `{ v }` too (the callee's
+     declaration is refused for its generic function type, not for the
+     error, so its read mixes the call).
+  4. `function k3<T>(x: T, y: symbol[]) { return x; }` called as in 3:
+     the fixed program refuses `symbol[]` alone, the candidate (and the
+     base) `{ v }` too (a callee of no written return type: its read
+     decides the call by its body).
+  5. `const rows = [[S, f(1)]]; for (const [a, b] of rows) { const o = {
+     a }; }` (a `for…of` over a non-literal): the fixed program refuses
+     `{ a }` too; the candidate (and the base) covers it.
+  6. More of the issue's guard audit (`/tmp/int113/d22`, `d23`), each as
+     at the base (a read default of a member, `const [a = p.s] =
+     [f(1)]`, `[a = p[0]]`, first here, is done by the review's round 2):
+     a destructured value of a declared error type
+     (`declare const n: Nope; const { a = S } = n; const o = { a };`,
+     the fixed program, `Nope` as `{ a?: number }`, refuses `{ a }` too);
+     a default of a hidden error (`// @ts-ignore` over `const [a = nope2]
+     = [f(1)]`: the fixed program refuses the element, not `nope2`); a
+     later property over an earlier spread (`{ ...{ a: S }, a: f(1) }`:
+     the fixed program refuses the inner literal, the candidate the
+     whole); a `for…of` over a spread of rows or beside a row of a
+     reference (`[...rows]`, `[[S, f(1)] as const, t]`: the fixed program
+     refuses `{ a }` too); an annotated generic variable as the callee
+     (`const k3: <T>(x: T, y: symbol[]) => T = (x) => x`, as 3); a
+     default of an object pattern (`const [{ a } = { a: S }] = [{ a:
+     f(1) }]`).
+  7. From INT-113's behavior review, round 1 (each as at the base but the
+     first of (e)): (a) a read of a declaration whose error type a
+     directive hides (`// @ts-ignore` over `const w = nope2;` then `const
+     o = [w];`: the fixed program refuses `[w]` too), a hidden annotation
+     (`// @ts-ignore` over `let w: Nope2 = 1;` then `[w]`, or `const w:
+     Nope2[] = []`: the candidate refuses nothing), a hidden element of
+     an annotated declaration (`const w: number[] = [nope2]`: the fixed
+     program refuses `[nope2]`); (b) a reported error's type beside a
+     hidden one (`[z, nope2]` of a `z: Nope` parameter of an annotated
+     closure, `[this.p, nope2]`, `[1 as A, nope2]` of a `type A = Nope`,
+     `[o.k[nope2]]` of an `o: { k: { x: Nope } }`, `[g(), nope2]` and
+     `[g(), 1 as any]` of a `g` returning `nope`): the fixed program
+     refuses the composite; (c) a receiver of the error type (`declare
+     const o: Nope;` then a hidden `[o[nope2]]`, `Nope` fixed as `{ [k:
+     string]: number }`: the candidate refuses `nope2`, the fixed
+     program nothing); (d) a cast's operand with a reported error (`[1 as
+     Nope, S] as unknown[]`: the fixed program refuses the literal); (e)
+     pattern defaults: a parameter's (`function g([a = S] = [f(1)])`: the
+     candidate refuses the parameter's pattern, the base nothing, the
+     fixed program `a = S` and `{ a }`), a nested one (`const [[a = S]] =
+     [[f(1)]]`), an element read (`const [a = [S][0]] = [f(1)]`): the
+     fixed program refuses the element.
+  8. From INT-113's review, round 2 (each as at the base, but (c) extends
+     a base form to generic calls): (a) a default of a name (`const s =
+     S; const [a = s] = [f(1)]; const o = { a };`: the fixed program
+     refuses `a = s`, kept out for `intraBindingPatternReferences.ts`'s
+     `fn2 = fn1`); (b) a method or getter a later member writes again
+     (`{ a() { return S; }, ...{ a: f(1) } }`: the fixed program refuses
+     the method, the candidate, as the base, the whole literal); (c) an
+     inferring call that returns no type variable, of a closure argument
+     holding the error (`function kk<T>(cb: () => T): symbol`, `kk(() =>
+     f(1))`: the fixed program refuses `{ v }` too; the base form is the
+     non-generic `k4(cb: () => unknown): symbol`); (d) a written return
+     type that reads an error or a mixed declaration (`(x: string):
+     [symbol, ReturnType<typeof f>]`, `(): typeof q` of a `q = { a: f(1),
+     b: S }`): the fixed program refuses the call's holder; (e) a spread
+     of a string beside the error (`const [a, b] = [...'ab', f(1)]`): the
+     fixed program refuses the literal; (f) a type query's member through
+     an inferring generic call whose body declares it (`function g<T>(x:
+     T) { return { x, b: S }; }`, `const q = g(f(1)); let w: typeof q.b;
+     const o = [w!];`): the fixed program refuses `typeof q.b` and `[w!]`,
+     the base `typeof q.b`, the candidate neither (the member read is
+     dropped for every call whose arguments may pick its type; keeping it
+     where the member's declared type holds no type variable the call
+     infers is the fix); (g) a default beside a hole of a `for…of`
+     pattern over an array row (`for (const [a = s,, b] of [[f(1), 1,
+     2]])`): the fixed program refuses `a = s` and `{ a }`, the candidate
+     the pattern and `{ a }`, the base `s` alone.
+  9. From INT-113's rust review, round 4 (each as at the base but (a)):
+     (a) a `__proto__` key a later spread writes again (`{ __proto__: S,
+     ...{ __proto__: f(1) } }`): the fixed program refuses `__proto__: S`,
+     the candidate that and `__proto__: f(1)`, the base the whole
+     literal; (b) a generic arrow of a written return type as the callee
+     (`const k5 = <T,>(x: T): [T, symbol] => [x, S]; const v = k5(f(1));`):
+     the fixed program refuses `{ v }` too (a function expression's
+     written return type routes no callee read, as 3); (c) a rest's
+     nested default (`const [a, ...[b = S]] = [f(1)]`): the fixed program
+     refuses `b = S`, the candidate `S`; (d) a nested pattern of a
+     `for…of` over array rows (`for (const [[a], b] of [[[S], [f(1)]],
+     [[S], [1], [2]]])`): the fixed program refuses `{ a }` too, the
+     candidate (as the base) covers it; (e) a key of the error type a
+     directive hides (`declare const n: Nope;`, a hidden `[o[n]]` of an
+     `o: { k: number }`): the fixed program refuses `[o[n]]`, the
+     candidate (as the base) `o[n]`.
+  10. From INT-113's second guard audit (each as at the base, stated by
+      `the_forms_left_to_int117_keep_the_bases_refusals`): (a) a closure
+      called through a name (`const h = () => () => [f(1), S]; const v =
+      h()(); const o = { v };`): the fixed program refuses `{ v }` too;
+      (b) an element at a tuple spread's index (`const t: [symbol] = [S];
+      const [a, b] = [...t, f(1)]; const o = { a };`): the fixed program
+      refuses `{ a }` too; (c) a rest that is not the sole one (`const
+      [...a, ...b] = [S, f(1)]; const o = { b };`, TS2462 in both): the
+      candidate refuses `{ b }` too; (d) an alias callee (`const k = k3; const v = k(f(1), [S]); const o = {
+      v };` of a generic `k3`): the candidate refuses `{ v }` too (as 3);
+      (e) a type query through more than 64 aliases of a value an
+      overloaded call the error picks gives (`const p0 = k2(f(1)); const
+      p1 = p0; …; let w: typeof p65.b; const o = [w!];`, D-657 (12)): the
+      member read stays past the limit, and the candidate refuses `[w!]`
+      and `typeof p65.b` too.
+- TypeScript: the fixed programs' diagnostics; the programs with an error
+  give TS7006 alone.
+- Fix: the search under a covered literal stops at what the literal's
+  type keeps (1); the assignment head linked as the declaration head is
+  (2); a refused callee's read flows through its return type's part as a
+  written one does (3, 4: by the return type the checker infers); a
+  `for…of` over a reference linked through the reference's declaration
+  (5).
+- Owner: INT-117 (D-658).

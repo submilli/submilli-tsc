@@ -1330,6 +1330,10 @@ impl Lowerer<'_, '_> {
             // initializers and blocks walked where they run, INT-110.)
             if self.classes_past_stop.contains_key(&statement) {
                 self.walk_past_class_members(statement, true)?;
+            } else {
+                // (Else none of its bodies is walked, only searched: the
+                // lowering reads no record in it, I-550.)
+                self.leave_out_class(statement)?;
             }
             return Ok(());
         }
