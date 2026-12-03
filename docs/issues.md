@@ -2474,7 +2474,7 @@ INT-030.
   `x[i]` and `x[0]` of a `string[] | { [k: number]: string }`, `x[i]` of
   a `[string] | { 0: string }`, the write `x[0] = 3` of a `[number] | {
   0: number }`.
-- Owner: INT-071 (CD-027, D-443; was INT-065, D-412, and INT-024, D-262), with I-067's test of a value's interface. Pick
+- Owner: INT-120 (D-661: `Array.isArray` and `instanceof Uint8Array` tell the readings apart, and upstream needs nothing for them; was INT-071, CD-027, D-443; INT-065, D-412, and INT-024, D-262), with I-067's test of a value's interface. Pick
   up there.
 
 ## I-169 — An element of a union whose member is an intersection with an array part
@@ -5148,7 +5148,7 @@ INT-030.
   object type's dictionary, and the value is an array, which reads
   elements by index (`keyed`'s two readings of objects, which `typeof`
   does not tell apart: I-168's class).
-- Owner: INT-071 (CD-027, D-443; was INT-065, D-412, and INT-024) (a run-time test of a value's interface, I-168).
+- Owner: INT-120 (D-661; was INT-071, CD-027, D-443; INT-065, D-412, and INT-024) (a run-time test of a value's interface, I-168: `Array.isArray`).
 
 ## I-300 — A defaulted element of a match array whose group took no part throws
 
