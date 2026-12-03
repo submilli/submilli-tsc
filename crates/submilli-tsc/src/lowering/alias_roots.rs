@@ -2033,7 +2033,7 @@ impl Lowerer<'_, '_> {
     /// of a type literal's shape that an interface shares (an interface of
     /// a call signature beside members lowers, a literal of one does not),
     /// of its declared type, its bases' members too.
-    fn is_callable_interface(&mut self, declaration: Node) -> bool {
+    pub(super) fn is_callable_interface(&mut self, declaration: Node) -> bool {
         let symbol = self.checker.get_symbol_of_declaration(declaration);
         if symbol.is_nil() {
             return false;
@@ -2154,19 +2154,15 @@ impl Lowerer<'_, '_> {
     /// conditional `First` is `symbol`, and so is `G` of a `G<T =
     /// symbol>`. One a function's block declares is read at the
     /// function's own type parameters: its body.)
+    ///
+    /// So is a reference to a declaration of no type parameters refused for
+    /// a covered or rooted stop alone, or only through such declarations
+    /// (`RootedSearch::note_type`, I-542): the fixed program lowers it.
     fn is_refused_alias_reference(&mut self, node: Node) -> bool {
-        let ast = self.ast;
         let symbol = self
             .checker
-            .get_symbol_at_location(node.type_name(ast), true);
-        self.library
-            .script()
-            .and_then(|script| script.of_symbol(symbol))
-            .is_some_and(|script_type| {
-                script_type.kind() == DeclarationKind::Alias
-                    && script_type.is_refused()
-                    && script_type.declaration.type_parameters(ast).is_empty()
-            })
+            .get_symbol_at_location(node.type_name(self.ast), true);
+        self.is_root_declaration(symbol)
     }
 }
 

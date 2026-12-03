@@ -8456,6 +8456,15 @@ said:
   header's part past which the rest is walked (D-630 (1), (2)); the own
   type of a function whose signature is rooted asked.
 - Owner: INT-112 (D-643; D-630, D-631).
+- Done by INT-112 (D-652 (1)): a bound, an interface's base (and a
+  class's base or implemented interface) covered or rooted is a stop the
+  rest is walked past; a generic closure of contextual type parameters is
+  named by its context's and walked past its rooted own type; a function
+  with properties rooted at the alias is refused at its name; a method's
+  `T extends C` bound in a walked class. Left: the generic closure's own
+  type an error covers through its context's annotation (a contextual
+  parameter's covering link), I-551 (owner INT-113). Tests:
+  `lowering_stops_and_refused_declarations.rs`.
 
 ## I-541 — Covering forms INT-107's walks past a stop expose or keep
 
@@ -8529,6 +8538,15 @@ said:
   a function; a class refused through one (or through its base so
   refused) walked as D-640 walks a class past its own stop.
 - Owner: INT-112 (D-643; D-632, D-641).
+- Done by INT-112 (D-652 (2)): a declaration refused for covered or
+  rooted stops alone, or only through such declarations, is a root its
+  uses are rooted at (an interface of a shape of no lowering whatever its
+  parts are excepted); a class so refused has its bodies walked; a
+  declaration of a component left to a root alias is built again past
+  it; two walked classes using each other's members, and a covered
+  class's uses outside its bodies, as the fixed program. Left: a generic
+  declaration so refused (`G<number>`), I-551 (owner INT-114). Tests:
+  `lowering_stops_and_refused_declarations.rs`.
 
 
 ## I-543 — Covering forms INT-109 leaves
@@ -8630,6 +8648,8 @@ said:
   (`(this as unknown as symbol)` in a class refused for a rooted member
   refuses nothing at the cast, the fixed program the cast), as the
   covering walk's rooted operands elsewhere. Owner: INT-113 (D-643).
+  Done by INT-112 (D-652 (3)): a cast of a rooted operand is refused for
+  its written type (`refuse_cast_past_rooted`).
 
 ## I-544 — The guard analysis's budget past large functions
 
@@ -8728,6 +8748,13 @@ said:
   aside where its iterable is stopped at a rooted use, as a stopped
   parameter is.
 - Owner: INT-112 (D-643; D-641).
+- Done by INT-112 (D-652 (3)): every form above; the intersection
+  through the class's stop (`names_only_rooted_declarations`, the class
+  walk's receivers). Left: a later read of a binding of a refused cast in
+  a walked body (`const v: C & { z: number } = this as any; k(v.b, R)`
+  reports `R` too), I-549's later-read form (owner INT-114, D-653); a
+  setter before a getter of an unwritten result rooted at the alias,
+  I-551 (owner INT-114). Tests: `lowering_stops_and_refused_declarations.rs`.
 
 ## I-547 — Nested object-literal methods using `this` are superlinear
 
@@ -8952,6 +8979,7 @@ said:
     m(): void { const v = [(this as Bar<any>).num]; } }`) is hidden, where
     the fixed program refuses `this as Bar<any>` (the base gives the same
     for both).
+    Done by INT-112 (D-652 (3)): both, as the fixed program.
 - TypeScript: accepts them (or reports the same errors in both forms); the
   fixed programs refuse what is named.
 - Ours: the first three forms, the guard audit's and round 2's
@@ -8979,3 +9007,174 @@ said:
   none of the lowering's own.
 - Owner: INT-113 (the covering of a call whose argument the error is at,
   D-343's fail-safe).
+
+## I-551 — Stops and roots INT-112 leaves
+
+- Programs (found by INT-112's probes, 2026-12-03; the base gives the
+  same), each with `const f = (x) => x;` (TS7006) or `type S = symbol;`,
+  and its fixed form (`x: number`, `type S = number`); `R` is `[1 as
+  unknown as symbol].length`:
+  - (owner INT-113) a closure's parameter of no written type whose
+    context's annotation an error covers is refused for its type as its
+    own (`const h: (z: typeof f) => number = (z) => { const q = [1 as
+    unknown as symbol]; return 1; };` refuses `z`, the fixed program the
+    array; `(z) => 1` then a later `[1 as unknown as symbol]` refuses
+    both), or hides its body as a call's callback (`function g(cb: (y:
+    number, z: typeof f) => number)` with `g((y, z) => { … })`); so a
+    generic closure's own type of contextual type parameters (`const h:
+    <T>(y: T, z: typeof f) => T = (y, z) => …` refuses the closure): the
+    covering walk links no contextual parameter to its context's written
+    type (`alias_roots`' `contextual_source` is the rooted walk's);
+  - (owner INT-114) a class member's result of no written type rooted at
+    the alias (`get a() { return 1 as unknown as S; }`, a method's, a
+    static getter's, `return this.s` of an `s!: S`) is refused at its name
+    as its own while the script's types are declared, where the alias
+    walk keeps no answer and asks nothing of a name (the base's rule);
+    so a setter of no written type before such a getter (`set a(v) { … }
+    get a() { return 1 as unknown as S; }` refuses `v`); the fixed
+    program refuses what the class's bodies refuse;
+  - (owner INT-114) a generic interface or class refused for a rooted
+    member (`interface G<T> { a: S; t: T }` with `function g(x:
+    G<number>): number { return k(x.t, R); }`) is no root: its uses hide
+    the body, where the fixed program refuses `R`; an application is of
+    its arguments too (`G<symbol>`), which the root's use must weigh;
+  - (owner INT-113) forms the guard audit's probes found beside an error,
+    each hidden or misplaced where the fixed
+    program refuses: a method read in a pattern of `this` other than the
+    plain declaration's (`const { n } = this as C`, `({ n } = this)`, a
+    static method's `const { n } = this`, `const [x] = [this]; const { n }
+    = x`), which the fixed program refuses at `n` (or `this`); an
+    unknown element or static member through `this` under `@ts-ignore`
+    (`this["zz"]`, a static method's `this.zz`); a function with
+    properties of a covered default (`function g(x = f(1))` with `g.p =
+    1`) and an enum member computed by a covered call (`enum E { A = f(1)
+    }`), both hidden where the fixed program refuses `g` and `A = f(1)`;
+    a generic closure whose covered bound precedes a bound refused for
+    its own (`<T extends typeof f, U extends symbol>(t: T, u: U) => …`)
+    refused at `symbol`, the fixed program at the closure's type; a
+    setter before two getters of its name, the first covered (`set a(v)
+    {} get a() { return f(1); } get a() { return 2; }`), refused at `v`
+    where the fixed program refuses nothing of its own (TS2300); an
+    interface of a covered member in a component with an alias rooted at
+    `S` (`interface I { a: A; s: typeof f }` with `type A = { i: I; s: S
+    }`), refused at the alias's body and `R` hidden, where the fixed
+    program refuses `R`;
+  - (owner INT-114) forms beside the alias: a nested generic function
+    declaration of a rooted bound (`function o() { function g<T extends
+    S>(t: T) { … } }`) refused at its name, where the fixed program walks
+    its body; `[this satisfies C]` of a class walked past its rooted
+    member refused at `this`, where the fixed program refuses nothing;
+    a class component left to an alias that is refused for its own part
+    too (`type X = { c: C; s: S; t: Q }` with `interface Q { s: symbol }`)
+    reports the alias where the fixed program reports `symbol` alone;
+  - (owner INT-113) the review's forms beside an error (round 1,
+    2026-12-03; the base gives the same or hides more): a field or a
+    parameter property over an abstract method of a base stopped by an
+    error (`abstract class A { x = f(1); abstract m(): number; }`, `class
+    B extends A { m = () => 1; … }`), whose redeclared kind
+    (`refuse_redeclared_kinds`, which reads the base's entry) is not
+    asked past the stopped base, so the walked bodies report instead of
+    `m = () => 1` (its rooted form too, `abstract class A { x!: S;
+    abstract m(): number; }`); a class's or an interface's type parameter
+    whose bound an error covers (`class C<T extends typeof f> { m() { … }
+    }`, and the rooted `class C<T extends S>`), not walked past
+    (`declared_generics`), hiding the bodies; a static block's, a static
+    field initializer's, a static method's and a static accessor's `this`
+    in a walked class
+    (`static { const q = this.zz; }` under `@ts-ignore`, `static { const {
+    n } = this; }`), hidden where the fixed program refuses the `this`; a function with
+    properties whose header an error covers (`function g(x: typeof f)`,
+    `function g<T extends typeof f>(t: T)` with `g.p = 1`), hidden or
+    walked where the fixed program refuses `g`; a call of a function of a
+    covered bound (`g(f)` of `g<T extends typeof f>`) hiding a later
+    argument; a write or call of an unknown member through `this` under
+    `@ts-ignore` in a walked class (`this.zz = 1`, `this.zz()`), hidden;
+    an error type a suppression directive hides inside a composite result
+    (an object literal's method `n() { return this.zz; }`, `return
+    [nope]`), refused at its part where the fixed program refuses the
+    whole (`{ q: number; n(): any; }`, `any[]`), and `const v: number =
+    this.zz` in an object-literal method of a walked class refused as
+    `any`; an object literal's setter before its covered getter (`{ set
+    a(v) {}, get a() { return f(1); } }`), the base's cascade;
+    a function's unwritten result of the error type that flows from a
+    call of a nested function whose error a directive hides (`function
+    g() { const h = () => { /* @ts-ignore */ return nope; }; return h();
+    }`, the same as a walked class's method `return h()` of a `this.zz`,
+    and `return new D().x()` of a nested class), refused at the nested
+    function (or class) where the fixed program refuses the outer one
+    (`g`, `m`), and a walked class's other bodies cascade: INT-112's rule
+    (`has_hidden_within`) asks the function's own body alone, so that a
+    hidden expression of a nested closure beside an error type of an
+    error elsewhere (`return super.m1()` of a missing base) is not the
+    outer result's; the base, and INT-112's first candidate (the whole
+    span), each misplace one of the two forms. Fix: the result's error
+    type traced to the expression that makes it (the covering walk's
+    link from a call to its callee's result), not by syntax;
+  - (owner INT-113) a `this` pattern's read of a covered field makes the
+    method's result `any`, refused at the method where the fixed program
+    lowers it (`class B { b = f(1); m() { const { b } = this; return b;
+    } }`, the base's too; `return this.b` and `const b = this.b` lower as
+    there): the covering walk links no pattern element of `this` to the
+    field it reads; INT-112's walk past a stopped base reaches the
+    subclass form too (`class B { b = f(1); } class C extends B { m() {
+    const { b } = this; return b; } }`, refused at `m`, which the base
+    refused silently through `B`);
+  - (owner INT-114) the review's forms beside the alias: a type naming a
+    root inside a signature (`cb: (i: I) => number`, `cb: () => I`, `o: {
+    m(i: I): void }` of an `interface I { a: S; … }`; the alias's own
+    rule has it for `type A = { a: S }` too; and the covered roots, an
+    `interface I { a: typeof f }` or a `class C { a = f(1); }` in `cb: (…)
+    => number`), not walked into (`names_only_rooted_declarations` reads
+    no signature), hiding the body; a value merged with a root interface
+    (`interface I { s: S }` and `const I = { v: 1 }`), whose read `I.v` is
+    a plain stop hiding a later argument the fixed program refuses;
+    interfaces that name each other through a third's bases (`interface A
+    { b: B; s: S }`, `interface B { a: A }`, `interface C extends A, B
+    {}`), refused at `extends A, B` for `symbol`, where the fixed program
+    refuses nothing (the base's too); a conditional on a rooted operand (`k(i ? 1 : 2, R)` of an `i?:
+    S`, `isI(1) ? 1 : 2` of a predicate of a root) hiding a later
+    argument; an alias of a rooted part and a part through a declaration
+    refused for its own (`type A = { a: S; q: Q }` of `interface Q { s:
+    symbol }`), refused at its body where the fixed program refuses
+    `symbol` alone; I-539's `new` rule refusing a `new C(<symbol>)`'s
+    argument of a class refused for its own constructor parameter, which
+    the fixed program does not; circular interface bases (`interface I
+    extends I2 { a: S }`, `interface I2 extends I {}`, TS2310), whose
+    rebuild past the alias refuses `extends I` (the alias walk's answer
+    for a circular base is its own; new with INT-112's rebuild, the base
+    gives `symbol` alone); a search past a rooted use that reports a
+    sibling the fixed walk stops before (D-650's class): `i.b + I.z + R`
+    of a root merged with a namespace (`I.z` the namespace's refusal),
+    `v.b + new c().b + R` after `const c = K` refused, `x.zz + R` under
+    `@ts-ignore` (`x.zz` refused for its own); hidden roots of a `for (const
+    x of [new B()])` of a root class, and of a static member's `const {
+    n } = this` of a walked class.
+- TypeScript: the fixed programs refuse what is named.
+- Fix: a contextual parameter linked to the part of its context's written
+  type it takes (the covering walk's link, as `contextual_source` finds
+  it); a member's unwritten result read by its returned values where the
+  walk keeps answers (asked again once the script is lowered, as
+  `report_undecided_types`); a generic root's application rooted where
+  its arguments lower; for the audit's forms, each read, pattern and
+  declaration asked as the fixed program asks it (the pattern's other
+  receivers, the static `this`, the covered default and enum member, the
+  closure's whole type, a getter of a duplicate name, the component's
+  alias of its own part).
+- Owner: INT-113 (the first form and the forms beside an error), INT-114
+  (the others) (D-653).
+
+## I-552 — A long chain of subclasses of a rooted base grows the lowering's memory
+
+- Program (found by INT-112's rust review, 2026-12-03; the base gives the
+  same): `type S = symbol;`, `class C0 { s: S | undefined = undefined; b =
+  1; }`, then `class C1 extends C0 {}` … `class C2999 extends C2998 {}`.
+- Observed: past 3.8 GB of resident memory within two minutes (stopped);
+  600 classes take about 1.5 s, 300 about 0.22 s, at the base and on the
+  candidate alike.
+- TypeScript: checks it at once.
+- More (round 3): 2,000 abstract subclasses of a rooted base with 200
+  leaves took 219 s and 32 GB; at 200 and 400 classes the fixed form is
+  as slow (0.32 s, 2.0 s against 0.22 s, 1.35 s).
+- Fix: the lowering's work per class of a chain bounded by the chain once
+  (a member or a base asked of each class once, not again per subclass).
+- Owner: HRD-002 (the lowering's work and memory, D-204).

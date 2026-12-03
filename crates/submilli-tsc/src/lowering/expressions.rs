@@ -1358,7 +1358,15 @@ impl Lowerer<'_, '_> {
             // The class whose bodies are walked past its stop, read as a
             // value in them: what the fixed program refuses there
             // (`lower_reference`; `classes`' `PastClass`, INT-110).
-            if self.is_past_class(symbol) {
+            // So is one refused for a covered or rooted stop alone (I-542).
+            if self.is_past_class(symbol)
+                || (self.rooted_search.is_rooted_type_declaration(symbol)
+                    && self
+                        .checker
+                        .sym(symbol)
+                        .flags
+                        .intersects(crate::prelude::SymbolFlags::CLASS))
+            {
                 return Err(self.refuse_class_value(node));
             }
             // Its declaration's error is the root; one refused for a use
@@ -2783,6 +2791,12 @@ pub(super) struct RootedSearch {
     /// The functions of the script asked whether they are refused for
     /// such a use alone (`is_rooted_declaration`).
     functions: FxHashMap<SymbolId, bool>,
+    /// The type declarations of the script refused for a covered or rooted
+    /// stop alone, or only through such declarations (I-542): a use of one
+    /// is a rooted use, which the fixed program lowers.
+    types: FxHashSet<SymbolId>,
+    /// [`Self::note_refused_through`]'s count.
+    refused_through: usize,
 }
 
 impl RootedSearch {
@@ -2802,6 +2816,22 @@ impl RootedSearch {
     /// a read of a refused name), which the fixed program stops at too.
     pub(super) fn note_plain_stop(&mut self) {
         self.plain_after_last = true;
+        self.note_refused_through();
+    }
+
+    /// Counts a construct refused through a declaration of the script
+    /// refused otherwise than for a covered or rooted stop alone (a plain
+    /// stop, or a type naming such a declaration): a declaration whose
+    /// build meets one is no root (I-542, `declarations`'
+    /// `is_built_past_alone`).
+    pub(super) fn note_refused_through(&mut self) {
+        self.refused_through = self.refused_through.saturating_add(1);
+    }
+
+    /// How many constructs were refused through a declaration refused
+    /// otherwise ([`Self::note_refused_through`]).
+    pub(super) fn refused_through(&self) -> usize {
+        self.refused_through
     }
 
     /// Whether `node` is a rooted use, or lies on the way from one to the
@@ -2862,6 +2892,18 @@ impl RootedSearch {
     /// Notes the answer for the function `symbol`.
     pub(super) fn note_function(&mut self, symbol: SymbolId, rooted: bool) {
         self.functions.insert(symbol, rooted);
+    }
+
+    /// Notes the type declaration `symbol` as refused for a covered or
+    /// rooted stop alone, or only through such declarations.
+    pub(super) fn note_type(&mut self, symbol: SymbolId) {
+        self.types.insert(symbol);
+    }
+
+    /// Whether the type declaration `symbol` was noted as refused for a
+    /// covered or rooted stop alone ([`Self::note_type`]).
+    pub(super) fn is_rooted_type_declaration(&self, symbol: SymbolId) -> bool {
+        self.types.contains(&symbol)
     }
 }
 

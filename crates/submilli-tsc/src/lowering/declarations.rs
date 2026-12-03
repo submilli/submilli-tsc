@@ -1409,6 +1409,21 @@ struct Refusal<'s> {
     left_to: Vec<SymbolId>,
     /// How many of its constructs were refused with no error of their own.
     rooted_elsewhere: usize,
+    /// Whether its build stopped at a covered or rooted part alone, which
+    /// the fixed program lowers (I-542): a use of it is a rooted use.
+    past_alone: bool,
+    /// Whether its build reported an error of its own.
+    own: bool,
+}
+
+/// A declaration of a component refused with no error of its own, its
+/// failures left to aliases of the component (`build_past_roots`).
+struct LeftToRoots<'s> {
+    script_type: &'s ScriptType,
+    left_to: Vec<SymbolId>,
+    /// How many of its constructs its first build refused with no error of
+    /// their own.
+    rooted_elsewhere: usize,
 }
 
 /// The position in `refused` of the first refusal with no error as its
@@ -1771,7 +1786,51 @@ impl Lowerer<'_, '_> {
                     });
                 }
             }
-            for Refusal { script_type, .. } in refused.into_iter().flatten() {
+            // (Those whose failures were left to the component's aliases
+            // alone, no error of their own: built again past them below
+            // where the aliases are roots. Not where an alias it was left
+            // to has an error of its own: the failure is that error's, as
+            // the base's one error of a component, `first_without_root`.)
+            let owning: FxHashSet<SymbolId> = refused
+                .iter()
+                .flatten()
+                .filter(|refusal| refusal.own)
+                .map(|refusal| refusal.script_type.symbol)
+                .collect();
+            // (Nor is one alone that names such an alias or declaration: its
+            // build may have stopped before it, at a rooted part, where the
+            // fixed program is refused through it.)
+            if !owning.is_empty() {
+                for refusal in refused.iter_mut().flatten() {
+                    if refusal.past_alone && self.names_any_of(refusal.script_type, &owning) {
+                        refusal.past_alone = false;
+                    }
+                }
+            }
+            let left: Vec<LeftToRoots<'_>> = refused
+                .iter()
+                .flatten()
+                .filter(|refusal| {
+                    !refusal.own
+                        && !refusal.past_alone
+                        && !refusal.left_to.is_empty()
+                        && !refusal.left_to.iter().any(|alias| owning.contains(alias))
+                })
+                .map(|refusal| LeftToRoots {
+                    script_type: refusal.script_type,
+                    left_to: refusal.left_to.clone(),
+                    rooted_elsewhere: refusal.rooted_elsewhere,
+                })
+                .collect();
+            for Refusal {
+                script_type,
+                past_alone,
+                ..
+            } in refused.into_iter().flatten()
+            {
+                if past_alone {
+                    self.note_rooted_type(script_type);
+                }
                 script_type.state.set(State::Refused);
                 self.note_refused_script_type(script_type);
                 self.refuse_symbol(script_type.symbol);
@@ -1796,6 +1855,7 @@ impl Lowerer<'_, '_> {
                     }
                 }
             }
+            self.build_past_roots(left)?;
         }
         self.left_to_aliases.clear();
         self.unkept_outside.clear();
@@ -1827,6 +1887,9 @@ impl Lowerer<'_, '_> {
         self.unkept_outside.clear();
         let errors_before = self.errors_reported();
         let rooted_before = self.rooted_elsewhere();
+        let through_before = self.rooted_search.refused_through();
+        let rooted_uses_before = self.rooted_search.rooted();
+        let refusals_before = self.refusal_mark();
         match self.build_type(script_type) {
             Ok((entry, declaration)) => {
                 // A defence: each declaration is built once.
@@ -1841,6 +1904,13 @@ impl Lowerer<'_, '_> {
             }
             Err(Stop::Refused) => {
                 let left_to = std::mem::take(&mut self.left_to_aliases);
+                // (One that left a failure to an alias of its component is
+                // that alias's until it is a root, `build_past_roots`.)
+                let past_alone = left_to.is_empty()
+                    && self.is_built_past_alone(script_type, through_before, || {
+                        self.rooted_search
+                            .is_rooted_stop(rooted_uses_before, self.refusal_mark())
+                    });
                 Ok(Some(Refusal {
                     script_type,
                     index,
@@ -1849,28 +1919,232 @@ impl Lowerer<'_, '_> {
                     rooted: self.errors_reported() > errors_before || left_to.is_empty(),
                     left_to,
                     rooted_elsewhere: self.rooted_elsewhere().saturating_sub(rooted_before),
+                    past_alone,
+                    own: self.errors_reported() > errors_before,
                 }))
             }
             // An error reported before the lowering covers it: that error
             // is its root (INT-026); what of it the build refuses for its
             // syntax is reported beside.
             Err(Stop::Covered) => {
-                // (Each declaration of a merged interface.)
-                for declaration in std::iter::once(script_type.declaration)
-                    .chain(script_type.parts.iter().copied())
-                {
-                    self.report_in_left_out_type(declaration)?;
-                }
+                let left_to = std::mem::take(&mut self.left_to_aliases);
+                let past_alone = left_to.is_empty()
+                    && self.is_built_past_alone(script_type, through_before, || {
+                        self.refusal_mark() == refusals_before
+                    });
+                self.report_in_covered_type(script_type, refusals_before)?;
                 Ok(Some(Refusal {
                     script_type,
                     index,
                     rooted: true,
-                    left_to: std::mem::take(&mut self.left_to_aliases),
+                    left_to,
                     rooted_elsewhere: self.rooted_elsewhere().saturating_sub(rooted_before),
+                    past_alone,
+                    own: self.errors_reported() > errors_before,
                 }))
             }
             Err(Stop::Failed(failure)) => Err(failure),
         }
+    }
+
+    /// Whether a type reference written in `script_type`'s declarations
+    /// (each of a merged interface's) names a declaration of `symbols`
+    /// other than itself: a walk of the declarations' syntax, each node
+    /// once.
+    fn names_any_of(&mut self, script_type: &ScriptType, symbols: &FxHashSet<SymbolId>) -> bool {
+        let ast = self.ast;
+        let mut pending: Vec<Node> = std::iter::once(script_type.declaration)
+            .chain(script_type.parts.iter().copied())
+            .collect();
+        while let Some(node) = pending.pop() {
+            let name = match node.kind(ast) {
+                SyntaxKind::TypeReference => Some(node.type_name(ast)),
+                SyntaxKind::ExpressionWithTypeArguments => Some(node.expression(ast)),
+                _ => None,
+            };
+            if let Some(name) = name {
+                let symbol = self.checker.get_symbol_at_location(name, true);
+                if symbol != script_type.symbol && symbols.contains(&symbol) {
+                    return true;
+                }
+            }
+            node.for_each_child(ast, |child| {
+                pending.push(child);
+                false
+            });
+        }
+        false
+    }
+
+    /// Builds again each declaration of `left` (refused with no error of
+    /// its own, its failures left to aliases of its component) once every
+    /// declaration it left a failure to is a root (a refused alias of no
+    /// type parameters, or one noted as refused for a covered or rooted
+    /// stop alone, [`Self::is_root_declaration`]), without leaving its
+    /// failures: its use of them is then a rooted use, past which it is
+    /// built (I-542, `type A = { c: C; s: S }` beside a class `C` of a
+    /// member of `A`'s type), noted as refused for such a stop alone where
+    /// it is, so that the fixed program's refusals of its own are reported
+    /// (a class's bodies walked, INT-110). A work list: each declaration
+    /// waits for the declarations it left failures to, each built once.
+    fn build_past_roots(&mut self, left: Vec<LeftToRoots<'_>>) -> Result<(), CompilerFailure> {
+        if left.is_empty() {
+            return Ok(());
+        }
+        let mut waiting: Vec<usize> = Vec::with_capacity(left.len());
+        let mut waiting_on: FxHashMap<SymbolId, Vec<usize>> = FxHashMap::default();
+        let mut ready = Vec::new();
+        for (position, entry) in left.iter().enumerate() {
+            let mut count = 0usize;
+            // (An alias of the component is a root once noted as refused for
+            // a covered or rooted stop alone: the base's rule of any refused
+            // alias would take one refused through another for one.)
+            for symbol in &entry.left_to {
+                if !self.rooted_search.is_rooted_type_declaration(*symbol) {
+                    count = count.saturating_add(1);
+                    waiting_on.entry(*symbol).or_default().push(position);
+                }
+            }
+            waiting.push(count);
+            if count == 0 {
+                ready.push(position);
+            }
+        }
+        // (In the component's order among those ready at once.)
+        ready.reverse();
+        while let Some(position) = ready.pop() {
+            let Some(entry) = left.get(position) else {
+                continue;
+            };
+            self.take_back_rooted_elsewhere(entry.rooted_elsewhere);
+            if !self.build_past_left(entry.script_type)?
+                || !self.note_rooted_type(entry.script_type)
+            {
+                continue;
+            }
+            for waiter in waiting_on
+                .remove(&entry.script_type.symbol)
+                .unwrap_or_default()
+            {
+                if let Some(count) = waiting.get_mut(waiter) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        ready.push(waiter);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Self::build_past_roots`]'s build of `script_type`, refused: whether
+    /// it stopped at a covered or rooted part alone. (A build that stands is
+    /// a defence: it names a refused declaration, and stays refused.)
+    fn build_past_left(&mut self, script_type: &ScriptType) -> Result<bool, CompilerFailure> {
+        let around = std::mem::replace(&mut self.leave_to_aliases, false);
+        let rooted_uses_before = self.rooted_search.rooted();
+        let refusals_before = self.refusal_mark();
+        let through_before = self.rooted_search.refused_through();
+        let built = self.build_type(script_type);
+        self.leave_to_aliases = around;
+        self.left_to_aliases.clear();
+        match built {
+            Ok(_) => Ok(false),
+            Err(Stop::Refused) => Ok(self.is_built_past_alone(script_type, through_before, || {
+                self.rooted_search
+                    .is_rooted_stop(rooted_uses_before, self.refusal_mark())
+            })),
+            Err(Stop::Covered) => {
+                let alone = self.is_built_past_alone(script_type, through_before, || {
+                    self.refusal_mark() == refusals_before
+                });
+                self.report_in_covered_type(script_type, refusals_before)?;
+                Ok(alone)
+            }
+            Err(Stop::Failed(failure)) => Err(failure),
+        }
+    }
+
+    /// Notes `script_type`, refused for a covered or rooted stop alone, or
+    /// only through such declarations, as a root its uses are rooted at,
+    /// unless it is an interface of a shape of no lowering whatever its
+    /// parts are (a generic `toString`, `is_callable_interface`), which the
+    /// fixed program refuses at each use for its own: whether it is noted.
+    fn note_rooted_type(&mut self, script_type: &ScriptType) -> bool {
+        if script_type.kind() == DeclarationKind::Interface
+            && self.is_callable_interface(script_type.declaration)
+        {
+            return false;
+        }
+        self.rooted_search.note_type(script_type.symbol);
+        true
+    }
+
+    /// Whether the refused declaration `symbol` is a root its uses are
+    /// rooted at: a refused alias of the script of no type parameters, or
+    /// a declaration refused for a covered or rooted stop alone, or only
+    /// through such declarations (`RootedSearch::note_type`, I-542).
+    pub(super) fn is_root_declaration(&self, symbol: SymbolId) -> bool {
+        self.library
+            .script()
+            .and_then(|script| script.of_symbol(symbol))
+            .is_some_and(|script_type| {
+                script_type.is_refused()
+                    && script_type.declaration.type_parameters(self.ast).is_empty()
+                    && (script_type.kind() == DeclarationKind::Alias
+                        || self
+                            .rooted_search
+                            .is_rooted_type_declaration(script_type.symbol))
+            })
+    }
+
+    /// Whether the build of `script_type`, just refused, stopped at a part
+    /// an error covers, or at one rooted at a refused alias, alone (I-542):
+    /// of a class, one whose bodies are walked past the stop
+    /// (`classes_past_stop`: no refusal of a covered member's own, no
+    /// overloads); of another declaration, as `alone` says (no refusal of
+    /// its own after the last rooted use, or reported at all past a cover),
+    /// and no construct refused through a declaration refused otherwise
+    /// since its build began (`through_before`, `RootedSearch`'s
+    /// `refused_through`: a type naming one refused for its own, which the
+    /// fixed program refuses it through).
+    fn is_built_past_alone(
+        &self,
+        script_type: &ScriptType,
+        through_before: usize,
+        alone: impl FnOnce() -> bool,
+    ) -> bool {
+        if script_type.kind() == DeclarationKind::Class {
+            return self
+                .classes_past_stop
+                .contains_key(&script_type.declaration);
+        }
+        script_type.kind() != DeclarationKind::Enum
+            && self.rooted_search.refused_through() == through_before
+            && alone()
+    }
+
+    /// What of the declarations of `script_type` (each of a merged
+    /// interface's), whose build an error covers, `report_in_left_out_type`
+    /// refuses for its syntax; not where the build reported a refusal of
+    /// its own since `refusals_before`: the fixed program refuses the
+    /// declaration there, so that it lowers none of its members' bodies,
+    /// whose syntax the search would report (`yield` in a generator
+    /// method, I-546).
+    fn report_in_covered_type(
+        &mut self,
+        script_type: &ScriptType,
+        refusals_before: usize,
+    ) -> Result<(), CompilerFailure> {
+        if self.refusal_mark() != refusals_before {
+            return Ok(());
+        }
+        for declaration in
+            std::iter::once(script_type.declaration).chain(script_type.parts.iter().copied())
+        {
+            self.report_in_left_out_type(declaration)?;
+        }
+        Ok(())
     }
 
     /// What of the type declaration `declaration`, left out as covered,
@@ -1993,6 +2267,10 @@ impl Lowerer<'_, '_> {
             .filter(|(_, script_type)| script_type.is_refused())
             .map(|(index, _)| index)
             .collect();
+        // Each declaration refused here, with the refused ones it is
+        // refused through (every one: each refused declaration is taken
+        // from `pending` once).
+        let mut refused_through: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
         while let Some(refused) = pending.pop() {
             let mut refusing: Vec<usize> =
                 named_by.get(refused).map_or_else(Vec::new, Clone::clone);
@@ -2015,14 +2293,89 @@ impl Lowerer<'_, '_> {
                 let Some(script_type) = types.get(naming) else {
                     continue;
                 };
+                if let Some(through) = refused_through.get_mut(&naming) {
+                    through.push(refused);
+                }
                 if script_type.is_refused() {
                     continue;
                 }
+                refused_through.insert(naming, vec![refused]);
                 script_type.state.set(State::Refused);
                 self.note_refused_script_type(script_type);
                 self.refuse_symbol(script_type.symbol);
                 self.note_rooted_elsewhere();
                 pending.push(naming);
+            }
+        }
+        self.note_rooted_through(types, &refused_through);
+    }
+
+    /// Notes each declaration `refused_through` holds (refused by
+    /// [`Self::spread_refusals`] through the refused ones it lists) as
+    /// refused for a covered or rooted stop alone where every declaration
+    /// it is refused through is (I-542): the fixed program lowers them
+    /// all. The greatest such set, by a work list over those each one
+    /// refuses: a declaration found otherwise takes back the ones refused
+    /// through it, each once. A class so noted has its bodies walked as
+    /// one refused at its own such stop (`classes_past_stop`, INT-110).
+    fn note_rooted_through(
+        &mut self,
+        types: &[ScriptType],
+        refused_through: &FxHashMap<usize, Vec<usize>>,
+    ) {
+        if refused_through.is_empty() {
+            return;
+        }
+        let symbol_of = |index: usize| types.get(index).map(|script_type| script_type.symbol);
+        let mut refusing: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
+        for (naming, through) in refused_through {
+            for refused in through {
+                refusing.entry(*refused).or_default().push(*naming);
+            }
+        }
+        let mut taken_back: FxHashSet<usize> = FxHashSet::default();
+        let mut pending: Vec<usize> = refused_through
+            .iter()
+            .filter(|(_, through)| {
+                through.iter().any(|refused| {
+                    !refused_through.contains_key(refused)
+                        && !symbol_of(*refused).is_some_and(|symbol| {
+                            self.rooted_search.is_rooted_type_declaration(symbol)
+                        })
+                })
+            })
+            .map(|(naming, _)| *naming)
+            .collect();
+        while let Some(index) = pending.pop() {
+            if !taken_back.insert(index) {
+                continue;
+            }
+            if let Some(dependents) = refusing.get(&index) {
+                pending.extend(
+                    dependents
+                        .iter()
+                        .filter(|dependent| refused_through.contains_key(dependent)),
+                );
+            }
+        }
+        let mut noted: Vec<usize> = refused_through
+            .keys()
+            .filter(|index| !taken_back.contains(index))
+            .copied()
+            .collect();
+        // (In the order of the source, so that nothing depends on the map's.)
+        noted.sort_unstable();
+        for index in noted {
+            let Some(script_type) = types.get(index) else {
+                continue;
+            };
+            if !self.note_rooted_type(script_type) {
+                continue;
+            }
+            if script_type.kind() == DeclarationKind::Class && script_type.built().is_some() {
+                self.classes_past_stop
+                    .entry(script_type.declaration)
+                    .or_default();
             }
         }
     }
@@ -2266,22 +2619,6 @@ impl Lowerer<'_, '_> {
         Ok(generics)
     }
 
-    /// The type parameters that `declaration` writes, with their bounds.
-    pub(super) fn type_parameters_of(&mut self, declaration: Node) -> Step<GenericParameters> {
-        let ast = self.ast;
-        let mut generics = GenericParameters::default();
-        for parameter in declaration.type_parameters(ast).iter() {
-            let name = self.type_parameter_name(parameter);
-            if let Some(constraint) = present(parameter.constraint(ast)) {
-                let bound_id = self.checker.get_type_from_type_node(constraint);
-                let bound = self.lower_annotated_type_at(bound_id, parameter, Some(constraint))?;
-                generics.constraints.insert(name.clone(), bound);
-            }
-            generics.names.push(name);
-        }
-        Ok(generics)
-    }
-
     /// The own and inherited index signatures of the interface
     /// `script_type`, as the checker resolves them, each its own (CD-013),
     /// refused at `at` where a key or a value has no lowering.
@@ -2494,7 +2831,9 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let declaration = script_type.declaration;
         let generics = self.declared_generics(script_type)?;
-        let (extends, heritage) = self.interface_bases(script_type)?;
+        // (A base an error covers, or one rooted at a refused alias, stops
+        // the build past its members, I-540.)
+        let (extends, heritage, mut past) = self.interface_bases(script_type)?;
         // Its own members, of each of its declarations in the source's
         // order (O-73).
         let members_of: Vec<Node> = std::iter::once(declaration)
@@ -2506,7 +2845,6 @@ impl Lowerer<'_, '_> {
         // stops the build, but after the other members are asked for
         // refusals of their own (I-529, I-534), as a function's header is
         // (D-617 (4)).
-        let mut past = None;
         for member in members_of {
             // (One typed by a stopped member's type is that member's.)
             if !own.stopped.is_empty() {
@@ -2598,14 +2936,20 @@ impl Lowerer<'_, '_> {
     /// D-420). A base the checker does not resolve for the interface is
     /// none either (`resolveBaseTypesOfInterface`): one that names the
     /// interface itself, or an interface that extends it (TS2310, which a
-    /// suppression directive may hide, I-382).
-    fn interface_bases(&mut self, script_type: &ScriptType) -> Step<(Vec<Type>, Option<Node>)> {
+    /// suppression directive may hide, I-382). A base an error covers, or
+    /// one rooted at a refused alias, is left out with its stop (I-540),
+    /// past which the members are asked, as past a member so stopped.
+    fn interface_bases(
+        &mut self,
+        script_type: &ScriptType,
+    ) -> Step<(Vec<Type>, Option<Node>, Option<PastStop>)> {
         let ast = self.ast;
         let declared = self.checker.get_declared_type_of_symbol(script_type.symbol);
         let resolved = self.checker.get_base_types_shared(declared);
         let mut extends = Vec::new();
         let mut seen: std::collections::BTreeSet<Type> = std::collections::BTreeSet::new();
         let mut first = None;
+        let mut past = None;
         // The bases of each of its declarations, in the source's order
         // (TypeScript's `resolveBaseTypesOfInterface`).
         let clauses: Vec<Node> = std::iter::once(script_type.declaration)
@@ -2619,7 +2963,14 @@ impl Lowerer<'_, '_> {
                 if !resolved.contains(&self.checker.get_reduced_type(base_type)) {
                     continue;
                 }
-                let lowered = self.lower_annotated_type_at(base_type, base, Some(base))?;
+                let mark = self.part_mark();
+                let lowered = match self.lower_annotated_type_at(base_type, base, Some(base)) {
+                    Ok(lowered) => lowered,
+                    Err(stop) => {
+                        past = Some(self.past_stop(past, stop, mark)?);
+                        continue;
+                    }
+                };
                 // A class is no base CD-005 holds (its row leaves it out,
                 // D-220): its members are the interface's, as every base's
                 // were before CD-005, and `extends` names none (D-420).
@@ -2630,7 +2981,7 @@ impl Lowerer<'_, '_> {
                 }
             }
         }
-        Ok((extends, first))
+        Ok((extends, first, past))
     }
 
     /// Adds to `properties` and `methods` the members of the interface
@@ -3031,6 +3382,11 @@ impl Lowerer<'_, '_> {
         let generics = self.type_parameters_of(member)?;
         let mut params = Vec::new();
         let mut typed_params = Vec::new();
+        // A parameter an error covers, or one rooted at a refused alias,
+        // stops the signature after its other parameters and its result
+        // are asked, as a class's method's (D-630 (2), I-542): one refused
+        // through a declaration refused otherwise is the fixed program's.
+        let mut past = None;
         for parameter in member.parameters(ast).iter() {
             let parameter_name = parameter.name(ast);
             if parameter_name.kind(ast) != SyntaxKind::Identifier {
@@ -3041,8 +3397,18 @@ impl Lowerer<'_, '_> {
             let rest = parameter.dot_dot_dot_token(ast).is_some();
             let symbol = self.checker.get_symbol_of_declaration(parameter);
             let declared = self.checker.get_type_of_symbol(symbol);
-            let ty =
-                self.lower_annotated_type_at(declared, parameter, present(parameter.type_(ast)))?;
+            let mark = self.part_mark();
+            let ty = match self.lower_annotated_type_at(
+                declared,
+                parameter,
+                present(parameter.type_(ast)),
+            ) {
+                Ok(ty) => ty,
+                Err(stop) => {
+                    past = Some(self.past_stop(past, stop, mark)?);
+                    continue;
+                }
+            };
             // An optional parameter's type is written without the
             // `undefined` the checker adds, as the contract's `optional`
             // says it.
@@ -3065,7 +3431,15 @@ impl Lowerer<'_, '_> {
             });
         }
         let return_type = self.checker.get_return_type_of_signature(signature);
-        let ret = self.lower_annotated_type_at(return_type, member, present(member.type_(ast)))?;
+        let mark = self.part_mark();
+        let ret =
+            match self.lower_annotated_type_at(return_type, member, present(member.type_(ast))) {
+                Ok(ret) => ret,
+                Err(stop) => return Err(self.past_stop(past, stop, mark)?.stop()),
+            };
+        if let Some(past) = past {
+            return Err(past.stop());
+        }
         let predicate = match self
             .lower_part(|lowerer, walk| lowerer.lower_type_predicate(signature, 1, walk))
         {

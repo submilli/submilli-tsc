@@ -446,7 +446,7 @@ impl Lowerer<'_, '_> {
             .copied()
             .collect();
         if parameters.is_empty() {
-            return self.closure_header_parts(node, None, OwnTypeParameters::default());
+            return self.closure_header_parts(node, None, OwnTypeParameters::default(), None);
         }
         // A generic closure: its own type first, which names its type
         // parameters; the rest of the header is written by those names.
@@ -459,24 +459,44 @@ impl Lowerer<'_, '_> {
             // alias, of type parameters the closure declares: its header
             // and its body are asked by those names all the same, as a
             // plain closure's are (D-617 (4), I-529).
+            // A closure that declares none has its contextual signature's
+            // (I-540), named as its own type names them where it lowers.
+            // Its bounds are parts of its header too, asked past.
             Err(stop) => {
-                let past = self.past_stop(None, stop, mark)?;
-                if node.type_parameters(ast).len() != parameters.len() {
-                    return Err(past.stop());
-                }
-                let generics = self.type_parameters_of(node)?;
+                let own_stop = self.past_stop(None, stop, mark)?;
+                let mut past = Some(own_stop);
+                let generics = if node.type_parameters(ast).is_empty() {
+                    GenericParameters {
+                        names: parameters
+                            .iter()
+                            .map(|parameter| self.own_type_parameter_name(*parameter))
+                            .collect(),
+                        ..GenericParameters::default()
+                    }
+                } else if node.type_parameters(ast).len() == parameters.len() {
+                    let (generics, bounds) = self.header_type_parameters(
+                        node,
+                        super::parameters::TypeParameterNaming::Renamed,
+                    )?;
+                    if let Some(bounds) = bounds {
+                        past = Some(PastStop::join(past, bounds));
+                    }
+                    generics
+                } else {
+                    // A defence: a signature's own type parameters are
+                    // those its declaration writes, or, of none written,
+                    // its contextual signature's.
+                    return Err(own_stop.stop());
+                };
                 let own = OwnTypeParameters {
                     parameters: parameters.clone(),
                     generics: generics.clone(),
                 };
                 let header =
                     self.with_named_type_parameters(&parameters, &generics.names, |lowerer| {
-                        lowerer.closure_header_parts(node, Some(Type::Error), own)
+                        lowerer.closure_header_parts(node, Some(Type::Error), own, past)
                     })?;
-                return Ok(ClosureHeader {
-                    past: Some(PastStop::join(header.past, past)),
-                    ..header
-                });
+                return Ok(header);
             }
         };
         let Type::Function { generics, .. } = ty.peel() else {
@@ -489,7 +509,7 @@ impl Lowerer<'_, '_> {
         let names = own.generics.names.clone();
         let type_parameters = own.parameters.clone();
         self.with_named_type_parameters(&type_parameters, &names, |lowerer| {
-            lowerer.closure_header_parts(node, Some(ty), own)
+            lowerer.closure_header_parts(node, Some(ty), own, None)
         })
     }
 
@@ -513,12 +533,15 @@ impl Lowerer<'_, '_> {
 
     /// [`Self::closure_header`] past its syntax: the parameters, the
     /// result and the own type `ty` of the closure `node` (lowered here
-    /// where it is not given), with its own type parameters `own`.
+    /// where it is not given), with its own type parameters `own`, past
+    /// `past`, the stop of the parts asked before (its own type, its
+    /// bounds).
     fn closure_header_parts(
         &mut self,
         node: Node,
         ty: Option<Type>,
         own: OwnTypeParameters,
+        past: Option<PastStop>,
     ) -> Step<ClosureHeader> {
         let ast = self.ast;
         let is_declaration = node.kind(ast) == SyntaxKind::FunctionDeclaration;
@@ -530,7 +553,7 @@ impl Lowerer<'_, '_> {
             lowered: params,
             stopped,
             stop: mut past,
-        } = self.lower_header_parameters(node)?;
+        } = self.lower_header_parameters(node, past)?;
         let signature = self.checker.get_signature_from_declaration(node);
         let result = self.checker.get_return_type_of_signature(signature);
         let site = if is_declaration {

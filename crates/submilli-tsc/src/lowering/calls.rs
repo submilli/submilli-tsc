@@ -677,8 +677,11 @@ impl<'l> Lowerer<'l, '_> {
                 }
                 // (A class refused through a refused alias, which the fixed
                 // program lowers: a rooted use, its arguments searched past
-                // it, I-539.)
-                if self.is_refused_through_alias(symbol) {
+                // it, I-539; one refused for a covered or rooted stop alone,
+                // I-542.)
+                if self.rooted_search.is_rooted_type_declaration(symbol)
+                    || self.is_refused_through_alias(symbol)
+                {
                     return Err(self.refuse_rooted(node));
                 }
                 return Err(super::script::Stop::Refused);

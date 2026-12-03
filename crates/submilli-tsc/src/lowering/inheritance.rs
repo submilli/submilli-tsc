@@ -203,8 +203,13 @@ impl<'l> Lowerer<'l, '_> {
         // Its name, in parentheses too (`extends (B)`).
         let expression = super::expressions::skip_parentheses(ast, base.expression(ast));
         let symbol = self.checker.get_symbol_at_location(expression, true);
-        // A class of the script that is refused is the root.
+        // A class of the script that is refused is the root; one refused
+        // for a covered or rooted stop alone is a rooted use, which the
+        // fixed program lowers (I-542): the class is built past it.
         if symbol.is_some() && self.is_refused(symbol) {
+            if self.rooted_search.is_rooted_type_declaration(symbol) {
+                return Err(self.refuse_rooted(expression));
+            }
             return Err(self.refused_elsewhere());
         }
         let named = symbol.is_some()

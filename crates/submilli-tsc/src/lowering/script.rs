@@ -45,6 +45,10 @@ use crate::sources::{Files, text_of};
 /// lowering returns is one the contract admits.
 pub(super) const MAX_TYPED_HEIGHT: u32 = 1024;
 
+/// The most parts of a type [`Lowerer::names_only_rooted_declarations`]
+/// takes in.
+const MAX_ROOTED_TYPE_PARTS: usize = 256;
+
 /// Why a function's own type is outside the subset though its signature's
 /// types are in it.
 #[derive(Clone, Copy)]
@@ -1449,24 +1453,6 @@ impl Lowerer<'_, '_> {
                 .all(|parameter| type_parameter_is_lowerable(ast, parameter))
     }
 
-    /// The type parameters of the function `declaration` with their
-    /// bounds.
-    fn lower_generics(&mut self, declaration: Node) -> Step<GenericParameters> {
-        let ast = self.ast;
-        let mut generics = GenericParameters::default();
-        for type_parameter in declaration.type_parameters(ast).iter() {
-            let name = text_of(type_parameter.name(ast).text(ast));
-            if let Some(constraint) = present(type_parameter.constraint(ast)) {
-                let bound_id = self.checker.get_type_from_type_node(constraint);
-                let bound =
-                    self.lower_annotated_type_at(bound_id, type_parameter, Some(constraint))?;
-                generics.constraints.insert(name.clone(), bound);
-            }
-            generics.names.push(name);
-        }
-        Ok(generics)
-    }
-
     /// Runs `step`; a refused or covered construct lets the walk go on.
     fn go_on(&mut self, step: impl FnOnce(&mut Self) -> Step<()>) -> Result<(), CompilerFailure> {
         match step(self) {
@@ -1534,11 +1520,25 @@ impl Lowerer<'_, '_> {
         if let Some(first) = self.declare_value(&mangled, name)? {
             return Err(self.redeclared(name, first));
         }
+        // One whose signature has no lowering only for parts rooted at a
+        // refused alias (`declare_functions` asks no own type of it) is
+        // refused for its properties (O-84) as the fixed program refuses
+        // it, at its name, before its header (I-540).
+        let own = self.checker.get_type_of_symbol(symbol);
+        if self.refused.contains(&symbol)
+            && self.has_function_properties(own)
+            && self.is_rooted_function(declaration)?
+        {
+            return Err(self.refuse_function_with_properties(name, own));
+        }
         let signature = self.checker.get_signature_from_declaration(declaration);
-        let generics = self.lower_generics(declaration)?;
+        // (A bound an error covers, or one rooted at a refused alias, stops
+        // the function past the rest of its header and its body, I-540.)
+        let (generics, past) = self
+            .header_type_parameters(declaration, super::parameters::TypeParameterNaming::Written)?;
         // The parameters' scope, around the body's.
         self.enter_scope();
-        let lowered = self.lower_signature_and_body(declaration, signature);
+        let lowered = self.lower_signature_and_body(declaration, signature, past);
         self.leave_scope();
         let (params, return_type, type_predicate, body) = lowered?;
         Ok(TypedFunction {
@@ -1557,11 +1557,13 @@ impl Lowerer<'_, '_> {
     /// The parameters, the result's type and the body of the top-level
     /// function `declaration`, of the signature `signature`. The body opens
     /// with the initializations of its parameters where one is defaulted
-    /// (`parameters`).
+    /// (`parameters`). `past` is the stop of its type parameters' bounds
+    /// (`header_type_parameters`).
     fn lower_signature_and_body(
         &mut self,
         declaration: Node,
         signature: crate::prelude::SignatureId,
+        past: Option<PastStop>,
     ) -> Step<(Vec<TypedParam>, Type, Option<TypePredicate>, StmtId)> {
         let ast = self.ast;
         let body = declaration.body(ast);
@@ -1575,7 +1577,7 @@ impl Lowerer<'_, '_> {
             lowered: headers,
             stopped,
             stop: mut past,
-        } = self.lower_header_parameters(declaration)?;
+        } = self.lower_header_parameters(declaration, past)?;
         let params = self.bind_parameters(&headers)?;
         self.set_aside_parameters(&stopped)?;
         let return_type = self.checker.get_return_type_of_signature(signature);
@@ -2275,6 +2277,17 @@ impl Lowerer<'_, '_> {
     /// mark).
     pub(super) fn refusal_mark(&self) -> usize {
         self.refusals.len()
+    }
+
+    /// Whether every refusal reported since `mark` is within `span`.
+    pub(super) fn are_refusals_within(&self, mark: usize, span: Span) -> bool {
+        self.refusals.get(mark..).is_some_and(|reported| {
+            reported.iter().all(|diagnostic| {
+                diagnostic.span.file == span.file
+                    && diagnostic.span.start >= span.start
+                    && diagnostic.span.end <= span.end
+            })
+        })
     }
 
     /// Takes back the refusals reported since `mark`, the errors of a walk
@@ -3254,6 +3267,7 @@ impl Lowerer<'_, '_> {
             super::types::Outside::ScriptDeclaration if self.applies_own_arguments(node) => {}
             super::types::Outside::ScriptDeclaration => {
                 self.note_rooted_elsewhere();
+                self.rooted_search.note_refused_through();
                 return Stop::Refused;
             }
             super::types::Outside::Unsupplied(placeholder) => {
@@ -3330,31 +3344,25 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         // Each with whether it is walked as a value: a variable's value is,
         // as the fixed program walks it where it is declared (its closure's
-        // body too, I-534); the rooted expression itself is gone through,
-        // and a class field's value is searched for its syntax where the
-        // class is built, before the bindings it reads (its walk is the
-        // class body's).
+        // body too, I-534); the rooted expression itself is gone through.
+        // (Not a class field's value: the class is refused, and its bodies
+        // are walked past its stop (`classes`' `walk_past_class_members`),
+        // its field's value with its class context; where they are not, the
+        // fixed program refuses the class for a refusal of its own and
+        // lowers no field's value, I-549.)
         let under = if crate::ast::is_expression_node(ast, node) {
             Some((node, false))
-        } else if matches!(
-            node.kind(ast),
-            SyntaxKind::VariableDeclaration | SyntaxKind::PropertyDeclaration
-        ) && node.initializer(ast).is_some()
+        } else if node.kind(ast) == SyntaxKind::VariableDeclaration
+            && node.initializer(ast).is_some()
         {
-            let variable = node.kind(ast) == SyntaxKind::VariableDeclaration;
-            Some((node.initializer(ast), variable))
+            Some((node.initializer(ast), true))
         } else if crate::ast::is_type_node(ast, node)
-            && matches!(
-                node.parent(ast).kind(ast),
-                SyntaxKind::VariableDeclaration | SyntaxKind::PropertyDeclaration
-            )
+            && node.parent(ast).kind(ast) == SyntaxKind::VariableDeclaration
             && node.parent(ast).type_(ast) == node
             && node.parent(ast).initializer(ast).is_some()
         {
             // (A declaration refused at its annotation: its value.)
-            let declaration = node.parent(ast);
-            let variable = declaration.kind(ast) == SyntaxKind::VariableDeclaration;
-            Some((declaration.initializer(ast), variable))
+            Some((node.parent(ast).initializer(ast), true))
         } else {
             None
         };
@@ -3383,11 +3391,89 @@ impl Lowerer<'_, '_> {
     ) -> bool {
         match outside {
             super::types::Outside::Unexpressed => self.is_rooted_at_refused_alias(node),
+            // (Of a refused alias, or of declarations refused for a covered
+            // or rooted stop alone, I-542.)
             super::types::Outside::ScriptDeclaration => {
-                self.is_refused_alias_type(t) && self.is_rooted_at_refused_alias(node)
+                (self.is_refused_alias_type(t) || self.names_only_rooted_declarations(t))
+                    && self.is_rooted_at_refused_alias(node)
             }
             _ => false,
         }
+    }
+
+    /// Whether every declaration of the script that the type `t` names and
+    /// that was refused is a root (`is_root_declaration`: a refused alias
+    /// of no type parameters, or one refused for a covered or rooted stop
+    /// alone, or only through such declarations, I-542), and one is: as a
+    /// part of a union or an intersection, the operand of `keyof` or of an
+    /// indexed access, a type argument, or an anonymous object type's
+    /// member, at most [`MAX_ROOTED_TYPE_PARTS`] parts taken in (past them,
+    /// no: the refusal is the declarations', as at the base).
+    pub(super) fn names_only_rooted_declarations(&mut self, t: TypeId) -> bool {
+        use crate::prelude::{ObjectFlags, TypeData, TypeFlags};
+        let Some(script) = self.library.script() else {
+            return false;
+        };
+        let mut seen = FxHashSet::default();
+        let mut pending = vec![t];
+        let mut taken = 1usize;
+        let mut found = false;
+        while let Some(t) = pending.pop() {
+            if !seen.insert(t) {
+                continue;
+            }
+            // A refused declaration it names: an alias's label first, its
+            // body no part of the use.
+            let alias = self.checker.ty(t).alias.as_ref().map(|alias| alias.symbol);
+            let symbol = self.checker.ty(t).symbol;
+            let named = [alias, Some(symbol)]
+                .into_iter()
+                .flatten()
+                .find_map(|symbol| {
+                    script
+                        .of_symbol(symbol)
+                        .filter(|script_type| script_type.is_refused())
+                });
+            if let Some(script_type) = named {
+                if !self.is_root_declaration(script_type.symbol) {
+                    return false;
+                }
+                found = true;
+                if alias.is_some() {
+                    continue;
+                }
+            }
+            let flags = self.checker.ty(t).flags;
+            let object_flags = self.checker.ty(t).object_flags;
+            let parts: Vec<TypeId> =
+                if let Some(data) = self.checker.ty(t).data.as_union_or_intersection_type() {
+                    data.types.to_vec()
+                } else if let TypeData::Index(index) = &self.checker.ty(t).data {
+                    vec![index.target]
+                } else if let TypeData::IndexedAccess(access) = &self.checker.ty(t).data {
+                    vec![access.object_type, access.index_type]
+                } else if object_flags.intersects(ObjectFlags::REFERENCE) {
+                    self.checker.get_type_arguments(t).to_vec()
+                } else if flags.intersects(TypeFlags::OBJECT)
+                    && object_flags.intersects(ObjectFlags::ANONYMOUS)
+                {
+                    let properties = self.checker.get_properties_of_type(t);
+                    let room = MAX_ROOTED_TYPE_PARTS.saturating_sub(taken);
+                    let mut types = Vec::new();
+                    for property in properties.iter().take(room.saturating_add(1)) {
+                        types.push(self.checker.get_type_of_symbol(*property));
+                    }
+                    types
+                } else {
+                    Vec::new()
+                };
+            taken = taken.saturating_add(parts.len());
+            if taken > MAX_ROOTED_TYPE_PARTS {
+                return false;
+            }
+            pending.extend(parts);
+        }
+        found
     }
 
     /// Whether `t` is the type of an alias of the script that was
@@ -3597,7 +3683,11 @@ impl Lowerer<'_, '_> {
     /// is no type an error made (`(x = nope) => s`'s `symbol`, I-490; `{
     /// g: () => symbol }` of a `g` whose body holds an error, I-484), and
     /// the refusal stays once the error is fixed.
-    fn covers_type_refusal(&mut self, node: Node, t: TypeId) -> Result<bool, CompilerFailure> {
+    pub(super) fn covers_type_refusal(
+        &mut self,
+        node: Node,
+        t: TypeId,
+    ) -> Result<bool, CompilerFailure> {
         if !self.covering.has_errors() {
             return Ok(false);
         }

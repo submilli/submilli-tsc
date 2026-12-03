@@ -208,6 +208,25 @@ impl Lowerer<'_, '_> {
     ) -> Step<Type> {
         // A type the subset lacks is located where it is written.
         let at = annotation.unwrap_or(node);
+        // A function's result of no written type that is the checker's
+        // error type, which no error of the program makes (an expression in
+        // its body whose error a suppression directive hides, `return
+        // this.q` under `// @ts-ignore`): the fixed program refuses it as
+        // `any`, where this one would lower the contract's `Error` (I-546).
+        // (Its site is its name, `return_site`, or the function.)
+        if super::covering::is_function_like(self.ast, node)
+            && node.type_(self.ast).is_nil()
+            && self.covering().has_errors()
+            && self.checker.is_error_type(t)
+            && let Some(body) = super::script::present(node.body(self.ast))
+            && self.covering().has_hidden_within(self.span(body)?)
+        {
+            return match self.covers_type_refusal(at, t) {
+                Ok(true) => Ok(Type::Error),
+                Ok(false) => Err(self.refuse_type_for_itself(at, t)),
+                Err(failure) => Err(Stop::Failed(failure)),
+            };
+        }
         match self.lower_type(t) {
             // (One written of a refused alias that decides it, beside a part
             // of its own the fixed program keeps, is refused there, I-536.)
@@ -696,15 +715,26 @@ impl Lowerer<'_, '_> {
         // are met.
         let of_script_function = self.is_top_level_function_type_parameter(t);
         // A type parameter of a type the script declares, or of a method
-        // or the call signature of one of its interfaces (`declarations`).
+        // or the call signature of one of its interfaces (`declarations`);
+        // or of the declaration being built, refused and rebuilt past the
+        // roots it was left to (`build_past_roots`), whose parts are walked
+        // as the fixed program's.
         let of_script_type = self.library.script().is_some_and(|script| {
-            script.declares(owner)
+            let declares = |declaration: Node| {
+                script.declares(declaration)
+                    || self.building.is_some_and(|building| {
+                        script
+                            .of_declaration(declaration)
+                            .is_some_and(|script_type| script_type.symbol == building)
+                    })
+            };
+            declares(owner)
                 || (matches!(
                     owner.kind(ast),
                     SyntaxKind::MethodSignature
                         | SyntaxKind::CallSignature
                         | SyntaxKind::MethodDeclaration
-                ) && script.declares(owner.parent(ast)))
+                ) && declares(owner.parent(ast)))
         });
         (declaration.kind(ast) == SyntaxKind::TypeParameter
             && (of_script_function || of_script_type))

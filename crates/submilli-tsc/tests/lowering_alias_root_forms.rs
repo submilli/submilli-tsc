@@ -630,11 +630,12 @@ fn a_search_past_a_rooted_use_reports_what_the_fixed_walk_stops_before() {
         ),
         &["set g(x: number) {}"],
     );
-    // The fixed program stops at the first argument.
-    refused_beyond_the_fixed(
-        &format!("function g(a: unknown, b: unknown): void {{}}\ng({C} as S | symbol, {Y});"),
-        &["1 as unknown as symbol"],
-    );
+    // The fixed program stops at the first argument, and so does the
+    // program beside the alias: the cast of a rooted operand is refused
+    // for its written type (INT-112).
+    refused_as_once_fixed(&format!(
+        "function g(a: unknown, b: unknown): void {{}}\ng({C} as S | symbol, {Y});"
+    ));
     // A computed member after a spread is not taken as overriding.
     refused_beyond_the_fixed(
         &format!(

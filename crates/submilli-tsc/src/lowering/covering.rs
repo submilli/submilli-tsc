@@ -519,7 +519,7 @@ impl Covering {
                     .typed_facts()
                     .expression(callee)
                     .and_then(|facts| facts.symbol)
-                    .map(|symbol| value_declaration(checker, symbol))
+                    .map(|symbol| value_declaration(ast, checker, symbol))
                     .filter(|predicate| {
                         !predicate.is_nil()
                             && crate::ast::get_source_file_of_node(ast, *predicate) == root
@@ -671,7 +671,7 @@ impl Covering {
                 }
             }
             if let (Some(symbol), Some(ty), false) = (read, typed, written.contains(&node)) {
-                let declaration = value_declaration(checker, symbol);
+                let declaration = value_declaration(ast, checker, symbol);
                 if !declaration.is_nil() {
                     // (Whether the read is of a type an error made is asked
                     // of an evolving variable's alone, once the walk knows
@@ -874,6 +874,42 @@ impl Covering {
         self.hidden
             .binary_search(&(span.file.0, span.start, span.end))
             .is_ok()
+    }
+
+    /// Whether an expression of [`Self::is_hidden`] is within the body
+    /// `body` of a function, and in no function's body nested in it: the
+    /// function's unwritten result of the checker's error type is that
+    /// expression's, whose error the directive hides (I-546); a nested
+    /// function's is that function's own. The bodies nested in `body` are
+    /// asked of each such expression (a directive's line each).
+    pub(crate) fn has_hidden_within(&self, body: Span) -> bool {
+        let file = body.file.0;
+        let first = self
+            .hidden
+            .partition_point(|&(hidden_file, start, _)| (hidden_file, start) < (file, body.start));
+        let Some(rest) = self.hidden.get(first..) else {
+            return false;
+        };
+        // (The bodies inside `body`, its own left out.)
+        let nested_from = self.bodies.partition_point(|((body_file, start, _), _)| {
+            (*body_file, *start) <= (file, body.start)
+        });
+        let nested: Vec<(u32, u32)> = self
+            .bodies
+            .get(nested_from..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|((body_file, start, _), _)| *body_file == file && *start < body.end)
+            .map(|&((_, start, end), _)| (start, end))
+            .collect();
+        rest.iter()
+            .take_while(|&&(hidden_file, start, _)| hidden_file == file && start < body.end)
+            .any(|&(_, start, end)| {
+                end <= body.end
+                    && !nested
+                        .iter()
+                        .any(|&(body_start, body_end)| body_start <= start && end <= body_end)
+            })
     }
 
     /// Whether an error at `walked`'s node, whose span is `key`, is of the
@@ -1964,7 +2000,7 @@ fn rest_read(
     if let Some(symbol) = read
         && auto_typed
     {
-        let declaration = value_declaration(checker, symbol);
+        let declaration = value_declaration(ast, checker, symbol);
         return (!declaration.is_nil()).then_some(declaration);
     }
     let is_link = |node: Node| {
@@ -2000,7 +2036,7 @@ fn rest_read(
     if !auto || !checker.is_error_type(facts.ty) {
         return None;
     }
-    let declaration = value_declaration(checker, facts.symbol?);
+    let declaration = value_declaration(ast, checker, facts.symbol?);
     (!declaration.is_nil()).then_some(declaration)
 }
 
@@ -2041,7 +2077,7 @@ fn predicate_call(
         .nth(usize::try_from(index).ok()?)?;
     let argument = skip_parentheses(ast, argument);
     let symbol = checker.typed_facts().expression(argument)?.symbol?;
-    let declaration = value_declaration(checker, symbol);
+    let declaration = value_declaration(ast, checker, symbol);
     (!declaration.is_nil()).then(|| {
         (
             skip_parentheses(ast, node.expression(ast)),
@@ -2756,7 +2792,7 @@ fn inlined_initializer(ast: &Ast, checker: &Checker<'_>, node: Node) -> Node {
         .typed_facts()
         .expression(node)
         .and_then(|facts| facts.symbol)
-        .map(|symbol| value_declaration(checker, symbol))
+        .map(|symbol| value_declaration(ast, checker, symbol))
         .unwrap_or(Node::NIL);
     if !declaration.is_nil()
         && declaration.kind(ast) == SyntaxKind::VariableDeclaration
@@ -3165,7 +3201,7 @@ fn queried_member(ast: &Ast, checker: &Checker<'_>, node: Node) -> Option<Node> 
     if symbol.is_nil() {
         return None;
     }
-    let declaration = value_declaration(checker, symbol);
+    let declaration = value_declaration(ast, checker, symbol);
     (!declaration.is_nil()).then_some(declaration)
 }
 
@@ -3373,7 +3409,7 @@ fn evolving_array(ast: &Ast, checker: &Checker<'_>, node: Node) -> Option<Node> 
         return None;
     }
     let facts = checker.typed_facts().expression(name)?;
-    let declaration = value_declaration(checker, facts.symbol?);
+    let declaration = value_declaration(ast, checker, facts.symbol?);
     (!declaration.is_nil()
         && declaration.kind(ast) == SyntaxKind::VariableDeclaration
         && facts.declared? == checker.auto_array_type)
@@ -3408,7 +3444,7 @@ fn evolving_targets(ast: &Ast, checker: &Checker<'_>, target: Node) -> Targets {
     // The evolving variable's declaration a target name writes.
     let evolving_declaration = |node: Node| {
         let facts = checker.typed_facts().expression(node)?;
-        let declaration = value_declaration(checker, facts.symbol?);
+        let declaration = value_declaration(ast, checker, facts.symbol?);
         (!declaration.is_nil()
             && declaration.kind(ast) == SyntaxKind::VariableDeclaration
             && facts.declared.is_some_and(|declared| {
@@ -3477,10 +3513,24 @@ fn evolving_targets(ast: &Ast, checker: &Checker<'_>, target: Node) -> Targets {
 
 /// The value declaration of the symbol `symbol` a read resolved to: of an
 /// export's local (`export let v`, of no value declaration of its own),
-/// the exported symbol's (`getExportSymbolOfValueSymbolIfExported`, I-489).
-fn value_declaration(checker: &Checker<'_>, symbol: SymbolId) -> Node {
+/// the exported symbol's (`getExportSymbolOfValueSymbolIfExported`, I-489);
+/// of an accessor property whose first half is a setter of no written
+/// parameter type, its getter, which types the property
+/// (`getTypeOfAccessors`: the getter's annotation, else the setter's
+/// parameter's, else the getter's body).
+fn value_declaration(ast: &Ast, checker: &Checker<'_>, symbol: SymbolId) -> Node {
     let declaration = checker.sym(symbol).value_declaration;
     if !declaration.is_nil() {
+        if is_untyped_setter(ast, declaration)
+            && let Some(getter) = checker
+                .sym(symbol)
+                .declarations
+                .iter()
+                .copied()
+                .find(|declaration| declaration.kind(ast) == SyntaxKind::GetAccessor)
+        {
+            return getter;
+        }
         return declaration;
     }
     let exported = checker.get_export_symbol_of_value_symbol_if_exported(symbol);
@@ -3488,6 +3538,17 @@ fn value_declaration(checker: &Checker<'_>, symbol: SymbolId) -> Node {
         return Node::NIL;
     }
     checker.sym(exported).value_declaration
+}
+
+/// Whether `member` is a setter whose parameter has no written type: the
+/// checker types it by its getter's result.
+pub(super) fn is_untyped_setter(ast: &Ast, member: Node) -> bool {
+    member.kind(ast) == SyntaxKind::SetAccessor
+        && member
+            .parameters(ast)
+            .iter()
+            .next()
+            .is_some_and(|parameter| parameter.type_(ast).is_nil())
 }
 
 /// Adds the pseudo-declarations of the value `decided` of
@@ -4321,7 +4382,7 @@ fn aliased_reference(ast: &Ast, checker: &Checker<'_>, node: Node) -> Option<Nod
 
 /// Whether `node` is a function, an arrow function, a method, an
 /// accessor or a constructor: its body decides the type it returns.
-fn is_function_like(ast: &Ast, node: Node) -> bool {
+pub(super) fn is_function_like(ast: &Ast, node: Node) -> bool {
     matches!(
         node.kind(ast),
         SyntaxKind::FunctionDeclaration

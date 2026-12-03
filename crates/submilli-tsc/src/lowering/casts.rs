@@ -68,11 +68,43 @@ impl Lowerer<'_, '_> {
         {
             return Err(stop);
         }
+        let mark = self.part_mark();
         let (value, value_ty) = match self.lower_expression(written) {
             Err(Stop::Covered) => return Err(self.refuse_written_cast_type(node)),
+            Err(Stop::Refused) if self.is_rooted_since(mark) => {
+                return Err(self.refuse_cast_past_rooted(node));
+            }
             lowered => lowered?,
         };
         self.cast_value(node, written, value, value_ty)
+    }
+
+    /// The stop of the cast `node` whose operand stopped at a use rooted at
+    /// a refused alias, or at a use of a class refused for a covered or
+    /// rooted stop alone (`this`, I-549): the fixed program lowers the
+    /// operand and then refuses the type the cast writes where it has no
+    /// lowering (`this as any`, `this as Bar<any>`): refused for it then;
+    /// else the operand's stop. (A `const` assertion's and a `satisfies`'s
+    /// type is the operand's.)
+    fn refuse_cast_past_rooted(&mut self, node: Node) -> Stop {
+        if !matches!(
+            node.kind(self.ast),
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+        ) || super::covering::is_const_assertion(self.ast, node)
+        {
+            return Stop::Refused;
+        }
+        let Some(ty) = self.expression_facts(node).map(|facts| facts.ty) else {
+            return Stop::Refused;
+        };
+        match self.lowers(ty) {
+            Ok(true) => Stop::Refused,
+            Ok(false) => self.refuse_type(node, ty),
+            Err(limit) => match self.span(node) {
+                Ok(span) => Stop::Failed(limit.into_failure(Some(span))),
+                Err(stop) => stop,
+            },
+        }
     }
 
     /// The stop of the cast `node` whose operand an error covers: the cast

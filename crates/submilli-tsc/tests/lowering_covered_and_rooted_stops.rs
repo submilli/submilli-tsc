@@ -262,19 +262,26 @@ fn a_later_declaration_of_a_covered_member_is_its_symbols() {
 
 #[test]
 fn an_own_refusal_after_a_covered_member_keeps_the_declaration_the_errors() {
-    // The search of the covered declaration reports what it reports at the
-    // base (each construct signature), where the build, asked past the
-    // covered call signature (its parameters' implicit `any`s), stops at the
-    // first construct signature's refusal.
+    // The build, asked past the covered call signature (its parameters'
+    // implicit `any`s), stops at the first construct signature's refusal,
+    // its own: the covered declaration is not searched again (INT-112,
+    // I-546), as a build of no cover stops there too.
     let source = "interface I {\n  (): string;\n  (a, b): number;\n  new (): string;\n  new (s: string);\n}\nfunction main(): void {}\n";
     let found = located(source);
     sound(source, &found);
     assert_eq!(
         refused_at(&found),
-        [
-            "new (): string;".to_string(),
-            "new (s: string);".to_string()
-        ],
+        ["new (): string;".to_string()],
+        "{found:#?}"
+    );
+    // Where the build reports none of its own, the search reports what of
+    // the covered declaration it refuses for its syntax.
+    let source = "interface I {\n  (a): number;\n  new (): string;\n}\nfunction main(): void {}\n";
+    let found = located(source);
+    sound(source, &found);
+    assert_eq!(
+        refused_at(&found),
+        ["new (): string;".to_string()],
         "{found:#?}"
     );
 }
@@ -430,13 +437,13 @@ fn a_function_refused_for_a_part_of_its_own_hides_its_calls_arguments() {
         rooted_as_fixed(&body);
     }
     // A function with properties (O-84): its calls are its refusal's, so
-    // its call's closure is not walked, as in the fixed program (whose
-    // refusal at `k` the alias's hides, I-540).
+    // its call's closure is not walked, as in the fixed program, whose
+    // refusal at `k` is reported beside the alias's too (I-540, INT-112).
     let (found, fixed) = places(&format!(
         "function k(a: S, g: () => number): number {{ return 1; }}\nk.x = 1;\nk({CAST}, {});",
         closure()
     ));
-    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(found, fixed);
     assert_eq!(fixed, ["k".to_string()]);
 }
 
@@ -1082,12 +1089,13 @@ fn a_stopped_function_expressions_own_name_is_read_past() {
 #[test]
 fn a_generic_closure_of_contextual_type_parameters_stops_as_at_the_base() {
     // Its own type parameters are its context's, of no names it declares:
-    // its body is not walked past its stopped own type (I-540, INT-112),
-    // where the fixed program refuses the body's refusal.
+    // named by the context's names, its body is walked past its stopped
+    // own type (I-540, INT-112), as the fixed program refuses the body's
+    // refusal.
     let (found, fixed) = places(&format!(
         "const g: <T>(y: T, s: S) => T = (y, s) => {{ const z = [{SYM}]; return y; }};"
     ));
-    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(found, fixed);
     assert_eq!(fixed, [format!("[{SYM}]")]);
 }
 

@@ -46,7 +46,7 @@
 //! value (`Readonly<T>`, I-250) is refused where it is.
 
 use submilli_front_end::typed_ast::{TypedExprKind, TypedParam, TypedStmtKind};
-use submilli_front_end::{BinOp, DefaultValue, ExprId, Ident, StmtId, Type};
+use submilli_front_end::{BinOp, DefaultValue, ExprId, GenericParameters, Ident, StmtId, Type};
 
 use super::script::{Lowerer, Step, Stop, present};
 use super::structures::without_undefined;
@@ -206,6 +206,24 @@ impl PastStop {
     }
 }
 
+/// How [`Lowerer::header_type_parameters`] names a type parameter: as
+/// written (a top-level function's, `lower_function`), or as the scope
+/// renames it (a closure's or a method's, `type_parameter_name`).
+#[derive(Clone, Copy)]
+pub(super) enum TypeParameterNaming {
+    Written,
+    Renamed,
+}
+
+/// What a bound's stop does to the type parameters it is of
+/// (`lower_type_parameters`): ends them, or, of a covered or rooted bound,
+/// is set aside while the rest are asked ([`Lowerer::header_type_parameters`]).
+#[derive(Clone, Copy)]
+enum BoundStops {
+    End,
+    WalkPast,
+}
+
 /// Where a part's walk started: how many uses were refused as rooted at a
 /// refused alias ([`PastStop`]).
 #[derive(Clone, Copy)]
@@ -331,11 +349,7 @@ impl Lowerer<'_, '_> {
     ) -> Result<PastStop, Stop> {
         match stop {
             Stop::Covered => Ok(PastStop::join(found, PastStop::Covered)),
-            Stop::Refused
-                if self
-                    .rooted_search
-                    .is_rooted_stop(mark.rooted, self.refusal_mark()) =>
-            {
+            Stop::Refused if self.is_rooted_since(mark) => {
                 Ok(PastStop::join(found, PastStop::Rooted))
             }
             Stop::Refused if found == Some(PastStop::Covered) => Err(Stop::Covered),
@@ -343,19 +357,90 @@ impl Lowerer<'_, '_> {
         }
     }
 
+    /// Whether a refusal of a part whose walk started at `mark` is rooted
+    /// at a refused alias, a stop the rest of a construct is walked past
+    /// ([`Self::past_stop`]).
+    pub(super) fn is_rooted_since(&self, mark: PartMark) -> bool {
+        self.rooted_search
+            .is_rooted_stop(mark.rooted, self.refusal_mark())
+    }
+
+    /// The type parameters the function `declaration` writes, each named
+    /// as `naming` says, with their bounds: a bound an error covers, or
+    /// one rooted at a refused alias, is left out with its stop, the rest
+    /// asked past it (I-540): the fixed program lowers it, so the rest of
+    /// the header and the body are walked past it as past a parameter so
+    /// stopped (D-630 (1)). Any other stop ends the function.
+    pub(super) fn header_type_parameters(
+        &mut self,
+        declaration: Node,
+        naming: TypeParameterNaming,
+    ) -> Step<(GenericParameters, Option<PastStop>)> {
+        self.lower_type_parameters(declaration, naming, BoundStops::WalkPast)
+    }
+
+    /// The type parameters `declaration` writes, named as the scope renames
+    /// them, with their bounds; any stop of a bound ends them.
+    pub(super) fn type_parameters_of(&mut self, declaration: Node) -> Step<GenericParameters> {
+        self.lower_type_parameters(declaration, TypeParameterNaming::Renamed, BoundStops::End)
+            .map(|(generics, _)| generics)
+    }
+
+    /// The type parameters `declaration` writes, each named as `naming`
+    /// says, with their bounds, a bound's stop handled as `stops` says.
+    fn lower_type_parameters(
+        &mut self,
+        declaration: Node,
+        naming: TypeParameterNaming,
+        stops: BoundStops,
+    ) -> Step<(GenericParameters, Option<PastStop>)> {
+        let ast = self.ast;
+        let mut generics = GenericParameters::default();
+        let mut past = None;
+        for parameter in declaration.type_parameters(ast).iter() {
+            let name = match naming {
+                TypeParameterNaming::Written => {
+                    crate::sources::text_of(parameter.name(ast).text(ast))
+                }
+                TypeParameterNaming::Renamed => self.type_parameter_name(parameter),
+            };
+            if let Some(constraint) = present(parameter.constraint(ast)) {
+                let bound_id = self.checker.get_type_from_type_node(constraint);
+                let mark = self.part_mark();
+                match self.lower_annotated_type_at(bound_id, parameter, Some(constraint)) {
+                    Ok(bound) => {
+                        generics.constraints.insert(name.clone(), bound);
+                    }
+                    Err(stop) => match stops {
+                        BoundStops::End => return Err(stop),
+                        BoundStops::WalkPast => past = Some(self.past_stop(past, stop, mark)?),
+                    },
+                }
+            }
+            generics.names.push(name);
+        }
+        Ok((generics, past))
+    }
+
     /// The parameters of the function `declaration`'s header: each lowered,
     /// or, where a covered or rooted part stops it, set aside with the
-    /// stop, the rest asked all the same (D-617 (4)). A `this` parameter an
-    /// error covers stops the header at once, as at the base: its reads,
-    /// which the covering walk does not link to it, may make the result.
-    pub(super) fn lower_header_parameters(&mut self, declaration: Node) -> Step<HeaderParameters> {
+    /// stop, the rest asked all the same (D-617 (4)), past `past`, the stop
+    /// of the parts asked before them (its type parameters' bounds,
+    /// [`Self::header_type_parameters`]). A `this` parameter an error
+    /// covers stops the header at once, as at the base: its reads, which
+    /// the covering walk does not link to it, may make the result.
+    pub(super) fn lower_header_parameters(
+        &mut self,
+        declaration: Node,
+        past: Option<PastStop>,
+    ) -> Step<HeaderParameters> {
         let ast = self.ast;
         let parameters = declaration.parameters(ast);
         let count = parameters.len();
         let mut header = HeaderParameters {
             lowered: Vec::with_capacity(count),
             stopped: Vec::new(),
-            stop: None,
+            stop: past,
         };
         for (index, parameter) in parameters.iter().enumerate() {
             let last = index.saturating_add(1) == count;

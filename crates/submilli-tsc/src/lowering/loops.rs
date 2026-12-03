@@ -242,6 +242,8 @@ impl<'l> Lowerer<'l, '_> {
         }
         // The head's binding first: one whose type is the checker's error
         // recovery covers the loop, which is left out whole (INT-026).
+        let mark = self.part_mark();
+        let mut rooted = false;
         let binding = match self.loop_head(statement) {
             Ok(head) => match self.for_of_binding(statement, &head) {
                 Ok(binding) => Some(binding),
@@ -249,14 +251,22 @@ impl<'l> Lowerer<'l, '_> {
                     self.refuse_declarations(statement.initializer(ast));
                     return Err(Stop::Covered);
                 }
-                Err(Stop::Refused) => None,
+                Err(Stop::Refused) => {
+                    rooted = self.is_rooted_since(mark);
+                    None
+                }
                 Err(failure) => return Err(failure),
             },
             Err(Stop::Refused | Stop::Covered) => None,
             Err(failure) => return Err(failure),
         };
-        // A read of a name the head declares is the head's error.
-        if binding.is_none() {
+        // A read of a name the head declares is the head's error; of one
+        // whose type is rooted at a refused alias alone, which the fixed
+        // program lowers, a rooted use, as of a parameter so stopped
+        // (I-546).
+        if rooted {
+            self.refuse_stopped_declarations(statement.initializer(ast));
+        } else if binding.is_none() {
             self.refuse_declarations(statement.initializer(ast));
         }
         let expression = statement.expression(ast);

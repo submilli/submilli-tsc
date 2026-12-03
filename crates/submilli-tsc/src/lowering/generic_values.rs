@@ -136,7 +136,7 @@ impl Lowerer<'_, '_> {
     /// so (a generic closure's own type and its parameters' slots, each
     /// lowered with memos of its own, INT-049), as the checker's types are
     /// one; a fresh one where it is bound around the place already.
-    fn own_type_parameter_name(&mut self, parameter: TypeId) -> String {
+    pub(super) fn own_type_parameter_name(&mut self, parameter: TypeId) -> String {
         // A type parameter bound around this place already (two contextual
         // generic closures, one inside the other, share their contextual
         // signature's, `assignContextualParameterTypes`, I-231) is named
