@@ -349,21 +349,6 @@ fn a_fresh_type_past_the_type_depth_is_its_limit_at_its_annotation() {
 }
 
 #[test]
-fn a_documented_declaration_waits_for_its_doc() {
-    let source = "/** The answer. */\nfunction main(): number {\n  return 42;\n}\n";
-    assert_eq!(
-        refused(source),
-        [not_lowered(
-            source,
-            "function main(): number {\n  return 42;\n}",
-            "a documentation comment"
-        )]
-    );
-    // A line comment is no documentation.
-    lowered("// The answer.\nfunction main(): number {\n  return 42;\n}\n");
-}
-
-#[test]
 fn a_refused_type_declaration_is_the_one_error_of_the_types_that_name_it() {
     // A script's own `type`, `interface` and `enum` lower (INT-016); one
     // the lowering cannot express is refused at its declaration, and a
@@ -697,19 +682,6 @@ fn a_function_type_with_more_than_one_call_signature_is_refused() {
 }
 
 #[test]
-fn a_doc_after_a_byte_order_mark_is_a_doc() {
-    // The pin's trivia holds the mark; the doc after it is the function's.
-    let source = "\u{FEFF}/** The answer. */\nfunction main(): number {\n  return 42;\n}\n";
-    let diagnostics = refused(source);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert!(
-        diagnostics[0].message.contains("a documentation comment"),
-        "{diagnostics:#?}"
-    );
-    lowered("\u{FEFF}function main(): number {\n  return 42;\n}\n");
-}
-
-#[test]
 fn values_of_two_function_types_compare() {
     // The pin checks that the sides are comparable.
     lowered(
@@ -723,26 +695,6 @@ fn an_assignment_of_a_narrower_value_lowers() {
     lowered(
         "function f(p: 1): number {\n  let v = 0;\n  v = p;\n  v = 1;\n  v = (2);\n  v = -3;\n  return v;\n}\n",
     );
-}
-
-#[test]
-fn a_doc_after_a_line_comment_of_any_line_break_is_a_doc() {
-    for line_break in ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}"] {
-        let source =
-            format!("// c{line_break}/** d */\nfunction main(): number {{\n  return 1;\n}}\n");
-        let diagnostics = refused(&source);
-        assert!(
-            diagnostics[0].message.contains("a documentation comment"),
-            "{line_break:?}: {diagnostics:#?}"
-        );
-    }
-}
-
-#[test]
-fn a_block_comment_mentioning_a_doc_is_no_doc() {
-    lowered("// see /** here\nfunction main(): number {\n  return 1;\n}\n");
-    lowered("/* not /** a doc */\n/**/\nfunction main(): number {\n  return 1;\n}\n");
-    refused("/* a */ /** the doc */\nfunction main(): number {\n  return 1;\n}\n");
 }
 
 #[test]
@@ -823,11 +775,8 @@ const GUARDS: [(&str, &str, &str); 60] = [
         "",
         "",
     ),
-    (
-        "/** The count. */\nconst x = 1;\n",
-        "const x = 1;",
-        "a documentation comment",
-    ),
+    // A doc lowers with it (INT-118, `tests/lowering_docs.rs`).
+    ("/** The count. */\nconst x = 1;\n", "", ""),
     (
         "function f(n: number): number {\n  return n ** 2 >> 1 >>> 0 << 1 ^ 1 | 0 & 3;\n}\n",
         "",
@@ -1297,21 +1246,6 @@ fn a_refusal_in_one_branch_hides_none_in_another() {
 }
 
 #[test]
-fn a_doc_after_a_hashbang_is_a_doc() {
-    for source in [
-        "#!/usr/bin/env node\n/** The count. */\nconst x = 1;\n",
-        "#!/x\n/** f */\nfunction f(): number {\n  return 1;\n}\n",
-    ] {
-        let diagnostics = refused(source);
-        assert!(
-            diagnostics.len() == 1 && diagnostics[0].message.contains("a documentation comment"),
-            "{source:?}: {diagnostics:#?}"
-        );
-    }
-    lowered("#!/usr/bin/env node\n// A line.\nconst x = 1;\n");
-}
-
-#[test]
 fn a_negative_zero_literal_type_is_zeros() {
     // The contract's literal types compare by bits: `-0`'s type is `0`'s
     // (the pin's), so the two have one runtime test.
@@ -1325,13 +1259,4 @@ fn a_negative_zero_literal_type_is_zeros() {
         })
         .collect();
     assert_eq!(types, [0, 0]);
-}
-
-#[test]
-fn a_documented_local_waits_for_its_doc() {
-    let source = "function main(): number {\n  /** the doc */\n  let x = 1;\n  return x;\n}\n";
-    assert_eq!(
-        refused(source),
-        [not_lowered(source, "let x = 1;", "a documentation comment")]
-    );
 }

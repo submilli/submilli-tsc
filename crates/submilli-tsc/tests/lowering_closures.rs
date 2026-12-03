@@ -1263,10 +1263,11 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
             "function main(): number { function f(): number { return 1; } f.extra = 2; return f(); }",
             vec![not_lowered("a function with properties")],
         ),
-        // A documentation comment of a nested function.
+        // A documentation comment of a nested function lowers (INT-118),
+        // with no doc, as upstream's front end writes it (`lowering_docs`).
         (
             "function main(): number {\n  /** Adds one. */\n  function inc(x: number): number { return x + 1; }\n  return inc(1);\n}",
-            vec![not_lowered("a documentation comment")],
+            vec![],
         ),
         // Overloads: each signature, as at the top level, and the
         // implementation no second error.
@@ -1397,9 +1398,10 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
     // Each form of a header the walk refuses, in such a closure.
     for (closure, construct) in [
         ("async (x) => x", "an `AsyncKeyword`"),
+        // (A documentation comment lowers since INT-118.)
         (
-            "(x) => {\n  /** Doc. */\n  function d(): number { return 1; }\n  return x;\n}",
-            "a documentation comment",
+            "(x) => {\n  /** Doc. */\n  function d(this: void): number { return 1; }\n  return x;\n}",
+            "a `this` parameter",
         ),
         (
             "(x) => { function o(a: number): number; function o(a: number): number { return a; } return x; }",
@@ -1531,9 +1533,11 @@ fn a_variable_read_ahead_whose_declaration_the_lowering_refuses_is_one_error() {
             "function main(): number { const g = (): number => v; var v = 1; return g(); }",
             not_lowered("a `VariableStatement`"),
         ),
+        // (A documentation comment lowers since INT-118: its name is
+        // declared with its doc, `lowering_docs`.)
         (
-            "function main(): number {\n  const g = (): number => d;\n  /** One. */\n  const d = 1;\n  return g();\n}",
-            not_lowered("a documentation comment"),
+            "function main(): number {\n  const g = (): number => d;\n  /** One. */\n  const d = (1 as number) == 1 ? 1 : 0;\n  return g();\n}",
+            not_lowered("the operator `==`"),
         ),
         (
             "function main(): number { const g = (): number => (typeof s === \"symbol\" ? 1 : 0); const s: symbol = Symbol(); return g(); }",
@@ -2369,8 +2373,7 @@ fn the_nodes_the_lowering_makes_for_closures_are_at_their_source() {
 fn the_search_of_a_covered_functions_header_reports_what_the_walk_would_first() {
     // The parameter's type has the pin's error, which covers `f`; each
     // function in its body is searched as the walk refuses it: the first
-    // refusal of its header, and none for a function expression's
-    // documentation comment.
+    // refusal of its header, and none for a documentation comment.
     for (body, expected) in [
         (
             "const k = [/** e */ function (): number { return 2; }];",
@@ -2390,10 +2393,8 @@ fn the_search_of_a_covered_functions_header_reports_what_the_walk_would_first() 
             "function g(b?: number): void; function g(): void {}",
             vec![not_lowered("a `FunctionDeclaration`")],
         ),
-        (
-            "/** d */ function g(b?: number): void {}",
-            vec![not_lowered("a documentation comment")],
-        ),
+        // (A documentation comment lowers since INT-118.)
+        ("/** d */ function g(b?: number): void {}", vec![]),
     ] {
         let source = format!(
             "function main(): number {{ function f(a: {{ s: keyof Missing }}): number {{ {body} return 1; }} return 0; }}"

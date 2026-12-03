@@ -405,11 +405,16 @@ fn what_repeated_interfaces_cannot_merge_into_is_refused() {
     // A later part's member of no lowering, at that member.
     let source = "interface Q {\n  a: number;\n}\ninterface Q {\n  get b(): number;\n}\nfunction main(): number {\n  return 1;\n}\n";
     assert_eq!(messages(&refused(source)), [not_lowered("a `GetAccessor`")]);
-    // A later part with a documentation comment (INT-007).
+    // A later part with a documentation comment lowers (INT-118): the
+    // interface's doc is its first part's that has one (`lowering_docs`).
     let source = "interface Q {\n  a: number;\n}\n/** More. */\ninterface Q {\n  b: number;\n}\nfunction main(): number {\n  return 1;\n}\n";
+    let typed_ast = lowered(source);
     assert_eq!(
-        messages(&refused(source)),
-        [not_lowered("a documentation comment")]
+        interface_decl(&typed_ast, "Q")
+            .doc
+            .as_ref()
+            .map(|doc| doc.summary.as_str()),
+        Some("More.")
     );
     // A part may add type parameters, each of a default: the interface's
     // are its part's of the most.

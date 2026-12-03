@@ -2454,7 +2454,6 @@ impl Lowerer<'_, '_> {
     ) -> Step<(TypeSymbol, Option<TypedTypeDecl>)> {
         let ast = self.ast;
         let declaration = script_type.declaration;
-        self.refuse_documented(declaration)?;
         // `const enum` is an enum (O-66); `export` and `declare` are a
         // package's (INT-007) and an ambient declaration's.
         // A class's decorator is refused as one (PRF-001), before its
@@ -2508,7 +2507,6 @@ impl Lowerer<'_, '_> {
         let own_names = parameter_names(script_type.generic_declaration);
         for part in std::iter::once(&declaration).chain(&script_type.parts) {
             if *part != declaration {
-                self.refuse_documented(*part)?;
                 if !(part.modifier_flags(ast) & !allowed).is_empty() {
                     return Err(self.refuse_syntax_kind(*part));
                 }
@@ -2764,7 +2762,7 @@ impl Lowerer<'_, '_> {
                     ty: ty.clone(),
                     readonly,
                     optional,
-                    doc: None,
+                    doc: self.doc_of(member)?,
                 });
                 own.properties.insert(
                     name,
@@ -2913,6 +2911,8 @@ impl Lowerer<'_, '_> {
             },
             ..script_type.stub.clone()
         };
+        let parts =
+            std::iter::once(script_type.declaration).chain(script_type.parts.iter().copied());
         let declaration = TypedTypeDecl::Interface(TypedInterfaceDecl {
             property_names,
             index,
@@ -2921,7 +2921,7 @@ impl Lowerer<'_, '_> {
             generics,
             extends,
             members,
-            doc: None,
+            doc: self.merged_doc(parts)?,
         });
         Ok((entry, declaration))
     }
@@ -3389,9 +3389,17 @@ impl Lowerer<'_, '_> {
         let mut past = None;
         for parameter in member.parameters(ast).iter() {
             let parameter_name = parameter.name(ast);
-            if parameter_name.kind(ast) != SyntaxKind::Identifier {
+            // A pattern names no binding of a signature: the parameter is
+            // its type's, named as a destructured parameter is
+            // (`parameters`), so the engine's rules know it as one.
+            let ident = if super::patterns::is_pattern(ast, parameter_name) {
+                let span = self.span(parameter_name)?;
+                self.temporary(super::patterns::PARAMETER_TEMPORARY, span)
+            } else if parameter_name.kind(ast) == SyntaxKind::Identifier {
+                self.ident(parameter_name)?
+            } else {
                 return Err(self.refuse_syntax_kind(parameter));
-            }
+            };
             let optional =
                 parameter.question_token(ast).is_some() || parameter.initializer(ast).is_some();
             let rest = parameter.dot_dot_dot_token(ast).is_some();
@@ -3413,7 +3421,6 @@ impl Lowerer<'_, '_> {
             // `undefined` the checker adds, as the contract's `optional`
             // says it.
             let ty = if optional { without_undefined(ty) } else { ty };
-            let ident = self.ident(parameter_name)?;
             params.push(Param {
                 name: ident.name.clone(),
                 ty: ty.clone(),
@@ -3478,7 +3485,7 @@ impl Lowerer<'_, '_> {
                 generics,
                 params: typed_params,
                 return_type: ret,
-                doc: None,
+                doc: self.doc_of(member)?,
             },
             // The span is the member's, from its opening parenthesis.
             MemberKey::Call => TypedInterfaceMember::CallSignature {
@@ -3486,7 +3493,7 @@ impl Lowerer<'_, '_> {
                 generics,
                 params: typed_params,
                 return_type: ret,
-                doc: None,
+                doc: self.doc_of(member)?,
             },
             // A defence: a construct signature is refused before (row
             // `construct-signatures`).
@@ -3527,7 +3534,7 @@ impl Lowerer<'_, '_> {
             name: self.declared_ident(script_type),
             generics,
             ty,
-            doc: None,
+            doc: self.doc_of(script_type.declaration)?,
         });
         Ok((entry, declaration))
     }
@@ -3582,8 +3589,9 @@ impl Lowerer<'_, '_> {
             self.check_enum_place(script_type, declaration)?;
         }
         let declaration = script_type.declaration;
-        let member_nodes: Vec<Node> = std::iter::once(declaration)
-            .chain(script_type.parts.iter().copied())
+        let parts = std::iter::once(declaration).chain(script_type.parts.iter().copied());
+        let member_nodes: Vec<Node> = parts
+            .clone()
             .flat_map(|declaration| declaration.members(ast).iter())
             .collect();
         let Form::Enum { values, .. } = &script_type.form else {
@@ -3600,13 +3608,13 @@ impl Lowerer<'_, '_> {
                             span: self.span(node.name(ast))?,
                         },
                         value: *value,
-                        doc: None,
+                        doc: self.doc_of(*node)?,
                     });
                 }
                 TypedTypeDecl::NumberEnum(TypedNumberEnumDecl {
                     name,
                     members,
-                    doc: None,
+                    doc: self.merged_doc(parts)?,
                 })
             }
             EnumValues::Strings(variants) => {
@@ -3618,13 +3626,13 @@ impl Lowerer<'_, '_> {
                             span: self.span(node.name(ast))?,
                         },
                         value: value.clone(),
-                        doc: None,
+                        doc: self.doc_of(*node)?,
                     });
                 }
                 TypedTypeDecl::StringEnum(TypedStringEnumDecl {
                     name,
                     members,
-                    doc: None,
+                    doc: self.merged_doc(parts)?,
                 })
             }
             EnumValues::Mixed => {

@@ -321,6 +321,9 @@ pub(super) struct Lowerer<'l, 'a> {
     printed_types: usize,
     /// The first token's start of each node start asked for.
     token_starts: PositionMemo,
+    /// The first name each first declarator of a `let` or `const`
+    /// statement declares, asked for its doc (`docs`).
+    pub(super) first_bindings: FxHashMap<Node, Option<Node>>,
     /// How many constructs were refused without an error of their own, as
     /// ones whose root is the error of a declaration of the script (less
     /// those of a declaration built again that then stood,
@@ -802,9 +805,9 @@ impl Lowerer<'_, '_> {
     }
 
     /// What in the function `declaration`, left out as covered, the walk
-    /// would refuse for its syntax: its header, a documentation comment,
-    /// each parameter that is not a name and a type, and its body's
-    /// statements, searched with no walk (its parameters bind nothing).
+    /// would refuse for its syntax: its header, each parameter that is not
+    /// a name and a type, and its body's statements, searched with no walk
+    /// (its parameters bind nothing).
     fn report_in_left_out_function(&mut self, declaration: Node) -> Result<(), CompilerFailure> {
         let ast = self.ast;
         let searched = self.report_in_header(declaration);
@@ -853,9 +856,6 @@ impl Lowerer<'_, '_> {
         }
         if !self.only_exported(declaration) {
             return self.report_once(declaration, |lowerer| lowerer.refuse_modifiers(declaration));
-        }
-        if self.is_documented(declaration)? {
-            return self.report_unlowered(declaration, "a documentation comment");
         }
         for parameter in declaration.parameters(ast).iter() {
             self.report_unlowered_parameter(parameter)?;
@@ -981,6 +981,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             unsupplied_names: FxHashMap::default(),
             printed_types: 0,
             token_starts: PositionMemo::default(),
+            first_bindings: FxHashMap::default(),
             rooted_elsewhere: 0,
             synthesized: Vec::new(),
             synthesized_by_type: FxHashMap::default(),
@@ -1111,10 +1112,6 @@ impl Lowerer<'_, '_> {
                 self.refused.insert(symbol);
                 continue;
             };
-            if self.is_documented(statement)? {
-                self.refused.insert(symbol);
-                continue;
-            }
             let type_parameters = statement.type_parameters(ast);
             let tuple_rest = params
                 .last()
@@ -1187,13 +1184,13 @@ impl Lowerer<'_, '_> {
 
     /// Whether the signature of the top-level function `declaration` has no
     /// lowering for parts rooted at a refused alias alone: of a header of
-    /// the subset, with no documentation comment, each of its parameters'
-    /// and its result's types lowered or so rooted, and one so rooted
+    /// the subset, each of its parameters' and its result's types lowered
+    /// or so rooted, and one so rooted
     /// (`lower_function` refuses it at that part, with no error of its
     /// own), its type parameters' bounds too; of no predicate.
     fn is_rooted_function(&mut self, declaration: Node) -> Step<bool> {
         let ast = self.ast;
-        if !self.header_is_lowerable(declaration) || self.is_documented(declaration)? {
+        if !self.header_is_lowerable(declaration) {
             return Ok(false);
         }
         let mut parts = Vec::new();
@@ -1508,7 +1505,6 @@ impl Lowerer<'_, '_> {
         if !self.only_exported(declaration) {
             return Err(self.refuse_modifiers(declaration));
         }
-        self.refuse_documented(declaration)?;
         match self.refused_function_types.get(&symbol).copied() {
             // A function with properties (O-84, `refused`).
             Some(OwnType::Outside(own)) if self.has_function_properties(own) => {
@@ -1555,7 +1551,7 @@ impl Lowerer<'_, '_> {
             return_type,
             type_predicate,
             body,
-            doc: None,
+            doc: self.doc_of(declaration)?,
             span: self.span(declaration)?,
         })
     }
@@ -1654,7 +1650,6 @@ impl Lowerer<'_, '_> {
         if !self.only_exported(statement) {
             return Err(self.refuse_modifiers(statement));
         }
-        self.refuse_documented(statement)?;
         // All or nothing: the statement's globals reach the tree once every
         // declarator is lowered, so a refused or covered one leaves its
         // statement a placeholder alone (INT-026). A declarator reads the
@@ -1754,12 +1749,16 @@ impl Lowerer<'_, '_> {
         {
             return Err(self.redeclared(name_node, first));
         }
+        let doc = match symbol {
+            Some((_, name_node)) => self.binding_doc(name_node.parent(self.ast))?,
+            None => None,
+        };
         let global = TypedGlobal {
             name: name.clone(),
             mangled_name: mangled.clone(),
             ty: ty.clone(),
             kind,
-            doc: None,
+            doc,
             span,
         };
         let assignment = self.push_stmt(
@@ -3945,57 +3944,6 @@ impl Lowerer<'_, '_> {
         self.type_texts.insert(t, Rc::from(text.as_str()));
         text
     }
-
-    /// Stops at a declaration with a documentation comment (`/** … */`,
-    /// not `/**/`) among the comments before it: the contract carries it as
-    /// the declaration's `doc`, which the lowering does not fill yet
-    /// (INT-007, D-446). A `/**` inside another comment is none.
-    pub(super) fn refuse_documented(&mut self, declaration: Node) -> Step<()> {
-        if self.is_documented(declaration)? {
-            return Err(self.refuse_syntax(declaration, "a documentation comment"));
-        }
-        Ok(())
-    }
-
-    /// Whether a documentation comment is among the comments before
-    /// `declaration` ([`refuse_documented`](Self::refuse_documented)).
-    pub(super) fn is_documented(&self, declaration: Node) -> Result<bool, CompilerFailure> {
-        let ast = self.ast;
-        let text = FileLike::Source(self.root).text(ast);
-        let pos = declaration.pos(ast);
-        let leading = usize::try_from(pos)
-            .ok()
-            .zip(usize::try_from(self.token_start(declaration)).ok())
-            .and_then(|(pos, start)| text.get(pos..start))
-            // The pin's scanner skips a hashbang at the start as trivia.
-            .map(|trivia| {
-                if pos == 0 {
-                    skip_hashbang(trivia)
-                } else {
-                    trivia
-                }
-            });
-        match leading {
-            Some(trivia) => Ok(has_doc_comment(trivia)),
-            None => Err(CompilerFailure::Internal {
-                stage: CompilerStage::Infer,
-                span: None,
-                message: "lowering: a declaration's leading trivia is outside its file's text"
-                    .to_string(),
-            }),
-        }
-    }
-}
-
-/// `trivia`, the start of a file, past a hashbang line (`#!…`) when it has
-/// one (the pin reads one only at the very start).
-fn skip_hashbang(trivia: &str) -> &str {
-    match trivia.strip_prefix("#!") {
-        Some(line) => line
-            .find(['\n', '\r', '\u{2028}', '\u{2029}'])
-            .map_or("", |end| line.get(end..).unwrap_or("")),
-        None => trivia,
-    }
 }
 
 /// Where the return type of the function `declaration` is located: its
@@ -4020,30 +3968,6 @@ fn import_bindings(ast: &Ast, statement: Node) -> Vec<Node> {
         None => {}
     }
     bindings
-}
-
-/// Whether the trivia `trivia` (whitespace and comments) holds a
-/// documentation comment.
-fn has_doc_comment(trivia: &str) -> bool {
-    let mut rest = trivia;
-    loop {
-        // The pin's whitespace, which holds the byte-order mark.
-        rest = rest.trim_start_matches(is_white_space_like);
-        if let Some(after) = rest.strip_prefix("//") {
-            rest = after
-                .find(['\n', '\r', '\u{2028}', '\u{2029}'])
-                .map_or("", |end| after.get(end..).unwrap_or(""));
-        } else if let Some(after) = rest.strip_prefix("/*") {
-            if after.starts_with('*') && !after.starts_with("*/") {
-                return true;
-            }
-            rest = after
-                .find("*/")
-                .map_or("", |end| after.get(end.saturating_add(2)..).unwrap_or(""));
-        } else {
-            return false;
-        }
-    }
 }
 
 /// The key of a side table of the tree keyed by `span` (the contract's

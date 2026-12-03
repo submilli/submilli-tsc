@@ -329,8 +329,8 @@ impl Lowerer<'_, '_> {
                 // result: where a later getter's is covered or rooted, the
                 // setter is that getter's, as a later half is an earlier
                 // stopped one's; its refusal, of its parameter alone, is
-                // taken back (I-546). (One elsewhere, of a documentation
-                // comment or a decorator, is the fixed program's too.)
+                // taken back (I-546). (One elsewhere, of a decorator, is
+                // the fixed program's too.)
                 if matches!(stop, Stop::Refused)
                     && !self.is_rooted_since(mark)
                     && let Some(named) = &named
@@ -525,7 +525,6 @@ impl Lowerer<'_, '_> {
             return Ok(());
         }
         self.refuse_decorators(member)?;
-        self.refuse_documented(member)?;
         let class = script_type.name();
         let flags = member.modifier_flags(ast);
         let is_static = flags.intersects(ModifierFlags::STATIC);
@@ -1400,7 +1399,8 @@ impl Lowerer<'_, '_> {
             self.enter(member)?;
             let value = self.push_expr(TypedExprKind::Undefined, span, Type::Undefined);
             self.leave();
-            self.define_static_field(member, (class, name, &field), sig, value?)?;
+            let doc = self.doc_of(member)?;
+            self.define_static_field(member, (class, name, &field), (sig, doc), value?)?;
         }
         // A static method a write names: a static field that holds its
         // function from where the class is defined, before any initializer
@@ -1441,7 +1441,8 @@ impl Lowerer<'_, '_> {
                 without_undefined(sig.ty.clone()),
             );
             self.leave();
-            self.define_static_field(member, (class, name, &field), sig, value?)?;
+            // (The method's doc is its function's.)
+            self.define_static_field(member, (class, name, &field), (sig, None), value?)?;
         }
         for member in statement.members(ast).iter() {
             // A static block, among the initializers in the order of the
@@ -1470,7 +1471,8 @@ impl Lowerer<'_, '_> {
             self.enter(member)?;
             let value = self.lower_member_initializer(initializer);
             self.leave();
-            self.define_static_field(member, (class, name, &field), sig, value?)?;
+            let doc = self.doc_of(member)?;
+            self.define_static_field(member, (class, name, &field), (sig, doc), value?)?;
         }
         Ok(())
     }
@@ -1483,7 +1485,7 @@ impl Lowerer<'_, '_> {
         &mut self,
         member: Node,
         (class, name, field): (&MangledName, &str, &str),
-        sig: &FieldSig,
+        (sig, doc): (&FieldSig, Option<submilli_front_end::DocComment>),
         value: submilli_front_end::ExprId,
     ) -> Step<()> {
         let ast = self.ast;
@@ -1516,7 +1518,7 @@ impl Lowerer<'_, '_> {
                 mangled_name: mangled,
                 ty,
                 kind: submilli_front_end::typed_ast::GlobalKind::Const,
-                doc: None,
+                doc,
                 span,
             });
         self.typed_ast.top_level_statements.push(assignment);
@@ -2510,7 +2512,7 @@ impl Lowerer<'_, '_> {
             extends: extends.clone(),
             implements: implements.clone(),
             mangled_name: entry.mangled_name.clone(),
-            doc: None,
+            doc: self.doc_of(declaration)?,
         })
     }
 
@@ -2578,7 +2580,7 @@ impl Lowerer<'_, '_> {
                     over_prototype: sig.over_prototype,
                     abstract_property: sig.abstract_property,
                     narrowing_check: None,
-                    doc: None,
+                    doc: self.doc_of(member)?,
                 });
             }
             SyntaxKind::Constructor => {
@@ -2612,7 +2614,7 @@ impl Lowerer<'_, '_> {
                     });
                 }
                 lowered.constructor = Some(TypedClassConstructor {
-                    doc: None,
+                    doc: self.doc_of(member)?.map(Box::new),
                     span: self.span(member)?,
                     params,
                     body,
@@ -2642,7 +2644,7 @@ impl Lowerer<'_, '_> {
                     over_prototype: sig.over_prototype,
                     abstract_property: sig.abstract_property,
                     narrowing_check: None,
-                    doc: None,
+                    doc: self.doc_of(member)?,
                 });
             }
             SyntaxKind::MethodDeclaration if is_static => {
@@ -2657,7 +2659,10 @@ impl Lowerer<'_, '_> {
                     )));
                 }
                 let mangled = self.static_method_function(script_type.entry(), &name.name);
-                let function = self.lower_static_function(script_type, member, mangled)?;
+                let function = TypedFunction {
+                    doc: self.doc_of(member)?,
+                    ..self.lower_static_function(script_type, member, mangled)?
+                };
                 self.typed_ast.functions.push(function);
             }
             SyntaxKind::MethodDeclaration => {
@@ -2679,7 +2684,7 @@ impl Lowerer<'_, '_> {
                     return_type,
                     body,
                     visibility,
-                    doc: None,
+                    doc: self.doc_of(member)?,
                 });
             }
             // A static accessor's half: a function of the tree, listed with
@@ -2928,8 +2933,25 @@ impl Lowerer<'_, '_> {
                     return Err(lowerer.refuse_kind(member));
                 };
                 let message = format!("{class}.prototype.{name} is not a function");
-                let body = lowerer.throw_type_error(member, message)?;
-                return Ok((params, return_type, body));
+                // A defaulted or a pattern's parameter is initialized
+                // first, as every function's is (the validator's
+                // prologue): no call runs it, as no instance reaches an
+                // abstract method (D-423; it was an internal failure,
+                // INT-118's review).
+                lowerer.enter(member)?;
+                let body = lowerer
+                    .lower_parameter_prologue(&headers)
+                    .and_then(|prologue| {
+                        if prologue.is_empty() {
+                            return lowerer.throw_type_error(member, message);
+                        }
+                        let thrown = lowerer.below(member, 1, |lowerer| {
+                            lowerer.throw_type_error(member, message)
+                        })?;
+                        lowerer.wrap_in_prologue(prologue, thrown, member)
+                    });
+                lowerer.leave();
+                return Ok((params, return_type, body?));
             }
             let mark = lowerer.kept_mark();
             let lowered = match lowerer.lower_function_body(&headers, body) {

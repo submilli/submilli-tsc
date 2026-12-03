@@ -816,31 +816,29 @@ fn a_number_literal_type_of_an_enum_member_is_the_member() {
 // ---------------------------------------------------------------------
 
 #[test]
-fn a_declaration_with_a_modifier_or_a_doc_comment_is_refused() {
+fn a_declaration_with_a_modifier_or_a_doc_comment_lowers() {
     // `export` at the top level is a script's module form (INT-025,
     // `lowering_modules`); in a block it is the pin's error (TS1184).
     lowered("export interface I {\n  a: number;\n}\n");
     lowered("export type A = number;\n");
-    // A documentation comment is INT-007's (D-446).
-    for (source, needle, construct) in [
-        (
-            "/** An id. */\ntype A = number;\n",
-            "type A = number;",
-            "a documentation comment",
-        ),
-        (
-            "/** An id. */\nexport interface I {\n  a: number;\n}\n",
-            "export interface I {\n  a: number;\n}",
-            "a documentation comment",
-        ),
-    ] {
-        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-        let [diagnostic] = diagnostics.as_slice() else {
-            panic!("{source}\n{diagnostics:#?}");
-        };
-        assert_eq!(diagnostic.message, not_lowered(construct), "{source}");
-        assert_eq!(text_at(source, diagnostic.span), needle, "{source}");
-    }
+    // A documentation comment is the declaration's `doc` (INT-118,
+    // `lowering_docs`).
+    let typed_ast = lowered("/** An id. */\ntype A = number;\n");
+    let [TypedTypeDecl::Alias(alias)] = typed_ast.types.as_slice() else {
+        panic!("{:#?}", typed_ast.types);
+    };
+    assert_eq!(
+        alias.doc.as_ref().map(|doc| doc.summary.as_str()),
+        Some("An id.")
+    );
+    let typed_ast = lowered("/** An id. */\nexport interface I {\n  a: number;\n}\n");
+    let [TypedTypeDecl::Interface(interface)] = typed_ast.types.as_slice() else {
+        panic!("{:#?}", typed_ast.types);
+    };
+    assert_eq!(
+        interface.doc.as_ref().map(|doc| doc.summary.as_str()),
+        Some("An id.")
+    );
     // A `const enum` is an enum (O-66).
     let typed_ast = lowered("const enum E {\n  A = 2,\n}\nfunction f(e: E): void {}\n");
     assert!(matches!(
@@ -870,14 +868,61 @@ fn an_interface_member_outside_the_contract_is_refused_at_it() {
         ),
         // (A `this` parameter is O-60's refusal, with its repair note:
         // INT-039, `tests/lowering_methods.rs`. A predicate of `this` is
-        // none the entry writes, D-357: `tests/lowering_generic_calls.rs`.)
-        (
-            "interface I {\n  m({ a }: { a: number }): void;\n}\nfunction f(x: I): void {}\n",
-            "a `Parameter`",
-        ),
+        // none the entry writes, D-357: `tests/lowering_generic_calls.rs`.
+        // A pattern's parameter lowers since INT-118:
+        // `an_interfaces_destructured_parameter_is_named_as_a_functions`.)
     ] {
         assert_eq!(refused(source), [not_lowered(construct)], "{source}");
     }
+}
+
+#[test]
+fn an_interfaces_destructured_parameter_is_named_as_a_functions() {
+    // A pattern binds nothing in a signature: the parameter is of its
+    // type, named `#pattern_p_<n>` as a function's destructured parameter
+    // is, the name upstream's front end gives one, by which the engine's
+    // `doc_consistency` knows it (INT-118).
+    let source = "interface I {\n  m({ a }: { a: number }, [b]: number[]): number;\n  ({ c }: { c: string }): void;\n}\nfunction f({ d }: { d: number }): number {\n  return d;\n}\nfunction g(x: I): number {\n  x({ c: \"c\" });\n  return x.m({ a: 1 }, [2]) + f({ d: 3 });\n}\n";
+    let typed_ast = lowered(source);
+    let interface = interface_declaration(&typed_ast, "I");
+    let params: Vec<Vec<(String, Type)>> = interface
+        .members
+        .iter()
+        .map(|member| match member {
+            TypedInterfaceMember::Method { params, .. }
+            | TypedInterfaceMember::CallSignature { params, .. } => params
+                .iter()
+                .map(|param| (param.name.name.clone(), param.ty.clone()))
+                .collect(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let object = |name: &str, ty: Type| Type::Object {
+        fields: [(name.to_string(), ObjectField::required(ty))].into(),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    assert_eq!(params.len(), 2);
+    assert_eq!(params[0].len(), 2);
+    assert_eq!(params[0][0].1, object("a", Type::Number));
+    assert_eq!(params[0][1].1, Type::Array(Box::new(Type::Number)));
+    assert_eq!(params[1][0].1, object("c", Type::String));
+    for name in params.iter().flatten().map(|(name, _)| name) {
+        assert!(name.starts_with("#pattern_p_"), "{name}");
+    }
+    let names: BTreeSet<&str> = params
+        .iter()
+        .flatten()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(names.len(), 3);
+    // A function's destructured parameter has the same form of name.
+    let function = typed_ast
+        .functions
+        .iter()
+        .find(|function| function.name.name == "f")
+        .unwrap();
+    assert!(function.params[0].name.name.starts_with("#pattern_p_"));
 }
 
 #[test]
@@ -2090,12 +2135,12 @@ fn a_bound_that_names_another_unnamed_parameter_is_written_at_its_bound() {
 #[test]
 fn a_refused_alias_of_another_type_leaves_that_types_uses_their_own() {
     // `C`'s declared type is `number`, which is not `C`'s: `g`'s own
-    // error stands beside `C`'s.
-    let source = "/** A count. */\ntype C = number;\nfunction g(x: number): number {\n  const s: symbol | null = null;\n  return x;\n}\nfunction main(): number {\n  return g(1);\n}\n";
+    // error stands beside `C`'s (of its bound).
+    let source = "type C<T extends symbol> = number;\nfunction g(x: number): number {\n  const s: symbol | null = null;\n  return x;\n}\nfunction main(): number {\n  return g(1);\n}\n";
     assert_eq!(
         refused(source),
         [
-            not_lowered("a documentation comment"),
+            not_lowered("the type `symbol`"),
             not_lowered("the type `symbol | null`"),
         ]
     );

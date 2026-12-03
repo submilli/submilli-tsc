@@ -305,9 +305,10 @@ impl Lowerer<'_, '_> {
         // the source name is in scope where the iterated value is
         // evaluated, in the back end, which then reads that binding (a
         // module that does not load).
-        let name = match kind {
-            GuardKind::Head => self.temporary(HEAD_TEMPORARY, span),
-            GuardKind::Clause { .. } => source.clone(),
+        // (A case block's name is declared here, with its doc.)
+        let (name, doc) = match kind {
+            GuardKind::Head => (self.temporary(HEAD_TEMPORARY, span), None),
+            GuardKind::Clause { .. } => (source.clone(), self.binding_doc(declaration)?),
         };
         let value = self.below(declaration, 1, |lowerer| {
             lowerer.push_expr(TypedExprKind::Undefined, span, Type::Undefined)
@@ -318,7 +319,7 @@ impl Lowerer<'_, '_> {
                 ty: slot.clone(),
                 value,
                 boxed: false,
-                doc: None,
+                doc,
             },
             span,
         )?);

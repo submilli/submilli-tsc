@@ -104,6 +104,7 @@ mod declarations;
 mod declared;
 mod deletes;
 mod dispatch;
+mod docs;
 mod elements;
 mod exceptions;
 mod exports;

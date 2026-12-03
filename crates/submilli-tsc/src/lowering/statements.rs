@@ -254,8 +254,6 @@ impl Lowerer<'_, '_> {
         if !statement.modifiers(ast).nodes(ast).is_empty() {
             return Err(self.refuse_syntax_kind(statement));
         }
-        // The contract carries a local's documentation comment as its `doc`.
-        self.refuse_documented(statement)?;
         let declarations = list.declarations(ast).nodes(ast);
         let mut lowered = Vec::with_capacity(declarations.len());
         for declaration in declarations.iter() {
@@ -319,19 +317,20 @@ impl Lowerer<'_, '_> {
     pub(super) fn lower_local(&mut self, kind: GlobalKind, declaration: Node) -> Step<StmtId> {
         let (name, symbol, ty, value) = self.lower_declarator(declaration)?;
         let span = self.span(declaration)?;
+        let doc = self.binding_doc(declaration)?;
         let local = match kind {
             GlobalKind::Let => TypedStmtKind::Let {
                 name,
                 ty: ty.clone(),
                 value,
                 boxed: false,
-                doc: None,
+                doc,
             },
             GlobalKind::Const => TypedStmtKind::Const {
                 name,
                 ty: ty.clone(),
                 value,
-                doc: None,
+                doc,
             },
         };
         let local = self.push_stmt(local, span)?;
@@ -692,9 +691,8 @@ impl Lowerer<'_, '_> {
 
     /// [`report_unlowered_in`](Self::report_unlowered_in) of a `let` or
     /// `const` statement: what `lower_locals`, `lower_globals` and
-    /// `lower_declarator` refuse for its syntax (`var`, a modifier, a
-    /// documentation comment), and the initializers' and the patterns'
-    /// searches.
+    /// `lower_declarator` refuse for its syntax (`var`, a modifier), and
+    /// the initializers' and the patterns' searches.
     fn report_unlowered_in_variables(&mut self, statement: Node) -> Step<()> {
         let ast = self.ast;
         let list = statement.declaration_list(ast);
@@ -706,9 +704,6 @@ impl Lowerer<'_, '_> {
         }
         if kind.is_none() {
             return self.report_unlowered(statement, &super::kind_phrase(statement.kind(ast)));
-        }
-        if self.is_documented(statement)? {
-            return self.report_unlowered(statement, "a documentation comment");
         }
         self.report_unlowered_in_list(list)
     }

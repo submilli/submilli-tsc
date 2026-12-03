@@ -434,9 +434,6 @@ impl Lowerer<'_, '_> {
         if node.body(ast).is_nil() || (is_declaration && node.name(ast).is_nil()) {
             return Err(self.refuse_syntax_kind(node));
         }
-        if is_declaration {
-            self.refuse_documented(node)?;
-        }
         let signature = self.checker.get_signature_from_declaration(node);
         let parameters: Vec<TypeId> = self
             .checker
@@ -833,7 +830,7 @@ impl Lowerer<'_, '_> {
                     }
                 }
                 SyntaxKind::VariableStatement => {
-                    let lowerable = self.variables_are_lowerable(node)?;
+                    let lowerable = self.variables_are_lowerable(node);
                     self.note_variables(node, closures, lowerable, place);
                 }
                 // A `let`, `const` or `var` that is a statement's body is
@@ -1029,13 +1026,10 @@ impl Lowerer<'_, '_> {
 
     /// Whether the `let` or `const` statement `statement` is one
     /// `lower_locals` and `lower_globals` take by its syntax: no `var` or
-    /// `using`, no documentation comment. (A modifier is `export`, whose
-    /// reads name the export's symbol, or the pin's or the profile's
-    /// error.)
-    fn variables_are_lowerable(&self, statement: Node) -> Result<bool, CompilerFailure> {
-        let ast = self.ast;
-        Ok(binding_kind(ast, statement.declaration_list(ast)).is_some()
-            && !self.is_documented(statement)?)
+    /// `using`. (A modifier is `export`, whose reads name the export's
+    /// symbol, or the pin's or the profile's error.)
+    fn variables_are_lowerable(&self, statement: Node) -> bool {
+        binding_kind(self.ast, statement.declaration_list(self.ast)).is_some()
     }
 
     /// The binding of the variable `symbol`, used at `node` before its
@@ -1308,19 +1302,20 @@ impl Lowerer<'_, '_> {
             self.leave();
             let (value, _) = value?;
             let name = self.ident(name)?;
+            let doc = self.binding_doc(declaration)?;
             let local = match kind {
                 GlobalKind::Let => TypedStmtKind::Let {
                     name,
                     ty,
                     value,
                     boxed: false,
-                    doc: None,
+                    doc,
                 },
                 GlobalKind::Const => TypedStmtKind::Const {
                     name,
                     ty,
                     value,
-                    doc: None,
+                    doc,
                 },
             };
             declared.push(self.push_stmt(local, span)?);
@@ -1370,12 +1365,13 @@ impl Lowerer<'_, '_> {
                     .rebindable_globals
                     .insert(mangled.clone(), name.name.clone());
             }
+            let doc = self.binding_doc(declaration)?;
             self.typed_ast.globals.push(TypedGlobal {
                 name: name.clone(),
                 mangled_name: mangled.clone(),
                 ty: ty.clone(),
                 kind,
-                doc: None,
+                doc,
                 span,
             });
             let assignment = self.push_stmt(
@@ -1478,9 +1474,6 @@ impl Lowerer<'_, '_> {
         // (A defence, the name: as in `closure_header`.)
         if node.body(ast).is_nil() || (is_declaration && node.name(ast).is_nil()) {
             return self.report_unlowered(node, &super::kind_phrase(node.kind(ast)));
-        }
-        if is_declaration && self.is_documented(node)? {
-            return self.report_unlowered(node, "a documentation comment");
         }
         for parameter in node.parameters(ast).iter() {
             self.report_unlowered_parameter(parameter)?;

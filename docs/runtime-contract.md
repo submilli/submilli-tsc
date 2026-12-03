@@ -1001,7 +1001,12 @@ NamespaceSymbol { name, mangled_prefix, declaration_span, values, types, namespa
 
 `DocComment { span, summary, params, returns, capabilities: Vec<DocCapability>,
 throws, deprecated, examples, unknown_tags }` (`doc_comment.rs:14-24`) rides on
-every symbol. `@capability` tags drive capability schemas and rules.
+every symbol. `@capability` tags drive capability schemas and rules. A
+script's tree carries the doc of each declaration and member upstream's
+parser attaches one to, read by the contract's `parse_doc_comment` (INT-118,
+D-664, `lowering/docs.rs`); a package's symbols' docs are INT-007's, and with
+them the signatures the tree copies from a class's symbol
+(`TypedClassDecl::static_fields`), which upstream's front end fills too.
 
 Serialization notes:
 
@@ -1952,7 +1957,7 @@ byte-identical.
     did not parse. Commit: 48b04dc8 "Fix main, async and for await cascades;
     name re-exports in docs (#287)".
     This compiler (INT-026, D-235) sets it for a `main` its lowering
-    leaves out with the error reported (a documentation comment, a
+    leaves out with the error reported (a `this` parameter, a
     signature outside the subset): its front end builds the tree from the
     parse in one step, and the field's one reader, `main_required`, reads
     it as upstream's parser means it, "a `main` was declared, is not in

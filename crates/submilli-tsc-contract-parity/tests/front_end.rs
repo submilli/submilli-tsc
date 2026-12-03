@@ -177,12 +177,35 @@ fn a_main_the_lowering_leaves_out_is_no_missing_main() {
     // A `main` the lowering refuses is reported once, by us: the tree's
     // `unparsed_main` says its error is reported, so the engine's rule of
     // a missing `main` adds none (one root).
-    let source = "/** The entry point. */\nfunction main(): number {\n  return 1;\n}\n";
+    let source = "function main(this: void): number {\n  return 1;\n}\n";
     let failed = compile(source).unwrap_err();
     assert_eq!(failed.fatal, None);
     assert_eq!(
         messages(&failed.diagnostics),
-        ["this compiler cannot lower a documentation comment to the runtime's typed AST yet"]
+        ["this compiler cannot lower a `this` parameter to the runtime's typed AST yet"]
+    );
+}
+
+#[test]
+fn the_engines_doc_rules_read_our_docs() {
+    // INT-118: our tree carries each declaration's doc, and the engine's
+    // `doc_consistency` (D-125) checks it as on its own front end's tree:
+    // its warnings, where the doc and the signature disagree.
+    let source = "/**\n * Adds.\n * @param y A value.\n * @parm x A typo.\n */\nfunction add(x: number): number {\n  return x;\n}\nclass C {\n  /** Runs. */\n  run(n: number): void {}\n  /**\n   * Makes one.\n   * @returns Nothing.\n   */\n  constructor() {}\n}\ninterface I {\n  /** @param z None. */\n  p: number;\n}\n/** Doubles. */\nconst twice = (n: number): number => n * 2;\nfunction main(): number {\n  const i: I = { p: 1 };\n  new C().run(1);\n  return add(1) + twice(i.p);\n}\n";
+    let compiled = compile(source).unwrap();
+    assert_eq!(
+        messages(&compiled.warnings),
+        [
+            "`@param y` does not match any parameter of this function",
+            "parameter `x` is undocumented (missing `@param x`)",
+            "missing `@returns` on a non-`void`-returning function",
+            "unknown JSDoc tag `@parm`",
+            "`@param z` on a property — properties have no parameters",
+            "method parameter `n` is undocumented (missing `@param n`)",
+            "`@returns` on a `void`-returning function",
+            "parameter `n` is undocumented (missing `@param n`)",
+            "missing `@returns` on a non-`void`-returning function",
+        ]
     );
 }
 

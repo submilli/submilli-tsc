@@ -422,15 +422,17 @@ fn a_rooted_callee_or_receiver_hides_no_argument() {
 #[test]
 fn a_function_refused_for_a_part_of_its_own_hides_its_calls_arguments() {
     // Its refusal stays once the alias is fixed (a parameter of `symbol`, a
-    // documentation comment): its calls are its error's, as in the fixed
-    // program, which walks none of their arguments either.
+    // `this` parameter): its calls are its error's, as in the fixed
+    // program, which walks none of their arguments either. (A
+    // documentation comment lowers since INT-118: its entry left the
+    // table.)
     for body in [
         format!(
             "function k(a: S, b: symbol, g: () => number): number {{ return 1; }}\nk({CAST}, {SYM}, {});",
             closure()
         ),
         format!(
-            "/** doc */\nfunction k(a: S, g: () => number): number {{ return 1; }}\nk({CAST}, {});",
+            "function k(this: void, a: S, g: () => number): number {{ return 1; }}\nk({CAST}, {});",
             closure()
         ),
     ] {

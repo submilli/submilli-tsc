@@ -86,6 +86,13 @@ use crate::prelude::{
 /// value, a held read.
 pub(super) const PATTERN_TEMPORARY: &str = "pattern";
 
+/// The role of a destructured parameter's name, `#pattern_p_<n>`, a
+/// pattern's temporary ([`is_pattern_temporary`]) of the name upstream's
+/// front end gives it (`lower_patterns.rs`, `PATTERN_PARAM`), by which the
+/// engine's rules tell a destructured parameter (`is_pattern_param`: the
+/// position of its `@param` documents it, `doc_consistency`, INT-118).
+pub(super) const PARAMETER_TEMPORARY: &str = "pattern_p";
+
 /// Where a pattern's names and temporaries are declared.
 pub(super) enum Declared<'d> {
     /// Locals of the current scope, each a statement of `statements`; the
@@ -1515,19 +1522,23 @@ impl Lowerer<'_, '_> {
                 } else {
                     GlobalKind::Const
                 };
+                let doc = match symbol {
+                    Some((_, node)) => self.binding_doc(node.parent(self.ast))?,
+                    None => None,
+                };
                 let statement = match kind {
                     GlobalKind::Let => TypedStmtKind::Let {
                         name,
                         ty: ty.clone(),
                         value,
                         boxed: false,
-                        doc: None,
+                        doc,
                     },
                     GlobalKind::Const => TypedStmtKind::Const {
                         name,
                         ty: ty.clone(),
                         value,
-                        doc: None,
+                        doc,
                     },
                 };
                 statements.push(self.push_stmt(statement, span)?);
@@ -2061,6 +2072,26 @@ fn named_in(ast: &Ast, mut pending: Vec<Node>) -> Vec<Node> {
         }
     }
     named
+}
+
+/// The declaration of the first name the declarator `declarator`
+/// declares, in source order ([`named_declarations`]): itself, of a
+/// name, or the first element of a name of its pattern, as deep as the
+/// patterns nest (a work list); none of a pattern of no name.
+pub(super) fn first_named(ast: &Ast, declarator: Node) -> Option<Node> {
+    let mut pending = vec![declarator];
+    while let Some(declaration) = pending.pop() {
+        let name = declaration.name(ast);
+        if name.is_nil() {
+            continue;
+        }
+        if is_pattern(ast, name) {
+            pending.extend(name.elements(ast).iter().rev());
+        } else {
+            return Some(declaration);
+        }
+    }
+    None
 }
 
 /// Whether `name` is a pattern's temporary (`#pattern_<n>`).

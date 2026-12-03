@@ -459,13 +459,14 @@ fn a_parameters_pattern_is_taken_apart_in_its_prologue() {
         .iter()
         .map(|param| param.name.name.as_str())
         .collect();
-    assert_eq!(names, ["#pattern_0", "#pattern_1", "d"]);
+    // (Named `#pattern_p_<n>`, upstream's form, INT-118, D-664 (7).)
+    assert_eq!(names, ["#pattern_p_0", "#pattern_p_1", "d"]);
     assert_eq!(
         body_of(&typed_ast, "f"),
-        "{ #pattern_0 = #pattern_0; let a: number = #pattern_0.a; const #pattern_2: number | undefined = #pattern_0.b; \
+        "{ #pattern_p_0 = #pattern_p_0; let a: number = #pattern_p_0.a; const #pattern_2: number | undefined = #pattern_p_0.b; \
          let b: number = ((#pattern_2 Eq undefined) ? 2 : (#pattern_2 viewed number)); \
-         #pattern_1 = ((#pattern_1 Eq undefined) ? [9]: number[] : (#pattern_1 as number[])); \
-         let c: number = (#pattern_1 viewed number[])[0]; d = ((d Eq undefined) ? a : (d as number)); \
+         #pattern_p_1 = ((#pattern_p_1 Eq undefined) ? [9]: number[] : (#pattern_p_1 as number[])); \
+         let c: number = (#pattern_p_1 viewed number[])[0]; d = ((d Eq undefined) ? a : (d as number)); \
          { return (((a Add b) Add c) Add (d viewed number)) } }"
     );
     // Every statement before the body is one of the prologue's.
@@ -476,7 +477,7 @@ fn a_parameters_pattern_is_taken_apart_in_its_prologue() {
     assert_eq!(
         top_level(&lowered(source)),
         [
-            "g = () => { #pattern_0 = #pattern_0; let k: string = #pattern_0[0]; let v: number = #pattern_0[1]; return (k Add <IntrinsicCall>) }"
+            "g = () => { #pattern_p_0 = #pattern_p_0; let k: string = #pattern_p_0[0]; let v: number = #pattern_p_0[1]; return (k Add <IntrinsicCall>) }"
         ]
     );
 }
@@ -653,8 +654,8 @@ fn a_closure_of_a_default_reads_a_later_parameters_pattern_name() {
     ] {
         let body = body_of(&lowered(source), "h");
         assert!(
-            body.contains("let b: number = #pattern_0.b")
-                || body.contains("let b: number = (#pattern_0 viewed { b: number }).b"),
+            body.contains("let b: number = #pattern_p_0.b")
+                || body.contains("let b: number = (#pattern_p_0 viewed { b: number }).b"),
             "{body}"
         );
     }
@@ -691,7 +692,7 @@ fn a_defaulted_patterns_parameter_of_a_type_with_undefined_takes_apart_the_type_
     let source = "function f({ a }: { a: number } | undefined = { a: 1 }): number {\n  return a;\n}\nconst g: (o?: { a: number }) => number = ({ a } = { a: 1 }) => a;\nfunction main(): number { return f() + g(); }\n";
     let body = body_of(&lowered(source), "f");
     assert!(
-        body.contains("let a: number = (#pattern_1 viewed { a: number }).a"),
+        body.contains("let a: number = (#pattern_p_1 viewed { a: number }).a"),
         "{body}"
     );
 }

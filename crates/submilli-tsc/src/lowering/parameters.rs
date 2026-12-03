@@ -278,7 +278,7 @@ impl Lowerer<'_, '_> {
         let name = match pattern {
             Some(pattern) => {
                 let span = self.span(pattern)?;
-                self.temporary(super::patterns::PATTERN_TEMPORARY, span)
+                self.temporary(super::patterns::PARAMETER_TEMPORARY, span)
             }
             None => self.ident(name_node)?,
         };

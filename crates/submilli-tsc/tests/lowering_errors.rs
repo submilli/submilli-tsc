@@ -1275,12 +1275,12 @@ fn a_refused_statement_keeps_nothing_of_what_it_held() {
 
 #[test]
 fn a_function_the_lowering_refuses_is_refused_where_it_is_called() {
-    // A documented function, one whose bound is outside the subset and
-    // one whose result is are no functions of the tree: the calls of
+    // A function of a `this` parameter, one whose bound is outside the
+    // subset and one whose result is are no functions of the tree: the calls of
     // each, lowered before them, are refused with their errors as the
     // roots, and the tree, which comes back whole (INT-026), names no
     // function it lacks and keeps nothing of their parameters.
-    let source = "function main(): number {\n  const a = f();\n  const b = g(1);\n  return 0;\n}\n/** One. */\nfunction f(): number {\n  return 1;\n}\nfunction g<T extends Box<any>>(x: number): number {\n  return x;\n}\nfunction h(y: number): Box<any> {\n  return { t: y };\n}\ninterface Box<T> {\n  t: T;\n}\n";
+    let source = "function main(): number {\n  const a = f();\n  const b = g(1);\n  return 0;\n}\nfunction f(this: void): number {\n  return 1;\n}\nfunction g<T extends Box<any>>(x: number): number {\n  return x;\n}\nfunction h(y: number): Box<any> {\n  return { t: y };\n}\ninterface Box<T> {\n  t: T;\n}\n";
     let checked = check_script(source, FILE).unwrap();
     let messages: Vec<&str> = checked
         .diagnostics
@@ -1290,7 +1290,7 @@ fn a_function_the_lowering_refuses_is_refused_where_it_is_called() {
     assert_eq!(
         messages,
         [
-            "this compiler cannot lower a documentation comment to the runtime's typed AST yet",
+            "this compiler cannot lower a `this` parameter to the runtime's typed AST yet",
             "this compiler cannot lower the type `Box<any>` to the runtime's typed AST yet",
             "this compiler cannot lower the type `Box<any>` to the runtime's typed AST yet"
         ]
@@ -1453,13 +1453,13 @@ const ROUND_1: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        // (A syntax the lowering does not take: a documentation comment,
-        // INT-007; `export` lowers since INT-025.)
+        // (A syntax the lowering does not take; `export` lowers since
+        // INT-025, a documentation comment since INT-118, and the error
+        // in it covers its interface.)
         "/** An I. */\ninterface I {\n  x: Nope;\n}\ninterface J {\n  new (x: Nope): J;\n}\nfunction main(): number {\n  return 0;\n}\n",
         &[
             "Cannot find name 'Nope'.",
             "Cannot find name 'Nope'.",
-            "this compiler cannot lower a documentation comment to the runtime's typed AST yet",
             "this compiler cannot lower a `ConstructSignature` to the runtime's typed AST yet",
         ],
     ),
@@ -1499,11 +1499,12 @@ const ROUND_1: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        // (The second one's doc adds nothing since INT-118: it is left
+        // out for the redeclaration alone.)
         "function f(a: number): number {\n  return a;\n}\n/** Two. */\nfunction f(a: number, b?: number): number {\n  return a;\n}\nfunction main(): number {\n  return f(1);\n}\n",
         &[
             "Duplicate function implementation.",
             "Duplicate function implementation.",
-            "this compiler cannot lower a documentation comment to the runtime's typed AST yet",
         ],
     ),
     (

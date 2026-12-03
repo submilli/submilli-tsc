@@ -753,13 +753,11 @@ fn an_async_or_generator_method_is_refused_for_its_syntax() {
 }
 
 #[test]
-fn a_documentation_comment_of_a_member_is_refused() {
+fn a_documentation_comment_of_a_member_lowers() {
+    // Its `doc` (INT-118, `lowering_docs`).
     let source =
         "class C {\n  /** The x. */\n  x = 1;\n}\nfunction main(): number { return new C().x; }";
-    assert_eq!(
-        located(source),
-        [("x = 1;".to_string(), not_lowered("a documentation comment"))]
-    );
+    assert!(located(source).is_empty());
 }
 
 #[test]
@@ -1515,4 +1513,36 @@ fn a_long_chain_of_classes_and_its_members_read_at_its_end_lower_in_bounded_time
     // a lowering of quadratic work over the chain's 300 classes and
     // their members exceeds the bound.
     assert!(elapsed.as_millis() < 5_000, "{elapsed:?}");
+}
+
+#[test]
+fn an_abstract_methods_destructured_or_defaulted_parameter_lowers() {
+    // An abstract method's body throws (D-427) after its parameters'
+    // prologue, as every function's (it was an internal failure before
+    // INT-118's review): a pattern's parameter, a rest's pattern, and a
+    // default (the pin's TS2371).
+    let source = "abstract class A {\n  abstract m({ a }: { a: number }, [b]: number[], ...[c]: number[]): number;\n}\nclass B extends A {\n  m({ a }: { a: number }, [b]: number[], ...[c]: number[]): number {\n    return a + b + c;\n  }\n}\nfunction main(): number {\n  const x: A = new B();\n  return x.m({ a: 1 }, [2], 3);\n}\n";
+    let typed_ast = lowered(source);
+    let abstract_method = class(&typed_ast, "A").methods.first().expect("A's method");
+    assert!(
+        typed_ast
+            .parameter_default_prologues
+            .contains_key(&abstract_method.body)
+    );
+    let (_, diagnostics) = typecheck_to_typed_ast(
+        "abstract class A {\n  abstract m(a: number = 1): number;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        FILE,
+    );
+    // The pin's error first, and no internal failure: the tree is
+    // published. (A refusal of the unchecked default beside it is I-556's.)
+    assert!(
+        diagnostics[0].message.contains("initializer"),
+        "{diagnostics:#?}"
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.message.contains("typed AST is invalid")),
+        "{diagnostics:#?}"
+    );
 }

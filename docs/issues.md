@@ -9340,3 +9340,50 @@ said:
   `for…of` over a reference linked through the reference's declaration
   (5).
 - Owner: INT-117 (D-658).
+
+## I-554 — A deep binding pattern takes time quadratic in its depth
+
+- Program (found by INT-118's rust review, 2026-12-03; the base gives the
+  same, with or without a doc comment): `const [[…[a0, …, a399]…]] =
+  […];`, nested `d` deep.
+- Observed: 37 ms at `d` = 50, 95 ms at 100, 340 ms at 200 (with 400
+  names; linear in the names: 375 ms at `d` = 100 with 1,600); at
+  `d` = 2,000 with 4,000 names more than five minutes (stopped).
+- TypeScript: checks it at once.
+- Fix: the pattern's check and lowering bounded by the pattern's size
+  (each level's element reads made once, not again per level below).
+- Owner: HRD-002 (the lowering's work, D-204).
+
+## I-555 — A wide array binding pattern takes time quadratic in its width
+
+- Program (INT-118, 2026-12-03; the base gives the same, with or without a
+  doc comment): `const xs: number[][] = [];`, then `const [[], [], …,
+  p0, p1, …] = xs;` of `n` empty patterns and `n` names.
+- Observed through `TscFrontEnd`: 1.2 s at `n` = 6,000, 4.5 s at 12,000,
+  18 s at 24,000, 328 s at 100,000; `submilli-tsc check` (the checker
+  alone) 9.1 s at 24,000, so about half is the checker's and half the
+  lowering's.
+- TypeScript: to measure against the pin's `tsc` (the checker's half may
+  be the pin's own).
+- Fix: the lowering's half linear in the pattern's width; the checker's
+  half only if the pin is linear there.
+- Owner: HRD-002 (the lowering's work, D-204).
+
+## I-556 — An abstract method's default is refused beside the pin's TS2371
+
+- Program (INT-118's review, 2026-12-03): `abstract class A {\n  abstract
+  m(a: number = 1): number;\n}\nfunction main(): number {\n  return 0;\n}`.
+- Observed: the pin's TS2371 ("A parameter initializer is only allowed in
+  a function or constructor implementation.") and STC0025 "a
+  `NumericLiteral`" (the checker checks no default of a bodiless
+  method). Before INT-118 an internal failure ("a defaulted or a
+  pattern's parameter's member runs no prologue"), nothing published;
+  INT-118 gives an abstract method's throwing body its parameters'
+  prologue, which fixed the pattern forms (`m({ a }: …)`, `[a]`, `...[b]`)
+  entirely.
+- TypeScript: TS2371 alone (INT-026: the checker's diagnostics and none
+  of the lowering's).
+- Fix: the default of a bodiless method lowered as a placeholder with no
+  refusal (the fixed program drops it); find the site that refuses the
+  unchecked literal (not `parameters::default_value`'s `lower_default`).
+- Owner: INT-098 (the audit that closes the full lowering).
