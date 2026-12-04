@@ -1,0 +1,634 @@
+//! The rule after the check of the length form of the `Array` constructor
+//! (the operator's O-180, D-676; INT-122, `array_rules`), through the API:
+//! `new Array(n)` and `Array(n)` of a single argument that may be a number
+//! are rejected (STC0040) in `submilli` mode with the repair, at the call,
+//! and the lowering reports nothing of its own there (INT-026); the
+//! element form (two or more arguments, or one that cannot be a number)
+//! adds no error of the rule's. TypeScript accepts each rejected program
+//! with its `lib.d.ts` (`tsc --strict`); under the runtime's prelude,
+//! whose `ArrayConstructor` declares no construct or call signature yet
+//! (I-560, SUB-2628), the pin's TS2351 or TS2349 stands beside the rule's
+//! error at the callee, and nothing else.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod common;
+
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
+use common::typecheck_to_typed_ast;
+use submilli_front_end::{Diagnostic, FileId};
+
+const FILE: FileId = FileId(4);
+
+const MESSAGE: &str = "`new Array(n)` makes an array of `n` holes, which Submilli does not have";
+const HELP: &str = "`Array.from({ length: n }, (_, i) => …)` builds it with a value at each index; for one element, write `[x]`";
+
+/// The pin's errors of a `new` and a call of the prelude's `Array`, whose
+/// `ArrayConstructor` has no construct or call signature (I-560).
+const NOT_CONSTRUCTABLE: &str = "This expression is not constructable.";
+const NOT_CALLABLE: &str = "This expression is not callable.";
+
+/// Each diagnostic of `source`: the text it is at, its message and its
+/// help.
+fn found(source: &str) -> Vec<(String, String, Vec<String>)> {
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    located(source, &diagnostics)
+}
+
+fn located(source: &str, diagnostics: &[Diagnostic]) -> Vec<(String, String, Vec<String>)> {
+    diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let (start, end) = (
+                usize::try_from(diagnostic.span.start).unwrap(),
+                usize::try_from(diagnostic.span.end).unwrap(),
+            );
+            (
+                source[start..end].to_string(),
+                diagnostic.message.clone(),
+                diagnostic.help.clone(),
+            )
+        })
+        .collect()
+}
+
+/// Each diagnostic of `source` with its byte range.
+fn spanned(source: &str) -> Vec<(usize, usize, String, Vec<String>)> {
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    diagnostics
+        .iter()
+        .map(|diagnostic| {
+            (
+                usize::try_from(diagnostic.span.start).unwrap(),
+                usize::try_from(diagnostic.span.end).unwrap(),
+                diagnostic.message.clone(),
+                diagnostic.help.clone(),
+            )
+        })
+        .collect()
+}
+
+/// The rule's errors of `source` (each with the exact message and help,
+/// or the test fails), at their texts, and every other diagnostic's
+/// range and message.
+fn split(source: &str) -> (Vec<String>, Vec<(usize, usize, String)>) {
+    let mut rule = Vec::new();
+    let mut others = Vec::new();
+    for (start, end, message, help) in spanned(source) {
+        if message.contains("holes") {
+            assert_eq!(message, MESSAGE, "{source}");
+            assert_eq!(help, [HELP], "{source}");
+            rule.push((start, end));
+        } else {
+            others.push((start, end, message));
+        }
+    }
+    let rule = rule
+        .into_iter()
+        .map(|(start, end)| {
+            // Nothing else is at or inside the call but the pin's errors
+            // of the prelude's `Array` (the lowering's refusals there are
+            // the rule's error's, INT-026).
+            for (other_start, other_end, message) in &others {
+                assert!(
+                    !(start <= *other_start && *other_end <= end)
+                        || message == NOT_CONSTRUCTABLE
+                        || message == NOT_CALLABLE,
+                    "{source}: {message}"
+                );
+            }
+            source[start..end].to_string()
+        })
+        .collect();
+    (rule, others)
+}
+
+/// That `source` has the rule's errors at `at` and, at them, only the
+/// pin's errors of a `new` or a call of the prelude's `Array`.
+fn rejected(source: &str, at: &[&str]) {
+    let (rule, _) = split(source);
+    assert_eq!(rule, at, "{source}");
+}
+
+/// That `source` has no error of the rule's.
+fn accepted(source: &str) {
+    let (rule, _) = split(source);
+    assert!(rule.is_empty(), "{source}: {rule:?}");
+}
+
+#[test]
+fn the_length_form_is_rejected_with_its_repair_at_the_call() {
+    // The row's forms: a `new` and a call, with type arguments, and the
+    // `new` under a `.fill(v)` (at the `new`, not the chain).
+    let n = "const n: number = 3;\n";
+    rejected(&format!("{n}const a = new Array(n);\n"), &["new Array(n)"]);
+    rejected(&format!("{n}const a = Array(n);\n"), &["Array(n)"]);
+    rejected(
+        &format!("{n}const a = new Array<number>(n);\n"),
+        &["new Array<number>(n)"],
+    );
+    rejected(
+        &format!("{n}const a = Array<number>(n);\n"),
+        &["Array<number>(n)"],
+    );
+    rejected(
+        &format!("{n}const a = new Array(n).fill(0);\n"),
+        &["new Array(n)"],
+    );
+    // A literal, `0` (no hole, but the length form all the same: `[]`
+    // is the repair) and an invalid length (JavaScript's `RangeError`).
+    rejected("const a = new Array(3);\n", &["new Array(3)"]);
+    rejected("const a = new Array(0);\n", &["new Array(0)"]);
+    rejected("const a = new Array(-1);\n", &["new Array(-1)"]);
+    // Each argument the rule's criterion reads, in a function of its own.
+    for (parameter, argument) in [
+        ("x: unknown", "x"),
+        ("x: any", "x"),
+        ("x: number | string", "x"),
+        ("x: number | undefined", "x"),
+        ("x: {}", "x"),
+        ("x: Object", "x"),
+        ("x: 1 | 2", "x"),
+        ("x: number & { readonly brand: \"id\" }", "x"),
+        ("x: { toFixed(): string }", "x"),
+        // A `void` value may be anything (`() => 3` is a `() => void`).
+        ("x: void", "x"),
+    ] {
+        rejected(
+            &format!("function f({parameter}) {{\n  return new Array({argument});\n}}\n"),
+            &[&format!("new Array({argument})")],
+        );
+    }
+}
+
+#[test]
+fn an_argument_of_a_type_parameter_is_read_through_its_constraint() {
+    for (parameters, parameter) in [
+        ("<T>", "x: T"),
+        ("<T extends number>", "x: T"),
+        ("<T extends string | number>", "x: T"),
+        ("<T extends unknown>", "x: T"),
+        ("<T extends {}>", "x: T"),
+        ("<T>", "x: T | string"),
+        ("<T>", "x: T & {}"),
+        ("<T extends string>", "x: T | number"),
+        ("<T extends number[]>", "x: T[0]"),
+    ] {
+        rejected(
+            &format!("function f{parameters}({parameter}) {{\n  return new Array(x);\n}}\n"),
+            &["new Array(x)"],
+        );
+    }
+}
+
+#[test]
+fn a_key_of_a_type_parameter_may_be_a_number() {
+    // `keyof T`'s base constraint is `string | number | symbol`. (The
+    // lowering refuses the read of a type with `symbol` of its own.)
+    let source = "function f<T>(x: keyof T) {\n  return new Array(x);\n}\n";
+    let rule: Vec<String> = found(source)
+        .into_iter()
+        .filter(|(_, message, help)| message == MESSAGE && help == &[HELP])
+        .map(|(at, ..)| at)
+        .collect();
+    assert_eq!(rule, ["new Array(x)"]);
+}
+
+#[test]
+fn a_numeric_enum_is_a_number() {
+    rejected(
+        "enum E {\n  A,\n  B,\n}\nfunction f(x: E) {\n  return new Array(x);\n}\n",
+        &["new Array(x)"],
+    );
+    accepted("enum S {\n  A = \"a\",\n}\nfunction f(x: S) {\n  return new Array(x);\n}\n");
+}
+
+#[test]
+fn the_element_form_is_not_the_rules() {
+    let n = "const n: number = 3;\n";
+    for call in [
+        "new Array(n, n)",
+        "new Array(1, 2, 3)",
+        "new Array()",
+        "new Array",
+        "new Array(\"s\")",
+        "Array(\"s\")",
+        "Array()",
+        "new Array([n])",
+        "new Array({ length: n })",
+        "new Array({})",
+        "new Array(null)",
+        "new Array(undefined)",
+        "new Array(true)",
+        "new Array(3n)",
+    ] {
+        accepted(&format!("{n}const a = {call};\n"));
+    }
+    for parameter in [
+        "x: string",
+        "x: string | undefined",
+        "x: number[]",
+        "x: object",
+        "x: () => number",
+        "x: { length: number }",
+        "x: `${number}`",
+        "x: bigint",
+        "x: never",
+    ] {
+        accepted(&format!(
+            "function f({parameter}) {{\n  return new Array(x);\n}}\n"
+        ));
+    }
+    for (parameters, parameter) in [
+        ("<T extends string>", "x: T"),
+        ("<T extends object>", "x: T"),
+        ("<T>", "x: T & string"),
+        ("<T extends string[]>", "x: T[0]"),
+        // Two members of one constraint.
+        ("<T extends string, U extends string>", "x: T | U"),
+    ] {
+        accepted(&format!(
+            "function f{parameters}({parameter}) {{\n  return new Array(x);\n}}\n"
+        ));
+    }
+}
+
+#[test]
+fn the_repairs_are_accepted() {
+    accepted(
+        "const n: number = 3;\nconst a = Array.from({ length: n }, (_, i) => i);\nconst b = [n];\nconst c = Array.of(n);\n",
+    );
+}
+
+#[test]
+fn an_argument_of_an_error_is_the_pins_alone() {
+    // A name the pin does not know (TS2304) types its error type, which
+    // is no number of the program's.
+    let (rule, others) = split("const a = new Array(missing);\n");
+    assert!(rule.is_empty(), "{others:?}");
+    assert!(
+        others
+            .iter()
+            .any(|(_, _, message)| message.contains("missing"))
+    );
+    // Today the pin types a `new` of the prelude's `Array` as its error
+    // too: an enclosing `new Array(new Array(n))` is the inner's alone.
+    rejected(
+        "const n: number = 3;\nconst a = new Array(new Array(n));\n",
+        &["new Array(n)"],
+    );
+}
+
+#[test]
+fn a_users_array_in_a_scope_of_its_own_is_not_the_preludes() {
+    accepted(
+        "function f(n: number) {\n  class Array {\n    constructor(readonly n: number) {}\n  }\n  return new Array(n);\n}\n",
+    );
+    accepted("class Array {\n  constructor(readonly n: number) {}\n}\nconst a = new Array(3);\n");
+    accepted(
+        "function f(n: number) {\n  const Array = (k: number) => [k];\n  return Array(n);\n}\n",
+    );
+    // A program's own type named `ArrayConstructor` is not the prelude's.
+    accepted(
+        "interface ArrayConstructor {\n  new (n: number): number[];\n}\nfunction f(C: ArrayConstructor) {\n  return new C(3);\n}\n",
+    );
+}
+
+#[test]
+fn the_constructor_through_another_name_or_its_type_is_rejected() {
+    // Parentheses, a comma, `!` and an optional call name the prelude's
+    // `Array` itself.
+    let n = "const n: number = 3;\n";
+    // (The pin's TS2695 at the comma's unused `0`, inside the call.)
+    let rule: Vec<String> = found(&format!("{n}const a = new (0, Array)(n);\n"))
+        .into_iter()
+        .filter(|(_, message, help)| message == MESSAGE && help == &[HELP])
+        .map(|(at, ..)| at)
+        .collect();
+    assert_eq!(rule, ["new (0, Array)(n)"]);
+    rejected(
+        &format!("{n}const a = new (Array)(n);\n"),
+        &["new (Array)(n)"],
+    );
+    rejected(&format!("{n}const a = Array?.(n);\n"), &["Array?.(n)"]);
+    rejected(
+        &format!("{n}const a = new Array!(n);\n"),
+        &["new Array!(n)"],
+    );
+    // A value the checker types as the prelude's `ArrayConstructor`, as
+    // written, through a union or an intersection, or a type parameter's
+    // constraint: the checker sees the constructor (D-680).
+    rejected(
+        &format!("{n}const A = Array;\nconst a = new A(n);\n"),
+        &["new A(n)"],
+    );
+    for parameter in [
+        "C: ArrayConstructor",
+        "C: typeof Array",
+        "C: ArrayConstructor | undefined",
+        "C: ArrayConstructor | Uint8ArrayConstructor",
+    ] {
+        let (rule, _) = split(&format!(
+            "function f({parameter}) {{\n  return new C!(3);\n}}\n"
+        ));
+        assert_eq!(rule, ["new C!(3)"], "{parameter}");
+    }
+    let (rule, _) =
+        split("function f<C extends ArrayConstructor>(c: C) {\n  return new c(3);\n}\n");
+    assert_eq!(rule, ["new c(3)"]);
+    // A type variable of no constraint is not the constructor.
+    let (rule, _) = split("function f<C>(c: C) {\n  return new c(3);\n}\n");
+    assert!(rule.is_empty());
+}
+
+#[test]
+fn a_construct_signature_beside_the_preludes_gives_the_rules_error_alone() {
+    // A construct signature of an intersection with the prelude's
+    // `ArrayConstructor` checks as the re-pin that brings SUB-2628 will:
+    // the rule's error alone, and the lowering reports nothing of its own
+    // there (INT-026).
+    let source = "function f(C: ArrayConstructor & { new (n: number): number[] }): number[] {\n  return new C(3);\n}\nfunction main(): number {\n  return 0;\n}\n";
+    let (rule, _) = split(source);
+    assert_eq!(rule, ["new C(3)"]);
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.message == MESSAGE
+                || diagnostic.message.contains("cannot lower the type")),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn a_spread_that_may_give_one_number_is_rejected() {
+    // A spread gives as many arguments as its value has elements: one of
+    // them, a number, is the length form.
+    for (parameter, call) in [
+        ("xs: number[]", "new Array(...xs)"),
+        ("xs: readonly number[]", "new Array(...xs)"),
+        ("xs: [number]", "new Array(...xs)"),
+        ("xs: [number?]", "new Array(...xs)"),
+        ("xs: [number, ...string[]]", "new Array(...xs)"),
+        ("xs: unknown[]", "new Array(...xs)"),
+        // An empty spread beside a number.
+        ("xs: string[]", "new Array(...xs, 1)"),
+        ("xs: string[]", "new Array(1, ...xs)"),
+        ("xs: string[]", "new Array(...xs, 1, ...xs)"),
+        ("xs: []", "new Array(...xs, 1)"),
+        // A rest element's or an optional one's number, where no element
+        // is required.
+        ("xs: [string?, ...number[]]", "new Array(...xs)"),
+        ("xs: [number?, ...string[]]", "new Array(...xs)"),
+    ] {
+        rejected(
+            &format!("function f({parameter}) {{\n  return {call};\n}}\n"),
+            &[call],
+        );
+    }
+    // A type variable's elements, spread as itself or as a variadic
+    // element of a tuple.
+    rejected(
+        "function f<T extends number[]>(xs: T) {\n  return new Array(...xs);\n}\n",
+        &["new Array(...xs)"],
+    );
+    rejected(
+        "function f<T extends number[]>(xs: [...T]) {\n  return new Array(...xs);\n}\n",
+        &["new Array(...xs)"],
+    );
+}
+
+#[test]
+fn a_spread_of_no_single_number_is_not_the_rules() {
+    for (parameter, call) in [
+        ("xs: string[]", "new Array(...xs)"),
+        ("xs: [number, number]", "new Array(...xs)"),
+        ("xs: [string]", "new Array(...xs)"),
+        ("xs: []", "new Array(...xs)"),
+        ("xs: number[]", "new Array(1, 2, ...xs)"),
+        ("xs: number[]", "new Array(...xs, ...xs, 1, 2)"),
+        // One mandatory argument, which is no number: the other parts give
+        // nothing where the call has one argument.
+        ("xs: number[]", "new Array(\"s\", ...xs)"),
+        (
+            "xs: [number, number]",
+            "new Array(...xs, ...([] as number[]))",
+        ),
+        ("xs: [string?, ...string[]]", "new Array(...xs)"),
+        // A value TypeScript cannot spread is the pin's error (TS2488).
+        ("xs: number", "new Array(...xs)"),
+    ] {
+        accepted(&format!(
+            "function f({parameter}) {{\n  return {call};\n}}\n"
+        ));
+    }
+    // A type variable of no constraint is no value TypeScript can spread
+    // (the pin's TS2488 alone).
+    for parameters in ["<T>", "<T extends unknown>"] {
+        let (rule, others) = split(&format!(
+            "function f{parameters}(xs: T) {{\n  return new Array(...xs);\n}}\n"
+        ));
+        assert!(rule.is_empty(), "{parameters}");
+        assert!(
+            others
+                .iter()
+                .any(|(_, _, message)| message.contains("[Symbol.iterator]()")),
+            "{others:?}"
+        );
+    }
+    accepted("function f<T extends string[]>(xs: T) {\n  return new Array(...xs);\n}\n");
+    accepted("function f<T extends string[]>(xs: [...T]) {\n  return new Array(...xs);\n}\n");
+}
+
+#[test]
+fn a_spread_of_a_union_or_a_type_variable_is_read_by_its_alternatives() {
+    // Each member of a union, or of a type variable's constraint, is one
+    // argument list: the length form where one of them may give one
+    // number alone.
+    for (parameters, parameter, call) in [
+        ("", "t: [number] | string[]", "new Array(...t)"),
+        ("", "t: [string, string] | [number]", "new Array(...t)"),
+        (
+            "",
+            "t: [string] | [string?, ...number[]]",
+            "new Array(...t)",
+        ),
+        ("", "t: [] | [string]", "new Array(1, ...t)"),
+        (
+            "<T extends [number] | [string, string]>",
+            "t: T",
+            "new Array(...t)",
+        ),
+        (
+            "<T extends [number, number] | number[]>",
+            "t: T",
+            "new Array(...t)",
+        ),
+    ] {
+        rejected(
+            &format!("function f{parameters}({parameter}) {{\n  return {call};\n}}\n"),
+            &[call],
+        );
+    }
+    for (parameters, parameter, call) in [
+        ("", "t: [string] | [string, number]", "new Array(...t)"),
+        ("", "t: [string] | [number, number]", "new Array(...t)"),
+        ("", "t: [] | [number]", "new Array(\"s\", ...t)"),
+        ("<T extends [number, number]>", "t: T", "new Array(...t)"),
+        (
+            "<T extends [number, number] | [string]>",
+            "t: T",
+            "new Array(...t)",
+        ),
+    ] {
+        accepted(&format!(
+            "function f{parameters}({parameter}) {{\n  return {call};\n}}\n"
+        ));
+    }
+}
+
+#[test]
+fn an_unchecked_file_or_a_decorator_is_the_lowerings_alone() {
+    // The checker records nothing of a file it does not check, nor of a
+    // decorator (R-12); the lowering refuses each.
+    let (rule, others) = split("// @ts-nocheck\nconst n: number = 1;\nconst a = new Array(n);\n");
+    assert!(rule.is_empty());
+    assert!(!others.is_empty());
+    let (rule, others) = split("const n: number = 1;\n@Array(n)\nclass Y {}\n");
+    assert!(rule.is_empty());
+    assert!(!others.is_empty());
+}
+
+#[test]
+fn a_tagged_template_is_the_element_form() {
+    // A tag's first argument is the template's strings, no number.
+    accepted("const n: number = 3;\nconst a = Array`${n}`;\nconst b = Array`x`;\n");
+}
+
+#[test]
+fn many_calls_and_deep_arguments_are_checked_in_linear_time() {
+    // Many calls, each of a fresh argument type, and a union of many
+    // members: each type is asked once.
+    let mut source = String::new();
+    for index in 0..4_000 {
+        writeln!(
+            source,
+            "function f{index}(x: number | \"s{index}\") {{\n  return new Array(x);\n}}"
+        )
+        .unwrap();
+    }
+    let started = Instant::now();
+    let (rule, _) = split(&source);
+    assert_eq!(rule.len(), 4_000);
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
+    let members: Vec<String> = (0..2_000).map(|index| format!("\"m{index}\"")).collect();
+    let union = members.join(" | ");
+    let mut source = format!("type U = {union};\n");
+    for index in 0..2_000 {
+        writeln!(
+            source,
+            "function g{index}(x: U | number[]) {{\n  return new Array(x, x) && new Array(x);\n}}"
+        )
+        .unwrap();
+    }
+    let started = Instant::now();
+    let (rule, _) = split(&source);
+    assert!(rule.is_empty());
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
+    // Many unions of one large union and a member of their own: each
+    // shared member is asked once.
+    // (The checker builds each union whole: 1,000 of them.)
+    let mut source = format!("type U = {union};\n");
+    for index in 0..1_000 {
+        writeln!(
+            source,
+            "function h{index}(x: U | \"z{index}\") {{\n  return new Array(x);\n}}"
+        )
+        .unwrap();
+    }
+    let started = Instant::now();
+    let (rule, _) = split(&source);
+    assert!(rule.is_empty());
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
+    // Nested calls as deep as the parser takes them, with an explicit
+    // stack.
+    let depth = 2_000;
+    let source = format!(
+        "const n: number = 3;\nconst a = {}n{};\n",
+        "new Array(".repeat(depth),
+        ")".repeat(depth)
+    );
+    let started = Instant::now();
+    let _ = found(&source);
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn the_constructor_through_an_import_is_rejected() {
+    use std::collections::BTreeMap;
+    use submilli_front_end::{ModulePath, PackageDeclaration, Sources};
+    use submilli_tsc::SyntaxTree;
+    use submilli_tsc::typechecker::infer::infer_package_checked;
+
+    let modules = [
+        (
+            "main",
+            "import { A } from \"./a\";\nexport const xs = new A(3);\n",
+        ),
+        ("a", "export const A = Array;\n"),
+    ];
+    let mut sources = Sources::new();
+    let parsed: Vec<(ModulePath, FileId, SyntaxTree)> = modules
+        .iter()
+        .map(|(path, text)| {
+            let file = sources.add(*path, *text).unwrap();
+            let (tree, _) = SyntaxTree::parse(text, file).unwrap();
+            (ModulePath::from(*path), file, tree)
+        })
+        .collect();
+    let packages: BTreeMap<String, PackageDeclaration> = common::runtime()
+        .into_iter()
+        .map(|declaration| (declaration.package_name.clone(), declaration))
+        .collect();
+    let (_, _, diagnostics) = infer_package_checked(
+        "@acme/app",
+        ModulePath::from("main"),
+        parsed
+            .iter()
+            .map(|(path, file, tree)| (path.clone(), *file, tree))
+            .collect(),
+        &sources,
+        packages,
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let main = parsed[0].1;
+    let rule: Vec<&str> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.message == MESSAGE)
+        .map(|diagnostic| {
+            assert_eq!(diagnostic.span.file, main);
+            &modules[0].1[usize::try_from(diagnostic.span.start).unwrap()
+                ..usize::try_from(diagnostic.span.end).unwrap()]
+        })
+        .collect();
+    assert_eq!(rule, ["new A(3)"], "{diagnostics:?}");
+}
