@@ -9590,8 +9590,8 @@ said:
 - Ours: lowered by the type's names; upstream's back end gives `2`.
 - Row `this-mapped-rest` (`Proposed`): the rest's form of O-162's
   unsoundness, for the operator to decide.
-- Owner: PRF-009 (spreads and rests of class instances), once the
-  operator decides the row.
+- Owner: PRF-009 (spreads and rests of class instances). The operator
+  decided the row on 2026-12-04: rejected (O-181, D-677).
 
 ## I-567 — O-161 rejects a read through `super` that a test after the write narrowed soundly
 
@@ -9673,7 +9673,8 @@ said:
   this is a form.
 - Owner: PRF-009, with row `generic-instance-spread`'s decision (its
   rule should take a constraint that is a mapped type over `this` that
-  keeps a method, by O-162's criterion).
+  keeps a method, by O-162's criterion). The operator extended O-168 so
+  on 2026-12-04 (D-677).
 
 ## I-571 — A spread of an object type whose property the instance's method is assignable to keeps the method
 
@@ -9690,4 +9691,5 @@ said:
   held at an interface that declares a method; a property of a type the
   member is merely assignable to (`Box<this>`, `{}`) is neither's. Row
   `object-instance-spread` (`Proposed`).
-- Owner: PRF-009, with O-169's rule and the row's decision.
+- Owner: PRF-009, with O-169's rule. The operator decided the row on
+  2026-12-04: rejected (O-182, D-677).
