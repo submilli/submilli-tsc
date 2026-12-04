@@ -53,6 +53,7 @@
     clippy::cast_precision_loss
 )]
 
+mod array_rules;
 mod bindings;
 pub mod boundary;
 mod call_like;

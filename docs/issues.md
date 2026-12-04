@@ -9693,3 +9693,61 @@ said:
   `object-instance-spread` (`Proposed`).
 - Owner: PRF-009, with O-169's rule. The operator decided the row on
   2026-12-04: rejected (O-182, D-677).
+
+## I-572 — A class extending the prelude's `Array` would reach the length form through `super(n)` and its inherited constructor
+
+- Program (found by INT-122, 2026-12-04): `class A extends Array<number> {
+  constructor(n: number) { super(n); } }`, and `class B extends
+  Array<number> {}` with `new B(3)`.
+- TypeScript (with its `lib.d.ts`): accepts both. JavaScript: `new A(3)`
+  and `new B(3)` are arrays of 3 holes, as `new Array(3)` is.
+- Ours: the pin's TS2507 at the base today (the prelude's
+  `ArrayConstructor` has no construct signature, I-560), and the lowering
+  refuses a class that extends a built-in the global scope declares as no
+  class (the operator's decision on CD-025, owner EXT-001), so neither
+  runs. Rule `array_rules` (STC0040, O-180) reads a `new` or a call whose
+  callee the checker types as the `ArrayConstructor`: the checker records
+  no type of a `super` callee, and `new B(3)`'s callee is `typeof B`, so
+  neither is its finding once TypeScript checks them.
+- Owner: EXT-001, when it takes a class that extends a built-in: the rule
+  then reads `super(…)` of a class whose base constructor type is the
+  `ArrayConstructor`, and a `new` of a class whose constructor is its
+  base's (none of its own up the chain to the `Array` base).
+
+## I-573 — The length form through a value of another type, and the uses of its `any[]`, once the prelude declares the signatures
+
+- Found by INT-122's behavior review, round 1 (2026-12-04), with
+  TypeScript's `ArrayConstructor` signatures merged into the prelude's
+  (`new (arrayLength?: number): any[]`, `new <T>(arrayLength: number):
+  T[]`, `new <T>(...items: T[]): T[]` and the call signatures, as
+  SUB-2628 brings them; I-560).
+- (a) Programs: `interface MyA extends ArrayConstructor { tag?: number }
+  const B: MyA = Array; new B(n)`; `const C: new (n: number) => number[]
+  = Array; new C(3)`; `function g(f: (n: number) => unknown) { return
+  f(3); } g(Array)`; `each([3], Array)` of a `(x: number) => void`
+  callback; `{ make: Array }` at a `make: (n: number) => unknown[]`.
+  TypeScript accepts each; JavaScript makes an array of holes. Rule
+  `array_rules` (STC0040, O-180) reads a callee the checker types as the
+  `ArrayConstructor` itself (or a union's or intersection's member, a
+  type variable's constraint), so none is its finding. Today each is the
+  pin's TS2351, TS2322 or TS2345 (no signature); after the re-pin each is
+  a planned refusal of the lowering: the construct signature an interface
+  inherits (row `construct-signatures`, PRF-001), or "a value of the type
+  `ArrayConstructor` used as `(n: number) => unknown`" (a value of
+  generic call signatures at a slot of plain ones, INT-047's defence in
+  `lowering::generic_values`). So nothing runs.
+- Owner: PRF-001 and INT-047, whichever lifts its refusal first: the
+  length form is then rejected where an `ArrayConstructor` value reaches
+  a construct or call signature that takes it (the conversion), or by the
+  call's resolved signature when its declaration is one of the
+  `ArrayConstructor`'s own.
+- (b) Program: `function main(): number { const n: number = 3; const a =
+  new Array(n); a.push(1); return a.length; }`. After the re-pin
+  TypeScript types `new Array(n)` `any[]`; the rule's error is at the
+  call, and the lowering adds "this compiler cannot lower the type
+  `any[]` … yet" at `a.push(1)` (one root error is the target; the repair
+  removes the `any`). Today the pin's TS2351 types the call as its error,
+  which the lowering covers, so nothing shows.
+- Owner: the re-pin that brings SUB-2628 (I-560's owner, INT-098): the
+  rule's finding is then an error root of the covering walk (the call's
+  result as the error's).

@@ -215,8 +215,9 @@ pub fn check(
 /// (`modules`), the Submilli rules of imports and scripts (`bindings`),
 /// of generic function values (`generic_conversions`), of the class
 /// forms TypeScript types unsoundly (`class_rules`), of the writes to a
-/// built-in namespace (`namespace_rules`) and of a pattern's circular
-/// reads (`pattern_rules`), in that order. The
+/// built-in namespace (`namespace_rules`), of a pattern's circular
+/// reads (`pattern_rules`) and of the length form of the `Array`
+/// constructor (`array_rules`), in that order. The
 /// detectors of the run-time causes ask them too (`causes`, test-support).
 pub(crate) fn submilli_checks(
     program: &Program,
@@ -248,6 +249,7 @@ pub(crate) fn submilli_checks(
     diagnostics.extend(crate::class_rules::check(program, pool, files)?);
     diagnostics.extend(crate::namespace_rules::check(program, pool, files)?);
     diagnostics.extend(crate::pattern_rules::check(program, pool, files)?);
+    diagnostics.extend(crate::array_rules::check(program, pool, files)?);
     Ok(diagnostics)
 }
 

@@ -580,8 +580,9 @@ fn is_deleted(ast: &Ast, mut node: Node) -> bool {
 }
 
 /// The element flags of the tuple `t` (a reference to a tuple target), by
-/// its data: `None` for any other type.
-fn tuple_element_flags(checker: &Checker<'_>, t: TypeId) -> Option<Vec<ElementFlags>> {
+/// its data: `None` for any other type. The rule of row
+/// `array-length-constructor` (`array_rules`) reads it alike.
+pub(crate) fn tuple_element_flags(checker: &Checker<'_>, t: TypeId) -> Option<Vec<ElementFlags>> {
     let TypeData::TypeReference(reference) = &checker.ty(t).data else {
         return None;
     };

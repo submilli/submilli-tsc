@@ -142,7 +142,7 @@ pub(crate) fn check(
 }
 
 /// The global value `name` of the program (`Object`), where it has one.
-fn global_value(checker: &mut Checker<'_>, name: &str) -> Option<SymbolId> {
+pub(crate) fn global_value(checker: &mut Checker<'_>, name: &str) -> Option<SymbolId> {
     let symbol = checker.get_global_symbol_exported(name, SymbolFlags::VALUE, None);
     (!symbol.is_nil()).then_some(symbol)
 }
