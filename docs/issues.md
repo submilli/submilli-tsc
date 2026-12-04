@@ -9474,7 +9474,7 @@ said:
   any[]`, `new <T>(arrayLength: number): T[]`, `new <T>(...items: T[]):
   T[]`), which the back end builds as an array of the given length or
   elements; then `new Array(n)` checks too.
-- Linear: to file (the session has no Linear access).
+- Linear: SUB-2628 (filed 2026-12-04, with the operator's D-676: the back end runs the element form only; ts-rust rejects the length form, row `array-length-constructor`).
 - Owner: the re-pin that brings the signature (INT-098 checks the test
   then lowers with no error).
 
