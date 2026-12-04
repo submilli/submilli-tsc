@@ -421,7 +421,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         groups.push(Group {
             tag: Tag::Object,
-            class: None,
+            test: super::dispatch::Test::Tag,
             types: objects.into_iter().map(|(value, _)| value).collect(),
             reading,
         });

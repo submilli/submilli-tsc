@@ -11,7 +11,7 @@ mod common;
 
 use common::typecheck_to_typed_ast;
 use submilli_front_end::typed_ast::{Intrinsic, TypedExpr, TypedExprKind, TypedStmtKind};
-use submilli_front_end::{BinOp, ExprId, FileId, StmtId, Type, TypedAst, UnOp};
+use submilli_front_end::{BinOp, ExprId, FileId, Member, StmtId, Type, TypedAst, UnOp};
 
 const FILE: FileId = FileId(4);
 
@@ -199,21 +199,66 @@ fn an_element_of_a_union_is_read_as_its_values_read_one() {
         }
     }
     // Objects that read elements in two ways, which `typeof` does not
-    // tell apart, wait for a run-time test of a value's interface
-    // (INT-071, I-067).
-    for source in [
-        "function f(x: number[] | Uint8Array): void { x[0] = 1; }\nfunction main(): number { return 0; }",
-        "function f(x: number[] | Uint8Array): number { return x[0]; }\nfunction main(): number { return 0; }",
-        "function f(x: string[] | RegExpMatchArray): string { return x[0]; }\nfunction main(): number { return 0; }",
-        "interface H { [n: number]: string }\nfunction f(x: H | string[]): string { return x[0]; }\nfunction main(): number { return 0; }",
-        "function f(x: [number] | { 0: number }): void { x[0] = 3; }\nfunction main(): number { return 0; }",
+    // tell apart, are told apart by a run-time test of the value (INT-120):
+    // a byte array by `instanceof Uint8Array`, an array by
+    // `Array.isArray` (parity scripts 827, 828, 834).
+    for (source, bytes, arrays) in [
+        (
+            "function f(x: number[] | Uint8Array): void { x[0] = 1; }",
+            1,
+            0,
+        ),
+        (
+            "function f(x: number[] | Uint8Array): number { return x[0]; }",
+            1,
+            0,
+        ),
+        (
+            "function f(x: string[] | { [k: number]: string }): string { return x[0]; }",
+            0,
+            1,
+        ),
+        (
+            "interface H { [n: number]: string }\nfunction f(x: H | string[]): string { return x[0]; }",
+            0,
+            1,
+        ),
+        (
+            "function f(x: [number] | { 0: number }): void { x[0] = 3; }",
+            0,
+            1,
+        ),
     ] {
-        assert_eq!(
-            messages(source),
-            [not_lowered("the element `x[0]` of a union of types")],
-            "{source}"
-        );
+        let typed_ast = lowered(&format!(
+            "{source}\nfunction main(): number {{ return 0; }}"
+        ));
+        let instance_of = expressions(&typed_ast)
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    TypedExprKind::InstanceOf {
+                        class: Type::Uint8Array,
+                        ..
+                    }
+                )
+            })
+            .count();
+        let is_array = expressions(&typed_ast)
+            .iter()
+            .filter(|e| matches!(&e.kind, TypedExprKind::GenericMethodCall { member: Member::Named(name), .. } if name.name == "isArray"))
+            .count();
+        assert_eq!((instance_of, is_array), (bytes, arrays), "{source}");
     }
+    // A regex match array beside other arrays is one group, read through
+    // the match array's view (no test: every array is one).
+    let typed_ast = lowered(
+        "function f(x: string[] | RegExpMatchArray): string { return x[0]; }\nfunction main(): number { return 0; }",
+    );
+    assert!(expressions(&typed_ast).iter().any(|e| matches!(
+        &e.kind,
+        TypedExprKind::Cast { target_ty, check: None, .. } if target_ty.is_regexp_match_array()
+    )));
 }
 
 #[test]

@@ -21,10 +21,13 @@
 //! `T[K]`, a mapped or a conditional type, which the back end's test
 //! passes whatever the value (row `cast-erased`); a function type, a
 //! method or a signature of an interface of an object's shape, which it
-//! tests by arity or name only, and a class (row `cast-targets`); and an
-//! interface's instance at type parameters that a primitive, a collection
-//! or a host value may satisfy, whose test is one for every instantiation
-//! (I-116).
+//! tests by arity or name only (row `cast-targets`); and an interface's
+//! instance at type parameters that a primitive, a collection or a host
+//! value may satisfy, whose test is one for every instantiation (I-116).
+//! A class is tested by its `instanceof`, which no value of its shape that
+//! no `new` of it made passes (D-662, INT-120), and at type arguments by
+//! its fields that name a type parameter, as the back end's validator of
+//! its instance tests them.
 //!
 //! `x as const` is a cast like any other: its target is the checker's
 //! type of the cast, the operand's at its literal types, which the
@@ -186,13 +189,97 @@ impl Lowerer<'_, '_> {
         Ok((id, target_ty))
     }
 
+    /// Whether each type parameter of the class `mangled` is named by a
+    /// field of it, or by its base's argument at a parameter of the base
+    /// that this holds of: the parameters the back end's test of an
+    /// instance (its vtable, then its fields at the type arguments)
+    /// compares. Each class's answer is kept (`compared_parameters`), so
+    /// a class of the `extends` chain is read once in the program.
+    fn fields_name_every_parameter(&mut self, mangled: &MangledName) -> bool {
+        // The chain from `mangled` up to its root or to a class already
+        // answered: each class's parameters, the parameters its fields
+        // name, and its base's arguments.
+        type ChainClass = (
+            MangledName,
+            Vec<String>,
+            BTreeSet<String>,
+            Option<Vec<Type>>,
+        );
+        let mut chain: Vec<ChainClass> = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut class = Some(mangled.clone());
+        let mut base: Option<(Vec<String>, BTreeSet<String>)> = None;
+        while let Some(name) = class.take() {
+            if let Some(known) = self.compared_parameters.get(&name) {
+                base = Some(known.clone());
+                break;
+            }
+            // (A circular chain, of a program with TypeScript's TS2506:
+            // tested only in part, and kept by no class, so the answer
+            // is the same whichever class of it a cast names first.)
+            if !seen.insert(name.clone()) {
+                return false;
+            }
+            let Some((entry, _)) = self.library.type_by_mangled(&name) else {
+                break;
+            };
+            let TypeKind::Class {
+                generics,
+                fields,
+                extends,
+                ..
+            } = &entry.kind
+            else {
+                break;
+            };
+            let mut named = BTreeSet::new();
+            for field in fields.values() {
+                named_type_parameters(&field.ty, &mut named);
+            }
+            class = extends.as_ref().map(|base| base.parent.clone());
+            chain.push((
+                name,
+                generics.names.clone(),
+                named,
+                extends.as_ref().map(|base| base.args.clone()),
+            ));
+        }
+        // From the root down: a parameter is compared where a field names
+        // it, or an argument of the base at a compared parameter does.
+        for (name, parameters, mut named, base_args) in chain.into_iter().rev() {
+            if let (Some(arguments), Some((base_parameters, compared))) = (&base_args, &base) {
+                for (argument, parameter) in arguments.iter().zip(base_parameters) {
+                    if compared.contains(parameter) {
+                        named_type_parameters(argument, &mut named);
+                    }
+                }
+            }
+            let compared: BTreeSet<String> = parameters
+                .iter()
+                .filter(|parameter| named.contains(*parameter))
+                .cloned()
+                .collect();
+            self.compared_parameters
+                .insert(name, (parameters.clone(), compared.clone()));
+            base = Some((parameters, compared));
+        }
+        self.compared_parameters
+            .get(mangled)
+            .is_some_and(|(parameters, compared)| {
+                parameters
+                    .iter()
+                    .all(|parameter| compared.contains(parameter))
+            })
+    }
+
     /// The part of the lowered target `ty` whose run-time test the back end
     /// cannot make, if any, the first kind that [`Untested`] lists found
     /// anywhere in it: in its members, fields, elements, an alias's or a
-    /// refinement's type, an interface's type arguments (a class is
-    /// refused whole), and, of an interface dispatched through a vtable (an object of its
-    /// shape), its declaration's members and bases. The walk is a work
-    /// list, each interface's declaration read once in each of its forms,
+    /// refinement's type, an interface's or a class's type arguments, of a
+    /// class at type arguments its (and its bases') fields that name a type
+    /// parameter, and, of an interface dispatched through a vtable (an
+    /// object of its shape), its declaration's members and bases. The walk
+    /// is a work list, each declaration read once in each of its forms,
     /// so it is linear in the types it reaches; its answer is kept by the
     /// target, so a target cast again asks nothing.
     pub(super) fn untested_part(&mut self, ty: &Type) -> Option<Untested> {
@@ -208,6 +295,7 @@ impl Lowerer<'_, '_> {
     fn walk_untested_part(&mut self, ty: &Type) -> Option<Untested> {
         let mut erased = None;
         let mut callable = None;
+        let mut class_part = None;
         let mut instance = None;
         // The declarations walked, each once in each of its two forms.
         let mut expanded: BTreeSet<(MangledName, bool)> = BTreeSet::new();
@@ -249,10 +337,58 @@ impl Lowerer<'_, '_> {
                     }
                 }
                 // The back end tests a function by its arity and its
-                // calling convention only (`emit_function_structural_test`),
-                // and a class not at all from a cast (row `cast-targets`).
-                Type::Function { .. } | Type::ClassRef { .. } => {
+                // calling convention only (`emit_function_structural_test`,
+                // row `cast-targets`).
+                Type::Function { .. } => {
                     callable.get_or_insert_with(|| next.clone());
+                }
+                // A class by its `instanceof` (D-662), which every instance
+                // of it passes whatever its type arguments; at type
+                // arguments, the back end's validator of its instance tests
+                // its fields (and its bases') at them: a field whose type
+                // names a type parameter is the target's part there, walked
+                // as an interface's property is (`Box<() => number>`, a
+                // field `f: () => T`, tested only in part). A field of no
+                // type parameter is the same of every instance.
+                Type::ClassRef { mangled, args, .. } => {
+                    // The back end erases a class's type parameters: its
+                    // test of the instance compares the arguments only
+                    // through the fields that name them, so a parameter no
+                    // field names leaves the argument untested
+                    // (`class G<T> { get(): T }` as `G<number>`, review
+                    // round 2).
+                    if !args.is_empty() && !self.fields_name_every_parameter(mangled) {
+                        class_part.get_or_insert_with(|| next.clone());
+                    }
+                    pending.extend(args.iter().map(|arg| (arg, declared)));
+                    let mut class = (!args.is_empty()).then_some(mangled);
+                    while let Some(name) = class.take()
+                        && expanded.insert((name.clone(), true))
+                        && let Some((entry, _)) = self.library.type_by_mangled(name)
+                        && let TypeKind::Class {
+                            fields, extends, ..
+                        } = &entry.kind
+                    {
+                        pending.extend(
+                            fields
+                                .values()
+                                .filter(|field| super::interfaces::names_type_parameter(&field.ty))
+                                .map(|field| (&field.ty, true)),
+                        );
+                        // A base at arguments that name a type parameter:
+                        // its arguments are parts (`extends B<() => T>`, a
+                        // field `f: U` of a function at every instance),
+                        // and its fields at them.
+                        let base = extends.as_ref().filter(|base| {
+                            base.args
+                                .iter()
+                                .any(super::interfaces::names_type_parameter)
+                        });
+                        if let Some(base) = base {
+                            pending.extend(base.args.iter().map(|arg| (arg, true)));
+                        }
+                        class = base.map(|base| &base.parent);
+                    }
                 }
                 Type::InterfaceRef { mangled, args, .. } => {
                     if !declared && instance.is_none() && self.is_carried_by_instantiation(next) {
@@ -295,7 +431,20 @@ impl Lowerer<'_, '_> {
                 Type::AliasRef { args, .. } => {
                     pending.extend(args.iter().map(|arg| (arg, declared)));
                 }
-                Type::Union(members) | Type::Intersection(members) => {
+                Type::Union(members) => {
+                    pending.extend(members.iter().map(|member| (member, declared)));
+                }
+                // A class beside other parts is tested only in part: beside a
+                // primitive the back end tests the primitive alone (a brand,
+                // `number & Y`), and an intersection with a class waits for
+                // its owner (I-332, INT-071).
+                Type::Intersection(members) => {
+                    if let Some(class) = members
+                        .iter()
+                        .find(|member| matches!(member.peel(), Type::ClassRef { .. }))
+                    {
+                        class_part.get_or_insert_with(|| class.clone());
+                    }
                     pending.extend(members.iter().map(|member| (member, declared)));
                 }
                 Type::Array(element) | Type::Readonly(element) => pending.push((element, declared)),
@@ -313,12 +462,24 @@ impl Lowerer<'_, '_> {
                             .map(|signature| (signature.value.as_ref(), declared)),
                     );
                 }
-                Type::Alias { ty, .. } | Type::Refined { ty, .. } => pending.push((ty, declared)),
+                Type::Alias { ty, .. } => pending.push((ty, declared)),
+                // (A refinement is the intersection of its original and
+                // its type, `this & Other`: a class in it is as above.)
+                Type::Refined { original, ty } => {
+                    if let Some(class) = [original.as_ref(), ty.as_ref()]
+                        .into_iter()
+                        .find(|part| matches!(part.peel(), Type::ClassRef { .. }))
+                    {
+                        class_part.get_or_insert_with(|| class.clone());
+                    }
+                    pending.push((ty, declared));
+                }
                 _ => {}
             }
         }
         erased
             .map(Untested::Erased)
+            .or_else(|| class_part.map(Untested::Class))
             .or_else(|| callable.map(Untested::Callable))
             .or_else(|| instance.map(Untested::Instance))
     }
@@ -351,13 +512,26 @@ impl Lowerer<'_, '_> {
             ),
             Untested::Callable(part) => (
                 "Submilli tests a cast at run time (the operator's O-40), and the run time \
-                 tests a function only by how many arguments it takes, a method only by \
-                 its name, a class not at all (row `cast-targets`)"
+                 tests a function only by how many arguments it takes and a method only by \
+                 its name (row `cast-targets`)"
                     .to_string(),
                 format!(
                     "`{part}` is tested only in part: cast to a type of data (an object of \
                      fields, an array, a primitive), and keep functions in values whose type \
                      the program gives them where it makes them"
+                ),
+            ),
+            Untested::Class(part) => (
+                "Submilli tests a cast at run time (the operator's O-40), and the run time \
+                 tests a class by its `instanceof` and, at type arguments, by the fields \
+                 that name its type parameters: beside a primitive it tests the primitive \
+                 alone, and a type argument no field names is not tested (row \
+                 `cast-targets`)"
+                    .to_string(),
+                format!(
+                    "`{part}` is tested only in part: cast to the class alone, at type \
+                     arguments its fields name, or test the value with `instanceof` and its \
+                     fields with `typeof` or a type guard"
                 ),
             ),
             Untested::Instance(reference) => (
@@ -938,6 +1112,18 @@ pub(super) struct CastCallView {
     pub(super) fields_at: Option<SignatureId>,
 }
 
+/// Adds the names of the type parameters `ty` names (its `TypeVar`s, a
+/// declaration's signature form) to `named`.
+fn named_type_parameters(ty: &Type, named: &mut BTreeSet<String>) {
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        if let Type::TypeVar(name) = ty {
+            named.insert(name.clone());
+        }
+        submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
+    }
+}
+
 /// What of a checked cast's target the back end cannot test, by the row
 /// that refuses it.
 #[derive(Clone)]
@@ -945,9 +1131,13 @@ pub(super) enum Untested {
     /// A type computed from type parameters, a utility's application or a
     /// string mapping (row `cast-erased`): that part.
     Erased(Type),
+    /// A class beside other parts of an intersection or a refinement, or
+    /// at type arguments its fields (and its bases') do not all name (row
+    /// `cast-targets`): that class.
+    Class(Type),
     /// A function type, an interface of an object's shape with a method or
-    /// a signature, an interface the run time tests as any object, a class
-    /// (row `cast-targets`): that part.
+    /// a signature, an interface the run time tests as any object (row
+    /// `cast-targets`): that part.
     Callable(Type),
     /// An interface's instance at type parameters that a primitive, a
     /// collection or a host value may satisfy (I-116).

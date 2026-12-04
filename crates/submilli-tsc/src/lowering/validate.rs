@@ -380,6 +380,7 @@ pub(super) fn validate(
         held_operands: BTreeMap::new(),
         proven_tags: Vec::new(),
         proven_classes: Vec::new(),
+        proven_kinds: Vec::new(),
         chain_tests: BTreeSet::new(),
         kept_tests: BTreeMap::new(),
         present_chains: Vec::new(),
@@ -1262,6 +1263,12 @@ struct Validator<'t> {
     /// that it is not (its `else`). A view of the held receiver as a
     /// class's instance is of the values those tests admit.
     proven_classes: Vec<(&'t str, &'t MangledName, bool)>,
+    /// What the enclosing branches of dispatches and writes by an object's
+    /// kind proved of their held receivers (`Array.isArray`, `instanceof
+    /// Uint8Array`, INT-120), innermost last: that it is one (a test's
+    /// `then`), or that it is not (its `else`). A view of the held receiver
+    /// is of the values those tests admit.
+    proven_kinds: Vec<(&'t str, ObjectKind, bool)>,
     /// The `Ternary`s of the held forms of optional chains (`chains`,
     /// INT-062) whose `Sequence` was walked and their `Ternary` not yet.
     chain_tests: BTreeSet<ExprId>,
@@ -1445,23 +1452,21 @@ impl<'t> Validator<'t> {
                 // statements (`class_writes`, `assignment_patterns`): its
                 // `then` holds the tested class's instances, its `else` the
                 // others (the held receiver is a `const`).
+                // So does a write by the kind of its values (`keyed`'s
+                // `write_by_element`): its `then` holds the tested kind's.
                 let tested = self.held_class_test(*condition)?;
-                if let Some((held, class)) = tested {
-                    self.proven_classes.push((held, class, true));
-                }
+                let kind_tested = match tested {
+                    Some(_) => None,
+                    None => self.held_kind_test(*condition)?,
+                };
+                self.push_proven(tested, kind_tested, true);
                 let then_valid = self.statement(*then_block, Some(id));
-                if tested.is_some() {
-                    self.proven_classes.pop();
-                }
+                self.pop_proven(tested, kind_tested);
                 then_valid?;
                 if let Some(otherwise) = else_block {
-                    if let Some((held, class)) = tested {
-                        self.proven_classes.push((held, class, false));
-                    }
+                    self.push_proven(tested, kind_tested, false);
                     let else_valid = self.statement(*otherwise, Some(id));
-                    if tested.is_some() {
-                        self.proven_classes.pop();
-                    }
+                    self.pop_proven(tested, kind_tested);
                     else_valid?;
                 }
             }
@@ -1796,9 +1801,79 @@ impl<'t> Validator<'t> {
                     self.proven_classes.pop();
                     return else_valid;
                 }
+                // A write of an element whose values of a tag the held
+                // receiver's `typeof` tests write nothing but throw (`keyed`'s
+                // `write_by_element`: a string's element, INT-120): its
+                // `then` throws, its `else` writes the others.
+                TypedStmtKind::If {
+                    condition,
+                    then_block,
+                    else_block: Some(else_block),
+                } if let Some((held, tag @ TypeofTagKind::String)) =
+                    self.held_tag_test(*condition)? =>
+                {
+                    self.expression(*condition, None)?;
+                    let then_store = self.one_in_block(*then_block)?;
+                    if !matches!(then_store, TypedStmtKind::Block(_)) {
+                        return Err(invalid("a write of a tested tag that does not throw"));
+                    }
+                    // (Each block under what the test proved of the held
+                    // receiver, as a dispatch's `Ternary`.)
+                    self.proven_tags.push((held, tag, true));
+                    let then_valid = self.write_of_held(then_store, assigned, None);
+                    self.proven_tags.pop();
+                    then_valid?;
+                    let else_store = self.one_in_block(*else_block)?;
+                    self.proven_tags.push((held, tag, false));
+                    let else_valid = self.write_of_held(else_store, assigned, held_key);
+                    self.proven_tags.pop();
+                    return else_valid;
+                }
+                // A write the kind of the held receiver's value decides
+                // (`keyed`'s `write_by_element`, INT-120): its `then` writes
+                // the values of the tested kind, its `else` the others.
+                TypedStmtKind::If {
+                    condition,
+                    then_block,
+                    else_block: Some(else_block),
+                } if let Some((held, tested)) = self.held_kind_test(*condition)? => {
+                    self.expression(*condition, None)?;
+                    let then_store = self.one_in_block(*then_block)?;
+                    self.proven_kinds.push((held, tested, true));
+                    let then_valid = self.write_of_held(then_store, assigned, held_key);
+                    self.proven_kinds.pop();
+                    then_valid?;
+                    let else_store = self.one_in_block(*else_block)?;
+                    self.proven_kinds.push((held, tested, false));
+                    let else_valid = self.write_of_held(else_store, assigned, held_key);
+                    self.proven_kinds.pop();
+                    return else_valid;
+                }
                 _ => return Err(invalid("an assignment used as a value writes nothing")),
             };
-            let read = self.typed_ast.try_expr(value).map_err(arena)?;
+            let mut read = self.typed_ast.try_expr(value).map_err(arena)?;
+            // A byte array's store of a value converted to a number
+            // (`keyed`'s `element_group_write`, INT-120): the conversion of
+            // the read, where the store's receiver is a byte array (its
+            // view, which the walk of the receiver holds to what the
+            // branch proved: an `instanceof Uint8Array` test, or the tags
+            // the tests before it leave, `string | Uint8Array`).
+            if let TypedStmtKind::AssignIndex {
+                receiver,
+                elem_ty: Type::Number,
+                ..
+            } = kind
+                && let TypedExprKind::Unary {
+                    op: submilli_front_end::UnOp::Pos,
+                    operand,
+                } = &read.kind
+                && matches!(
+                    self.typed_ast.try_expr(*receiver).map_err(arena)?.ty.peel(),
+                    Type::Uint8Array
+                )
+            {
+                read = self.typed_ast.try_expr(*operand).map_err(arena)?;
+            }
             if !matches!(&read.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == assigned)
             {
                 return Err(invalid(
@@ -3020,10 +3095,28 @@ impl<'t> Validator<'t> {
                     // as itself: a value of TypeScript's `this & Other`, the
                     // class's instance refined by its part, I-476.)
                     let own = viewed.ty == *target_ty && matches!(target_ty, Type::Refined { .. });
+                    // A test of the held receiver's kind of object admits
+                    // the views of its values alone: an array's (a value of
+                    // an object type that an array is, as `unknown[]`,
+                    // I-299), a byte array's (as `Uint8Array`), and, where
+                    // it fails, no such view (INT-120).
+                    let view_kind = object_kind(target_ty);
+                    let kinds = self
+                        .proven_kinds
+                        .iter()
+                        .filter(|(held, _, _)| *held == ident.name.as_str());
+                    let kind_admitted = kinds
+                        .clone()
+                        .all(|(_, kind, is)| (view_kind == Some(*kind)) == *is);
+                    let kind_proven = kinds
+                        .clone()
+                        .any(|(_, kind, is)| *is && view_kind == Some(*kind))
+                        && is_kind_view(target_ty);
                     if check.is_some()
                         || *target_ty != expression.ty
-                        || !(own || holds(&viewed.ty, target_ty))
+                        || !(own || holds(&viewed.ty, target_ty) || kind_proven)
                         || !admitted
+                        || !kind_admitted
                         || class_unproven
                         || tested_otherwise
                     {
@@ -3143,6 +3236,19 @@ impl<'t> Validator<'t> {
                         self.proven_classes.push((held, class, false));
                         let else_valid = self.expression(*else_, Some(id));
                         self.proven_classes.pop();
+                        else_valid?;
+                    }
+                    // A dispatch's branch on a held receiver's kind of
+                    // object (`dispatch`'s `Test::Array`, `Test::Bytes`,
+                    // INT-120).
+                    None if let Some((held, kind)) = self.held_kind_test(*cond)? => {
+                        self.proven_kinds.push((held, kind, true));
+                        let then_valid = self.expression(*then_, Some(id));
+                        self.proven_kinds.pop();
+                        then_valid?;
+                        self.proven_kinds.push((held, kind, false));
+                        let else_valid = self.expression(*else_, Some(id));
+                        self.proven_kinds.pop();
                         else_valid?;
                     }
                     None => {
@@ -3306,21 +3412,26 @@ impl<'t> Validator<'t> {
                 self.super_accessor(owner, &name.name, true)?;
             }
             // `x instanceof C` of a class of the tree or of the global
-            // scope, a `boolean` (`classes`).
+            // scope, a `boolean` (`classes`); `x instanceof Uint8Array`, of
+            // the prelude's byte arrays, which upstream tests as its own
+            // type (SUB-663).
             TypedExprKind::InstanceOf { value, class } => {
                 if expression.ty != Type::Boolean {
                     return Err(invalid("an `instanceof` that is not of the type `boolean`"));
                 }
-                let Type::ClassRef { mangled, .. } = class else {
-                    return Err(invalid("an `instanceof` of no class"));
-                };
-                self.type_parameters_in_scope(class)?;
-                if !self.class_properties.contains_key(mangled)
-                    && !self.externals.classes.contains(mangled)
-                {
-                    return Err(invalid(
-                        "an `instanceof` of a class neither of the tree nor read",
-                    ));
+                match class {
+                    Type::Uint8Array => {}
+                    Type::ClassRef { mangled, .. } => {
+                        self.type_parameters_in_scope(class)?;
+                        if !self.class_properties.contains_key(mangled)
+                            && !self.externals.classes.contains(mangled)
+                        {
+                            return Err(invalid(
+                                "an `instanceof` of a class neither of the tree nor read",
+                            ));
+                        }
+                    }
+                    _ => return Err(invalid("an `instanceof` of no class")),
                 }
                 self.expression(*value, Some(id))?;
             }
@@ -5242,6 +5353,81 @@ impl<'t> Validator<'t> {
         })
     }
 
+    /// The held receiver and the kind of object the test `cond` tests it
+    /// for, where it is a dispatch's or a write's by an object's kind
+    /// (`dispatch`'s `array_test`, `Array.isArray(#member_n)`, and `#member_n
+    /// instanceof Uint8Array`, INT-120).
+    fn held_kind_test(
+        &self,
+        cond: ExprId,
+    ) -> Result<Option<(&'t str, ObjectKind)>, CompilerFailure> {
+        let test = self.typed_ast.try_expr(cond).map_err(arena)?;
+        let (value, kind) = match &test.kind {
+            TypedExprKind::InstanceOf {
+                value,
+                class: Type::Uint8Array,
+            } => (*value, ObjectKind::Bytes),
+            TypedExprKind::GenericMethodCall {
+                receiver,
+                iface,
+                member: Member::Named(name),
+                type_args,
+                args,
+                ..
+            } if *iface == mangle::prelude("ArrayConstructor")
+                && name.name == "isArray"
+                && type_args.is_empty()
+                && let [argument] = args.as_slice()
+                && matches!(
+                    &self.typed_ast.try_expr(*receiver).map_err(arena)?.kind,
+                    TypedExprKind::GlobalRef { mangled, .. } if *mangled == mangle::prelude("Array")
+                ) =>
+            {
+                (argument.expr, ObjectKind::Array)
+            }
+            _ => return Ok(None),
+        };
+        let value = self.typed_ast.try_expr(value).map_err(arena)?;
+        Ok(match &value.kind {
+            TypedExprKind::LocalRef { ident, .. } if is_held_receiver(&ident.name) => {
+                Some((ident.name.as_str(), kind))
+            }
+            _ => None,
+        })
+    }
+
+    /// Pushes what a block of an `if` whose condition is the test of a
+    /// held receiver's class (`tested`) or kind (`kind_tested`) proves of
+    /// it: what the test holds in its `then` (`holds`), what it excludes in
+    /// its `else`.
+    fn push_proven(
+        &mut self,
+        tested: Option<(&'t str, &'t MangledName)>,
+        kind_tested: Option<(&'t str, ObjectKind)>,
+        holds: bool,
+    ) {
+        if let Some((held, class)) = tested {
+            self.proven_classes.push((held, class, holds));
+        }
+        if let Some((held, kind)) = kind_tested {
+            self.proven_kinds.push((held, kind, holds));
+        }
+    }
+
+    /// Pops what [`Self::push_proven`] pushed.
+    fn pop_proven(
+        &mut self,
+        tested: Option<(&'t str, &'t MangledName)>,
+        kind_tested: Option<(&'t str, ObjectKind)>,
+    ) {
+        if tested.is_some() {
+            self.proven_classes.pop();
+        }
+        if kind_tested.is_some() {
+            self.proven_kinds.pop();
+        }
+    }
+
     /// The held receiver and the class the test `cond` tests it for, where
     /// it is a dispatch's or a write's by class (`#member_n instanceof C`,
     /// `#object_n instanceof C`: `InstanceOf` of a held value).
@@ -5839,8 +6025,11 @@ impl<'t> Validator<'t> {
                 continue;
             }
             once(&mut self.seen_stmts, stmt.0)?;
+            // (So is the receiver a write by the kind of its values holds
+            // as a dispatch does, `keyed`'s `write_by_element`, INT-120.)
             let declares = matches!(&statement.kind, TypedStmtKind::Const { name, .. }
-                if is_role(&name.name, super::dispatch::KEY_TEMPORARY));
+                if is_role(&name.name, super::dispatch::KEY_TEMPORARY)
+                    || is_held_receiver(&name.name));
             if let Some(held) = assigned.filter(|_| !declares) {
                 // A generic value written converted at the target's type
                 // (`assignments`' `converted_for_write`, INT-048): its
@@ -5859,6 +6048,7 @@ impl<'t> Validator<'t> {
                 self.write_of_held(&statement.kind, held, held_key)?;
                 assigned = None;
                 held_key = None;
+                after_receiver = false;
                 continue;
             }
             // A key that is a name, run right after the held receiver it
@@ -5889,7 +6079,7 @@ impl<'t> Validator<'t> {
             after_receiver = is_held_receiver(&name.name);
             if is_role(&name.name, super::assignments::ASSIGNED_TEMPORARY) {
                 assigned = Some(name.name.as_str());
-            } else if assigned.is_some() {
+            } else if assigned.is_some() && !is_held_receiver(&name.name) {
                 held_key = Some(name.name.as_str());
             }
             if is_role(&name.name, super::member_writes::OBJECT_TEMPORARY)
@@ -7375,4 +7565,37 @@ fn is_primitive_target(ty: &Type) -> bool {
             | Type::Undefined
             | Type::Void
     )
+}
+
+/// A kind of object a run-time test tells apart from the others
+/// (`dispatch`'s `Test::Array`, `Test::Bytes`, INT-120).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObjectKind {
+    /// An array, by `Array.isArray`: arrays, tuples, regex match arrays.
+    Array,
+    /// A byte array, by `instanceof Uint8Array`.
+    Bytes,
+}
+
+/// The kind of object whose values a view of the type `ty` holds alone,
+/// if any: an array's (an array, a tuple, a regex match array, a union of
+/// arrays and tuples) or a byte array's.
+fn object_kind(ty: &Type) -> Option<ObjectKind> {
+    if ty.is_regexp_match_array() || ty.is_array_like_union() {
+        return Some(ObjectKind::Array);
+    }
+    match ty.peel() {
+        Type::Array(_) | Type::Tuple(_) => Some(ObjectKind::Array),
+        Type::Uint8Array => Some(ObjectKind::Bytes),
+        _ => None,
+    }
+}
+
+/// Whether `ty` is a view a test of an object's kind proves of a value of
+/// a type that holds no such member (`dispatch`'s `built_in_view`, a value
+/// of an object type an array or a byte array is, I-299): `unknown[]`,
+/// `Uint8Array`.
+fn is_kind_view(ty: &Type) -> bool {
+    matches!(ty, Type::Uint8Array)
+        || matches!(ty, Type::Array(element) if **element == Type::Unknown)
 }

@@ -154,26 +154,24 @@ fn objects_of_no_class_beside_an_array_read_the_index_by_name_on_the_union() {
         field_reads(&typed_ast, "0").as_slice(),
         [Type::Union(_)]
     ));
-    // An element of a union of tuples, or of a union of an index
-    // signature's object and an array, by a key of a number: refused, as
-    // at the base.
-    for parameters in [
-        "u: A | [number, number], k: 0",
-        "u: { [k: number]: string } | number[], k: 0",
-    ] {
-        let source = format!(
-            "{CLASS_A}function r({parameters}): unknown {{\n  return u[k];\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
-        );
-        let found = located(&source);
-        assert_eq!(
-            found,
-            [(
-                "u[k]".to_string(),
-                not_lowered("the element `u[k]` of a union of types")
-            )],
-            "{source}"
-        );
-    }
+    // An element of a union of a class's instance and tuples by a key of a
+    // number: refused, as at the base. (Of a union of an index signature's
+    // object and an array: the array told apart by `Array.isArray` since
+    // INT-120, parity script 835.)
+    lowered(&format!(
+        "{CLASS_A}function r(u: {{ [k: number]: string }} | number[], k: 0): unknown {{\n  return u[k];\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
+    ));
+    let source = format!(
+        "{CLASS_A}function r(u: A | [number, number], k: 0): unknown {{\n  return u[k];\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
+    );
+    assert_eq!(
+        located(&source),
+        [(
+            "u[k]".to_string(),
+            not_lowered("the element `u[k]` of a union of types")
+        )],
+        "{source}"
+    );
 }
 
 #[test]

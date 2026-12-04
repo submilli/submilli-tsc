@@ -236,7 +236,7 @@ impl<'l> Lowerer<'l, '_> {
         name: &str,
         narrowed: Option<crate::prelude::TypeId>,
     ) -> Step<()> {
-        let Some(class) = group.class else {
+        let Some(class) = group.class() else {
             return Ok(());
         };
         let Some(declared) = self
@@ -312,7 +312,7 @@ impl<'l> Lowerer<'l, '_> {
         }
         // A defence: every group but the last is a class's (the objects of
         // no class are last, `in_test_order`).
-        if first.class.is_none() {
+        if first.class().is_none() {
             return Err(self.refuse_kind(target));
         }
         self.enter(target)?;
@@ -394,7 +394,7 @@ impl<'l> Lowerer<'l, '_> {
         if element.is_none() {
             self.refuse_undeclared_class_write(target, &view, &write.name.name)?;
         }
-        match (group.class, &view) {
+        match (group.class(), &view) {
             _ if element.is_some() => {}
             (Some(class), _) => {
                 self.externals
@@ -584,11 +584,11 @@ fn is_class_write(groups: &[Group<'_>]) -> bool {
         Reading::Class(ClassMember {
             kind: ClassMemberKind::Field(..) | ClassMemberKind::Method(..),
             ..
-        }) => group.class.is_some(),
-        Reading::Field | Reading::Element { .. } => group.class.is_none(),
+        }) => group.class().is_some(),
+        Reading::Field | Reading::Element { .. } => group.class().is_none(),
         _ => false,
     };
     groups.len() >= 2
-        && groups.iter().any(|group| group.class.is_some())
+        && groups.iter().any(|group| group.class().is_some())
         && groups.iter().all(written)
 }

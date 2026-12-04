@@ -44,7 +44,7 @@
 use submilli_front_end::typed_ast::{
     TypedArrayElement, TypedExprKind, TypedStmtKind, TypeofTagKind,
 };
-use submilli_front_end::{ExprId, Ident, Span, StmtId, Type, TypeSymbol, mangle};
+use submilli_front_end::{ExprId, Ident, MangledName, Span, StmtId, Type, TypeSymbol, mangle};
 
 use super::calls::{HeldArguments, Method};
 use super::classes::{ClassMember, ClassMemberKind};
@@ -63,6 +63,9 @@ use crate::prelude::{
 /// The levels the view of a held receiver takes in the tree (`view`): the
 /// `Cast` and the read under it.
 const VIEW_LEVELS: u32 = 2;
+
+/// The prelude's `ArrayConstructor#isArray`, the test of an array.
+const IS_ARRAY: &str = "isArray";
 
 /// What a member is used for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -243,14 +246,42 @@ pub(super) enum FieldRead<'l> {
 /// member.
 pub(super) struct Group<'l> {
     pub(super) tag: Tag,
-    /// The class whose instances the group holds (and its subclasses'
-    /// that no group before it holds), tested by `instanceof` (INT-065):
-    /// a group of [`Reading::Class`]. `None` for a group told apart by
-    /// its tag alone.
-    pub(super) class: Option<&'l TypeSymbol>,
+    /// How the group's values are told apart from the values of the
+    /// groups after it of the same tag.
+    pub(super) test: Test<'l>,
     /// The checker's types of the values, in the union's order.
     pub(super) types: Vec<TypeId>,
     pub(super) reading: Reading<'l>,
+}
+
+impl<'l> Group<'l> {
+    /// The class whose instances the group holds ([`Test::Class`]).
+    pub(super) fn class(&self) -> Option<&'l TypeSymbol> {
+        match self.test {
+            Test::Class(class) => Some(class),
+            Test::Tag | Test::Array | Test::Bytes => None,
+        }
+    }
+}
+
+/// The run-time test of a group's values beside the values of the groups
+/// after it of the same tag.
+#[derive(Clone, Copy)]
+pub(super) enum Test<'l> {
+    /// `typeof` of the group's tag alone: no group after it holds values
+    /// of its tag.
+    Tag,
+    /// `instanceof` of the class whose instances the group holds (and its
+    /// subclasses' that no group before it holds, INT-065): a group of
+    /// [`Reading::Class`].
+    Class(&'l TypeSymbol),
+    /// `Array.isArray`, the host's test of an array (INT-120): the arrays
+    /// (a regex match array too) of a value whose other objects read their
+    /// elements another way.
+    Array,
+    /// `instanceof Uint8Array`, the contract's `InstanceOf` of the
+    /// prelude's byte array (INT-120).
+    Bytes,
 }
 
 impl<'l> Lowerer<'l, '_> {
@@ -357,12 +388,12 @@ impl<'l> Lowerer<'l, '_> {
                 let reading = Reading::Class(member);
                 match groups.iter_mut().find(|group| {
                     group
-                        .class
+                        .class()
                         .is_some_and(|held| held.mangled_name == class.mangled_name)
                 }) {
                     None => groups.push(Group {
                         tag,
-                        class: Some(class),
+                        test: Test::Class(class),
                         types: vec![value],
                         reading,
                     }),
@@ -437,11 +468,11 @@ impl<'l> Lowerer<'l, '_> {
             };
             match groups
                 .iter_mut()
-                .find(|group| group.tag == tag && group.class.is_none())
+                .find(|group| group.tag == tag && group.class().is_none())
             {
                 None => groups.push(Group {
                     tag,
-                    class: None,
+                    test: Test::Tag,
                     types: vec![value],
                     reading,
                 }),
@@ -488,9 +519,9 @@ impl<'l> Lowerer<'l, '_> {
         let mut keyed: Vec<((Tag, bool, std::cmp::Reverse<usize>), Group<'l>)> = groups
             .into_iter()
             .map(|group| {
-                let depth = group.class.map_or(0, |class| self.class_depth(class));
+                let depth = group.class().map_or(0, |class| self.class_depth(class));
                 (
-                    (group.tag, group.class.is_none(), std::cmp::Reverse(depth)),
+                    (group.tag, group.class().is_none(), std::cmp::Reverse(depth)),
                     group,
                 )
             })
@@ -1316,6 +1347,14 @@ impl<'l> Lowerer<'l, '_> {
         (absent && self.is_normalized_literal(apparent, name)).then_some(Reading::Absent)
     }
 
+    /// Whether `value`, a union's member, is an object literal's type of no
+    /// property `name` that TypeScript normalizes against the union's other
+    /// members ([`Self::literal_member_reading`]'s criterion, of an element
+    /// by a literal key, `keyed`'s `read_absent_elements`, I-557).
+    pub(super) fn is_literal_absent_member(&mut self, value: TypeId, name: &str) -> bool {
+        self.literal_member_reading(value, name).is_some()
+    }
+
     /// Whether `apparent`, a union's member of no property `name` and no
     /// index signature for it (the caller asked), is an object literal's
     /// type that TypeScript normalizes against the union's other members,
@@ -1613,7 +1652,7 @@ impl<'l> Lowerer<'l, '_> {
             // back end reads through its getter), on the value viewed as
             // its instance, as the class's route reads it.
             Reading::Class(_) => {
-                if let Some(class) = group.class {
+                if let Some(class) = group.class() {
                     self.externals
                         .class_fields
                         .insert((class.mangled_name.clone(), name.name.clone()));
@@ -1867,8 +1906,8 @@ impl<'l> Lowerer<'l, '_> {
         self.dispatch(&site, &groups, &mut |lowerer, group, receiver| {
             let found = groups.iter().zip(&calls).find(|(candidate, _)| {
                 candidate.tag == group.tag
-                    && candidate.class.map(|class| &class.mangled_name)
-                        == group.class.map(|class| &class.mangled_name)
+                    && candidate.class().map(|class| &class.mangled_name)
+                        == group.class().map(|class| &class.mangled_name)
             });
             // A defence: each group has its call.
             let Some((_, call)) = found else {
@@ -3011,10 +3050,7 @@ impl<'l> Lowerer<'l, '_> {
         self.enter(node)?;
         // (A class's instances by `instanceof`, as the call's chain tells
         // them: a call by a key of several names, `keyed_calls`.)
-        let test = match first.class {
-            Some(_) => self.instance_test(node, &receiver.temporary, first),
-            None => self.typeof_test(node, receiver, first.tag),
-        };
+        let test = self.group_test(node, &receiver.temporary, first);
         let built = test.and_then(|test| {
             let then = self.group_absence(node, first, callee)?;
             let otherwise = self.absence_test(node, receiver, rest, callee)?;
@@ -3289,7 +3325,7 @@ impl<'l> Lowerer<'l, '_> {
                                 Reading::Own { ty } => lowerer.own_property_type(node, ty)?.read(),
                                 _ => lowerer.group_member_type(node, &group.types, &name.name)?,
                             };
-                            match group.class {
+                            match group.class() {
                                 // A class's property, of the class whose instance
                                 // the view is, as the read's (`member_branch`).
                                 Some(class) => {
@@ -3553,10 +3589,7 @@ impl<'l> Lowerer<'l, '_> {
             return self.branch(site, receiver, first, branch);
         }
         self.enter(node)?;
-        let test = match first.class {
-            Some(_) => self.instance_test(node, &receiver.temporary, first),
-            None => self.typeof_test(node, receiver, first.tag),
-        };
+        let test = self.group_test(node, &receiver.temporary, first);
         let built = test.and_then(|test| {
             let then = self.branch(site, receiver, first, branch)?;
             let otherwise = self.chain(site, receiver, rest, branch)?;
@@ -3572,12 +3605,42 @@ impl<'l> Lowerer<'l, '_> {
         )
     }
 
+    /// The test of `group`'s values ([`Test`]) on the value held in
+    /// `receiver`, at the current level, the read of the temporary one
+    /// below it.
+    pub(super) fn group_test(
+        &mut self,
+        node: Node,
+        receiver: &Temporary,
+        group: &Group<'l>,
+    ) -> Step<ExprId> {
+        match group.test {
+            Test::Tag => self.typeof_test(node, receiver, group.tag),
+            Test::Class(_) => self.instance_test(node, receiver, group),
+            Test::Array => self.array_test(node, receiver),
+            Test::Bytes => {
+                let span = self.span(node)?;
+                self.enter(node)?;
+                let value = self.read_temporary(span, receiver);
+                self.leave();
+                self.push_expr(
+                    TypedExprKind::InstanceOf {
+                        value: value?,
+                        class: Type::Uint8Array,
+                    },
+                    span,
+                    Type::Boolean,
+                )
+            }
+        }
+    }
+
     /// `typeof <temporary> === "<tag>"` at the current level, the read of
     /// the temporary one below it.
-    fn typeof_test(&mut self, node: Node, receiver: &HeldReceiver, tag: Tag) -> Step<ExprId> {
+    fn typeof_test(&mut self, node: Node, receiver: &Temporary, tag: Tag) -> Step<ExprId> {
         let span = self.span(node)?;
         self.enter(node)?;
-        let value = self.read_temporary(span, &receiver.temporary);
+        let value = self.read_temporary(span, receiver);
         self.leave();
         self.push_expr(
             TypedExprKind::TypeofTag {
@@ -3587,6 +3650,82 @@ impl<'l> Lowerer<'l, '_> {
             span,
             Type::Boolean,
         )
+    }
+
+    /// `Array.isArray(<temporary>)` at the current level, its receiver and
+    /// argument one below it ([`Self::is_array_call`]).
+    fn array_test(&mut self, node: Node, receiver: &Temporary) -> Step<ExprId> {
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let parts = self.is_array_call(node, span).and_then(|call| {
+            let value = self.read_temporary(span, receiver)?;
+            Ok((call, value))
+        });
+        self.leave();
+        let (call, value) = parts?;
+        self.push_expr(call.of(value, span), span, Type::Boolean)
+    }
+
+    /// The call `Array.isArray(<value>)`, its receiver pushed at the
+    /// current level: the call of the prelude's `isArray<T>(value: T):
+    /// value is T & unknown[]` as a program's call of it lowers (`calls`'
+    /// `method_call`: the argument boxed, the predicate kept), the global
+    /// and the method noted as the script's. A prelude that declares no
+    /// `Array` or no `isArray` (a defence: the runtime's does) has no such
+    /// test.
+    pub(super) fn is_array_call(&mut self, node: Node, span: Span) -> Step<IsArrayCall> {
+        let (Some(constructor), Some(array)) = (
+            self.library.prelude_type("ArrayConstructor"),
+            self.library.prelude_value("Array"),
+        ) else {
+            return Err(self.refuse_kind(node));
+        };
+        let (
+            submilli_front_end::ValueKind::Const { ty: array_ty, .. },
+            submilli_front_end::TypeKind::Interface { methods, .. },
+        ) = (&array.kind, &constructor.kind)
+        else {
+            return Err(self.refuse_kind(node));
+        };
+        let Some(asserted) = methods
+            .get(IS_ARRAY)
+            .and_then(|method| method.predicate.as_ref())
+            .map(|predicate| predicate.asserted_type.clone())
+        else {
+            return Err(self.refuse_kind(node));
+        };
+        let iface = constructor.mangled_name.clone();
+        self.externals.values.insert(array.mangled_name.clone());
+        self.externals
+            .methods
+            .entry((
+                iface.clone(),
+                super::validate::MethodKey::Named(IS_ARRAY.into()),
+            ))
+            .or_default()
+            .insert(super::validate::Arity {
+                params: 1,
+                packs_rest: false,
+                type_arguments: 0,
+                predicate: true,
+                defaults_to_array: false,
+            });
+        let global = self.push_expr(
+            TypedExprKind::GlobalRef {
+                mangled: array.mangled_name.clone(),
+                name: Ident {
+                    name: "Array".into(),
+                    span,
+                },
+            },
+            span,
+            array_ty.clone(),
+        )?;
+        Ok(IsArrayCall {
+            global,
+            iface,
+            asserted,
+        })
     }
 
     /// `<temporary> instanceof <class>` at the current level, the read of
@@ -3619,7 +3758,7 @@ impl<'l> Lowerer<'l, '_> {
     /// type of the class of its values, whatever its type arguments (each
     /// `unknown`, which the run-time test does not read).
     pub(super) fn tested_class(&mut self, node: Node, group: &Group<'l>) -> Step<Type> {
-        let (Some(instance), Some(entry)) = (group.types.first().copied(), group.class) else {
+        let (Some(instance), Some(entry)) = (group.types.first().copied(), group.class()) else {
             // A defence: a class's group holds its class's instances.
             return Err(self.refuse_kind(node));
         };
@@ -3649,7 +3788,7 @@ impl<'l> Lowerer<'l, '_> {
         // as (`generic_classes`' `class_view_of_instances`, I-362).
         // Each value viewed as its class's part (`this` of `this & { … }`,
         // I-371): the class's instance.
-        if let Some(entry) = group.class {
+        if let Some(entry) = group.class() {
             let mut parts = Vec::with_capacity(group.types.len());
             for ty in &group.types {
                 let Some(part) = self.class_part(*ty, entry) else {
@@ -3794,21 +3933,65 @@ impl<'l> Lowerer<'l, '_> {
             // the view of the value as its constraint's indexed part, or as
             // its constraint (`T & { e?: number }`, `T extends string`): the
             // bound's view and the part's in one (review round 2).
+            // The arrays or byte arrays of a group a run-time test tells
+            // apart (INT-120), viewed as what the test proved them where
+            // that view reads no element by index (`built_in_view`).
             Reading::Indexed(_) => {
-                if let [only] = group.types.as_slice()
+                let view = if let [only] = group.types.as_slice()
                     && self.is_generic_intersection(*only)
                 {
                     let holder = self.element_holder(*only);
                     let part = self.indexed_part_of(holder).unwrap_or(holder);
                     let lowered = self.lower_type_at(part, node)?;
-                    return self.refinement(node, viewed, lowered);
-                }
-                match super::keyed::indexed_view(&viewed) {
-                    Some(parts) => self.refinement(node, viewed, parts),
-                    None => Ok(viewed),
-                }
+                    self.refinement(node, viewed, lowered)?
+                } else {
+                    match super::keyed::indexed_view(&viewed) {
+                        Some(parts) => self.refinement(node, viewed, parts)?,
+                        None => viewed,
+                    }
+                };
+                Ok(match group.test {
+                    Test::Array | Test::Bytes => self.built_in_view(group, view),
+                    Test::Tag | Test::Class(_) => view,
+                })
             }
             _ => Ok(viewed),
+        }
+    }
+
+    /// The view of the values of `group`, a group of arrays or of byte
+    /// arrays that its run-time test told apart ([`Test::Array`],
+    /// [`Test::Bytes`]), whose own view is `viewed`: that view where the
+    /// tree reads elements of it by index as the test's values read them
+    /// (a union of arrays and tuples, a byte array); else, of byte arrays,
+    /// the prelude's `Uint8Array`; of arrays, a regex match array where the
+    /// group holds one, whose element read is every array's (the host's
+    /// `$Array`), with the test of a group that took no part, which no
+    /// other array has; else `unknown[]`, the type `Array.isArray` proves,
+    /// whose elements the tree reads at the type TypeScript gives them (a
+    /// value of an object type that the array is, I-299).
+    pub(super) fn built_in_view(&self, group: &Group<'l>, viewed: Type) -> Type {
+        let reads_by_index = matches!(
+            super::elements::indexing(&viewed),
+            Some(super::elements::Indexing::ByElement)
+        ) && !viewed.is_string_shaped();
+        match group.test {
+            Test::Bytes if matches!(viewed.peel(), Type::Uint8Array) => viewed,
+            Test::Bytes => Type::Uint8Array,
+            _ if reads_by_index && !viewed.is_regexp_match_array() => viewed,
+            // (A `RegExpMatchArray` before an exec array: every array of
+            // the group is one at run time, `keyed`'s
+            // `views_hold_every_value`.)
+            _ => match viewed.peel() {
+                Type::Union(members) => members
+                    .iter()
+                    .find(|member| super::keyed::is_prelude_interface(member, "RegExpMatchArray"))
+                    .or_else(|| members.iter().find(|member| member.is_regexp_match_array()))
+                    .cloned()
+                    .unwrap_or_else(|| Type::Array(Box::new(Type::Unknown))),
+                _ if viewed.is_regexp_match_array() => viewed,
+                _ => Type::Array(Box::new(Type::Unknown)),
+            },
         }
     }
 
@@ -3916,7 +4099,7 @@ impl<'l> Lowerer<'l, '_> {
     fn group_view(&mut self, node: Node, receiver: &HeldReceiver, group: &Group<'l>) -> Step<Type> {
         // Instances of one class at several instantiations (I-362): the
         // class's one view of them (`class_group_view`).
-        if group.class.is_some() && receiver.bound_view.is_none() {
+        if group.class().is_some() && receiver.bound_view.is_none() {
             return self.class_group_view(node, group);
         }
         if receiver
@@ -4044,6 +4227,21 @@ impl<'l> Lowerer<'l, '_> {
         viewed
     }
 
+    /// The held receiver viewed as `group`'s values, as a read's branch
+    /// views them ([`Self::viewed_type`]), a level below the current one,
+    /// the read of the temporary two: the receiver of a write by the
+    /// values' kind (`keyed`'s `write_by_element`).
+    pub(super) fn group_receiver_view(
+        &mut self,
+        node: Node,
+        span: Span,
+        receiver: &HeldReceiver,
+        group: &Group<'l>,
+    ) -> Step<ExprId> {
+        let viewed_ty = self.viewed_type(node, receiver, group)?;
+        self.view(node, span, receiver, viewed_ty)
+    }
+
     /// A read of the temporary `temp`, at `span`.
     pub(super) fn read_temporary(&mut self, span: Span, temp: &Temporary) -> Step<ExprId> {
         self.push_expr(
@@ -4068,6 +4266,49 @@ pub(super) struct HeldReceiver {
     checker_ty: Option<TypeId>,
     /// Of a value of a type parameter, its view through the bound.
     bound_view: Option<Type>,
+}
+
+impl HeldReceiver {
+    /// The temporary that holds the receiver.
+    pub(super) fn temporary(&self) -> &Temporary {
+        &self.temporary
+    }
+}
+
+/// The call `Array.isArray(<value>)` but its argument
+/// ([`Lowerer::is_array_call`]).
+pub(super) struct IsArrayCall {
+    /// The read of the global `Array`.
+    global: ExprId,
+    /// The prelude's `ArrayConstructor`.
+    iface: MangledName,
+    /// The type the method's predicate asserts.
+    asserted: Type,
+}
+
+impl IsArrayCall {
+    /// The call of `value`, at `span`.
+    pub(super) fn of(self, value: ExprId, span: Span) -> TypedExprKind {
+        TypedExprKind::GenericMethodCall {
+            receiver: self.global,
+            iface: self.iface,
+            member: submilli_front_end::Member::Named(Ident {
+                name: IS_ARRAY.into(),
+                span,
+            }),
+            type_args: Vec::new(),
+            args: vec![submilli_front_end::typed_ast::GenericArgument {
+                expr: value,
+                is_generic: true,
+            }],
+            return_cast: None,
+            type_predicate: Some(Box::new(submilli_front_end::TypePredicate {
+                parameter_index: 0,
+                asserted_type: self.asserted,
+                kind: submilli_front_end::PredicateKind::Guard,
+            })),
+        }
+    }
 }
 
 /// How a group's values call the member.

@@ -418,7 +418,10 @@ fields:
   `NullishCoalesce`, `PostfixUnary{op, target: PostfixTarget::{Local, Global,
   Field, Index}}` (expression position only), `NonNullAssert` (runtime
   checked), `TypeofTag{value, tag: Undefined|BigInt|Number|String|Boolean|
-  Object|Function}`, `InstanceOf{value, class: ClassRef}`.
+  Object|Function}`, `InstanceOf{value, class: ClassRef}` (or `class:
+  Uint8Array`, the byte array's `ref.test`, upstream's own codegen arm,
+  `codegen/function_emitter/expr.rs`; this compiler writes it for `x
+  instanceof Uint8Array` since INT-120, D-666).
 - Dispatch kinds:
   - `Call{mangled, args, type_predicate}`: direct `call`. `new C(...)`
     lowers to `Call` of `<C>#constructor` (`infer/expr.rs:4038-4232`).

@@ -273,7 +273,7 @@ impl<'l> Lowerer<'l, '_> {
             .partition(|group| group.tag == Tag::Object);
         kept.push(Group {
             tag: Tag::Object,
-            class: None,
+            test: super::dispatch::Test::Tag,
             types: objects.into_iter().flat_map(|group| group.types).collect(),
             reading: Reading::Own { ty },
         });
@@ -300,7 +300,7 @@ impl<'l> Lowerer<'l, '_> {
         let (class, member) = self.class_reading(value, name)?;
         Some(Group {
             tag: Tag::Object,
-            class: Some(class),
+            test: super::dispatch::Test::Class(class),
             types: vec![value],
             reading: Reading::Class(member),
         })

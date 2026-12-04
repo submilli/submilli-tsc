@@ -411,7 +411,7 @@ impl<'l> Lowerer<'l, '_> {
                 };
                 let index =
                     lowerer.below(at, 1, |lowerer| lowerer.computed_index(at, key, indexing))?;
-                let group_ty = lowerer.checker.get_union_type(&group.types);
+                let group_ty = lowerer.element_group_type(group);
                 let element_ty = lowerer.indexed_type(at, group_ty, key_type)?;
                 Ok((TypedExprKind::IndexAccess { receiver, index }, element_ty))
             })
@@ -465,7 +465,7 @@ impl<'l> Lowerer<'l, '_> {
                 let (Some(viewed), Reading::Indexed(indexing)) = (viewed, group.reading) else {
                     return Err(lowerer.refuse_kind(at));
                 };
-                let group_ty = lowerer.checker.get_union_type(&group.types);
+                let group_ty = lowerer.element_group_type(group);
                 let element = lowerer.checker.get_indexed_access_type_or_undefined(
                     group_ty,
                     key_type,
@@ -1100,6 +1100,22 @@ impl<'l> Lowerer<'l, '_> {
                 ty: Type::Undefined,
                 checked: undefined,
             });
+        }
+        // An object literal of no such member beside the values read by
+        // index (`const { 0: a } = t || {}`), which TypeScript normalizes
+        // and the pattern's indexed access does not: refused as the read
+        // of a value whose values read the name two ways was at the base
+        // (I-561).
+        if groups.iter().any(|group| {
+            group.tag == super::dispatch::Tag::Object
+                && matches!(group.reading, Reading::Indexed(Indexing::ByName))
+        }) && groups.iter().any(|group| {
+            group
+                .types
+                .iter()
+                .any(|value| self.is_literal_absent_member(*value, name))
+        }) {
+            return Err(self.refuse_unread(at, held, name));
         }
         let checked = self.element_type_of(at, held, name, defaulted)?;
         let ty = self.lower_type_at(checked, at)?;

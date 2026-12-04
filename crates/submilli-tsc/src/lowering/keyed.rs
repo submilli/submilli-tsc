@@ -21,10 +21,13 @@
 //!   held, with the key held after it (JavaScript reads the receiver,
 //!   then the key), each branch reading its view of the receiver by the
 //!   key as its group reads. Objects that read elements in two ways
-//!   (`number[] | Uint8Array`, which `typeof` does not tell apart) wait
-//!   for a run-time test of a value's interface (INT-071, I-067). A group
-//!   that holds an intersection reads them through its view as the part
-//!   that reads them ([`indexed_view`], INT-033).
+//!   (`number[] | Uint8Array`, which `typeof` does not tell apart) are
+//!   told apart by the run-time tests of built-in values, `instanceof
+//!   Uint8Array` and `Array.isArray` (`dispatch`'s `Test`, INT-120,
+//!   D-668), and written the same way; a string beside objects read by
+//!   index, which a write to throws in strict mode, is written as that
+//!   `TypeError`. A group that holds an intersection reads them through
+//!   its view as the part that reads them ([`indexed_view`], INT-033).
 //! - **A key whose values may name a member** as well as an element of a
 //!   value read by index (`xs[k]`, `k: "length" | 0`, INT-033, D-270):
 //!   JavaScript reads the property of the key's name, so the receiver is
@@ -41,9 +44,9 @@
 use submilli_front_end::typed_ast::{Intrinsic, TypedExprKind, TypedStmtKind};
 use submilli_front_end::{BinOp, ExprId, Ident, Span, StmtId, Type, UnOp};
 
-use super::dispatch::{Group, HeldReceiver, Reading, Site, Temporary, Use};
+use super::dispatch::{Group, HeldReceiver, Reading, Site, Temporary, Test, Use};
 use super::elements::unlabeled;
-use super::elements::{Indexing, Written};
+use super::elements::{Indexing, WriteRoute, Written};
 use super::patterns::Held;
 use super::script::{Lowerer, Step, Stop};
 use super::types::TypeLimit;
@@ -230,9 +233,8 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The groups of the values of the receiver `left` by the way each
-    /// reads an element (see the module documentation), in tag order;
-    /// `None` where a value reads none the lowering knows, or the values
-    /// of one tag read them in two ways ([`ElementKind`]).
+    /// reads an element (see the module documentation), in the order of
+    /// their tests; `None` where a value reads none the lowering knows.
     /// A type of a value past the type limits is that limit's failure.
     fn element_groups(&mut self, left: Node) -> Step<Option<Vec<Group<'l>>>> {
         let Some(values) = self.receiver_values(left) else {
@@ -244,14 +246,25 @@ impl<'l> Lowerer<'l, '_> {
     /// [`Self::element_groups`] of the values `values` of a receiver (a
     /// value a pattern takes apart, `pattern_reads`), a limit's failure
     /// at `left`.
+    ///
+    /// The values of one tag that read elements one way are one group.
+    /// The objects of one tag that read them in several ways are told
+    /// apart by a run-time test of the value (INT-120): byte arrays by
+    /// `instanceof Uint8Array`, arrays (a regex match array too) by
+    /// `Array.isArray`, before the objects read by name, the last, untested
+    /// (`Test`). A value of an object type read by name that TypeScript
+    /// lets an array or a byte array be (`{ [n: number]: string }`, which
+    /// `string[]` is assignable to: I-299) is in that group too, where a
+    /// group of another tag or way is beside it, whose view of the value
+    /// as the object type would not hold an array.
     pub(super) fn element_groups_of(
         &mut self,
         left: Node,
         values: Vec<(TypeId, super::dispatch::Tag)>,
     ) -> Step<Option<Vec<Group<'l>>>> {
-        // Each group, its values' kind, and whether it holds a generic
-        // intersection (alone: one test a value).
-        let mut groups: Vec<(Group<'l>, ElementKind, bool)> = Vec::new();
+        // Each group, its values' family, and whether it holds a generic
+        // intersection (alone in its tag: one test a value).
+        let mut groups: Vec<(Group<'l>, Family, bool)> = Vec::new();
         for (value, tag) in values {
             let kind = match self.element_kind(value) {
                 Ok(Some(kind)) => kind,
@@ -280,34 +293,207 @@ impl<'l> Lowerer<'l, '_> {
                 }
             };
             // A generic intersection's group is viewed through its
-            // constraint (`viewed_type`), alone: beside other values its
-            // elements wait (the base's refusal).
+            // constraint (`viewed_type`), alone: beside other values of its
+            // tag its elements wait (the base's refusal).
             let generic = self.is_generic_intersection(value);
-            match groups.iter_mut().find(|(group, ..)| group.tag == tag) {
-                Some((_, _, holds_generic)) if generic || *holds_generic => {
-                    return Ok(None);
-                }
+            if groups
+                .iter()
+                .any(|(group, _, holds_generic)| group.tag == tag && (generic || *holds_generic))
+            {
+                return Ok(None);
+            }
+            let family = kind.family();
+            match groups
+                .iter_mut()
+                .find(|(group, of_group, _)| group.tag == tag && *of_group == family)
+            {
                 None => groups.push((
                     Group {
                         tag,
-                        class: None,
+                        test: family.test(),
                         types: vec![value],
                         reading: Reading::Indexed(kind.indexing()),
                     },
-                    kind,
+                    family,
                     generic,
                 )),
-                Some((group, of_group, _)) => {
-                    if *of_group != kind {
-                        return Ok(None);
-                    }
-                    group.types.push(value);
-                }
+                Some((group, ..)) => group.types.push(value),
             }
         }
-        let mut groups: Vec<Group<'l>> = groups.into_iter().map(|(group, ..)| group).collect();
-        groups.sort_by_key(|group| group.tag);
-        Ok(Some(groups))
+        if groups.len() > 1 && !self.join_built_in_values(&mut groups) {
+            return Ok(None);
+        }
+        if !self.views_hold_every_value(&groups) {
+            return Ok(None);
+        }
+        // (Objects are the last tag, so a group's test is made only where
+        // another group of objects follows it: `dispatch`'s `chain`.)
+        groups.sort_by_key(|(group, family, _)| (group.tag, *family));
+        Ok(Some(groups.into_iter().map(|(group, ..)| group).collect()))
+    }
+
+    /// Whether each group's view (`dispatch`'s `built_in_view`) holds
+    /// every value the group's test admits (an exec array's view, beside
+    /// no `RegExpMatchArray`, no other array), where values of one tag are
+    /// told apart by kind (review round 2): the arrays' view of a group
+    /// that holds a regex match array is the match array, whose elements
+    /// are its own (`string`), so every other array of the group must
+    /// have elements of that type (TypeScript's assignability of their
+    /// number-indexed types); where one has none, the group stays refused,
+    /// as at the base.
+    fn views_hold_every_value(&mut self, groups: &[(Group<'l>, Family, bool)]) -> bool {
+        let number = self.checker.number_type;
+        let flags = crate::prelude::AccessFlags::EXPRESSION_POSITION;
+        for (group, family, _) in groups {
+            match family {
+                Family::Arrays => {
+                    let mut match_element = None;
+                    let mut holds_match_array = false;
+                    let mut others = Vec::new();
+                    for value in &group.types {
+                        let holder = self.lowered_element_holder(*value).ok().flatten();
+                        if let Some(holder) = holder.filter(Type::is_regexp_match_array) {
+                            holds_match_array |= is_prelude_interface(&holder, "RegExpMatchArray");
+                            match_element = match_element
+                                .or_else(|| self.indexed_checker_type(*value, number, flags));
+                        } else {
+                            others.push(*value);
+                        }
+                    }
+                    let Some(match_element) = match_element else {
+                        continue;
+                    };
+                    // The view of exec arrays alone (`RegExpExecArray`) holds
+                    // no other array: the run time tests its `index` and
+                    // `input` (the rust review, round 4).
+                    if !holds_match_array && !others.is_empty() {
+                        return false;
+                    }
+                    for value in others {
+                        let Some(element) = self.indexed_checker_type(value, number, flags) else {
+                            return false;
+                        };
+                        self.checker.begin_query();
+                        if !self.checker.is_type_assignable_to(element, match_element) {
+                            return false;
+                        }
+                    }
+                }
+                Family::Named | Family::Bytes => {}
+            }
+        }
+        true
+    }
+
+    /// Adds each value of an object type read by name that TypeScript lets
+    /// an array or a byte array be (TypeScript's assignability of
+    /// `any[]`, of `Uint8Array`) to the group of arrays or of byte arrays
+    /// of `groups` (a new one where there is none), as well: such a value
+    /// that is an array at run time reads its element by index (I-299).
+    /// False where an object type names an element past the tuples
+    /// [`Self::tuple_probe`] asks of beside arrays or byte arrays, whose
+    /// values the groups may miss: the element stays refused, as at the
+    /// base. Beside no other kind of object (`string | { 64: string }`)
+    /// nothing is joined, and every type is read by name, as at the base
+    /// (the behavior fix check, round 2; the rust review, round 3: a
+    /// later type's arrays' group would read such a type's tuples at its
+    /// own element).
+    fn join_built_in_values(&mut self, groups: &mut Vec<(Group<'l>, Family, bool)>) -> bool {
+        let named: Vec<TypeId> = groups
+            .iter()
+            .filter(|(group, family, _)| {
+                *family == Family::Named && group.tag == super::dispatch::Tag::Object
+            })
+            .flat_map(|(group, ..)| group.types.iter().copied())
+            .collect();
+        if named.is_empty() {
+            return true;
+        }
+        let beside_kinds = groups.iter().any(|(group, family, _)| {
+            *family != Family::Named && group.tag == super::dispatch::Tag::Object
+        });
+        let any_array = self.checker.any_array_type;
+        let bytes = self.byte_array_type();
+        for (family, source) in [(Family::Arrays, Some(any_array)), (Family::Bytes, bytes)] {
+            let Some(source) = source.filter(|source| !source.is_nil()) else {
+                continue;
+            };
+            let mut admitted = Vec::new();
+            for ty in named.iter().copied() {
+                self.checker.begin_query();
+                let mut is_admitted = self.checker.is_type_assignable_to(source, ty);
+                // A tuple is a value of an object type of elements' names
+                // that no `any[]` is (`{ 0: number }`, review round 2): a
+                // tuple of `any` as long as its last element's name says.
+                if !is_admitted && family == Family::Arrays {
+                    match self.tuple_probe(ty) {
+                        TupleProbe::NoElement => {}
+                        TupleProbe::Tuple(tuple) => {
+                            self.checker.begin_query();
+                            is_admitted = self.checker.is_type_assignable_to(tuple, ty);
+                        }
+                        // (Met while the arrays are asked of, before any
+                        // group is joined: beside no other kind of object,
+                        // the groups are left as they are, the base's
+                        // reading by name.)
+                        TupleProbe::TooLong => return !beside_kinds,
+                    }
+                }
+                if is_admitted {
+                    admitted.push(ty);
+                }
+            }
+            if admitted.is_empty() {
+                continue;
+            }
+            match groups.iter_mut().find(|(group, of_group, _)| {
+                group.tag == super::dispatch::Tag::Object && *of_group == family
+            }) {
+                Some((group, ..)) => group.types.extend(admitted),
+                None => groups.push((
+                    Group {
+                        tag: super::dispatch::Tag::Object,
+                        test: family.test(),
+                        types: admitted,
+                        reading: Reading::Indexed(Indexing::ByElement),
+                    },
+                    family,
+                    false,
+                )),
+            }
+        }
+        true
+    }
+
+    /// A tuple of `any` elements as long as the greatest element's name
+    /// among the properties of `ty` says (`[any]` of a `{ 0: number }`),
+    /// TypeScript's own tuple type, which [`Self::join_built_in_values`]
+    /// asks TypeScript's assignability of. One pass over the type's
+    /// properties; the tuple no longer than [`TUPLE_PROBE_LIMIT`], so the
+    /// tuples asked of a program are a few short ones.
+    fn tuple_probe(&mut self, ty: TypeId) -> TupleProbe {
+        let properties = self.checker.get_properties_of_type(ty).to_vec();
+        let mut length: Option<usize> = None;
+        for property in properties {
+            let name =
+                crate::sources::text_of(self.ast.names.text(&self.checker.sym(property).name));
+            if super::elements::array_index(&name).is_some() {
+                let next = name
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|index| index.checked_add(1))
+                    .filter(|next| *next <= TUPLE_PROBE_LIMIT);
+                let Some(next) = next else {
+                    return TupleProbe::TooLong;
+                };
+                length = Some(length.map_or(next, |length| length.max(next)));
+            }
+        }
+        let Some(length) = length else {
+            return TupleProbe::NoElement;
+        };
+        let any = self.checker.any_type;
+        TupleProbe::Tuple(self.checker.create_tuple_type(&vec![any; length]))
     }
 
     /// How a value of `ty` (of a type parameter, its bound's) reads an
@@ -315,20 +501,7 @@ impl<'l> Lowerer<'l, '_> {
     /// global scope, whose values may be the host's, is read by its
     /// members, not by a key (but a regex match array, an array).
     fn element_kind(&mut self, ty: TypeId) -> Result<Option<ElementKind>, TypeLimit> {
-        let holder = if self
-            .checker
-            .ty(ty)
-            .flags
-            .intersects(TypeFlags::TYPE_PARAMETER)
-        {
-            self.checker.get_base_constraint_of_type(ty)
-        } else {
-            self.element_holder(ty)
-        };
-        if holder.is_nil() {
-            return Ok(None);
-        }
-        let Some(lowered) = self.lower_type(holder)? else {
+        let Some(lowered) = self.lowered_element_holder(ty)? else {
             return Ok(None);
         };
         if lowered.is_regexp_match_array() {
@@ -346,6 +519,25 @@ impl<'l> Lowerer<'l, '_> {
             _ if lowered.is_string_shaped() => ElementKind::String,
             _ => return Ok(None),
         }))
+    }
+
+    /// The lowered type whose elements a value of `ty` reads (of a type
+    /// parameter, its bound's), if any ([`Self::element_kind`]).
+    fn lowered_element_holder(&mut self, ty: TypeId) -> Result<Option<Type>, TypeLimit> {
+        let holder = if self
+            .checker
+            .ty(ty)
+            .flags
+            .intersects(TypeFlags::TYPE_PARAMETER)
+        {
+            self.checker.get_base_constraint_of_type(ty)
+        } else {
+            self.element_holder(ty)
+        };
+        if holder.is_nil() {
+            return Ok(None);
+        }
+        self.lower_type(holder)
     }
 
     /// The part of the intersection of the receiver `left` (of no
@@ -626,7 +818,7 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         let left = node.expression(ast);
         let key = node.argument_expression(ast);
-        let Some(groups) = self.element_groups(left)? else {
+        let Some(mut groups) = self.element_groups(left)? else {
             return Err(self.refuse_union_element(node));
         };
         // A key that may name a member of a value read by index: one of
@@ -638,8 +830,12 @@ impl<'l> Lowerer<'l, '_> {
         {
             self.refuse_member_key(key)?;
         }
+        self.read_absent_elements(node, &mut groups)?;
         let ty = self.access_type(node, ty)?;
-        if let [group] = groups.as_slice() {
+        if let [group] = groups.as_slice()
+            && matches!(group.reading, Reading::Indexed(_))
+            && !self.needs_built_in_view(node, group)?
+        {
             let Reading::Indexed(indexing) = group.reading else {
                 return Err(self.refuse_kind(node));
             };
@@ -664,6 +860,10 @@ impl<'l> Lowerer<'l, '_> {
             optional: false,
         };
         self.dispatch(&site, &groups, &mut |lowerer, group, viewed| {
+            // Object literals of no such element (`read_absent_elements`).
+            if matches!(group.reading, Reading::Absent) {
+                return Ok((TypedExprKind::Undefined, Type::Undefined));
+            }
             // A defence: a read's branch has its view, and an element's
             // group reads by the key.
             let (Some(receiver), Reading::Indexed(indexing)) = (viewed, group.reading) else {
@@ -673,7 +873,7 @@ impl<'l> Lowerer<'l, '_> {
                 return Err(lowerer.refuse_kind(node));
             };
             let index = lowerer.held_index(node, &held, indexing);
-            let group_ty = lowerer.checker.get_union_type(&group.types);
+            let group_ty = lowerer.element_group_type(group);
             // As the checker types the read: a type parameter's value is
             // indexed through its constraint (an element of a `T extends
             // Uint8Array` is a `number`, not `T[number]`, INT-033).
@@ -688,37 +888,332 @@ impl<'l> Lowerer<'l, '_> {
         })
     }
 
-    /// The write `node` (`x[k] = v`) of an element of a value of a union
-    /// of types whose values read their elements one way (an array's and
-    /// a tuple's by index, an object's by name): on the receiver as it is,
-    /// the element of the checker's type of the target (TypeScript's
-    /// write type). A union whose values write elements in more than one
-    /// way (`number[] | Uint8Array`, which `typeof` does not tell apart; a
-    /// string's, which TypeScript does not let a program write) is
-    /// refused.
-    pub(super) fn lower_written_element_by_value(&mut self, node: Node) -> Step<Written> {
-        let ast = self.ast;
-        let left = node.expression(ast);
-        let key = node.argument_expression(ast);
-        let indexing = match self.element_groups(left)?.as_deref() {
+    /// The checker's type whose elements the branch of `group` reads: of
+    /// byte arrays, the prelude's `Uint8Array`, which is what the branch's
+    /// view holds (a value of an object type that a byte array is, I-299,
+    /// has a byte, a number, there); of any other group, the union of its
+    /// values.
+    pub(super) fn element_group_type(&mut self, group: &Group<'l>) -> TypeId {
+        if matches!(group.test, Test::Bytes)
+            && let Some(bytes) = self.byte_array_type()
+            && !bytes.is_nil()
+        {
+            return bytes;
+        }
+        self.checker.get_union_type(&group.types)
+    }
+
+    /// Marks the group of objects read by name of `groups`, the groups of
+    /// the values of a union read by the element access `node`, as reading
+    /// `undefined` where each of its values is an object literal's type of
+    /// no property the key names (one literal type: `(t || {})[0]`, I-557)
+    /// and no index signature for it: TypeScript normalizes the literal
+    /// against the union's other members, the element's type holding
+    /// `undefined` for it (`createUnionOrIntersectionProperty`, D-665 (2),
+    /// `dispatch`'s `literal_member_reading`), and JavaScript reads no
+    /// property of the literal there.
+    fn read_absent_elements(&mut self, node: Node, groups: &mut [Group<'l>]) -> Step<()> {
+        if groups
+            .iter()
+            .flat_map(|group| &group.types)
+            .nth(1)
+            .is_none()
+        {
+            return Ok(());
+        }
+        let key =
+            super::expressions::skip_parentheses(self.ast, node.argument_expression(self.ast));
+        let Some(key_ty) = self.expression_facts(key).map(|facts| facts.ty) else {
+            return Ok(());
+        };
+        let by_name = |group: &Group<'l>| {
+            group.tag == super::dispatch::Tag::Object
+                && matches!(group.reading, Reading::Indexed(Indexing::ByName))
+        };
+        if !groups.iter().any(by_name) {
+            return Ok(());
+        }
+        // The key's names: its literal's, or each of a union of literals
+        // (`(t || {})[k]`, `k: 0 | 1`), by the checker's property name of
+        // each (`getPropertyNameFromType`).
+        let names = match self.member_key(node)? {
+            Some((name, _)) => vec![name.name],
+            None => {
+                let values = match &self.checker.ty(key_ty).data {
+                    TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+                    _ => return Ok(()),
+                };
+                let mut names = Vec::with_capacity(values.len());
+                for value in values {
+                    if !self.checker.is_type_usable_as_property_name_exported(value) {
+                        return Ok(());
+                    }
+                    names.push(self.checker.get_property_name_from_type_exported(value));
+                }
+                names
+            }
+        };
+        for group in groups.iter_mut() {
+            if !by_name(group) {
+                continue;
+            }
+            let mut absent = true;
+            for value in &group.types {
+                absent = absent
+                    && self
+                        .indexed_checker_type(
+                            *value,
+                            key_ty,
+                            crate::prelude::AccessFlags::EXPRESSION_POSITION,
+                        )
+                        .is_none()
+                    && names
+                        .iter()
+                        .all(|name| self.is_literal_absent_member(*value, name));
+            }
+            if absent {
+                group.reading = Reading::Absent;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the values of the receiver `left` of the element access
+    /// `node` write their elements by index one way, on the receiver as it
+    /// is: one group of arrays and tuples that needs no view of what a
+    /// test proves (a union of regex match arrays does,
+    /// [`Self::needs_built_in_view`]).
+    fn writes_elements_one_way(&mut self, node: Node, left: Node) -> Step<bool> {
+        let groups = self.element_groups(left)?;
+        Ok(match groups.as_deref() {
             Some(
                 [
-                    Group {
-                        reading: Reading::Indexed(indexing),
+                    group @ Group {
+                        reading: Reading::Indexed(Indexing::ByElement),
                         ..
                     },
                 ],
-            ) => *indexing,
-            _ => return Err(self.refuse_union_element(node)),
-        };
-        let receiver = self.lower_indexed_receiver(left)?;
-        let index = self.written_index(key, indexing)?;
-        let elem_ty = self.written_type(node)?;
-        Ok(Written::Index {
-            receiver,
-            index,
-            elem_ty,
+            ) => !self.needs_built_in_view(node, group)?,
+            _ => false,
         })
+    }
+
+    /// Whether the one group `group` of a receiver's values is read on the
+    /// receiver viewed as what its test proves (`dispatch`'s
+    /// `built_in_view`, through the dispatch's held receiver): arrays whose
+    /// union the tree reads no element of as it is, a regex match array
+    /// beside other arrays (`string[] | RegExpMatchArray`, INT-120). (A
+    /// group joined by a value of an object type is beside the group of
+    /// such objects, `join_built_in_values`: never one alone.)
+    fn needs_built_in_view(&mut self, node: Node, group: &Group<'l>) -> Step<bool> {
+        if !matches!(group.test, Test::Array) || group.types.len() < 2 {
+            return Ok(false);
+        }
+        let union = self.checker.get_union_type(&group.types);
+        let viewed = self.lower_type_at(union, node)?;
+        Ok(match viewed.peel() {
+            Type::Union(members) => members.iter().any(Type::is_regexp_match_array),
+            _ => false,
+        })
+    }
+
+    /// The write `node` (`x[k] = v`) of an element of a value of a union
+    /// of types: where its values read their elements one way (an array's
+    /// and a tuple's by index, an object's by name) and the receiver as it
+    /// is reads them, on it, the element of the checker's type of the
+    /// target (TypeScript's write type); where they write them in more than
+    /// one way (`number[] | Uint8Array`, which `typeof` does not tell
+    /// apart; `string[] | { [k: number]: string }`, I-299), or arrays the
+    /// tree reads through what their test proves (`string[] |
+    /// RegExpMatchArray`), the groups of [`Self::write_by_element`]. A
+    /// string's alone, which TypeScript does not let a program write, is
+    /// refused; beside another kind (a string that a
+    /// `{ [k: number]: string }` admits), its write throws, as JavaScript's
+    /// in strict code does ([`Self::write_by_element`]).
+    pub(super) fn lower_written_element_by_value(&mut self, node: Node) -> Step<WriteRoute<'l>> {
+        let ast = self.ast;
+        let left = node.expression(ast);
+        let key = node.argument_expression(ast);
+        let Some(groups) = self.element_groups(left)? else {
+            return Err(self.refuse_union_element(node));
+        };
+        if let [group] = groups.as_slice()
+            && !self.needs_built_in_view(node, group)?
+        {
+            let Reading::Indexed(indexing) = group.reading else {
+                return Err(self.refuse_union_element(node));
+            };
+            let receiver = self.lower_indexed_receiver(left)?;
+            let index = self.written_index(key, indexing)?;
+            let elem_ty = self.written_type(node)?;
+            return Ok(WriteRoute::Store(Written::Index {
+                receiver,
+                index,
+                elem_ty,
+            }));
+        }
+        if groups
+            .iter()
+            .any(|group| !matches!(group.reading, Reading::Indexed(_)))
+        {
+            return Err(self.refuse_union_element(node));
+        }
+        Ok(WriteRoute::ByElement(groups))
+    }
+
+    /// The write of the value held in `assigned` to the element `target`
+    /// whose groups are `groups` ([`WriteRoute::ByElement`]), its receiver
+    /// and its key held by `member_writes`, after `stmts`, at the current
+    /// level: the receiver held as a dispatch holds it (`#member_n`, a
+    /// type parameter's value viewed through its bound), then the chain
+    /// `if (<test of the first group>) { (#member_n as <its view>)[k] =
+    /// #assigned_n } else { … }`, the last group's write untested (the
+    /// tests and views a read of the element takes, `dispatch`'s `Test`
+    /// and `built_in_view`).
+    pub(super) fn write_by_element(
+        &mut self,
+        target: Node,
+        groups: &[Group<'l>],
+        assigned: &Temporary,
+        span: Span,
+        stmts: &mut Vec<StmtId>,
+    ) -> Step<()> {
+        let elem_ty = self.written_type(target)?;
+        let site = Site {
+            node: target,
+            left: target.expression(self.ast),
+            arguments: Vec::new(),
+            used: Use::Read,
+            ty: elem_ty.clone(),
+            callee: None,
+            held: None,
+            optional: false,
+        };
+        let (held, receiver) = self.hold_receiver(&site, span)?;
+        stmts.extend(held);
+        let write = ElementWrite {
+            target,
+            receiver: &receiver,
+            assigned,
+            elem_ty: &elem_ty,
+            span,
+        };
+        let statement = self.element_write_chain(&write, groups)?;
+        stmts.push(statement);
+        Ok(())
+    }
+
+    /// The chain of the writes of `groups`, at the current level: the
+    /// first group's write where its test holds, the rest's otherwise; the
+    /// last group's untested.
+    fn element_write_chain(
+        &mut self,
+        write: &ElementWrite<'_>,
+        groups: &[Group<'l>],
+    ) -> Step<StmtId> {
+        let target = write.target;
+        let Some((first, rest)) = groups.split_first() else {
+            // A defence: an element's write has a group at least.
+            return Err(self.refuse_kind(target));
+        };
+        if rest.is_empty() {
+            return self.element_group_write(write, first);
+        }
+        self.enter(target)?;
+        let built = self
+            .group_test(target, write.receiver.temporary(), first)
+            .and_then(|condition| {
+                let then_block = self.element_write_block(write, |lowerer| {
+                    lowerer.element_group_write(write, first)
+                })?;
+                let else_block = self.element_write_block(write, |lowerer| {
+                    lowerer.element_write_chain(write, rest)
+                })?;
+                Ok((condition, then_block, else_block))
+            });
+        self.leave();
+        let (condition, then_block, else_block) = built?;
+        self.push_stmt(
+            TypedStmtKind::If {
+                condition,
+                then_block,
+                else_block: Some(else_block),
+            },
+            write.span,
+        )
+    }
+
+    /// The block of the one statement `build` builds, at the current
+    /// level, the statement a level below it.
+    fn element_write_block(
+        &mut self,
+        write: &ElementWrite<'_>,
+        build: impl FnOnce(&mut Self) -> Step<StmtId>,
+    ) -> Step<StmtId> {
+        self.enter(write.target)?;
+        let built = build(self);
+        self.leave();
+        self.push_stmt(TypedStmtKind::Block(vec![built?]), write.span)
+    }
+
+    /// The write of the held value to the element on the held receiver
+    /// viewed as `group`'s values, at the current level: `AssignIndex`,
+    /// its receiver's view, its index and its value a level below it.
+    fn element_group_write(&mut self, write: &ElementWrite<'_>, group: &Group<'l>) -> Step<StmtId> {
+        let target = write.target;
+        let span = write.span;
+        // A defence: an element's groups read it by a key (`lower_written_element_by_value`).
+        let Reading::Indexed(indexing) = group.reading else {
+            return Err(self.refuse_kind(target));
+        };
+        // A string's element, which JavaScript's strict code does not let a
+        // program write (a string's elements are read-only, and it takes no
+        // property): a `TypeError`, after the value.
+        if group.tag == super::dispatch::Tag::String {
+            return self.throw_type_error(target, STRING_ELEMENT_WRITE.to_owned());
+        }
+        let receiver = self.group_receiver_view(target, span, write.receiver, group)?;
+        // A byte array stores a number (JavaScript's ToNumber of the
+        // value, then its byte): a value of a wider type that the byte
+        // array's group admits (one held at `{ [k: number]: string |
+        // number }`, I-299) is converted as `+` converts it.
+        let bytes = matches!(group.test, Test::Bytes);
+        let converted = bytes && !holds_numbers_alone(&write.assigned.ty);
+        self.enter(target)?;
+        let built = self
+            .written_index(target.argument_expression(self.ast), indexing)
+            .and_then(|index| {
+                let read = self.read_temporary(span, write.assigned)?;
+                let value = if converted {
+                    self.push_expr(
+                        TypedExprKind::Unary {
+                            op: UnOp::Pos,
+                            operand: read,
+                        },
+                        span,
+                        Type::Number,
+                    )?
+                } else {
+                    read
+                };
+                Ok((index, value))
+            });
+        self.leave();
+        let (index, value) = built?;
+        let elem_ty = if bytes {
+            Type::Number
+        } else {
+            write.elem_ty.clone()
+        };
+        self.push_stmt(
+            TypedStmtKind::AssignIndex {
+                receiver,
+                index,
+                value,
+                elem_ty,
+            },
+            span,
+        )
     }
 
     /// The receiver `left` of an element read on it as it is, or, where
@@ -992,14 +1487,7 @@ impl<'l> Lowerer<'l, '_> {
     /// As many lookups as the key's names (one).
     pub(super) fn writes_at_constraint(&mut self, node: Node, names: &KeyNames) -> Step<bool> {
         let left = node.expression(self.ast);
-        let one_way = matches!(
-            self.element_groups(left)?.as_deref(),
-            Some([Group {
-                reading: Reading::Indexed(Indexing::ByElement),
-                ..
-            },],)
-        );
-        if !one_way {
+        if !self.writes_elements_one_way(node, left)? {
             return Ok(false);
         }
         let Some(receiver_ty) = self
@@ -1597,7 +2085,7 @@ impl<'l> Lowerer<'l, '_> {
                 Indexing::ByName => lowerer.read_temporary(span, &key),
             };
             lowerer.leave();
-            let group_ty = lowerer.checker.get_union_type(&group.types);
+            let group_ty = lowerer.element_group_type(group);
             let element_ty = lowerer.indexed_type(node, group_ty, key_ty)?;
             Ok((
                 TypedExprKind::IndexAccess {
@@ -1670,13 +2158,7 @@ impl<'l> Lowerer<'l, '_> {
         // A defence where the program has no error: TypeScript lets no
         // program write such a key to values that write elements in two
         // ways (a `Uint8Array`'s `length`, a string's, is read-only).
-        let one_way = matches!(
-            self.element_groups(left)?.as_deref(),
-            Some([Group {
-                reading: Reading::Indexed(Indexing::ByElement),
-                ..
-            },],)
-        );
+        let one_way = self.writes_elements_one_way(node, left)?;
         if !one_way && by_class.is_none() {
             return Err(self.refuse_union_element(node));
         }
@@ -2012,6 +2494,58 @@ pub(super) struct KeyNames {
     pub(super) one_of_type_parameter: bool,
 }
 
+/// The longest tuple [`Lowerer::tuple_probe`] builds: an object type of
+/// an element's name past it (`{ 9998: number }`) stays refused beside
+/// other kinds, as at the base, so that each distinct length, a tuple
+/// target the checker builds and compares element by element, costs
+/// little whatever numeral the source writes (the rust fix check, round
+/// 2: a name `9998` cost 4 MB a type).
+const TUPLE_PROBE_LIMIT: usize = 64;
+
+/// Whether `ty` is the prelude's interface `name`.
+pub(super) fn is_prelude_interface(ty: &Type, name: &str) -> bool {
+    matches!(ty.peel(), Type::InterfaceRef { mangled, .. } if *mangled == submilli_front_end::mangle::prelude(name))
+}
+
+/// What [`Lowerer::tuple_probe`] finds of an object type.
+enum TupleProbe {
+    /// No property names an element.
+    NoElement,
+    /// The tuple of `any` as long as its greatest element's name says.
+    Tuple(TypeId),
+    /// An element's name past [`TUPLE_PROBE_LIMIT`].
+    TooLong,
+}
+
+/// The message of the `TypeError` a write of a string's element throws
+/// ([`Lowerer::write_by_element`]).
+const STRING_ELEMENT_WRITE: &str = "Cannot assign to read only property of a string";
+
+/// Whether every value of `ty` is a number (a byte array stores it as
+/// it is, [`Lowerer::element_group_write`]).
+fn holds_numbers_alone(ty: &Type) -> bool {
+    match ty.peel() {
+        Type::Number | Type::NumberLiteral(_) | Type::NumberEnum { .. } => true,
+        Type::Union(members) => members.iter().all(holds_numbers_alone),
+        _ => false,
+    }
+}
+
+/// What each block of a write by the kind of the receiver's values writes
+/// ([`Lowerer::write_by_element`]).
+struct ElementWrite<'w> {
+    /// The written element access.
+    target: Node,
+    /// The receiver, held as a dispatch holds it.
+    receiver: &'w HeldReceiver,
+    /// The written value, held.
+    assigned: &'w Temporary,
+    /// TypeScript's write type of the element.
+    elem_ty: &'w Type,
+    /// The write's span, of every statement it makes.
+    span: Span,
+}
+
 /// A member a key may name, and how the receiver's values read it.
 struct KeyedMember<'l> {
     name: Ident,
@@ -2052,8 +2586,7 @@ struct KeyedWrites<'k, 'l> {
     span: Span,
 }
 
-/// How a value reads its elements at run time, by its kind: two kinds of
-/// one `typeof` tag are not told apart.
+/// How a value reads its elements at run time, by its kind.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ElementKind {
     /// A string's, by index.
@@ -2068,7 +2601,39 @@ enum ElementKind {
     Named,
 }
 
+/// The values of one `typeof` tag that one group holds: those a run-time
+/// test of the value tells apart from the others (`Test`), in the order of
+/// their tests.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Family {
+    /// Byte arrays, by `instanceof Uint8Array`.
+    Bytes,
+    /// Arrays, tuples and regex match arrays, by `Array.isArray`: they read
+    /// their elements alike.
+    Arrays,
+    /// Objects read by name, and strings: the last of their tag, untested.
+    Named,
+}
+
+impl Family {
+    fn test(self) -> super::dispatch::Test<'static> {
+        match self {
+            Family::Bytes => Test::Bytes,
+            Family::Arrays => Test::Array,
+            Family::Named => Test::Tag,
+        }
+    }
+}
+
 impl ElementKind {
+    fn family(self) -> Family {
+        match self {
+            ElementKind::Bytes => Family::Bytes,
+            ElementKind::Array | ElementKind::MatchArray => Family::Arrays,
+            ElementKind::String | ElementKind::Named => Family::Named,
+        }
+    }
+
     fn indexing(self) -> Indexing {
         match self {
             ElementKind::Named => Indexing::ByName,

@@ -148,7 +148,7 @@ impl<'l> Lowerer<'l, '_> {
             };
             groups.push(Group {
                 tag: Tag::Object,
-                class: Some(entry),
+                test: super::dispatch::Test::Class(entry),
                 types: vec![viewed],
                 reading: Reading::Class(member),
             });
@@ -180,7 +180,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         groups.push(Group {
             tag: Tag::Object,
-            class: None,
+            test: super::dispatch::Test::Tag,
             types,
             reading,
         });

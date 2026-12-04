@@ -296,6 +296,13 @@ pub(super) struct Lowerer<'l, 'a> {
     /// What of each checked cast's target the back end cannot test
     /// (`casts`, INT-023), by the target.
     pub(super) untested_parts: std::collections::BTreeMap<Type, Option<super::casts::Untested>>,
+    /// Of each class a cast's target names at type arguments, its type
+    /// parameters and those the back end's test of an instance compares
+    /// (`casts`' `fields_name_every_parameter`, INT-120), by the class.
+    pub(super) compared_parameters: std::collections::BTreeMap<
+        submilli_front_end::MangledName,
+        (Vec<String>, std::collections::BTreeSet<String>),
+    >,
     /// The right operands of the `=` whose value is read and whose write
     /// converts them (`assignments`, INT-048): lowered as the generic
     /// value they are.
@@ -973,6 +980,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             cast_calls: FxHashMap::default(),
             in_static_member: false,
             untested_parts: std::collections::BTreeMap::new(),
+            compared_parameters: std::collections::BTreeMap::new(),
             deferred_conversions: FxHashSet::default(),
             lowered_labels: FxHashMap::default(),
             tested_types: std::collections::BTreeMap::new(),

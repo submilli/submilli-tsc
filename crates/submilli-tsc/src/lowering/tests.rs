@@ -16807,3 +16807,395 @@ fn a_generic_mapped_types_view_is_valid_and_of_a_generic_value_only() {
     });
     assert_ne!(found, "valid");
 }
+
+/// Reads and writes of the elements of unions whose objects read elements
+/// in two ways, told apart by `instanceof Uint8Array` and `Array.isArray`
+/// (`keyed`, `dispatch`'s `Test`, INT-120), and the write of a string's
+/// element beside them, which throws.
+const KIND_DISPATCH: &str = "function r(x: number[] | Uint8Array, i: number): number {\n  return x[i];\n}\nfunction w(x: number[] | Uint8Array, i: number): void {\n  x[i] = 1;\n}\nfunction e(x: string[] | { [k: number]: string }, i: number): string {\n  return x[i];\n}\nfunction d(x: string[] | { [k: number]: string }, i: number): void {\n  x[i] = \"a\";\n}\nfunction v(x: number[] | Uint8Array, i: number): number {\n  return (x[i] = 4);\n}\nfunction main(): number {\n  return 0;\n}\n";
+
+/// The views with no check of a held value as `ty` in `typed_ast`.
+fn views_as(typed_ast: &TypedAst, ty: &Type) -> Vec<ExprId> {
+    expression_ids(
+        typed_ast,
+        |e| matches!(&e.kind, TypedExprKind::Cast { target_ty, check: None, .. } if target_ty == ty),
+    )
+}
+
+/// The view `id`, made a view as `ty`.
+fn view_made(typed_ast: &mut TypedAst, id: ExprId, ty: Type) {
+    let cast = typed_ast.try_expr_mut(id).unwrap();
+    if let TypedExprKind::Cast { target_ty, .. } = &mut cast.kind {
+        *target_ty = ty.clone();
+    }
+    cast.ty = ty;
+}
+
+#[test]
+fn the_validators_guards_of_the_dispatch_by_kind_hold() {
+    const UNPROVEN: &str = "a cast that is no view of a held receiver";
+    let numbers = Type::Array(Box::new(Type::Number));
+    let unknowns = Type::Array(Box::new(Type::Unknown));
+    // The views of the read's and the write's byte arrays (proven by
+    // `instanceof Uint8Array`) and of their arrays (by its exclusion),
+    // each made the other's.
+    for index in 0..2 {
+        assert_eq!(
+            defect_after(KIND_DISPATCH, |t| {
+                let id = views_as(t, &Type::Uint8Array)[index];
+                view_made(t, id, numbers.clone());
+            }),
+            UNPROVEN,
+            "bytes {index}"
+        );
+        assert_eq!(
+            defect_after(KIND_DISPATCH, |t| {
+                let id = views_as(t, &numbers)[index];
+                view_made(t, id, Type::Uint8Array);
+            }),
+            UNPROVEN,
+            "arrays {index}"
+        );
+    }
+    // The arrays' view `unknown[]` of the read `e` and the write `d`,
+    // which their `Array.isArray` proves: of a test of the parameter, not
+    // of the held receiver, no test of it (the read's view proven by
+    // nothing, the write no write of a test the validator knows); and a
+    // view of what the test excludes.
+    for (index, found) in [
+        (0, UNPROVEN),
+        (1, "an assignment used as a value writes nothing"),
+    ] {
+        assert_eq!(
+            defect_after(KIND_DISPATCH, |t| {
+                let id = expression_ids(
+                    t,
+                    |e| matches!(&e.kind, TypedExprKind::GenericMethodCall { member: Member::Named(name), .. } if name.name == "isArray"),
+                )[index];
+                let TypedExprKind::GenericMethodCall { args, .. } = &t.try_expr(id).unwrap().kind
+                else {
+                    panic!("a call");
+                };
+                let argument = args[0].expr;
+                if let TypedExprKind::LocalRef { ident, .. } =
+                    &mut t.try_expr_mut(argument).unwrap().kind
+                {
+                    ident.name = "x".to_string();
+                }
+            }),
+            found,
+            "isArray {index}"
+        );
+        assert_eq!(
+            defect_after(KIND_DISPATCH, |t| {
+                let id = views_as(t, &unknowns)[index];
+                view_made(t, id, Type::Uint8Array);
+            }),
+            UNPROVEN,
+            "unknown[] {index}"
+        );
+    }
+    // A write to the untested last group, the byte arrays beside a
+    // string: its view made a view as a string, which only the string's
+    // test, held by its `else`, excludes.
+    const BESIDE_STRING: &str = "function b(x: string | Uint8Array, i: number): void {\n  // @ts-ignore\n  x[i] = 1;\n}\nfunction main(): number {\n  return 0;\n}\n";
+    assert_eq!(
+        defect_after(BESIDE_STRING, |t| {
+            let id = views_as(t, &Type::Uint8Array)[0];
+            view_made(t, id, Type::String);
+        }),
+        UNPROVEN
+    );
+    // The read's `Array.isArray` made a call of another interface, member,
+    // type arguments, receiver or arguments: no test of a kind.
+    let mut defects = Vec::new();
+    for mutation in ["iface", "member", "type_args", "receiver", "args"] {
+        let found = defect_after(KIND_DISPATCH, |t| {
+            let id = expression_ids(
+                t,
+                |e| matches!(&e.kind, TypedExprKind::GenericMethodCall { member: Member::Named(name), .. } if name.name == "isArray"),
+            )[0];
+            let TypedExprKind::GenericMethodCall { receiver, .. } = t.try_expr(id).unwrap().kind
+            else {
+                panic!("a call");
+            };
+            if mutation == "receiver" {
+                if let TypedExprKind::GlobalRef { mangled, .. } =
+                    &mut t.try_expr_mut(receiver).unwrap().kind
+                {
+                    *mangled = prelude("Object");
+                }
+                return;
+            }
+            if let TypedExprKind::GenericMethodCall {
+                iface,
+                member: Member::Named(name),
+                type_args,
+                args,
+                ..
+            } = &mut t.try_expr_mut(id).unwrap().kind
+            {
+                match mutation {
+                    "iface" => *iface = prelude("ReadonlyArray"),
+                    "member" => name.name = "of".to_string(),
+                    "type_args" => type_args.push(Type::Number),
+                    _ => {
+                        let argument = args[0].clone();
+                        args.push(argument);
+                    }
+                }
+            }
+        });
+        defects.push(found);
+    }
+    assert_eq!(
+        defects,
+        [
+            "a method call names no method of the global scope",
+            "a method call names no method of the global scope",
+            "a call's type arguments do not match its callee's type parameters",
+            "a global reference names no global of the tree or of the global scope",
+            "a call's arguments do not match its parameters",
+        ]
+    );
+    // The `instanceof` of no class.
+    assert_eq!(
+        defect_after(KIND_DISPATCH, |t| {
+            let id = expression_ids(t, |e| {
+                matches!(
+                    e.kind,
+                    TypedExprKind::InstanceOf {
+                        class: Type::Uint8Array,
+                        ..
+                    }
+                )
+            })[0];
+            if let TypedExprKind::InstanceOf { class, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+                *class = Type::Number;
+            }
+        }),
+        "an `instanceof` of no class"
+    );
+    // The string's branch of `d`, which throws: one that writes nothing.
+    assert_eq!(
+        defect_after(KIND_DISPATCH, |t| {
+            let throw = statement_ids(t, |kind| matches!(kind, TypedStmtKind::Throw { .. }))[0];
+            let block = statement_ids(
+                t,
+                |kind| matches!(kind, TypedStmtKind::Block(stmts) if stmts.as_slice() == [throw]),
+            )[0];
+            if let TypedStmtKind::Block(stmts) = &mut t.try_stmt_mut(block).unwrap().kind {
+                stmts.clear();
+            }
+        }),
+        "an assignment used as a value writes nothing"
+    );
+    // That branch's throw that is no block of its own.
+    assert_eq!(
+        defect_after(KIND_DISPATCH, |t| {
+            let throw = statement_ids(t, |kind| matches!(kind, TypedStmtKind::Throw { .. }))[0];
+            let block = statement_ids(
+                t,
+                |kind| matches!(kind, TypedStmtKind::Block(stmts) if stmts.as_slice() == [throw]),
+            )[0];
+            let thrown = t.try_stmt(throw).unwrap().kind.clone();
+            t.try_stmt_mut(block).unwrap().kind = thrown;
+        }),
+        "a write of a tested tag that does not throw"
+    );
+    // That branch's test of a tag other than a string's, of whose values
+    // no element write throws.
+    assert_eq!(
+        defect_after(KIND_DISPATCH, |t| {
+            for id in expression_ids(t, |e| {
+                matches!(
+                    e.kind,
+                    TypedExprKind::TypeofTag {
+                        tag: TypeofTagKind::String,
+                        ..
+                    }
+                )
+            }) {
+                if let TypedExprKind::TypeofTag { tag, .. } = &mut t.try_expr_mut(id).unwrap().kind
+                {
+                    *tag = TypeofTagKind::Number;
+                }
+            }
+        }),
+        "a cast that is no view of a held receiver"
+    );
+    // The view `unknown[]` that `Array.isArray` proves of `e`'s record,
+    // made a view of no kind (`string`) and a view of the kind that is no
+    // kind's view (`number[]`, which the receiver's union does not hold).
+    for target in [Type::String, numbers] {
+        assert_eq!(
+            defect_after(KIND_DISPATCH, |t| {
+                let id = views_as(t, &unknowns)[0];
+                view_made(t, id, target.clone());
+            }),
+            UNPROVEN,
+            "{target:?}"
+        );
+    }
+    // A byte array's store of the number of a wider value: the
+    // conversion admitted only as `+` of the read, into a store of
+    // numbers.
+    const CONVERTED: &str = "function b(x: Uint8Array | { [k: number]: string | number }, i: number): void {\n  x[i] = \"a\";\n}\nfunction main(): number {\n  return 0;\n}\n";
+    for mutation in ["elem_ty", "op", "receiver"] {
+        assert_eq!(
+            defect_after(CONVERTED, |t| {
+                let store = statement_ids(t, |kind| {
+                    matches!(
+                        kind,
+                        TypedStmtKind::AssignIndex {
+                            elem_ty: Type::Number,
+                            ..
+                        }
+                    )
+                })[0];
+                if mutation == "elem_ty" {
+                    if let TypedStmtKind::AssignIndex { elem_ty, .. } =
+                        &mut t.try_stmt_mut(store).unwrap().kind
+                    {
+                        *elem_ty = Type::String;
+                    }
+                } else if mutation == "receiver" {
+                    // The store's receiver no byte array: the `+` of
+                    // the read is no conversion the validator admits.
+                    let TypedStmtKind::AssignIndex { receiver, .. } =
+                        t.try_stmt(store).unwrap().kind
+                    else {
+                        panic!("a store");
+                    };
+                    t.try_expr_mut(receiver).unwrap().ty = Type::Array(Box::new(Type::Number));
+                } else {
+                    let TypedStmtKind::AssignIndex { value, .. } = t.try_stmt(store).unwrap().kind
+                    else {
+                        panic!("a store");
+                    };
+                    if let TypedExprKind::Unary { op, .. } =
+                        &mut t.try_expr_mut(value).unwrap().kind
+                    {
+                        *op = submilli_front_end::UnOp::Neg;
+                    }
+                }
+            }),
+            "an assignment used as a value writes no read of its temporary",
+            "{mutation}"
+        );
+    }
+    // The write as a value of `v`: a read after its write (no temporary
+    // declared), and its write replaced by another held receiver (no
+    // write).
+    for replaced in [false, true] {
+        let found = defect_after(KIND_DISPATCH, |t| {
+            let sequence = expression_ids(t, |e| {
+                matches!(&e.kind, TypedExprKind::Sequence { stmts, .. } if stmts.iter().any(|id| {
+                    matches!(&t.try_stmt(*id).unwrap().kind, TypedStmtKind::Const { name, .. } if name.name.starts_with("#assigned"))
+                }))
+            });
+            let sequence = *sequence.last().unwrap();
+            let TypedExprKind::Sequence { stmts, .. } = t.try_expr(sequence).unwrap().kind.clone()
+            else {
+                panic!("a sequence");
+            };
+            let mut stmts = stmts;
+            let receiver = number(t);
+            let added = if replaced {
+                stmt(
+                    t,
+                    TypedStmtKind::Const {
+                        name: ident("#member_90"),
+                        ty: Type::Number,
+                        value: receiver,
+                        doc: None,
+                    },
+                )
+            } else {
+                stmt(t, TypedStmtKind::Expr(receiver))
+            };
+            if replaced {
+                *stmts.last_mut().unwrap() = added;
+            } else {
+                stmts.push(added);
+            }
+            if let TypedExprKind::Sequence { stmts: held, .. } =
+                &mut t.try_expr_mut(sequence).unwrap().kind
+            {
+                *held = stmts;
+            }
+        });
+        assert_eq!(
+            found,
+            if replaced {
+                "an assignment used as a value writes nothing"
+            } else {
+                "a sequence declares no temporary"
+            },
+            "replaced {replaced}"
+        );
+    }
+    // A held receiver declared after the value held is no key held by its
+    // name: a test of it against a name does not open the chain of the
+    // key's names (`keyed`'s `write_by_key_name`).
+    let found = defect_after(KIND_DISPATCH, |t| {
+        let sequence = expression_ids(t, |e| {
+            matches!(&e.kind, TypedExprKind::Sequence { stmts, .. } if stmts.iter().any(|id| {
+                matches!(&t.try_stmt(*id).unwrap().kind, TypedStmtKind::Const { name, .. } if name.name.starts_with("#assigned"))
+            }))
+        });
+        let sequence = *sequence.last().unwrap();
+        let TypedExprKind::Sequence { mut stmts, .. } = t.try_expr(sequence).unwrap().kind.clone()
+        else {
+            panic!("a sequence");
+        };
+        let write = stmts.pop().unwrap();
+        let receiver = number(t);
+        let held = stmt(
+            t,
+            TypedStmtKind::Const {
+                name: ident("#member_91"),
+                ty: Type::Number,
+                value: receiver,
+                doc: None,
+            },
+        );
+        let read = expr(
+            t,
+            TypedExprKind::LocalRef {
+                ident: ident("#member_91"),
+                boxed: false,
+            },
+            Type::Number,
+        );
+        let name = expr(t, TypedExprKind::String("a".to_string()), Type::String);
+        let condition = expr(
+            t,
+            TypedExprKind::Binary {
+                op: submilli_front_end::BinOp::Eq,
+                lhs: read,
+                rhs: name,
+            },
+            Type::Boolean,
+        );
+        let kind = t.try_stmt(write).unwrap().kind.clone();
+        let other = stmt(t, kind);
+        let then_block = stmt(t, TypedStmtKind::Block(vec![write]));
+        let else_block = stmt(t, TypedStmtKind::Block(vec![other]));
+        let chain = stmt(
+            t,
+            TypedStmtKind::If {
+                condition,
+                then_block,
+                else_block: Some(else_block),
+            },
+        );
+        stmts.extend([held, chain]);
+        if let TypedExprKind::Sequence { stmts: kept, .. } =
+            &mut t.try_expr_mut(sequence).unwrap().kind
+        {
+            *kept = stmts;
+        }
+    });
+    assert_eq!(found, "an assignment used as a value writes nothing");
+}

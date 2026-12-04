@@ -234,7 +234,7 @@ impl Lowerer<'_, '_> {
         group: &super::dispatch::Group<'_>,
         name: &str,
     ) -> Step<bool> {
-        let (Some(class), Some(view)) = (group.class, group.types.first().copied()) else {
+        let (Some(class), Some(view)) = (group.class(), group.types.first().copied()) else {
             return Ok(false);
         };
         let member = self.checker.get_property_of_type_exported(view, name);

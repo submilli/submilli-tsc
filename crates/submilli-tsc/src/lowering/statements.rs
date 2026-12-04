@@ -408,13 +408,15 @@ impl Lowerer<'_, '_> {
                 }
                 let written = match sibling(self.lower_written_member(target))? {
                     Some(WriteRoute::Store(written)) => Some(written),
-                    // A key whose values may name a member chooses the
-                    // write by its name, which needs the value held: the
-                    // write as a value (`member_writes`).
+                    // A key whose values may name a member, or a
+                    // receiver whose values are told apart by kind,
+                    // chooses the write at run time, which needs the
+                    // value held: the write as a value (`member_writes`).
                     Some(
                         WriteRoute::ByKeyName(_)
                         | WriteRoute::ByClassKey(_)
-                        | WriteRoute::ByClass(_),
+                        | WriteRoute::ByClass(_)
+                        | WriteRoute::ByElement(_),
                     ) => {
                         let (value, _) = self.lower_expression(expression)?;
                         return self.push_stmt(TypedStmtKind::Expr(value), span);

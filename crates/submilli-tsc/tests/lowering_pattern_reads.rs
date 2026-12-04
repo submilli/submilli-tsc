@@ -507,10 +507,11 @@ fn a_method_read_through_a_pattern_is_its_function_where_its_object_holds_it() {
 
 #[test]
 fn what_of_a_patterns_keys_and_reads_stays_refused_is_refused_with_its_owner() {
-    // A key of `never` lowers (no run reaches it); a computed key of no
-    // literal type of a union of objects that read elements in two ways
-    // (which `typeof` does not tell apart, INT-071, as `u[i]`); a read
-    // objects take as a method and a field (INT-071); a defaulted element
+    // A key of `never` lowers (no run reaches it), and so does a computed
+    // key of no literal type of a union of objects that read elements in
+    // two ways (told apart by `Array.isArray`, as `u[i]`, since INT-120:
+    // parity script 835); a read objects take as a method and a field
+    // (INT-071); a defaulted element
     // of an object literal by a key of no literal type, which TypeScript
     // reads as `undefined` (row `literal-computed-key`, `Proposed`,
     // PRF-007). Each one error. (A default of a string's element by a
@@ -521,12 +522,6 @@ fn what_of_a_patterns_keys_and_reads_stays_refused_is_refused_with_its_owner() {
     assert_eq!(
         located(source),
         [
-            (
-                "[i]".to_string(),
-                not_lowered(
-                    "a computed key of the type `number` in a pattern of a value of the type `number[] | Record<number, number>`"
-                )
-            ),
             (
                 "push".to_string(),
                 not_lowered(
@@ -758,19 +753,14 @@ fn a_literals_spread_or_an_inherited_name_by_any_key_is_refused_for_its_row() {
 #[test]
 fn the_guards_of_a_read_by_index_decided_by_the_value() {
     // In `dispatch`'s chain over a union's values (review round 2): a
-    // numeric name of objects that read elements in two ways (INT-071).
-    // One error. (A key that may name a member and a default of a numeric
+    // numeric name of objects that read elements in two ways, the arrays
+    // told apart by `Array.isArray` (refused until INT-120; parity script
+    // 835). (A key that may name a member and a default of a numeric
     // name's element lower since INT-061: `lowering_pattern_rests`.)
     let source = "function f(w: string[] | Record<number, string>): string {\n  const { \"1\": c } = w;\n  return `${c}`;\n}\nfunction main(): number { return 0; }\n";
-    assert_eq!(
-        located(source),
-        [(
-            "\"1\": c".to_string(),
-            not_lowered(
-                "the read of `1` in a pattern, of a value of the type `string[] | Record<number, string>`"
-            )
-        )]
-    );
+    assert!(located(source).is_empty());
+    let body = body_of(&lowered(source), "f");
+    assert!(body.contains("isArray"), "{body}");
 }
 #[test]
 fn a_primitive_generic_intersections_value_is_held_as_it_is_in_its_dispatch() {

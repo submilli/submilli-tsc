@@ -364,8 +364,8 @@ fn a_value_of_several_parts_is_the_instance_where_any_object_or_the_cast_takes_i
         assert_eq!(this_narrowed_to(&typed_ast).len(), 2, "{body}");
     }
     // A cast to what no candidate is (the intersection of the parts, I-471):
-    // the view checked at the place's type (no check: the back end tests no
-    // class).
+    // the view checked at the place's type (no check: the back end tests an
+    // intersection with a class only in part, I-332).
     let typed_ast = lowered(&twice(
         "const o = this as Other & Third;\n        return o.t;",
     ));
@@ -419,15 +419,16 @@ fn a_place_only_the_intersection_fits_is_the_part_checked_as_the_place() {
         })
         .collect();
     assert_eq!(casts, [("Other".to_string(), true)]);
-    // A place whose type the back end does not test (a class's instance
-    // in a union, INT-093): the cast unchecked, past the view's test.
+    // A place of a class's instance in a union (unchecked at INT-093, when
+    // the back end tested no class from a cast): checked, the class by its
+    // `instanceof` (D-662, INT-120).
     let source = once("return take(this);").replace(
         "class C {",
         "class Y {\n  w = 1;\n}\nfunction take(y: { k: number; j: number } | Y): number {\n  return 0;\n}\nclass C {",
     );
     let uses = checked_uses(&lowered(&source));
     assert_eq!(uses.len(), 1);
-    assert!(!uses[0].2, "{uses:?}");
+    assert!(uses[0].2, "{uses:?}");
     // `this` as an array's element whose place is only the array pattern's
     // implied element `{ k: any; j: any }`: at its own type, TypeScript's
     // `this & Other`, which the array holds (refused at the base, I-473).
@@ -439,7 +440,8 @@ fn a_place_only_the_intersection_fits_is_the_part_checked_as_the_place() {
         "{uses:?}"
     );
     // A place of a class's instance no candidate is (I-471): the cast to
-    // the class, unchecked.
+    // the class, checked by its `instanceof` since INT-120 (D-662: a value
+    // of its shape that no `new` of it made fails the cast).
     let source = once("return take(this);").replace(
         "class C {",
         "class Y {\n  k = 1;\n  j = 2;\n}\nfunction take(y: Y): number {\n  return y.k;\n}\nclass C {",
@@ -447,7 +449,7 @@ fn a_place_only_the_intersection_fits_is_the_part_checked_as_the_place() {
     let uses = checked_uses(&lowered(&source));
     assert_eq!(uses.len(), 1);
     assert_eq!(class_name(&uses[0].1), "Y");
-    assert!(!uses[0].2);
+    assert!(uses[0].2);
 }
 
 #[test]

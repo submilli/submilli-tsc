@@ -4746,39 +4746,37 @@ impl Lowerer<'_, '_> {
     /// `x instanceof C` (`node`), where `C` names a class of the script or
     /// of the global scope: `InstanceOf` of the value and the class's
     /// type, a `boolean` (upstream's form, a test of the value's class).
-    /// The value runs first; the class is named, with no effect. Any
-    /// other right operand (a value that is no class, `Map`'s constructor
-    /// of the global scope, a function) needs the run-time test of a
-    /// value's interface (INT-071, I-067).
+    /// The value runs first; the class is named, with no effect. `x
+    /// instanceof Uint8Array`, of the prelude's constructor itself, is the
+    /// contract's `InstanceOf` of `Type::Uint8Array` (the pinned back end's
+    /// `ref.test $Uint8Array`, SUB-663), and `x instanceof Array` the
+    /// prelude's `Array.isArray(x)`, the host's test of an array (which the
+    /// prelude's `ArrayConstructor`, of no construct signature, makes the
+    /// pin's TS2359 for now: lowered in a program with that error, I-560;
+    /// INT-120, D-666). Any other right operand
+    /// (a value that is no class, `Map`'s constructor of the global scope,
+    /// a function) needs the run-time test of a value's interface (INT-071,
+    /// I-067).
     pub(super) fn lower_instance_of(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let right = super::expressions::skip_parentheses(ast, node.right(ast));
-        let Some(entry) = self.constructed_class(right) else {
-            // A class of the script whose declaration was refused is that
-            // error's.
-            let refused = self
-                .expression_facts(right)
-                .and_then(|facts| facts.symbol)
-                .filter(|&symbol| self.is_refused(symbol));
-            if let Some(symbol) = refused {
-                return Err(self.refused_class_stop(node, symbol));
+        let tested = match self.constructed_class(right) {
+            Some(entry) => Tested::Class(entry),
+            None if let Some(built_in) = self.built_in_constructor(right) => built_in,
+            None => {
+                // A class of the script whose declaration was refused is
+                // that error's.
+                let refused = self
+                    .expression_facts(right)
+                    .and_then(|facts| facts.symbol)
+                    .filter(|&symbol| self.is_refused(symbol));
+                if let Some(symbol) = refused {
+                    return Err(self.refused_class_stop(node, symbol));
+                }
+                let text = self.source_text(right);
+                let construct = format!("`instanceof` of the value `{text}` that is no class");
+                return Err(self.refuse(node, &construct));
             }
-            let text = self.source_text(right);
-            let construct = format!("`instanceof` of the value `{text}` that is no class");
-            return Err(self.refuse(node, &construct));
-        };
-        let Some(symbol) = self.expression_facts(right).and_then(|facts| facts.symbol) else {
-            return Err(self.refuse_kind(node));
-        };
-        let symbol = if self
-            .checker
-            .sym(symbol)
-            .flags
-            .intersects(crate::prelude::SymbolFlags::ALIAS)
-        {
-            self.checker.resolve_alias(symbol)
-        } else {
-            symbol
         };
         // A left operand of primitive values alone (the pin's TS2358, under
         // a suppression directive, by its criterion,
@@ -4797,6 +4795,40 @@ impl Lowerer<'_, '_> {
         {
             return Err(self.refuse(node, "`instanceof` of a primitive value"));
         }
+        let entry = match tested {
+            Tested::Class(entry) => entry,
+            Tested::Bytes => {
+                let (value, _) = self.lower_expression(node.left(ast))?;
+                return Ok((
+                    TypedExprKind::InstanceOf {
+                        value,
+                        class: Type::Uint8Array,
+                    },
+                    Type::Boolean,
+                ));
+            }
+            // (The value first, as JavaScript evaluates it; the global
+            // `Array` has no effect.)
+            Tested::Array => {
+                let (value, _) = self.lower_expression(node.left(ast))?;
+                let span = self.span(node)?;
+                let call = self.is_array_call(node, span)?;
+                return Ok((call.of(value, span), Type::Boolean));
+            }
+        };
+        let Some(symbol) = self.expression_facts(right).and_then(|facts| facts.symbol) else {
+            return Err(self.refuse_kind(node));
+        };
+        let symbol = if self
+            .checker
+            .sym(symbol)
+            .flags
+            .intersects(crate::prelude::SymbolFlags::ALIAS)
+        {
+            self.checker.resolve_alias(symbol)
+        } else {
+            symbol
+        };
         let (value, _) = self.lower_expression(node.left(ast))?;
         let declared = self.checker.get_declared_type_of_symbol(symbol);
         let mut class = self.lower_type_at(declared, right)?;
@@ -4814,6 +4846,41 @@ impl Lowerer<'_, '_> {
         self.externals.classes.insert(entry.mangled_name.clone());
         Ok((TypedExprKind::InstanceOf { value, class }, Type::Boolean))
     }
+
+    /// What the right operand `right` of an `instanceof` tests where it
+    /// names the prelude's `Uint8Array` or `Array` constructor itself
+    /// (through an import's alias too): JavaScript tests the value's
+    /// prototype chain for the constructor's `prototype`, which only the
+    /// prelude's byte arrays reach, and the host's arrays (a regex match
+    /// array too), which `Array.isArray` tells. A value of the
+    /// constructor's interface held elsewhere (a parameter, a local) may be
+    /// another object of its shape, whose test that is not.
+    fn built_in_constructor(&mut self, right: Node) -> Option<Tested<'static>> {
+        if !crate::prelude::is_entity_name_expression(self.ast, right) {
+            return None;
+        }
+        let symbol = self
+            .expression_facts(right)
+            .and_then(|facts| facts.symbol)?;
+        let value = self.declared_value(symbol)?;
+        if value.mangled_name == submilli_front_end::mangle::prelude("Uint8Array") {
+            Some(Tested::Bytes)
+        } else if value.mangled_name == submilli_front_end::mangle::prelude("Array") {
+            Some(Tested::Array)
+        } else {
+            None
+        }
+    }
+}
+
+/// What an `instanceof` tests ([`Lowerer::lower_instance_of`]).
+enum Tested<'l> {
+    /// The instances of a class, the contract's `InstanceOf` of it.
+    Class(&'l TypeSymbol),
+    /// The prelude's byte arrays: `InstanceOf` of `Type::Uint8Array`.
+    Bytes,
+    /// The host's arrays: `Array.isArray`.
+    Array,
 }
 
 impl Lowerer<'_, '_> {

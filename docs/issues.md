@@ -2456,7 +2456,7 @@ INT-030.
   key is I-181's (INT-034, D-273), a key of no literals beside an index signature
   I-185's (INT-071, CD-027).
 
-## I-168 — An element of a union whose objects read elements in two ways
+## I-168 — An element of a union whose objects read elements in two ways (done)
 
 - Programs: `function f(x: number[] | Uint8Array): void { x[0] = 1; }`,
   `x[0]` of a `string[] | RegExpMatchArray` (found by INT-031, 2026-11-16;
@@ -2476,6 +2476,11 @@ INT-030.
   0: number }`.
 - Owner: INT-120 (D-661: `Array.isArray` and `instanceof Uint8Array` tell the readings apart, and upstream needs nothing for them; was INT-071, CD-027, D-443; INT-065, D-412, and INT-024, D-262), with I-067's test of a value's interface. Pick
   up there.
+- Done by INT-120 (D-668): the objects of one tag are told apart by
+  `instanceof Uint8Array` and `Array.isArray` (`dispatch`'s `Test`), each
+  branch reading and writing its view of the held receiver; every program
+  above lowers and runs (tests `lowering_runtime_kinds.rs`,
+  `lowering_keys.rs`; parity 827 to 831, 833 to 835).
 
 ## I-169 — An element of a union whose member is an intersection with an array part
 
@@ -5134,7 +5139,7 @@ INT-030.
   a ledger entry follow with it (D-195: found by probing beyond what the
   issue's tests reach).
 
-## I-299 — An array held at an object type of a number index signature is read as a dictionary
+## I-299 — An array held at an object type of a number index signature is read as a dictionary (done)
 
 - Program (found by INT-061's behavior review, round 1, 2026-11-23; at
   the base too): `function f(o: string | { [n: number]: string }, i:
@@ -5149,6 +5154,11 @@ INT-030.
   elements by index (`keyed`'s two readings of objects, which `typeof`
   does not tell apart: I-168's class).
 - Owner: INT-120 (D-661; was INT-071, CD-027, D-443; INT-065, D-412, and INT-024) (a run-time test of a value's interface, I-168: `Array.isArray`).
+- Done by INT-120 (D-668 (2)): a value of an object type that TypeScript
+  lets an array be is in the arrays' group too, read by index after
+  `Array.isArray`, and by name otherwise; the pattern form too (test
+  `an_array_held_at_an_object_type_is_told_from_the_object_by_is_array`,
+  `lowering_pattern_reads`; parity 831, 835).
 
 ## I-300 — A defaulted element of a match array whose group took no part throws
 
@@ -5709,6 +5719,17 @@ INT-030.
   `N & Extra`", row `cast-targets`). Whether a class's instance passes
   the test of an intersection with another class is the run-time test of
   a value's interface.
+- Also (INT-120's behavior review, round 1, 2026-12-03; the base the
+  same): an intersection of a class of no method with other data, which
+  the lowering writes as one object type (`u as Shape & { code: number }`,
+  `(e as Error & { code: number }).code`), is tested by that shape, not
+  nominally (D-667): `class Shape { constructor(readonly sides: number)
+  {} } function c(u: unknown): Shape { const s = u as Shape & { code:
+  number }; return s; } function main(): number { const s = c({ sides: 1,
+  code: 2 }); return s instanceof Shape ? 1 : 2; }` stops with an
+  uncatchable `cast failure` trap where JavaScript returns 2 (the object
+  passes the shape's test and is then held as a `Shape`). A class of
+  methods there is refused (row `cast-targets`).
 - Owner: INT-071 (the run-time test of a value's interface, CD-027, I-067; was INT-065, D-443).
 
 ## I-334 — A value of another type under a suppression directive gives a module that does not load, or a trap
@@ -9388,7 +9409,7 @@ said:
   unchecked literal (not `parameters::default_value`'s `lower_default`).
 - Owner: INT-098 (the audit that closes the full lowering).
 
-## I-557 — An element of a union of a tuple or an array and an object literal is refused
+## I-557 — An element of a union of a tuple or an array and an object literal is refused (done)
 
 - Program (INT-119's rust review, 2026-12-03): `function g(t?: [number,
   string]): number | undefined {\n  return (t || {})[0];\n}` (and
@@ -9409,6 +9430,11 @@ said:
 - Owner: INT-120 (the elements of a union whose objects read elements in
   two ways `typeof` does not tell apart, told apart by `x instanceof
   Array`).
+- Done by INT-120 (D-668 (5)): the tuple's group read by index after
+  `Array.isArray`, the literal's read `undefined`; of a `number[]`,
+  TypeScript gives TS7053 (`number[] | {}` has no element `0` it reads),
+  the checker's error alone (test `an_element_an_object_literal_lacks_is_undefined`;
+  parity 832).
 
 ## I-558 — A member read off a deep `||` chain of object literals is super-linear in the checker
 
@@ -9426,3 +9452,131 @@ said:
 - Fix: a budget that ends such a check within the limits (HRD-002's
   adversarial closure), or the shape listed as the pin's cost.
 - Owner: HRD-002.
+
+## I-559 — A member read straight off a package call's alias result gives a module that does not load
+
+- Program (INT-120's fixture probe, 2026-12-03; upstream's fixture
+  `llm_files_unsupported`, which INT-120 lowers now that its `(e as
+  Error)` cast lowers; the base `e2a77e4ef` gives the same for the
+  program without the cast): `import llm from "submilli:llm"; function
+  main(): void { assert(llm.text("claude-haiku-4-5", "hi").ok, "runs"); }`.
+- TypeScript: accepted; JavaScript reads `ok` of the call's result.
+- Ours: the module does not load: "type mismatch: expected (ref $type),
+  found (ref null $type)". Our tree types the `Call` `AliasRef
+  submilli:llm#Completion [string]`, where `docs/runtime-contract.md`
+  gives `AliasRef` to a recursion back-edge and a utility type over a
+  type parameter only; upstream's own front end types it `Alias { ty:
+  Failure | Success<string> }` and that module runs. The same read off a
+  `const c = llm.text(…)` runs (the binding's type is the alias with its
+  body).
+- Fix: type a package call's result as the lowering types any alias
+  (`Alias` with its body, `types`), where the package's signature names
+  the alias; if the tree is the contract's after all, an upstream note
+  (rule 3).
+- Owner: INT-098 (the audit of every form the full lowering produces;
+  the fixture is in its list).
+
+## I-560 — Upstream note: `x instanceof Array` is TS2359 under the prelude
+
+- Program (INT-120, 2026-12-03): `function f(x: unknown): boolean {
+  return x instanceof Array; }`.
+- TypeScript (with its `lib.d.ts`): accepted, `ArrayConstructor`
+  declares `new (arrayLength?: number): any[]`; JavaScript: `true` for an
+  array (a regex match array too), `false` otherwise.
+- Ours: the pin's TS2359 ("The right-hand side of an 'instanceof'
+  expression must be either of type 'any', a class, function, …"): the
+  runtime's prelude declares `interface ArrayConstructor` with its static
+  methods (`isArray` among them) and no construct signature, so the right
+  operand is no constructor to the checker. The program has that error
+  alone; the lowering lowers the test as `Array.isArray(x)` (D-666), so it
+  runs once the prelude declares the signature (test
+  `instanceof_array_is_the_preludes_is_array_and_its_error_the_checkers_alone`).
+- Proposed fix (upstream): the prelude's `ArrayConstructor` declares
+  TypeScript's construct signatures (`new (arrayLength?: number):
+  any[]`, `new <T>(arrayLength: number): T[]`, `new <T>(...items: T[]):
+  T[]`), which the back end builds as an array of the given length or
+  elements; then `new Array(n)` checks too.
+- Linear: to file (the session has no Linear access).
+- Owner: the re-pin that brings the signature (INT-098 checks the test
+  then lowers with no error).
+
+
+## I-561 — Two forms left of the reads told apart by kind: a pattern's absent literal, a key-name write of match arrays
+
+- Programs (INT-120's reviews, round 1, 2026-12-03; both refused at the
+  base the same way): `function f(t?: [number, string]): number |
+  undefined { const { 0: a } = t || {}; return a; }`, refused as "the
+  read of `0` in a pattern, of a value of the type `{} | [number,
+  string]`"; and `function w(x: string[] | RegExpMatchArray, k: "length" |
+  0): void { x[k] = 0 as never; }` (and of a `RegExpMatchArray |
+  RegExpExecArray`), refused as "the element `x[k]` of a union of types".
+- TypeScript: accepts both (`a: number | undefined`, the literal
+  normalized). JavaScript: `a` is `undefined` for the literal; the write
+  sets `length` or the element.
+- Fix: the pattern's read as the element read reads it (`Reading::Absent`
+  for the literal, D-668 (5)), where the pattern's indexed access gives
+  no type of the literal; the write by a key name through the match
+  array's view (`write_by_key_name`, D-668 (6)).
+- Owner: INT-098 (the audit of every form the full lowering produces).
+
+## I-563 — Arrays of other elements beside a regex match array
+
+- Programs (INT-120's behavior review, round 2, 2026-12-03; refused at the
+  base the same way, as "the element `x[i]` of a union of types"):
+  `function f(x: [number, boolean] | RegExpMatchArray, i: number): unknown
+  { return x[i]; }`, and the `number[] | RegExpMatchArray`, `boolean[] |
+  RegExpMatchArray` and `(string | number)[] | RegExpMatchArray` forms,
+  read or written; and `string[] | RegExpExecArray` (the rust review,
+  round 4: the exec array's view tests `index` and `input`, which a
+  plain array lacks).
+- TypeScript: accepts them (the element is the union of the elements).
+  JavaScript: reads or writes the element of whichever array it is.
+- Ours: refused (D-668 (9)): the arrays' view of a group that holds a match
+  array is the match array, whose elements are strings, and these arrays'
+  elements are not; viewing them as the match array threw a `TypeError`.
+- Fix: a view of such a group that holds every array of it (the match array
+  and the others read alike, as `unknown[]` at the union of the elements),
+  or a run-time test that tells a match array from another array, which the
+  contract at the pin has none of.
+- Owner: INT-098 (the audit of every form the full lowering produces).
+
+## I-564 — A record of an element's name past 64 beside arrays or byte arrays
+
+- Program (INT-120's rust fix check, round 2, 2026-12-04; refused at the
+  base the same way): `function w(x: Uint8Array | { 0: number; 64: number
+  }): void { x[0] = 7; }`, refused as "the element `x[0]` of a union of
+  types".
+- TypeScript: accepts it. JavaScript: writes the element of the byte
+  array, the tuple (a `[number, …]` of 65 elements is a value of the
+  record) or the object.
+- Ours: refused (D-668 (10)): whether a tuple may be the record is asked
+  of a tuple of `any` as long as its greatest element's name, which the
+  lowering builds only up to 64 elements, so that a numeral in the source
+  costs no tuple of its length. Beside no array or byte array
+  (`string | { 0: string; 64: string }`, also with a record an array may
+  be, `| { [k: number]: number }`) nothing is joined and every record is
+  read by name, as at the base: an array held at such a record is the
+  base's I-299 class.
+- Fix: decide the question without the tuple: TypeScript's assignability
+  of `any[]` to the record without its element-named members, and of `any`
+  to each of those members' types (a relation the checker would have to
+  answer, not the lowering), or a cheaper criterion of the checker's.
+- Owner: INT-098 (the audit of every form the full lowering produces).
+
+## I-562 — A byte array held at a record type alone is read and written as the record
+
+- Programs (INT-120's behavior review, round 1, 2026-12-03; the base the
+  same, I-299's class for byte arrays, where no union calls for a test):
+  `function f(o: { [n: number]: number }, i: number): number { const { [i]:
+  c = 9 } = o; return c; }` of a `new Uint8Array([4])`, and `function w(x:
+  { [k: number]: unknown }, i: number): void { x[i] = "a"; }` of a byte
+  array.
+- TypeScript: accepts both (a `Uint8Array` is a value of the record).
+  JavaScript: `4`; the byte becomes `0` (ToNumber of `"a"`).
+- Ours: the back end stops: "TypeError: property receiver must be an
+  object" (the pattern's `in` test), and "Uint8Array element:
+  boxed-number payload …".
+- Fix: a value of a record type that a byte array or an array is, read
+  or written alone, told apart as in a union (`keyed`'s families,
+  `join_built_in_values`, D-668 (2)), not by name only.
+- Owner: INT-098.

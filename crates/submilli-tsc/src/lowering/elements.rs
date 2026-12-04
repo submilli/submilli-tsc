@@ -68,6 +68,11 @@ pub(super) enum WriteRoute<'l> {
     /// an `A | B` that declare `x` apart): `class_writes`', of a value
     /// held (`member_writes`).
     ByClass(super::class_writes::ClassWrite<'l>),
+    /// The store the kind of the receiver's value chooses (`x[0] = 1` of a
+    /// `number[] | Uint8Array`, which `typeof` does not tell apart, I-168):
+    /// `keyed`'s groups, each written by index on the receiver viewed as
+    /// its values, of a value held (`member_writes`).
+    ByElement(Vec<super::dispatch::Group<'l>>),
 }
 
 /// What an assignment to a field or an element writes.
@@ -1109,17 +1114,18 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(write) = self.class_write(node)? {
             return Ok(WriteRoute::ByClass(write));
         }
-        self.lower_written_store(node).map(WriteRoute::Store)
+        self.lower_written_store(node)
     }
 
     /// The store of [`Self::lower_written_member`] of a target that needs
-    /// one.
-    fn lower_written_store(&mut self, node: Node) -> Step<Written> {
+    /// one, or the stores the kind of its receiver's value chooses
+    /// (`keyed`'s `lower_written_element_by_value`).
+    fn lower_written_store(&mut self, node: Node) -> Step<WriteRoute<'l>> {
         let ast = self.ast;
         // A static named through its class that is no global named by its
         // name (`classes`).
         if let Some(written) = self.static_written(node)? {
-            return Ok(Written::Static(written));
+            return Ok(WriteRoute::Store(Written::Static(written)));
         }
         let member = self.expression_facts(node).and_then(|facts| facts.symbol);
         // A class's field written through a union of its subclasses'
@@ -1141,7 +1147,7 @@ impl<'l> Lowerer<'l, '_> {
         if member.is_none() && self.names_class(node.expression(ast)) {
             return Err(self.refuse_undeclared_static_write(node));
         }
-        match node.kind(ast) {
+        let written = match node.kind(ast) {
             SyntaxKind::PropertyAccessExpression => {
                 let (receiver, receiver_ty) = self.lower_receiver(node.expression(ast))?;
                 let name = self.ident(node.name(ast))?;
@@ -1181,7 +1187,9 @@ impl<'l> Lowerer<'l, '_> {
                 // the pin's TS7053 under a suppression directive, PRF-002).
                 if member.is_none() || self.member_key(node)?.is_none() {
                     if self.is_generic_class_key(node) {
-                        return self.lower_written_generic_class_element(node);
+                        return self
+                            .lower_written_generic_class_element(node)
+                            .map(WriteRoute::Store);
                     }
                     self.refuse_class_element(node)?;
                 }
@@ -1190,7 +1198,9 @@ impl<'l> Lowerer<'l, '_> {
                 // they write it (`keyed`); a member a key names is written
                 // by name below.
                 if member.is_none() && self.is_generic_element_receiver(left) {
-                    return self.lower_written_generic_element(node);
+                    return self
+                        .lower_written_generic_element(node)
+                        .map(WriteRoute::Store);
                 }
                 if self.writes_union_elements(node) && !self.writes_member_by_name(node, member)? {
                     return self.lower_written_element_by_value(node);
@@ -1198,7 +1208,9 @@ impl<'l> Lowerer<'l, '_> {
                 if self.names_no_member(node, member)?
                     && let Some(part) = self.indexed_part(left)
                 {
-                    return self.lower_written_part_element(node, part);
+                    return self
+                        .lower_written_part_element(node, part)
+                        .map(WriteRoute::Store);
                 }
                 let ElementReceiver {
                     id: receiver,
@@ -1273,7 +1285,8 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
             _ => Err(self.refuse_syntax_kind(node)),
-        }
+        };
+        written.map(WriteRoute::Store)
     }
 
     /// Whether the checker's type of the receiver `left` is a generic

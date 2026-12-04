@@ -231,6 +231,9 @@ impl<'l> Lowerer<'l, '_> {
             WriteRoute::ByClass(write) => {
                 self.write_by_class(target, &write, assigned, span, stmts)
             }
+            WriteRoute::ByElement(groups) => {
+                self.write_by_element(target, &groups, assigned, span, stmts)
+            }
             WriteRoute::Store(Written::Static(written)) => {
                 let statement = self.write_static(target, written, assigned, span)?;
                 stmts.push(statement);

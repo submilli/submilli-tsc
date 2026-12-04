@@ -968,16 +968,11 @@ fn the_guards_the_audit_found_untold_are_told_apart() {
         lowered(&format!("{source}\nfunction main(): void {{}}\n"));
     }
     // (Round 11) An element of a utility whose view is a union of a tuple
-    // and an object: refused as the same read of the union's value is.
-    let (_, diagnostics) = typecheck_to_typed_ast(
+    // and an object: the tuple told from the object by `Array.isArray`,
+    // as the same read of the union's value is (refused until INT-120;
+    // parity script 834 runs it).
+    lowered(
         "function f<T extends [number, string] | { 0: number }>(o: Readonly<T>): number { return o[0]; }\nfunction main(): void {}\n",
-        FILE,
-    );
-    assert!(
-        diagnostics.iter().any(|diagnostic| diagnostic
-            .message
-            .contains("the element `o[0]` of a union of types")),
-        "{diagnostics:#?}"
     );
 }
 

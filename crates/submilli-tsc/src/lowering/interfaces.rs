@@ -1031,6 +1031,12 @@ impl<'l> Lowerer<'l, '_> {
         self.checker.is_type_assignable_to(source, target)
     }
 
+    /// The checker's type of the prelude's `Uint8Array`, if it declares
+    /// one.
+    pub(super) fn byte_array_type(&mut self) -> Option<TypeId> {
+        self.family_type(Family::Uint8Array, &[])
+    }
+
     /// The checker's type of the carrier family `family` with the type
     /// arguments `arguments`: the primitive, or the instantiation of the
     /// prelude's interface.
