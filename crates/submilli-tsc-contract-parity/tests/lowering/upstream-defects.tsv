@@ -81,3 +81,5 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 800_inherited_object_member_by_name.ts	SUB-2526	throws	non-null assertion failed	(nothing)
 805_spread_class_methods_in.ts	SUB-2578	result	1	(nothing)
 806_interface_to_string_arguments.ts	SUB-2579	result	t	(nothing)
+852_static_narrowed_to_a_bigint_literal.ts	SUB-2464	throws	field `s` holds a value its declaration does not admit	(nothing)
+853_cast_to_a_bigint_literal.ts	SUB-2464	result	7	(nothing)

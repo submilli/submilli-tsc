@@ -816,10 +816,12 @@ Codegen "never re-infers". The producer must supply all of the following.
   throws a `TypeError` (`new TypeError(…)` of the prelude), an abstract
   accessor a `TypedClassAccessor` of such a body; an abstract property,
   and what reaches an abstract member no class implements, are refused
-  (D-423). No field carries a
-  `narrowing_check`, and `runtime_field_guards` stays empty for the
-  script's classes (row `field-redeclaration-narrowing`, `Proposed`,
-  D-421). An interface whose base is a class holds the class's members
+  (D-423). A field that narrows the topmost data field of its name
+  above it carries a `narrowing_check` (`NonNull`, `Shape` or
+  `Substituted`, never `Interface` or `Representation`; its class's
+  `TypeKind::Class::narrowing_checks` too), as upstream's front end
+  writes it (row `field-redeclaration-narrowing`, O-163, INT-121,
+  D-681); `runtime_field_guards` stays empty for the script's classes. An interface whose base is a class holds the class's members
   and no `extends` entry for it (D-420).
 - Class members (INT-066, D-424, D-425): a static accessor's halves are
   `TypedFunction`s `<class>#static#<p>#<get>` and `<class>#static#<p>#<set>`

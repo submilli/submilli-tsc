@@ -49,10 +49,12 @@
 //!   (JavaScript's instance, the checker's `void`: row `super-call-value`,
 //!   O-152).
 //! - **What a subclass redeclares.** A field of the kind of the base's
-//!   member of its name is the subclass's field, of no guard: a field
-//!   whose type narrows the one its ancestors declare has no
-//!   `FieldNarrowingCheck`, which would throw where JavaScript reads the
-//!   value (D-421, row `field-redeclaration-narrowing`, O-163, INT-121). A
+//!   member of its name is the subclass's field: one whose type narrows
+//!   the one its ancestors declare carries upstream's
+//!   `FieldNarrowingCheck`, whose read throws a `TypeError` naming the
+//!   field where the value is not of its type (row
+//!   `field-redeclaration-narrowing`, the operator's O-163, `field_checks`,
+//!   INT-121, superseding D-421's read of the value). A
 //!   method over a base's bodyless optional method is upstream's own form
 //!   (D-428). A getter alone over a base's pair has a setter that throws,
 //!   as JavaScript's write of the property does (`classes`, D-428). What

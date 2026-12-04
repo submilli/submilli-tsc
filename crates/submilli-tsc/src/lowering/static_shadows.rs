@@ -65,6 +65,10 @@ const HALF_MARK: &str = "#<own>";
 const VALUE_SUFFIX: &str = "#<own>";
 /// The suffix of the name of the global of whether a shadow is present.
 pub(super) const PRESENT_SUFFIX: &str = "#<present>";
+/// The role of the temporary that holds the inherited static a field
+/// narrows, read before its initializer has run (`#narrowed_<n>`,
+/// `Lowerer::checked_inherited_return`).
+pub(super) const NARROWED_TEMPORARY: &str = "narrowed";
 /// The mark of the key of the function that defines a shadow over an
 /// accessor (`ShadowOver::Accessor`), before the setter's suffix.
 const DEFINE_MARK: &str = "#<define>";
@@ -476,12 +480,12 @@ impl<'l> Lowerer<'l, '_> {
             let Some(inherited) = self.declared_static_along(parent, name) else {
                 continue;
             };
+            let ty = submilli_front_end::ObjectField::widen_optional(sig.optional, sig.ty.clone());
             if !self.may_run_before_initializer(entry, name)
-                || !self.reads_as_field(entry, inherited, name)
+                || !self.reads_as_field(entry, inherited, name, &ty)
             {
                 continue;
             }
-            let ty = submilli_front_end::ObjectField::widen_optional(sig.optional, sig.ty.clone());
             early.push((name.clone(), ty));
         }
         early
@@ -491,11 +495,13 @@ impl<'l> Lowerer<'l, '_> {
     /// field `name` redeclares, gives a value of the field's type where the
     /// field reads it (TypeScript assigns its type to the field's): a field,
     /// an own property over one, an accessor of a getter, or a method that
-    /// reads no `this`. Of a narrower field the read is checked (row
-    /// `field-redeclaration-narrowing`, O-163, which INT-121 builds); until
-    /// then the back end's guard throws at a read before the initializer,
-    /// as it does for every static field (I-354's narrower form, owner
-    /// INT-121). Of an accessor of no getter, JavaScript reads `undefined`
+    /// reads no `this`; or, of a narrower field (row
+    /// `field-redeclaration-narrowing`, O-163, I-422), where the back end
+    /// tests a value against the field's type `ty` (`casts`' untested
+    /// part): the getter checks the inherited value there
+    /// (`lower_own_shadow`); where it does not, the field keeps its
+    /// global, whose guard throws at a read before the initializer, as it
+    /// does for every static field. Of an accessor of no getter, JavaScript reads `undefined`
     /// (row `setter-only-read`); a method that reads `this` read as a value
     /// is row `static-method-value-this`'s (O-157); a generic value would
     /// need a conversion (I-426): the field keeps its global there too.
@@ -504,6 +510,7 @@ impl<'l> Lowerer<'l, '_> {
         entry: &'l TypeSymbol,
         inherited: ClassMember<'l>,
         name: &str,
+        ty: &Type,
     ) -> bool {
         match inherited.kind {
             ClassMemberKind::StaticAccessor(_, accessor) if accessor.getter.is_none() => {
@@ -534,7 +541,35 @@ impl<'l> Lowerer<'l, '_> {
         };
         let field_ty = self.checker.get_type_of_symbol(field);
         let base_ty = self.checker.get_type_of_symbol(base);
-        self.checker.is_type_assignable_to(base_ty, field_ty)
+        self.checker.is_type_assignable_to(base_ty, field_ty) || self.untested_part(ty).is_none()
+    }
+
+    /// The message of the check of the inherited static the class
+    /// `entry`'s own static field `name` reads before its initializer has
+    /// run, of the class `owner`, where TypeScript does not assign its type
+    /// to the field's (O-163, I-422); `None` where it does.
+    fn narrowed_static_message(
+        &mut self,
+        entry: &'l TypeSymbol,
+        owner: &'l TypeSymbol,
+        name: &str,
+    ) -> Option<String> {
+        let field = self.static_symbol(entry, name)?;
+        let base = self.static_symbol(owner, name)?;
+        let field_ty = self.checker.get_type_of_symbol(field);
+        let base_ty = self.checker.get_type_of_symbol(base);
+        if self.checker.is_type_assignable_to(base_ty, field_ty) {
+            return None;
+        }
+        let field_text = self.checker.type_to_string(field_ty);
+        let base_text = self.checker.type_to_string(base_ty);
+        Some(format!(
+            "field `{name}` holds a value its declaration does not admit: \
+             `{class}.{name}: {field_text}` narrows the inherited `{base_owner}.{name}: {base_text}`, \
+             which `{class}.{name}` reads until its initializer has run",
+            class = entry.name,
+            base_owner = owner.name,
+        ))
     }
 
     /// The classes the write `node` of the static field `member` gives an
@@ -1088,8 +1123,8 @@ impl<'l> Lowerer<'l, '_> {
             span,
         )?;
         let inherited = self.inherited_static_value(entry, name, statement)?;
-        let ret = self.push_stmt(TypedStmtKind::Return(Some(inherited)), span)?;
-        let getter = self.push_stmt(TypedStmtKind::Block(vec![test, ret]), span)?;
+        let returned = self.checked_inherited_return(entry, name, inherited, ty, statement)?;
+        let getter = self.push_stmt(TypedStmtKind::Block([vec![test], returned].concat()), span)?;
         self.typed_ast.functions.push(TypedFunction {
             name: Ident {
                 name: format!("{class_name}.get {name}"),
@@ -1108,8 +1143,26 @@ impl<'l> Lowerer<'l, '_> {
             name: "value".to_string(),
             span,
         };
-        let stmts = self.defining_statements(own, &param, ty, span)?;
-        let body = self.push_stmt(TypedStmtKind::Block(stmts), span)?;
+        // (Before the field's initializer has run, a write over an
+        // inherited accessor is JavaScript's `[[Set]]` through the class:
+        // the accessor's setter run on it, I-423; over a data property, it
+        // defines the class's own.)
+        let accessor_owner = self.inherited_accessor_owner(entry, name);
+        let body = match accessor_owner {
+            Some(owner) => {
+                let (along, accessor) = self.accessor_chain(entry, (name, &owner), own, span)?;
+                self.accessor_shadow_setter(
+                    (class_name, statement),
+                    name,
+                    (&along, accessor),
+                    (own, &param, ty),
+                )?
+            }
+            None => {
+                let stmts = self.defining_statements(own, &param, ty, span)?;
+                self.push_stmt(TypedStmtKind::Block(stmts), span)?
+            }
+        };
         self.push_setter_function(
             format!("{class_name}.set {name}"),
             super::classes::static_accessor_function(class, &shadow.accessor, false),
@@ -1118,6 +1171,88 @@ impl<'l> Lowerer<'l, '_> {
             span,
         );
         Ok(())
+    }
+
+    /// The statements that return the inherited static's value
+    /// `inherited` from the getter of the class `entry`'s own static field
+    /// `name`, of the type `ty`, declared at `statement`: its `return`;
+    /// or, where the field narrows the inherited static (O-163, I-422), the
+    /// value held, then checked at the field's type (a `Cast` the back end
+    /// tests, `reads_as_field`), a value of another type throwing a
+    /// `TypeError` that names the field:
+    /// `const #narrowed = <inherited>; try { return #narrowed as T; } catch
+    /// { throw new TypeError(<message>); }`.
+    fn checked_inherited_return(
+        &mut self,
+        entry: &'l TypeSymbol,
+        name: &str,
+        inherited: submilli_front_end::ExprId,
+        ty: &Type,
+        statement: Node,
+    ) -> Step<Vec<StmtId>> {
+        let ast = self.ast;
+        let span = self.span(statement.name(ast))?;
+        let message = match self.parent_class(entry) {
+            Some(parent) => match self.declared_static_along(parent, name) {
+                Some(owner) => self.narrowed_static_message(entry, owner.owner, name),
+                None => None,
+            },
+            None => None,
+        };
+        let Some(message) = message else {
+            return Ok(vec![
+                self.push_stmt(TypedStmtKind::Return(Some(inherited)), span)?,
+            ]);
+        };
+        let held_ty = self.expression_type(inherited)?;
+        let held = self.temporary(NARROWED_TEMPORARY, span);
+        let hold = self.push_stmt(
+            TypedStmtKind::Const {
+                name: held.clone(),
+                ty: held_ty.clone(),
+                value: inherited,
+                doc: None,
+            },
+            span,
+        )?;
+        let read = self.push_expr(
+            TypedExprKind::LocalRef {
+                ident: held,
+                boxed: false,
+            },
+            span,
+            held_ty,
+        )?;
+        let checked = self.push_expr(
+            TypedExprKind::Cast {
+                value: read,
+                target_ty: ty.clone(),
+                check: Some(Box::new(ty.clone())),
+            },
+            span,
+            ty.clone(),
+        )?;
+        self.externals.narrowed_statics.insert(checked);
+        self.record_runtime_type_test(ty, span)?;
+        let ret = self.push_stmt(TypedStmtKind::Return(Some(checked)), span)?;
+        let body = self.push_stmt(TypedStmtKind::Block(vec![ret]), span)?;
+        let thrown = self.throw_type_error(statement.name(ast), message)?;
+        let caught = submilli_front_end::TypedCatchClause {
+            binding: self.temporary(super::exceptions::CATCH_TEMPORARY, span),
+            ty: Type::Unknown,
+            body: thrown,
+            boxed: false,
+            span,
+        };
+        let attempt = self.push_stmt(
+            TypedStmtKind::Try {
+                body,
+                catches: vec![caught],
+                finally: None,
+            },
+            span,
+        )?;
+        Ok(vec![hold, attempt])
     }
 
     /// The value of the static `name` that the class `entry` inherits,
@@ -1299,14 +1434,63 @@ impl<'l> Lowerer<'l, '_> {
             name: "value".to_string(),
             span,
         };
+        let setter = self.accessor_shadow_setter(
+            (class_name, statement),
+            name,
+            (&along, accessor),
+            (own, &param, ty),
+        )?;
+        self.push_setter_function(
+            format!("{class_name}.set {name}"),
+            super::classes::static_accessor_function(class, &shadow.accessor, false),
+            (&param, ty),
+            setter,
+            span,
+        );
+        let stmts = self.defining_statements(own, &param, ty, span)?;
+        let define_body = self.push_stmt(TypedStmtKind::Block(stmts), span)?;
+        self.push_setter_function(
+            format!("{class_name}.define {name}"),
+            submilli_front_end::mangle::static_member(class, define),
+            (&param, ty),
+            define_body,
+            span,
+        );
+        Ok(())
+    }
+
+    /// The body of the setter of an own property `name` of the class
+    /// `class_name` (declared at `statement`) over the static accessor
+    /// `accessor` it inherits, with the own properties `along` the chain
+    /// to it (its own first, `accessor_chain`), of the globals `own`, the
+    /// parameter `param` of the type `ty`: JavaScript's `[[Set]]` through
+    /// the class, its own value where it is present; defined where one
+    /// along the chain is (a data property above, which the write gives
+    /// the class one over); the accessor's setter run on the class where
+    /// none is (`throw new TypeError(…)` where it has none, as JavaScript's
+    /// write of a property of a getter alone throws).
+    fn accessor_shadow_setter(
+        &mut self,
+        (class_name, statement): (&str, Node),
+        name: &str,
+        (along, accessor): (&[OwnGlobals], ClassMember<'l>),
+        (own, param, ty): (&OwnGlobals, &Ident, &Type),
+    ) -> Step<StmtId> {
+        let ast = self.ast;
+        let span = self.span(statement.name(ast))?;
+        let ClassMemberKind::StaticAccessor(_, inherited) = accessor.kind else {
+            return Err(Stop::Failed(internal(
+                "a static shadow's accessor is no accessor",
+            )));
+        };
         let mut body = Vec::with_capacity(along.len().saturating_add(1));
         for (index, property) in along.iter().enumerate() {
             let test = self.read_global(&property.present, Type::Boolean, span)?;
             // (Its own present already: the value alone.)
             let mut stmts = if index == 0 {
-                vec![self.store_value(own, &param, ty, span)?]
+                vec![self.store_value(own, param, ty, span)?]
             } else {
-                self.defining_statements(own, &param, ty, span)?
+                self.defining_statements(own, param, ty, span)?
             };
             stmts.push(self.push_stmt(TypedStmtKind::Return(None), span)?);
             let then_block = self.push_stmt(TypedStmtKind::Block(stmts), span)?;
@@ -1344,24 +1528,45 @@ impl<'l> Lowerer<'l, '_> {
                 format!("Cannot set property {name} of class {class_name} which has only a getter");
             body.push(self.throw_type_error(statement, message)?);
         }
-        let setter = self.push_stmt(TypedStmtKind::Block(body), span)?;
-        self.push_setter_function(
-            format!("{class_name}.set {name}"),
-            super::classes::static_accessor_function(class, &shadow.accessor, false),
-            (&param, ty),
-            setter,
-            span,
-        );
-        let stmts = self.defining_statements(own, &param, ty, span)?;
-        let define_body = self.push_stmt(TypedStmtKind::Block(stmts), span)?;
-        self.push_setter_function(
-            format!("{class_name}.define {name}"),
-            submilli_front_end::mangle::static_member(class, define),
-            (&param, ty),
-            define_body,
-            span,
-        );
-        Ok(())
+        self.push_stmt(TypedStmtKind::Block(body), span)
+    }
+
+    /// The class whose static accessor `name` a write through the class
+    /// `entry` runs before `entry`'s own field is present, where the
+    /// nearest static of the name above is one or a class's own property
+    /// over one (`ShadowOver::Accessor`, which may be absent); `None` where
+    /// it is a data property (a field, a method, or an own property over a
+    /// field, present once its class is defined), which the write defines
+    /// on `entry`. A walk up the chain, each class once.
+    fn inherited_accessor_owner(
+        &mut self,
+        entry: &'l TypeSymbol,
+        name: &str,
+    ) -> Option<MangledName> {
+        let mut next = self.parent_class(entry);
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some(class) = next.take() {
+            if !seen.insert(&class.mangled_name) {
+                return None;
+            }
+            let shadow = self
+                .library
+                .script()
+                .and_then(|script| script.of_entry(class))
+                .and_then(|script_type| script_type.static_shadow(name));
+            if let Some((_, shadow)) = shadow {
+                return match &shadow.over {
+                    ShadowOver::Accessor { owner, .. } => Some(owner.clone()),
+                    ShadowOver::Field | ShadowOver::Own => None,
+                };
+            }
+            if let Some(own) = self.own_static(class, name) {
+                return matches!(own.kind, ClassMemberKind::StaticAccessor(..))
+                    .then(|| class.mangled_name.clone());
+            }
+            next = self.parent_class(class);
+        }
+        None
     }
 
     /// The own properties along the chain of the class `entry` up to the
@@ -1398,17 +1603,19 @@ impl<'l> Lowerer<'l, '_> {
                 .script()
                 .and_then(|script| script.of_entry(class));
             if mangled == *owner {
-                let Some((name, accessor)) =
-                    script_type.and_then(|script_type| script_type.static_accessor(name))
-                else {
+                // (A class of the script's: the global scope's classes
+                // declare no static accessor, `PackageDeclaration`.)
+                let accessor = script_type.and_then(|script_type| {
+                    script_type.static_accessor(name).map(|(name, accessor)| {
+                        ClassMember::new(class, ClassMemberKind::StaticAccessor(name, accessor))
+                    })
+                });
+                let Some(accessor) = accessor else {
                     return Err(Stop::Failed(internal(
                         "a static shadow's accessor is no static accessor",
                     )));
                 };
-                let accessor =
-                    ClassMember::new(class, ClassMemberKind::StaticAccessor(name, accessor))
-                        .reached_through(entry);
-                return Ok((along, accessor));
+                return Ok((along, accessor.reached_through(entry)));
             }
             if let Some((_, above)) =
                 script_type.and_then(|script_type| script_type.static_shadow(name))

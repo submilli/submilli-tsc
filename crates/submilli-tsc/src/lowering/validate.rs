@@ -170,6 +170,12 @@ pub(super) struct Externals {
     /// (D-545), and the value of a `Cast` to the use's type, with its check
     /// or, of a type with a part the back end does not test, none.
     pub(super) unreached_casts: BTreeSet<ExprId>,
+    /// The checks of the inherited static that a class's own static field
+    /// reads before its initializer has run, where the field narrows it
+    /// (`static_shadows`' `checked_inherited_return`, O-163, I-422): each a
+    /// `Cast` of the held inherited value to the field's type, with its
+    /// check, in the own property's getter.
+    pub(super) narrowed_statics: BTreeSet<ExprId>,
     /// The object literals built by name as `{}` of a generic literal
     /// (`literals`' `is_generic_literal`) that the tree types as an object
     /// type: an intersection of a generic mapped type over a type
@@ -2773,6 +2779,17 @@ impl<'t> Validator<'t> {
                             "a checked cast that is no view of `this` in a branch no value reaches",
                         ));
                     }
+                } else if self.externals.narrowed_statics.contains(&id) {
+                    if *target_ty != expression.ty
+                        || check.as_deref() != Some(target_ty)
+                        || viewed.ty == *target_ty
+                        || !matches!(&viewed.kind, TypedExprKind::LocalRef { ident, .. }
+                            if is_role(&ident.name, super::static_shadows::NARROWED_TEMPORARY))
+                    {
+                        return Err(invalid(
+                            "a cast that is no check of an inherited static a field narrows",
+                        ));
+                    }
                 } else if self.externals.casts.contains(&id) {
                     if *target_ty != expression.ty
                         || check.as_deref().is_some_and(|check| check != target_ty)
@@ -4941,6 +4958,64 @@ impl<'t> Validator<'t> {
         self.statement(block, None)
     }
 
+    /// The check `check` of the field `field` of the class `class`
+    /// (O-163, `field_checks`): of the class itself, which extends
+    /// another (the field redeclares one above), its test's types shaped
+    /// and of the class's type parameters, its minimal target the field's
+    /// read type.
+    fn narrowing_check(
+        &mut self,
+        class: &'t TypedClassDecl,
+        field: &'t submilli_front_end::typed_ast::TypedClassField,
+        check: &'t submilli_front_end::typed_ast::FieldNarrowingCheck,
+    ) -> Result<(), CompilerFailure> {
+        use submilli_front_end::typed_ast::FieldNarrowingTest;
+        if check.declaration.as_ref() != Some(&class.mangled_name) {
+            return Err(invalid("a field's guard of another class"));
+        }
+        if class.extends.is_none() {
+            return Err(invalid("a guard of a field of a class that extends none"));
+        }
+        if check.message.is_empty() {
+            return Err(invalid("a field's guard of no message"));
+        }
+        let read =
+            submilli_front_end::ObjectField::widen_optional(field.optional, field.ty.clone());
+        if check
+            .minimal_test_target
+            .as_ref()
+            .is_some_and(|target| *target != read)
+        {
+            return Err(invalid("a field's guard of another minimal target"));
+        }
+        match &check.test {
+            FieldNarrowingTest::Shape(ty) => {
+                self.shaped(ty, "a field's guard's test has no shape")?;
+                self.type_parameters_in_scope(ty)?;
+            }
+            // (`field_checks` writes none, I-574.)
+            FieldNarrowingTest::Interface(_) => {
+                return Err(invalid(
+                    "a field's guard by an interface's test, which the lowering does not write",
+                ));
+            }
+            FieldNarrowingTest::Substituted
+                if !super::field_checks::names_type_parameter(&read) =>
+            {
+                return Err(invalid(
+                    "a field's guard by substitution of a type that names no type parameter",
+                ));
+            }
+            FieldNarrowingTest::Representation => {
+                return Err(invalid(
+                    "a field's guard by its representation, which the lowering does not write",
+                ));
+            }
+            FieldNarrowingTest::NonNull | FieldNarrowingTest::Substituted => {}
+        }
+        Ok(())
+    }
+
     /// The class `class` the tree declares (`classes`, INT-024): its
     /// fields' types and initializers, its constructor's, methods' and
     /// accessors' signatures and bodies, each a function's body to the
@@ -4968,12 +5043,12 @@ impl<'t> Validator<'t> {
         for field in &class.fields {
             self.shaped(&field.ty, "a declaration's type has no shape")?;
             self.type_parameters_in_scope(&field.ty)?;
-            // No field is guarded (`inheritance`, D-421: row
-            // `field-redeclaration-narrowing` is the operator's to decide).
-            if field.narrowing_check.is_some() {
-                return Err(invalid(
-                    "a field's guard, which the lowering does not write",
-                ));
+            // A field that narrows an inherited one is checked at its
+            // reads (O-163, `field_checks`): the check of its own class,
+            // of a class that extends another, of types the back end
+            // lowers, its minimal target the field's own read type.
+            if let Some(check) = &field.narrowing_check {
+                self.narrowing_check(class, field, check)?;
             }
             // An abstract property defines no storage (CD-023).
             if field.abstract_property

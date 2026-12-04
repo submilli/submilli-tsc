@@ -1,0 +1,666 @@
+//! The run-time checks of class fields (INT-121): the check of a field a
+//! subclass redeclares at a narrower type (O-163, `FieldNarrowingCheck`),
+//! a class's outer binding (I-425), and the trees of the early accesses
+//! whose meaning waits for upstream's back end (I-423, O-165).
+
+mod common;
+
+use std::fmt::Write as _;
+
+use common::typecheck_to_typed_ast;
+use submilli_front_end::typed_ast::{
+    FieldNarrowingCheck, FieldNarrowingTest, TypedClassDecl, TypedExpr, TypedExprKind,
+    TypedStmtKind, TypedTypeDecl,
+};
+use submilli_front_end::{ExprId, FileId, MangledName, Type, TypedAst, mangle};
+
+const FILE: FileId = FileId(4);
+
+/// The typed AST of `source`, which must lower (and the validator accept).
+fn lowered(source: &str) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+    typed_ast
+}
+
+fn exprs(typed_ast: &TypedAst) -> Vec<&TypedExpr> {
+    (0..typed_ast.exprs_len())
+        .map(|index| {
+            typed_ast
+                .try_expr(ExprId(u32::try_from(index).unwrap()))
+                .unwrap()
+        })
+        .collect()
+}
+
+fn class<'t>(typed_ast: &'t TypedAst, name: &str) -> &'t TypedClassDecl {
+    typed_ast
+        .types
+        .iter()
+        .find_map(|declaration| match declaration {
+            TypedTypeDecl::Class(class) if class.name.name == name => Some(class),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no class {name}: {:#?}", typed_ast.types))
+}
+
+fn main_of(name: &str) -> MangledName {
+    mangle::package_symbol("main", name)
+}
+
+/// The check of the field `field` of the class `name`.
+fn check_of<'t>(
+    typed_ast: &'t TypedAst,
+    name: &str,
+    field: &str,
+) -> Option<&'t FieldNarrowingCheck> {
+    class(typed_ast, name)
+        .fields
+        .iter()
+        .find(|candidate| candidate.name.name == field)
+        .unwrap_or_else(|| panic!("no field {name}.{field}"))
+        .narrowing_check
+        .as_deref()
+}
+
+/// The check of `N.v` of a class `N` that redeclares `v: <narrow>` over a
+/// base `B`'s `v: <wide>`, written through the base.
+fn narrowing_of(wide: &str, narrow: &str, extra: &str) -> Option<FieldNarrowingCheck> {
+    let source = format!(
+        "{extra}\nclass B {{\n  v: {wide};\n  constructor(v: {wide}) {{\n    this.v = v;\n  }}\n}}\nclass N extends B {{\n  v: {narrow};\n  constructor(v: {narrow}) {{\n    super(v);\n    this.v = v;\n  }}\n}}\nfunction make(v: {narrow}): number {{\n  const n = new N(v);\n  return n.v === undefined ? 0 : 1;\n}}\nfunction main(): number {{\n  return make === undefined ? 0 : 1;\n}}\n"
+    );
+    check_of(&lowered(&source), "N", "v").cloned()
+}
+
+#[test]
+fn a_field_that_narrows_its_base_is_checked_by_presence_where_presence_tells() {
+    let check = narrowing_of("string | null", "string", "").unwrap();
+    assert_eq!(check.test, FieldNarrowingTest::NonNull);
+    assert_eq!(check.declaration, Some(main_of("N")));
+    // Only presence tells the values apart: the field's type is the
+    // minimal target.
+    assert_eq!(check.minimal_test_target, Some(Type::String));
+    assert!(
+        check.message.starts_with(
+            "field `v` holds a value its declaration does not admit: `N.v: string` narrows the inherited `B.v: string | null`"
+        ),
+        "{}",
+        check.message
+    );
+    // An optional base field: presence tests `null` alone, so the field's
+    // shape (upstream's `strip_null`).
+    let check = narrowing_of("string | undefined", "string", "").unwrap();
+    assert_eq!(check.test, FieldNarrowingTest::Shape(Type::String));
+}
+
+#[test]
+fn a_field_that_narrows_to_a_shape_is_checked_by_its_shape() {
+    let check = narrowing_of("number | string", "number", "").unwrap();
+    assert_eq!(check.test, FieldNarrowingTest::Shape(Type::Number));
+    assert_eq!(check.minimal_test_target, None);
+    let check = narrowing_of("\"x\" | \"y\"", "\"y\"", "").unwrap();
+    assert!(
+        matches!(check.test, FieldNarrowingTest::Shape(_)),
+        "{check:?}"
+    );
+}
+
+#[test]
+fn a_field_of_an_interface_is_checked_by_its_shape() {
+    // A reference to an interface is tested where a type holds it, with
+    // data members, methods or a call signature (upstream's interface
+    // test is never reached there, I-574).
+    for extra in [
+        "interface Wide {\n  a: number;\n}",
+        "interface Wide {\n  a: number;\n  f(): number;\n}",
+        "interface Wide {\n  (x: number): number;\n}",
+    ] {
+        let check = narrowing_of("Wide | number", "Wide", extra).unwrap();
+        assert!(
+            matches!(&check.test, FieldNarrowingTest::Shape(Type::InterfaceRef { name, .. }) if name == "Wide"),
+            "{extra}: {check:?}"
+        );
+    }
+}
+
+#[test]
+fn a_type_a_parameter_names_in_any_part_is_substituted_or_presence_tested() {
+    // Each part a type parameter may be named in: substituted where no
+    // shape tests it, of presence with no minimal target where only
+    // `null` is removed.
+    let extra = "interface Box<U> {\n  a: U;\n}\nclass P<U> {\n  constructor(public a: U) {}\n}\ntype Tree<U> = { v: number; kids: Tree<U>[] };";
+    for (wide, narrow, substituted) in [
+        ("T[] | string", "T[]", true),
+        ("[T, number] | string", "[T, number]", true),
+        ("T | number | string", "T | number", true),
+        ("{ a: T } | number", "{ a: T }", true),
+        ("{ [k: string]: T } | number", "{ [k: string]: T }", true),
+        ("((x: T) => T) | null", "(x: T) => T", false),
+        ("Box<T> | null", "Box<T>", false),
+        ("P<T> | null", "P<T>", false),
+        // A function's parameter alone, its result alone.
+        ("((x: T) => number) | null", "(x: T) => number", false),
+        ("(() => T) | null", "() => T", false),
+        // An alias's arguments (its back edge), a second index signature.
+        ("Tree<T> | null", "Tree<T>", false),
+        (
+            "{ [k: string]: unknown; [n: number]: T } | null",
+            "{ [k: string]: unknown; [n: number]: T }",
+            false,
+        ),
+    ] {
+        let source = format!(
+            "{extra}\nclass B<T> {{\n  v: {wide};\n  constructor(v: {wide}) {{\n    this.v = v;\n  }}\n}}\nclass N<T> extends B<T> {{\n  v: {narrow};\n  constructor(v: {narrow}) {{\n    super(v);\n    this.v = v;\n  }}\n}}\nfunction main(): number {{\n  return 1;\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        let check = check_of(&typed_ast, "N", "v").unwrap();
+        let expected = if substituted {
+            FieldNarrowingTest::Substituted
+        } else {
+            FieldNarrowingTest::NonNull
+        };
+        assert_eq!(check.test, expected, "{wide}");
+        // (An inherited string beside `T[]` is told apart from it by its
+        // representation: the array is the minimal target.)
+        let minimal = (narrow == "T[]").then(|| Type::Array(Box::new(Type::TypeVar("T".into()))));
+        assert_eq!(check.minimal_test_target, minimal, "{wide}");
+    }
+}
+
+#[test]
+fn a_field_of_a_type_parameter_is_checked_where_it_is_read() {
+    // `T` over `T | string`: no shape to test, a parameter to substitute
+    // at the read.
+    let typed_ast = lowered(
+        "class B<T> {\n  v: T | string;\n  constructor(v: T | string) {\n    this.v = v;\n  }\n}\nclass N<T> extends B<T> {\n  v: T;\n  constructor(v: T) {\n    super(v);\n    this.v = v;\n  }\n}\nfunction main(): number {\n  return new N<number>(1).v;\n}\n",
+    );
+    let check = check_of(&typed_ast, "N", "v").unwrap();
+    assert_eq!(check.test, FieldNarrowingTest::Substituted);
+    assert_eq!(check.minimal_test_target, None);
+}
+
+#[test]
+fn an_array_told_apart_by_its_representation_has_the_minimal_target() {
+    let check = narrowing_of("number[] | string", "number[]", "").unwrap();
+    assert_eq!(
+        check.minimal_test_target,
+        Some(Type::Array(Box::new(Type::Number)))
+    );
+}
+
+#[test]
+fn an_array_not_told_apart_by_its_representation_is_checked_by_its_shape() {
+    // An inherited array of other elements, an object, an enum's member
+    // or a field of no array: the representation tells nothing, the
+    // field's shape is tested.
+    for (wide, narrow, extra) in [
+        ("number[] | string[]", "number[]", ""),
+        ("(number | string)[]", "number[]", ""),
+        ("number[] | { a: number }", "number[]", ""),
+        ("number[] | E", "number[]", "enum E {\n  A = 1,\n}"),
+        ("number | string", "number", ""),
+    ] {
+        let check = narrowing_of(wide, narrow, extra).unwrap();
+        assert_eq!(check.minimal_test_target, None, "{wide}: {check:?}");
+        assert!(
+            matches!(check.test, FieldNarrowingTest::Shape(_)),
+            "{wide}: {check:?}"
+        );
+    }
+    // Inherited primitives of each kind: told apart.
+    for wide in [
+        "number[] | 5 | \"s\" | 1n | undefined",
+        "number[] | number | bigint",
+    ] {
+        let check = narrowing_of(wide, "number[]", "").unwrap();
+        assert_eq!(
+            check.minimal_test_target,
+            Some(Type::Array(Box::new(Type::Number))),
+            "{wide}"
+        );
+    }
+    // Beside `null`, an inherited primitive: told apart.
+    let check = narrowing_of("number[] | boolean | null", "number[] | null", "").unwrap();
+    assert_eq!(
+        check.minimal_test_target,
+        Some(Type::union(vec![
+            Type::Array(Box::new(Type::Number)),
+            Type::Null
+        ]))
+    );
+}
+
+#[test]
+fn a_redeclaration_the_base_assigns_to_is_not_checked() {
+    // Of one type, or of the base's in other words.
+    assert_eq!(narrowing_of("string", "string", ""), None);
+    assert_eq!(narrowing_of("\"a\" | \"b\"", "\"b\" | \"a\"", ""), None);
+    // A field no class above declares.
+    let typed_ast = lowered(
+        "class B {\n  w: number = 1;\n}\nclass N extends B {\n  v: string = \"n\";\n}\nfunction main(): number {\n  return new N().v.length;\n}\n",
+    );
+    assert_eq!(check_of(&typed_ast, "N", "v"), None);
+    assert_eq!(check_of(&typed_ast, "B", "w"), None);
+    // A base's method of the name (an error a directive hides) is no data
+    // field: the slot is the subclass's alone.
+    let typed_ast = lowered(
+        "class A {\n  v(): number | string {\n    return \"a\";\n  }\n}\nclass N extends A {\n  // @ts-ignore\n  v: () => number = (): number => 1;\n}\nfunction main(): number {\n  return new N().v();\n}\n",
+    );
+    assert_eq!(check_of(&typed_ast, "N", "v"), None);
+}
+
+#[test]
+fn a_chain_checks_against_its_topmost_declaration() {
+    let typed_ast = lowered(
+        "class A {\n  v: string | number | null = null;\n}\nclass B extends A {\n  v: string | null = null;\n}\nclass C extends B {\n  v: string = \"c\";\n}\nfunction main(): number {\n  return new C().v.length;\n}\n",
+    );
+    let check = check_of(&typed_ast, "C", "v").unwrap();
+    assert!(
+        check
+            .message
+            .contains("narrows the inherited `A.v: string | number | null`"),
+        "{}",
+        check.message
+    );
+    assert_eq!(check.test, FieldNarrowingTest::Shape(Type::String));
+    // The middle one narrows `A`'s too, by more than `null`.
+    let check = check_of(&typed_ast, "B", "v").unwrap();
+    assert_eq!(
+        check.test,
+        FieldNarrowingTest::Shape(Type::Union(vec![Type::String, Type::Null]))
+    );
+    // And a parameter property is a data field of the chain.
+    let typed_ast = lowered(
+        "class A {\n  constructor(public v: string | null) {}\n}\nclass B extends A {\n  v: string = \"b\";\n}\nfunction main(): number {\n  return new B(null).v.length;\n}\n",
+    );
+    let check = check_of(&typed_ast, "B", "v").unwrap();
+    assert_eq!(check.test, FieldNarrowingTest::NonNull);
+    // (Its owner is the constructor's class.)
+    assert!(
+        check.message.contains("the inherited `A.v: string | null`"),
+        "{}",
+        check.message
+    );
+}
+
+#[test]
+fn a_generic_base_is_seen_at_the_subclass_s_instance() {
+    let typed_ast = lowered(
+        "class Box<T> {\n  item: T | null = null;\n}\nclass Text extends Box<string> {\n  item: string = \"t\";\n}\nclass Held<T> extends Box<T> {\n  constructor(public item: T) {\n    super();\n  }\n}\nclass Same extends Box<string> {\n  item: string | null = null;\n}\nfunction main(): number {\n  return new Text().item.length + (new Held<number>(1).item ?? 0) + (new Same().item ?? \"\").length;\n}\n",
+    );
+    // `Box<string>`'s `string | null` over `string`: presence.
+    assert_eq!(
+        check_of(&typed_ast, "Text", "item").unwrap().test,
+        FieldNarrowingTest::NonNull
+    );
+    // `T | null` over `T`: presence, of a type a parameter names (no
+    // minimal target).
+    let held = check_of(&typed_ast, "Held", "item").unwrap();
+    assert_eq!(held.test, FieldNarrowingTest::NonNull);
+    assert_eq!(held.minimal_test_target, None);
+    // One of the instance's type: none.
+    assert_eq!(check_of(&typed_ast, "Same", "item"), None);
+}
+
+/// The source of a class `D` whose static initializer calls `readT`, a
+/// function outside its body that reads `D.t` (`use`), with `members`
+/// besides.
+fn outer_source(use_: &str, members: &str) -> String {
+    format!(
+        "function readT(): number {{\n  {use_}\n}}\nclass D {{\n  v: number = 3;\n  static t: number = 1;\n  static m(): number {{\n    return 2;\n  }}\n  {members}\n}}\nfunction main(): number {{\n  return readT();\n}}\n"
+    )
+}
+
+fn defined(class: &str) -> MangledName {
+    mangle::static_member(&main_of(class), "#<defined>")
+}
+
+/// The reads of the global of whether the class `class` is defined.
+fn guard_reads(typed_ast: &TypedAst, class: &str) -> usize {
+    let guard = defined(class);
+    exprs(typed_ast)
+        .iter()
+        .filter(
+            |e| matches!(&e.kind, TypedExprKind::GlobalRef { mangled, .. } if *mangled == guard),
+        )
+        .count()
+}
+
+fn has_guard(typed_ast: &TypedAst, class: &str) -> bool {
+    let guard = defined(class);
+    typed_ast
+        .globals
+        .iter()
+        .any(|global| global.mangled_name == guard && global.ty == Type::Boolean)
+}
+
+#[test]
+fn a_use_of_a_class_outside_its_body_reads_its_outer_binding_first() {
+    for (use_, reads) in [
+        ("return D.t;", 1),
+        ("return D.m();", 1),
+        ("return new D().v;", 1),
+        ("D.t = 2;\n  return 0;", 1),
+        ("D.t += 2;\n  return D.t;", 2),
+        ("return ({} instanceof D) ? 1 : 0;", 2),
+        ("return D.t + D.m();", 2),
+        // A pattern's targets and a loop's head (the guard read first).
+        ("[D.t] = [5];\n  return 0;", 1),
+        ("({ x: D.t } = { x: 6 });\n  return 0;", 1),
+        ("let g = 0;\n  [g, D.t] = [3, 5];\n  return g;", 1),
+        ("for (D.t of [7]) {}\n  return 0;", 1),
+        ("[D.inner.a] = [2];\n  return 0;", 1),
+        // Each step to the name JavaScript evaluates first.
+        ("D.t++;\n  return 0;", 1),
+        ("return ++D.t;", 1),
+        ("return D.t-- + 1;", 1),
+        ("const h = D.g<number>;\n  return h(1);", 1),
+        ("return D.t > 0 ? 1 : 0;", 1),
+        ("return typeof D.t === \"number\" ? 1 : 0;", 1),
+        ("void D.t;\n  return 0;", 1),
+        ("return D.inner!.a;", 1),
+        (
+            "return (D.t as number) + (D.t satisfies number) + <number>D.t;",
+            3,
+        ),
+        ("return ((D.t));", 1),
+        ("return D[\"t\"];", 1),
+        ("return D.tag`x`;", 1),
+        ("[D.s] = [9];\n  return 0;", 1),
+        ("for (D.s of [1]) {}\n  return 0;", 1),
+        (
+            "const it = new Set<number>([1]);\n  [D.t] = it;\n  return 0;",
+            1,
+        ),
+        ("delete D.inner.b;\n  return 0;", 1),
+        // A written name through parentheses, `!` or `satisfies`.
+        ("(D.t) = 3;\n  return 0;", 1),
+        ("D.t! = 3;\n  return 0;", 1),
+        ("(D.t satisfies number) = 3;\n  return 0;", 1),
+    ] {
+        let typed_ast = lowered(&outer_source(
+            use_,
+            "static x: number = readT();\n  static inner: { a: number; b?: number } = { a: 1 };\n  static g<T>(x: T): T {\n    return x;\n  }\n  static tag(s: readonly string[]): number {\n    return s.length;\n  }\n  static set s(v: number) {}",
+        ));
+        assert!(has_guard(&typed_ast, "D"), "{use_}");
+        assert_eq!(guard_reads(&typed_ast, "D"), reads, "{use_}");
+    }
+    // The global is declared after the last static initializer.
+    let typed_ast = lowered(&outer_source(
+        "return D.t;",
+        "static x: number = readT();\n  static { D.t = 4; }",
+    ));
+    let last = typed_ast.top_level_statements.last().unwrap();
+    assert!(matches!(
+        &typed_ast.try_stmt(*last).unwrap().kind,
+        TypedStmtKind::AssignGlobal { mangled, .. } if *mangled == defined("D")
+    ));
+}
+
+#[test]
+fn a_class_whose_static_initialization_runs_no_code_has_no_outer_binding() {
+    for members in [
+        "",
+        "static x: number = 2;",
+        "static x: number[] = [1, -2];",
+        "static x = { a: 1, f: (): number => 2, g() { return 3; } };",
+        "static x: () => number = (): number => readT();",
+        "static x: () => number = function (): number {\n    return readT();\n  };",
+        "static x: () => number = readT;",
+        "static x = { readT };",
+        "static x: bigint = 1n;",
+        "static x: string = \"s\";",
+        "static x: string = `s`;",
+        "static x: boolean = true;",
+        "static x: null = null;",
+        "static x: number = (1 as number);",
+        "static x: number = (((1)));",
+        "static x: boolean = false;",
+        "static x: number = (1 satisfies number);",
+        "static x: number = <number>1;",
+        "static x: number = 1!;",
+        "static x: bigint = -1n;",
+    ] {
+        let typed_ast = lowered(&outer_source("return D.t;", members));
+        assert!(!has_guard(&typed_ast, "D"), "{members}");
+        assert_eq!(guard_reads(&typed_ast, "D"), 0, "{members}");
+    }
+    // A static block, a call or a spread runs code.
+    for members in [
+        "static { D.t = 3; }",
+        "static x: number = D.m();",
+        "static x = { ...{ a: 1 } };",
+        "static x: string = `${D.t}`;",
+        "static x = { a: readT() };",
+        "static x = { [\"a\"]: 1 };",
+        // Through a cast, an assertion or parentheses.
+        "static x: number = (readT() as number);",
+        "static x: number = readT()!;",
+        "static x: number = (readT() satisfies number);",
+        "static x: number = ((readT()));",
+        "static x: number = <number>readT();",
+        "static x: number = -readT();",
+        "static x: number[] = [readT()];",
+    ] {
+        let typed_ast = lowered(&outer_source("return D.t;", members));
+        assert!(has_guard(&typed_ast, "D"), "{members}");
+    }
+}
+
+#[test]
+fn only_static_initialization_that_runs_code_gives_an_outer_binding() {
+    // An instance field's initializer runs where the class is constructed.
+    let typed_ast = lowered(&outer_source("return D.t;", "w: number = D.m();"));
+    assert!(!has_guard(&typed_ast, "D"));
+    // A class used by its name only inside its body and at the top level.
+    let typed_ast = lowered(
+        "class D {\n  static t: number = 1;\n  static m(): number {\n    return D.t;\n  }\n  static x: number = D.m();\n}\nconst after: number = D.x;\nfunction main(): number {\n  return 0;\n}\n",
+    );
+    assert!(!has_guard(&typed_ast, "D"));
+    assert_eq!(guard_reads(&typed_ast, "D"), 0);
+}
+
+#[test]
+fn the_outer_binding_s_key_takes_none_a_static_takes() {
+    // A static of the key itself: the global's key is written again.
+    let typed_ast = lowered(&outer_source(
+        "return D.t;",
+        "static \"#<defined>\": number = 5;\n  static x: number = readT();",
+    ));
+    let moved = mangle::static_member(&main_of("D"), "#<defined>#<defined>");
+    assert!(
+        typed_ast
+            .globals
+            .iter()
+            .any(|global| global.mangled_name == moved && global.ty == Type::Boolean)
+    );
+    assert!(!has_guard(&typed_ast, "D"));
+}
+
+#[test]
+fn a_use_that_runs_where_the_top_level_does_reads_no_outer_binding() {
+    // Inside the body (the inner binding), at the top level after the
+    // class, and a name the class does not own.
+    let typed_ast = lowered(
+        "class D {\n  static t: number = 1;\n  static m(): number {\n    return D.t;\n  }\n  static x: number = D.m();\n}\nconst after: number = D.t + D.m();\nfunction main(): number {\n  const D = { t: 5 };\n  return D.t + after;\n}\n",
+    );
+    assert_eq!(guard_reads(&typed_ast, "D"), 0);
+    // An instance field's initializer of another class runs where it is
+    // constructed (and `main`'s read is one too).
+    let typed_ast = lowered(
+        "class E {\n  e: number = D.t;\n}\nclass D {\n  static t: number = 1;\n  static x: number = new E().e;\n}\nfunction main(): number {\n  return D.x;\n}\n",
+    );
+    assert_eq!(guard_reads(&typed_ast, "D"), 2);
+    // Another class's static initializer runs where the top level does.
+    let typed_ast = lowered(
+        "function readT(): number {\n  return D.t;\n}\nclass D {\n  static t: number = 1;\n  static x: number = readT();\n}\nclass E {\n  static e: number = D.t;\n}\nfunction main(): number {\n  return E.e;\n}\n",
+    );
+    assert_eq!(guard_reads(&typed_ast, "D"), 1);
+}
+
+#[test]
+fn a_static_written_before_its_initializer_lowers() {
+    // I-423: JavaScript's write defines the property (`1` after the
+    // initializer), upstream's back end throws at its guard (to file):
+    // the tree is the program's.
+    lowered(
+        "class S {\n  static a: number = S.put();\n  static b: number = 1;\n  static put(): number {\n    S.b = 5;\n    return 0;\n  }\n}\nfunction main(): number {\n  return S.b;\n}\n",
+    );
+    // Over a base's field: the class's own (the base's stays `40`).
+    lowered(
+        "class B {\n  static k: number = 40;\n}\nclass D extends B {\n  static e: number = (D.put(), 0);\n  static override k: number = 5;\n  static put(): void {\n    D.k = 3;\n  }\n}\nfunction main(): number {\n  return B.k + D.k;\n}\n",
+    );
+}
+
+#[test]
+fn an_instance_field_read_before_its_initializer_lowers() {
+    // O-165: a throw, which upstream's back end gives as the slot's
+    // default (to file): the tree is the program's.
+    for (ty, value) in [("number", "10"), ("string", "\"s\""), ("P", "new P()")] {
+        lowered(&format!(
+            "class P {{\n  p: number = 1;\n}}\nclass A {{\n  a: unknown = this.m();\n  m(): unknown {{\n    return 1;\n  }}\n}}\nclass B extends A {{\n  b: {ty} = {value};\n  m(): unknown {{\n    return this.b;\n  }}\n}}\nfunction main(): number {{\n  return new B().a === undefined ? 0 : 1;\n}}\n"
+        ));
+    }
+}
+
+#[test]
+fn the_widest_declaration_is_found_past_a_class_that_does_not_redeclare() {
+    // `B` declares no `v`: `C` narrows `A`'s.
+    let typed_ast = lowered(
+        "class A {\n  v: string | null = null;\n}\nclass B extends A {\n  w: number = 1;\n}\nclass C extends B {\n  v: string = \"c\";\n}\nfunction main(): number {\n  return new C().v.length;\n}\n",
+    );
+    let check = check_of(&typed_ast, "C", "v").unwrap();
+    assert_eq!(check.test, FieldNarrowingTest::NonNull);
+    assert!(
+        check.message.contains("the inherited `A.v: string | null`"),
+        "{}",
+        check.message
+    );
+    // A bodyless optional method is a data field of the base.
+    let typed_ast = lowered(
+        "class A {\n  m?(): number | string;\n}\nclass B extends A {\n  m: () => number = (): number => 1;\n}\nfunction main(): number {\n  return new B().m();\n}\n",
+    );
+    assert!(check_of(&typed_ast, "B", "m").is_some());
+    // A property of a class of the global scope is a data field of the
+    // chain too: `Error`'s code may write any string.
+    let typed_ast = lowered(
+        "class E extends Error {\n  override message: \"fixed\" = \"fixed\";\n}\nfunction main(): number {\n  return new E().message.length;\n}\n",
+    );
+    let check = check_of(&typed_ast, "E", "message").unwrap();
+    assert_eq!(
+        check.test,
+        FieldNarrowingTest::Shape(Type::StringLiteral("fixed".to_string()))
+    );
+    assert!(
+        check
+            .message
+            .contains("the inherited `Error.message: string`"),
+        "{}",
+        check.message
+    );
+}
+
+#[test]
+fn presence_checks_a_type_of_a_part_no_shape_tests() {
+    // `null` alone apart from the field's type, which has a part no shape
+    // tests: the last test, presence (upstream's `NonNull` after the
+    // others).
+    let typed_ast = lowered(
+        "class B {\n  v: { a: `x${string}` } | null = null;\n  clear(): void {\n    this.v = null;\n  }\n}\nclass N extends B {\n  v: { a: `x${string}` } = { a: \"xy\" };\n}\nfunction main(): number {\n  return new N().v.a.length;\n}\n",
+    );
+    assert_eq!(
+        check_of(&typed_ast, "N", "v").unwrap().test,
+        FieldNarrowingTest::NonNull
+    );
+}
+
+#[test]
+fn presence_is_no_check_of_a_field_that_admits_null() {
+    // The field admits `null`: a value the base writes may be one, and no
+    // shape tests the rest.
+    let typed_ast = lowered(
+        "class B {\n  v: { a: `x${string}` } | number | null = 0;\n  clear(): void {\n    this.v = null;\n  }\n}\nclass N extends B {\n  v: { a: `x${string}` } | null = { a: \"xy\" };\n}\nfunction main(): number {\n  const n = new N();\n  n.clear();\n  return String(n.v).length;\n}\n",
+    );
+    assert_eq!(check_of(&typed_ast, "N", "v"), None);
+}
+
+#[test]
+fn an_object_type_the_back_end_does_not_test_takes_no_check() {
+    // Upstream's test of its members waits for I-574 (INT-071).
+    let typed_ast = lowered(
+        "class B {\n  v: { a: `x${string}` } | number = 0;\n}\nclass N extends B {\n  v: { a: `x${string}` } = { a: \"xy\" };\n}\nfunction main(): number {\n  return typeof new N().v === \"number\" ? 1 : 0;\n}\n",
+    );
+    assert_eq!(check_of(&typed_ast, "N", "v"), None);
+}
+
+#[test]
+fn checks_of_a_long_chain_lower_in_bounded_time() {
+    // Each class redeclares the field (each walks the classes above it
+    // once), the last at a narrower type.
+    let count = 300;
+    let mut source = String::from("class C0 {\n  v: number | null = null;\n}\n");
+    for index in 1..count {
+        let ty = if index == count - 1 {
+            "number = 1"
+        } else {
+            "number | null = null"
+        };
+        write!(
+            source,
+            "class C{index} extends C{} {{\n  v: {ty};\n  w{index}: number = {index};\n}}\n",
+            index - 1
+        )
+        .unwrap();
+    }
+    write!(
+        source,
+        "function main(): number {{\n  return new C{}().w{};\n}}\n",
+        count - 1,
+        count - 1
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    let elapsed = started.elapsed();
+    assert!(diagnostics.is_empty(), "{:?}", diagnostics.first());
+    let last = format!("C{}", count - 1);
+    assert!(
+        check_of(&typed_ast, &last, "v")
+            .unwrap()
+            .message
+            .contains("`C0.v: number | null`")
+    );
+    assert_eq!(check_of(&typed_ast, "C1", "v"), None);
+    assert!(elapsed.as_secs() < 20, "{elapsed:?}");
+}
+
+#[test]
+fn outer_binding_reads_of_many_uses_lower_in_bounded_time() {
+    // A function of many uses of the class's statics, and many classes
+    // each with its global.
+    let uses = 3000;
+    let body = vec!["D.t"; uses].join(", ");
+    let source = format!(
+        "function readT(): number {{\n  const xs: number[] = [{body}];\n  return xs.length;\n}}\nclass D {{\n  static t: number = 1;\n  static x: number = readT();\n}}\nfunction main(): number {{\n  return D.x;\n}}\n"
+    );
+    let started = std::time::Instant::now();
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert!(diagnostics.is_empty(), "{:?}", diagnostics.first());
+    assert!(guard_reads(&typed_ast, "D") >= uses);
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    let classes = 400;
+    let mut source = String::new();
+    for index in 0..classes {
+        write!(
+            source,
+            "function f{index}(): number {{\n  return D{index}.t;\n}}\nclass D{index} {{\n  static t: number = 1;\n  static x: number = f{index}();\n}}\n"
+        )
+        .unwrap();
+    }
+    source.push_str("function main(): number {\n  return D0.x;\n}\n");
+    let started = std::time::Instant::now();
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert!(diagnostics.is_empty(), "{:?}", diagnostics.first());
+    assert!(has_guard(&typed_ast, &format!("D{}", classes - 1)));
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}

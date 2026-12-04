@@ -209,31 +209,61 @@ impl<'l> Lowerer<'l, '_> {
         let Some(script) = self.library.script() else {
             return;
         };
+        // The names that code run when called uses, where a class may need
+        // the global of whether it is defined (`outer_bindings`, I-425).
+        let ast = self.ast;
+        let used = script
+            .classes()
+            .any(|script_type| {
+                super::outer_bindings::needs_outer_guard(ast, script_type.declaration)
+            })
+            .then(|| super::outer_bindings::names_used_when_called(ast, self.root));
         for script_type in script.classes() {
-            let copies = match (
-                script_type.built(),
-                plan.get(&script_type.entry().mangled_name),
-            ) {
-                (Some(entry), Some(copied)) => {
-                    let mut taken = taken_static_keys(script_type, entry);
-                    copied
-                        .iter()
-                        .map(|copied| {
-                            let (mut stem, tail) = self.copied_key(copied);
+            let Some(entry) = script_type.built() else {
+                script_type.note_static_copies(BTreeMap::new());
+                script_type.note_outer_guard(None);
+                continue;
+            };
+            let mut taken = taken_static_keys(script_type, entry);
+            let copies = match plan.get(&entry.mangled_name) {
+                Some(copied) => copied
+                    .iter()
+                    .map(|copied| {
+                        let (mut stem, tail) = self.copied_key(copied);
+                        stem.push_str(COPY_SUFFIX);
+                        let mut key = format!("{stem}{tail}");
+                        while taken.contains(&key) {
                             stem.push_str(COPY_SUFFIX);
-                            let mut key = format!("{stem}{tail}");
-                            while taken.contains(&key) {
-                                stem.push_str(COPY_SUFFIX);
-                                key = format!("{stem}{tail}");
-                            }
-                            taken.insert(key.clone());
-                            (copied.clone(), key)
-                        })
-                        .collect()
-                }
-                _ => BTreeMap::new(),
+                            key = format!("{stem}{tail}");
+                        }
+                        taken.insert(key.clone());
+                        (copied.clone(), key)
+                    })
+                    .collect(),
+                None => BTreeMap::new(),
             };
             script_type.note_static_copies(copies);
+            // The global of whether the class is defined, apart from every
+            // key above (`outer_bindings`, I-425).
+            let guard = used
+                .as_ref()
+                .filter(|used| {
+                    super::outer_bindings::needs_outer_guard(ast, script_type.declaration)
+                        && super::outer_bindings::is_used_when_called(
+                            ast,
+                            script_type.declaration,
+                            used,
+                        )
+                })
+                .map(|_| {
+                    let mut key = super::outer_bindings::DEFINED_KEY.to_string();
+                    while taken.contains(&key) {
+                        key.push_str(super::outer_bindings::DEFINED_KEY);
+                    }
+                    submilli_front_end::mangle::static_member(&entry.mangled_name, &key)
+                });
+            self.outer_guarded |= guard.is_some();
+            script_type.note_outer_guard(guard);
         }
     }
 
@@ -542,9 +572,11 @@ impl<'l> Lowerer<'l, '_> {
     ///   `method-parameter-variance` (O-23, PRF-004); an accessor of no
     ///   getter, row `setter-only-read`'s.
     /// - A write of a value TypeScript assigns to the redeclared static is
-    ///   its (the back end converts it); another is refused, row
-    ///   `field-redeclaration-narrowing` (O-163, INT-121), as an instance's
-    ///   field's.
+    ///   its (the back end converts it); another is refused, as the
+    ///   static's global holds the field's narrower type, where an
+    ///   instance's one slot holds the widest and its reads are checked
+    ///   (row `field-redeclaration-narrowing`, O-163; the static's form,
+    ///   I-577, owner PRF-008).
     /// - A call of a method over the checker's method or function: of one
     ///   that declares fewer parameters, or of another rest parameter,
     ///   refused, row `rest-and-overrides` (O-35, PRF-004); of one whose

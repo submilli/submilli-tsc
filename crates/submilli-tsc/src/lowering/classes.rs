@@ -415,11 +415,14 @@ impl Lowerer<'_, '_> {
             (None, None) => (Vec::new(), constructor_visibility),
         };
         let generics = self.type_parameters_of(declaration)?;
+        // The checks of the fields that narrow an inherited one (O-163,
+        // `field_checks`).
+        let narrowing_checks = self.field_narrowing_checks(script_type, &fields, base.is_some())?;
         Ok(TypeSymbol {
             kind: TypeKind::Class {
                 generics,
                 fields,
-                narrowing_checks: BTreeMap::new(),
+                narrowing_checks,
                 methods,
                 method_visibility,
                 accessors,
@@ -1363,7 +1366,13 @@ impl Lowerer<'_, '_> {
         let lowered =
             self.lower_static_fields(statement, &class, script_type.name(), static_fields);
         self.class_context = around;
-        lowered
+        lowered?;
+        // Its outer binding, initialized once its static initialization
+        // has ended (`outer_bindings`, I-425).
+        if let Some(guard) = script_type.outer_guard() {
+            self.define_outer_binding(statement, script_type.name(), guard)?;
+        }
+        Ok(())
     }
 
     /// The static fields of the class `statement` (`class`, named `name`),
@@ -1542,6 +1551,27 @@ impl Lowerer<'_, '_> {
             self.typed_ast.top_level_statements.push(mark);
         }
         Ok(())
+    }
+
+    /// The setter of the own property over the static field `field` of the
+    /// class `owner` that its class's code may write before the field's
+    /// initializer has run (`ShadowOver::Own`), where the write `node` is
+    /// inside the class's body: JavaScript's `[[Set]]` through the class
+    /// there runs an inherited accessor's setter, or defines the class's
+    /// own property, until the initializer has (`static_shadows`, I-423).
+    /// (Outside the body the class's binding is not initialized until the
+    /// class is, as for a read.)
+    pub(super) fn own_shadow_setter(
+        &mut self,
+        node: Node,
+        owner: &TypeSymbol,
+        field: &str,
+    ) -> Option<MangledName> {
+        let script_type = self.library.script()?.of_entry(owner)?;
+        let (_, shadow) = script_type.static_shadow(field)?;
+        (shadow.over == super::declarations::ShadowOver::Own
+            && crate::ast::is_node_descendant_of(self.ast, node, script_type.declaration))
+        .then(|| static_accessor_function(&owner.mangled_name, &shadow.accessor, false))
     }
 
     /// The global of whether the static field `field` of the class `class`
@@ -2375,6 +2405,7 @@ impl Lowerer<'_, '_> {
         let declaration = script_type.declaration;
         let TypeKind::Class {
             fields: entry_fields,
+            narrowing_checks,
             method_visibility,
             static_visibility,
             static_fields,
@@ -2485,6 +2516,14 @@ impl Lowerer<'_, '_> {
         // own fields).
         let mut all: Vec<TypedClassField> = properties;
         all.append(&mut fields);
+        // A field that narrows an inherited one is checked where it is
+        // read (O-163, `field_checks`), as its entry records.
+        for field in &mut all {
+            field.narrowing_check = narrowing_checks
+                .get(&field.name.name)
+                .cloned()
+                .map(Box::new);
+        }
         // A class with no constructor of its own takes its base's
         // parameters, which its entry holds (`inheritance`).
         let inherited_ctor_params = match (&constructor, extends) {
@@ -4856,7 +4895,17 @@ impl Lowerer<'_, '_> {
         } else {
             symbol
         };
-        let (value, _) = self.lower_expression(node.left(ast))?;
+        let used = self.outer_use_at(right);
+        // (Guarded, the test is a level below the `Ternary` it stands in,
+        // its value two.)
+        let (value, _) = if used.is_some() {
+            self.enter(node)?;
+            let value = self.lower_expression(node.left(ast));
+            self.leave();
+            value?
+        } else {
+            self.lower_expression(node.left(ast))?
+        };
         let declared = self.checker.get_declared_type_of_symbol(symbol);
         let mut class = self.lower_type_at(declared, right)?;
         let Type::ClassRef { args, .. } = &mut class else {
@@ -4871,6 +4920,20 @@ impl Lowerer<'_, '_> {
             *argument = Type::Unknown;
         }
         self.externals.classes.insert(entry.mangled_name.clone());
+        // A use of the class's outer binding that may run while the class
+        // is defined: its guard read after the value (`outer_bindings`,
+        // I-425).
+        if let Some(used) = used {
+            let span = self.span(node)?;
+            self.enter(node)?;
+            let test = self.push_expr(
+                TypedExprKind::InstanceOf { value, class },
+                span,
+                Type::Boolean,
+            );
+            self.leave();
+            return self.guard_outer_instance_of(node, &used, test?);
+        }
         Ok((TypedExprKind::InstanceOf { value, class }, Type::Boolean))
     }
 
@@ -5250,6 +5313,14 @@ impl<'l> Lowerer<'l, '_> {
             // One a copy's `this` reached below the checker's, of any
             // kind (`static_member_written` takes it or refuses it).
             _ if member.declared.is_some() => true,
+            // An own property's, which its setter writes inside its class's
+            // body (`own_shadow_setter`, I-423).
+            ClassMemberKind::StaticField(field, _)
+                if !through_super
+                    && self.own_shadow_setter(node, member.owner, field).is_some() =>
+            {
+                true
+            }
             ClassMemberKind::StaticAccessor(..) => true,
             // Through `super`, whose receiver is no class's name: its
             // global, of the running class's own field.
@@ -5385,6 +5456,15 @@ impl<'l> Lowerer<'l, '_> {
                 }))
             }
             ClassMemberKind::StaticField(field, sig) => {
+                // Inside its class's body, an own property its class's code
+                // may write before the field's initializer has run: its
+                // setter (I-423).
+                if !through_super
+                    && !through
+                    && let Some(mangled) = self.own_shadow_setter(node, member.owner, field)
+                {
+                    return Ok(Some(StaticWritten::Setter { mangled }));
+                }
                 // Through `super`, of a class that has a static accessor of
                 // the name of its own: JavaScript's `[[Set]]` from the base's
                 // field cannot define the receiver's own property over its
@@ -5631,6 +5711,11 @@ impl Lowerer<'_, '_> {
             return None;
         };
         let sig = static_fields.get(&name)?;
+        // (An own property its setter writes, `own_shadow_setter`: the
+        // member route's.)
+        if self.own_shadow_setter(node, entry, &name).is_some() {
+            return None;
+        }
         if !through_this {
             let named = self.expression_facts(left)?.symbol?;
             if left.kind(ast) != SyntaxKind::Identifier

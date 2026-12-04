@@ -564,6 +564,13 @@ impl<'l> Lowerer<'l, '_> {
     }
 }
 
+/// Whether the back end tests every value of `ty` structurally where a
+/// type holds it (upstream's `field_runtime_type_is_testable`), as a
+/// field's narrowing check asks (`field_checks`).
+pub(super) fn is_held_testable(ty: &Type) -> bool {
+    is_testable(ty, Mode::Held)
+}
+
 /// Whether the back end can test every value of `ty` structurally
 /// (upstream's `runtime_type_is_testable`, and, for a type another holds,
 /// `field_runtime_type_is_testable`, where a reference to an interface or

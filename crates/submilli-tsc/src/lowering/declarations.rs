@@ -169,6 +169,12 @@ pub(super) struct ScriptType {
     /// (`static_copies`), each with its key among the class's statics:
     /// noted once for every class, before any static is lowered.
     static_copies: OnceCell<std::collections::BTreeMap<super::static_copies::Copied, String>>,
+    /// The global of whether a class of the top level whose static
+    /// initialization may run code is defined, which each use of its name
+    /// outside its body in a function reads first (`outer_bindings`,
+    /// I-425): noted once for every class, with its copies; `None` for any
+    /// other class.
+    outer_guard: OnceCell<Option<MangledName>>,
 }
 
 /// How a declaration of the script merges with another of its name.
@@ -363,6 +369,17 @@ impl ScriptType {
         copies: std::collections::BTreeMap<super::static_copies::Copied, String>,
     ) {
         let _ = self.static_copies.set(copies);
+    }
+
+    /// The global of whether the class is defined, where its name's uses
+    /// outside its body read it first (`outer_bindings`), once noted.
+    pub(super) fn outer_guard(&self) -> Option<&MangledName> {
+        self.outer_guard.get()?.as_ref()
+    }
+
+    /// Notes the global of whether the class is defined, or none (once).
+    pub(super) fn note_outer_guard(&self, guard: Option<MangledName>) {
+        let _ = self.outer_guard.set(guard);
     }
 
     /// How many type parameters it lifts from the function around it.
@@ -808,6 +825,7 @@ impl ScriptTypes {
                 static_shadows: OnceCell::new(),
                 static_keys: OnceCell::new(),
                 static_copies: OnceCell::new(),
+                outer_guard: OnceCell::new(),
             });
         }
         found.mark_recursive_aliases(ast, checker);

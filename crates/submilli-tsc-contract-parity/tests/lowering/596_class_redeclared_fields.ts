@@ -1,7 +1,7 @@
 // result: 0
 // A field a subclass redeclares at a narrower type (INT-063): the two
-// declarations share one property, read with no guard (D-421, row
-// `field-redeclaration-narrowing`); here every write keeps the
+// declarations share one property, whose read is checked (row
+// `field-redeclaration-narrowing`, O-163); here every write keeps the
 // subclass's type: a type without `null`, a literal type of a union, an
 // object type of fewer members, an array of a narrower element, a
 // redeclaration at the same type, and a chain of two narrowings.

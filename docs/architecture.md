@@ -196,7 +196,17 @@ written through `this` of a copy or through `super` in a static member,
 each class the member runs on; INT-069, D-435; an own property over an
 inherited accessor a `super` write defines, a redeclared field its
 class's initializers may read early, present from its initializer, and a
-method a copy's write lands on, held; INT-074, D-492),
+method a copy's write lands on, held; INT-074, D-492; one that narrows the
+inherited static, its getter checking the inherited value at the field's
+type, and one over an inherited accessor, its setter running the
+accessor's until present; INT-121, D-682, D-683),
+`field_checks` (a field a subclass redeclares at a narrower type: its
+`FieldNarrowingCheck`, upstream's choice of the test on the checker's
+types; INT-121, D-681),
+`outer_bindings` (a class's outer binding: the global of whether a class
+whose static initialization may run code is defined, declared after its
+last static initializer and read first by each use of its name outside
+its body in code run when called; INT-121, D-684),
 `static_copies` (a static method's or accessor's half's body for each
 class it runs on: a copy of a member that reads `this` in each subclass,
 its `this` that class, called through it, by name, `this` or `super`; a

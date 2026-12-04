@@ -4471,3 +4471,62 @@ fn int097s_forms_are_within_the_contracts_height_and_run_at_it() {
     });
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
+
+/// A use of a class's outer binding (INT-121, I-425) below `k` additions,
+/// in a function a static initializer of the class could call: the use
+/// read after its guard (`EffectThen`), an `instanceof` of the class
+/// (`Ternary` of the test, each arm the guard and the answer), a
+/// statement that writes a static (`Block` of the guard and the write),
+/// and a pattern's target (the guard a statement of the pattern's block).
+fn int121_shape(form: &str, k: usize) -> String {
+    let nested = |inner: &str| format!("{}{inner}{}", "0 + (".repeat(k), ")".repeat(k));
+    let body = match form {
+        "use" => format!("return {};", nested("D.t")),
+        "instanceof" => format!("return {};", nested("(o instanceof D ? 0 : 7)")),
+        "statement" => format!("D.t = {};\n  return D.t;", nested("7")),
+        _ => format!("[D.t] = [{}];\n  return D.t;", nested("7")),
+    };
+    format!(
+        "// result: 7\nconst o: object = {{}};\nfunction f(): number {{\n  {body}\n}}\nclass D {{\n  static t: number = 7;\n  static x: number = D.m();\n  static m(): number {{\n    return o === undefined ? f() : 1;\n  }}\n}}\nfunction main(): number {{\n  return f() + (o instanceof D ? 0 : 0);\n}}\n"
+    )
+}
+
+/// INT-121's forms: the shape of [`int121_shape`] and the most additions
+/// our lowering takes (the contract's measure holds there), each run there.
+const INT121_HEIGHTS: [(&str, usize); 4] = [
+    ("use", 1020),
+    ("instanceof", 1018),
+    ("statement", 1020),
+    ("pattern", 1019),
+];
+
+#[test]
+fn int121s_forms_are_within_the_contracts_height_and_run_at_it() {
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let mut failures = Vec::new();
+        for (form, ours) in INT121_HEIGHTS {
+            if !is_only(&refused(&int121_shape(form, ours)), "Ok([])") {
+                failures.push(format!("{form}: ours refuses {ours}"));
+            }
+            if let Some(measured) = contract_measure(&int121_shape(form, ours)) {
+                failures.push(format!(
+                    "{form}: the contract's measure at {ours}: {measured}"
+                ));
+            }
+            if !is_only(&refused(&int121_shape(form, ours + 1)), TYPED_HEIGHT) {
+                failures.push(format!("{form}: ours takes {}", ours + 1));
+            }
+            match run_ours(&int121_shape(form, ours), "limit.ts", &runtime, &stdlib) {
+                Ok(run @ Run::Ran(_)) if run.value() == Some("7") => {}
+                other => failures.push(format!(
+                    "{form} at {ours}: {}",
+                    format!("{other:?}").chars().take(600).collect::<String>()
+                )),
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}

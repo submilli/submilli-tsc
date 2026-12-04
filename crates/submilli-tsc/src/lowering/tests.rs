@@ -13144,24 +13144,141 @@ fn a_subclass_is_valid_and_each_defect_found() {
         }),
         "a class extends itself"
     );
-    // A guard of a field, which the lowering does not write (D-421).
+    // A field's run-time check (O-163) of another class, of a class that
+    // extends none, of no message, or of a minimal target that is not
+    // the field's type.
+    let guard_of = |t: &mut TypedAst,
+                    class: &str,
+                    field: &str,
+                    check: &dyn Fn(
+        MangledName,
+    ) -> submilli_front_end::typed_ast::FieldNarrowingCheck| {
+        let class = class_named(t, class);
+        let mangled = class.mangled_name.clone();
+        let field = class
+            .fields
+            .iter_mut()
+            .find(|candidate| candidate.name.name == field)
+            .unwrap();
+        field.narrowing_check = Some(Box::new(check(mangled)));
+    };
+    let check = |declaration: Option<MangledName>, message: &str, target: Option<Type>| {
+        submilli_front_end::typed_ast::FieldNarrowingCheck {
+            declaration,
+            test: FieldNarrowingTest::NonNull,
+            minimal_test_target: target,
+            message: message.to_string(),
+        }
+    };
     assert_eq!(
-        defect_after(SUBCLASSES, |t| {
-            let field = class_named(t, "D")
-                .fields
-                .iter_mut()
-                .find(|field| field.name.name == "z")
-                .unwrap();
-            field.narrowing_check = Some(Box::new(
-                submilli_front_end::typed_ast::FieldNarrowingCheck {
-                    declaration: None,
-                    test: FieldNarrowingTest::NonNull,
-                    minimal_test_target: None,
-                    message: String::new(),
-                },
-            ));
-        }),
-        "a field's guard, which the lowering does not write"
+        defect_after(SUBCLASSES, |t| guard_of(t, "D", "z", &|_| check(
+            None, "m", None
+        ))),
+        "a field's guard of another class"
+    );
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| guard_of(t, "D", "z", &|_| check(
+            Some(name("P")),
+            "m",
+            None
+        ))),
+        "a field's guard of another class"
+    );
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| guard_of(t, "P", "x", &|own| check(
+            Some(own),
+            "m",
+            None
+        ))),
+        "a guard of a field of a class that extends none"
+    );
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| guard_of(t, "D", "z", &|own| check(
+            Some(own),
+            "",
+            None
+        ))),
+        "a field's guard of no message"
+    );
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| guard_of(t, "D", "z", &|own| check(
+            Some(own),
+            "m",
+            Some(Type::String)
+        ))),
+        "a field's guard of another minimal target"
+    );
+    // A check whose test is a shape the tree has none of, or names a type
+    // parameter outside its scope.
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| guard_of(t, "D", "z", &|own| {
+            submilli_front_end::typed_ast::FieldNarrowingCheck {
+                test: FieldNarrowingTest::Shape(Type::Tuple(
+                    submilli_front_end::types::TupleType::from(vec![Type::String, Type::Boolean]),
+                )),
+                ..check(Some(own), "m", None)
+            }
+        })),
+        "a field's guard's test has no shape"
+    );
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| guard_of(t, "D", "z", &|own| {
+            submilli_front_end::typed_ast::FieldNarrowingCheck {
+                test: FieldNarrowingTest::Shape(Type::TypeVar("Q".to_string())),
+                ..check(Some(own), "m", None)
+            }
+        })),
+        "a type names a type parameter outside its scope"
+    );
+    // A test the lowering does not write: an interface's (I-574), the
+    // representation's, or a substitution of a type of no type parameter.
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| guard_of(t, "D", "z", &|own| {
+            submilli_front_end::typed_ast::FieldNarrowingCheck {
+                test: FieldNarrowingTest::Interface(
+                    submilli_front_end::typed_ast::InterfaceNarrowingTest {
+                        index: None,
+                        more_indexes: Vec::new(),
+                        members: std::collections::BTreeMap::new(),
+                        methods: std::collections::BTreeSet::new(),
+                        call: None,
+                        non_shape_carriers: std::collections::BTreeSet::new(),
+                        shape_allowed: true,
+                        nullable: false,
+                        undefined: false,
+                    },
+                ),
+                ..check(Some(own), "m", None)
+            }
+        })),
+        "a field's guard by an interface's test, which the lowering does not write"
+    );
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| guard_of(t, "D", "z", &|own| {
+            submilli_front_end::typed_ast::FieldNarrowingCheck {
+                test: FieldNarrowingTest::Representation,
+                ..check(Some(own), "m", None)
+            }
+        })),
+        "a field's guard by its representation, which the lowering does not write"
+    );
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| guard_of(t, "D", "z", &|own| {
+            submilli_front_end::typed_ast::FieldNarrowingCheck {
+                test: FieldNarrowingTest::Substituted,
+                ..check(Some(own), "m", None)
+            }
+        })),
+        "a field's guard by substitution of a type that names no type parameter"
+    );
+    // The check the lowering writes is valid (its own minimal target).
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| guard_of(t, "D", "z", &|own| check(
+            Some(own),
+            "m",
+            Some(Type::Number)
+        ))),
+        "valid"
     );
     // A static's receiver of no static's read, of no class of the tree,
     // or of a class that does not inherit the static.
@@ -17198,4 +17315,68 @@ fn the_validators_guards_of_the_dispatch_by_kind_hold() {
         }
     });
     assert_eq!(found, "an assignment used as a value writes nothing");
+}
+
+/// A static field redeclared at a narrower type and read before its
+/// initializer has run (I-422, INT-121): its own property's getter checks
+/// the inherited value (`Cast` of the held `#narrowed_n`, at the field's
+/// type, checked).
+const NARROWED_STATIC: &str = "class B {\n  static s: number | string = \"b\";\n}\nclass D extends B {\n  static x: number = D.k();\n  static s: number = 5;\n  static k(): number {\n    return D.s;\n  }\n}\nfunction main(): number {\n  return D.x;\n}\n";
+
+#[test]
+fn a_narrowed_statics_check_is_valid_and_each_defect_found() {
+    let cast = |t: &TypedAst| {
+        expression_ids(
+            t,
+            |e| matches!(&e.kind, TypedExprKind::Cast { check: Some(check), .. } if **check == Type::Number),
+        )[0]
+    };
+    let defect = "a cast that is no check of an inherited static a field narrows";
+    // Unchecked, or checked at another type.
+    for check in [None, Some(Box::new(Type::String))] {
+        assert_eq!(
+            defect_after(NARROWED_STATIC, |t| {
+                let id = cast(t);
+                if let TypedExprKind::Cast { check: written, .. } =
+                    &mut t.try_expr_mut(id).unwrap().kind
+                {
+                    *written = check.clone();
+                }
+            }),
+            defect
+        );
+    }
+    // Of a value that is no held inherited static.
+    assert_eq!(
+        defect_after(NARROWED_STATIC, |t| {
+            let id = cast(t);
+            let other = expr(
+                t,
+                TypedExprKind::String("b".to_string()),
+                Type::union(vec![Type::Number, Type::String]),
+            );
+            if let TypedExprKind::Cast { value, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+                *value = other;
+            }
+        }),
+        defect
+    );
+    // Of a value of the field's type already.
+    assert_eq!(
+        defect_after(NARROWED_STATIC, |t| {
+            let id = cast(t);
+            if let TypedExprKind::Cast { value, .. } = t.try_expr(id).unwrap().kind.clone() {
+                t.try_expr_mut(value).unwrap().ty = Type::Number;
+            }
+        }),
+        defect
+    );
+    // Typed as another type than its target.
+    assert_eq!(
+        defect_after(NARROWED_STATIC, |t| {
+            let id = cast(t);
+            t.try_expr_mut(id).unwrap().ty = Type::String;
+        }),
+        defect
+    );
 }

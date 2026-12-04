@@ -127,6 +127,25 @@ impl Lowerer<'_, '_> {
         if let Some(stop) = self.refuse_silent_error_read(node)? {
             return Err(stop);
         }
+        // A use of a class's outer binding that may run while the class is
+        // defined: its guard read first (`outer_bindings`, I-425).
+        if let Some(used) = self.outer_use(node) {
+            return self.guard_outer_use(node, used, |lowerer| {
+                lowerer.lower_reached(node, converted, higher_order)
+            });
+        }
+        self.lower_reached(node, converted, higher_order)
+    }
+
+    /// The expression `node` past the steps of [`Self::lower_expression`]
+    /// (`converted` before its steps to the value, `higher_order` its
+    /// call's instance), walked.
+    fn lower_reached(
+        &mut self,
+        node: Node,
+        converted: Node,
+        higher_order: Option<FreeCall>,
+    ) -> Step<(ExprId, Type)> {
         let mark = self.kept_mark();
         let lowered = self.reach(|lowerer| {
             lowerer.enter(node)?;

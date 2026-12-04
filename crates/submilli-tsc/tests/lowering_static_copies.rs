@@ -523,6 +523,22 @@ fn a_redeclared_method_of_narrower_parameters_is_refused() {
 }
 
 #[test]
+fn a_narrower_static_of_a_part_no_check_tests_keeps_its_global() {
+    // The inherited value cannot be checked at a function type: the field
+    // stays its global (read early, the back end's throw, O-164).
+    let typed_ast = lowered(
+        "class B {\n  static s: (() => number) | number = 1;\n}\nclass D extends B {\n  static x: string = D.k();\n  static s: () => number = (): number => 2;\n  static k(): string {\n    return typeof D.s;\n  }\n}\nfunction main(): number {\n  return D.x.length;\n}\n",
+    );
+    assert!(!has_present(&typed_ast, "D", "s"));
+    assert!(
+        typed_ast
+            .globals
+            .iter()
+            .any(|global| global.mangled_name == static_of("D", "s"))
+    );
+}
+
+#[test]
 fn a_redeclared_field_written_at_a_narrower_type_is_refused_and_at_its_own_written() {
     // Row `field-redeclaration-narrowing` (PRF-008).
     assert_eq!(
@@ -1160,12 +1176,31 @@ fn a_redeclared_field_its_class_may_read_before_its_initializer_reads_the_base_u
         "class B {\n  static get s(): number {\n    return 1;\n  }\n  static read(): number {\n    return this.s;\n  }\n}\nclass D extends B {\n  static x: number = D.read();\n  static s: number = 5;\n}\nfunction main(): number { return D.x; }\n",
     );
     assert!(has_present(&typed_ast, "D", "s"));
-    // Redeclared at a narrower type: no own property (row
-    // `field-redeclaration-narrowing`'s check, I-422, INT-121).
+    // Redeclared at a narrower type: the own property's getter checks the
+    // inherited value at the field's type until then (row
+    // `field-redeclaration-narrowing`, O-163, I-422, INT-121).
     let typed_ast = lowered(
         "class B {\n  static s: number | string = \"b\";\n}\nclass D extends B {\n  static x: number = D.k();\n  static s: number = 5;\n  static k(): number {\n    return D.s;\n  }\n}\nfunction main(): number { return D.x; }\n",
     );
-    assert!(!has_present(&typed_ast, "D", "s"));
+    assert!(has_present(&typed_ast, "D", "s"));
+    let checked = |typed_ast: &TypedAst| {
+        exprs(typed_ast)
+            .iter()
+            .filter(|expr| {
+                matches!(
+                    &expr.kind,
+                    TypedExprKind::Cast { check: Some(check), .. } if **check == Type::Number
+                )
+            })
+            .count()
+    };
+    assert_eq!(checked(&typed_ast), 1);
+    // One of the field's type is read unchecked (I-354).
+    let typed_ast = lowered(
+        "class B {\n  static s: number = 3;\n}\nclass D extends B {\n  static x: number = D.k();\n  static s: number = 5;\n  static k(): number {\n    return D.s;\n  }\n}\nfunction main(): number { return D.x; }\n",
+    );
+    assert!(has_present(&typed_ast, "D", "s"));
+    assert_eq!(checked(&typed_ast), 0);
 }
 
 #[test]

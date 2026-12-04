@@ -155,8 +155,10 @@ fn a_static_block_runs_where_the_class_is_declared_and_its_this_is_the_class() {
     let a = mangle::static_member(&main_of("C"), "a");
     let b = mangle::static_member(&main_of("C"), "b");
     let d = mangle::static_member(&main_of("D"), "d");
+    let defined = |class: &str| mangle::static_member(&main_of(class), "#<defined>");
     // C's top-level statements in the order of the source: `a`'s
-    // initializer, a block, `b`'s, a block; then D's `d`.
+    // initializer, a block, `b`'s, a block, then its outer binding, which
+    // `main` reads (I-425); then D's `d` and its outer binding.
     let kinds: Vec<String> = typed_ast
         .top_level_statements
         .iter()
@@ -164,11 +166,20 @@ fn a_static_block_runs_where_the_class_is_declared_and_its_this_is_the_class() {
             TypedStmtKind::AssignGlobal { mangled, .. } if *mangled == a => "a".to_string(),
             TypedStmtKind::AssignGlobal { mangled, .. } if *mangled == b => "b".to_string(),
             TypedStmtKind::AssignGlobal { mangled, .. } if *mangled == d => "d".to_string(),
+            TypedStmtKind::AssignGlobal { mangled, .. } if *mangled == defined("C") => {
+                "C defined".to_string()
+            }
+            TypedStmtKind::AssignGlobal { mangled, .. } if *mangled == defined("D") => {
+                "D defined".to_string()
+            }
             TypedStmtKind::Block(_) => "block".to_string(),
             other => format!("{other:?}"),
         })
         .collect();
-    assert_eq!(kinds, ["a", "block", "b", "block", "d"]);
+    assert_eq!(
+        kinds,
+        ["a", "block", "b", "block", "C defined", "d", "D defined"]
+    );
     // `this.a` reads `C.a`'s global and `this.m()` calls `C.m`; no `This`.
     assert!(
         !exprs(&typed_ast)

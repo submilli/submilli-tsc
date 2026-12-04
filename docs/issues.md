@@ -5248,10 +5248,14 @@ INT-030.
   literal types aren't supported as `as` targets").
 - Proposed fix (a runtime change): test a bigint literal as a number
   literal is tested, by its value.
-- Upstream issue: SUB-2464 (filed 2026-11-24, the Submilli team's `interpreter` project). Records: row `cast-bigint-literal` (§12); the
-  parity script waits for the issue's id (D-219):
-  `tests/lowering/<n>_cast_to_a_bigint_literal.ts` with the program above
-  (`// result: 5`) and its ledger entry `<issue>	result	7	(nothing)`.
+- Upstream issue: SUB-2464 (filed 2026-11-24, the Submilli team's `interpreter` project). Records: row `cast-bigint-literal` (§12);
+  parity `853_cast_to_a_bigint_literal.ts` (the program above, `// result:
+  5`) with its ledger entry (`result 7`), and, since INT-121, the getter's
+  check of a static narrowed to a bigint literal read before its
+  initializer (I-422: `class D extends B { static override s: 1n | 2n = 1n;
+  … }` over `static s: bigint = 1n`, JavaScript `1`; the back end throws
+  the field's `TypeError`), parity `852_static_narrowed_to_a_bigint_literal.ts`
+  with its ledger entry (INT-121's rust review, round 3).
 
 ## I-306 — Upstream note: a checked cast of `null` to `T & {}` traps
 
@@ -5574,6 +5578,12 @@ INT-030.
   (`Proposed`, rule 4), whose decision picks the meaning (the back end's
   default, a run-time check, or a rejection). Owner: PRF-008 (the
   soundness rows' rules), once the operator decides.
+- The operator decided row `instance-field-early-read` (O-165, D-450): the
+  read throws. INT-121 (D-685): the tree is the program's, and the throw is
+  the back end's to give: upstream note I-576 (to file), with the `in` and
+  `Object.keys` variant, which the same tracking of a slot's initialization
+  makes JavaScript's.
+
 
 ## I-324 — Upstream note: a derived constructor's `this` is not checked
 
@@ -6497,6 +6507,15 @@ INT-030.
   that reads `this` (row `static-method-value-this`).
 - Owner: INT-121 (split from INT-078, D-669; O-163's run-time check: the inherited value checked at
   the field's type, `ShadowOver::Own`'s getter).
+- Done by INT-121 (D-682): the field has the own property over the
+  inherited static where the back end tests a value at its type, whose
+  getter checks the inherited value there and throws O-163's `TypeError`
+  naming the field ("field `s` holds a value its declaration does not
+  admit: …"); a value of the field's type reads as it is (parity
+  `845_field_narrowing_chains.ts`, check 9 and 10;
+  `lowering_static_copies.rs`). Over an accessor of no getter, a method that
+  reads `this` or a generic value the field keeps its global, as before; of a type no cast tests (a function type, an interface of methods) too, left to I-581 (owner INT-071).
+
 
 ## I-423 — A static field written before its initializer throws at the back end's guard
 
@@ -6525,6 +6544,15 @@ INT-030.
   (the guard on a write) with its Linear issue and a `runtime` row, or a
   form that defines the property early where the inherited static is a
   field and runs the inherited setter where it is an accessor.
+- Done in part by INT-121 (D-683): over a base's static accessor, the own
+  property's setter (where the class's code may reach the field early) runs
+  the inherited setter until the field is present, and a write by the
+  class's name inside its body goes through it (parity
+  `848_static_early_write_over_accessor.ts`,
+  `849_static_early_writes_by_name.ts`: JavaScript's results). The plain
+  write and the one over a base's field are the program's tree, which the
+  back end's guard throws at: an upstream defect, I-575 (to file).
+
 
 ## I-425 — A class's name read outside its body before the class is defined gives its statics
 
@@ -6543,6 +6571,14 @@ INT-030.
 - Owner: INT-121 (split from INT-078, D-669; the static fields' early-access checks): a read of the
   class's outer binding before its declaration has run, as upstream's
   `init_guard` guards the class's uses.
+- Done by INT-121 (D-684): a class of the top level whose static
+  initialization may run code, and whose name code run when called uses
+  outside its body, has the global of whether it is defined, declared
+  after its last static initializer and read first by each such use (a
+  read, a call, `new`, a write, `instanceof` after its left operand):
+  `ReferenceError: Cannot access 'D' before initialization`, JavaScript's
+  (parity `847_class_outer_binding.ts`, `lowering_field_checks.rs`).
+
 
 ## I-426 — A redeclared static of a generic type at another generic type, through a copy
 
@@ -9751,3 +9787,189 @@ said:
 - Owner: the re-pin that brings SUB-2628 (I-560's owner, INT-098): the
   rule's finding is then an error root of the covering walk (the call's
   result as the error's).
+
+## I-574 — A field that narrows to an object type the back end has no structural test of is not checked by its members
+
+- Programs (INT-121, D-681): a field a subclass redeclares at a narrower
+  object type whose members name a type the back end does not test where a
+  type holds it (an intersection, a mapped type, a template-literal type):
+  `class B { v: { a: number & { brand: true } } | number = 0; } class N
+  extends B { v: { a: number & { brand: true } } = { a: … }; }`.
+- The operator's O-163: the read tests the value against the field's type
+  and throws a `TypeError` naming the field where it is not one.
+- Upstream's front end writes `FieldNarrowingTest::Interface` of the object
+  type's members there (`interface_narrowing_test`, with its primitive and
+  collection carriers); ours takes the steps after it (`Substituted` where
+  the type names a type parameter, `NonNull` where only presence is
+  removed, else no check: a value of another object shape reads
+  unchecked).
+- Owner: INT-071 (the run-time test of a value's interface): write the
+  members' test as upstream does, once the interface test's carriers are
+  the fork's, and the validator's `Interface` clause with it.
+
+## I-575 — Upstream note: a static field written before its initializer throws at the back end's guard
+
+- Programs (I-423, found by INT-074; INT-121): `class S { static a: number
+  = S.put(); static b: number = 1; static put(): number { S.b = 5; return
+  0; } }`, `S.b`; over a base's field, `class B { static k: number = 40; }
+  class D extends B { static e: number = (D.put(), 0); static override k:
+  number = 5; static put(): void { D.k = 3; } }`, `B.k + D.k`; the same
+  through `super` (`static early(): void { super.k = 3; }`, JavaScript's
+  write defines `D`'s own property over `B`'s field: `e|5|40` of the
+  guard-to-test audit's program, INT-121 round 3).
+- JavaScript: the write defines the class's property, the initializer then
+  writes its value: `1`; `40 + 5`, `45` (and `D.k` is `3` between).
+- The back end (at the contract pin): `ReferenceError: Cannot access 'S'
+  before initialization`: the write is an `AssignGlobal` of the field's
+  global before its declaring statement, which `codegen/init_guard.rs`
+  guards as a read (every non-declaring `AssignGlobal` checks the flag).
+  The tree is the program's.
+- Proposed fix (a runtime change): a write of a static field's global (one
+  a class's static field declares, `Class.field`) before its declaring
+  statement sets the flag and stores the value, as JavaScript's `[[Set]]`
+  defines the property; a `let`'s or a `const`'s write keeps the throw
+  (JavaScript's TDZ).
+- Upstream issue: to file (the session has no Linear access); row
+  `static-field-early-write` (runtime); tree-level tests
+  `crates/submilli-tsc/tests/lowering_field_checks.rs`
+  (a_static_written_before_its_initializer_lowers). The parity script
+  (`// result: 1` of the first program) and its ledger entry (the failure
+  above) wait for the issue's id (D-219).
+
+## I-576 — Upstream note: an instance field read before its initializer gives the slot's default
+
+- Programs (row `instance-field-early-read`, O-165, I-323; INT-121): `class
+  A { a: number = this.m(); m(): number { return 1; } } class B extends A {
+  b: number = 10; m(): number { return 2 + (this.b ?? 100); } }`, `new
+  B().a`; the same of a `b: string` (`String(this.b)`) and of a class's
+  instance `b: P = new P()` (`this.b.p`).
+- The operator's O-165 (D-450): the read throws; JavaScript reads
+  `undefined` (`102`).
+- The back end (at the contract pin): the slot's default: `NaN`,
+  `<undefined>`, `TypeError: type mismatch: expected P, got undefined`.
+  The tree is the program's (a `FieldAccess` of `this`).
+- Proposed fix (a runtime change): an instance's field slot knows whether
+  its initializer (or, of a field redeclared without one, its constructor's
+  assignment) has run; a read before throws `ReferenceError` naming the
+  field (as the static's guard names its class), and `"b" in this`,
+  `Object.keys(this)` and spreads leave such a field out, JavaScript's
+  answer in a base's constructor (I-323's variant).
+- Upstream issue: to file; row `instance-field-early-read-default`
+  (runtime); tree-level tests `lowering_field_checks.rs`
+  (an_instance_field_read_before_its_initializer_lowers). The parity
+  scripts (`// throws: ReferenceError` of each program) and their ledger
+  entries (the defaults above) wait for the issue's id (D-219).
+
+## I-577 — A static copy's write of a value a narrower redeclared static excludes is refused
+
+- Program (INT-069, D-435; recorded by INT-121): `class B { static s:
+  string = "b"; static put(): void { this.s = "z"; } } class D extends B {
+  static s: "d" = "d"; }`, `D.put()`, and the same through `super`.
+- TypeScript: accepts it. The operator's O-163 keeps such a program,
+  checking the read (D-450).
+- Ours: STC0025 ("the static `s`, which the class `D` redeclares at a
+  narrower type than `B.s`, written through `this` of a static member run
+  on it"): the static's global holds the field's narrower type, where an
+  instance's one slot holds the widest declaration's and its reads are
+  checked (D-681).
+- Owner: PRF-008 (the class rows): a static redeclared at a narrower type
+  whose global holds the widest type, its reads through the class checked
+  at the field's (the static form of O-163's check).
+
+## I-578 — A field that narrows to a type the back end does not tell from the inherited one is read unchecked
+
+- Programs (INT-121's behavior review, round 1): a field a subclass
+  redeclares at a type the lowering writes as the inherited field's own
+  (`class B { v: string = "b"; } class N extends B { v: \`a${string}\` =
+  "ab"; }`; `v: bigint` over `v: 1n | 2n`'s inverse, `class B { v: bigint
+  = 0n; } class N extends B { v: 1n | 2n = 1n; }`; a brand, `class B { v:
+  string = "b"; } class N extends B { v: string & { readonly brand: true }
+  = … }`), with code that sees the base's declaration writing a value the
+  subclass's type excludes (`this.v = "zz"` in a method of `B`).
+- The operator's O-163: the read tests the value against the subclass's
+  type and throws a `TypeError` naming the field.
+- Ours (INT-121, D-681): no check: the field's `Shape` would be the
+  inherited field's lowered type (`String`, `BigInt`), which tells no
+  value apart, so `field_checks` writes none and the read gives the value
+  (JavaScript's result, typed at the narrower type). Upstream's front end
+  writes no check there either (its `narrowing_test` reads the same lowered
+  types).
+- The same of a field narrowed to the non-primitive `object` (`class B {
+  v: unknown = 0; put(x: unknown): void { this.v = x; } } class N extends
+  B { v: object = {}; }`, `n.put(5); n.v` reads `5` typed `object`; over
+  `object | number` no check either): no test tells a non-primitive apart
+  (upstream's `field_runtime_type_is_testable` the same; INT-121's
+  behavior review, round 2).
+- Owner: INT-071 (the run-time tests of a value's type): a test of a
+  template-literal type (its pattern), of a bigint literal (its value) and
+  of the non-primitive type (`typeof` of an object or a function),
+  by the instance form's criterion (upstream's `field_runtime_type_is_testable`,
+  `runtime_tests::is_held_testable`, which takes neither). The static form
+  (I-422's getter) judges by `casts::untested_part` instead, which takes a
+  template-literal and a bigint-literal target: its check of a
+  template-literal static runs as O-163 means; of a bigint literal the
+  checked cast fails at the back end (I-305, parity 852). A brand is a part no run-time test tells (a type-only
+  refinement): its check needs the operator's word on O-163 there (a
+  refusal of such a redeclaration is a new rejection, rule 4), recorded
+  for the operator with the INT-071 work.
+
+## I-579 — Upstream note: an object spread of an instance copies a narrowed field without its check
+
+- Program (INT-121's behavior review, round 1): `class B { v: string |
+  null = "b"; clear(): void { this.v = null; } } class N extends B { v:
+  string = "n"; }`, `const n = new N(); n.clear(); const o = { ...n };
+  o.v === null`.
+- The operator's O-163 (D-450): the read of the field tests the value and
+  throws a `TypeError` naming the field; a spread reads each own
+  enumerable property, so it throws there. JavaScript (no check): `true`.
+- The back end (at the contract pin): `true` (the spread copies the slot;
+  the field's `FieldNarrowingCheck` is tested at a `FieldAccess` alone).
+  The tree is the program's: an `ObjectLiteral` of a `Spread` of `n`, the
+  field carrying its check on the class (`lowering/field_checks.rs`).
+- Proposed fix (a runtime change): a spread of a class's instance (and any
+  other read of its fields by name, `Object.values`, `JSON.stringify`)
+  tests each field's `FieldNarrowingCheck` as a `FieldAccess` does.
+- Upstream issue: to file (no Linear access in this session); row
+  `field-narrowing-spread` (runtime). The parity script (`// throws:
+  TypeError` of the program) and its ledger entry (`true`) wait for the
+  issue's id (D-219).
+
+## I-580 — An early static write over a base's setter-only accessor writes the field's global
+
+- Program (INT-121's rust review, round 1): `let log = ""; class B {
+  static set s(v: number) { log += "s" + v; } } class D extends B { static
+  first: number = (D.write(3), 1); static s: number = 5; static write(v:
+  number): void { D.s = v; } }`, `log + ":" + D.s`.
+- JavaScript: `D.s = 3` before `D`'s field is defined runs `B`'s setter
+  (`s3`), then the initializer defines `D.s` (`5`): `s3:5`.
+- Ours: the field keeps its global (the own property over an inherited
+  accessor, I-423's form, D-683, needs the accessor's getter, which its
+  reads before the field is present take, row `setter-only-read`), so the
+  write is an `AssignGlobal` before its declaration, which the back end
+  guards: `ReferenceError: Cannot access 'D' before initialization`. Even
+  with I-575's fix (the flag set and the value stored) the setter would
+  not run: the tree is not the program's.
+- Owner: PRF-008 (the class rows): an own property over a setter-only
+  accessor whose setter runs the inherited setter until present, and
+  whose getter before that reads what row `setter-only-read` decides.
+
+## I-581 — A narrowed static read before its initializer, of a type no cast tests, throws at the back end's guard
+
+- Program (INT-121's behavior review, round 2): `class B { static s: (()
+  => number) | number = () => 1; } class D extends B { static x: number =
+  D.k(); static s: () => number = () => 2; static k(): number { const f =
+  D.s; return f(); } }`, `D.x * 10 + D.s()`; the same of `static s:
+  Runner` (an interface of a method) over `Runner | number`.
+- JavaScript: `D.s` before `D`'s initializer reads `B`'s static (a value
+  of the field's type here): `12`. The operator's O-163: the inherited
+  value checked at the field's type, a `TypeError` naming the field where
+  it is not one of it.
+- Ours (INT-121, D-682): the own property whose getter checks the
+  inherited value is made only where a cast tests the field's type
+  (`static_shadows::reads_as_field`, `casts::untested_part`); a function
+  type or an interface of methods is none, so the field keeps its global
+  and the early read throws `ReferenceError: Cannot access 'D' before
+  initialization` (as at the base).
+- Owner: INT-071 (the run-time tests of a value's type): once a function
+  or an interface value is tested, `reads_as_field` takes these fields
+  and the getter checks them.

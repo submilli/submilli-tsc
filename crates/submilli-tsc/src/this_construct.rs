@@ -215,6 +215,23 @@ pub(crate) fn instance_of_class(
     found
 }
 
+/// The instances of the classes the class whose declared type is
+/// `declared` extends, nearest first, each instantiated by the type
+/// arguments of the class below it, as [`instance_of_class`] walks them
+/// (`field_checks`, O-163). Past [`MAX_CHAIN`] bases the chain
+/// stops there: the classes above are left out (the back end takes no
+/// such hierarchy, and the checker's own work bounds it long before).
+pub(crate) fn instances_above(checker: &mut Checker<'_>, declared: TypeId) -> Vec<TypeId> {
+    let mut above = Vec::new();
+    walk_bases(checker, declared, &mut |_, current| {
+        if current != declared {
+            above.push(current);
+        }
+        true
+    });
+    above
+}
+
 /// The instances of the classes the instances of classes extend
 /// ([`instance_of_class`]), recorded per instance for a pass over many
 /// classes and the `new`s above them: each instance's chain of bases is

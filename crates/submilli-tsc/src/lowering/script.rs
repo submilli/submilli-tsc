@@ -535,6 +535,15 @@ pub(super) struct Lowerer<'l, 'a> {
     /// The class whose bodies such a walk is in: a use of it the fixed
     /// program lowers is its stop's (`classes`' `PastClass`).
     pub(super) past_class: Option<super::classes::PastClass>,
+    /// Whether a class of the script has the global of whether it is
+    /// defined (`outer_bindings`, I-425): noted with the classes' copies.
+    pub(super) outer_guarded: bool,
+    /// The identifier each expression met starts with, where one does
+    /// (`outer_bindings`' `use_head`).
+    pub(super) use_heads: FxHashMap<Node, Option<Node>>,
+    /// The names of classes whose outer binding's guard a lowering around
+    /// them reads first (`outer_bindings`).
+    pub(super) guarding: FxHashSet<Node>,
     /// For the tests that lower the types of the global scope's own
     /// declarations: a type parameter of any declaration lowers by its
     /// name.
@@ -1049,6 +1058,9 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             searched_functions: FxHashSet::default(),
             classes_past_stop: FxHashMap::default(),
             past_class: None,
+            outer_guarded: false,
+            use_heads: FxHashMap::default(),
+            guarding: FxHashSet::default(),
             #[cfg(test)]
             any_type_parameter: false,
         }

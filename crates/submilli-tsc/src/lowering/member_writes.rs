@@ -186,6 +186,9 @@ impl<'l> Lowerer<'l, '_> {
                 })?,
                 None => self.hold_operand(receiver, OBJECT_TEMPORARY, stmts)?,
             }
+        } else {
+            // (A held receiver reads its guard where it is lowered.)
+            self.guard_outer_target(target, stmts)?;
         }
         if target.kind(ast) == SyntaxKind::ElementAccessExpression {
             let key = target.argument_expression(ast);

@@ -231,6 +231,13 @@ impl Lowerer<'_, '_> {
         into: &mut Declared<'_>,
     ) -> Step<()> {
         let target = super::assignments::written_reference(self.ast, element.target);
+        // (Read before an iterator's step where the operands are held.)
+        if !element.operands_held {
+            let Declared::Locals { statements, .. } = into else {
+                return Err(self.refuse_kind(target));
+            };
+            self.guard_outer_target(target, statements)?;
+        }
         let (assigned, ident) = self.assignment_target(target)?;
         let declared_ty = match &assigned {
             Assigned::Local(ty) | Assigned::Global(_, ty) | Assigned::Guarded(ty, _) => ty.clone(),

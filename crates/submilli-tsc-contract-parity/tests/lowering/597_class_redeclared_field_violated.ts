@@ -1,11 +1,13 @@
 // result: 0
 // Fields a subclass redeclares at a narrower type (INT-063), written
 // through the base's declaration with a value the subclass's type
-// excludes: TypeScript types the subclass's reads at its own type, and
-// JavaScript reads what the base wrote (the two declarations share one
-// property; row `field-redeclaration-narrowing`, D-421): a `null` over
-// `string`, a number over an object type, a string element over
-// `number[]`, a literal over its narrower literal.
+// excludes: the two declarations share one property, and the operator's
+// O-163 (row `field-redeclaration-narrowing`, INT-121) checks the
+// subclass's read: a value its type excludes throws a `TypeError` naming
+// the field (upstream's `FieldNarrowingCheck`), where TypeScript types
+// the read at the subclass's type. A `null` over `string` (a presence
+// test), a number over an interface, a string element over `number[]`,
+// a literal over its narrower literal; the base's reads give the value.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -36,23 +38,38 @@ class Named extends Base {
   list: number[] = [1];
   kind: "y" = "y";
 }
+function throwsNaming(read: () => unknown, field: string): boolean {
+  try {
+    read();
+  } catch (e) {
+    return (
+      e instanceof TypeError &&
+      e.message.startsWith("field `" + field + "` holds a value its declaration does not admit")
+    );
+  }
+  return false;
+}
 function main(): number {
   const n = new Named();
+  check(n.value === "n" && n.shape.a === 1 && n.list[0] === 1 && n.kind === "y", 1);
   n.spoil();
-  const s: string = n.value;
-  check(String(s) === "null", 1);
-  let threw = false;
-  try {
-    n.value.toUpperCase();
-  } catch (e) {
-    threw = e instanceof TypeError;
-  }
-  check(threw, 2);
-  const w: Wide = n.shape;
-  check(String(w) === "5" && String(n.shape.a) === "undefined", 3);
-  const first: number = n.list[0];
-  check(typeof first === "string", 4);
-  const k: string = n.kind;
-  check(k === "x", 5);
+  check(
+    throwsNaming(() => n.value, "value"),
+    2,
+  );
+  check(
+    throwsNaming(() => n.shape, "shape"),
+    3,
+  );
+  check(
+    throwsNaming(() => n.list, "list"),
+    4,
+  );
+  check(
+    throwsNaming(() => n.kind, "kind"),
+    5,
+  );
+  const b: Base = n;
+  check(b.value === null && b.shape === 5 && b.list[0] === "s" && b.kind === "x", 6);
   return failed;
 }

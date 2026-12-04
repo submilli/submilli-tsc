@@ -355,6 +355,16 @@ impl Lowerer<'_, '_> {
     /// statement at `span`: an expression statement's, or a `for`'s
     /// initializer or update (`loops`).
     pub(super) fn lower_effect(&mut self, expression: Node, span: Span) -> Step<StmtId> {
+        // One that starts with a use of a class's outer binding that may
+        // run while the class is defined: its guard read first
+        // (`outer_bindings`, I-425).
+        if let Some(used) =
+            self.outer_use(super::expressions::skip_parentheses(self.ast, expression))
+        {
+            return self.guard_outer_effect(expression, used, span, |lowerer| {
+                lowerer.lower_effect(expression, span)
+            });
+        }
         let ast = self.ast;
         // A use of a `this` in a branch no value reaches that no
         // candidate's view types (a write, a call, a read): the checked

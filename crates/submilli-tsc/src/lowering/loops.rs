@@ -842,8 +842,20 @@ impl<'l> Lowerer<'l, '_> {
         if self.write_form(target) == TargetForm::Member {
             return self.write_loop_member(target, binding);
         }
-        let (assigned, ident) = self.assignment_target(target)?;
         let span = self.span(target)?;
+        // (A static of a class named outside its body: its guard read
+        // first, `outer_bindings`.)
+        if let Some(used) = self.outer_use(target) {
+            return self.guard_outer_effect(target, used, span, |lowerer| {
+                lowerer.write_loop_name(target, binding, span)
+            });
+        }
+        self.write_loop_name(target, binding, span)
+    }
+
+    /// [`Self::write_loop_binding`] of a name `target` at `span`.
+    fn write_loop_name(&mut self, target: Node, binding: &LoopBinding, span: Span) -> Step<StmtId> {
+        let (assigned, ident) = self.assignment_target(target)?;
         let value = self.below(target, 1, |lowerer| {
             lowerer.push_expr(
                 TypedExprKind::LocalRef {
