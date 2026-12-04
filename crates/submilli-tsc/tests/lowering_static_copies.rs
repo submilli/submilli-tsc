@@ -425,8 +425,9 @@ fn a_super_write_over_a_running_classs_own_accessor_throws() {
         })
         .count();
     assert_eq!(throws, 1);
-    // Below an accessor of no getter, refused (row
-    // `super-write-below-setter`, `Proposed`).
+    // Below an accessor of no getter: the setter's rule error alone (row
+    // `super-write-below-setter`, O-166, INT-078), which covers the
+    // lowering's refusal of the write.
     let source = "class A {\n  static s: number = 1;\n}\nclass B extends A {\n  static w(): void {\n    super.s = 3;\n  }\n}\nclass C extends B {\n  static set s(v: number) {}\n}\nclass E extends C {}\nfunction main(): number {\n  E.w();\n  return 0;\n}\n";
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(
@@ -434,16 +435,8 @@ fn a_super_write_over_a_running_classs_own_accessor_throws() {
             .iter()
             .map(|d| d.message.clone())
             .collect::<Vec<_>>(),
-        [not_lowered(
-            "the static field `A.s` written through `super` in a static member run on the class `E`, below the static accessor `C.s` of no getter"
-        )]
+        ["the setter `s` hides the field `s` of `A`: a read of `s` gives `undefined`"]
     );
-    let note = diagnostics[0]
-        .notes
-        .first()
-        .map(|note| note.1.clone())
-        .unwrap_or_default();
-    assert!(note.contains("super-write-below-setter"), "{note}");
 }
 
 #[test]
@@ -913,30 +906,32 @@ fn a_new_of_this_in_a_static_member_constructs_the_class_it_runs_on() {
 }
 
 #[test]
-fn a_new_of_this_left_is_refused_with_its_owner() {
+fn a_new_of_this_left_is_rejected_at_the_constructor_or_refused() {
     // A constructor whose parameters do not take the base's arguments, or
-    // that requires more: row `static-this-construct` (O-160, INT-078).
-    for sub in [
-        "constructor(s: string) {\n    super(1);\n  }",
-        "constructor(n: number, m: number) {\n    super(n + m);\n  }",
+    // that requires more: row `static-this-construct` (O-160), the rule's
+    // error at the parameter alone (INT-078).
+    for (sub, at) in [
+        ("constructor(s: string) {\n    super(1);\n  }", "s: string"),
+        (
+            "constructor(n: number, m: number) {\n    super(n + m);\n  }",
+            "m: number",
+        ),
     ] {
         let source = format!(
             "class B {{\n  constructor(n: number) {{}}\n  static make(): B {{\n    return new this(1);\n  }}\n}}\nclass D extends B {{\n  {sub}\n}}\nfunction main(): number {{\n  D.make();\n  return 0;\n}}\n"
         );
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
         assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
-        assert_eq!(
-            diagnostics[0].message,
-            not_lowered(
-                "a `new` of `this` in a static member run on the class `D`, whose constructor does not take the arguments TypeScript checked against its base's"
-            )
+        let span = &diagnostics[0].span;
+        let start = usize::try_from(span.start).unwrap();
+        let end = usize::try_from(span.end).unwrap();
+        assert_eq!(&source[start..end], at, "{diagnostics:#?}");
+        assert!(
+            diagnostics[0].message.starts_with(
+                "`new this(…)` in the static member `B.make` constructs `D` where it runs on it"
+            ),
+            "{diagnostics:#?}"
         );
-        let note = diagnostics[0]
-            .notes
-            .first()
-            .map(|note| note.1.clone())
-            .unwrap_or_default();
-        assert!(note.contains("O-160") && note.contains("INT-078"), "{note}");
     }
     // A generic class whose `extends` names its type parameter inside
     // another type: its type arguments are not decided (I-428, EXT-001; one
@@ -1020,13 +1015,14 @@ fn a_redeclared_static_of_a_global_classs_instance_is_viewed_at_its_base() {
 
 #[test]
 fn a_copy_reads_a_setter_alone_as_a_static_of_no_getter() {
-    // Row `setter-only-read` (PRF-008), O-156's form.
+    // O-156's form: the setter's rule error, which covers the lowering's
+    // refusal of the read (row `setter-only-read`, PRF-008; INT-078).
     let found = messages(
         "class B {\n  static x: number = 1;\n  static get p(): number {\n    return this.x;\n  }\n  static set p(v: number) {\n    this.x = v;\n  }\n  static get2(): number {\n    return this.p;\n  }\n}\nclass D extends B {\n  static set p(v: number) {\n    B.x = v;\n  }\n}\nfunction main(): number { return D.get2(); }\n",
     );
-    assert!(
-        found.contains(&not_lowered("the static accessor `D.p` of no getter, read")),
-        "{found:?}"
+    assert_eq!(
+        found,
+        ["the setter `p` hides the getter `p` of `B`: a read of `p` gives `undefined`"]
     );
 }
 
@@ -1165,7 +1161,7 @@ fn a_redeclared_field_its_class_may_read_before_its_initializer_reads_the_base_u
     );
     assert!(has_present(&typed_ast, "D", "s"));
     // Redeclared at a narrower type: no own property (row
-    // `field-redeclaration-narrowing`'s check, I-422, INT-078).
+    // `field-redeclaration-narrowing`'s check, I-422, INT-121).
     let typed_ast = lowered(
         "class B {\n  static s: number | string = \"b\";\n}\nclass D extends B {\n  static x: number = D.k();\n  static s: number = 5;\n  static k(): number {\n    return D.s;\n  }\n}\nfunction main(): number { return D.x; }\n",
     );
@@ -1487,7 +1483,8 @@ fn a_new_of_this_takes_rest_spread_and_abstract_forms() {
     // (Round 1.) A constructor of a rest parameter, one of none below a
     // base's rest, a spread into one of fewer parameters (every argument
     // held, the written list at the call's own span), and an abstract
-    // subclass (row `abstract-this-construct`, `Proposed`).
+    // subclass of no abstract member (one of an abstract member is
+    // rejected, row `abstract-this-construct`, O-167).
     for (base, sub, make) in [
         (
             "constructor(...xs: number[]) {}",
@@ -1588,19 +1585,22 @@ fn parameters_past_a_rest_are_held_to_the_bases_arguments() {
     // rest takes them, as TypeScript's relation of signatures compares
     // them: a subclass's constructor whose optional parameter a base's rest
     // argument reaches at another type, or whose rest is narrower than the
-    // base's fixed parameters (row `static-this-construct`, O-160); a
+    // base's fixed parameters (row `static-this-construct`, O-160: the
+    // rule's error at the parameter, INT-078); a
     // function value or a method of a narrower rest read through a copy
     // (row `method-parameter-variance`).
-    for (base, sub, make) in [
+    for (base, sub, make, parameter) in [
         (
             "constructor(a: number, ...xs: string[]) {}",
             "c: number;\n  constructor(a: number, b?: string, c?: number) {\n    super(a);\n    this.c = c ?? 0;\n  }",
             "new this(1, \"x\", \"y\")",
+            "c",
         ),
         (
             "constructor(a: number, b: string, c: boolean) {}",
             "constructor(...xs: (number | string)[]) {\n    super(1, \"\", false);\n  }",
             "new this(1, \"s\", true)",
+            "xs",
         ),
     ] {
         let source = format!(
@@ -1608,8 +1608,8 @@ fn parameters_past_a_rest_are_held_to_the_bases_arguments() {
         );
         assert_eq!(
             messages(&source),
-            [not_lowered(
-                "a `new` of `this` in a static member run on the class `Q`, whose constructor does not take the arguments TypeScript checked against its base's"
+            [format!(
+                "`new this(…)` in the static member `P.make` constructs `Q` where it runs on it, and the parameter `{parameter}` of `Q`'s constructor does not take the type of `P`'s parameter at its position, which TypeScript checks the arguments against"
             )],
             "{source}"
         );

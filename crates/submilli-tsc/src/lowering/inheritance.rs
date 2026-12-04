@@ -52,7 +52,7 @@
 //!   member of its name is the subclass's field, of no guard: a field
 //!   whose type narrows the one its ancestors declare has no
 //!   `FieldNarrowingCheck`, which would throw where JavaScript reads the
-//!   value (D-421, row `field-redeclaration-narrowing`, O-163, INT-078). A
+//!   value (D-421, row `field-redeclaration-narrowing`, O-163, INT-121). A
 //!   method over a base's bodyless optional method is upstream's own form
 //!   (D-428). A getter alone over a base's pair has a setter that throws,
 //!   as JavaScript's write of the property does (`classes`, D-428). What
@@ -69,11 +69,11 @@
 //!   accessor (which the pin accepts: the abstract member's throwing form
 //!   would be reached where JavaScript defines none, CD-030, `Proposed`,
 //!   INT-071). A setter
-//!   alone over a base's getter is refused too: over a pair the rule of
-//!   row `accessor-half-redefinition` rejects it (O-156, `class_rules`),
-//!   its error covering the refusal; over a getter alone row
-//!   `setter-over-getter` (O-159, INT-078). An abstract setter defines
-//!   nothing and hides no getter.
+//!   alone over a base's getter is refused too, and a rule of
+//!   `class_rules` rejects it, its error covering the refusal: over a
+//!   pair row `accessor-half-redefinition` (O-156), over a getter alone,
+//!   an abstract getter or an abstract pair row `setter-over-getter`
+//!   (O-159). An abstract setter defines nothing and hides no getter.
 //! - **`abstract`.** An abstract method is a method whose body throws
 //!   JavaScript's `TypeError`, an abstract accessor an accessor of
 //!   throwing bodies: no instance reaches one, since what would (an
@@ -868,6 +868,9 @@ impl<'l> Lowerer<'l, '_> {
         // value (row `setter-only-read`, O-120, PRF-008).
         if let ClassMemberKind::StaticAccessor(property, accessor) = member.kind {
             let Some(ty) = accessor.getter.clone() else {
+                if self.is_rejected_static_setter(member.owner, property)? {
+                    return Err(self.refused_elsewhere());
+                }
                 let construct = format!(
                     "the static accessor `{}.{property}` of no getter, read",
                     member.owner.name
@@ -1265,11 +1268,11 @@ impl<'l> Lowerer<'l, '_> {
     /// property of the subclass has no getter (a read is `undefined`),
     /// where the contract's layout keeps the base's getter (its vtable's
     /// slot), and no form of the contract reads `undefined` at the
-    /// property's type. Over a base's pair the rule of row
-    /// `accessor-half-redefinition` rejects it (O-156, `class_rules`), and
-    /// its error covers this refusal; over a getter alone, or over an
-    /// abstract pair (which defines no getter), it waits for row
-    /// `setter-over-getter` (`Proposed`, owner PRF-008).
+    /// property's type. A rule of `class_rules` rejects it, and its error
+    /// covers this refusal: over a base's pair row
+    /// `accessor-half-redefinition` (O-156), over a getter alone or an
+    /// abstract pair (which defines no getter) row `setter-over-getter`
+    /// (O-159).
     fn refuse_half_accessor(
         &mut self,
         class: &str,

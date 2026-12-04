@@ -2843,7 +2843,9 @@ impl Lowerer<'_, '_> {
 
     /// The refusal of `return` of a value in a constructor (`node`), which
     /// in JavaScript makes the `new` give that value instead of the
-    /// instance: the contract's constructor gives its instance (INT-071).
+    /// instance: the contract's constructor gives its instance (CD-029,
+    /// rejected for now, D-450: owner EXT-001), noted with the operator's
+    /// repair, a static factory method.
     pub(super) fn refuse_constructor_return(&mut self, node: Node) -> Stop {
         let ast = self.ast;
         // The class of the walk's context, or, in the search of a class left
@@ -2869,7 +2871,15 @@ impl Lowerer<'_, '_> {
             .map(|name| crate::sources::text_of(name.text(ast)))
             .unwrap_or_default();
         let construct = format!("a `return` of a value in the constructor of the class `{class}`");
-        self.refuse(node, &construct)
+        let factory = if class.is_empty() {
+            "C"
+        } else {
+            class.as_str()
+        };
+        let note = format!(
+            "Submilli does not take a constructor's `return` of a value, which JavaScript's `new` gives in the place of the instance (the operator's decision on CD-029, owner EXT-001): return nothing from the constructor, and give the value from a static factory method (`static create(): {factory} {{ … }}`)"
+        );
+        self.refuse_with_note(node, &construct, note)
     }
 
     /// The parameters, the result's type and the body of the method,
@@ -3643,6 +3653,9 @@ impl<'l> Lowerer<'l, '_> {
                 // optional chain (`C?.["p"]`) is of the chain's type, which
                 // the chain's hold reads it at, as a static field's global.
                 let Some(ty) = accessor.getter.clone() else {
+                    if self.is_rejected_static_setter(member.owner, property)? {
+                        return Err(self.refused_elsewhere());
+                    }
                     let construct =
                         format!("the static accessor `{class}.{property}` of no getter, read");
                     return Err(self.refuse(node, &construct));
@@ -4754,9 +4767,10 @@ impl Lowerer<'_, '_> {
     /// prelude's `ArrayConstructor`, of no construct signature, makes the
     /// pin's TS2359 for now: lowered in a program with that error, I-560;
     /// INT-120, D-666). Any other right operand
-    /// (a value that is no class, `Map`'s constructor of the global scope,
-    /// a function) needs the run-time test of a value's interface (INT-071,
-    /// I-067).
+    /// (a value that is no class) needs the run-time test of a value's
+    /// interface: `Map`'s constructor of the global scope CD-027 (a)'s
+    /// (INT-071), a function or a constructor held in a variable CD-027
+    /// (b)'s (rejected for now, D-450: owner EXT-001, I-067).
     pub(super) fn lower_instance_of(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let right = super::expressions::skip_parentheses(ast, node.right(ast));
@@ -4775,7 +4789,20 @@ impl Lowerer<'_, '_> {
                 }
                 let text = self.source_text(right);
                 let construct = format!("`instanceof` of the value `{text}` that is no class");
-                return Err(self.refuse(node, &construct));
+                // A constructor the global scope names (`x instanceof Map`)
+                // is CD-027 (a)'s, which INT-071 builds; any other value (a
+                // function, a constructor held in a variable) is CD-027
+                // (b)'s, rejected for now (D-450).
+                let global = crate::prelude::is_entity_name_expression(ast, right)
+                    && self
+                        .expression_facts(right)
+                        .and_then(|facts| facts.symbol)
+                        .is_some_and(|symbol| self.declared_value(symbol).is_some());
+                if global {
+                    return Err(self.refuse(node, &construct));
+                }
+                let note = "Submilli does not take `instanceof` of a value that is no class, such as a function or a constructor held in a variable (the operator's decision on CD-027 (b), owner EXT-001): test the class by its name (`x instanceof C`), or tell the values apart by a field of their own".to_string();
+                return Err(self.refuse_with_note(node, &construct, note));
             }
         };
         // A left operand of primitive values alone (the pin's TS2358, under
@@ -5377,19 +5404,24 @@ impl<'l> Lowerer<'l, '_> {
                     // property, read before the write (by a copy's `this`,
                     // which the checker types at the base's field), is
                     // JavaScript's `undefined` at the field's type, which no
-                    // own property holds: refused, row
-                    // `super-write-below-setter` (`Proposed`).
+                    // own property holds: refused, which the rule of row
+                    // `super-write-below-setter` rejects at the setter's
+                    // name (O-166, with O-156 and O-159 over a getter,
+                    // `class_rules`), its error covering the refusal.
                     if let Some(parent) = self.parent_class(named)
                         && let Some(nearest) = self.declared_static_along(parent, field)
                         && let ClassMemberKind::StaticAccessor(property, accessor) = nearest.kind
                         && accessor.getter.is_none()
                     {
+                        if self.is_rejected_static_setter(nearest.owner, property)? {
+                            return Err(self.refused_elsewhere());
+                        }
                         let construct = format!(
                             "the static field `{owner}.{field}` written through `super` in a static member run on the class `{}`, below the static accessor `{}.{property}` of no getter",
                             named.name, nearest.owner.name
                         );
                         let note = format!(
-                            "the write gives `{}` an own property `{field}`, which a read before it gives as `undefined` (the accessor has no getter), typed `{owner}.{field}`'s by a copy's `this`: TypeScript's unsoundness, row `super-write-below-setter` (`Proposed`, the operator's to decide; INT-078 builds the decision): declare a getter beside the setter",
+                            "the write gives `{}` an own property `{field}`, which a read before it gives as `undefined` (the accessor has no getter), typed `{owner}.{field}`'s by a copy's `this`: TypeScript's unsoundness, row `super-write-below-setter` (O-166): declare a getter beside the setter",
                             named.name
                         );
                         return Err(self.refuse_with_note(node, &construct, note));

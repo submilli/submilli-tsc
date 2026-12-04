@@ -36,12 +36,6 @@ use crate::prelude::{
     ModifierFlags, Node, ObjectFlags, SymbolFlags, SymbolId, TypeData, TypeFlags, TypeId,
 };
 
-/// The most classes a chain of bases is followed through: the bound of
-/// the walk (a cycle, the pin's TS2506, is cut by the checker's
-/// resolution of bases, which gives a class of one no base). A longer
-/// chain finds no instance, and the view's read is refused, never wrong.
-const MAX_CHAIN: usize = 4096;
-
 impl Lowerer<'_, '_> {
     /// The instance of the class whose declared type is `declared` that a
     /// value of the type `instance` is, where `instance` is an instance of
@@ -56,55 +50,7 @@ impl Lowerer<'_, '_> {
         instance: TypeId,
         declared: TypeId,
     ) -> Option<TypeId> {
-        let mut current = instance;
-        for _ in 0..MAX_CHAIN {
-            let target = self.checker.get_target_type(current);
-            if target == declared {
-                return Some(current);
-            }
-            // A defence: the callers give instances of classes that extend
-            // the class, each a class's reference or its declared type.
-            if !self
-                .checker
-                .ty(target)
-                .object_flags
-                .intersects(ObjectFlags::CLASS_OR_INTERFACE)
-            {
-                return None;
-            }
-            // A class has one base (more is the pin's TS1174); none ends
-            // the chain below the class: no instance of it.
-            let base = *self.checker.get_base_types(target).first()?;
-            // (A defence: a class's or an interface's type is an
-            // interface type, which the flag above tests.)
-            let parameters = self
-                .checker
-                .ty(target)
-                .data
-                .as_interface_type()?
-                .all_type_parameters
-                .to_vec();
-            if parameters.is_empty() || target == current {
-                current = base;
-                continue;
-            }
-            // The arguments, then `current` as the `this` argument where
-            // only that one is missing (`resolveTypeReferenceMembers`).
-            let mut arguments = self.checker.type_arguments_of(current).to_vec();
-            if arguments.len().saturating_add(1) == parameters.len() {
-                arguments.push(current);
-            }
-            // (A defence: `parameters` is not empty, nor are the arguments
-            // padded to it.)
-            let this_argument = arguments.last().copied()?;
-            let mapper = self.checker.new_type_mapper(&parameters, &arguments);
-            let instantiated = self.checker.instantiate_type(base, mapper);
-            current = self
-                .checker
-                .get_type_with_this_argument(instantiated, this_argument, false);
-        }
-        // A chain past the bound: no instance (above).
-        None
+        crate::this_construct::instance_of_class(self.checker, instance, declared)
     }
 
     /// The type a receiver whose values are the instances `parts` is

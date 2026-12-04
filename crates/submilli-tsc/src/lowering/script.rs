@@ -168,6 +168,10 @@ pub(super) struct Lowerer<'l, 'a> {
     covering: &'l Covering,
     pub(super) typed_ast: TypedAst,
     refusals: Vec<Diagnostic>,
+    /// Whether a static setter alone a rule rejects is the class's (its
+    /// declaration) of the name (`is_rejected_static_setter`), each
+    /// class's members searched once per name.
+    pub(super) rejected_static_setters: FxHashMap<(Node, String), bool>,
     /// The bindings by symbol: the script's functions and globals from the
     /// start, each local from its declaration on.
     bindings: FxHashMap<SymbolId, Binding>,
@@ -943,6 +947,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             covering,
             typed_ast: TypedAst::with_package(package),
             refusals: Vec::new(),
+            rejected_static_setters: FxHashMap::default(),
             bindings: FxHashMap::default(),
             refused: FxHashSet::default(),
             refused_function_types: FxHashMap::default(),
@@ -2852,6 +2857,36 @@ impl Lowerer<'_, '_> {
         }
         let span = self.node_span(node)?;
         Ok(self.covering.starts_at_within(span))
+    }
+
+    /// Whether an error of a rule after the check or of a gate (of no
+    /// code, not the checker's: `covering::is_beside_at`) is reported at
+    /// exactly the node `node`, at the span a rule reports a finding at
+    /// (`class_rules`): a rule that rejects a
+    /// form at one node (a subclass's constructor, a static setter, a
+    /// spread) whose refusal the lowering meets at another (a `new` of
+    /// `this`, a write through `super`, the spread's value), so that the
+    /// rule's error is the refusal's root (`refused_elsewhere`). Each
+    /// caller asks it where the rule's criterion, shared with the
+    /// lowering, names that node.
+    pub(super) fn is_reported_at_node(&self, node: Node) -> Result<bool, CompilerFailure> {
+        if !self.has_errors() {
+            return Ok(false);
+        }
+        let ast = self.ast;
+        let root = crate::ast::get_source_file_of_node(ast, node);
+        let span = self.files.span(
+            root,
+            get_token_pos_of_node(ast, node, root, false),
+            node.end(ast),
+        )?;
+        Ok(self.covering.is_beside_at(span))
+    }
+
+    /// Whether an error was reported before the lowering (a refusal may
+    /// have a root only then).
+    pub(super) fn has_errors(&self) -> bool {
+        self.covering.has_errors()
     }
 
     /// The refusal of the statement `node` for a modifier but `export`

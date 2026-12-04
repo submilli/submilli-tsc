@@ -74,6 +74,7 @@ mod pattern_rules;
 pub mod prelude;
 mod sources;
 mod syntax_tree;
+mod this_construct;
 pub mod typechecker;
 mod unavailable;
 

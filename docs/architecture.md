@@ -74,7 +74,11 @@ class forms TypeScript types otherwise than JavaScript runs them
 (`class_rules`, INT-068, D-431: STC0037 for rows `super-call-value`,
 `new-target-function`, `super-object-literal`, `computed-name-key`,
 `accessor-half-redefinition`, `static-method-value-this` and `this-spread`,
-O-152 to O-158, with the readings of those forms the lowering shares) and
+O-152 to O-158, with the readings of those forms the lowering shares;
+since INT-078 also `setter-over-getter`, `static-this-construct`,
+`super-write-narrowing`, `this-mapped-spread`, `super-write-below-setter`
+and `abstract-this-construct`, O-159 to O-162, O-166, O-167, whose reading
+of `new this(…)` the lowering shares in `this_construct`) and
 a write to a built-in namespace's member (`namespace_rules`, INT-054,
 D-433: STC0038 for row `builtin-namespace-write`, O-151) and a pattern's
 read TypeScript types `any` while its type is circular (`pattern_rules`,

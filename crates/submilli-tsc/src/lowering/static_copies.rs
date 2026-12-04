@@ -543,7 +543,7 @@ impl<'l> Lowerer<'l, '_> {
     ///   getter, row `setter-only-read`'s.
     /// - A write of a value TypeScript assigns to the redeclared static is
     ///   its (the back end converts it); another is refused, row
-    ///   `field-redeclaration-narrowing` (O-163, INT-078), as an instance's
+    ///   `field-redeclaration-narrowing` (O-163, INT-121), as an instance's
     ///   field's.
     /// - A call of a method over the checker's method or function: of one
     ///   that declares fewer parameters, or of another rest parameter,
@@ -585,6 +585,9 @@ impl<'l> Lowerer<'l, '_> {
                 if let ClassMemberKind::StaticAccessor(property, accessor) = member.kind
                     && accessor.getter.is_none()
                 {
+                    if self.is_rejected_static_setter(member.owner, property)? {
+                        return Err(self.refused_elsewhere());
+                    }
                     let construct = format!(
                         "the static accessor `{}.{property}` of no getter, read",
                         member.owner.name
@@ -1205,27 +1208,7 @@ impl<'l> Lowerer<'l, '_> {
         found: crate::prelude::SignatureId,
         expected: crate::prelude::SignatureId,
     ) -> Parameters {
-        let expected_count = self.checker.get_parameter_count(expected);
-        let found_count = self.checker.get_parameter_count(found);
-        let found_rest = self.checker.has_effective_rest_parameter(found);
-        let upto = if self.checker.has_effective_rest_parameter(expected) {
-            expected_count.max(found_count)
-        } else {
-            expected_count
-        };
-        let mut outcome = Parameters::Accepted;
-        for position in 0..upto {
-            if position >= found_count && !found_rest {
-                outcome = Parameters::Fewer;
-                break;
-            }
-            let source = self.checker.get_type_at_position(expected, position);
-            let target = self.checker.get_type_at_position(found, position);
-            if !self.checker.is_type_assignable_to(source, target) {
-                return Parameters::Narrower;
-            }
-        }
-        outcome
+        crate::this_construct::signature_takes(self.checker, found, expected)
     }
 
     /// The checker's symbol of the static named `name` that the class
@@ -1272,9 +1255,50 @@ impl<'l> Lowerer<'l, '_> {
         None
     }
 
+    /// Whether the static accessor `name` of the class `class`, of no
+    /// getter, is a setter alone that a rule after the check rejects at its
+    /// name (rows `accessor-half-redefinition`, `setter-over-getter`,
+    /// `super-write-below-setter`: O-156, O-159, O-166, `class_rules`, by
+    /// the rule's own criterion, `class_rules::rejects_setter`, and its
+    /// error there): a read of it, or a write through `super` below it,
+    /// has that error as its root (`refused_elsewhere`), as the fixed
+    /// program, whose setter has its getter, lowers them.
+    pub(super) fn is_rejected_static_setter(
+        &mut self,
+        class: &TypeSymbol,
+        name: &str,
+    ) -> Result<bool, submilli_front_end::compiler_error::CompilerFailure> {
+        // (No rule's error, no member searched: a program of no error is
+        // the most of them.)
+        if !self.has_errors() {
+            return Ok(false);
+        }
+        let Some(declaration) = self
+            .library
+            .script()
+            .and_then(|script| script.of_entry(class))
+            .map(|script_type| script_type.declaration)
+        else {
+            return Ok(false);
+        };
+        let key = (declaration, name.to_string());
+        if let Some(&known) = self.rejected_static_setters.get(&key) {
+            return Ok(known);
+        }
+        let rejected = match self.static_declaration(class, name) {
+            Some(setter) => {
+                self.is_reported_at_node(setter.name(self.ast))?
+                    && crate::class_rules::rejects_setter(self.checker, self.ast, setter)
+            }
+            None => false,
+        };
+        self.rejected_static_setters.insert(key, rejected);
+        Ok(rejected)
+    }
+
     /// The first declaration of a static named `name` of the class `class`
     /// of the script.
-    fn static_declaration(&mut self, class: &TypeSymbol, name: &str) -> Option<Node> {
+    pub(super) fn static_declaration(&mut self, class: &TypeSymbol, name: &str) -> Option<Node> {
         let ast = self.ast;
         let script_type = self.library.script()?.of_entry(class)?;
         script_type
@@ -1328,14 +1352,7 @@ pub(super) struct StaticPlaces {
 
 /// How a redeclared static method's parameters meet the base's
 /// (`Lowerer::accepts_parameters`, `Lowerer::signature_takes`).
-pub(super) enum Parameters {
-    /// It takes every argument a call checked at the base's passes.
-    Accepted,
-    /// It declares fewer.
-    Fewer,
-    /// One of them does not take the base's argument.
-    Narrower,
-}
+pub(super) use crate::this_construct::Parameters;
 
 /// Whether a write of the statics of the kinds `found` and `declared` takes
 /// values of one type.

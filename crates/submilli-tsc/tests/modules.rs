@@ -964,3 +964,23 @@ fn many_imports_of_a_deep_or_long_module_resolve_in_linear_time() {
         assert_eq!(found.len(), 20_000);
     }
 }
+
+#[test]
+fn a_class_rule_s_error_at_another_module_s_constructor_is_in_that_module() {
+    // INT-078 (O-160): `Sub` in `b`, walked first, inherits `Mid`'s
+    // constructor in `a`, which does not take `Base.make`'s argument: the
+    // one error is at `Mid`'s parameter, in `a`, with `a`'s offsets, and
+    // names `Mid` as constructed (its own comparison fails too).
+    let a = "export class Base {\n  constructor(n: number) {}\n  static make(): Base {\n    return new this(1);\n  }\n}\nexport class Mid extends Base {\n  constructor(s: string) {\n    super(1);\n  }\n}\n";
+    let b = "import { Mid } from \"./a\";\nexport class Sub extends Mid {}\nexport function main(): number {\n  return 0;\n}\n";
+    let found = package(&[("b", b), ("a", a)], Vec::new(), Vec::new());
+    assert_eq!(
+        located(&found),
+        [(
+            "a",
+            "`new this(…)` in the static member `Base.make` constructs `Mid` where it runs on it, and the parameter `s` of `Mid`'s constructor does not take the type of `Base`'s parameter at its position, which TypeScript checks the arguments against",
+            "s: string",
+        )],
+        "{found:?}"
+    );
+}

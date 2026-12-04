@@ -492,10 +492,10 @@ impl<'l> Lowerer<'l, '_> {
     /// field reads it (TypeScript assigns its type to the field's): a field,
     /// an own property over one, an accessor of a getter, or a method that
     /// reads no `this`. Of a narrower field the read is checked (row
-    /// `field-redeclaration-narrowing`, O-163, which INT-078 builds); until
+    /// `field-redeclaration-narrowing`, O-163, which INT-121 builds); until
     /// then the back end's guard throws at a read before the initializer,
     /// as it does for every static field (I-354's narrower form, owner
-    /// INT-078). Of an accessor of no getter, JavaScript reads `undefined`
+    /// INT-121). Of an accessor of no getter, JavaScript reads `undefined`
     /// (row `setter-only-read`); a method that reads `this` read as a value
     /// is row `static-method-value-this`'s (O-157); a generic value would
     /// need a conversion (I-426): the field keeps its global there too.

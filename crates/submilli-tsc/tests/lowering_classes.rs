@@ -398,7 +398,9 @@ const REFUSED: [(&str, &str, &str); 21] = [
         "@dec",
         "a decorator",
     ),
-    // INT-071, once the operator decides CD-027 to CD-029 (D-443). (A
+    // INT-071, the private name (CD-028, approved, D-450); EXT-001, a
+    // constructor's `return` of a value (CD-029) and `instanceof` of a
+    // function (CD-027 (b)), rejected for now (moved by INT-078). (A
     // member of a union of classes' instances, or of one beside other
     // values, lowers since INT-065: `lowering_class_dispatch.rs`.)
     (
@@ -463,6 +465,8 @@ const REFUSED: [(&str, &str, &str); 21] = [
 /// The note of a class's method read as a value (D-433).
 const UNBOUND_METHOD: &str = "JavaScript reads a method off its object unbound: a call of it runs the method on the receiver the call gives (with none, `this` is `undefined`), which the runtime's typed AST has no form for yet (as the operator's decision on CD-020, owner EXT-001); call the method where it is read, or pass an arrow function that calls it on its object (`(x) => c.m(x)`)";
 
+const INSTANCEOF_VALUE: &str = "Submilli does not take `instanceof` of a value that is no class, such as a function or a constructor held in a variable (the operator's decision on CD-027 (b), owner EXT-001): test the class by its name (`x instanceof C`), or tell the values apart by a field of their own";
+
 #[test]
 fn the_rejected_contract_rows_refusals_name_the_operator_s_repair() {
     // CD-024 and CD-025, rejected for now (D-430): owner EXT-001.
@@ -485,6 +489,20 @@ fn the_rejected_contract_rows_refusals_name_the_operator_s_repair() {
             "class B {\n  m(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  f(): () => number {\n    return super.m;\n  }\n}\nfunction main(): number { return 0; }",
             UNBOUND_METHOD,
         ),
+        // CD-029 and CD-027 (b), rejected for now (D-450): owner EXT-001,
+        // moved by INT-078.
+        (
+            "class C {\n  x: number = 1;\n  constructor() {\n    return { x: 2 };\n  }\n}\nfunction main(): number { return new C().x; }",
+            "Submilli does not take a constructor's `return` of a value, which JavaScript's `new` gives in the place of the instance (the operator's decision on CD-029, owner EXT-001): return nothing from the constructor, and give the value from a static factory method (`static create(): C { … }`)",
+        ),
+        (
+            "function g(): number { return 1; }\nfunction main(): number {\n  const u: unknown = 1;\n  return u instanceof g ? 1 : 0;\n}",
+            INSTANCEOF_VALUE,
+        ),
+        (
+            "function f(x: unknown): boolean {\n  const U = Uint8Array;\n  return x instanceof U;\n}\nfunction main(): number { return 0; }",
+            INSTANCEOF_VALUE,
+        ),
     ] {
         let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
         let notes: Vec<&str> = diagnostics
@@ -493,6 +511,14 @@ fn the_rejected_contract_rows_refusals_name_the_operator_s_repair() {
             .collect();
         assert_eq!(notes, [note], "{source}");
     }
+    // A constructor the global scope names is CD-027 (a)'s, INT-071's: no
+    // note of the rejected part.
+    let (_, diagnostics) = typecheck_to_typed_ast(
+        "function f(x: unknown): boolean {\n  return x instanceof Map;\n}\nfunction main(): number { return 0; }",
+        FILE,
+    );
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert!(diagnostics[0].notes.is_empty(), "{diagnostics:#?}");
 }
 
 #[test]

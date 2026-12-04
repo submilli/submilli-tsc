@@ -411,41 +411,44 @@ fn new_this_of_a_generic_subclass_takes_its_base_s_type_arguments() {
 }
 
 #[test]
-fn new_this_of_a_generic_subclass_of_no_instance_of_the_new_s_type_is_refused() {
+fn new_this_of_a_generic_subclass_of_no_instance_of_the_new_s_type_is_rejected() {
     // No instance of the class is of the type TypeScript checks the `new`
-    // at (row `static-this-construct`, O-160, INT-078; review round 2): a
-    // type parameter at two positions of two types, a decided argument
-    // outside its parameter's constraint (through a class between too),
-    // a base's argument its `extends` writes otherwise.
-    for (source, class) in [
+    // at (row `static-this-construct`, O-160; review round 2): the rule's
+    // error at the class's `extends` (INT-078), which covers the
+    // lowering's refusal of the copy's `new`. A type parameter at two
+    // positions of two types, a decided argument outside its parameter's
+    // constraint (through a class between too), a base's argument its
+    // `extends` writes otherwise.
+    for (source, class, at) in [
         (
             "class Pair<A, B> {\n  static make(): Pair<number, string> {\n    return new this();\n  }\n}\nclass Twin<U> extends Pair<U, U> {}\nfunction main(): number {\n  Twin.make();\n  return 0;\n}\n",
             "Twin",
+            "Pair<U, U>",
         ),
         (
             "class Box<T> {\n  v: T | undefined;\n  constructor(v?: T) {\n    this.v = v;\n  }\n  static five(): Box<number> {\n    return new this(5);\n  }\n}\nclass G<U extends string> extends Box<U> {}\nfunction main(): number {\n  G.five();\n  return 0;\n}\n",
             "G",
+            "Box<U>",
         ),
         (
             "class Box<T> {\n  v: T | undefined;\n  constructor(v?: T) {\n    this.v = v;\n  }\n  static five(): Box<number> {\n    return new this(5);\n  }\n}\nclass G<U> extends Box<U> {}\nclass M<W extends { n: number }> extends G<W> {}\nfunction main(): number {\n  M.five();\n  return 0;\n}\n",
             "M",
+            "G<W>",
         ),
         (
             "class Box<T> {\n  v!: T;\n  static empty(): Box<number> {\n    return new this();\n  }\n}\nclass S<U> extends Box<string> {\n  u?: U;\n}\nfunction main(): number {\n  S.empty();\n  return 0;\n}\n",
             "S",
+            "Box<string>",
         ),
     ] {
         let found = located(source);
         assert_eq!(found.len(), 1, "{found:#?}");
-        assert_eq!(
-            found[0].1,
-            not_lowered(&format!(
-                "a `new` of `this` in a static member run on the generic class `{class}`, of no instance of the type TypeScript checked it at"
-            )),
-            "{source}"
-        );
+        assert_eq!(found[0].0, at, "{found:#?}");
         assert!(
-            found[0].2.contains("static-this-construct") && found[0].2.contains("INT-078"),
+            found[0].1.starts_with("`new this(…)` in the static member")
+                && found[0]
+                    .1
+                    .contains(&format!("and no instance of `{class}` is of the type")),
             "{found:#?}"
         );
     }

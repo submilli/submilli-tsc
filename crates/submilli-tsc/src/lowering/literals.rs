@@ -867,6 +867,15 @@ impl Lowerer<'_, '_> {
             if !self.bound_holds_class_instance(ty) && !self.copies_class_members(ty) {
                 continue;
             }
+            // A mapped type over `this` that keeps a method or an accessor:
+            // the rule of row `this-mapped-spread` rejects the spread (O-162,
+            // `class_rules`), its error the refusal's root.
+            let assignment = spread.parent(self.ast);
+            if assignment.kind(self.ast) == SyntaxKind::SpreadAssignment
+                && self.is_reported_at_node(assignment)?
+            {
+                return Err(self.refused_elsewhere());
+            }
             let text = self.recorded_text(operand);
             let note = format!(
                 "JavaScript's copy of a class's instance is a plain object of its own fields, with no method or accessor of the class, while TypeScript types the copy as `{text}` (row `generic-instance-spread`, `Proposed`, owner PRF-009); spread a value of an object type of the fields, or copy the fields by name"

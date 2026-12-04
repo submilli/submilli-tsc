@@ -51,6 +51,12 @@ fixes an entry removes it in the same change. IDs are never reused.
   (round 5): n blocks of `{ function f(): number { return E.A; } enum E
   { A = i } f(); }`: 16,000 0.56 s, 64,000 7.4 s, 128,000 29.6 s under
   `submilli-tsc check`; the lowering adds under 1 s.
+- A form of element access (INT-078's round-5 rust review, 2026-12-04):
+  in a static method, `super[E.s] = 1;` then n times `const vI =
+  super[E.s];` (an enum member's key): 2,000 1.8 s, 8,000 17.2 s at the
+  base `9a892e247`, where the same program written `super["s"]` takes
+  2.0 s; O-161's rule adds nothing since its walk shares the key's
+  answers (16.95 s).
 
 ## I-009 — A host query can hand `resolve_signature` a decorator
 
@@ -685,7 +691,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   a `ref.test` of its struct), so a function that is no class cannot be
   tested; the spec's `instanceof` names classes (§1.8, §2.2). A runtime
   gap, not a front-end difference.
-- Owner: INT-071 (CD-027, D-443; was INT-065, D-412, INT-024, D-227, and INT-006) (the lowering of `instanceof` of
+- Owner: EXT-001 (CD-027 (b), rejected for now by the operator, D-450; moved by INT-078; was INT-071, CD-027, D-443, INT-065, D-412, INT-024, D-227, and INT-006) (the lowering of `instanceof` of
   what is no class; INT-024 lowers `instanceof` of a class, D-414): TypeScript's meaning
   needs a shape the contract lacks, so INT-065 proposed the `TypedAst`
   extension (CD-027, `Proposed`), and the construct is `not-lowered` until
@@ -6000,20 +6006,6 @@ INT-030.
   and packages when it emits them (a contract form for a static member that
   reads `this`, proposed there if the declaration needs one).
 
-## I-358 — `super.s` read after a write through `super` is narrowed to what the write gave the running class
-
-- Program (found by INT-069's rust review, round 3, 2026-11-25): `class A {
-  static s: number | string = "a"; } class B extends A { static m():
-  string { super.s = 5; const v = super.s; return typeof v; } }`, `B.m()`.
-- TypeScript: accepts it, narrowing `super.s` to `number` after the write.
-  JavaScript: the write gives `B` an own property; `super.s` reads `A.s`,
-  `"a"`: `"string"`.
-- Ours: the read lowers at the narrowed type; upstream's back end's view
-  traps (`cast failure`) where JavaScript reads the string. TypeScript's
-  own unsoundness (its flow takes the write and the read through `super`
-  as one reference): row `super-write-narrowing` (`Proposed`).
-- Owner: PRF-005 (narrowing rules, with the row's decision).
-
 ## I-359 — A static accessor read after a write is narrowed to the written value
 
 - Program (found by INT-069's rust review, round 3, 2026-11-25; the
@@ -6503,7 +6495,7 @@ INT-030.
   `TypeError`). The same where the inherited static is an accessor of no
   getter (JavaScript reads `undefined`, row `setter-only-read`) or a method
   that reads `this` (row `static-method-value-this`).
-- Owner: INT-078 (O-163's run-time check: the inherited value checked at
+- Owner: INT-121 (split from INT-078, D-669; O-163's run-time check: the inherited value checked at
   the field's type, `ShadowOver::Own`'s getter).
 
 ## I-423 — A static field written before its initializer throws at the back end's guard
@@ -6529,7 +6521,7 @@ INT-030.
   }`: log `"s3"`); over a base's field it defines the class's own (`D.k =
   3` while `B.k` stays); ours throws at the guard in both, as the own
   property's setter (`ShadowOver::Own`) would be wrong over an accessor.
-- Owner: INT-078 (the static fields' early-access checks): an upstream note
+- Owner: INT-121 (split from INT-078, D-669; the static fields' early-access checks): an upstream note
   (the guard on a write) with its Linear issue and a `runtime` row, or a
   form that defines the property early where the inherited static is a
   field and runs the inherited setter where it is an accessor.
@@ -6548,7 +6540,7 @@ INT-030.
   redeclared field its class's code may read early reads the field's
   global outside the body (the guard's throw), the inherited static inside
   (INT-074, D-492).
-- Owner: INT-078 (the static fields' early-access checks): a read of the
+- Owner: INT-121 (split from INT-078, D-669; the static fields' early-access checks): a read of the
   class's outer binding before its declaration has run, as upstream's
   `init_guard` guards the class's uses.
 
@@ -6618,33 +6610,19 @@ INT-030.
   (`U[]`) would need an inference of the class's arguments from the base's
   that TypeScript never makes. (A subclass of no instance of the `new`'s
   type, `Twin<U> extends Pair<U, U>` at `Pair<number, string>`, a decided
-  argument outside its constraint, is refused under row
-  `static-this-construct`, O-160, INT-078, since INT-075's review, round
-  2.) Also refused so (found by INT-075's behavior fix check, round 2): a
-  type parameter `extends` names nowhere whose constraint and another's
-  refer to each other (`class G<U, W extends { v: V } = never, V extends {
-  w: W } = never> extends Box<U>`), which the repeated passes of its
-  constraints decide no argument for: STC0025 with O-160's text, which does
-  not cover it; TypeScript accepts it and JavaScript gives a `G`.
+  argument outside its constraint, is rejected at its `extends` by the
+  rule of row `static-this-construct`, O-160, since INT-078.) Also
+  refused so (found by INT-075's behavior fix check, round 2): a type
+  parameter `extends` names nowhere whose constraint and another's refer
+  to each other (`class G<U, W extends { v: V } = never, V extends { w: W
+  } = never> extends Box<U>`), which the repeated passes of its
+  constraints decide no argument for: since INT-078 this STC0025 (its note
+  names both forms: the `extends` names the parameter inside another type,
+  or its type parameters' constraints refer to each other), no rule's
+  error; TypeScript accepts it and JavaScript gives a `G`.
 - Owner: EXT-001 (a rare form): infer the arguments as TypeScript's
   `inferTypes` would from the base's instance to the class's `extends`, or
   propose the form.
-
-## I-432 — `new this(…)` of a subclass whose constructor has an optional parameter before a rest
-
-- Program (found by INT-075's rust review, round 1, 2026-11-27; the base
-  has it): `class B<T> { n: number; constructor(public v: T, ...rest:
-  number[]) { this.n = rest.length; } static fixed(): B<number> { return new
-  this(1, 1, 2); } } class S extends B<number> { constructor(v: number, a?:
-  number, ...more: number[]) { super(v, ...more); } }`, `S.fixed()`.
-- TypeScript: accepts it. JavaScript: an `S` of `n` 1.
-- Ours: "this compiler cannot lower a `NewExpression`" (a defence of the
-  binding of the base's arguments to the subclass's parameters by its
-  declared rest slots, `RestSlots::Declared`): a generic subclass's
-  (`class S<X> extends B<X>`) the same since INT-075.
-- Owner: INT-078 (the rows of `static-this-construct`, O-160): bind the
-  arguments to the subclass's optional parameter and rest as JavaScript
-  does, or refuse the form by its construct.
 
 ## I-444 — A call of another arity under a suppression directive is refused naming no construct
 
@@ -9580,3 +9558,136 @@ said:
   or written alone, told apart as in a union (`keyed`'s families,
   `join_built_in_values`, D-668 (2)), not by name only.
 - Owner: INT-098.
+## I-565 — The differential fuzz counts the refusal of code no value reaches as a failure
+
+- Program (found by INT-078's long seed, 2026-12-04, `CAUSES_FUZZ=6000
+  CAUSES_FUZZ_SEED=79` in `crates/submilli-tsc-contract-parity`; the base
+  `9a892e247` gives the same refusal): a generated function whose `catch`
+  reads `if (typeof z === "string") { … z.length … }` of a `let z: string
+  | number = 0` that nothing assigns again.
+- TypeScript: accepts it, `z` narrowed to `never` there (no value reaches
+  the read: JavaScript's `typeof z` is `"number"`).
+- Ours: STC0025 "a member of a value of type `never`" (row `not-lowered`,
+  whose note tells the author to remove code no value reaches); the fuzz
+  test fails on any refusal ("1 refused"), so a long seed can fail where
+  the lowering is right.
+- Fix: the generator writes no test of a variable no assignment it made
+  reaches at another type, or the harness counts a `never` refusal at a
+  place no value reaches (node's run never reaches it) apart from the
+  failures.
+- Owner: HRD-001 (fuzzing).
+
+## I-566 — An object rest of a mapped type over `this` keeps the class's methods
+
+- Programs (found by INT-078's behavior review, round 1, 2026-12-04; the
+  base `9a892e247` the same: pattern rests are no part of INT-078):
+  `class P { v = 1; m(): number { return 2; } c(): number { const { v,
+  ...rest }: Pick<this, "v" | "m"> = this; return rest.m(); } }`,
+  `new P().c()`; and `const s: Readonly<this> = this; const { ...rest } =
+  s; return rest.m();`.
+- TypeScript: accepts both. JavaScript: `TypeError: rest.m is not a
+  function` (the rest copies the instance's own fields only).
+- Ours: lowered by the type's names; upstream's back end gives `2`.
+- Row `this-mapped-rest` (`Proposed`): the rest's form of O-162's
+  unsoundness, for the operator to decide.
+- Owner: PRF-009 (spreads and rests of class instances), once the
+  operator decides the row.
+
+## I-567 — O-161 rejects a read through `super` that a test after the write narrowed soundly
+
+- Program (found by INT-078's behavior review, round 2, 2026-12-04):
+  `class B { static s: number | string = "a"; } class C extends B {
+  static f(): number { super.s = 5; if (typeof super.s === "number") {
+  const v: number = super.s; return v; } return 0; } }`.
+- TypeScript: accepts it, the inner read narrowed to `number` (by the
+  write and the test). JavaScript: `0` (the base's `"a"` fails the test);
+  where the base's `s` is a number, the inner read is one.
+- Ours: two STC0037 errors of O-161, at the test's operand (right: it is
+  narrowed by the write alone) and at the inner read. The second is a
+  cascade of the one root: the inner read is sound where the test reads
+  the base's value for every member the write left out. It is not where a
+  test keeps more than the write's type (`typeof super.s !== "string"`
+  over `number | string | boolean` keeps `boolean`, which the checker's
+  narrowing to `number` drops), so the rule cannot stop at every test: it
+  needs the type the tests alone give the read, a flow query of the
+  reference that ignores the writes through `super`, which the checker
+  has no form of.
+- Owner: PRF-008 (the class rows): report only the first read a write
+  narrows on each path, or compute the tests-alone type, when the class
+  rules are revisited; the program is repaired by the first error's help
+  either way.
+
+
+## I-568 — Nested `try` … `finally` blocks cost the checker twice per level
+
+- Program (found by INT-078's rust review, round 3, 2026-12-04; the base
+  `9a892e247` the same): `function main(): number { let x = 0; try {
+  try { … x = 1; … } finally { x++; } } finally { x++; } return x; }`,
+  n levels deep.
+- TypeScript: accepts it.
+- Ours: `submilli-tsc check` (the checker alone) takes 0.05 s at 16
+  levels, 0.11 s at 18, 0.46 s at 20 (about twice per level); 24 levels
+  take 7.6 s through `TscFrontEnd`, and 500 do not end in 120 s. The cost
+  is the flow analysis of the reads of `x` through the reduce labels of
+  the `finally` blocks (each `finally`'s label is walked once per exit it
+  joins); whether the pin's Go source shares it is to be measured.
+- Owner: SAF-011 (flow analysis bounded): measure the pin's cost on the
+  same input, then cache or bound the walk as the pin does.
+
+## I-569 — The lowering's copies of `new this(…)` on a chain of generic classes cost the cube of its length
+
+- Program (found by INT-078's rust review, round 4, 2026-12-04; the base
+  `9a892e247` the same): `class C0<T> { constructor(x: T, y: string) {}
+  static m0(): C0<number> { return new this(1, "a"); } }` and 599 classes
+  `class Ci<T> extends C(i-1)<T> { static mi(): Ci<number> { return new
+  this(1, "a"); } }`.
+- TypeScript: accepts it.
+- Ours: lowers, in 9.9 s at the base and 10.4 s with INT-078 (600
+  classes): each class's copy of each static member above it walks the
+  class's chain of bases to the member's class (`instance_of_class`), so
+  n classes make about n³/6 steps and as many instantiations. INT-078's
+  rule (O-160) walks each class's chain once (`this_construct::Instances`);
+  the lowering's copies still walk per copy. Below a constructor of
+  overloads (compared by its implementation since INT-078), each copy
+  also instantiates the implementation through the chain's mappers
+  (`this_construct::instantiated_as`) and searches the overloads' class's
+  members for the implementation, which the rule records per signature
+  and per class and the lowering's copies do not (its rust reviews,
+  rounds 6 and 8).
+- Owner: HRD-002 (D-204: work in the lowering that grows faster than the
+  source but ends is no finding until then): share the per-class record
+  with the lowering's copies.
+
+## I-570 — A spread of a value of a type parameter whose constraint is a mapped type over `this` keeps the class's methods
+
+- Program (found by INT-078's rust review, round 4, 2026-12-04; the base
+  `9a892e247` the same): `class C { x = 1; m(): number { return 2; }
+  f<T extends Pick<this, "m">>(t: T): number { const o = { ...t };
+  return o.m(); } }`, `new C().f(new C())`.
+- TypeScript: accepts it. JavaScript: `TypeError: o.m is not a function`
+  (the spread copies the instance's own fields only).
+- Ours: lowers; upstream's back end gives `2`. O-162's rule takes a
+  spread of a mapped type over `this`, not of a type parameter whose
+  constraint is one; row `generic-instance-spread` (`Proposed`) takes a
+  type parameter whose constraint holds a class's instance, of which
+  this is a form.
+- Owner: PRF-009, with row `generic-instance-spread`'s decision (its
+  rule should take a constraint that is a mapped type over `this` that
+  keeps a method, by O-162's criterion).
+
+## I-571 — A spread of an object type whose property the instance's method is assignable to keeps the method
+
+- Program (found by INT-078's rust review, round 7, 2026-12-04; the base
+  `9a892e247` the same): `interface Box<T> {}` and `class P { v = 1; m():
+  number { return 2; } c(): number { const s: { [K in "m"]: Box<this> } =
+  this; const r = { ...s }; const k = Object.keys(r).length; const u =
+  (r.m as unknown) === undefined ? 10 : 20; return k + u; } }`, `new
+  P().c()`.
+- TypeScript: accepts it. JavaScript: `11` (the spread copies the
+  instance's own fields only; `r.m` is `undefined`, typed `Box<this>`).
+- Ours: lowers; upstream's back end gives `21`. O-162 takes a property
+  that holds the member's own type (a mapping of it), and O-169 a value
+  held at an interface that declares a method; a property of a type the
+  member is merely assignable to (`Box<this>`, `{}`) is neither's. Row
+  `object-instance-spread` (`Proposed`).
+- Owner: PRF-009, with O-169's rule and the row's decision.

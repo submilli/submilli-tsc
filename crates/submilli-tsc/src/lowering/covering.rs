@@ -1038,6 +1038,14 @@ impl Covering {
             .is_ok()
     }
 
+    /// Whether an error of the checks beside the checker (of no code: a
+    /// rule's after the check, a gate's) is reported at exactly `span`.
+    pub(crate) fn is_beside_at(&self, span: Span) -> bool {
+        self.beside
+            .binary_search(&(span.file.0, span.start, span.end))
+            .is_ok()
+    }
+
     /// Whether an error of a code an argument's own check never reports
     /// ([`is_own_error_code`]) is reported at exactly `span`.
     pub(crate) fn is_elaborable_at(&self, span: Span) -> bool {

@@ -5,8 +5,9 @@
 // argument evaluated, a spread's too; one of wider or more optional ones,
 // or of a rest parameter, takes them), the instance viewed at the
 // checker's type; written type arguments are the base's, a class of none
-// extending a generic base; an abstract subclass is constructed, its
-// abstract method absent (row `abstract-this-construct`, `Proposed`).
+// extending a generic base; an abstract subclass of no abstract member is
+// constructed (one of an abstract member is rejected, row
+// `abstract-this-construct`, O-167, INT-078).
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -105,7 +106,9 @@ class S1 extends S2 {
   }
 }
 abstract class Ab extends P {
-  abstract m(): number;
+  extra(): number {
+    return 5;
+  }
 }
 class Box<T> {
   items: T[] = [];
@@ -139,14 +142,6 @@ function main(): number {
   check(FRest.make().n === 14 && FRest.spread().n === 15 && F.make().n === 4, 10);
   check(S1.make().n === 103 && S2.make().n === 7, 11);
   const ab = Ab.make();
-  let absent = false;
-  if (ab instanceof Ab) {
-    try {
-      ab.m();
-    } catch (e) {
-      absent = e instanceof TypeError;
-    }
-  }
-  check(absent, 12);
+  check(ab instanceof Ab && ab.extra() === 5 && ab.tag() === 1, 12);
   return failed;
 }
