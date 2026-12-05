@@ -1,0 +1,7 @@
+types: 1 of 19 tsc entries compared, 0 differ
+
+errors:
+line 2: ours: `declare` is not allowed in a script (tsc accepts)
+line 3: ours: `Function` is not available in Submilli (tsc accepts)
+line 4: ours: `declare` is not allowed in a script (tsc accepts)
+line 5: ours: a call whose type arguments TypeScript infers from the type parameters of the generic function type `Enhancer<{}>` is held at that type (tsc accepts)

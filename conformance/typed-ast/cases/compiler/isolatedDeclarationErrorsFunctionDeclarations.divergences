@@ -1,0 +1,5 @@
+types: 12 of 30 tsc entries compared, 1 differ
+
+line 7: [1 + 1]
+  tsc:  readonly [number]
+  ours: [number]

@@ -1,0 +1,5 @@
+types: 0 of 493 tsc entries compared, 0 differ
+
+errors:
+line 5: ours: `Function` is not available in Submilli (tsc accepts)
+line 8: ours: `Function` is not available in Submilli (tsc accepts)

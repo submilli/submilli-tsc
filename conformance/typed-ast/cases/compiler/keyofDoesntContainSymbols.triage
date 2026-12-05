@@ -1,0 +1,1 @@
+line 3, 9, 14, 17 type: artifact a program with errors: the tree's `<error>` (or a placeholder's piece) where tsc types what the error names; and tsc spells a computed key by its expression (an enum member, a symbol, a negative number), the tree by its value

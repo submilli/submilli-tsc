@@ -1,0 +1,13 @@
+types: 5 of 15 tsc entries compared, 3 differ
+
+line 4: x
+  tsc:  string | number | E | V
+  ours: number | string | undefined
+
+line 7: x
+  tsc:  number | E | V
+  ours: number
+
+line 17: x
+  tsc:  number | E | V
+  ours: number

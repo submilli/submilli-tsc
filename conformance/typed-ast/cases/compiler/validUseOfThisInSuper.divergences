@@ -1,0 +1,9 @@
+types: 4 of 10 tsc entries compared, 2 differ
+
+line 7: (() => this)()
+  tsc:  this
+  ours: Super
+
+line 7: () => this
+  tsc:  () => this
+  ours: () => Super

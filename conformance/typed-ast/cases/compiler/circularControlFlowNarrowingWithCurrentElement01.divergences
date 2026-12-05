@@ -1,0 +1,9 @@
+types: 43 of 66 tsc entries compared, 2 differ
+
+line 13: firstChild
+  tsc:  any
+  ours: unknown
+
+line 25: firstChild
+  tsc:  any
+  ours: unknown

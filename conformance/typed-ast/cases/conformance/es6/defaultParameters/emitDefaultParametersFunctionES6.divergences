@@ -1,0 +1,9 @@
+types: 6 of 16 tsc entries compared, 2 differ
+
+line 2: y
+  tsc:  number
+  ours: number | undefined
+
+line 4: y
+  tsc:  number
+  ours: number | undefined

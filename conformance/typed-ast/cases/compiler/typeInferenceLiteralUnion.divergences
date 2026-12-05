@@ -1,0 +1,9 @@
+types: 10 of 31 tsc entries compared, 2 differ
+
+line 34: extentMixed
+  tsc:  [any, any] | [undefined, undefined]
+  ours: [undefined, undefined] | [<error>, <error>] | undefined
+
+line 35: extentMixed
+  tsc:  [any, any] | [undefined, undefined]
+  ours: [undefined, undefined] | [<error>, <error>] | undefined

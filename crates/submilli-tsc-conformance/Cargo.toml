@@ -31,7 +31,22 @@ path = "tests/soak.rs"
 test = false
 harness = false
 
+# INT-028: TypeScript conformance on the `TypedAst`, the lowered tree's
+# types against the pin's checker's (`conformance/typed-ast`). It runs in the
+# `typed` stage of `scripts/check.sh`.
+[[test]]
+name = "typed_ast"
+path = "tests/typed_ast/main.rs"
+test = false
+
 [dev-dependencies]
+# The oracle of the `typed_ast` test (`oracle`, test-support).
+submilli-tsc = { path = "../submilli-tsc", features = ["test-support"] }
+# The contract's types and the runtime's declarations the `typed_ast` test
+# checks against. Keep `rev` equal to `CONTRACT_PIN` of
+# scripts/fetch-references.sh (the `contract` stage checks it).
+submilli-front-end = { git = "https://github.com/submilli/submilli-runtime", rev = "4df3e80e994b2ac55bf08800645d19643b9816d9" }
+serde_json = "=1.0.150"
 # `Ast::for_tests` for the unit suites that parse with no program.
 submilli-tsc-syntax = { path = "../submilli-tsc-syntax", features = ["test-support"] }
 # `pin` mode's library: the pin's `lib.*.d.ts` read from its checkout

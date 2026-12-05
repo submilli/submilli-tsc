@@ -1,0 +1,1 @@
+line 27 type: owner INT-127 I-611 the key of a `for…in` over a generic mapped object is `string`, tsc's `Extract<keyof T, string>`

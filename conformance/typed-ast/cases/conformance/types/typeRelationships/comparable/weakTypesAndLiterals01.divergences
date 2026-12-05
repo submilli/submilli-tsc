@@ -1,0 +1,16 @@
+types: 22 of 40 tsc entries compared, 3 differ
+
+line 13: f
+  tsc:  (arg: LiteralsOrWeakTypes) => "A" | "B" | WeakTypes
+  ours: (arg0: LiteralsOrWeakTypes) => "A" | "B" | { optional?: true } | { otherOptionalProp?: number; toUpperCase?: () => string } | { toLowerCase?: () => string }
+
+line 13: (arg: LiteralsOrWeakTypes) => { if (arg === "A") { return arg; } else { return arg; } }
+  tsc:  (arg: LiteralsOrWeakTypes) => "A" | "B" | WeakTypes
+  ours: (arg0: LiteralsOrWeakTypes) => "A" | "B" | { optional?: true } | { otherOptionalProp?: number; toUpperCase?: () => string } | { toLowerCase?: () => string }
+
+line 18: arg
+  tsc:  "B" | WeakTypes
+  ours: "B" | { optional?: true } | { otherOptionalProp?: number; toUpperCase?: () => string } | { toLowerCase?: () => string }
+
+errors:
+line 11: ours: `declare` is not allowed in a script (tsc accepts)

@@ -10610,3 +10610,124 @@ said:
   right; the tree is missing.
 - Owner: INT-098 (the audit of the full lowering): a program with errors
   keeps its tree, or the missing tree's cause is recorded.
+
+## I-607 — A literal under `as const` is typed without `readonly`
+
+- Program (found by INT-028's TypedAst conformance, 2026-12-05; e.g.
+  `compiler/mapConstructorOnReadonlyTuple.ts`, 15 cases): `const pairs =
+  [[{}, 1], [{}, 2]] as const;`.
+- TypeScript: the literal `[[{}, 1], [{}, 2]]` is `readonly [readonly
+  [{}, 1], readonly [{}, 2]]`, and each inner literal `readonly [{}, 1]`.
+- Ours: the outer `TupleLiteral` is `[readonly [{}, 1], readonly [{},
+  2]]` and the inner ones `[{}, 1]`, the cast `as const` alone readonly.
+  The run is the same; the literal's type is not TypeScript's.
+- Owner: INT-127.
+
+## I-608 — (withdrawn) A template expression typed `string`
+
+- Withdrawn in INT-028's review (round 2, behavior): no defect of the
+  `TypedAst`. The tree writes `` `${b} 3` `` as `"" + (b + " 3")`, both at
+  the template's span, and the outer `+` has TypeScript's type (`"1 2
+  3"`, or `` `${number}px` `` under a template literal context). The
+  runner compared the inner `+` (`string`) in its place; its pairing now
+  takes the outer one (D-712).
+- Owner: none.
+
+## I-609 — An enum member of a NaN value, and an empty enum in a union with `number`
+
+- Program (INT-028's conformance; `compiler/enumNaNValues.ts`,
+  `conformance/expressions/typeGuards/typeGuardEnums.ts`): `enum E { A =
+  NaN, B = NaN } const a: E.A = E.B;`; `enum E {} enum V {} let x: number |
+  string | E | V;` narrowed by `typeof x === "number"`.
+- TypeScript: a member of a NaN value is no literal member, so `E.A` and
+  `E.B` are `E`; `x` is `string | number | E | V`, narrowed to `number | E |
+  V` (an empty enum is not reduced into `number`; with members, `number |
+  E` is `number` in TypeScript too).
+- Ours: `E.A` stays `E.A`; `x` is `number | string` (the empty enums folded
+  into `number`), narrowed to `number`.
+- Owner: INT-127.
+
+## I-610 — A read of a generic value TypeScript types at its constraint
+
+- Program (INT-028's conformance; `compiler/narrowingDestructuring.ts`,
+  `compiler/genericObjectSpreadResultInSwitch.ts`): `function f<T extends
+  { kind: "a", a: string } | { kind: "b", b: number }>(t: T) { if (t.kind
+  === "a") { const { kind, ...r1 } = t; } }`; `const { foo, ...rest } =
+  params;` of a `params: P` with `P extends Params`.
+- TypeScript: the destructured `t` is `{ kind: "a"; a: string; }` (the
+  narrowed constraint), `params` is `Params`.
+- Ours: `T` and `P`.
+- Owner: INT-127.
+
+## I-611 — The key of a `for…in` over a generic object is `string`
+
+- Program (INT-028's conformance;
+  `conformance/types/keyof/keyofAndForIn.ts`): `function f<K extends
+  string, T>(obj: { [P in K]: T }) { for (let k2 in obj) {} }`; `function
+  f2<T>(obj: { [P in keyof T]: T[P] }) { for (let k2 in obj) {} }` (the same
+  case's line 20, and `conformance/controlFlow/typeGuardsTypeParameters.ts`).
+- TypeScript: `k2` is `Extract<K, string>`, and `Extract<keyof T, string>`
+  in `f2`.
+- Ours: `string` in both.
+- Owner: INT-127.
+
+## I-612 — An optional call of a `super` method is typed without `| undefined`
+
+- Program (INT-028's conformance;
+  `conformance/expressions/optionalChaining/callChain/callChainWithSuper.ts`):
+  `class Base { method?() {} } class Derived extends Base { method1() {
+  return super.method?.(); } }`.
+- TypeScript: `super.method?.()` is `void | undefined`.
+- Ours: `void`.
+- Owner: INT-127.
+
+## I-613 — An intersection or a spread with a generic part loses the part
+
+- Program (INT-028's conformance; `compiler/genericIsNeverEmptyObject.ts`,
+  `compiler/homomorphicMappedTypeIntersectionAssignability.ts`): `function
+  test<T extends { a: string }>(obj: T) { let { a, ...rest } = obj;
+  return { ...rest, b: a }; }`; `function f<TType>(a: { weak?: string } &
+  Readonly<TType> & { name: "ok" }) {}`.
+- TypeScript: `Omit<T, "a"> & { b: string; }`; `{ weak?: string; } &
+  Readonly<TType> & { name: "ok"; }`.
+- Ours: `{ b: string }`; `{ name: "ok"; weak?: string }`, the generic
+  part dropped.
+- Owner: INT-127.
+
+## I-614 — The parameters of a function with an error get no `parameter_initializations`
+
+- Program (INT-028's conformance; 13 cases, e.g.
+  `conformance/es6/defaultParameters/emitDefaultParametersFunction.ts`):
+  `function baz(x: string, y = 5, ...rest) { }`, whose `rest` TypeScript
+  reports (TS7019).
+- TypeScript: `y` is `number`.
+- Ours: the tree has the parameters' `AssignLocal`s (`y`'s of `y ===
+  undefined ? 5 : y`), but `parameter_initializations` lists none of
+  them, where it lists those of the functions without an error; so the
+  parameter is its incoming slot `number | undefined`.
+- Owner: INT-127.
+
+## I-615 — A `let` of a literal-typed `const` assigned by a compound-like assignment
+
+- Program (INT-028's conformance;
+  `compiler/literalWideningWithCompoundLikeAssignments.ts`): `const empty:
+  "" = ""; let foo = empty; foo = foo + "bar"`.
+- TypeScript: accepted; the target `foo` of the assignment is `string`.
+- Ours: `""`.
+- Owner: INT-127.
+
+## I-616 — The harness type writer slows down sharply on nested object literals
+
+- Found in INT-028's review (round 3, rust), outside the issue's code:
+  `const o = { a: { a: … 1 … } };` nested 100, 200 and 400 levels takes
+  1 s, 12 s and 265 s through the `typed_ast` runner (about n^4). A sample
+  puts the time in `baseline::type_symbol::write_type_or_symbol_with_checker`
+  calling `Checker::get_contextual_type` for each node.
+- TypeScript: not measured; the pin's type writer asks the same question of
+  each node, so the pin may scale alike.
+- The corpus has no such case, so the gate is not slowed. The type writer is
+  test harness; whether the checker's `get_contextual_type` does this work
+  in the product (a check of the same program) is what decides the owner's
+  work.
+- Owner: HRD-005 (doubling-ratio scaling tests for check), which measures the
+  check of this shape and compares it with the pin.

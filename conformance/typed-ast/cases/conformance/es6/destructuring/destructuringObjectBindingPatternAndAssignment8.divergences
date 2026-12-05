@@ -1,0 +1,13 @@
+types: 19 of 34 tsc entries compared, 3 differ
+
+line 5: (() => { return { [K.a]: 1, [K.b]: 1 }; })()
+  tsc:  { [K.a]: number; [K.b]: number; }
+  ours: { [key: string]: number }
+
+line 5: () => { return { [K.a]: 1, [K.b]: 1 }; }
+  tsc:  () => { [K.a]: number; [K.b]: number; }
+  ours: () => { [key: string]: number }
+
+line 6: { [K.a]: 1, [K.b]: 1 }
+  tsc:  { [K.a]: number; [K.b]: number; }
+  ours: { [key: string]: number }

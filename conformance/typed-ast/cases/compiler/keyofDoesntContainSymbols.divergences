@@ -1,0 +1,21 @@
+types: 20 of 56 tsc entries compared, 5 differ
+
+line 3: obj
+  tsc:  { [sym]: any; num: number; str: string; 0: 0; }
+  ours: { "0": 0; num: number; str: string; [key: number]: <error> }
+
+line 3: { num: 0, str: 's', [num]: num as 0, [sym]: sym }
+  tsc:  { [sym]: any; num: number; str: string; 0: 0; }
+  ours: { "0": 0; num: number; str: string; [key: number]: <error> }
+
+line 9: obj
+  tsc:  { [sym]: any; num: number; str: string; 0: 0; }
+  ours: { "0": 0; num: number; str: string; [key: number]: <error> }
+
+line 14: obj
+  tsc:  { [sym]: any; num: number; str: string; 0: 0; }
+  ours: { "0": 0; num: number; str: string; [key: number]: <error> }
+
+line 17: obj
+  tsc:  { [sym]: any; num: number; str: string; 0: 0; }
+  ours: { "0": 0; num: number; str: string; [key: number]: <error> }

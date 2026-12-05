@@ -1,0 +1,73 @@
+types: 51 of 456 tsc entries compared, 18 differ
+
+line 2: r
+  tsc:  any[]
+  ours: unknown[]
+
+line 3: v
+  tsc:  any
+  ours: unknown
+
+line 4: r
+  tsc:  any[]
+  ours: unknown[]
+
+line 5: r
+  tsc:  any[]
+  ours: unknown[]
+
+line 6: r
+  tsc:  any[]
+  ours: unknown[]
+
+line 7: r
+  tsc:  any[]
+  ours: unknown[]
+
+line 8: r
+  tsc:  any[]
+  ours: unknown[]
+
+line 9: r
+  tsc:  any[]
+  ours: unknown[]
+
+line 10: r
+  tsc:  any[]
+  ours: unknown[]
+
+line 11: r
+  tsc:  any[]
+  ours: unknown[]
+
+line 12: r
+  tsc:  any[]
+  ours: unknown[]
+
+line 13: r
+  tsc:  any[]
+  ours: unknown[]
+
+line 14: r
+  tsc:  any[]
+  ours: unknown[]
+
+line 15: r
+  tsc:  any[]
+  ours: unknown[]
+
+line 16: r
+  tsc:  any[]
+  ours: unknown[]
+
+line 17: r
+  tsc:  any[]
+  ours: unknown[]
+
+line 18: r
+  tsc:  any[]
+  ours: unknown[]
+
+line 19: r
+  tsc:  any[]
+  ours: unknown[]

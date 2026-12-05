@@ -1,0 +1,6 @@
+types: 1 of 15 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: `declare` is not allowed in a script (tsc accepts)
+line 4: ours: `declare` is not allowed in a script (tsc accepts)
+line 6: ours: a call whose generic result `<T extends unknown>(x: { foo: T; }) => unknown` TypeScript infers from a generic argument is held as a value (tsc accepts)

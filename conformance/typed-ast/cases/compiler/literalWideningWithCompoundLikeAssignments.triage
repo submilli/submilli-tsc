@@ -1,0 +1,1 @@
+line 5 type: owner INT-127 I-615 a `let` of a literal-typed `const` assigned by a compound-like assignment keeps the literal type, tsc's declared type is widened

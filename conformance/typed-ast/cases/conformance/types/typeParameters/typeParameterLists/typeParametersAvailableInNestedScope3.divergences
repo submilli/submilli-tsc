@@ -1,0 +1,25 @@
+types: 13 of 21 tsc entries compared, 6 differ
+
+line 5: c
+  tsc:  <T>(v: T) => { a: <T_1>(a: T_1) => T_1; b: () => T; }
+  ours: <T_2>(arg0: T_2) => { a: <T_3>(arg0: T_3) => T_3; b: () => T_2 }
+
+line 8: { a, b }
+  tsc:  { a: <T_1>(a: T_1) => T_1; b: () => T; }
+  ours: { a: <T_3>(arg0: T_3) => T_3; b: () => T_2 }
+
+line 8: a
+  tsc:  <T_1>(a: T_1) => T_1
+  ours: <T_3>(arg0: T_3) => T_3
+
+line 11: { a, b, c }
+  tsc:  { a: <T_1>(a: T_1) => T_1; b: () => T; c: <T_1>(v: T_1) => { a: <T_2>(a: T_2) => T_2; b: () => T_1; }; }
+  ours: { a: <T_1>(arg0: T_1) => T_1; b: () => T; c: <T_2>(arg0: T_2) => { a: <T_3>(arg0: T_3) => T_3; b: () => T_2 } }
+
+line 11: a
+  tsc:  <T_1>(a: T_1) => T_1
+  ours: <T_1>(arg0: T_1) => T_1
+
+line 11: c
+  tsc:  <T_1>(v: T_1) => { a: <T_2>(a: T_2) => T_2; b: () => T_1; }
+  ours: <T_2>(arg0: T_2) => { a: <T_3>(arg0: T_3) => T_3; b: () => T_2 }

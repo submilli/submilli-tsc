@@ -1,0 +1,44 @@
+types: 173 of 485 tsc entries compared, 9 differ
+
+line 70: data
+  tsc:  DataEntry<keyof TypeMap>[]
+  ours: DataEntry<"bar" | "foo">[]
+
+line 84: data
+  tsc:  DataEntry<keyof TypeMap>[]
+  ours: DataEntry<"bar" | "foo">[]
+
+line 152: apply
+  tsc:  <K extends keyof { sum: [a: number, b: number]; concat: [a: string, b: string, c: string]; }>(funKey: K, ...args: { sum: [a: number, b: number]; concat: [a: string, b: string, c: string]; }[K]) => void
+  ours: <K_3 extends "concat" | "sum">(arg0: K_3, ...arg1: ArgMap[K_3]) => void
+
+line 154: args
+  tsc:  { sum: [a: number, b: number]; concat: [a: string, b: string, c: string]; }[K]
+  ours: ArgMap[K_3]
+
+line 156: apply
+  tsc:  <K extends keyof { sum: [a: number, b: number]; concat: [a: string, b: string, c: string]; }>(funKey: K, ...args: { sum: [a: number, b: number]; concat: [a: string, b: string, c: string]; }[K]) => void
+  ours: <K_3 extends "concat" | "sum">(arg0: K_3, ...arg1: ArgMap[K_3]) => void
+
+line 157: apply
+  tsc:  <K extends keyof { sum: [a: number, b: number]; concat: [a: string, b: string, c: string]; }>(funKey: K, ...args: { sum: [a: number, b: number]; concat: [a: string, b: string, c: string]; }[K]) => void
+  ours: <K_3 extends "concat" | "sum">(arg0: K_3, ...arg1: ArgMap[K_3]) => void
+
+line 229: [{ name: 'a'}, {name: 'b'}]
+  tsc:  readonly [{ readonly name: 'a'; }, { readonly name: 'b'; }]
+  ours: [{ readonly name: "a" }, { readonly name: "b" }]
+
+line 260: getStringAndNumberFromOriginalAndMapped
+  tsc:  <K extends KeyOfOriginal, N extends NestedKeyOfOriginalFor<K>>(original: Original, mappedFromOriginal: MappedFromOriginal, key: K, nestedKey: N) => [Original[K][N], MappedFromOriginal[K][N]]
+  ours: <K_2 extends "prop1" | "prop2", N_1 extends keyof Original[K_2]>(arg0: Original, arg1: SameKeys<Original>, arg2: K_2, arg3: N_1) => [Original[K_2][N_1], SameKeys<Original>[K_2][N_1]]
+
+line 260: < K extends KeyOfOriginal, N extends NestedKeyOfOriginalFor<K> >( original: Original, mappedFromOriginal: MappedFromOriginal, key: K, nestedKey: N ): [Original[K][N], MappedFromOriginal[K][N]] => { return [original[key][nestedKey], mappedFromOriginal[key][nestedKey]]; }
+  tsc:  <K extends KeyOfOriginal, N extends NestedKeyOfOriginalFor<K>>(original: Original, mappedFromOriginal: MappedFromOriginal, key: K, nestedKey: N) => [Original[K][N], MappedFromOriginal[K][N]]
+  ours: <K_2 extends "prop1" | "prop2", N_1 extends keyof Original[K_2]>(arg0: Original, arg1: SameKeys<Original>, arg2: K_2, arg3: N_1) => [Original[K_2][N_1], SameKeys<Original>[K_2][N_1]]
+
+errors:
+line 14: ours: `declare` is not allowed in a script (tsc accepts)
+line 15: ours: `declare` is not allowed in a script (tsc accepts)
+line 101: ours: `declare` is not allowed in a script (tsc accepts)
+line 222: ours: `declare` is not allowed in a script (tsc accepts)
+line 226: ours: `declare` is not allowed in a script (tsc accepts)

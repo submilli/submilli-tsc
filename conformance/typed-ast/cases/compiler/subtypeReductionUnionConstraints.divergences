@@ -1,0 +1,9 @@
+types: 11 of 48 tsc entries compared, 1 differ
+
+line 22: node
+  tsc:  Document | Node
+  ours: Document | FooNode | BarNode
+
+errors:
+line 19: ours: `declare` is not allowed in a script (tsc accepts)
+line 20: ours: `declare` is not allowed in a script (tsc accepts)

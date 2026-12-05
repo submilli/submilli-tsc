@@ -1,0 +1,9 @@
+types: 92 of 194 tsc entries compared, 2 differ
+
+line 77: self
+  tsc:  this
+  ours: C1
+
+line 88: self
+  tsc:  this
+  ours: C2

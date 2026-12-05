@@ -1,0 +1,1 @@
+line 4 type: artifact a shorthand property: tsc types the name by the property's widened type, the tree by the read

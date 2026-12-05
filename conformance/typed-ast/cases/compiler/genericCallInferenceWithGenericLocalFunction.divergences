@@ -1,0 +1,5 @@
+types: 43 of 80 tsc entries compared, 0 differ
+
+errors:
+line 7: ours: a call whose generic result `<I>(from: I) => I & P` TypeScript infers from a generic argument is held as a value (tsc accepts)
+line 17: ours: a call whose generic result `<I>(from: I) => <I2>(from2: I2) => I & I2 & P` TypeScript infers from a generic argument is held as a value (tsc accepts)

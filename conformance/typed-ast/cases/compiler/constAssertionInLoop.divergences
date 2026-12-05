@@ -1,0 +1,9 @@
+types: 6 of 17 tsc entries compared, 2 differ
+
+line 6: lastCandidate
+  tsc:  Candidate | null
+  ours: { mode: "a"; output: unknown } | { mode: "b" } | null
+
+line 12: lastCandidate
+  tsc:  Candidate | null
+  ours: { mode: "a"; output: unknown } | { mode: "b" } | null

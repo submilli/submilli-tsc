@@ -1,0 +1,17 @@
+types: 35 of 87 tsc entries compared, 4 differ
+
+line 42: onSomeEvent
+  tsc:  <T extends keyof TypesMap>(p: P<T>) => void | undefined
+  ours: <T_1 extends 0 | 1>(arg0: P<T_1>) => void | undefined
+
+line 42: <T extends keyof TypesMap>(p: P<T>) => typeHandlers[p.t]?.(p)
+  tsc:  <T extends keyof TypesMap>(p: P<T>) => void | undefined
+  ours: <T_1 extends 0 | 1>(arg0: P<T_1>) => void | undefined
+
+line 43: typeHandlers[p.t]
+  tsc:  ((p: P<T>) => void) | undefined
+  ours: TypeHandlers[T_1]
+
+line 43: p
+  tsc:  { t: T; } & ({ foo: 'bar'; } | { a: 'b'; })
+  ours: { a: "b"; t: T_1 } | { foo: "bar"; t: T_1 }

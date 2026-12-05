@@ -1,0 +1,21 @@
+types: 5 of 69 tsc entries compared, 5 differ
+
+line 1: b
+  tsc:  number
+  ours: number | undefined
+
+line 2: b
+  tsc:  number
+  ours: number | undefined
+
+line 2: c
+  tsc:  number
+  ours: number | undefined
+
+line 3: b
+  tsc:  number
+  ours: number | undefined
+
+line 4: b
+  tsc:  number
+  ours: number | undefined

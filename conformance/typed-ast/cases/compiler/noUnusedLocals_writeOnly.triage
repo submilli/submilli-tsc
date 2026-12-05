@@ -1,0 +1,1 @@
+line 3-4, 7 type: artifact the slot of a parameter with a default is what a caller may pass, `T | undefined` (`initialized_parameters`), and an assignment to it in a pattern is written at the slot; tsc types the name by its declared type

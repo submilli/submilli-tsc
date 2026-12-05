@@ -1,0 +1,2 @@
+line 5 type: owner INT-127 I-613 an intersection or spread with a generic part loses the part
+line 9 type: artifact an intersection tsc keeps the tree folds into one object type or distributes over a union

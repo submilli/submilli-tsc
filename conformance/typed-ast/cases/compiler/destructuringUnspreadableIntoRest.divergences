@@ -1,0 +1,17 @@
+types: 31 of 183 tsc entries compared, 4 differ
+
+line 15: rest1
+  tsc:  Omit<this, "getter" | "method" | "setter">
+  ours: Omit<A, "getter" | "method" | "setter">
+
+line 17: rest3
+  tsc:  Omit<this, "getter" | "method" | "publicProp" | "setter">
+  ours: Omit<A, "getter" | "method" | "publicProp" | "setter">
+
+line 20: rest1.publicProp
+  tsc:  this["publicProp"]
+  ours: A["publicProp"]
+
+line 20: rest1
+  tsc:  Omit<this, "getter" | "method" | "setter">
+  ours: Omit<A, "getter" | "method" | "setter">

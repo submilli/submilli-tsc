@@ -1,0 +1,12 @@
+types: 89 of 243 tsc entries compared, 2 differ
+
+line 83: resp
+  tsc:  Nested
+  ours: { resp: { data: number }; type: "number" } | { resp: { data: string }; type: "string" } | undefined
+
+line 95: resp
+  tsc:  Nested
+  ours: { resp: { data: number }; type: "number" } | { resp: { data: string }; type: "string" } | undefined
+
+errors:
+line 45: ours: `declare` is not allowed in a script (tsc accepts)

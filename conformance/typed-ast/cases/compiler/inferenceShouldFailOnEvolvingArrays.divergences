@@ -1,0 +1,17 @@
+types: 19 of 50 tsc entries compared, 4 differ
+
+line 8: z
+  tsc:  any
+  ours: unknown
+
+line 16: zz
+  tsc:  any[]
+  ours: unknown[]
+
+line 17: zz
+  tsc:  any[]
+  ours: unknown[]
+
+line 18: zz
+  tsc:  any[]
+  ours: unknown[]

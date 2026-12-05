@@ -42,16 +42,11 @@ mod narrowing;
 mod predicates;
 mod truthiness;
 
-use std::rc::Rc;
-
 use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
 use submilli_front_end::{FileId, ScriptRequest, Span};
 
 use crate::ast::Ast;
 use crate::boundary;
-use crate::front_end::{Library, SCRIPT_PATH, SourceModule, program_options};
-use crate::global_scope::GlobalScope;
-use crate::modules::{Modules, Resolution};
 use crate::prelude::{
     Checker, ExpressionFacts, FlowNodeId, FlowWalk, Node, SymbolId, SyntaxKind, TypeFlags, TypeId,
 };
@@ -188,8 +183,9 @@ pub struct Detection {
 /// [`crate::TscFrontEnd`] checks a script for `request`, on a compile
 /// thread, and whether the check reports an error (TypeScript's, or one of
 /// the checks `TscFrontEnd` runs beside them before it lowers,
-/// `front_end::submilli_checks`). (A package's test is checked as a
-/// script: its owner's modules are not bound.) A script with
+/// `front_end::submilli_checks`). A request of a test owner is an internal
+/// failure: the program of a package's test (its owner's modules) is not
+/// built here (`oracle::with_script_program`). A script with
 /// a syntax error reaches none: TypeScript checks nothing of it, and
 /// nothing runs.
 ///
@@ -212,49 +208,37 @@ fn detect_here(source: &str, request: &ScriptRequest<'_>) -> Result<Detected, Co
             type_errors: true,
         });
     }
-    let importable = crate::compile::script_importable(request);
-    crate::typechecker::infer::check_declaration_types(
-        importable.iter().chain(request.transitive).copied(),
-    )?;
-    let scope = GlobalScope::for_owner(
-        &importable,
-        request.transitive,
-        request.owner.package(),
-        &[],
-    )?;
-    let modules = [SourceModule {
-        path: SCRIPT_PATH,
-        file,
-        text: tree.source(),
-    }];
-    let resolution: Rc<Resolution> = Resolution::new(Modules::Script, &scope);
-    let options = program_options(&modules, Library::Declarations(&scope), &resolution)?;
-    let detected = boundary::check_program_with_checker(options, |program, pool, diagnostics| {
-        let files = Files::of(program, &modules, CompilerStage::Infer)?;
-        let root = files.only()?;
-        // TypeScript's errors and the Submilli checks', as `TscFrontEnd`
-        // reports them before it lowers (`front_end::check`).
-        let mut reported = files.project_all(diagnostics)?;
-        // (The check is over, as `front_end::check` settles it: D-392.)
-        pool.checker().settle_typed_facts();
-        reported.extend(crate::front_end::submilli_checks(
-            program,
-            pool,
-            &files,
-            &scope,
-            submilli_front_end::mangle::USER_PACKAGE,
-            &resolution,
-        )?);
-        let type_errors = crate::front_end::has_errors(&reported);
-        let ast = pool.program().ast();
-        let detections = Scan::new(ast, pool.checker(), &files, root, source).detect()?;
-        Ok::<_, CompilerFailure>(Detected {
-            detections,
-            type_errors,
-        })
+    let options = crate::front_end::submilli_options();
+    crate::oracle::with_script_program(&tree, file, request, options, |modules, script, options| {
+        let (scope, resolution) = (script.scope, script.resolution);
+        let detected =
+            boundary::check_program_with_checker(options, |program, pool, diagnostics| {
+                let files = Files::of(program, modules, CompilerStage::Infer)?;
+                let root = files.only()?;
+                // TypeScript's errors and the Submilli checks', as `TscFrontEnd`
+                // reports them before it lowers (`front_end::check`).
+                let mut reported = files.project_all(diagnostics)?;
+                // (The check is over, as `front_end::check` settles it: D-392.)
+                pool.checker().settle_typed_facts();
+                reported.extend(crate::front_end::submilli_checks(
+                    program,
+                    pool,
+                    &files,
+                    scope,
+                    submilli_front_end::mangle::USER_PACKAGE,
+                    resolution,
+                )?);
+                let type_errors = crate::front_end::has_errors(&reported);
+                let ast = pool.program().ast();
+                let detections = Scan::new(ast, pool.checker(), &files, root, source).detect()?;
+                Ok::<_, CompilerFailure>(Detected {
+                    detections,
+                    type_errors,
+                })
+            })
+            .map_err(|failure| crate::front_end::located(failure, modules))?;
+        Ok(detected?)
     })
-    .map_err(|failure| crate::front_end::located(failure, &modules))?;
-    Ok(detected?)
 }
 
 /// The checked program a detector reads, and what the detectors found.

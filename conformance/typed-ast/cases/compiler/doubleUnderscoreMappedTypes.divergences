@@ -1,0 +1,5 @@
+types: 5 of 18 tsc entries compared, 1 differ
+
+line 14: k
+  tsc:  keyof Properties
+  ours: "__property2" | "property1"

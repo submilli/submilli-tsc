@@ -1,0 +1,25 @@
+types: 30 of 65 tsc entries compared, 6 differ
+
+line 23: wrapped
+  tsc:  WrappedStringOr<number> | null
+  ours: { value?: number } | { value?: string } | null
+
+line 24: wrapped
+  tsc:  WrappedStringOr<number> | null
+  ours: { value?: number } | { value?: string } | null
+
+line 30: wrapped
+  tsc:  WrappedStringOr<boolean> | null
+  ours: { value?: string } | { value?: boolean } | null
+
+line 31: wrapped
+  tsc:  WrappedStringOr<boolean> | null
+  ours: { value?: string } | { value?: boolean } | null
+
+line 37: wrapped
+  tsc:  WrappedStringOr<boolean> | null
+  ours: { value?: string } | { value?: boolean } | null
+
+line 38: wrapped
+  tsc:  WrappedStringOr<boolean> | null
+  ours: { value?: string } | { value?: boolean } | null

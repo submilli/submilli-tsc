@@ -1,0 +1,1 @@
+line 28 type: artifact one type spelled two ways the normalizer does not equate (escapes, quoted keys, tuple labels, a type parameter's default)

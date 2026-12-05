@@ -1,0 +1,14 @@
+types: 0 of 441 tsc entries compared, 0 differ
+
+errors:
+line 22: ours: `declare` is not allowed in a script (tsc accepts)
+line 23: ours: `declare` is not allowed in a script (tsc accepts)
+line 24: ours: `declare` is not allowed in a script (tsc accepts)
+line 25: ours: `declare` is not allowed in a script (tsc accepts)
+line 26: ours: `declare` is not allowed in a script (tsc accepts)
+line 91: ours: `declare` is not allowed in a script (tsc accepts)
+line 97: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 107: ours: `declare` is not allowed in a script (tsc accepts)
+line 109: ours: `declare` is not allowed in a script (tsc accepts)
+line 122: ours: `declare` is not allowed in a script (tsc accepts)
+line 130: ours: `declare` is not allowed in a script (tsc accepts)

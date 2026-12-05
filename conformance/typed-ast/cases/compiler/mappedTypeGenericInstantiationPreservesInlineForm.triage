@@ -1,0 +1,1 @@
+line 3, 7 type: artifact tsc spells keys by `keyof`, the tree by the keys it stands for; and one type spelled two ways the normalizer does not equate (escapes, quoted keys, tuple labels, a type parameter's default)

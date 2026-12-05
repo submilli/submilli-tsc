@@ -1,0 +1,21 @@
+types: 7 of 14 tsc entries compared, 5 differ
+
+line 2: a
+  tsc:  { weak?: string; } & Readonly<TType> & { name: "ok"; }
+  ours: { name: "ok"; weak?: string }
+
+line 4: c
+  tsc:  Readonly<TType> & { name: string; }
+  ours: { name: string }
+
+line 5: c
+  tsc:  Readonly<TType> & { name: string; }
+  ours: { name: string }
+
+line 5: a
+  tsc:  { weak?: string; } & Readonly<TType> & { name: "ok"; }
+  ours: { name: "ok"; weak?: string }
+
+line 6: a
+  tsc:  { weak?: string; } & Readonly<TType> & { name: "ok"; }
+  ours: { name: "ok"; weak?: string }

@@ -1,0 +1,5 @@
+types: 15 of 78 tsc entries compared, 1 differ
+
+line 12: [1, -1, 1n, -1n]
+  tsc:  readonly [1, -1, 1n, -1n]
+  ours: [1, -1, 1n, -1n]

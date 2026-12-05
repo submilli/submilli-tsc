@@ -1,0 +1,1 @@
+line 4 type: artifact a member of an enum of one member: tsc prints the enum and its member as one type, `E` or `E.A`

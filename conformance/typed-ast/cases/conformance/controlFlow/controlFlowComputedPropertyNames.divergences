@@ -1,0 +1,25 @@
+types: 79 of 107 tsc entries compared, 6 differ
+
+line 23: key
+  tsc:  keyof Thing
+  ours: "a" | "b" | "c"
+
+line 24: key
+  tsc:  keyof Thing
+  ours: "a" | "b" | "c"
+
+line 25: key
+  tsc:  keyof Thing
+  ours: "a" | "b" | "c"
+
+line 26: key
+  tsc:  keyof Thing
+  ours: "a" | "b" | "c"
+
+line 28: key
+  tsc:  keyof Thing
+  ours: "a" | "b" | "c"
+
+line 29: key
+  tsc:  keyof Thing
+  ours: "a" | "b" | "c"

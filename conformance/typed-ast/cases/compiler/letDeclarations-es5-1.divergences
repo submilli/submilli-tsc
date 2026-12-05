@@ -1,0 +1,21 @@
+types: 11 of 15 tsc entries compared, 5 differ
+
+line 1: l1
+  tsc:  any
+  ours: unknown
+
+line 3: l3
+  tsc:  any
+  ours: unknown
+
+line 3: l4
+  tsc:  any
+  ours: unknown
+
+line 3: l6
+  tsc:  any
+  ours: unknown
+
+line 6: l11
+  tsc:  any
+  ours: unknown

@@ -1,0 +1,21 @@
+types: 6 of 23 tsc entries compared, 5 differ
+
+line 6: a
+  tsc:  E
+  ours: E.A
+
+line 6: E.B
+  tsc:  E
+  ours: E.A
+
+line 7: b
+  tsc:  E
+  ours: E.A
+
+line 7: E.A
+  tsc:  E
+  ours: E.A
+
+line 13: c
+  tsc:  E
+  ours: E.A

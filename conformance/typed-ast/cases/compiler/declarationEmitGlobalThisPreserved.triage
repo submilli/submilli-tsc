@@ -1,0 +1,1 @@
+line 10-13, 15-19, 25-27, 30-33, 45, 56-57, 61-62, 66-67, 71-72, 90 type: artifact tsc spells the type by a `typeof` query, the tree by the type it stands for

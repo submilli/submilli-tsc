@@ -1,0 +1,45 @@
+types: 53 of 155 tsc entries compared, 10 differ
+
+line 29: resolveMapped
+  tsc:  <K extends keyof typeof mapped>(key: K) => string
+  ours: <K_2 extends "a" | "b">(arg0: K_2) => string
+
+line 29: <K extends keyof typeof mapped>(key: K) => mapped[key].toString()
+  tsc:  <K extends keyof typeof mapped>(key: K) => string
+  ours: <K_2 extends "a" | "b">(arg0: K_2) => string
+
+line 33: ["foo", "12", 42]
+  tsc:  readonly ["foo", "12", 42]
+  ours: ["foo", "12", 42]
+
+line 52: resolveMapper1
+  tsc:  <K extends keyof typeof mapper>(key: K, o: MapperArgs<K>) => PartMappings[K]
+  ours: <K_3 extends 42 | "12" | "foo">(arg0: K_3, arg1: MapperArgs<K_3>) => PartMappings[K_3]
+
+line 52: <K extends keyof typeof mapper>( key: K, o: MapperArgs<K>) => mapper[key](o)
+  tsc:  <K extends keyof typeof mapper>(key: K, o: MapperArgs<K>) => PartMappings[K]
+  ours: <K_3 extends 42 | "12" | "foo">(arg0: K_3, arg1: MapperArgs<K_3>) => PartMappings[K_3]
+
+line 55: resolveMapper2
+  tsc:  <K extends keyof typeof mapper>(key: K, o: MapperArgs<K>) => PartMappings[K] | undefined
+  ours: <K_4 extends 42 | "12" | "foo">(arg0: K_4, arg1: MapperArgs<K_4>) => PartMappings[K_4] | undefined
+
+line 55: <K extends keyof typeof mapper>( key: K, o: MapperArgs<K>) => mapper[key]?.(o)
+  tsc:  <K extends keyof typeof mapper>(key: K, o: MapperArgs<K>) => PartMappings[K] | undefined
+  ours: <K_4 extends 42 | "12" | "foo">(arg0: K_4, arg1: MapperArgs<K_4>) => PartMappings[K_4] | undefined
+
+line 86: obj
+  tsc:  Pick<Required<Foo> & Partial<Foo>, K>
+  ours: Pick<{ prop: string }, K>
+
+line 87: obj[key]
+  tsc:  Pick<Required<Foo> & Partial<Foo>, K>[K]
+  ours: Pick<{ prop: string }, K>[K]
+
+line 87: obj
+  tsc:  Pick<Required<Foo> & Partial<Foo>, K>
+  ours: Pick<{ prop: string }, K>
+
+errors:
+line 70: ours: `declare` is not allowed in a script (tsc accepts)
+line 76: ours: `declare` is not allowed in a script (tsc accepts)

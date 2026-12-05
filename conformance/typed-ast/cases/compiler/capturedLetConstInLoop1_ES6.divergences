@@ -1,0 +1,25 @@
+types: 162 of 262 tsc entries compared, 6 differ
+
+line 18: x
+  tsc:  any
+  ours: unknown
+
+line 24: x
+  tsc:  any
+  ours: unknown
+
+line 41: x
+  tsc:  any
+  ours: unknown
+
+line 41: y
+  tsc:  any
+  ours: unknown
+
+line 47: x
+  tsc:  any
+  ours: unknown
+
+line 47: y
+  tsc:  any
+  ours: unknown

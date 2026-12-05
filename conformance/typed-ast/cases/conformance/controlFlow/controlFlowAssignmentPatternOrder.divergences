@@ -1,0 +1,76 @@
+types: 134 of 283 tsc entries compared, 18 differ
+
+line 6: [9, a]
+  tsc:  readonly [9, 0]
+  ours: [9, 0]
+
+line 12: [9, a = 0]
+  tsc:  readonly [9, 0]
+  ours: [9, 0]
+
+line 18: [9, a]
+  tsc:  readonly [9, 0]
+  ours: [9, 0]
+
+line 18: [9, 8]
+  tsc:  readonly [9, 8]
+  ours: [9, 8]
+
+line 24: [a = 0, 9]
+  tsc:  readonly [0, 9]
+  ours: [0, 9]
+
+line 24: [8, 9]
+  tsc:  readonly [8, 9]
+  ours: [8, 9]
+
+line 31: [9, a]
+  tsc:  readonly [9, 0]
+  ours: [9, 0]
+
+line 37: [9, a = 0]
+  tsc:  readonly [9, 0]
+  ours: [9, 0]
+
+line 43: [9, a]
+  tsc:  readonly [9, 0]
+  ours: [9, 0]
+
+line 43: [9, 8]
+  tsc:  readonly [9, 8]
+  ours: [9, 8]
+
+line 49: [a = 0, 9]
+  tsc:  readonly [0, 9]
+  ours: [0, 9]
+
+line 49: [8, 9]
+  tsc:  readonly [8, 9]
+  ours: [8, 9]
+
+line 56: [9, a]
+  tsc:  readonly [9, 0]
+  ours: [9, 0]
+
+line 62: [9, a = 0]
+  tsc:  readonly [9, 0]
+  ours: [9, 0]
+
+line 68: [9, a]
+  tsc:  readonly [9, 0]
+  ours: [9, 0]
+
+line 68: [9, 8]
+  tsc:  readonly [9, 8]
+  ours: [9, 8]
+
+line 74: [a = 0, 9]
+  tsc:  readonly [0, 9]
+  ours: [0, 9]
+
+line 74: [8, 9]
+  tsc:  readonly [8, 9]
+  ours: [8, 9]
+
+errors:
+line 2: ours: `declare` is not allowed in a script (tsc accepts)

@@ -1,0 +1,1 @@
+line 11 type: owner INT-127 I-610 a read of a generic value tsc types at its constraint (a destructuring, a narrowed `T`)

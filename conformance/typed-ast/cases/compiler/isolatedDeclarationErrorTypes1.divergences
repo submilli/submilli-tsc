@@ -1,0 +1,25 @@
+types: 6 of 10 tsc entries compared, 6 differ
+
+line 5: foo1
+  tsc:  (type?: Unresolved) => void
+  ours: (arg0?: <error>) => void
+
+line 5: (type?: Unresolved): void => {}
+  tsc:  (type?: Unresolved) => void
+  ours: (arg0?: <error>) => void
+
+line 6: foo2
+  tsc:  (type?: Unresolved | undefined) => void
+  ours: (arg0?: <error>) => void
+
+line 6: (type?: Unresolved | undefined): void => {}
+  tsc:  (type?: Unresolved | undefined) => void
+  ours: (arg0?: <error>) => void
+
+line 7: foo3
+  tsc:  (type: Unresolved) => void
+  ours: (arg0: <error>) => void
+
+line 7: (type: Unresolved): void => {}
+  tsc:  (type: Unresolved) => void
+  ours: (arg0: <error>) => void

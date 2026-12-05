@@ -1,0 +1,6 @@
+types: 22 of 60 tsc entries compared, 0 differ
+
+errors:
+line 2: ours: `declare` is not allowed in a script (tsc accepts)
+line 3: ours: the generic function type `<U>(callback: (arg0: string | number | boolean, arg1: number, arg2: (string | number | boolean)[]) => U[]) => U[]` is used as the generic function type `<U>(callback: (arg0: string | boolean, arg1: number, arg2: (string | boolean)[]) => U[]) => U[]`, whose type parameters differ by position (tsc accepts)
+line 4: ours: `declare` is not allowed in a script (tsc accepts)

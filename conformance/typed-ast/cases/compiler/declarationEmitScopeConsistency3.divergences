@@ -1,0 +1,17 @@
+types: 12 of 15 tsc entries compared, 4 differ
+
+line 2: f
+  tsc:  (v: "inner") => () => typeof v
+  ours: (arg0: "inner") => () => "inner"
+
+line 2: (v: "inner") => () => null! as typeof v
+  tsc:  (v: "inner") => () => typeof v
+  ours: (arg0: "inner") => () => "inner"
+
+line 2: () => null! as typeof v
+  tsc:  () => typeof v
+  ours: () => "inner"
+
+line 3: f
+  tsc:  (v: "inner") => () => typeof v
+  ours: (arg0: "inner") => () => "inner"

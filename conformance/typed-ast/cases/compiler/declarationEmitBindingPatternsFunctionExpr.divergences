@@ -1,0 +1,9 @@
+types: 18 of 32 tsc entries compared, 2 differ
+
+line 14: shadowedVariable
+  tsc:  ({ value: alias }: { value: string; }) => typeof value
+  ours: (arg0: { value: string }) => string
+
+line 14: ({ value: alias }: { value: string }): typeof value => value
+  tsc:  ({ value: alias }: { value: string; }) => typeof value
+  ours: (arg0: { value: string }) => string

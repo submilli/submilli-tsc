@@ -1,0 +1,9 @@
+types: 28 of 78 tsc entries compared, 2 differ
+
+line 58: y
+  tsc:  Derived1 & Derived2
+  ours: { foo: never; optional: number }
+
+line 58: x
+  tsc:  Derived1 & Derived2
+  ours: { foo: never; optional: number }

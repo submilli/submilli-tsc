@@ -1,0 +1,37 @@
+types: 30 of 227 tsc entries compared, 7 differ
+
+line 55: s
+  tsc:  { [K in keyof T & keyof Stuff]: T[K]; }
+  ours: { [K_1 in keyof T & "anotherField" | keyof T & "field"]: T[K_1] }
+
+line 57: s
+  tsc:  { [K in keyof T & keyof Stuff]: T[K]; }
+  ours: { [K_1 in keyof T & "anotherField" | keyof T & "field"]: T[K_1] }
+
+line 59: s
+  tsc:  { [K in keyof T & keyof Stuff]: T[K]; }
+  ours: { [K_1 in keyof T & "anotherField" | keyof T & "field"]: T[K_1] }
+
+line 65: arr
+  tsc:  { [K in keyof T & keyof Stuff]: T[K]; }[]
+  ours: { [K_2 in keyof T & "anotherField" | keyof T & "field"]: T[K_2] }[]
+
+line 67: arr
+  tsc:  { [K in keyof T & keyof Stuff]: T[K]; }[]
+  ours: { [K_2 in keyof T & "anotherField" | keyof T & "field"]: T[K_2] }[]
+
+line 69: arr
+  tsc:  { [K in keyof T & keyof Stuff]: T[K]; }[]
+  ours: { [K_2 in keyof T & "anotherField" | keyof T & "field"]: T[K_2] }[]
+
+line 154: config
+  tsc:  { types: { actors: { src: "str"; logic: typeof child; }; }; invoke: { readonly src: "str"; }; }
+  ours: { invoke: { readonly src: "str" }; types: { actors: { logic: () => <error>; src: "str" } } }
+
+errors:
+line 10: ours: `declare` is not allowed in a script (tsc accepts)
+line 81: ours: `declare` is not allowed in a script (tsc accepts)
+line 95: ours: `declare` is not allowed in a script (tsc accepts)
+line 111: ours: `declare` is not allowed in a script (tsc accepts)
+line 119: ours: `Function` is not available in Submilli (tsc accepts)
+line 147: ours: `declare` is not allowed in a script (tsc accepts)

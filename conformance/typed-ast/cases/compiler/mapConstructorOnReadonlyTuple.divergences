@@ -1,0 +1,13 @@
+types: 9 of 15 tsc entries compared, 3 differ
+
+line 1: [[{}, 1], [{}, 2]]
+  tsc:  readonly [readonly [{}, 1], readonly [{}, 2]]
+  ours: [readonly [{}, 1], readonly [{}, 2]]
+
+line 1: [{}, 1]
+  tsc:  readonly [{}, 1]
+  ours: [{}, 1]
+
+line 1: [{}, 2]
+  tsc:  readonly [{}, 2]
+  ours: [{}, 2]

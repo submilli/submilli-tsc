@@ -1,0 +1,13 @@
+types: 30 of 82 tsc entries compared, 3 differ
+
+line 3: x
+  tsc:  number
+  ours: number | undefined
+
+line 4: x
+  tsc:  number
+  ours: number | undefined
+
+line 7: x
+  tsc:  number
+  ours: number | undefined

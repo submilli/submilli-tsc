@@ -1,0 +1,12 @@
+types: 12 of 155 tsc entries compared, 2 differ
+
+line 40: mark
+  tsc:  any
+  ours: unknown
+
+line 41: measure
+  tsc:  any
+  ours: unknown
+
+errors:
+line 38: ours: `declare` is not allowed in a script (tsc accepts)

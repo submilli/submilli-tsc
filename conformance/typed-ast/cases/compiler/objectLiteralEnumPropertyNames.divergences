@@ -1,0 +1,25 @@
+types: 38 of 108 tsc entries compared, 6 differ
+
+line 7: { [Strs.A]: 'xo', [Strs.B]: 'xe' }
+  tsc:  { [Strs.A]: string; [Strs.B]: string; }
+  ours: { a: string; b: string }
+
+line 11: ux
+  tsc:  { [Strs.A]: string; [Strs.B]: string; }
+  ours: { a: string; b: string }
+
+line 11: { [Strs.A]: 'xo', [Strs.B]: 'xe' }
+  tsc:  { [Strs.A]: string; [Strs.B]: string; }
+  ours: { a: string; b: string }
+
+line 35: { [Nums.A]: 1, [Nums.B]: 2 }
+  tsc:  { [Nums.A]: number; [Nums.B]: number; }
+  ours: { "0": number; "1": number }
+
+line 39: un
+  tsc:  { [Nums.A]: number; [Nums.B]: number; }
+  ours: { "0": number; "1": number }
+
+line 39: { [Nums.A]: 3, [Nums.B]: 4 }
+  tsc:  { [Nums.A]: number; [Nums.B]: number; }
+  ours: { "0": number; "1": number }

@@ -1,0 +1,29 @@
+types: 7 of 11 tsc entries compared, 7 differ
+
+line 1: foo
+  tsc:  <T>(x: T) => <T_1>(y: T_1) => readonly [T, T_1]
+  ours: <T_1>(arg0: T_1) => <T_2>(arg0: T_2) => readonly [T_1, T_2]
+
+line 1: <T,>(x: T) => { const inner = <T,>(y: T) => [x, y] as const; return inner; }
+  tsc:  <T>(x: T) => <T_1>(y: T_1) => readonly [T, T_1]
+  ours: <T_1>(arg0: T_1) => <T_2>(arg0: T_2) => readonly [T_1, T_2]
+
+line 2: inner
+  tsc:  <T_1>(y: T_1) => readonly [T, T_1]
+  ours: <T_2>(arg0: T_2) => readonly [T_1, T_2]
+
+line 2: <T,>(y: T) => [x, y] as const
+  tsc:  <T_1>(y: T_1) => readonly [T, T_1]
+  ours: <T_2>(arg0: T_2) => readonly [T_1, T_2]
+
+line 2: [x, y]
+  tsc:  readonly [T_1, T]
+  ours: [T_1, T_2]
+
+line 2: x
+  tsc:  T_1
+  ours: T_1
+
+line 3: inner
+  tsc:  <T_1>(y: T_1) => readonly [T, T_1]
+  ours: <T_2>(arg0: T_2) => readonly [T_1, T_2]

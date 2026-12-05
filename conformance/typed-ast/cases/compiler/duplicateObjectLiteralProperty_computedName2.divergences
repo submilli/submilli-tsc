@@ -1,0 +1,17 @@
+types: 18 of 49 tsc entries compared, 4 differ
+
+line 16: t3
+  tsc:  { [E1.A]: number; }
+  ours: { ENUM_KEY: number }
+
+line 16: { [E1.A]: 1, [E1.A]: 1, // duplicate }
+  tsc:  { [E1.A]: number; }
+  ours: { ENUM_KEY: number }
+
+line 21: t4
+  tsc:  { [E2.B]: number; }
+  ours: { "0": number }
+
+line 21: { [E2.B]: 1, [E2.B]: 1, // duplicate }
+  tsc:  { [E2.B]: number; }
+  ours: { "0": number }

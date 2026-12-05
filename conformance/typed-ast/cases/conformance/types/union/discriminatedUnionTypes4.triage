@@ -1,0 +1,1 @@
+line 24-26, 35, 38, 48, 51 type: artifact tsc spells a computed key by its expression (an enum member, a symbol, a negative number), the tree by its value

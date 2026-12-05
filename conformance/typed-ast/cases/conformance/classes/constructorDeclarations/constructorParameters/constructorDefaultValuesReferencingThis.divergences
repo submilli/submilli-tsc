@@ -1,0 +1,13 @@
+types: 9 of 19 tsc entries compared, 3 differ
+
+line 3: x
+  tsc:  this
+  ours: C
+
+line 7: x
+  tsc:  this
+  ours: D<T>
+
+line 11: x
+  tsc:  this
+  ours: E<T>

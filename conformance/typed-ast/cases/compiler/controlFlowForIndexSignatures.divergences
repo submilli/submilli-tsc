@@ -1,0 +1,13 @@
+types: 15 of 49 tsc entries compared, 2 differ
+
+line 19: boo1
+  tsc:  { [key: string]: string; }
+  ours: C
+
+line 20: boo2
+  tsc:  { [key: string]: string; }
+  ours: C
+
+errors:
+line 9: ours: `declare` is not allowed in a script (tsc accepts)
+line 16: ours: `declare` is not allowed in a script (tsc accepts)

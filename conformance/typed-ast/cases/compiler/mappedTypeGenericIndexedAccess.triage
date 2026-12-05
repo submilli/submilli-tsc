@@ -1,0 +1,2 @@
+line 42 type: artifact tsc spells keys by `keyof`, the tree by the keys it stands for
+line 43 type: artifact tsc names an alias or an interface the tree writes out, or the reverse (a union's members, a constraint, a mapped type's member); and an intersection tsc keeps the tree folds into one object type or distributes over a union

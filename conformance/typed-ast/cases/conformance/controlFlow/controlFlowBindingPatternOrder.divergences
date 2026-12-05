@@ -1,0 +1,29 @@
+types: 47 of 76 tsc entries compared, 7 differ
+
+line 4: [9, a]
+  tsc:  readonly [9, 0]
+  ours: [9, 0]
+
+line 9: [9, a = 0]
+  tsc:  readonly [9, 0]
+  ours: [9, 0]
+
+line 14: [9, a = 0, 5]
+  tsc:  readonly [9, 0, 5]
+  ours: [9, 0, 5]
+
+line 19: [9, a]
+  tsc:  readonly [9, 0]
+  ours: [9, 0]
+
+line 19: [9, 8]
+  tsc:  readonly [9, 8]
+  ours: [9, 8]
+
+line 24: [a = 0, 9]
+  tsc:  readonly [0, 9]
+  ours: [0, 9]
+
+line 24: [8, 9]
+  tsc:  readonly [8, 9]
+  ours: [8, 9]

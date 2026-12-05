@@ -1,0 +1,16 @@
+types: 4 of 33 tsc entries compared, 3 differ
+
+line 3: [ [1, '1'], [2, '2'], ]
+  tsc:  readonly [readonly [1, "1"], readonly [2, "2"]]
+  ours: [readonly [1, "1"], readonly [2, "2"]]
+
+line 4: [1, '1']
+  tsc:  readonly [1, "1"]
+  ours: [1, "1"]
+
+line 5: [2, '2']
+  tsc:  readonly [2, "2"]
+  ours: [2, "2"]
+
+errors:
+line 1: ours: `declare` is not allowed in a script (tsc accepts)

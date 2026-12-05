@@ -23,10 +23,13 @@ Stages, in order:
   fmt          cargo fmt --check
   codegen      the generated AST files match tools/ts_ast_codegen
   clippy       cargo clippy --workspace --all-targets -D warnings, and the
-               harness targets that --all-targets skips (baselines, soak)
+               harness targets that --all-targets skips (baselines, soak, typed_ast)
   test         cargo test --release --workspace
   baselines    the suites of the `baselines` test other than the corpus (support,
                units_*, project_checks)
+  typed        the TypeScript conformance on the `TypedAst` (INT-028, D-233): the
+               pin's single-file cases through TscFrontEnd against the pin's
+               `.types`, ratcheted by conformance/typed-ast/ (the `typed_ast` test)
   soak         1,000 corpus configurations in one process: resident memory
                flat after the warm-up, live heap back to the byte
                (crates/submilli-tsc-conformance/tests/soak.rs)
@@ -122,10 +125,11 @@ stage_codegen() {
     cargo run --locked --quiet -p ts_ast_codegen -- check-ast crates/submilli-tsc-core/src/astdata/ast_generated.rs
 }
 
-# `baselines` and `soak` are `test = false`, which --all-targets skips (I-002).
+# `baselines`, `soak` and `typed_ast` are `test = false`, which --all-targets
+# skips (I-002).
 stage_clippy() {
   cargo clippy --locked --workspace --all-targets -- -D warnings &&
-    cargo clippy --locked -p submilli-tsc-conformance --test baselines --test soak -- -D warnings
+    cargo clippy --locked -p submilli-tsc-conformance --test baselines --test soak --test typed_ast -- -D warnings
 }
 
 stage_test() { cargo test --release --locked --workspace --no-fail-fast; }
@@ -136,6 +140,10 @@ stage_baselines() {
   cargo test --release --locked -p submilli-tsc-conformance --test baselines --no-fail-fast -- \
     --skip compiler_runner::test_local
 }
+
+# The TypeScript conformance on the `TypedAst` (INT-028): `typed_ast` is
+# `test = false`, so --workspace skips it.
+stage_typed() { cargo test --release --locked -p submilli-tsc-conformance --test typed_ast; }
 
 # The panic ratchet (D-016): its self-test on lints/ratchet-fixture and the
 # production gate's fixtures, then the counts of the production crates.
@@ -180,6 +188,7 @@ gate codegen stage_codegen
 gate clippy stage_clippy
 gate test stage_test
 gate baselines stage_baselines
+gate typed stage_typed
 gate soak stage_soak
 gate ratchet stage_ratchet
 gate crashes stage_crashes

@@ -1,0 +1,1 @@
+line 2, 4 type: owner INT-127 I-614 the parameters of a function with an error get no `parameter_initializations`, so a default's slot `T | undefined` is the parameter's type

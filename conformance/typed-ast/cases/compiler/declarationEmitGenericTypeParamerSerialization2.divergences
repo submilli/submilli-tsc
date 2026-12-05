@@ -1,0 +1,17 @@
+types: 9 of 43 tsc entries compared, 4 differ
+
+line 17: () => null! as ExpandRecursively<G>
+  tsc:  () => ExpandRecursively<G>
+  ours: () => { divergentProperty: string; field: string; fnField: (arg0: string) => string; method: (arg0: string) => string; property: string; readonly readonlyProperty: string; writeOnlyProperty: string }
+
+line 32: null! as X<number>
+  tsc:  { readonly readonlyProperty: number; field: number; method(p: number): number; fnField: (p: number) => number; writeOnlyProperty: number; property: number; get divergentProperty(): string | number; set divergentProperty(p: number); }
+  ours: X<number>
+
+line 35: v
+  tsc:  { readonly readonlyProperty: number; field: number; method(p: number): number; fnField: (p: number) => number; writeOnlyProperty: number; property: number; get divergentProperty(): string | number; set divergentProperty(p: number); }
+  ours: X<number>
+
+line 35: makeV()
+  tsc:  { readonly readonlyProperty: number; field: number; method(p: number): number; fnField: (p: number) => number; writeOnlyProperty: number; property: number; get divergentProperty(): string | number; set divergentProperty(p: number); }
+  ours: X<number>

@@ -1,0 +1,25 @@
+types: 10 of 31 tsc entries compared, 6 differ
+
+line 10: a
+  tsc:  (typeof E)["hyphen-member"]
+  ours: E.hyphen-member
+
+line 10: E["hyphen-member"]
+  tsc:  (typeof E)["hyphen-member"]
+  ours: E.hyphen-member
+
+line 11: b
+  tsc:  (typeof E)["123startsWithNumber"]
+  ours: E.123startsWithNumber
+
+line 11: E["123startsWithNumber"]
+  tsc:  (typeof E)["123startsWithNumber"]
+  ours: E.123startsWithNumber
+
+line 12: c
+  tsc:  (typeof E)["has space"]
+  ours: E.has space
+
+line 12: E["has space"]
+  tsc:  (typeof E)["has space"]
+  ours: E.has space

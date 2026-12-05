@@ -1,0 +1,9 @@
+types: 13 of 24 tsc entries compared, 2 differ
+
+line 11: mySecondFunction
+  tsc:  <T_1 extends { commonProperty: number; otherProperty: number; }>(newParam: T_1) => T_1
+  ours: <T_2 extends { commonProperty: number; otherProperty: number }>(arg0: T_2) => T_2
+
+line 11: newParam
+  tsc:  (FirstInterface | SecondInterface) & { otherProperty: number; }
+  ours: { commonProperty: number; otherProperty: number }

@@ -1,0 +1,40 @@
+types: 158 of 382 tsc entries compared, 9 differ
+
+line 66: area
+  tsc:  any
+  ours: unknown
+
+line 68: area
+  tsc:  any
+  ours: unknown
+
+line 69: area
+  tsc:  any
+  ours: unknown
+
+line 70: area
+  tsc:  any
+  ours: unknown
+
+line 71: area
+  tsc:  any
+  ours: unknown
+
+line 77: area
+  tsc:  any
+  ours: unknown
+
+line 78: area
+  tsc:  any
+  ours: unknown
+
+line 235: k
+  tsc:  keyof O
+  ours: "a" | "b"
+
+line 236: k
+  tsc:  keyof O
+  ours: "a" | "b"
+
+errors:
+line 201: ours: `declare` is not allowed in a script (tsc accepts)

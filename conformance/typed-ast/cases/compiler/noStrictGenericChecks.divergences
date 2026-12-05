@@ -1,0 +1,4 @@
+types: 5 of 15 tsc entries compared, 0 differ
+
+errors:
+line 6: ours: the generic function type `A` is used as the generic function type `B`, whose type parameters differ by position (tsc accepts)

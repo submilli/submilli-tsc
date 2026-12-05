@@ -1,0 +1,12 @@
+types: 21 of 71 tsc entries compared, 1 differ
+
+line 19: param2
+  tsc:  string
+  ours: "value2"
+
+errors:
+line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 3: ours: `declare` is not allowed in a script (tsc accepts)
+line 4: ours: `declare` is not allowed in a script (tsc accepts)
+line 5: ours: `declare` is not allowed in a script (tsc accepts)
+line 6: ours: `declare` is not allowed in a script (tsc accepts)

@@ -1,0 +1,5 @@
+types: 2 of 18 tsc entries compared, 1 differ
+
+line 1: obj
+  tsc:  { f(s: string): void; } & Record<string, unknown>
+  ours: { f: (arg0: string) => void; [key: string]: unknown }

@@ -1,0 +1,13 @@
+types: 10 of 23 tsc entries compared, 3 differ
+
+line 6: foo
+  tsc:  (x: ({ kind: "hddvd"; } | { kind: "bluray"; })[]) => void
+  ours: (arg0: Disc[]) => void
+
+line 9: foo
+  tsc:  (x: ({ kind: "hddvd"; } | { kind: "bluray"; })[]) => void
+  ours: (arg0: Disc[]) => void
+
+line 14: ds
+  tsc:  ({ kind: "hddvd"; } | { kind: "bluray"; })[]
+  ours: Disc[]

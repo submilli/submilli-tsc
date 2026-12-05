@@ -1,0 +1,1 @@
+line 4-5 type: owner INT-127 I-612 an optional call of a `super` method is typed without `| undefined`

@@ -1,0 +1,12 @@
+types: 71 of 130 tsc entries compared, 2 differ
+
+line 30: val
+  tsc:  OptionalNullableString
+  ours: string | null | undefined
+
+line 31: val
+  tsc:  OptionalNullableString
+  ours: string | null | undefined
+
+errors:
+line 50: ours: `declare` is not allowed in a script (tsc accepts)

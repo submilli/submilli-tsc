@@ -1,0 +1,13 @@
+types: 46 of 117 tsc entries compared, 1 differ
+
+line 28: (acc: Array<string>, a: number | string, index: number) => { return [] }
+  tsc:  (acc: Array<string>, a: number | string, index: number) => never[]
+  ours: (arg0: string[], arg1: number | string, arg2: number) => never[]
+
+errors:
+line 2: ours: `declare` is not allowed in a script (tsc accepts)
+line 10: ours: `declare` is not allowed in a script (tsc accepts)
+line 61: ours: `declare` is not allowed in a script (tsc accepts)
+line 65: ours: `declare` is not allowed in a script (tsc accepts)
+line 68: ours: `declare` is not allowed in a script (tsc accepts)
+line 72: ours: `declare` is not allowed in a script (tsc accepts)

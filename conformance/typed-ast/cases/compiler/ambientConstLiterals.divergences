@@ -1,0 +1,9 @@
+types: 33 of 70 tsc entries compared, 2 differ
+
+line 15: c8b
+  tsc:  (typeof E)["non identifier"]
+  ours: E.non identifier
+
+line 15: E["non identifier"]
+  tsc:  (typeof E)["non identifier"]
+  ours: E.non identifier

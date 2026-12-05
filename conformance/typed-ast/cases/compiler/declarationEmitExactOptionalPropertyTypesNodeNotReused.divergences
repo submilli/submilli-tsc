@@ -1,0 +1,17 @@
+types: 6 of 13 tsc entries compared, 4 differ
+
+line 17: foo
+  tsc:  <A = {}>() => (x: Out & A) => null
+  ours: <A_1>() => (arg0: { baz?: undefined; foo?: string } & { bar: number } & A_1) => null
+
+line 17: <A = {}>() => (x: Out & A) => null
+  tsc:  <A = {}>() => (x: Out & A) => null
+  ours: <A_1>() => (arg0: { baz?: undefined; foo?: string } & { bar: number } & A_1) => null
+
+line 17: (x: Out & A) => null
+  tsc:  (x: Out & A) => null
+  ours: (arg0: { baz?: undefined; foo?: string } & { bar: number } & A_1) => null
+
+line 19: foo
+  tsc:  <A = {}>() => (x: Out & A) => null
+  ours: <A_1>() => (arg0: { baz?: undefined; foo?: string } & { bar: number } & A_1) => null

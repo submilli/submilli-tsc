@@ -1,0 +1,17 @@
+types: 12 of 33 tsc entries compared, 4 differ
+
+line 7: ["⚠️", "日本語"]
+  tsc:  readonly ["⚠️", "日本語"]
+  ours: ["⚠️", "日本語"]
+
+line 20: speaker
+  tsc:  (msg: string) => readonly [`🔈`, `🔈 ${string}`]
+  ours: (arg0: string) => readonly ["🔈", `🔈 ${string}`]
+
+line 20: (msg: string) => [`🔈`, `🔈 ${msg}`] as const
+  tsc:  (msg: string) => readonly [`🔈`, `🔈 ${string}`]
+  ours: (arg0: string) => readonly ["🔈", `🔈 ${string}`]
+
+line 20: [`🔈`, `🔈 ${msg}`]
+  tsc:  readonly ["🔈", `🔈 ${string}`]
+  ours: ["🔈", `🔈 ${string}`]

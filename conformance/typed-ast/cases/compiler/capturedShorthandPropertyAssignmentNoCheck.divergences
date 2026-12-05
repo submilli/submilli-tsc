@@ -1,0 +1,9 @@
+types: 17 of 29 tsc entries compared, 2 differ
+
+line 1: fns
+  tsc:  any[]
+  ours: unknown[]
+
+line 3: fns
+  tsc:  any[]
+  ours: unknown[]

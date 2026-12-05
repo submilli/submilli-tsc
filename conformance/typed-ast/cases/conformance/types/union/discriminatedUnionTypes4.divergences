@@ -1,0 +1,29 @@
+types: 53 of 108 tsc entries compared, 7 differ
+
+line 24: animal
+  tsc:  { type: `${AnimalType.cat}`; meow: string; }
+  ours: { meow: string; type: "cat" }
+
+line 25: animal
+  tsc:  { type: `${AnimalType.dog}`; bark: string; }
+  ours: { bark: string; type: "dog" }
+
+line 26: animal
+  tsc:  { type: `${AnimalType.dog}`; bark: string; }
+  ours: { bark: string; type: "dog" }
+
+line 35: animal
+  tsc:  { type: `${AnimalType.cat}`; meow: string; }
+  ours: { meow: string; type: "cat" }
+
+line 38: animal
+  tsc:  { type: `${AnimalType.dog}`; bark: string; }
+  ours: { bark: string; type: "dog" }
+
+line 48: animal
+  tsc:  { type: `${AnimalType.cat}`; meow: string; }
+  ours: { meow: string; type: "cat" }
+
+line 51: animal
+  tsc:  { type: `${AnimalType.dog}`; bark: string; }
+  ours: { bark: string; type: "dog" }

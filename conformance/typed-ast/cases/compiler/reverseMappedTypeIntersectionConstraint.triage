@@ -1,0 +1,2 @@
+line 55, 57, 59, 65, 67, 69 type: artifact tsc spells keys by `keyof`, the tree by the keys it stands for
+line 154 type: artifact tsc spells the type by a `typeof` query, the tree by the type it stands for

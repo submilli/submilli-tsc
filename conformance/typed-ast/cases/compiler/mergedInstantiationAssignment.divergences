@@ -1,0 +1,28 @@
+types: 8 of 41 tsc entries compared, 6 differ
+
+line 7: v1
+  tsc:  GenericObject<number> & ({ a?: string; } | { b?: number; })
+  ours: { a?: string; x: number } | { b?: number; x: number }
+
+line 7: new GenericObject() as GenericObject & ({ a?: string } | { b?: number })
+  tsc:  GenericObject<number> & ({ a?: string; } | { b?: number; })
+  ours: { a?: string; x: number } | { b?: number; x: number }
+
+line 9: v1
+  tsc:  GenericObject<number> & ({ a?: string; } | { b?: number; })
+  ours: { a?: string; x: number } | { b?: number; x: number }
+
+line 23: v3
+  tsc:  NormalObject & ({ a?: string; } | { b?: number; })
+  ours: { a?: string; x: number } | { b?: number; x: number }
+
+line 23: new NormalObject() as NormalObject & ({ a?: string } | { b?: number })
+  tsc:  NormalObject & ({ a?: string; } | { b?: number; })
+  ours: { a?: string; x: number } | { b?: number; x: number }
+
+line 25: v3
+  tsc:  NormalObject & ({ a?: string; } | { b?: number; })
+  ours: { a?: string; x: number } | { b?: number; x: number }
+
+errors:
+line 12: ours: `declare` is not allowed in a script (tsc accepts)

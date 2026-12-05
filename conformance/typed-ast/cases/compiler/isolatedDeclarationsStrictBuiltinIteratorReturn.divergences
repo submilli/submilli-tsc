@@ -1,0 +1,61 @@
+types: 28 of 70 tsc entries compared, 12 differ
+
+line 34: a2
+  tsc:  () => Iterable<number, any>
+  ours: () => Iterable<number>
+
+line 34: (): Iterable<number, any> => null!
+  tsc:  () => Iterable<number, any>
+  ours: () => Iterable<number>
+
+line 35: a3
+  tsc:  () => Iterable<number, any, any>
+  ours: () => Iterable<number>
+
+line 35: (): Iterable<number, any, any> => null!
+  tsc:  () => Iterable<number, any, any>
+  ours: () => Iterable<number>
+
+line 36: a4
+  tsc:  () => Iterable<number, undefined>
+  ours: () => Iterable<number>
+
+line 36: (): Iterable<number, undefined> => null!
+  tsc:  () => Iterable<number, undefined>
+  ours: () => Iterable<number>
+
+line 37: a5
+  tsc:  () => Iterable<number, undefined, any>
+  ours: () => Iterable<number>
+
+line 37: (): Iterable<number, undefined, any> => null!
+  tsc:  () => Iterable<number, undefined, any>
+  ours: () => Iterable<number>
+
+line 38: a6
+  tsc:  () => Iterable<number, BuiltinIteratorReturn>
+  ours: () => Iterable<number>
+
+line 38: (): Iterable<number, BuiltinIteratorReturn> => null!
+  tsc:  () => Iterable<number, BuiltinIteratorReturn>
+  ours: () => Iterable<number>
+
+line 39: a7
+  tsc:  () => Iterable<number, BuiltinIteratorReturn, any>
+  ours: () => Iterable<number>
+
+line 39: (): Iterable<number, BuiltinIteratorReturn, any> => null!
+  tsc:  () => Iterable<number, BuiltinIteratorReturn, any>
+  ours: () => Iterable<number>
+
+errors:
+line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 2: ours: `declare` is not allowed in a script (tsc accepts)
+line 3: ours: `declare` is not allowed in a script (tsc accepts)
+line 4: ours: `declare` is not allowed in a script (tsc accepts)
+line 5: ours: `declare` is not allowed in a script (tsc accepts)
+line 17: ours: `declare` is not allowed in a script (tsc accepts)
+line 18: ours: `declare` is not allowed in a script (tsc accepts)
+line 19: ours: `declare` is not allowed in a script (tsc accepts)
+line 20: ours: `declare` is not allowed in a script (tsc accepts)
+line 21: ours: `declare` is not allowed in a script (tsc accepts)

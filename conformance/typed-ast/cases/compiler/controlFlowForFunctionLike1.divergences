@@ -1,0 +1,37 @@
+types: 38 of 95 tsc entries compared, 9 differ
+
+line 3: fn
+  tsc:  (arg: typeof a) => boolean
+  ours: (arg0: number) => boolean
+
+line 3: (arg: typeof a) => true
+  tsc:  (arg: typeof a) => boolean
+  ours: (arg0: number) => boolean
+
+line 4: fn
+  tsc:  (arg: typeof a) => boolean
+  ours: (arg0: number) => boolean
+
+line 14: fn
+  tsc:  (arg: typeof a) => boolean
+  ours: (arg0: number | string) => boolean
+
+line 15: fn
+  tsc:  (arg: typeof a) => boolean
+  ours: (arg0: number | string) => boolean
+
+line 25: (arg: typeof a) => {}
+  tsc:  (arg: typeof a) => void
+  ours: (arg0: number) => void
+
+line 34: fn
+  tsc:  (arg: typeof a) => void
+  ours: (arg0: number | string) => void
+
+line 34: (arg: typeof a) => {}
+  tsc:  (arg: typeof a) => void
+  ours: (arg0: number | string) => void
+
+line 36: fn
+  tsc:  (arg: typeof a) => void
+  ours: (arg0: number | string) => void

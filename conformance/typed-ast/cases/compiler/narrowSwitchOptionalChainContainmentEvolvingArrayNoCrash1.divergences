@@ -1,0 +1,21 @@
+types: 12 of 22 tsc entries compared, 5 differ
+
+line 1: foo
+  tsc:  any[]
+  ours: unknown[]
+
+line 3: foo
+  tsc:  any[]
+  ours: unknown[]
+
+line 8: bar
+  tsc:  any[]
+  ours: unknown[]
+
+line 10: bar
+  tsc:  any[]
+  ours: unknown[]
+
+line 12: bar
+  tsc:  any[]
+  ours: unknown[]

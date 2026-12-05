@@ -1,0 +1,10 @@
+types: 1 of 215 tsc entries compared, 0 differ
+
+errors:
+line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 7: ours: `declare` is not allowed in a script (tsc accepts)
+line 17: ours: `declare` is not allowed in a script (tsc accepts)
+line 31: ours: `declare` is not allowed in a script (tsc accepts)
+line 32: ours: `declare` is not allowed in a script (tsc accepts)
+line 33: ours: a call in an optional chain of a value of the generic function type `<T>(f: (a: T) => T) => T` (tsc accepts)
+line 36: ours: `declare` is not allowed in a script (tsc accepts)

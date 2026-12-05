@@ -1,0 +1,5 @@
+types: 0 of 90 tsc entries compared, 0 differ
+
+errors:
+line 2: ours: `TemplateStringsArray` is not available in Submilli (tsc accepts)
+line 10: ours: `declare` is not allowed in a script (tsc accepts)

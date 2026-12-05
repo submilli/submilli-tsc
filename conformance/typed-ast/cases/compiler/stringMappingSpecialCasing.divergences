@@ -1,0 +1,25 @@
+types: 8 of 36 tsc entries compared, 6 differ
+
+line 5: lowerMap
+  tsc:  Record<"i̇spanyol" | "ος", string>
+  ours: { i̇spanyol: string; ος: string }
+
+line 5: { ["i̇spanyol"]: "spanish", ["ος"]: "greek-final-sigma", }
+  tsc:  { i̇spanyol: string; ος: string; }
+  ours: { i̇spanyol: string; ος: string }
+
+line 12: upperMap
+  tsc:  Record<"FIOO" | "SSFOO", string>
+  ours: { FIOO: string; SSFOO: string }
+
+line 19: capitalizedMap
+  tsc:  Record<"FIoo" | "SSfoo", string>
+  ours: { FIoo: string; SSfoo: string }
+
+line 26: uncapitalizedMap
+  tsc:  Record<"i̇foo" | "οΣ", string>
+  ours: { i̇foo: string; οΣ: string }
+
+line 26: { ["i̇foo"]: "dotted-i", ["οΣ"]: "sigma-prefix", }
+  tsc:  { i̇foo: string; οΣ: string; }
+  ours: { i̇foo: string; οΣ: string }

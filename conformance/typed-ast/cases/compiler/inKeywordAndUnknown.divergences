@@ -1,0 +1,9 @@
+types: 49 of 98 tsc entries compared, 2 differ
+
+line 7: x
+  tsc:  Record<"a", unknown>
+  ours: { a: unknown }
+
+line 15: y
+  tsc:  Record<"a", unknown>
+  ours: { a: unknown }

@@ -1,0 +1,109 @@
+# The owner of each construct the lowering refuses (INT-028): the construct's class, the row of
+# docs/plan.md that lowers it or the profile row's owner that rejects it, and what it is.
+`…`	PRF-001	row `dynamic-import`: `import.meta`
+`…` of the class `…` of the global scope	INT-071	`instanceof` of a class of the global scope, the run-time test of a value's interface
+`…` of the value `…` that is no class	PRF-008	row `class-forms`: `instanceof` of no class
+`…` outside a class	PRF-008	row `this-outside-class`
+a `ClassDeclaration`	PRF-001	Cargo feature `nested-classes`: a class that is a statement's body
+a `ConstructSignature`	INT-071	row `construct-signatures`
+a `Constructor`	PRF-001	Cargo feature `overloads`: a constructor of no body
+a `DebuggerStatement`	INT-098	`debugger`
+a `DeclareKeyword`	INT-098	a `declare` the lowering does not take, such as a function's of a body (the pin's TS1183)
+a `FunctionDeclaration`	PRF-001	Cargo features `overloads` and `async`: an overload or an `async` function
+a `GetAccessor`	PRF-001	row `object-literal-accessors`
+a `HeritageClause`	PRF-008	row `class-forms`
+a `MethodDeclaration`	PRF-001	Cargo feature `async`: an `async` method
+a `MethodSignature`	INT-098	a method signature the lowering does not express
+a `ModuleDeclaration`	PRF-001	Cargo feature `namespaces`
+a `Parameter`	PRF-001	rows `decorators` and `class-forms`: a decorated parameter or a parameter property's pattern
+a `PropertyAccessExpression`	INT-098	a member read the lowering does not express
+a `PropertyDeclaration`	PRF-008	row `class-forms`
+a `PropertySignature`	INT-098	a property signature the lowering does not express
+a `SetAccessor`	PRF-001	row `object-literal-accessors`
+a `StringLiteral`	INT-098	a class member's initializer the lowering does not reach
+a `TypeAliasDeclaration`	INT-098	a type alias where the lowering does not lift it
+a `VariableDeclarationList`	PRF-001	row `var`: a `var` loop head
+a `VariableStatement`	PRF-001	row `var`: a `var` declaration (also a `let` or `const` that is a statement's body, the pin's TS1156)
+a `WithStatement`	PRF-001	row `with`
+a `YieldExpression`	PRF-001	Cargo feature `generators`
+a `…` of a value in the constructor of the class `…`	PRF-008	row `class-forms`: a constructor's `return` of a value
+a `…` of a value of type `…`	PRF-001	Cargo feature `class-values`: a `new` of a class value
+a `…` parameter	PRF-008	row `this-outside-class`: a `this` parameter
+a call of `…`, a member some values of a union hold by name as a generic method	INT-071	a member of a union held as a generic method
+a call of a callee that is not a name	PRF-001	row `tagged-templates`: a tag that is not a name
+a call of a value of type `…`	INT-098	a call of a value the lowering does not express
+a call that packs its arguments into `…`	INT-126	variadic tuples' call forms
+a cast to `…`	PRF-006	row `cast-targets`
+a class expression	PRF-001	Cargo feature `nested-classes` (O-68)
+a decorator	PRF-001	row `decorators`
+a default export (`…`)	PRF-008	row `default-exports`
+a function with properties	PRF-001	row `function-expando`
+a hole in an array literal	PRF-001	row `array-holes`
+a rest parameter of the type `…`	INT-124	variadic rest parameters
+a use of `…` before `…`, which it needs, is declared	INT-098	a use before a declaration it needs
+a value of the type `…` used as `…`	INT-098	a value used at a type the lowering does not convert
+a value of the type `…`, which may hold a generic function, passed to a member of a union	INT-047	row `generic-value-conversions`
+a write through `…`	INT-098	a write through a form the lowering does not express
+an `AsteriskToken`	PRF-001	Cargo feature `generators`
+an `AsyncKeyword`	PRF-001	Cargo feature `async`
+an `AwaitExpression`	PRF-001	Cargo feature `async`
+an `AwaitKeyword`	PRF-001	Cargo feature `async`
+an `EnumDeclaration`	PRF-001	row `enum-forms`
+an `ExportKeyword`	INT-007	an export of a script: a package's exports are INT-007's
+an `Identifier`	PRF-001	row `var`: a `var` loop head
+an `ImportDeclaration`	INT-007	an import a script cannot load
+an `ImportEqualsDeclaration`	PRF-001	row `import-equals`
+an `ImportKeyword`	PRF-001	row `dynamic-import`
+an `InterfaceDeclaration`	INT-098	an interface where the lowering does not lift it
+an import of a relative module	INT-007	a script imports no relative module; a package's modules are INT-007's
+an index signature of the class `…`	PRF-008	row `class-forms`
+an instantiation expression of a value of type `…`	INT-101	instantiation expressions
+an interface merged with the class `…`	PRF-008	row `interface-merging`
+an update through `…`	INT-098	an update through a form the lowering does not express
+the `…` object	PRF-001	row `arguments`
+the `…` of `…`	PRF-001	row `delete`
+the auto-accessor `…` of the class `…`	PRF-008	row `class-forms`
+the base `…` of the class `…`, a class of the global scope whose objects the runtime makes	PRF-008	row `class-forms`
+the base `…` of the class `…`, which names no class	PRF-008	row `class-forms`: a base that is no class declaration
+the base `…` of the class `…`, which the global scope declares as no class	PRF-008	row `class-forms`
+the class `…` declared below the top level	PRF-001	Cargo feature `nested-classes` (O-68)
+the class `…` read as a value	PRF-001	Cargo feature `class-values`
+the computed name `…` of a member of the class `…`	PRF-008	row `class-forms`: a computed member name that is no literal
+the element `…` of a class	INT-098	an element read of a class value
+the element `…` of a class's instance	INT-098	an element read of an instance
+the element `…` of a union of types	INT-098	an element read of a union the lowering does not express
+the enum `…` as a value	PRF-001	row `enum-forms`
+the enum `…` declared as the body of a statement	PRF-001	row `enum-forms`
+the enum `…` of number and string members	PRF-001	row `enum-forms`
+the enum member `…` computed at run time	PRF-001	row `enum-forms`
+the field `…` of the class `…` over the abstract accessor `…` of `…`	INT-098	a field over an abstract accessor
+the index signatures of the interface `…`	INT-098	several index signatures of an interface
+the member `…` of a base read through `…`	INT-098	a base's member read through `super`
+the member `…` of a union of types	INT-098	a member read of a union the lowering does not express
+the member `…` of a utility type over a type parameter	INT-101	utility views over a type parameter
+the member `…` of an instance of a class	INT-098	an instance member read the lowering does not express
+the member `…` of an object type	INT-098	a member read the lowering does not express, such as one of `any`
+the method `…` of a value of the type `…` read as a value	INT-098	a method of a value read as a value
+the method `…` of the class `…` read as a value	PRF-001	Cargo feature `class-values`
+the method `…` read as a value	INT-098	a method read as a value
+the namespace `…` read as a value	PRF-001	Cargo feature `namespaces`
+the operator `…`	PRF-003	rows `loose-eq-as-strict`, `eq-null`: `==` and `!=`
+the operator `…` on `…` and `…`	PRF-002	row `any-ban`: an operator on `any`
+the overloads of `…` of the class `…`	PRF-001	Cargo feature `overloads`
+the overloads of `…` of the interface `…`	PRF-001	Cargo feature `overloads`
+the overloads of `…` that the interface `…` inherits	PRF-001	Cargo feature `overloads`
+the overloads of the call signature of the interface `…`	PRF-001	Cargo feature `overloads`
+the overloads of the constructor of the class `…`	PRF-001	Cargo feature `overloads`
+the private name `…` of the class `…`	INT-071	private names wait for the run-time test of a value's interface
+the read of `…` in a pattern, of a value of the type `…`	INT-098	a pattern's read of a value the lowering does not express
+the reference to `…`	INT-098	a read of a name the lowering refuses with its declaration
+the spread of a value of type `…`	PRF-009	rows of spreads (`spread-built-in`, `generic-spread`)
+the static field `…` of the class `…` of no initializer	PRF-008	row `static-field-init`
+the static member `…` that no class declares, written as `…`	INT-098	a static member no class declares
+the static member that no class declares, written as `…`	INT-098	a static member no class declares
+the type `…`	INT-098	a type the lowering does not express: conditional, template and constructor types, `typeof` a class, and others
+the type `…`, of `any`	PRF-002	row `any-ban`: `any` is rejected in `submilli` mode
+the type `…`, of `symbol`	PRF-001	row `symbols`: the feature is off
+the type `…` & `…`	INT-098	a type the lowering does not express
+the type argument `…` for `…`	INT-098	a type argument the lowering does not express
+the type of a tagged template's strings	PRF-001	row `tagged-templates`

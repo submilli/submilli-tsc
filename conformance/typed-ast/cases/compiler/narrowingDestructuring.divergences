@@ -1,0 +1,13 @@
+types: 52 of 93 tsc entries compared, 3 differ
+
+line 29: t
+  tsc:  { kind: "a"; a: string; }
+  ours: T
+
+line 35: x
+  tsc:  [string, number, number] | [number, string, string]
+  ours: T
+
+line 37: x
+  tsc:  [string, number, number] | [number, string, string]
+  ours: T

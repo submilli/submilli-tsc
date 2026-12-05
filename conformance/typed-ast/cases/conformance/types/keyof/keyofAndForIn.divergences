@@ -1,0 +1,13 @@
+types: 57 of 60 tsc entries compared, 3 differ
+
+line 9: k2
+  tsc:  Extract<K, string>
+  ours: string
+
+line 20: k2
+  tsc:  Extract<keyof T, string>
+  ours: string
+
+line 31: k2
+  tsc:  Extract<K, string>
+  ours: string

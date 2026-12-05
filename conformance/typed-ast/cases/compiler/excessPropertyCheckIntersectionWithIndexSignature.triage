@@ -1,0 +1,1 @@
+line 5-7, 12 type: artifact an intersection tsc keeps the tree folds into one object type or distributes over a union; and the slot of a `let` (D-360) is `T | undefined` where it is assigned in a pattern or declared `!`, tsc types the name by its declared type

@@ -1,0 +1,26 @@
+types: 18 of 53 tsc entries compared, 5 differ
+
+line 16: [{ id: 'a', children: [{ id: 'b', children: [] }] }]
+  tsc:  readonly [{ readonly id: 'a'; readonly children: readonly [{ readonly id: 'b'; readonly children: readonly []; }]; }]
+  ours: [{ readonly children: readonly [{ readonly children: readonly []; readonly id: "b" }]; readonly id: "a" }]
+
+line 18: [{ id: 'b', children: [] }]
+  tsc:  readonly [{ readonly id: 'b'; readonly children: readonly []; }]
+  ours: [{ readonly children: readonly []; readonly id: "b" }]
+
+line 20: []
+  tsc:  readonly []
+  ours: []
+
+line 29: [{ id: 'b', children: [] }]
+  tsc:  readonly [{ readonly id: 'b'; readonly children: readonly []; }]
+  ours: [{ readonly children: readonly []; readonly id: "b" }]
+
+line 31: []
+  tsc:  readonly []
+  ours: []
+
+errors:
+line 14: ours: `declare` is not allowed in a script (tsc accepts)
+line 24: ours: the generic function type `<U>(callback: (arg0: number | Recursive<"a" | "b">, arg1: number, arg2: (number | Recursive<"a" | "b">)[]) => U[]) => U[]` is used as the generic function type `<U>(callback: (arg0: number, arg1: number, arg2: number[]) => U[]) => U[]`, whose type parameters differ by position (tsc accepts)
+line 27: ours: the generic function type `<U>(callback: (arg0: number | Recursive<"a" | "b">, arg1: number, arg2: (number | Recursive<"a" | "b">)[]) => U[]) => U[]` is used as the generic function type `<U>(callback: (arg0: number, arg1: number, arg2: number[]) => U[]) => U[]`, whose type parameters differ by position (tsc accepts)

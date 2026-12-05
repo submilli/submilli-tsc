@@ -1,0 +1,25 @@
+types: 12 of 29 tsc entries compared, 6 differ
+
+line 2: y
+  tsc:  string
+  ours: string | undefined
+
+line 4: t
+  tsc:  boolean
+  ours: boolean | undefined
+
+line 5: t
+  tsc:  boolean
+  ours: boolean | undefined
+
+line 6: t
+  tsc:  boolean
+  ours: boolean | undefined
+
+line 7: t
+  tsc:  boolean
+  ours: boolean | undefined
+
+line 15: y
+  tsc:  string
+  ours: string | undefined

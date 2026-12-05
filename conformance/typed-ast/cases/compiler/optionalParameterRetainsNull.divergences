@@ -1,0 +1,17 @@
+types: 5 of 12 tsc entries compared, 4 differ
+
+line 3: a
+  tsc:  { test<K extends keyof Bar>(a: K, b?: Bar[K] | null): void; }
+  ours: { test: <K_1 extends "bar" | "foo">(arg0: K_1, arg1?: Bar[K_1] | null) => void }
+
+line 3: { test<K extends keyof Bar> (a: K, b?: Bar[K] | null) { } }
+  tsc:  { test<K extends keyof Bar>(a: K, b?: Bar[K] | null): void; }
+  ours: { test: <K_1 extends "bar" | "foo">(arg0: K_1, arg1?: Bar[K_1] | null) => void }
+
+line 6: a.test
+  tsc:  <K extends keyof Bar>(a: K, b?: Bar[K] | null) => void
+  ours: <K_1 extends "bar" | "foo">(arg0: K_1, arg1?: Bar[K_1] | null) => void
+
+line 6: a
+  tsc:  { test<K extends keyof Bar>(a: K, b?: Bar[K] | null): void; }
+  ours: { test: <K_1 extends "bar" | "foo">(arg0: K_1, arg1?: Bar[K_1] | null) => void }

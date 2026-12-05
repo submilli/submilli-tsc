@@ -1,0 +1,76 @@
+types: 45 of 116 tsc entries compared, 18 differ
+
+line 4: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 6: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 12: x
+  tsc:  any
+  ours: unknown
+
+line 14: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 19: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 20: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 27: x
+  tsc:  any
+  ours: unknown
+
+line 28: x
+  tsc:  any
+  ours: unknown
+
+line 38: x
+  tsc:  any
+  ours: unknown
+
+line 40: x
+  tsc:  any
+  ours: unknown
+
+line 41: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 42: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 45: x
+  tsc:  any
+  ours: unknown
+
+line 52: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 53: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 55: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 60: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 61: x
+  tsc:  any[]
+  ours: unknown[]
+
+errors:
+line 1: ours: `declare` is not allowed in a script (tsc accepts)

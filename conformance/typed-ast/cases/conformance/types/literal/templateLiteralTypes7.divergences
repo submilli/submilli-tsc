@@ -1,0 +1,5 @@
+types: 2 of 18 tsc entries compared, 0 differ
+
+errors:
+line 10: ours: `declare` is not allowed in a script (tsc accepts)
+line 19: ours: the generic function type `<T extends 1 | 2 | 3>(x: `${T}`) => NMap[T]` is used as the generic function type `G3`, whose type parameters differ by position (tsc accepts)

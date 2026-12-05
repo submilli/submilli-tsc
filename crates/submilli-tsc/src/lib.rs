@@ -71,6 +71,8 @@ mod lowering;
 mod memory_fs;
 mod modules;
 mod namespace_rules;
+#[cfg(any(test, feature = "test-support"))]
+pub mod oracle;
 mod pattern_rules;
 pub mod prelude;
 mod sources;

@@ -1,0 +1,9 @@
+types: 17 of 25 tsc entries compared, 2 differ
+
+line 19: prepareConfigWithContextualSignature
+  tsc:  (param: { additionalFiles?: Partial<Record<"json" | "jsonc" | "json5", string[]>>; }) => void
+  ours: (arg0: { additionalFiles?: Partial<{ json: string[]; json5: string[]; jsonc: string[] }> }) => void
+
+line 21: ({ additionalFiles: { json = [] } = {} } = {}) => { json // string[] }
+  tsc:  ({ additionalFiles: { json } }?: { additionalFiles?: Partial<Record<"json" | "jsonc" | "json5", string[]>>; }) => void
+  ours: (arg0?: { additionalFiles?: Partial<{ json: string[]; json5: string[]; jsonc: string[] }> }) => void

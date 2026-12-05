@@ -1,0 +1,177 @@
+//! The oracle of the `TypedAst`'s TypeScript conformance (INT-028, D-233),
+//! for tests only (`test-support`): TypeScript's check of a script of no
+//! test owner, the program [`crate::TscFrontEnd`] checks for it with the
+//! same options, the
+//! same global scope and the same resolution, in `pin` mode. The
+//! conformance runner (`submilli-tsc-conformance`'s `typed_ast` test)
+//! writes the types the pin's checker gives each expression of that
+//! program, as the pin's harness writes a `.types` baseline, and compares
+//! them with the types of the tree the front end lowers, so that the oracle
+//! and the lowering see one program. `submilli` mode's checker
+//! interventions and hooks do not run here: where they change a type or an
+//! error, the runner reports a divergence, which a `docs/divergences.md`
+//! row explains.
+//!
+//! What it does not own: the type writer (the harness's `baseline`
+//! module), the comparison, and anything of the product.
+
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::dbg_macro,
+    clippy::exit,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+
+use std::rc::Rc;
+
+use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
+use submilli_front_end::{Diagnostic, FileId, ScriptRequest};
+use submilli_tsc_core::options::Profile;
+
+use crate::front_end::{Library, SCRIPT_PATH, SourceModule, program_options_with};
+use crate::frontend::compiler::ProgramOptions;
+use crate::global_scope::GlobalScope;
+use crate::modules::{Modules, Resolution};
+use crate::program::CheckerPool;
+use crate::sources::Files;
+use crate::syntax_tree::SyntaxTree;
+
+/// The program path of the script [`check_pin`] checks, which the type
+/// writer names it by.
+pub const ORACLE_SCRIPT_PATH: &str = SCRIPT_PATH;
+
+/// TypeScript's check of `source`, a script of `request` (of no test
+/// owner, [`with_script_program`]): the program
+/// `TscFrontEnd` checks for it (`submilli` mode's options and global
+/// scope, the script's resolution), in `pin` mode. `read` reads the checked
+/// program through its checker pool, given the program's diagnostics.
+/// Returns what `read` returns and the program's diagnostics
+/// (`GetDiagnosticsOfAnyProgram`'s), each with its code, projected onto the
+/// script.
+///
+/// # Errors
+///
+/// The program's failure: an internal failure or a limit.
+pub fn check_pin<R: Send>(
+    source: &str,
+    request: &ScriptRequest<'_>,
+    read: impl for<'p, 'a> FnOnce(&'p mut CheckerPool<'a>, &[Diagnostic]) -> R + Send,
+) -> Result<(R, Vec<(i32, Diagnostic)>), CompileError> {
+    crate::compile_thread::run("submilli-tsc-oracle", || {
+        check_pin_here(source, request, read)
+    })
+    .unwrap_or_else(|failure| Err(failure.into()))
+}
+
+fn check_pin_here<R>(
+    source: &str,
+    request: &ScriptRequest<'_>,
+    read: impl for<'p, 'a> FnOnce(&'p mut CheckerPool<'a>, &[Diagnostic]) -> R,
+) -> Result<(R, Vec<(i32, Diagnostic)>), CompileError> {
+    let file = FileId(0);
+    let (tree, _) = SyntaxTree::parse(source, file)?;
+    tree.validate_source(source, file)
+        .map_err(|error| error.into_compiler_failure(CompilerStage::Infer))?;
+    let options = crate::prelude::CompilerOptions {
+        profile: Profile::Pin,
+        ..crate::front_end::submilli_options()
+    };
+    with_script_program(&tree, file, request, options, |modules, _, options| {
+        let checked =
+            crate::boundary::check_program_with_checker(options, |program, pool, diagnostics| {
+                let files = Files::of(program, modules, CompilerStage::Infer)?;
+                let projected = files.project_all(diagnostics)?;
+                let read = read(pool, &projected);
+                let coded = diagnostics
+                    .iter()
+                    .map(crate::prelude::Diagnostic::code)
+                    .zip(projected)
+                    .collect();
+                Ok::<_, CompilerFailure>((read, coded))
+            })
+            .map_err(|failure| crate::front_end::located(failure, modules))?;
+        Ok(checked?)
+    })
+}
+
+/// The global scope and resolution of a script's program.
+pub(crate) struct ScriptScope<'r, 'g> {
+    pub(crate) scope: &'r GlobalScope<'g>,
+    pub(crate) resolution: &'r Rc<Resolution>,
+}
+
+/// The program `TscFrontEnd` checks for `tree`, a script of `request` (of
+/// no test owner), with `compiler_options`: the script's module, the global
+/// scope of the request's declarations and the script's resolution, as
+/// `front_end::check` builds them. `check` checks it. Shared by the oracle
+/// and the detectors of the run-time causes (`causes`). It repeats the
+/// setup of `typechecker::infer::infer_script` for a script of no test
+/// owner (the declarations' check, `GlobalScope::for_owner`,
+/// `Modules::Script`): a change of one is a change of the other.
+///
+/// # Errors
+///
+/// An internal failure for a request of a test owner, whose program (the
+/// test's modules, the importer's path) this does not build; a failure of
+/// the declarations or of the scope; and what `check` returns.
+pub(crate) fn with_script_program<T>(
+    tree: &SyntaxTree,
+    file: FileId,
+    request: &ScriptRequest<'_>,
+    compiler_options: crate::prelude::CompilerOptions,
+    check: impl FnOnce(
+        &[SourceModule<'_>],
+        ScriptScope<'_, '_>,
+        ProgramOptions,
+    ) -> Result<T, CompileError>,
+) -> Result<T, CompileError> {
+    if request.owner.test().is_some() {
+        return Err(CompilerFailure::Internal {
+            stage: CompilerStage::Infer,
+            span: None,
+            message: "the oracle checks a script of no test owner".to_string(),
+        }
+        .into());
+    }
+    let importable = crate::compile::script_importable(request);
+    crate::typechecker::infer::check_declaration_types(
+        importable.iter().chain(request.transitive).copied(),
+    )?;
+    let scope = GlobalScope::for_owner(
+        &importable,
+        request.transitive,
+        request.owner.package(),
+        &[],
+    )?;
+    let modules = [SourceModule {
+        path: SCRIPT_PATH,
+        file,
+        text: tree.source(),
+    }];
+    let resolution = Resolution::new(Modules::Script, &scope);
+    let options = program_options_with(
+        &modules,
+        Library::Declarations(&scope),
+        compiler_options,
+        &resolution,
+    )?;
+    check(
+        &modules,
+        ScriptScope {
+            scope: &scope,
+            resolution: &resolution,
+        },
+        options,
+    )
+}

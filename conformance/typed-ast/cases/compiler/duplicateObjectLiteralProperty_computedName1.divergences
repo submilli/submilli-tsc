@@ -1,0 +1,9 @@
+types: 14 of 53 tsc entries compared, 2 differ
+
+line 26: t6
+  tsc:  { [-1]: number; }
+  ours: { "-1": number }
+
+line 26: { "-1": 1, [-1]: 0 // duplicate }
+  tsc:  { [-1]: number; }
+  ours: { "-1": number }

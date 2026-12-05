@@ -1,0 +1,5 @@
+types: 4 of 38 tsc entries compared, 0 differ
+
+errors:
+line 31: ours: `declare` is not allowed in a script (tsc accepts)
+line 32: ours: `declare` is not allowed in a script (tsc accepts)

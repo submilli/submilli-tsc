@@ -1,0 +1,9 @@
+types: 3 of 13 tsc entries compared, 2 differ
+
+line 1: f
+  tsc:  (hdr: string, val: number) => `${string}:\t${number}\r\n`
+  ours: (arg0: string, arg1: number) => `${string}:\t${number}\r\n`
+
+line 1: (hdr: string, val: number) => `${hdr}:\t${val}\r\n` as `${string}:\t${number}\r\n`
+  tsc:  (hdr: string, val: number) => `${string}:\t${number}\r\n`
+  ours: (arg0: string, arg1: number) => `${string}:\t${number}\r\n`

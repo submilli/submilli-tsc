@@ -1,0 +1,22 @@
+types: 11 of 48 tsc entries compared, 4 differ
+
+line 18: arg
+  tsc:  [{ kind: "circle"; radius: number; } & { kind: "circle"; }, (newValue: Circle) => void] | ({ kind: "circle"; radius: number; } & { kind: "circle"; })
+  ours: { kind: "circle"; radius: number } | [Circle, (arg0: Circle) => void]
+
+line 19: arg
+  tsc:  [{ kind: "circle"; radius: number; } & { kind: "circle"; }, (newValue: Circle) => void] | ({ kind: "circle"; radius: number; } & { kind: "circle"; })
+  ours: { kind: "circle"; radius: number } | [Circle, (arg0: Circle) => void]
+
+line 20: value
+  tsc:  { kind: "circle"; radius: number; } & { kind: "circle"; }
+  ours: Circle
+
+line 20: arg
+  tsc:  [{ kind: "circle"; radius: number; } & { kind: "circle"; }, (newValue: Circle) => void]
+  ours: [Circle, (arg0: Circle) => void]
+
+errors:
+line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 5: ours: `declare` is not allowed in a script (tsc accepts)
+line 28: ours: `declare` is not allowed in a script (tsc accepts)

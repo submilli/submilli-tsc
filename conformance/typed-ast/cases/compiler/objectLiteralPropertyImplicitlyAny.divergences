@@ -1,0 +1,9 @@
+types: 3 of 11 tsc entries compared, 2 differ
+
+line 2: o
+  tsc:  { [foo]: undefined; }
+  ours: { [key: number]: undefined }
+
+line 2: { [foo]: undefined }
+  tsc:  { [foo]: undefined; }
+  ours: { [key: number]: undefined }

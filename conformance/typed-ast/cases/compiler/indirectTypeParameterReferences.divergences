@@ -1,0 +1,48 @@
+types: 27 of 55 tsc entries compared, 11 differ
+
+line 14: combined
+  tsc:  (fn: (combined: { a: string; } & B) => void) => null
+  ours: (arg0: (arg0: { a: string; b: string }) => void) => null
+
+line 14: literal
+  tsc:  (fn: (aPlusB: { a: string; } & B) => void) => null
+  ours: (arg0: (arg0: { a: string; b: string }) => void) => null
+
+line 14: flowtypes<{a: string}>({b: 'b-value'})
+  tsc:  { combined: (fn: (combined: { a: string; } & B) => void) => null; literal: (fn: (aPlusB: { a: string; } & B) => void) => null; }
+  ours: { combined: (arg0: (arg0: { a: string; b: string }) => void) => null; literal: (arg0: (arg0: { a: string; b: string }) => void) => null }
+
+line 16: literal
+  tsc:  (fn: (aPlusB: { a: string; } & B) => void) => null
+  ours: (arg0: (arg0: { a: string; b: string }) => void) => null
+
+line 16: aPlusB => { aPlusB.b aPlusB.a }
+  tsc:  (aPlusB: { a: string; } & B) => void
+  ours: (arg0: { a: string; b: string }) => void
+
+line 17: aPlusB
+  tsc:  { a: string; } & B
+  ours: { a: string; b: string }
+
+line 18: aPlusB
+  tsc:  { a: string; } & B
+  ours: { a: string; b: string }
+
+line 21: combined
+  tsc:  (fn: (combined: { a: string; } & B) => void) => null
+  ours: (arg0: (arg0: { a: string; b: string }) => void) => null
+
+line 21: comb => { comb.b comb.a }
+  tsc:  (comb: { a: string; } & B) => void
+  ours: (arg0: { a: string; b: string }) => void
+
+line 22: comb
+  tsc:  { a: string; } & B
+  ours: { a: string; b: string }
+
+line 23: comb
+  tsc:  { a: string; } & B
+  ours: { a: string; b: string }
+
+errors:
+line 28: ours: `declare` is not allowed in a script (tsc accepts)

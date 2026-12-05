@@ -1,0 +1,25 @@
+types: 30 of 38 tsc entries compared, 6 differ
+
+line 4: last
+  tsc:  any
+  ours: unknown
+
+line 11: last
+  tsc:  any
+  ours: unknown
+
+line 19: result
+  tsc:  any
+  ours: unknown
+
+line 20: arr
+  tsc:  any[]
+  ours: unknown[]
+
+line 27: arr
+  tsc:  any[]
+  ours: unknown[]
+
+line 28: result
+  tsc:  any
+  ours: unknown

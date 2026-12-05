@@ -1,0 +1,9 @@
+types: 12 of 22 tsc entries compared, 2 differ
+
+line 5: { ...rest, b: a }
+  tsc:  Omit<T, "a"> & { b: string; }
+  ours: { b: string }
+
+line 9: test(o1)
+  tsc:  Omit<{ a: string; x: number; }, "a"> & { b: string; }
+  ours: { b: string; x: number }

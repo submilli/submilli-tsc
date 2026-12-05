@@ -1,0 +1,9 @@
+types: 3 of 26 tsc entries compared, 2 differ
+
+line 14: xs.reverse()
+  tsc:  T[]
+  ours: <error>[]
+
+line 14: xs
+  tsc:  T[]
+  ours: <error>[]

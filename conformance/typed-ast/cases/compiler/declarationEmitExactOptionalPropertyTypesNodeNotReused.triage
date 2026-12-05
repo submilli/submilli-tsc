@@ -1,0 +1,1 @@
+line 17, 19 type: artifact tsc names an alias or an interface the tree writes out, or the reverse (a union's members, a constraint, a mapped type's member); and one type spelled two ways the normalizer does not equate (escapes, quoted keys, tuple labels, a type parameter's default)

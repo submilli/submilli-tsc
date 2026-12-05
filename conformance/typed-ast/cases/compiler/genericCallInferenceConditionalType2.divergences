@@ -1,0 +1,8 @@
+types: 2 of 30 tsc entries compared, 0 differ
+
+errors:
+line 5: ours: `declare` is not allowed in a script (tsc accepts)
+line 9: ours: a call whose generic result `<T extends string = "span">(props: { as?: T | undefined; className?: string | undefined; }) => unknown` TypeScript infers from a generic argument is held as a value (tsc accepts)
+line 20: ours: `declare` is not allowed in a script (tsc accepts)
+line 21: ours: `declare` is not allowed in a script (tsc accepts)
+line 23: ours: a call whose generic result `<T extends unknown = string>(x: { foo: T; }) => unknown` TypeScript infers from a generic argument is held as a value (tsc accepts)

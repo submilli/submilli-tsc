@@ -1,0 +1,9 @@
+types: 9 of 32 tsc entries compared, 2 differ
+
+line 23: tmp
+  tsc:  <PATH extends PostPath>(path: PATH, body: PostBody<PATH>) => void
+  ours: <PATH_2 extends "/login" | "/user">(arg0: PATH_2, arg1: PostBody<PATH_2>) => void
+
+line 23: <PATH extends PostPath>( path: PATH, body: PostBody<PATH> ) => { post<PATH>(path, { body }) }
+  tsc:  <PATH extends PostPath>(path: PATH, body: PostBody<PATH>) => void
+  ours: <PATH_2 extends "/login" | "/user">(arg0: PATH_2, arg1: PostBody<PATH_2>) => void

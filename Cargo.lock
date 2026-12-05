@@ -427,6 +427,8 @@ dependencies = [
  "dhat",
  "indexmap",
  "rustc-hash 2.1.2",
+ "serde_json",
+ "submilli-front-end",
  "submilli-tsc",
  "submilli-tsc-core",
  "submilli-tsc-program",

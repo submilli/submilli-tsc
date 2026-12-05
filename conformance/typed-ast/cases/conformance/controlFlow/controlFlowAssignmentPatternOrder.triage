@@ -1,0 +1,1 @@
+line 6, 12, 18, 24, 31, 37, 43, 49, 56, 62, 68, 74 type: owner INT-127 I-607 a literal under `as const` is typed without `readonly` (only its cast is)

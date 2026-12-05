@@ -1,0 +1,5 @@
+types: 6 of 18 tsc entries compared, 1 differ
+
+line 29: e
+  tsc:  any
+  ours: unknown

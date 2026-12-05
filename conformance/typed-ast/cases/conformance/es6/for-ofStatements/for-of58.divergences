@@ -1,0 +1,12 @@
+types: 4 of 13 tsc entries compared, 2 differ
+
+line 7: item
+  tsc:  X & Y
+  ours: { x: "x"; y: "y" }
+
+line 8: item
+  tsc:  X & Y
+  ours: { x: "x"; y: "y" }
+
+errors:
+line 4: ours: `declare` is not allowed in a script (tsc accepts)

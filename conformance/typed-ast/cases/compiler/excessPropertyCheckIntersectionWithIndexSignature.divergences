@@ -1,0 +1,17 @@
+types: 12 of 44 tsc entries compared, 4 differ
+
+line 5: x
+  tsc:  { [x: string]: { a: 0; }; } & { [x: string]: { b: 0; }; }
+  ours: { [key: string]: { a: 0; b: 0 } } | undefined
+
+line 6: x
+  tsc:  { [x: string]: { a: 0; }; } & { [x: string]: { b: 0; }; }
+  ours: { [key: string]: { a: 0; b: 0 } } | undefined
+
+line 7: x
+  tsc:  { [x: string]: { a: 0; }; } & { [x: string]: { b: 0; }; }
+  ours: { [key: string]: { a: 0; b: 0 } } | undefined
+
+line 12: yy
+  tsc:  Record<string, A> & Record<string, B>
+  ours: { [key: string]: { a: string; b: string } }

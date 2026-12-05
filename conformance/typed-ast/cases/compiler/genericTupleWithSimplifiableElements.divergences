@@ -1,0 +1,9 @@
+types: 8 of 19 tsc entries compared, 2 differ
+
+line 11: w
+  tsc:  [...args: { [S in SS]: [a: number]; }[SS]]
+  ours: [...{ [S in SS]: [number] }[SS]]
+
+line 13: x
+  tsc:  [t: "AAA", ...args: { [S in SS]: [a: number]; }[SS]]
+  ours: ["AAA", ...{ [S_1 in SS]: [number] }[SS]]

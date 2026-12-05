@@ -1,0 +1,12 @@
+types: 10 of 44 tsc entries compared, 2 differ
+
+line 20: animalOrUndef
+  tsc:  Animal | undefined
+  ours: Cat | Dog | undefined
+
+line 20: { type: 'cat', canMeow: true } as Animal | undefined
+  tsc:  Animal | undefined
+  ours: Cat | Dog | undefined
+
+errors:
+line 13: ours: `declare` is not allowed in a script (tsc accepts)

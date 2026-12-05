@@ -1,0 +1,5 @@
+types: 4 of 38 tsc entries compared, 0 differ
+
+errors:
+line 10: ours: `Symbol` is not available in Submilli (tsc accepts)
+line 23: ours: `Symbol` is not available in Submilli (tsc accepts)

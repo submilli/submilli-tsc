@@ -1,0 +1,20 @@
+# The rules that explain a class of divergences of the TypedAst conformance (INT-028), each a
+# tab-separated `<kind> <case> <text> <tsc> <ours> <explanation>`; `*` stands for any text.
+# A rule that explains no divergence of the whole corpus fails the runner.
+#
+# Our errors that tsc does not share: the rows of the profile that reject what TypeScript accepts.
+extra	*	`declare` is not allowed in a script			row ambient-declarations a script rejects every `declare` (O-86)
+extra	*	`*` is not available in Submilli			row absent-globals a name only the pin's checker declares (STC0027)
+extra	*	the generic function type `*` is used as *			row generic-value-conversions G1, G2: a generic function value where its type arguments cannot reach it (STC0036)
+extra	*	a call whose type arguments TypeScript infers from the type parameters of the generic function type `*` is held at that type			row generic-value-conversions a held call of a generic function value (STC0036)
+extra	*	a call whose generic result `*` TypeScript infers from a generic argument is held as a value			row generic-value-conversions a held generic result (STC0036)
+extra	*	a call in an optional chain of a value of the generic function type `*`			row generic-value-conversions an optional call of a generic function value (STC0036)
+extra	*	method `*` declares type parameters, but `*`, which it implements, does not			row generic-value-conversions G3: a generic method over a method of no type parameters (STC0036)
+extra	*	the value of `super(…)` is used: TypeScript types it `void`, but it is the instance			row super-call-value the value of `super(…)` (O-152)
+#
+# Evolving types: the slot of `let x;` and of `let xs = []` is `unknown` and `unknown[]` (O-05,
+# INT-119), where tsc writes the declaration's `any` and `any[]`, and where it reports TS7034 and
+# TS7005 its reads' `any` too.
+type	*	*	any	unknown	row no-evolving-any the slot of `let x;` (and of `let x = null`) is `unknown`
+type	*	*	any[]	unknown[]	row no-evolving-any the slot of `let xs = []` is `unknown[]`
+type	compiler/largeControlFlowGraph.ts	data	any	unknown[]	row no-evolving-any a read tsc types `any` where it reports TS7005 is the slot's `unknown[]`

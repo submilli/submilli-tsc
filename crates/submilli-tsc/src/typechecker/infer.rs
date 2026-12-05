@@ -155,7 +155,9 @@ pub(crate) struct TestModule {
 /// own path (`TestModules::importer`), against which its relative imports
 /// name its owner's modules (`modules::TestModuleTable`); the global scope
 /// shows the owner its own `finalizer` and renders the test's modules
-/// (`GlobalScope::for_owner`).
+/// (`GlobalScope::for_owner`). The test-support oracle repeats this setup
+/// for a script of no test owner (`oracle::with_script_program`): a change
+/// of one is a change of the other.
 pub(crate) fn infer_script(
     owning_package: Option<&str>,
     source: &str,

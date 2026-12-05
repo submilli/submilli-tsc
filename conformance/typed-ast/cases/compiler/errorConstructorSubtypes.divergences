@@ -1,0 +1,5 @@
+types: 0 of 17 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: `Function` is not available in Submilli (tsc accepts)
+line 6: ours: `declare` is not allowed in a script (tsc accepts)

@@ -1,0 +1,2 @@
+line 7 type: owner INT-127 I-607 a literal under `as const` is typed without `readonly` (only its cast is)
+line 20 type: owner INT-127 I-607 a literal under `as const` is typed without `readonly` (only its cast is); and one type spelled two ways the normalizer does not equate (escapes, quoted keys, tuple labels, a type parameter's default)

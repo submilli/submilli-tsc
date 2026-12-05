@@ -1,0 +1,217 @@
+types: 65 of 376 tsc entries compared, 44 differ
+
+line 10: a1
+  tsc:  (isNaN: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 10: (isNaN: typeof globalThis.isNaN): typeof globalThis.isNaN => isNaN
+  tsc:  (isNaN: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 11: a2
+  tsc:  (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: (arg0: number) => boolean, arg1?: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 11: (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN): typeof globalThis.isNaN => bar ?? isNaN
+  tsc:  (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: (arg0: number) => boolean, arg1?: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 12: a3
+  tsc:  (isNaN: number, bar: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: number, arg1: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 12: (isNaN: number, bar: typeof globalThis.isNaN): typeof globalThis.isNaN => bar
+  tsc:  (isNaN: number, bar: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: number, arg1: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 13: a4
+  tsc:  (isNaN: number) => typeof globalThis.isNaN
+  ours: (arg0: number) => (arg0: number) => boolean
+
+line 13: (isNaN: number): typeof globalThis.isNaN => globalThis.isNaN
+  tsc:  (isNaN: number) => typeof globalThis.isNaN
+  ours: (arg0: number) => (arg0: number) => boolean
+
+line 15: aObj
+  tsc:  { a1: (isNaN: typeof globalThis.isNaN) => typeof globalThis.isNaN; a2: (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) => typeof globalThis.isNaN; a3: (isNaN: number, bar: typeof globalThis.isNaN) => typeof globalThis.isNaN; a4: (isNaN: number) => typeof globalThis.isNaN; }
+  ours: { a1: (arg0: (arg0: number) => boolean) => (arg0: number) => boolean; a2: (arg0: (arg0: number) => boolean, arg1?: (arg0: number) => boolean) => (arg0: number) => boolean; a3: (arg0: number, arg1: (arg0: number) => boolean) => (arg0: number) => boolean; a4: (arg0: number) => (arg0: number) => boolean }
+
+line 15: { a1: (isNaN: typeof globalThis.isNaN): typeof globalThis.isNaN => isNaN, a2: (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN): typeof globalThis.isNaN => bar ?? isNaN, a3: (isNaN: number, bar: typeof globalThis.isNaN): typeof globalThis.isNaN => bar, a4: (isNaN: number): typeof globalThis.isNaN => globalThis.isNaN, }
+  tsc:  { a1: (isNaN: typeof globalThis.isNaN) => typeof globalThis.isNaN; a2: (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) => typeof globalThis.isNaN; a3: (isNaN: number, bar: typeof globalThis.isNaN) => typeof globalThis.isNaN; a4: (isNaN: number) => typeof globalThis.isNaN; }
+  ours: { a1: (arg0: (arg0: number) => boolean) => (arg0: number) => boolean; a2: (arg0: (arg0: number) => boolean, arg1?: (arg0: number) => boolean) => (arg0: number) => boolean; a3: (arg0: number, arg1: (arg0: number) => boolean) => (arg0: number) => boolean; a4: (arg0: number) => (arg0: number) => boolean }
+
+line 16: (isNaN: typeof globalThis.isNaN): typeof globalThis.isNaN => isNaN
+  tsc:  (isNaN: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 17: (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN): typeof globalThis.isNaN => bar ?? isNaN
+  tsc:  (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: (arg0: number) => boolean, arg1?: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 18: (isNaN: number, bar: typeof globalThis.isNaN): typeof globalThis.isNaN => bar
+  tsc:  (isNaN: number, bar: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: number, arg1: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 19: (isNaN: number): typeof globalThis.isNaN => globalThis.isNaN
+  tsc:  (isNaN: number) => typeof globalThis.isNaN
+  ours: (arg0: number) => (arg0: number) => boolean
+
+line 25: b1
+  tsc:  (isNaN: typeof globalThis.isNaN) => (value: number) => boolean
+  ours: (arg0: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 25: (isNaN: typeof globalThis.isNaN) => isNaN
+  tsc:  (isNaN: typeof globalThis.isNaN) => (value: number) => boolean
+  ours: (arg0: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 26: b2
+  tsc:  (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) => (value: number) => boolean
+  ours: (arg0: (arg0: number) => boolean, arg1?: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 26: (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) => bar ?? isNaN
+  tsc:  (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) => (value: number) => boolean
+  ours: (arg0: (arg0: number) => boolean, arg1?: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 27: b3
+  tsc:  (isNaN: number, bar: typeof globalThis.isNaN) => (value: number) => boolean
+  ours: (arg0: number, arg1: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 27: (isNaN: number, bar: typeof globalThis.isNaN) => bar
+  tsc:  (isNaN: number, bar: typeof globalThis.isNaN) => (value: number) => boolean
+  ours: (arg0: number, arg1: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 30: bObj
+  tsc:  { b1: (isNaN: typeof globalThis.isNaN) => (value: number) => boolean; b2: (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) => (value: number) => boolean; b3: (isNaN: number, bar: typeof globalThis.isNaN) => (value: number) => boolean; b4: (isNaN: number) => (value: number) => boolean; }
+  ours: { b1: (arg0: (arg0: number) => boolean) => (arg0: number) => boolean; b2: (arg0: (arg0: number) => boolean, arg1?: (arg0: number) => boolean) => (arg0: number) => boolean; b3: (arg0: number, arg1: (arg0: number) => boolean) => (arg0: number) => boolean; b4: (arg0: number) => (arg0: number) => boolean }
+
+line 30: { b1: (isNaN: typeof globalThis.isNaN) => isNaN, b2: (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) => bar ?? isNaN, b3: (isNaN: number, bar: typeof globalThis.isNaN) => bar, b4: (isNaN: number) => globalThis.isNaN, }
+  tsc:  { b1: (isNaN: typeof globalThis.isNaN) => (value: number) => boolean; b2: (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) => (value: number) => boolean; b3: (isNaN: number, bar: typeof globalThis.isNaN) => (value: number) => boolean; b4: (isNaN: number) => (value: number) => boolean; }
+  ours: { b1: (arg0: (arg0: number) => boolean) => (arg0: number) => boolean; b2: (arg0: (arg0: number) => boolean, arg1?: (arg0: number) => boolean) => (arg0: number) => boolean; b3: (arg0: number, arg1: (arg0: number) => boolean) => (arg0: number) => boolean; b4: (arg0: number) => (arg0: number) => boolean }
+
+line 31: (isNaN: typeof globalThis.isNaN) => isNaN
+  tsc:  (isNaN: typeof globalThis.isNaN) => (value: number) => boolean
+  ours: (arg0: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 32: (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) => bar ?? isNaN
+  tsc:  (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) => (value: number) => boolean
+  ours: (arg0: (arg0: number) => boolean, arg1?: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 33: (isNaN: number, bar: typeof globalThis.isNaN) => bar
+  tsc:  (isNaN: number, bar: typeof globalThis.isNaN) => (value: number) => boolean
+  ours: (arg0: number, arg1: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 45: cObj
+  tsc:  { c1(isNaN: typeof globalThis.isNaN): (value: number) => boolean; c2(isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN): (value: number) => boolean; c3(isNaN: number, bar: typeof globalThis.isNaN): (value: number) => boolean; c4(isNaN: number): (value: number) => boolean; }
+  ours: { c1: (arg0: (arg0: number) => boolean) => (arg0: number) => boolean; c2: (arg0: (arg0: number) => boolean, arg1?: (arg0: number) => boolean) => (arg0: number) => boolean; c3: (arg0: number, arg1: (arg0: number) => boolean) => (arg0: number) => boolean; c4: (arg0: number) => (arg0: number) => boolean }
+
+line 45: { c1(isNaN: typeof globalThis.isNaN) { return isNaN }, c2(isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) { return bar ?? isNaN }, c3(isNaN: number, bar: typeof globalThis.isNaN) { return bar }, c4(isNaN: number) { return globalThis.isNaN; }, }
+  tsc:  { c1(isNaN: typeof globalThis.isNaN): (value: number) => boolean; c2(isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN): (value: number) => boolean; c3(isNaN: number, bar: typeof globalThis.isNaN): (value: number) => boolean; c4(isNaN: number): (value: number) => boolean; }
+  ours: { c1: (arg0: (arg0: number) => boolean) => (arg0: number) => boolean; c2: (arg0: (arg0: number) => boolean, arg1?: (arg0: number) => boolean) => (arg0: number) => boolean; c3: (arg0: number, arg1: (arg0: number) => boolean) => (arg0: number) => boolean; c4: (arg0: number) => (arg0: number) => boolean }
+
+line 56: fn
+  tsc:  (isNaN: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 56: (isNaN: typeof globalThis.isNaN): typeof globalThis.isNaN => isNaN
+  tsc:  (isNaN: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 57: function() { return fn }
+  tsc:  () => (isNaN: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: () => (arg0: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 57: fn
+  tsc:  (isNaN: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 61: fn
+  tsc:  (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: (arg0: number) => boolean, arg1?: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 61: (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN): typeof globalThis.isNaN => bar ?? isNaN
+  tsc:  (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: (arg0: number) => boolean, arg1?: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 62: function() { return fn }
+  tsc:  () => (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: () => (arg0: (arg0: number) => boolean, arg1?: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 62: fn
+  tsc:  (isNaN: typeof globalThis.isNaN, bar?: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: (arg0: number) => boolean, arg1?: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 66: fn
+  tsc:  (isNaN: number, bar: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: number, arg1: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 66: (isNaN: number, bar: typeof globalThis.isNaN): typeof globalThis.isNaN => bar
+  tsc:  (isNaN: number, bar: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: number, arg1: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 67: function() { return fn }
+  tsc:  () => (isNaN: number, bar: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: () => (arg0: number, arg1: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 67: fn
+  tsc:  (isNaN: number, bar: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: number, arg1: (arg0: number) => boolean) => (arg0: number) => boolean
+
+line 71: fn
+  tsc:  (isNaN: number) => typeof globalThis.isNaN
+  ours: (arg0: number) => (arg0: number) => boolean
+
+line 71: (isNaN: number): typeof globalThis.isNaN => globalThis.isNaN
+  tsc:  (isNaN: number) => typeof globalThis.isNaN
+  ours: (arg0: number) => (arg0: number) => boolean
+
+line 72: function() { return fn }
+  tsc:  () => (isNaN: number) => typeof globalThis.isNaN
+  ours: () => (arg0: number) => (arg0: number) => boolean
+
+line 72: fn
+  tsc:  (isNaN: number) => typeof globalThis.isNaN
+  ours: (arg0: number) => (arg0: number) => boolean
+
+line 90: explicitlyTypedVariable
+  tsc:  (isNaN: typeof globalThis.isNaN) => typeof globalThis.isNaN
+  ours: (arg0: (arg0: number) => boolean) => (arg0: number) => boolean
+
+errors:
+line 10: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 11: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 12: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 13: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 16: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 17: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 18: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 19: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 25: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 26: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 27: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 28: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 31: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 32: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 33: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 34: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 40: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 41: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 42: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 43: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 46: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 47: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 48: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 49: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 56: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 61: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 66: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 71: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 78: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 79: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 80: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 81: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 84: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 90: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 92: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 97: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 101: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 104: ours: `globalThis` is not available in Submilli (tsc accepts)
