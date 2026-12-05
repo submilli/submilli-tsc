@@ -2459,6 +2459,8 @@ fn generic_handlers() -> submilli_front_end::PackageDeclaration {
             vec![(
                 "run".to_string(),
                 MethodSig {
+                    abstract_member: false,
+                    private_name: false,
                     overloads: Vec::new(),
                     optional: false,
                     generics: GenericParameters::unconstrained(vec!["T".to_string()]),

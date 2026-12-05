@@ -96,6 +96,7 @@ fn statement(typed_ast: &TypedAst, id: StmtId) -> String {
             receiver,
             name,
             value: v,
+            ..
         } => format!("{}.{} = {}", value(*receiver), name.name, value(*v)),
         TypedStmtKind::AssignIndex {
             receiver,
@@ -159,7 +160,7 @@ fn expression(typed_ast: &TypedAst, id: ExprId) -> String {
         TypedExprKind::Ternary { cond, then_, else_ } => {
             format!("({} ? {} : {})", child(*cond), child(*then_), child(*else_))
         }
-        TypedExprKind::FieldAccess { receiver, name }
+        TypedExprKind::FieldAccess { receiver, name, .. }
         | TypedExprKind::InterfacePropertyAccess { receiver, name, .. } => {
             format!("{}.{}", child(*receiver), name.name)
         }

@@ -111,7 +111,7 @@ fn render(typed_ast: &TypedAst, id: ExprId) -> String {
         TypedExprKind::GlobalRef { name, .. } => name.name.clone(),
         TypedExprKind::Number(value) => value.to_string(),
         TypedExprKind::String(value) => format!("{value:?}"),
-        TypedExprKind::FieldAccess { receiver, name } => {
+        TypedExprKind::FieldAccess { receiver, name, .. } => {
             format!("{}.{}", child(*receiver), name.name)
         }
         TypedExprKind::IndexAccess { receiver, index } => {
@@ -390,11 +390,6 @@ fn a_cast_to_an_instance_of_a_type_parameter_a_carrier_may_satisfy_is_refused() 
             "u as Box<Sink<T>>",
             "Box<Sink<T>>",
         ),
-        (
-            "interface Src<T> { source: string; flags: string; tag?: T }\nfunction f<T>(u: unknown): string {\n  return (u as Src<T>).source;\n}\n",
-            "u as Src<T>",
-            "Src<T>",
-        ),
         // A nested instance in a generic declaration's member (round 2),
         // and one a host's base satisfies.
         (
@@ -425,6 +420,14 @@ fn a_cast_to_an_instance_of_a_type_parameter_a_carrier_may_satisfy_is_refused() 
             "{diagnostics:#?}"
         );
     }
+    // An instance no carrier may satisfy lowers: a `RegExp` was one of
+    // `Src<T>`'s until it became a class (SUB-2580, INT-123).
+    let source = "interface Src<T> { source: string; flags: string; tag?: T }\nfunction f<T>(u: unknown): string {\n  const r = /a/;\n  return (u as Src<T>).source + r.source;\n}\n";
+    assert!(
+        casts(source).iter().any(|found| found.0 == "u as Src<T>"),
+        "{:#?}",
+        casts(source)
+    );
     // Proven, it checks nothing: lowered.
     let source = "interface Sink<T> { readonly length: number; first?: T }\nfunction f<T extends string>(s: Sink<T>): number {\n  return (s as Sink<T> | null)!.length;\n}\n";
     assert!(
@@ -468,9 +471,6 @@ fn a_cast_to_a_callable_target_is_refused_with_the_rows_help() {
         ("u as Call", "Call"),
         ("u as Shower[]", "Shower[]"),
         ("u as Iterable<number>", "Iterable<number>"),
-        // Tested as any object (round 2).
-        ("u as TextEncoder", "TextEncoder"),
-        ("u as TextDecoder | null", "TextDecoder | null"),
     ] {
         let source = format!(
             "interface Shower {{ show(): string }}\ninterface Held {{ f: () => number }}\ninterface Derived extends Shower {{ n: number }}\ninterface Call {{ (x: number): number }}\nfunction f(u: unknown): number {{\n  const x = {cast};\n  return 0;\n}}\n"
@@ -491,17 +491,23 @@ fn a_cast_to_a_callable_target_is_refused_with_the_rows_help() {
     }
     let source = "interface Shower { show(): string }\nfunction f(s: Shower, g: () => number): number {\n  const a = s as Shower | null;\n  const b = g as (() => number) | undefined;\n  return 0;\n}\n";
     assert_eq!(casts(source).len(), 2);
-    // A host-backed interface of methods is tested by its carriers.
-    let source = "function f(u: unknown): number {\n  const m = u as Map<string, number>;\n  const r = u as RegExp;\n  return m.size + r.source.length;\n}\n";
-    assert_eq!(casts(source).len(), 2);
+    // A built-in class is tested as a class (since SUB-489 and
+    // SUB-2580..2582, INT-123): `Map` by its entries, the others by their
+    // class, as a script class is, so a cast to one lowers (`TextEncoder`
+    // and `TextDecoder` were tested as any object before).
+    let source = "function f(u: unknown): number {\n  const m = u as Map<string, number>;\n  const r = u as RegExp;\n  const e = u as TextEncoder;\n  const d = u as TextDecoder | null;\n  return m.size + r.source.length;\n}\n";
+    assert_eq!(casts(source).len(), 4);
 }
 
 #[test]
 fn a_host_value_satisfies_an_interface_of_its_members_at_run_time() {
-    // I-110: a `RegExp` the program makes is a value of an interface of
-    // its fields (TypeScript's assignability of the prelude's `RegExp` to
-    // the instance), so the interface's test names its carrier; with no
-    // `RegExp` in the program, none.
+    // I-110: a match array the program makes is a value of an interface
+    // of its members (TypeScript's assignability of the prelude's
+    // interface to the instance), so the interface's test names its
+    // carrier; with no match array in the program, none. (A `RegExp` is
+    // a class since SUB-2580, INT-123: the back end's test of an
+    // interface reads its fields as an object's, and no carrier names it,
+    // as upstream's front end names none.)
     let carriers = |source: &str, name: &str| -> Vec<InterfaceCarrier> {
         let typed_ast = lowered(source);
         let found = typed_ast.runtime_type_tests.iter().find_map(|(key, test)| {
@@ -515,28 +521,31 @@ fn a_host_value_satisfies_an_interface_of_its_members_at_run_time() {
             other => panic!("{other:#?}"),
         }
     };
-    let with = carriers(
+    let pattern = carriers(
         "interface Pattern { source: string; flags: string }\nfunction f(u: unknown): string {\n  const r = /a/;\n  return (u as Pattern).source + r.source;\n}\n",
         "Pattern",
     );
-    assert!(with.contains(&InterfaceCarrier::RegExp), "{with:?}");
+    assert!(!pattern.contains(&InterfaceCarrier::RegExp), "{pattern:?}");
     let without = carriers(
-        "interface Pattern { source: string; flags: string }\nfunction f(u: unknown): string {\n  return (u as Pattern).source;\n}\n",
-        "Pattern",
+        "interface Hit { index: number; input: string }\nfunction f(u: unknown): number {\n  return (u as Hit).index;\n}\n",
+        "Hit",
     );
-    assert!(!without.contains(&InterfaceCarrier::RegExp), "{without:?}");
+    assert!(
+        !without.contains(&InterfaceCarrier::RegExpMatch),
+        "{without:?}"
+    );
     // A member the host's interface lacks rules it out.
     let named = carriers(
-        "interface Named { source: string; name: string }\nfunction f(u: unknown): string {\n  const r = /a/;\n  return (u as Named).name + r.source;\n}\n",
+        "interface Named { index: number; name: string }\nfunction f(u: unknown): number {\n  const m = /b/.exec(\"abc\");\n  return (u as Named).index + (m === null ? 0 : 1);\n}\n",
         "Named",
     );
-    assert!(!named.contains(&InterfaceCarrier::RegExp), "{named:?}");
+    assert!(!named.contains(&InterfaceCarrier::RegExpMatch), "{named:?}");
     // Every name, a member type the relation does not take: none (round 2).
     let bad = carriers(
-        "interface Bad { source: number; flags: string }\nfunction f(u: unknown): number {\n  const r = /a/;\n  return (u as Bad).source + r.source.length;\n}\n",
+        "interface Bad { index: string; input: string }\nfunction f(u: unknown): number {\n  const m = /b/.exec(\"abc\");\n  return (u as Bad).index.length + (m === null ? 0 : 1);\n}\n",
         "Bad",
     );
-    assert!(!bad.contains(&InterfaceCarrier::RegExp), "{bad:?}");
+    assert!(!bad.contains(&InterfaceCarrier::RegExpMatch), "{bad:?}");
     // A member of a host's base (a match array's `Array`'s `length`): its
     // carrier named (round 2).
     let indexed = carriers(
@@ -755,19 +764,20 @@ fn many_casts_lower_in_linear_time() {
     // host interface the program lowered a type of (I-110), once per
     // interface; each cast's target is walked once for what the back end
     // cannot test and for an instance of a type parameter.
-    let mut source =
-        String::from("function f(u: unknown): string {\n  const r = /a/;\n  let s = r.source;\n");
+    let mut source = String::from(
+        "function f(u: unknown): string {\n  const m = /b/.exec(\"abc\");\n  let s = m === null ? \"\" : m.input;\n",
+    );
     for index in 0..1_500 {
         let _ = writeln!(
             source,
-            "  s += (u as I{index}).source + (u as {{ k: number; v: string[] }}).v.length + (u as number | string);"
+            "  s += (u as I{index}).input + (u as {{ k: number; v: string[] }}).v.length + (u as number | string);"
         );
     }
     source.push_str("  return s;\n}\n");
     for index in 0..1_500 {
         let _ = writeln!(
             source,
-            "interface I{index} {{ source: string; k{index}?: number }}"
+            "interface I{index} {{ index: number; input: string; k{index}?: number }}"
         );
     }
     let started = std::time::Instant::now();
@@ -778,11 +788,12 @@ fn many_casts_lower_in_linear_time() {
         .runtime_type_tests
         .values()
         .filter(|test| {
-            matches!(test, FieldNarrowingTest::Interface(test) if test.non_shape_carriers.contains(&InterfaceCarrier::RegExp))
+            matches!(test, FieldNarrowingTest::Interface(test) if test.non_shape_carriers.contains(&InterfaceCarrier::RegExpMatch))
         })
         .count();
-    // (And the test of `RegExp` itself.)
-    assert_eq!(tests, 1_501);
+    // (A match array's, since a `RegExp` is a class: INT-123; and the
+    // tests of the match array's own two interfaces.)
+    assert_eq!(tests, 1_502);
     // A target as large as a type may be, walked once.
     let mut fields = String::new();
     for index in 0..4_000 {

@@ -116,7 +116,7 @@ fn a_testing_question_dot_holds_its_value_and_tests_it() {
         TypedExprKind::Undefined
     ));
     // The rest reads the held value viewed as present.
-    let TypedExprKind::FieldAccess { receiver, name } = &expr(&typed_ast, else_).kind else {
+    let TypedExprKind::FieldAccess { receiver, name, .. } = &expr(&typed_ast, else_).kind else {
         panic!("{:?}", expr(&typed_ast, else_));
     };
     assert_eq!(name.name, "p");

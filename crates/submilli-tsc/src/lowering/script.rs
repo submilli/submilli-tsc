@@ -115,6 +115,8 @@ enum Kept {
         Option<Vec<submilli_front_end::typed_ast::TypedArrayElement>>,
     ),
     AuthoredParameterType((u32, u32, u32), Option<Type>),
+    /// A call noted in `rest_packed_calls`, and whether it was before.
+    RestPackedCall((u32, u32, u32), bool),
     PostfixOperandType((u32, u32, u32), Option<Type>),
     /// A closure's entries in the side tables keyed by its expression
     /// (`closures`): its receiver, its own name, the nested function it
@@ -2365,6 +2367,11 @@ impl Lowerer<'_, '_> {
                         None => table.remove(&key),
                     };
                 }
+                Kept::RestPackedCall(key, before) => {
+                    if !before {
+                        self.typed_ast.rest_packed_calls.remove(&key);
+                    }
+                }
                 Kept::AuthoredParameterType(key, before) => {
                     let table = &mut self.typed_ast.authored_parameter_types;
                     match before {
@@ -2455,6 +2462,13 @@ impl Lowerer<'_, '_> {
             .insert(source, std::collections::BTreeMap::new());
         self.typed_ast.spread_omitted_fields.insert(source, omitted);
         self.kept.push(Kept::ObjectRestSource(source));
+    }
+
+    /// Notes that the call at `span` packs its rest arguments.
+    pub(super) fn keep_rest_packed_call(&mut self, span: Span) {
+        let key = (span.file.0, span.start, span.end);
+        let before = !self.typed_ast.rest_packed_calls.insert(key);
+        self.kept.push(Kept::RestPackedCall(key, before));
     }
 
     /// The written arguments of the call at `span`, kept by its span.

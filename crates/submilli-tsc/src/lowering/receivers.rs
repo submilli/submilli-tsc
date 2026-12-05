@@ -1208,7 +1208,13 @@ impl<'l> Lowerer<'l, '_> {
         let Some(Ok(instance)) = self.this_of_class(this) else {
             return Err(self.refuse_unreached(this));
         };
-        let viewed = self.lower_type_at(part, this)?;
+        // (The class's instance under an alias's labels, `type Q =
+        // Set<number>`: the view is the instance itself, as the validator's
+        // `views_unreached_this` reads it.)
+        let viewed = match self.lower_type_at(part, this)? {
+            labelled if matches!(labelled.peel(), Type::ClassRef { .. }) => labelled.peel().clone(),
+            other => other,
+        };
         let path = submilli_front_end::narrowing::ReferencePath::root(
             submilli_front_end::narrowing::BindingId::This,
         );
@@ -2084,14 +2090,18 @@ impl<'l> Lowerer<'l, '_> {
                 continue;
             };
             unrelated |= !self.entry_extends(entry, own) && !self.entry_extends(own, entry);
-            parts.push(match self.constraint_view(member) {
+            // (A read-only view of a built-in class, `ReadonlySet<number>`,
+            // is viewed as the class's instance it views, as the dispatch
+            // by class views it, `instance_of_view`.)
+            let viewed = self.instance_of_view(member, entry).unwrap_or(member);
+            parts.push(match self.constraint_view(viewed) {
                 Some(view) => UnreachedPart {
                     checker: view,
                     original: member,
                     at_constraints: true,
                 },
                 None => UnreachedPart {
-                    checker: member,
+                    checker: viewed,
                     original: member,
                     at_constraints: false,
                 },
@@ -2109,6 +2119,13 @@ impl<'l> Lowerer<'l, '_> {
     /// `instance_at_constraints` views a generic subclass). `None` where
     /// the part is viewed as it is.
     fn constraint_view(&mut self, part: crate::prelude::TypeId) -> Option<crate::prelude::TypeId> {
+        // (Only a reference has type arguments: a class of no type
+        // parameters, `RegExp`'s interface beside its value, D-703, is
+        // viewed as it is.)
+        let object_flags = self.checker.ty(part).object_flags;
+        if !object_flags.intersects(crate::prelude::ObjectFlags::REFERENCE) {
+            return None;
+        }
         let target = self.checker.get_target_type(part);
         let parameters = self
             .checker
@@ -2116,6 +2133,9 @@ impl<'l> Lowerer<'l, '_> {
             .data
             .as_interface_type()
             .map(|interface| interface.type_parameters().to_vec())?;
+        if parameters.is_empty() {
+            return None;
+        }
         let arguments = self.checker.type_arguments_of(part).to_vec();
         let any = arguments.iter().take(parameters.len()).any(|argument| {
             self.checker

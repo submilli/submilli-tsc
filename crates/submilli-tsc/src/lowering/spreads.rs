@@ -958,6 +958,7 @@ impl<'l> Lowerer<'l, '_> {
         self.push_spliced(
             node,
             TypedExprKind::MethodCall {
+                private_name: None,
                 receiver: collected,
                 iface,
                 member: Member::Named(Ident {

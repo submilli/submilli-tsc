@@ -77,7 +77,7 @@ fn render(typed_ast: &TypedAst, id: ExprId) -> String {
         TypedExprKind::LocalRef { ident, .. } => ident.name.clone(),
         TypedExprKind::GlobalRef { name, .. } => name.name.clone(),
         TypedExprKind::String(value) => format!("{value:?}"),
-        TypedExprKind::FieldAccess { receiver, name } => {
+        TypedExprKind::FieldAccess { receiver, name, .. } => {
             format!("{}.{}", child(*receiver), name.name)
         }
         TypedExprKind::Call { .. } => "call".to_string(),

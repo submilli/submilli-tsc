@@ -185,6 +185,8 @@ fn type_symbol(name: &str, kind: TypeKind) -> (String, TypeSymbol) {
 
 fn method(params: Vec<Param>, ret: Type) -> MethodSig {
     MethodSig {
+        abstract_member: false,
+        private_name: false,
         overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
@@ -257,6 +259,7 @@ fn class_ref(name: &str, args: Vec<Type>) -> Type {
 
 fn class_field(ty: Type) -> FieldSig {
     FieldSig {
+        private_name: false,
         ty,
         visibility: Visibility::Public,
         readonly: false,
@@ -873,32 +876,18 @@ fn an_interface_with_type_arguments_has_its_members_at_them() {
     assert!(test.shape_allowed);
     assert_eq!((test.nullable, test.undefined), (false, false));
     // A prelude's generic interface, with its members' types at the
-    // arguments, and the tests of the types they hold.
-    let typed_ast = lowered("function f(m: Map<string, number>): void {\n  m;\n}\n");
-    let map = prelude_interface("Map", vec![Type::String, Type::Number]);
-    let test = interface_test(&typed_ast, &map);
-    assert_eq!(
-        test.members["get"].ty,
-        function(
-            vec![Type::String],
-            Type::Union(vec![Type::Number, Type::Undefined])
-        )
+    // arguments, and the tests of the types they hold (`Iterator`: `Map`
+    // is a class since SUB-489, INT-123).
+    let typed_ast = lowered("function f(m: Iterator<[string, number]>): void {\n  m;\n}\n");
+    let entries_args = || vec![Type::Tuple(vec![Type::String, Type::Number].into())];
+    let entries = prelude_interface("Iterator", entries_args());
+    let test = interface_test(&typed_ast, &entries);
+    assert!(test.methods.contains("next"), "{test:#?}");
+    assert!(
+        matches!(&test.members["next"].ty, Type::Function { ret, .. }
+            if matches!(ret.as_ref(), Type::Alias { args, .. } if args == &entries_args())),
+        "{test:#?}"
     );
-    assert_eq!(
-        test.members["set"].ty,
-        function(vec![Type::String, Type::Number], map.clone())
-    );
-    // A generic method has no function type, and is among the methods.
-    assert!(!test.members.contains_key("forEach") || test.methods.contains("forEach"));
-    assert!(test.methods.contains("get"));
-    let entries = prelude_interface(
-        "Iterator",
-        vec![Type::Tuple(vec![Type::String, Type::Number].into())],
-    );
-    assert!(matches!(
-        typed_ast.runtime_type_tests.get(&entries),
-        Some(FieldNarrowingTest::Interface(_))
-    ));
     // A union of an interface and `null` or `undefined` is the
     // interface's test, which says so.
     let typed_ast = with_kit(
@@ -1069,19 +1058,50 @@ fn a_prelude_collection_carries_its_own_interface_at_its_arguments() {
             .non_shape_carriers
             .clone()
     };
-    assert_eq!(
-        carriers("Map<string, number>"),
-        BTreeSet::from([Carrier::Map(Type::String, Type::Number)])
-    );
-    assert_eq!(
-        carriers("Set<string>"),
-        BTreeSet::from([Carrier::Set(Type::String)])
-    );
-    // The pair is the instance's own, whatever is assignable to it.
-    assert_eq!(
-        carriers("Map<string, unknown>"),
-        BTreeSet::from([Carrier::Map(Type::String, Type::Unknown)])
-    );
+    // `Map`, `Set` and `RegExp` are classes since SUB-489 and SUB-2580
+    // (INT-123): a class's test, the class's shape (upstream's front end
+    // writes the same; the back end tests a `Map` and a `Set` by their
+    // entries), named through a read-only view too.
+    let class_test = |annotation: &str| {
+        let typed_ast = lowered(&format!("function f(x: {annotation}): void {{\n  x;\n}}\n"));
+        let ty = typed_ast.functions[0].params[0].ty.clone();
+        let mut collection = &ty;
+        while let Type::Alias { ty: inner, .. } | Type::Readonly(inner) = collection {
+            collection = inner;
+        }
+        let collection = collection.clone();
+        (
+            collection.clone(),
+            typed_ast.runtime_type_tests.get(&collection).cloned(),
+        )
+    };
+    for (annotation, name, args) in [
+        (
+            "Map<string, number>",
+            "Map",
+            vec![Type::String, Type::Number],
+        ),
+        ("Set<string>", "Set", vec![Type::String]),
+        ("RegExp", "RegExp", Vec::new()),
+        ("ReadonlySet<string>", "Set", vec![Type::String]),
+        (
+            "ReadonlyMap<string, number>",
+            "Map",
+            vec![Type::String, Type::Number],
+        ),
+    ] {
+        let class = Type::ClassRef {
+            mangled: mangle::prelude(name),
+            package: Package::prelude(),
+            name: name.to_string(),
+            args,
+        };
+        assert_eq!(
+            class_test(annotation),
+            (class.clone(), Some(shape(&class))),
+            "{annotation}"
+        );
+    }
     // The runtime's `Iterable` is what has `iterator()`: a string and a
     // set of the element type, and a map of the pair.
     assert_eq!(
@@ -1103,31 +1123,34 @@ fn a_prelude_collection_carries_its_own_interface_at_its_arguments() {
         carriers("Iterable<string | number>"),
         BTreeSet::from([Carrier::String, Carrier::Uint8Array, Carrier::Set(either)])
     );
-    // The collection of a read-only view is the collection: named only
-    // through the view, its test has the collection's carriers.
-    let viewed = |annotation: &str, collection: Type| {
-        let typed_ast = lowered(&format!("function f(x: {annotation}): void {{\n  x;\n}}\n"));
-        interface_test(&typed_ast, &collection)
-            .non_shape_carriers
-            .clone()
-    };
-    assert_eq!(
-        viewed(
-            "ReadonlySet<string>",
-            prelude_interface("Set", vec![Type::String])
-        ),
-        BTreeSet::from([Carrier::Set(Type::String)])
-    );
-    assert_eq!(
-        viewed(
-            "ReadonlyMap<string, number>",
-            prelude_interface("Map", vec![Type::String, Type::Number])
-        ),
-        BTreeSet::from([Carrier::Map(Type::String, Type::Number)])
-    );
-    // A host interface is carried by the host's own value.
-    assert_eq!(carriers("RegExp"), BTreeSet::from([Carrier::RegExp]));
+    // An interface of the vtable is carried by no host value.
     assert_eq!(carriers("Console"), BTreeSet::new());
+    // A class's members by name are its fields and methods but its
+    // internal slot, which TypeScript does not see (SUB-2592): a `Map` and
+    // a `Set` carry an interface of `size`, and no interface that names
+    // `[[MapData]]` too (TypeScript lets no `Map` in).
+    let source = |members: &str| {
+        format!("interface Sized {{\n  {members}\n}}\nfunction f(x: Sized): void {{\n  x;\n}}\n")
+    };
+    let typed_ast = lowered(&source("size: number;"));
+    let sized = interface_test(&typed_ast, &typed_ast.functions[0].params[0].ty)
+        .non_shape_carriers
+        .clone();
+    assert!(
+        sized.contains(&Carrier::MapAny) && sized.contains(&Carrier::SetAny),
+        "{sized:?}"
+    );
+    let typed_ast = lowered(&source("size: number;\n  \"[[MapData]]\": unknown;"));
+    let slotted = interface_test(&typed_ast, &typed_ast.functions[0].params[0].ty)
+        .non_shape_carriers
+        .clone();
+    assert!(
+        slotted.iter().all(|carrier| !matches!(
+            carrier,
+            Carrier::Map(..) | Carrier::Set(..) | Carrier::MapAny | Carrier::SetAny
+        )),
+        "{slotted:?}"
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -1172,6 +1195,31 @@ fn a_class_has_its_fields_in_the_class_tables() {
     assert_eq!(
         typed_ast.runtime_type_tests.get(&fields),
         Some(&shape(&fields))
+    );
+    // A class whose objects the host makes (SUB-489, SUB-2580): neither
+    // its internal slot (`[[MapData]]`, `[[RegExpMatcher]]`, SUB-2592) nor
+    // an accessor (`size`, `source`) is a field of its table.
+    let typed_ast =
+        lowered("function f(m: Map<string, number>, r: RegExp): void {\n  m;\n  r;\n}\n");
+    let class_fields = |name: &str| {
+        typed_ast
+            .runtime_class_fields
+            .iter()
+            .find_map(|(class, fields)| match (class, fields) {
+                (Type::ClassRef { name: of, .. }, Type::Object { fields, .. }) if of == name => {
+                    Some(fields.keys().cloned().collect::<Vec<_>>())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{name}: {:#?}", typed_ast.runtime_class_fields))
+    };
+    assert_eq!(class_fields("Map"), Vec::<String>::new());
+    let regexp = class_fields("RegExp");
+    assert!(
+        regexp
+            .iter()
+            .all(|name| !name.starts_with("[[") && name != "source"),
+        "{regexp:?}"
     );
     // A generic class that extends another at an array of its type
     // parameter: each generic class of the chain with its type
@@ -2199,6 +2247,65 @@ fn own_property_calls(typed_ast: &TypedAst) -> usize {
             )
         })
         .count()
+}
+
+#[test]
+fn a_private_name_of_a_packages_class_is_no_field_of_its_class_table() {
+    // A field of a private name (`#x`, SUB-2503) is no property a value of
+    // the class has by name: `record_class_fields` leaves it out of the
+    // class's table, so a test of the class reads no field `#x`; its
+    // public field stays.
+    let mut declaration = PackageDeclaration::with_package(KIT);
+    let (name, mut symbol) = class("Sealed", Vec::new(), vec![("a", Type::Number)], None);
+    if let TypeKind::Class { fields, .. } = &mut symbol.kind {
+        fields.insert(
+            "#x".to_string(),
+            FieldSig {
+                private_name: true,
+                ..class_field(Type::Number)
+            },
+        );
+    }
+    declaration.types.extend([(name, symbol)]);
+    let source = format!(
+        "{IMPORT}export function f(u: unknown): number {{\n  return (u as kit.Sealed).a;\n}}\n"
+    );
+    let typed_ast = lowered_with(&source, &[declaration]);
+    let fields = typed_ast
+        .runtime_class_fields
+        .iter()
+        .find_map(|(class, fields)| match (class, fields) {
+            (Type::ClassRef { name, .. }, Type::Object { fields, .. }) if name == "Sealed" => {
+                Some(fields.keys().cloned().collect::<Vec<_>>())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{:#?}", typed_ast.runtime_class_fields));
+    assert_eq!(fields, ["a"]);
+}
+
+#[test]
+fn a_packages_class_method_only_tested_is_refused_as_a_scripts_is() {
+    // `is_tested_builtin_method` (D-706) gives a built-in class's method
+    // read where it is only tested its unbound throwing function; a
+    // caller's package's class is no built-in, and its method read so is
+    // the refusal of a class's method value (D-433), as a script's is.
+    for read in ["typeof u.m", "typeof u[\"m\"]"] {
+        let source =
+            format!("{IMPORT}export function f(u: kit.Tooled): string {{\n  return {read};\n}}\n");
+        let (_, diagnostics) = inferred_with(&source, &[two_methods_class()]);
+        assert!(
+            diagnostics.iter().any(|diagnostic| diagnostic
+                .message
+                .contains("the method `m` of the class `Tooled` read as a value")),
+            "{source}\n{diagnostics:#?}"
+        );
+    }
+    // A built-in class's, read so, lowers (the guard's other edge).
+    lowered_with(
+        "export function f(u: Map<string, number>): string {\n  return typeof u.get;\n}\n",
+        &[],
+    );
 }
 
 #[test]

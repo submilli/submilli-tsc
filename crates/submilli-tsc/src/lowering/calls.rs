@@ -1620,6 +1620,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         if !boxed_result && !boxes && type_args.is_empty() {
             return Ok(TypedExprKind::MethodCall {
+                private_name: None,
                 receiver,
                 iface,
                 member,
@@ -1636,6 +1637,7 @@ impl<'l> Lowerer<'l, '_> {
         // declared type, which is the call's (`declared_call_type`).
         let return_cast = if boxed_result { Some(ty) } else { None };
         Ok(TypedExprKind::GenericMethodCall {
+            private_name: None,
             receiver,
             iface,
             member,
@@ -2293,7 +2295,29 @@ impl<'l> Lowerer<'l, '_> {
     /// held. A call with a spread argument is bound by its positions at
     /// run time (`spreads`). A tagged template's arguments are its template
     /// object and its substitutions (`templates`), none of them a spread.
+    ///
+    /// A call of a callee with a rest parameter is noted in the tree's
+    /// `rest_packed_calls`, as upstream's `pack_rest_tail` notes every call
+    /// it packs: its rest slot holds the packed array, which the back end
+    /// passes to a closure of a rest parameter as that parameter's array
+    /// (a method of an interface found by its name on the object, the
+    /// prelude's `console.log` since SUB-2582, D-704).
     fn bind_packing(
+        &mut self,
+        node: Node,
+        callee: &Callee<'_>,
+        held: Option<&[super::dispatch::Temporary]>,
+    ) -> Step<Vec<ExprId>> {
+        let bound = self.bind_packing_of(node, callee, held)?;
+        if callee.packing.has_rest() {
+            let span = self.span(node)?;
+            self.keep_rest_packed_call(span);
+        }
+        Ok(bound)
+    }
+
+    /// [`Self::bind_packing`]'s arguments.
+    fn bind_packing_of(
         &mut self,
         node: Node,
         callee: &Callee<'_>,

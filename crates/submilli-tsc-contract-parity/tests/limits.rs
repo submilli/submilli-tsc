@@ -3653,6 +3653,8 @@ fn wide(parameters: usize) -> contract::PackageDeclaration {
             },
         };
     let run = contract::MethodSig {
+        abstract_member: false,
+        private_name: false,
         overloads: Vec::new(),
         optional: false,
         generics: contract::GenericParameters::default(),
@@ -4034,6 +4036,7 @@ fn chain_of_classes(classes: usize) -> contract::PackageDeclaration {
                     fields: [(
                         format!("f{index}"),
                         contract::FieldSig {
+                            private_name: false,
                             ty: contract::Type::Number,
                             visibility: contract::Visibility::Public,
                             readonly: false,

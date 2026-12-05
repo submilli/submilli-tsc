@@ -153,7 +153,10 @@ const NAMED: &[(&str, &[&str])] = &[
     // members of `undefined`; `isG`, `"greet" in this`), whose false
     // branches no read narrows; and INT-084's (D-502): `isG` of the union
     // members script, true for every instance, whose member of `undefined`
-    // its `?.` reads, and whose false branch no read narrows.)
+    // its `?.` reads, and whose false branch no read narrows; and INT-123's
+    // `isR` and `isE` of the built-in classes' narrowed `this` script
+    // (`!(x instanceof C)`, which tells the truth for each instance it is
+    // given), whose false branches no read narrows.)
     (
         "guard-false-branch",
         &[
@@ -179,6 +182,7 @@ const NAMED: &[(&str, &[&str])] = &[
             "786_narrowed_this_delete_prototype_members.ts",
             "787_this_narrowed_to_parts_patterns.ts",
             "803_unreached_this_forms_left.ts",
+            "882_this_and_keyed_writes_of_built_in_classes.ts",
         ],
     ),
     // (Its read after `delete o["a"]` is converted by `String(…)`, which
@@ -991,6 +995,8 @@ fn another_callee_of_the_global_scope_with_a_second_type_argument_is_no_flat() {
                 methods: [(
                     "pair".to_string(),
                     up::MethodSig {
+                        abstract_member: false,
+                        private_name: false,
                         overloads: Vec::new(),
                         optional: false,
                         generics: two(),
@@ -1031,6 +1037,8 @@ fn a_function_of_the_script_held_at_a_packages_predicate_is_a_site() {
     // failure`, each; review round 2).
     const CHECKS: &str = "@acme/checks";
     let method = |ret: up::Type, asserted_type: up::Type, kind: up::PredicateKind| up::MethodSig {
+        abstract_member: false,
+        private_name: false,
         overloads: Vec::new(),
         optional: false,
         generics: up::GenericParameters::default(),

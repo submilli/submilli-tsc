@@ -1278,7 +1278,12 @@ fixes an entry removes it in the same change. IDs are never reused.
   parameter, still fails with `TypeError: Member is not callable`
   (SUB-2114), and the file writer at `Closer` now throws `TypeError:
   Cannot read property 'close' of this value by name` where it stopped
-  with `cast failure` (SUB-664): three cases in the ledger.
+  with `cast failure` (SUB-664): three cases in the ledger. Since
+  `4df3e80e` (INT-123's re-pin, D-702; SUB-2582, #504: `Console` is an
+  interface of the vtable and `console` an object whose `log` is a
+  closure) `console` at `Logger`, directly and through a bound and a
+  parameter, runs as JavaScript: the two cases left the ledger, the
+  writer at `Closer` (SUB-664) is the one left.
 - A primitive is the same case (INT-005, 2026-11-12, D-200): `const s:
   types.Sized = "abc"; return s.length;` for a caller's `interface Sized {
   length: number }`, `n.at(1)` for `interface Named { at(index: number):
@@ -6020,6 +6025,10 @@ INT-030.
   `629_console_spread.ts`, in the ledger. (STC0038's repair says a spread
   of a namespace copies nothing only of `Math`, `JSON` and `Temporal`,
   whose members are not enumerable.)
+- Fixed upstream at `4df3e80e` (INT-123's re-pin, D-702): SUB-2582
+  (#504) makes `console` an object whose `log` is a closure, so the
+  spread copies it; `629_console_spread.ts` runs as JavaScript and left
+  the ledger.
 
 ## I-351 — Writes through long chains of `const` aliases check in quadratic time
 
@@ -9461,6 +9470,13 @@ said:
   be the pin's own).
 - Fix: the lowering's half linear in the pattern's width; the checker's
   half only if the pin is linear there.
+- Memory too (INT-123, 2026-12-05, under its watchdog): the test
+  `docs_of_many_declarations_lower_in_linear_time` (`lowering_docs.rs`,
+  a pattern of 4,000 empty patterns and 4,000 names) peaks at 12.6 GB
+  RSS at the review base `8d43902fe` and at INT-123's candidate alike
+  (3.2 GB at a width of 2,000): the memory grows with the square of the
+  width as the time does. Not INT-123's (unchanged by it); a reason to
+  run the suite at few threads until the fix.
 - Owner: HRD-002 (the lowering's work, D-204).
 
 ## I-556 — An abstract method's default is refused beside the pin's TS2371
@@ -10052,6 +10068,36 @@ said:
   issue, a `runtime` row and a ledger entry where the tree is valid).
 - Owner: INT-123 (the next re-pin, which re-runs the parity crate and
   the host packages' calls).
+- Decided by INT-123 at `4df3e80e` (D-708): **upstream's defect**, and
+  no `try` is needed. Any field read off the call itself fails so
+  (`return ask(…).answer;`, a `const s: string = ask(…).answer`, an
+  argument `console.log(ask(…).answer)`, in `f()` called from a `try`);
+  bound to a local first it runs. `ask`'s declaration types its result
+  by a bare reference to the alias `Answer` (`Type::AliasRef`, a union
+  of `ChoiceAnswer` and `TextAnswer`), and the call keeps the
+  declaration's form as its type (D-200, round 4): the back end keeps
+  such a value as a reference of no shape. Writing the checker's form
+  instead (`Type::Alias` with its body, upstream's own front end's)
+  makes this program run but breaks `kit.aka` of an alias of `string`
+  (`tests/callers.rs`, `a_declaration_by_an_alias_reference_compiles_and_loads`:
+  "expected (ref null $type), found (ref $type)"), so the tree is right
+  and the back end's `FieldAccess` of a receiver so typed is wrong: the
+  field read of SUB-2273's class (fixed at `b13b1727` for a method call
+  and an operator, not for a field).
+- Proposed fix (a runtime change): codegen's `FieldAccess` casts a
+  receiver of a bare alias reference's representation to the alias's
+  body (as SUB-2273 did for a method's receiver and an operand).
+- Upstream issue: to file (this session has no Linear access), the
+  Submilli team's `interpreter` project. Records: row
+  `alias-reference-field` (§12); a tree-level test
+  (`crates/submilli-tsc/tests/lowering_calls_and_chains.rs`,
+  `a_field_of_a_host_calls_result_is_read_off_the_call`). The parity
+  script and its ledger entry wait for the issue's id (D-219):
+  `870_host_call_field_read.ts` with `// result: c` and the program
+  above (`try { return ask({ text: "q?", answer: "text" }).answer; }
+  catch (e) { return "c"; }`), entry `870_host_call_field_read.ts
+  SUB-<n> load type mismatch: expected (ref $type), found (ref null
+  $type)`.
 
 ## I-583 — An element of a union of a type parameter's value and a tuple fails internally
 
@@ -10204,3 +10250,349 @@ said:
   it too (the base refused that program for its variadic type).
 - Owner: INT-126 (a spread into a rest of a type parameter's type: pack a
   union of tuples' spread as the rest's array, or refuse it).
+
+## I-592 — Two `Temporal` objects of one value are `===`
+
+- Program (found by INT-123's behavior review, round 1, 2026-12-05):
+  `const a = Temporal.PlainDate.from("2020-01-01"); const b =
+  Temporal.PlainDate.from("2020-01-01"); const c =
+  Temporal.Duration.from({ hours: 1 }); const d =
+  Temporal.Duration.from({ hours: 1 }); const u: unknown = a;` and
+  `"" + (a === b) + (c === d) + (a !== b) + (u === b)`.
+- JavaScript: `falsefalsetruefalse` (`===` of two objects is their
+  identity; `equals` compares the values).
+- Ours: `truetruefalsetrue`. The tree is TypeScript's meaning: the
+  contract's `Eq` of the two values (`BinOp::Eq`, as of two instances of
+  a script's class); the pinned back end compares a `Temporal` object by
+  its value.
+- Proposed fix (a runtime change): codegen's `Eq` and `NotEq` of two
+  host-backed `Temporal` values compare the references (as of a class's
+  instance), and `equals` stays the comparison by value.
+- Upstream issue: to file (this session has no Linear access), the
+  Submilli team's `interpreter` project. Records: row
+  `temporal-identity` (§12); a tree-level test
+  (`crates/submilli-tsc/tests/lowering_global_scope.rs`,
+  `an_identity_test_of_two_temporal_values_is_the_contracts_equality_of_the_objects`).
+  The parity script and its ledger entry wait for the issue's id
+  (D-219): `872_temporal_identity.ts` with `// result:
+  falsefalsetruefalse` and the program above, entry
+  `872_temporal_identity.ts SUB-<n> result truetruefalsetrue`.
+- Found by probing the library beyond what INT-123 lowers (D-195): no
+  sweep of the library.
+
+## I-593 — `x instanceof Object` is TS2359
+
+- Program (found by INT-123's behavior review, round 1, 2026-12-05; the
+  base at `8d43902f` has it): `function f(x: unknown): boolean { return
+  x instanceof Object; }`.
+- TypeScript (with its `lib.es5.d.ts`): accepted, as `ObjectConstructor`
+  has `new (value?: any): Object`. JavaScript: `true` of an object.
+- Ours (`submilli` mode): TS2359 "The right-hand side of an 'instanceof'
+  expression must be either of type 'any', a class, or a type that is
+  assignable to the 'Function' interface type": the prelude's
+  `ObjectConstructor` declares no construct signature.
+- Owner: INT-071 (`instanceof` of the objects of the global scope): the
+  test of `Object` is the test that the value is an object, which the
+  contract needs a form of (a `Proposed` row there) or the prelude a
+  construct signature of `Object` for (an upstream change).
+
+## I-594 — A static field of a caller's package class read fails internally
+
+- Program (found by INT-123's rust review, round 1, 2026-12-05; the base
+  at `8d43902f` has it): `import { Foo } from "pkg"; export function
+  main(): number { return Foo.sf; }`, where the caller's package `pkg`
+  declares the class `Foo` with `static_fields: { sf: number }`.
+- TypeScript: accepted. JavaScript: the field's value.
+- Ours: an internal failure ("lowering: the typed AST is invalid: a
+  global reference names no global of the tree or of the global scope"),
+  which publishes nothing: the read is the global of the static member
+  (`mangle::static_member`), which the validator finds neither among the
+  tree's globals nor in `externals.values`. A static method's call
+  (`Foo.s()`) lowers. None of the runtime's own declarations has a
+  static field, so no host package reaches it.
+- Owner: INT-098 (the audit of the full lowering, which closes its
+  internal failures): the read is the global the package's class
+  declares (the validator's externals take it), or a planned refusal
+  where the contract has no such global of a package.
+
+## I-595 — An interface extending `ReadonlyMap` is rejected by the back end's codegen
+
+- Program (found by INT-123's rust review, round 2, 2026-12-05; the base
+  ran it): `interface RM extends ReadonlyMap<string, number> { extra?:
+  number } function f(m: RM): number { return m.size + (m.extra ?? 0) +
+  (m.get("a") ?? 0) - 1; } function main(): number { const m = new
+  Map<string, number>(); m.set("a", 2); return f(m); }`.
+- JavaScript: `2`.
+- Ours: the tree is published, and the back end's codegen rejects it
+  (`Limit { stage: Codegen, message: "type nesting exceeds the compiler
+  limit of 512 levels" }`). The interface's base is TypeScript's, the
+  prelude's alias `ReadonlyMap<K, V> = Readonly<Map<K, V>>` (written
+  `Alias { ty: Readonly(ClassRef Map) }` since SUB-489; at the base
+  `Readonly(InterfaceRef Map)`, which ran). `interface RM extends
+  Map<string, number>` runs.
+- Proposed fix (a runtime change): codegen resolves an interface base of
+  a read-only class reference under an alias as it does the class
+  reference itself (the loop over the alias's `Readonly` body ends).
+- Upstream issue: to file (this session has no Linear access), the
+  Submilli team's `interpreter` project. Records: row
+  `readonly-class-base` (§12); a tree-level test
+  (`crates/submilli-tsc/tests/lowering_global_scope.rs`,
+  `a_script_interface_extending_a_read_only_collection_extends_the_preludes_alias`).
+  The parity script and its ledger entry wait for the issue's id
+  (D-219): `874_interface_extending_a_read_only_class_view.ts` with `//
+  result: 2` and the program above, entry
+  `874_interface_extending_a_read_only_class_view.ts SUB-<n> compile
+  type nesting exceeds the compiler limit of 512 levels`.
+
+## I-596 — `JSON.stringify` of a `Set` throws
+
+- Program (found by INT-123's behavior review, round 2, 2026-12-05, by
+  probing the library beyond what the issue lowers, D-195; the back end
+  at `465e9495` has it too): `JSON.stringify(new Set([1]))` and
+  `JSON.stringify({ s: new Set([1]) })`.
+- JavaScript: `{}` and `{"s":{}}` (a set has no enumerable property of
+  its own).
+- Ours: the back end throws `TypeError: a `Set` has no JSON
+  representation — convert it first…` (upstream's `vtable.rs`). The tree
+  is the call of `JSON.stringify` with the value.
+- Proposed fix (a runtime change): write a `Set` as JavaScript does
+  (`{}`), or decide it with SUB-2271's question of `Map` and
+  `Uint8Array`.
+- Upstream issue: to file, the Submilli team's `interpreter` project
+  (or a comment on SUB-2271, which asks the same of `Map`). Records: row
+  `json-stringify-collections`. The parity script and its ledger entry
+  wait for the issue's id (D-219): `875_json_stringify_set.ts` with `//
+  result: {}{"s":{}}` and the program above, entry
+  `875_json_stringify_set.ts SUB-<n> run TypeError: a `Set` has no JSON
+  representation`. No sweep of the library (D-195).
+
+## I-597 — A write by a key of several names off a type parameter's value beside its bound's class is refused
+
+- Program (found while fixing INT-123's behavior fix check, 2026-12-05;
+  the base at `8d43902f` fails internally on it, "an element read of a
+  value no element is read of"): `class D { size = 1; g = 2; } function
+  w<T extends D>(m: T | D, k: "size" | "g"): number { m[k] = 7; return
+  m.size + m.g; }` with `w(new D(), "g")`.
+- TypeScript: accepted. JavaScript: `8`.
+- Ours: STC0025 "the element `m[k]` of a union of types" (`keyed`'s
+  `refuse_union_element`). The read by such a key lowers since INT-123
+  (`generic_only_through_class_bounds`, parity 877), and so do the write
+  off `D | E` and off a lone `T`; the write's route over the union's
+  groups takes no class-bounded type parameter yet.
+- Owner: INT-098 (the audit of the full lowering's refusals): the write
+  by the key's names dispatched by the class, as the read is.
+
+## I-598 — Generic forms over a class's instance beside it, and script interfaces extending a built-in class, are refused
+
+- Programs (found by INT-123's rust review, round 4, 2026-12-05; each
+  lowered at the base, where `Map`, `Set` and `RegExp` were interfaces,
+  and the script-class form of each was refused at the base too, so a
+  base defect the re-pin made reachable):
+  - a deferred conditional type beside the class: `type El<X> = X
+    extends Set<infer E> ? Set<E> : never; function a<X extends
+    Set<number>>(m: El<X> | Set<string>): number { return m.size; }` (and
+    over `Map`'s `has`, `RegExp`'s `lastIndex = 2`);
+  - `NoInfer<T> | Set<string>` and `(T & {}) | Set<string>` of a `T
+    extends Set<number>`, `m.size`;
+  - a spread of a bounded value: `function a<T extends Set<number>>(m:
+    T): object { return { ...m }; }` (and of `T | Set<string>`, `T |
+    RegExp`): "the spread of a value of type `T`";
+  - a script interface extending a built-in class: `interface M extends
+    Map<string, number> { tag: string }` destructured (`const { size, tag
+    } = m`), `M | Set<number>` read by `m.size` and `m["size"]`, an
+    `interface I extends RegExp` beside `RegExp` written, and `T extends
+    M` beside `Set<string>`;
+  - a pattern's computed key of several names off a type parameter's
+    value beside its bound's class (found by its fix check): `function
+    g<T extends Set<number>>(m: T | Set<string>, k: "size" | "has") {
+    const { [k]: v } = m; … }`: "a computed key of the type `"has" |
+    "size"` in a pattern of a value of the type `T | Set<string>`"
+    (the expression `m[k]` lowers, `generic_only_through_class_bounds`;
+    the pattern's route reads no union's groups through a bound);
+  - a spread of a generic intersection with a class (found by INT-123's
+    rust review, round 5): `function f<T>(m: T & Set<number>) { const o
+    = { ...m }; }`, "an object literal of type `T & Set<number>`" (the
+    base ran it, `object`);
+  - a member of an indexed access beside the class (found by INT-123's
+    rust review, round 6): `m.clear()` of `m: O["s"] | Set<string>`, `O
+    extends { s: Set<number> }`: "the member `m.clear` of a union of
+    types" (`m.size` lowers);
+  - a member of an intersection of a script class and a mapped type over
+    a built-in class (found by INT-123's rust review, round 10): `class C
+    { n = 1; } function f(x: C & Readonly<Set<number>>) { return
+    [x.size, x.has(1)]; }` (and `Readonly<Map<…>>`, `Readonly<RegExp>`,
+    `Partial<Set<number>>`, and a `const t = this` of a `this` narrowed
+    by `x is Readonly<Set<number>>`): "the member `x.size` of an
+    intersection with a class's instance" (the base lowered it; `C &
+    Readonly<D>` of a script class is refused at the base too).
+- TypeScript: accepted. JavaScript: each reads the value's member.
+- Ours: STC0025 ("the member `m.size` of a union of types", "the read of
+  `size` in a pattern", "the spread of a value of type `T`"). The type
+  parameter itself beside its bound's class lowers since INT-123
+  (`bound_instance`, D-709); a generic form over it is no type parameter,
+  whose view through its constraint the validator does not take yet (a
+  first try gave "a cast that is no view of a class's instance its test
+  proved"), and a script interface extending a class is no class's
+  instance to `class_of_symbol`.
+- Owner: INT-098 (the audit of the full lowering's refusals): the
+  constraint of a generic form, and an interface extending a class, read
+  as the class's instance by the dispatch and the validator alike.
+
+## I-599 — A type parameter of an unresolved bound beside a class is refused beside TS2304
+
+- Program (found by INT-123's rust review, round 4; the base has it):
+  `class D { size = 1; } function f<T extends Dd>(m: T | D): number {
+  return m.size; }`, `Dd` undeclared (and `Sett<number>`).
+- TypeScript: TS2304 "Cannot find name 'Dd'." alone.
+- Ours: TS2304 and STC0025 "the member `m.size` of a union of types":
+  the checker's error does not cover the read (INT-026's one root).
+- Owner: INT-116 (the forms beside an error): a bound of the error type
+  covers what reads through it.
+
+## I-600 — An element by a key of several names off a type parameter of an object-type bound beside a built-in class is refused
+
+- Program (found by INT-123's behavior fix check, 2026-12-05): `function
+  g<T extends { size: number; has: number }>(m: T | Set<string>, k:
+  "size" | "has"): string { return typeof m[k]; }` with `g(new
+  Set<string>(), "size") + g({ size: 1, has: 2 }, "has")`.
+- TypeScript: accepted. JavaScript: `numbernumber`.
+- Ours: STC0025 "the element `m[k]` of a union of types"
+  (`keyed`'s `lower_generic_receiver`, a planned refusal since INT-123).
+  The base at `8d43902f` lowered a tree its back end failed on
+  ("TypeError: type mismatch: expected unknown[], got object"), and
+  the candidate before the planned refusal failed internally; the same
+  read with `T extends Set<number>` lowers (parity 877).
+- The write by such a key off a script class beside a type parameter of
+  an object-type bound (`m[k] = 5`, `m[k] += 5`, `({ a: m[k] } = o)`,
+  `[m[k]] = [1]` of `m: T | D`, `class D { a = 1; b = 2 }`, `T extends {
+  a: number; b: number }`; INT-123's rust review, round 6) is the same
+  planned refusal; the base failed internally on it.
+- Owner: INT-098 (the audit of the full lowering's refusals): the read by
+  the key's names dispatched over the union's groups, the class's by the
+  class and the bounded type parameter's by its object type, as I-597's
+  write.
+
+## I-601 — An element by a key of several names off `T | I` of object types is lowered as an array element read
+
+- Program (found by INT-123's behavior fix check, 2026-12-05; the base
+  at `8d43902f` has it): `interface I { size: number; has: number }
+  function g<T extends I>(m: T | I, k: "size" | "has"): number { return
+  m[k]; }` with `g({ size: 1, has: 2 }, "has")`; also `T extends {
+  size: number; has: number }` beside an interface, `T | J`, and `T | U`
+  of two such type parameters (INT-123's rust fix check), by the
+  expression and by a pattern's computed key (`const { [k]: v } = m`)
+  alike.
+- TypeScript: accepted. JavaScript: `2`.
+- Ours: lowered; the back end fails, "TypeError: type mismatch: expected
+  unknown[], got object". The fault is the lowering's, not the back
+  end's: the tree reads `m[k]` as an `IndexAccess` of the receiver `T |
+  I`, which `elements::indexing` reads by name (a union of objects and
+  generic parts), while the contract's `Type::indexes_by_name` at the
+  pin reads a union by name only where each member is a structural
+  object (`is_structural_object`), so the back end reads it as an
+  array's element. A lone `T` (an erased slot) is read by name by both
+  and gives `2`. No built-in class is involved, and INT-123 leaves
+  this route as the base had it.
+- Owner: INT-098 (the audit of the full lowering's refusals): a key of
+  several names off a union with a type parameter is read by the names
+  (or refused, as I-600), never as an element.
+
+## I-602 — `c.log` of a `C | Console` is rejected by the back end's codegen
+
+- Program (found by INT-123's rust review, round 5, 2026-12-05):
+  `function f<C extends Console>(c: C | Console): void { c.log("a"); }`
+  with `f(console)`.
+- JavaScript: prints `a`.
+- Ours: the tree is the base's, a `MethodCall` of
+  `submilli:prelude#Console.log` on the receiver `C | Console`, which
+  the validator accepts; the pinned back end's codegen rejects it
+  ("method dispatch was not registered for
+  `submilli:prelude#Console.log`"), where the base's back end printed
+  `a`. `Console` became an object of closures at the new pin (SUB-2582,
+  D-705), and its codegen registers the interface's dispatch only for
+  the receivers it reads as the object. A script interface's `log` of
+  the same form (`C extends Lg`, `c: C | Lg`) runs.
+- Proposed fix (a runtime change): codegen registers `Console`'s methods'
+  dispatch for a receiver of a type parameter bounded by `Console` (and
+  a union with one), as for `Console` itself.
+- Upstream issue: to file (this session has no Linear access), the
+  Submilli team's `interpreter` project. Records: row
+  `console-union-dispatch` (§12); a tree-level test
+  (`crates/submilli-tsc/tests/lowering_global_scope.rs`,
+  `console_log_off_a_type_parameters_value_beside_console_is_the_interfaces_method_call`).
+  The parity script and its ledger entry wait for the issue's id
+  (D-219): `879_console_log_through_a_type_parameter.ts` with `// result:
+  0` and the program above, entry
+  `879_console_log_through_a_type_parameter.ts SUB-<n> codegen method
+  dispatch was not registered`.
+- Owner: upstream; no refusal (D-190).
+
+## I-603 — A built-in class's method written throws in the back end
+
+- Program (found probing INT-123's rust review, round 7, 2026-12-05; the
+  base has it, with the message "Cannot set property 'test' of a
+  built-in value"): `const r = /a/; r.test = () => true;
+  r.test("zzz")`, and `s.has = () => true` of a `Set<number>`, and the
+  write by a key of a type parameter (`s[k] = h`, `K extends "has"`),
+  which the base refused and lowers since INT-123 (the class-generic-key
+  route, `is_class_value`).
+- TypeScript: accepted (a method is no read-only member). JavaScript:
+  the write makes the value's own property over the prototype's method,
+  which the call then reads (`true`).
+- Ours: the tree writes the field (`AssignField`, or the class-generic
+  key's `IndexAssign`), as of a script class's method (CD-022 (2)); the
+  pinned back end throws "TypeError: Cannot assign to the method 'test'
+  of a RegExp" (and of a `Set`).
+- Proposed fix (a runtime change): a write of a method's name on a
+  host class's instance stores an own property, which a call by the name
+  on that value reads first (as for a script class's instance, and as
+  SUB-2342 proposes for an array's method, row `array-method-write`).
+- Upstream issue: to file (this session has no Linear access), the
+  Submilli team's `interpreter` project. Records: row
+  `builtin-class-method-write` (§12); a tree-level test
+  (`crates/submilli-tsc/tests/lowering_global_scope.rs`,
+  `a_write_of_a_built_in_classs_method_is_the_fields_write`). The parity
+  script and its ledger entry wait for the issue's id (D-219):
+  `881_built_in_class_method_write.ts` with `// result: 0`, entry
+  `881_built_in_class_method_write.ts SUB-<n> throws Cannot assign to
+  the method`.
+- Found by probing the library beyond what INT-123 lowers (D-195): no
+  sweep of the library.
+
+## I-604 — A method kept as a value by a key of a type parameter off an intersection of two class views lowers
+
+- Program (found by INT-123's rust review, round 8, 2026-12-05; the base
+  has it, for script classes too): `function f<K extends "has", T
+  extends Set<number>>(s: T & Set<number>, k: K): unknown { const g =
+  s[k]; return g; }`; `T extends ReadonlyMap<string, number>` with `s: T
+  & Map<string, number>` and `"get"`; `class D<X> { has(n: X): boolean
+  {…} }` with `T extends D<number>` and `s: T & D<string>`; `class D {
+  has(…) }` with `T extends { has(n: number): boolean }` and `s: T & D`.
+- TypeScript: accepted. JavaScript: `g` is the unbound method.
+- Ours: lowered as an `IndexAccess` of the class's instance by the
+  method's name, a method kept as a value, which D-433 refuses (owner
+  EXT-001): `method_a_generic_key_names` (generic_classes.rs) finds no
+  method, as the checker's property of the key over the two parts is a
+  synthetic `PROPERTY | TRANSIENT` symbol (no `METHOD`) where the parts
+  give different symbols. Refused where the symbol is shared (`T &
+  D<number>`, `T & Set<number>` of an unbounded `T`).
+- Owner: INT-098 (the audit of the full lowering's refusals): the guard
+  reads a synthetic property through its sources (each part's property),
+  as `class_member` does.
+
+## I-605 — An inherited member of a subclass's `this` narrowed to a union of classes fails internally
+
+- Program (found by INT-123's rust review, round 10, 2026-12-05; the
+  base has it): `class X { x = 1; } class Y { y = 2; } function is(x:
+  unknown): x is X | Y { return false; } class B { n = 1; } class C
+  extends B { m(): unknown { if (is(this)) { return this.n; } return 0;
+  } }`; also in a `try { … } finally { this.n; }`, and with a guard of
+  `ReadonlySet<number> | Map<string, number>`.
+- TypeScript: accepted. JavaScript: `0` (the branch is never taken).
+- Ours: "internal compiler failure during Infer: lowering: the typed AST
+  is invalid: a cast that is no view through a bound", at the base and
+  since. Not with one class as the guard's type, nor with the class's own
+  member, nor without the subclass.
+- Owner: INT-098 (the audit of the full lowering's refusals): the view of
+  an inherited member through the unreached `this` of a union guard, or
+  its planned refusal.

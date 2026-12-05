@@ -90,12 +90,13 @@ fn a_key_that_is_a_name_runs_after_its_held_receiver() {
     }
     // `m[K]`, `m[E.S]`, the write and the read of `r[key()]`.
     assert_eq!(held, 4);
+    // (A class's accessor since SUB-489, INT-123: its field's read.)
     assert_eq!(
         expressions(&typed_ast)
             .iter()
             .filter(|e| matches!(
                 &e.kind,
-                TypedExprKind::InterfacePropertyAccess { name, .. } if name.name == "size"
+                TypedExprKind::FieldAccess { name, .. } if name.name == "size"
             ))
             .count(),
         2

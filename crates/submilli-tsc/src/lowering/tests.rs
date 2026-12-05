@@ -2373,6 +2373,7 @@ fn log(t: &mut TypedAst, receiver: ExprId, args: Vec<ExprId>) -> ExprId {
     expr(
         t,
         TypedExprKind::MethodCall {
+            private_name: None,
             receiver,
             iface: prelude("Console"),
             member: Member::Named(ident("log")),
@@ -2452,6 +2453,7 @@ fn a_tree_of_every_kind_of_the_global_scope_is_valid() {
         let boxed = expr(
             t,
             TypedExprKind::GenericMethodCall {
+                private_name: None,
                 receiver,
                 iface: prelude("Console"),
                 member: Member::Named(ident("count")),
@@ -2571,6 +2573,7 @@ fn a_tree_of_every_kind_of_the_global_scope_is_valid() {
         let field = expr(
             t,
             TypedExprKind::FieldAccess {
+                private_name: None,
                 receiver: object,
                 name: ident("size"),
             },
@@ -2801,6 +2804,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
         expr(
             t,
             TypedExprKind::FieldAccess {
+                private_name: None,
                 receiver,
                 name: ident(name_text),
             },
@@ -2819,6 +2823,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             expr(
                 t,
                 TypedExprKind::MethodCall {
+                    private_name: None,
                     receiver,
                     iface: prelude("Console"),
                     member: Member::Named(ident("error")),
@@ -2852,6 +2857,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
         expr(
             t,
             TypedExprKind::GenericMethodCall {
+                private_name: None,
                 receiver,
                 iface: prelude("Console"),
                 member: Member::Named(ident("count")),
@@ -2892,6 +2898,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
         expr(
             t,
             TypedExprKind::GenericMethodCall {
+                private_name: None,
                 receiver,
                 iface: prelude("Console"),
                 member: Member::Named(ident("typed")),
@@ -2922,6 +2929,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             expr(
                 t,
                 TypedExprKind::MethodCall {
+                    private_name: None,
                     receiver,
                     iface: prelude("Console"),
                     member: Member::Named(ident("typed")),
@@ -2984,6 +2992,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             expr(
                 t,
                 TypedExprKind::MethodCall {
+                    private_name: None,
                     receiver,
                     iface: prelude("Console"),
                     member: Member::Named(ident("count")),
@@ -2998,6 +3007,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             expr(
                 t,
                 TypedExprKind::GenericMethodCall {
+                    private_name: None,
                     receiver,
                     iface: prelude("Console"),
                     member: Member::Named(ident("count")),
@@ -3055,6 +3065,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             expr(
                 t,
                 TypedExprKind::MethodCall {
+                    private_name: None,
                     receiver,
                     iface: prelude("Console"),
                     member: Member::Named(ident("is")),
@@ -3069,6 +3080,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             expr(
                 t,
                 TypedExprKind::GenericMethodCall {
+                    private_name: None,
                     receiver,
                     iface: prelude("Console"),
                     member: Member::Named(ident("is")),
@@ -3318,6 +3330,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             expr(
                 t,
                 TypedExprKind::FieldAccess {
+                    private_name: None,
                     receiver,
                     name: ident("b"),
                 },
@@ -4459,6 +4472,8 @@ fn kit_const(ty: Type) -> submilli_front_end::ValueKind {
 /// A method of no parameter that returns `ret`.
 fn returning(ret: Type) -> submilli_front_end::MethodSig {
     submilli_front_end::MethodSig {
+        abstract_member: false,
+        private_name: false,
         overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
@@ -4479,6 +4494,8 @@ fn kit_interface(
     dispatch: submilli_front_end::Dispatch,
 ) -> ((String, submilli_front_end::TypeSymbol), Type) {
     let run = submilli_front_end::MethodSig {
+        abstract_member: false,
+        private_name: false,
         overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
@@ -4670,6 +4687,7 @@ fn guarded_chain(links: usize, deep: usize) -> submilli_front_end::PackageDeclar
                 fields: [(
                     "next".to_string(),
                     FieldSig {
+                        private_name: false,
                         ty: next,
                         visibility: Visibility::Public,
                         readonly: false,
@@ -5261,6 +5279,8 @@ fn a_binder_inside_a_global_bases_method_avoids_its_type_parameters() {
     // of its names (lowered first: no other binder holds `P_1` yet), and
     // `n<P>(x: Rec<keyof P, P>)`.
     let method = |generics: &[&str], value: &str| MethodSig {
+        abstract_member: false,
+        private_name: false,
         overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::unconstrained(
@@ -5359,6 +5379,8 @@ fn an_infer_name_named_before_an_inherited_method_does_not_capture_its_parameter
         },
     };
     let n = MethodSig {
+        abstract_member: false,
+        private_name: false,
         overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::unconstrained(vec!["U".into()]),
@@ -5444,6 +5466,7 @@ fn a_call_signature_and_a_method_of_its_name_are_two_members() {
             expr(
                 t,
                 TypedExprKind::MethodCall {
+                    private_name: None,
                     receiver,
                     iface: prelude("Console"),
                     member,
@@ -5819,6 +5842,7 @@ fn each_defect_of_a_narrowed_path_is_found() {
             NarrowedParts {
                 path: path.clone(),
                 source_kind: TypedExprKind::FieldAccess {
+                    private_name: None,
                     receiver,
                     name: ident("x"),
                 },
@@ -6056,6 +6080,7 @@ fn a_narrowed_path_over_a_narrowed_receiver_is_its_receivers_path_and_a_step() {
                 NarrowedParts {
                     path: path.clone(),
                     source_kind: TypedExprKind::FieldAccess {
+                        private_name: None,
                         receiver,
                         name: ident("x"),
                     },
@@ -6252,6 +6277,7 @@ fn a_refined_receiver_held_is_viewed_as_itself_by_its_one_group() {
                 expr(
                     t,
                     TypedExprKind::FieldAccess {
+                        private_name: None,
                         receiver,
                         name: ident("t"),
                     },
@@ -6416,6 +6442,7 @@ fn each_defect_of_a_dispatch_is_found() {
             expr(
                 t,
                 TypedExprKind::FieldAccess {
+                    private_name: None,
                     receiver,
                     name: ident("x"),
                 },
@@ -6729,6 +6756,7 @@ fn each_defect_of_a_dispatchs_views_paths_and_writes_is_found() {
             NarrowedParts {
                 path: path.clone(),
                 source_kind: TypedExprKind::FieldAccess {
+                    private_name: None,
                     receiver,
                     name: ident("x"),
                 },
@@ -6760,6 +6788,7 @@ fn each_defect_of_a_dispatchs_views_paths_and_writes_is_found() {
         vec![stmt(
             t,
             TypedStmtKind::AssignField {
+                private_name: None,
                 receiver,
                 name: ident("toString"),
                 value,
@@ -6805,6 +6834,7 @@ fn a_view_or_a_dispatched_path_the_receiver_does_not_hold_is_found() {
             expr(
                 t,
                 TypedExprKind::FieldAccess {
+                    private_name: None,
                     receiver,
                     name: ident("x"),
                 },
@@ -6866,6 +6896,7 @@ fn a_view_or_a_dispatched_path_the_receiver_does_not_hold_is_found() {
             let read = expr(
                 t,
                 TypedExprKind::FieldAccess {
+                    private_name: None,
                     receiver,
                     name: ident("x"),
                 },
@@ -7119,6 +7150,7 @@ fn a_field_of_a_function_and_a_refinement_to_what_the_receiver_does_not_hold_are
         expr(
             t,
             TypedExprKind::FieldAccess {
+                private_name: None,
                 receiver,
                 name: ident("size"),
             },
@@ -7161,6 +7193,7 @@ fn a_field_of_a_function_and_a_refinement_to_what_the_receiver_does_not_hold_are
             expr(
                 t,
                 TypedExprKind::FieldAccess {
+                    private_name: None,
                     receiver,
                     name: ident("x"),
                 },
@@ -7205,6 +7238,7 @@ fn an_own_field_written_by_name_is_checked_as_a_field() {
         vec![stmt(
             t,
             TypedStmtKind::AssignField {
+                private_name: None,
                 receiver,
                 name: ident("y"),
                 value,
@@ -7278,6 +7312,7 @@ fn a_field_read_as_a_numbers_step_is_the_field_of_its_name() {
                 NarrowedParts {
                     path: path.clone(),
                     source_kind: TypedExprKind::FieldAccess {
+                        private_name: None,
                         receiver,
                         name: ident("NaN"),
                     },
@@ -7623,9 +7658,9 @@ fn each_defect_of_a_view_of_parts_or_of_a_generic_value_is_found() {
     assert_eq!(viewed(extra.clone(), extra, array, None), BOUND);
 }
 
-/// The prelude's `RegExp`.
+/// The prelude's `RegExp`, a class since SUB-2580.
 fn regexp() -> Type {
-    Type::InterfaceRef {
+    Type::ClassRef {
         mangled: prelude("RegExp"),
         package: submilli_front_end::Package(
             submilli_front_end::mangle::PRELUDE_PACKAGE.to_string(),
@@ -7978,6 +8013,7 @@ fn the_forms_of_operators_and_literals_are_valid_and_each_defect_found() {
             update(
                 t,
                 PostfixTarget::Field {
+                    private_name: None,
                     receiver,
                     name: ident("a"),
                     target_ty: Type::Number,
@@ -10731,6 +10767,19 @@ fn the_forms_of_spread_arguments_are_valid_and_each_defect_found() {
             }
         }),
         "a call's rest arguments are no tail of its arguments"
+    );
+    // By a private name (CD-028, INT-071's), which the lowering does not
+    // write.
+    assert_eq!(
+        defect_after(tail, |t| {
+            let call = slice(t);
+            if let TypedExprKind::MethodCall { private_name, .. } =
+                &mut t.try_expr_mut(call).unwrap().kind
+            {
+                *private_name = Some(name("P"));
+            }
+        }),
+        "a private name, which the lowering does not write"
     );
     assert_eq!(
         defect_after(tail, |t| {
@@ -14425,6 +14474,8 @@ fn a_super_accessor_s_call_is_of_the_nearest_base_that_declares_its_half() {
             let body = stmt(t, TypedStmtKind::Block(Vec::new()));
             named_class(t, "M").accessors.push(
                 submilli_front_end::typed_ast::TypedClassAccessor::Setter {
+                    abstract_member: false,
+                    private_name: false,
                     name: ident("x"),
                     param,
                     visibility: submilli_front_end::Visibility::Public,
@@ -14562,6 +14613,7 @@ fn an_abstract_property_defines_no_storage_and_over_prototype_is_its_chain_s() {
             named_class(t, "E")
                 .fields
                 .push(submilli_front_end::typed_ast::TypedClassField {
+                    private_name: false,
                     name: ident("extra"),
                     ty: Type::Number,
                     visibility: submilli_front_end::Visibility::Public,
@@ -14904,7 +14956,14 @@ fn a_union_viewed_through_its_signature_holds_an_interface_and_callables_only() 
     // its receiver (I-350): an interface (the checker resolved its call
     // signature) among function types; no union of function types alone,
     // nor one with a value of no call.
-    let interface = regexp();
+    let interface = Type::InterfaceRef {
+        mangled: prelude("RegExpMatchArray"),
+        package: submilli_front_end::Package(
+            submilli_front_end::mangle::PRELUDE_PACKAGE.to_string(),
+        ),
+        name: "RegExpMatchArray".to_string(),
+        args: Vec::new(),
+    };
     assert!(super::validate::is_union_with_interface_member(
         &Type::union(vec![interface.clone(), function_type(1),])
     ));
@@ -17651,4 +17710,108 @@ fn an_infer_constraint_may_name_its_clauses_infer_names() {
     };
     assert_eq!(free(&conditional("N")), Vec::<String>::new());
     assert_eq!(free(&conditional("Z")), vec!["Z".to_string()]);
+}
+
+#[test]
+fn a_private_name_or_an_abstract_member_is_a_defect_the_lowering_does_not_write() {
+    // The re-pin's private names (SUB-2503, CD-028) and abstract members
+    // (SUB-2507, CD-030) are INT-071's: a class that declares one, and a
+    // field read, a field write, a method call or a generic method call by
+    // a private name, are defects of a tree the lowering wrote.
+    use submilli_front_end::typed_ast::TypedClassAccessor;
+    const PRIVATE: &str = "a private name, which the lowering does not write";
+    const ABSTRACT: &str = "an abstract method or accessor, which the lowering does not write";
+    let accessor = |t: &mut TypedAst, private: bool| match &mut class_of(t).accessors[0] {
+        TypedClassAccessor::Getter {
+            private_name,
+            abstract_member,
+            ..
+        }
+        | TypedClassAccessor::Setter {
+            private_name,
+            abstract_member,
+            ..
+        } => {
+            if private {
+                *private_name = true;
+            } else {
+                *abstract_member = true;
+            }
+        }
+    };
+    let declared: Vec<(&str, Box<dyn Fn(&mut TypedAst)>)> = vec![
+        (
+            PRIVATE,
+            Box::new(|t| class_of(t).fields[0].private_name = true),
+        ),
+        (
+            PRIVATE,
+            Box::new(|t| {
+                if let Some(field) = class_of(t).static_fields.values_mut().next() {
+                    field.private_name = true;
+                }
+            }),
+        ),
+        (
+            PRIVATE,
+            Box::new(|t| class_of(t).methods[0].private_name = true),
+        ),
+        (PRIVATE, Box::new(|t| accessor(t, true))),
+        (
+            ABSTRACT,
+            Box::new(|t| class_of(t).methods[0].abstract_member = true),
+        ),
+        (ABSTRACT, Box::new(|t| accessor(t, false))),
+    ];
+    for (index, (expected, mutate)) in declared.iter().enumerate() {
+        assert_eq!(defect_after(A_CLASS, mutate), *expected, "{index}");
+    }
+    let private = || Some(name("P"));
+    assert_eq!(
+        defect_after(A_CLASS, |t| {
+            let read =
+                expression_ids(t, |e| matches!(e.kind, TypedExprKind::FieldAccess { .. }))[0];
+            if let TypedExprKind::FieldAccess { private_name, .. } =
+                &mut t.try_expr_mut(read).unwrap().kind
+            {
+                *private_name = private();
+            }
+        }),
+        PRIVATE
+    );
+    assert_eq!(
+        defect_after(A_CLASS, |t| {
+            let call = expression_ids(t, |e| matches!(e.kind, TypedExprKind::MethodCall { .. }))[0];
+            if let TypedExprKind::MethodCall { private_name, .. } =
+                &mut t.try_expr_mut(call).unwrap().kind
+            {
+                *private_name = private();
+            }
+        }),
+        PRIVATE
+    );
+    assert_eq!(
+        defect_after(A_CLASS, |t| {
+            let write = statement_ids(t, |s| matches!(s, TypedStmtKind::AssignField { .. }))[0];
+            if let TypedStmtKind::AssignField { private_name, .. } =
+                &mut t.try_stmt_mut(write).unwrap().kind
+            {
+                *private_name = private();
+            }
+        }),
+        PRIVATE
+    );
+    assert_eq!(
+        defect_after(A_GENERIC_CLASS, |t| {
+            let call = expression_ids(t, |e| {
+                matches!(e.kind, TypedExprKind::GenericMethodCall { .. })
+            })[0];
+            if let TypedExprKind::GenericMethodCall { private_name, .. } =
+                &mut t.try_expr_mut(call).unwrap().kind
+            {
+                *private_name = private();
+            }
+        }),
+        PRIVATE
+    );
 }

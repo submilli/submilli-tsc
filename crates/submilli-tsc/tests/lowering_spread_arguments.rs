@@ -1772,3 +1772,58 @@ fn rest_union_views_lower_in_linear_work() {
         "{small:?} -> {large:?}"
     );
 }
+
+#[test]
+fn every_call_that_packs_a_rest_parameter_is_listed_by_its_span() {
+    // D-704: a call whose callee has a rest parameter is listed in
+    // `rest_packed_calls` by the call's span, as upstream's front end lists
+    // every call its `pack_rest_tail` packs (a spread's included): the back
+    // end passes the packed array to a closure of a rest parameter (the
+    // prelude's `console.log` since SUB-2582) as that parameter's array
+    // instead of packing it again. A call of no rest parameter is not.
+    let source = "function f(...xs: number[]): number {\n  return xs.length;\n}\nfunction g(a: number): number {\n  return a;\n}\nfunction main(): number {\n  console.log(\"a\", 1);\n  const xs = [1, 2];\n  return f(1, 2) + f() + f(...xs) + g(1) + Math.max(1, 2);\n}\n";
+    let t = lowered(source);
+    let listed: Vec<&str> = t
+        .rest_packed_calls
+        .iter()
+        .map(|(file, start, end)| {
+            assert_eq!(*file, FILE.0);
+            &source[usize::try_from(*start).unwrap()..usize::try_from(*end).unwrap()]
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "console.log(\"a\", 1)",
+            "f(1, 2)",
+            "f()",
+            "f(...xs)",
+            "Math.max(1, 2)"
+        ]
+    );
+}
+
+#[test]
+fn a_call_listed_by_another_copy_stays_listed_when_one_copy_is_taken_back() {
+    // A static method's body is lowered for each class it runs on (D-435),
+    // so its call is listed once per copy, by one span (D-704). `D`'s copy
+    // is refused (row `static-this-construct`) and taken back: `A`'s copy,
+    // which stays in the tree, keeps the call listed.
+    let source = "class A {\n  constructor(n: number) {}\n  static make(): number {\n    return Math.max(1, 2) + (new this(1) instanceof A ? 1 : 0);\n  }\n}\nclass D extends A {\n  constructor(s: string) {\n    super(1);\n  }\n}\nfunction main(): number {\n  return A.make();\n}\n";
+    let (t, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert!(
+        diagnostics[0]
+            .message
+            .starts_with("`new this(…)` in the static member `A.make`"),
+        "{diagnostics:#?}"
+    );
+    let listed: Vec<&str> = t
+        .rest_packed_calls
+        .iter()
+        .map(|(_, start, end)| {
+            &source[usize::try_from(*start).unwrap()..usize::try_from(*end).unwrap()]
+        })
+        .collect();
+    assert_eq!(listed, ["Math.max(1, 2)"]);
+}

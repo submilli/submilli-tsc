@@ -189,17 +189,24 @@ fn a_function_of_the_global_scope_is_its_function_ref() {
 
 #[test]
 fn a_static_method_is_the_function_ref_of_its_interfaces_member() {
-    // `console.log`, `Number.isInteger`, by name and by a literal key, off
-    // the built-in itself (a name of the global scope, which has no
-    // effect); `Number.parseFloat` and `Number.parseInt` are the global
-    // functions JavaScript's are.
+    // `Number.isInteger`, by name and by a literal key, off the built-in
+    // itself (a name of the global scope, which has no effect);
+    // `Number.parseFloat` and `Number.parseInt` are the global functions
+    // JavaScript's are. (`console.log` is the host object's field since
+    // SUB-2582, D-705: a `FieldAccess` of `console`.)
     let typed_ast = lowered(
         "function main(): number {\n  const l = console.log;\n  const i = Number[\"isInteger\"];\n  const d = Temporal.PlainDate.compare;\n  const f = Number.parseFloat;\n  const p = Number.parseInt;\n  l(i(1));\n  return 0;\n}\n",
+    );
+    assert!(
+        expressions(&typed_ast).into_iter().any(|(_, e)| matches!(
+            &e.kind,
+            TypedExprKind::FieldAccess { name, .. } if name.name == "log"
+        )),
+        "{typed_ast:#?}"
     );
     assert_eq!(
         function_refs(&typed_ast),
         [
-            "submilli:prelude#Console#log",
             "submilli:prelude#NumberConstructor#isInteger",
             "submilli:prelude#Temporal#PlainDateConstructor#compare",
             "submilli:number#parseFloat",
@@ -211,35 +218,64 @@ fn a_static_method_is_the_function_ref_of_its_interfaces_member() {
             .into_iter()
             .all(|(_, e)| !matches!(e.kind, TypedExprKind::EffectThen { .. }))
     );
-    // Off another value of such an interface, which may be an object of
-    // its own (`c: Console`), the read is decided by a value the lowering
-    // cannot test: only tested, the closure that throws, after the
-    // receiver; kept, refused, bare, under a suppression directive and
-    // beside an unrelated error.
+    // Off another value of `Console` (a vtable interface since SUB-2582,
+    // whose objects hold `log`: D-705), the field of the value, after it.
     let typed_ast = lowered(
         "function c(): Console {\n  return console;\n}\nfunction main(): number {\n  const t = typeof c().log;\n  return 0;\n}\n",
     );
     assert!(function_refs(&typed_ast).is_empty());
-    assert_eq!(
-        unbound_methods(&typed_ast),
-        ["Console.prototype.log called on null or undefined"]
-    );
+    assert!(unbound_methods(&typed_ast).is_empty());
+    assert!(expressions(&typed_ast).into_iter().any(|(_, e)| matches!(
+        &e.kind,
+        TypedExprKind::FieldAccess { receiver, name, .. }
+            if name.name == "log"
+                && matches!(expr(&typed_ast, *receiver).kind, TypedExprKind::Call { .. })
+    )));
+    // `Console` alone of the prelude's interfaces of the vtable is read by
+    // name (D-705, `holds_methods_by_name`): `Iterator`'s and `Object`'s
+    // methods are the built-ins' own, read unbound off the prototype, the
+    // function that throws where only tested and refused where kept
+    // (D-353).
+    let source = "function f(it: Iterator<number>, o: Object): number {\n  const t = typeof it.next;\n  const u = typeof o.toString;\n  return 0;\n}\n";
+    let typed_ast = lowered(source);
+    assert_eq!(unbound_methods(&typed_ast).len(), 2, "{typed_ast:#?}");
+    assert!(expressions(&typed_ast).into_iter().all(|(_, e)| !matches!(
+        &e.kind,
+        TypedExprKind::FieldAccess { name, .. } if name.name == "next" || name.name == "toString"
+    )));
+    for (statement, text) in [
+        ("const n = it.next;", "it.next"),
+        ("const n = o.toString;", "o.toString"),
+    ] {
+        let source = format!(
+            "function f(it: Iterator<number>, o: Object): number {{\n  {statement}\n  return 0;\n}}\n"
+        );
+        assert_eq!(
+            located(&source).first(),
+            Some(&method_value_at(text)),
+            "{source}"
+        );
+    }
+    // Off another value of an interface of static dispatch, which may be
+    // an object of its own (`n: NumberConstructor`), the read is decided
+    // by a value the lowering cannot test: refused, bare, under a
+    // suppression directive and beside an unrelated error.
     let static_value_at = |text: &str| {
         Located {
         at: text.to_string(),
         message: not_lowered(&format!(
-            "the method `{text}` of a value of the interface `Console` read as a value"
+            "the method `{text}` of a value of the interface `NumberConstructor` read as a value"
         )),
-        notes: vec!["a value of `Console` may be the built-in or another object that has the method, which the runtime's typed AST cannot tell apart yet (INT-071); read the method off the built-in's own name, or call it where it is read".to_string()],
+        notes: vec!["a value of `NumberConstructor` may be the built-in or another object that has the method, which the runtime's typed AST cannot tell apart yet (INT-071); read the method off the built-in's own name, or call it where it is read".to_string()],
     }
     };
     for (prelude, at) in [
-        ("", "c.log"),
-        ("  // @ts-ignore\n", "c.log"),
-        ("  const n: number = \"x\";\n", "c.log"),
+        ("", "n.isInteger"),
+        ("  // @ts-ignore\n", "n.isInteger"),
+        ("  const x: number = \"x\";\n", "n.isInteger"),
     ] {
         let source = format!(
-            "function main(): number {{\n  const c: Console = console;\n{prelude}  const l = c.log;\n  return 0;\n}}\n"
+            "function main(): number {{\n  const n: NumberConstructor = Number;\n{prelude}  const l = n.isInteger;\n  return 0;\n}}\n"
         );
         let found = located(&source);
         assert_eq!(found.last(), Some(&static_value_at(at)), "{source}");
@@ -459,6 +495,43 @@ fn a_method_read_off_a_value_is_the_function_that_throws_where_it_is_only_tested
 }
 
 #[test]
+fn a_built_in_classs_method_only_tested_is_the_function_that_throws() {
+    // A built-in class's method so read is the same function (D-706,
+    // `is_tested_builtin_method`); kept, it is refused, and a script
+    // class's method is refused tested too (its prototype's function, the
+    // class's own, has no form: D-433, owner EXT-001).
+    let source = "function main(): number {\n  const m = new Map<string, number>();\n  const t = typeof m.has;\n  return 0;\n}\n";
+    assert_eq!(
+        unbound_methods(&lowered(source)),
+        ["Map.prototype.has called on null or undefined"]
+    );
+    for (source, at, class, method) in [
+        (
+            "function main(): number {\n  const m = new Map<string, number>();\n  const g = m.get;\n  return 0;\n}\n",
+            "m.get",
+            "Map",
+            "get",
+        ),
+        (
+            "class C {\n  m(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  const t = typeof new C().m;\n  return 0;\n}\n",
+            "new C().m",
+            "C",
+            "m",
+        ),
+    ] {
+        let found = located(source);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].at, at);
+        assert_eq!(
+            found[0].message,
+            not_lowered(&format!(
+                "the method `{method}` of the class `{class}` read as a value"
+            ))
+        );
+    }
+}
+
+#[test]
 fn a_method_read_off_a_value_is_refused_where_its_value_is_kept() {
     // Kept, passed, returned, stored, compared with a function, the value
     // of `||`, `??`, the right of `&&` or of the comma, and the body of an
@@ -609,12 +682,13 @@ fn a_method_decided_by_the_value_reads_each_values_own() {
         })
         .count();
     assert_eq!(views, 2);
-    // Off the prototypes of two interfaces (`has` of a `Map<…> | Set<…>`),
-    // only tested, a closure of the read's type.
+    // Off two built-in classes (`has` of a `Map<…> | Set<…>`, classes
+    // since SUB-489, INT-123), only tested: dispatched by class (D-444),
+    // each class's closure of its member's type, two at each read.
     let typed_ast = lowered(
         "function f(u: Map<string, number> | Set<string>): number {\n  if (!u.has) {\n    return 1;\n  }\n  return typeof u.has === \"function\" ? 0 : 2;\n}\nfunction main(): number {\n  return f(new Set<string>());\n}\n",
     );
-    assert_eq!(unbound_methods(&typed_ast).len(), 2);
+    assert_eq!(unbound_methods(&typed_ast).len(), 4);
     // Objects of a method read off the prototype and of a field, which
     // `typeof` does not tell apart (an array's `push`, an object's), are
     // refused as the union's member.
@@ -1236,13 +1310,16 @@ fn each_node_the_lowering_makes_counts_to_the_trees_height() {
     // A function, a static method and an intrinsic of the global scope
     // are a leaf, as a value of it is.
     let leaf = height_threshold("", " const v = console; ");
-    for read in ["parseInt", "console.log", "JSON.parse", "Math[\"abs\"]"] {
+    for read in ["parseInt", "JSON.parse", "Math[\"abs\"]"] {
         assert_eq!(
             height_threshold("", &format!(" const v = {read}; ")),
             leaf,
             "{read}"
         );
     }
+    // `console.log` is the host object's field since SUB-2582 (D-705), a
+    // level above the object.
+    assert_eq!(height_threshold("", " const v = console.log; "), leaf - 1);
     // A member of the global scope named after commas: an `EffectThen` a
     // level for each operand, in parentheses alone none (INT-054).
     let g = "function g(): number { return 1; }";
@@ -1267,4 +1344,32 @@ fn each_node_the_lowering_makes_counts_to_the_trees_height() {
     let required = height_threshold(PICK, " const v = must(true).toFixed(1); ");
     let asserted = height_threshold(PICK, " const v = pick(true).toFixed!(1); ");
     assert_eq!(asserted, required - 1);
+}
+
+#[test]
+fn a_built_in_method_tested_off_a_union_is_the_function_that_throws() {
+    // By a key of several names off a union of a class of the global
+    // scope and an object type (`keyed`, D-706): `Map`'s `has` is the
+    // function that throws, the object's `has` its own field. Off a union
+    // of the script's interfaces, `toString` is `Object`'s, a built-in
+    // interface of the vtable that is no `Console`: the function that
+    // throws, no field read by name (D-705).
+    let typed_ast = lowered(
+        "function t(u: Map<string, number> | { has: number; size: number }, k: \"has\" | \"size\"): string {\n  return typeof u[k];\n}\nfunction main(): number {\n  return 0;\n}\n",
+    );
+    assert_eq!(
+        unbound_methods(&typed_ast),
+        ["Map.prototype.has called on null or undefined"]
+    );
+    let typed_ast = lowered(
+        "interface P {\n  a: number;\n}\ninterface Q {\n  b: string;\n}\nfunction f(u: P | Q): string {\n  return typeof u.toString;\n}\nfunction main(): number {\n  return 0;\n}\n",
+    );
+    assert_eq!(
+        unbound_methods(&typed_ast),
+        ["Object.prototype.toString called on null or undefined"]
+    );
+    assert!(expressions(&typed_ast).into_iter().all(|(_, e)| !matches!(
+        &e.kind,
+        TypedExprKind::FieldAccess { name, .. } if name.name == "toString"
+    )));
 }

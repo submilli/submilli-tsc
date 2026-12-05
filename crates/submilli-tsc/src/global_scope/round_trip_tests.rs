@@ -482,11 +482,23 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
             if internal {
                 let generics = self.type_parameter_count(target);
                 lowered_args.truncate(generics);
-                let inner = Type::InterfaceRef {
-                    mangled: submilli_front_end::mangle::prelude(collection),
-                    package: Package::prelude(),
-                    name: (*collection).to_string(),
-                    args: lowered_args,
+                let mangled = submilli_front_end::mangle::prelude(collection);
+                let name = (*collection).to_string();
+                // `Map` and `Set` are classes since SUB-489.
+                let inner = if matches!(*collection, "Map" | "Set") {
+                    Type::ClassRef {
+                        mangled,
+                        package: Package::prelude(),
+                        name,
+                        args: lowered_args,
+                    }
+                } else {
+                    Type::InterfaceRef {
+                        mangled,
+                        package: Package::prelude(),
+                        name,
+                        args: lowered_args,
+                    }
                 };
                 return if *collection == "Array" {
                     match inner {
@@ -658,6 +670,113 @@ impl Lowerer<'_, '_, '_, '_> {
 
 fn text_of(ast: &Ast, node: Node) -> String {
     crate::sources::text_of(node.text(ast))
+}
+
+/// [`round_trip_entry`] of the class `symbol` rendered as an interface
+/// beside the value of its name (`render`'s `class_interface`): its type
+/// parameters, its public fields as properties (no private name, no
+/// internal slot), its accessors of no field, and its public methods.
+fn round_trip_class_interface(
+    lowerer: &mut Lowerer<'_, '_, '_, '_>,
+    declaration: Node,
+    symbol: &submilli_front_end::TypeSymbol,
+    label: &str,
+    problems: &mut Vec<String>,
+) {
+    let ast = lowerer.ast;
+    let TypeKind::Class {
+        generics,
+        fields,
+        methods,
+        method_visibility,
+        accessors,
+        ..
+    } = &symbol.kind
+    else {
+        return;
+    };
+    let lowered_generics = lowerer.type_parameters(declaration);
+    compare(problems, label, "generics", &lowered_generics, generics);
+    let mut lowered_properties = BTreeMap::new();
+    let mut lowered_methods = BTreeMap::new();
+    let mut lowered_accessors = Vec::new();
+    for member in declaration.members(ast).iter() {
+        let name = text_of_name(ast, member);
+        match member.kind(ast) {
+            SyntaxKind::PropertySignature => {
+                let ty = lowerer.type_of_node(member.type_(ast));
+                lowered_properties.insert(
+                    name,
+                    (
+                        ty,
+                        has_readonly(ast, member),
+                        member.question_token(ast).is_some(),
+                    ),
+                );
+            }
+            SyntaxKind::MethodSignature => {
+                lowered_methods.insert(name, lowerer.signature(member));
+            }
+            SyntaxKind::GetAccessor => {
+                let ty = lowerer.type_of_node(member.type_(ast));
+                lowered_accessors.push((format!("get {name}"), ty));
+            }
+            SyntaxKind::SetAccessor => {
+                let parameter = member.parameters(ast).iter().next().expect("a value");
+                let ty = lowerer.type_of_node(parameter.type_(ast));
+                lowered_accessors.push((format!("set {name}"), ty));
+            }
+            other => problems.push(format!("{label}: unexpected member {other:?}")),
+        }
+    }
+    let expected_properties: BTreeMap<String, (Type, bool, bool)> = fields
+        .iter()
+        .filter(|(_, sig)| sig.visibility == Visibility::Public && !sig.private_name)
+        .map(|(name, sig)| (name.clone(), (sig.ty.clone(), sig.readonly, sig.optional)))
+        .collect();
+    compare(
+        problems,
+        label,
+        "properties",
+        &lowered_properties,
+        &expected_properties,
+    );
+    let expected_methods: BTreeMap<String, Lowered> = methods
+        .iter()
+        .filter(|(name, sig)| {
+            !sig.private_name
+                && method_visibility.get(*name).copied().unwrap_or_default() == Visibility::Public
+        })
+        .map(|(name, sig)| (name.clone(), expected_method(sig)))
+        .collect();
+    compare(
+        problems,
+        label,
+        "methods",
+        &lowered_methods,
+        &expected_methods,
+    );
+    let mut expected_accessors: Vec<(String, Type)> = accessors
+        .iter()
+        .filter(|accessor| !fields.contains_key(accessor.name()) && !accessor.private_name())
+        .map(|accessor| match accessor {
+            submilli_front_end::AccessorSig::Getter { name, ret_ty, .. } => {
+                (format!("get {name}"), ret_ty.clone())
+            }
+            submilli_front_end::AccessorSig::Setter { name, param, .. } => {
+                (format!("set {name}"), param.ty.clone())
+            }
+        })
+        .collect();
+    expected_accessors.sort_by(|a, b| a.0.cmp(&b.0));
+    lowered_accessors.sort_by(|a, b| a.0.cmp(&b.0));
+    compare(
+        problems,
+        label,
+        "accessors",
+        &lowered_accessors,
+        &expected_accessors,
+    );
 }
 
 fn text_of_name(ast: &Ast, node: Node) -> String {
@@ -1236,6 +1355,14 @@ fn round_trip_entry(
                 extends,
                 ..
             } => {
+                // A class beside a value of its name, rendered as
+                // TypeScript's library declares one (`interface RegExp`
+                // beside `declare var RegExp: RegExpConstructor`, `render`'s
+                // `class_interface`): its instance's members.
+                if declaration.kind(ast) == SyntaxKind::InterfaceDeclaration {
+                    round_trip_class_interface(lowerer, declaration, symbol, label, problems);
+                    return;
+                }
                 let lowered_generics = lowerer.type_parameters(declaration);
                 compare(problems, label, "generics", &lowered_generics, generics);
                 let accessor_names: Vec<&str> = accessors
@@ -1318,6 +1445,16 @@ fn round_trip_entry(
                     fields
                         .iter()
                         .filter(|(name, _)| !accessor_names.contains(&name.as_str()))
+                        // Neither a private name nor an internal slot
+                        // (SUB-2592) is rendered (`render`).
+                        .filter(|(name, sig)| {
+                            !sig.private_name
+                                && !submilli_front_end::package_declaration::is_internal_slot(
+                                    symbol.mangled_name.as_str(),
+                                    name,
+                                    sig,
+                                )
+                        })
                         .map(|(name, sig)| {
                             (
                                 name.clone(),
@@ -1421,10 +1558,10 @@ fn round_trip_entry(
                     .iter()
                     .map(|accessor| {
                         let (name, kind, ty) = match accessor {
-                            submilli_front_end::AccessorSig::Getter { name, ret_ty } => {
+                            submilli_front_end::AccessorSig::Getter { name, ret_ty, .. } => {
                                 (name, "get", ret_ty.clone())
                             }
-                            submilli_front_end::AccessorSig::Setter { name, param } => {
+                            submilli_front_end::AccessorSig::Setter { name, param, .. } => {
                                 (name, "set", param.ty.clone())
                             }
                         };
@@ -1592,8 +1729,11 @@ fn round_trip_with(
 /// (`exchange` and its five types, three of them aliases each with an
 /// entry of its alias namespace) and `submilli:human`'s `Answers`,
 /// `AnswerValue` (an alias, with its alias namespace's entry),
-/// `ChoiceAnswerValue` and `TextAnswerValue` (SUB-2494).
-const RUNTIME_ENTRIES: usize = 310;
+/// `ChoiceAnswerValue` and `TextAnswerValue` (SUB-2494); `4df3e80e`
+/// takes away four: `Map` and `Set` are classes (SUB-489), which are
+/// their own values, so the values `Map` and `Set` and their constructor
+/// interfaces `MapConstructor` and `SetConstructor` are gone.
+const RUNTIME_ENTRIES: usize = 306;
 
 /// The entries of the alias namespaces the kitchen package's aliases add
 /// (`Keys`, bounded, among them).
@@ -1682,6 +1822,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
     };
     let field =
         |ty: Type, visibility: Visibility, readonly: bool, optional: bool, method: bool| FieldSig {
+            private_name: false,
             ty,
             visibility,
             readonly,
@@ -1692,6 +1833,8 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
             doc: None,
         };
     let method = |generics: Vec<&str>, params: Vec<Param>, ret: Type| MethodSig {
+        abstract_member: false,
+        private_name: false,
         overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::unconstrained(
@@ -2021,8 +2164,9 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                 ),
                 (
                     "global",
+                    // (A class since SUB-489.)
                     property(
-                        Type::InterfaceRef {
+                        Type::ClassRef {
                             mangled: submilli_front_end::mangle::prelude("Map"),
                             package: Package::prelude(),
                             name: "Map".to_string(),
@@ -2139,14 +2283,20 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                 ]),
                 accessors: vec![
                     AccessorSig::Getter {
+                        abstract_member: false,
+                        private_name: false,
                         name: "label".to_string(),
                         ret_ty: Type::String,
                     },
                     AccessorSig::Setter {
+                        abstract_member: false,
+                        private_name: false,
                         name: "label".to_string(),
                         param: Param::new("label", Type::String),
                     },
                     AccessorSig::Getter {
+                        abstract_member: false,
+                        private_name: false,
                         name: "size".to_string(),
                         ret_ty: Type::Number,
                     },
@@ -2482,11 +2632,21 @@ fn library_diagnostics(
     declarations: &[&PackageDeclaration],
     transitive: &[&PackageDeclaration],
 ) -> Vec<(String, String)> {
+    program_diagnostics(declarations, transitive, "export {};")
+}
+
+/// The diagnostics of the program of the script `text` over the rendered
+/// files of `declarations`, by file.
+fn program_diagnostics(
+    declarations: &[&PackageDeclaration],
+    transitive: &[&PackageDeclaration],
+    text: &str,
+) -> Vec<(String, String)> {
     let scope = GlobalScope::new(declarations, transitive).unwrap();
     let script = crate::sources::SourceModule {
         path: crate::front_end::SCRIPT_PATH,
         file: submilli_front_end::FileId(0),
-        text: "export {};",
+        text,
     };
     let options = crate::front_end::program_options_with(
         &[script],
@@ -3046,6 +3206,8 @@ fn forms() -> (PackageDeclaration, PackageDeclaration) {
         doc: None,
     };
     let method = |params: Vec<Param>, ret: Type, predicate: Option<TypePredicate>| MethodSig {
+        abstract_member: false,
+        private_name: false,
         overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
@@ -3582,6 +3744,8 @@ fn signature_forms() -> PackageDeclaration {
     let mangled = |name: &str| submilli_front_end::mangle::package_symbol(SIGNATURES, name);
     let var = |name: &str| Type::TypeVar(name.to_string());
     let method = |params: Vec<Param>, ret: Type| MethodSig {
+        abstract_member: false,
+        private_name: false,
         overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
@@ -3826,5 +3990,407 @@ fn many_infer_names_are_looked_up_in_linear_time() {
         started.elapsed() < std::time::Duration::from_secs(5),
         "{:?}",
         started.elapsed()
+    );
+}
+
+/// A caller's package of the class forms the re-pin of INT-123 brings
+/// (D-703): private names and abstract members (SUB-2503, SUB-2507), and a
+/// class beside a value of its name (SUB-2580's form).
+fn class_forms() -> PackageDeclaration {
+    use submilli_front_end::{AccessorSig, FieldSig, FileId, Span, TypeSymbol, ValueSymbol};
+    const CLASSES: &str = "@acme/classes";
+    let mangled = |name: &str| submilli_front_end::mangle::package_symbol(CLASSES, name);
+    let method = |ret: Type| MethodSig {
+        abstract_member: false,
+        private_name: false,
+        overloads: Vec::new(),
+        optional: false,
+        generics: GenericParameters::default(),
+        params: Vec::new(),
+        ret,
+        predicate: None,
+        doc: None,
+    };
+    let field = |ty: Type| FieldSig {
+        ty,
+        visibility: Visibility::Public,
+        readonly: false,
+        optional: false,
+        method: false,
+        over_prototype: false,
+        abstract_property: false,
+        private_name: false,
+        doc: None,
+    };
+    let private = |ty: Type| FieldSig {
+        private_name: true,
+        ..field(ty)
+    };
+    let getter =
+        |name: &str, ret_ty: Type, private_name: bool, abstract_member: bool| AccessorSig::Getter {
+            name: name.to_string(),
+            ret_ty,
+            private_name,
+            abstract_member,
+        };
+    let class = |name: &str,
+                 fields: Vec<(&str, FieldSig)>,
+                 methods: Vec<(&str, MethodSig)>,
+                 accessors: Vec<AccessorSig>| TypeSymbol {
+        name: name.to_string(),
+        mangled_name: mangled(name),
+        declaration_span: Span::at(FileId(0)),
+        kind: TypeKind::Class {
+            generics: GenericParameters::default(),
+            fields: fields
+                .into_iter()
+                .map(|(name, sig)| (name.to_string(), sig))
+                .collect(),
+            narrowing_checks: BTreeMap::new(),
+            methods: methods
+                .into_iter()
+                .map(|(name, sig)| (name.to_string(), sig))
+                .collect(),
+            method_visibility: BTreeMap::new(),
+            accessors,
+            constructor: Vec::new(),
+            constructor_visibility: Visibility::Public,
+            statics: BTreeMap::new(),
+            static_visibility: BTreeMap::new(),
+            static_fields: BTreeMap::new(),
+            extends: None,
+            implements: Vec::new(),
+            doc: None,
+        },
+    };
+    let class_ref = |name: &str| Type::ClassRef {
+        mangled: mangled(name),
+        package: Package(CLASSES.to_string()),
+        name: name.to_string(),
+        args: Vec::new(),
+    };
+    let function = |name: &str, ret: Type| ValueSymbol {
+        name: name.to_string(),
+        mangled_name: mangled(name),
+        declaration_span: Span::at(FileId(0)),
+        kind: ValueKind::Function {
+            overloads: Vec::new(),
+            generics: GenericParameters::default(),
+            params: Vec::new(),
+            ret,
+            type_predicate: None,
+            doc: None,
+        },
+    };
+    let mut declaration = PackageDeclaration::with_package(CLASSES);
+    // An abstract class of private names of every kind of member.
+    let mut shape = class(
+        "Shape",
+        vec![("a", field(Type::Number)), ("#x", private(Type::Number))],
+        vec![
+            (
+                "area",
+                MethodSig {
+                    abstract_member: true,
+                    ..method(Type::Number)
+                },
+            ),
+            (
+                "#p",
+                MethodSig {
+                    private_name: true,
+                    ..method(Type::Number)
+                },
+            ),
+        ],
+        vec![
+            getter("v", Type::Number, false, true),
+            getter("#g", Type::Number, true, false),
+        ],
+    );
+    if let TypeKind::Class {
+        static_fields,
+        statics,
+        ..
+    } = &mut shape.kind
+    {
+        static_fields.insert("#s".to_string(), private(Type::Number));
+        statics.insert(
+            "#t".to_string(),
+            MethodSig {
+                private_name: true,
+                ..method(Type::Number)
+            },
+        );
+    }
+    declaration.types.insert("Shape".to_string(), shape);
+    // A class of a private name alone, nominal by it.
+    declaration.types.insert(
+        "Plain".to_string(),
+        class(
+            "Plain",
+            vec![("a", field(Type::Number)), ("#x", private(Type::Number))],
+            Vec::new(),
+            Vec::new(),
+        ),
+    );
+    // A class abstract by an abstract method alone, and one by an abstract
+    // accessor alone: each arm of the abstract-class decision.
+    declaration.types.insert(
+        "OnlyMethod".to_string(),
+        class(
+            "OnlyMethod",
+            Vec::new(),
+            vec![(
+                "m",
+                MethodSig {
+                    abstract_member: true,
+                    ..method(Type::Number)
+                },
+            )],
+            Vec::new(),
+        ),
+    );
+    declaration.types.insert(
+        "OnlyGetter".to_string(),
+        class(
+            "OnlyGetter",
+            Vec::new(),
+            Vec::new(),
+            vec![getter("q", Type::Number, false, true)],
+        ),
+    );
+    declaration.types.insert(
+        "Base".to_string(),
+        class(
+            "Base",
+            vec![("b", field(Type::Number))],
+            Vec::new(),
+            Vec::new(),
+        ),
+    );
+    // A class beside a value of its name: an optional method's field, a
+    // getter of no field, a method that is not public, a base.
+    let mut beside = class(
+        "W",
+        vec![(
+            "f",
+            FieldSig {
+                optional: true,
+                method: true,
+                ..field(Type::Function {
+                    generics: GenericParameters::default(),
+                    params: Vec::new(),
+                    optional: 0,
+                    ret: Box::new(Type::Number),
+                    predicate: None,
+                    has_rest: false,
+                })
+            },
+        )],
+        vec![
+            ("run", method(Type::Number)),
+            ("p", method(Type::Number)),
+            (
+                "#pm",
+                MethodSig {
+                    private_name: true,
+                    ..method(Type::Number)
+                },
+            ),
+        ],
+        vec![
+            getter("g", Type::String, false, false),
+            getter("#pg", Type::String, true, false),
+        ],
+    );
+    if let TypeKind::Class {
+        method_visibility,
+        extends,
+        ..
+    } = &mut beside.kind
+    {
+        method_visibility.insert("p".to_string(), Visibility::Private);
+        *extends = Some(ClassExtends::plain(mangled("Base")));
+    }
+    declaration.types.insert("W".to_string(), beside);
+    declaration.values.insert(
+        "W".to_string(),
+        ValueSymbol {
+            name: "W".to_string(),
+            mangled_name: mangled("W"),
+            declaration_span: Span::at(FileId(0)),
+            kind: ValueKind::Const {
+                ty: Type::Number,
+                doc: None,
+            },
+        },
+    );
+    for (name, class) in [("make", "Shape"), ("plain", "Plain"), ("w", "W")] {
+        declaration
+            .values
+            .insert(name.to_string(), function(name, class_ref(class)));
+    }
+    declaration
+}
+
+#[test]
+fn the_class_forms_of_the_repin_render_as_typescript_declares_them() {
+    // D-703: an abstract member is `abstract`, and its class; private names
+    // are the one `#private;` and no member; a class beside a value of its
+    // name is an interface of its public members beside the value.
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let forms = class_forms();
+    let base = library_diagnostics(&runtime.packages(), &[]);
+    let mut packages: Vec<&PackageDeclaration> = runtime.packages();
+    packages.push(&forms);
+    assert_eq!(library_diagnostics(&packages, &[]), base);
+    let scope = GlobalScope::new(&packages, &[]).unwrap();
+    let text: String = scope
+        .files()
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "export abstract class Shape {\n#private;\n",
+        "abstract get v(): number;\n",
+        "abstract area(): number;\n",
+        "export abstract class OnlyMethod {\n",
+        "export abstract class OnlyGetter {\n",
+        "export class Plain {\n#private;\n",
+        "export interface W extends globalThis.",
+        "f?(): number;\nget g(): string;\nrun(): number;\n}",
+    ] {
+        assert!(text.contains(expected), "no `{expected}` in\n{text}");
+    }
+    // No private member of any kind, in the package's module.
+    let module = text
+        .split("declare module \"@acme/classes\" {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .unwrap();
+    for name in ["#x", "#p", "#g", "#s", "#t", "#pm", "#pg"] {
+        assert!(!module.contains(name), "{name} in\n{module}");
+    }
+    // What a script reads of them, as TypeScript reads such declarations.
+    // (Past the library's own, where upstream's rules differ.)
+    let errors = |script: &str| -> Vec<String> {
+        program_diagnostics(&packages, &[], script)
+            .into_iter()
+            .filter(|diagnostic| !base.contains(diagnostic))
+            .map(|(_, text)| text)
+            .collect()
+    };
+    for clean in [
+        "import { make } from \"@acme/classes\";\nconst n: number = make().a + make().area() + make().v;\nexport {};",
+        "import { w, Base, W } from \"@acme/classes\";\nconst n: number = w().run() + w().b + (w().f?.() ?? 0) + W;\nconst g: string = w().g;\nconst b: Base = w();\nexport {};",
+    ] {
+        assert_eq!(errors(clean), Vec::<String>::new(), "{clean}");
+    }
+    for (script, expected) in [
+        (
+            "import { Shape } from \"@acme/classes\";\nconst s = new Shape();\nexport {};",
+            "Cannot create an instance of an abstract class.",
+        ),
+        (
+            "import { Shape } from \"@acme/classes\";\nclass D extends Shape {}\nexport {};",
+            "is missing implementations for the following members of 'Shape': 'v', 'area'.",
+        ),
+        (
+            "import { plain } from \"@acme/classes\";\nconst x = plain()[\"#x\"];\nexport {};",
+            "#x",
+        ),
+        (
+            "import { Plain } from \"@acme/classes\";\nconst p: Plain = { a: 1 };\nexport {};",
+            "'#private'",
+        ),
+        (
+            "import { w } from \"@acme/classes\";\nconst n: number = w().p();\nexport {};",
+            "Property 'p' does not exist",
+        ),
+    ] {
+        let found = errors(script);
+        assert!(
+            found.iter().any(|text| text.contains(expected)),
+            "{script}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_class_beside_a_value_is_an_interface_only_where_the_value_is_rendered() {
+    // D-703: in a namespace too (`NS.W`); where the value is not rendered
+    // (a key no binding is, `a-b`; a package of types only, a transitive
+    // one), the class is a class, and no duplicate (TS2300) is written.
+    use submilli_front_end::{FileId, NamespaceSymbol, Span, ValueSymbol};
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let mut forms = class_forms();
+    let class_of = |forms: &PackageDeclaration, key: &str| forms.types[key].clone();
+    let value_of = |forms: &PackageDeclaration, key: &str| ValueSymbol {
+        name: key.to_string(),
+        ..forms.values["W"].clone()
+    };
+    let mut namespace = NamespaceSymbol {
+        name: "NS".to_string(),
+        mangled_prefix: submilli_front_end::mangle::package_symbol("@acme/classes", "NS"),
+        declaration_span: Span::at(FileId(0)),
+        values: BTreeMap::new(),
+        types: BTreeMap::new(),
+        namespaces: BTreeMap::new(),
+        doc: None,
+    };
+    for key in ["W", "a-b"] {
+        namespace
+            .types
+            .insert(key.to_string(), class_of(&forms, "Plain"));
+        namespace
+            .values
+            .insert(key.to_string(), value_of(&forms, key));
+    }
+    forms.namespaces.insert("NS".to_string(), namespace);
+    let render = |direct: bool| {
+        let mut packages: Vec<&PackageDeclaration> = runtime.packages();
+        let transitive: Vec<&PackageDeclaration> = if direct {
+            packages.push(&forms);
+            Vec::new()
+        } else {
+            vec![&forms]
+        };
+        let base = library_diagnostics(&runtime.packages(), &[]);
+        assert_eq!(
+            library_diagnostics(&packages, &transitive),
+            base,
+            "{direct}"
+        );
+        let scope = GlobalScope::new(&packages, &transitive).unwrap();
+        scope
+            .files()
+            .iter()
+            .map(|file| file.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let direct = render(true);
+    for expected in [
+        "export interface W extends globalThis.",
+        "_NS {\ninterface W {\na: number;\n}\nclass __submilli_name_612d62 {\n#private;\nconstructor();\na: number;\n}\nconst W: number;\n}",
+    ] {
+        assert!(direct.contains(expected), "no `{expected}` in\n{direct}");
+    }
+    let transitive = render(false);
+    // Of a package of types only, `W` is a class (a hidden one, its
+    // private method `private`), the module's export its type.
+    let module = transitive
+        .split("declare module \"@acme/classes\" {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .unwrap();
+    assert!(module.contains("export type { W };"), "{module}");
+    assert!(
+        transitive.contains("_W extends globalThis.__submilli_parent_")
+            && transitive.contains("private p(): number;\nrun(): number;\n}")
+            && !transitive.contains("interface W extends"),
+        "{transitive}"
     );
 }

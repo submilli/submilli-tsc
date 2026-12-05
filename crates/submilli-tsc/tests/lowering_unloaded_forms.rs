@@ -98,6 +98,7 @@ fn field_reads(typed_ast: &TypedAst, name: &str) -> Vec<Type> {
             TypedExprKind::FieldAccess {
                 receiver,
                 name: read,
+                ..
             } if read.name == name => Some(expr(typed_ast, *receiver).ty.clone()),
             _ => None,
         })
@@ -247,6 +248,11 @@ fn a_member_by_an_element_access_in_a_chain_is_of_the_member_s_type() {
             .into_iter()
             .filter_map(|e| match &e.kind {
                 TypedExprKind::InterfacePropertyAccess { .. } => Some(e.ty.clone()),
+                // A class's accessor (`Map#size`, a class since SUB-489,
+                // INT-123).
+                TypedExprKind::FieldAccess { name, .. } if name.name == "size" => {
+                    Some(e.ty.clone())
+                }
                 _ => None,
             })
             .collect();

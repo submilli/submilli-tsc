@@ -8,15 +8,16 @@ docs/contract-divergences.md. Moving the pin to a newer upstream commit is
 its own change: re-survey, update this file and the `rev`s that
 `scripts/check-contract.py` holds to CONTRACT_PIN, and propose a row for
 anything that cannot follow upstream.
-PIN: 465e9495 (2026-12-02, "Release v0.6.5"), INT-091's re-pin (D-689;
-upstream main at its start had moved past it, INT-123). Section 13 lists every contract change from b13b1727 to
+PIN: 4df3e80e (2026-12-05, "Tighten prose in server and application
+docs"), INT-123's re-pin (D-702; upstream main at its start). Section 13 lists every contract change from b13b1727 to
 aa40a204 and is the description of the API (§13.1); section 14 lists every
 change from aa40a204 to 3f7ba121, section 15 every change from 3f7ba121
 to 00c48549, section 16 every change from 00c48549 to fe70ef28, section 17
 every change from fe70ef28 to 15a099b1, section 18 every change from
 15a099b1 to e8c43808, section 19 every change from e8c43808 to d9907470,
-section 20 every change from d9907470 to a9c910fb, and section 21 every
-change from a9c910fb to the pin. Sections 1 to 7 and
+section 20 every change from d9907470 to a9c910fb, section 21 every
+change from a9c910fb to 465e9495, and section 22 every change from
+465e9495 to the pin. Sections 1 to 7 and
 9 were
 surveyed at b13b1727 (first at e983a4f3, re-surveyed at ecfff0c7 for
 INT-001, moved to 88625380 for INT-012 and to b13b1727 for INT-017, §10 to
@@ -25,18 +26,18 @@ citations of the contract's files are at b13b1727 (`git show
 b13b1727:<path>`), whose files aa40a204 moved to
 `crates/submilli-front-end/src/` (§13). Section 8 is history.
 -->
-# Submilli compiler/runtime contract (submilli-public, pin 465e9495)
+# Submilli compiler/runtime contract (submilli-public, pin 4df3e80e)
 
-Read-only survey. Repository: `~/git/submilli-public` at the pin `465e9495`
-(2026-12-02, "Release v0.6.5"). The original survey (2026-10-28) was at
+Read-only survey. Repository: `~/git/submilli-public` at the pin `4df3e80e`
+(2026-12-05, "Tighten prose in server and application docs"). The original survey (2026-10-28) was at
 `e983a4f3`; sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07
 for INT-001, moved to `88625380` on 2026-11-09 for INT-012 (§11.10), to
 `b13b1727` on 2026-11-13 for INT-017 (§12.9), their changes to `aa40a204`
 are §13 (INT-018), those to `3f7ba121` §14 (INT-029), those to `00c48549`
 §15 (INT-041), those to `fe70ef28` §16 (INT-043), those to `15a099b1`
 §17 (INT-045), those to `e8c43808` §18 (INT-024), those to `d9907470`
-§19 (INT-054), those to `a9c910fb` §20 (INT-070), and those to the pin
-§21 (INT-091). Paths below are under `crates/interpreter/src/` unless
+§19 (INT-054), those to `a9c910fb` §20 (INT-070), those to `465e9495`
+§21 (INT-091), and those to the pin §22 (INT-123). Paths below are under `crates/interpreter/src/` unless
 they name another crate; sections 1 to 7 cite lines at `b13b1727`.
 Signatures are abbreviated (`PD` = `PackageDeclaration`).
 
@@ -3653,3 +3654,163 @@ validator rejects a `SuperMethodCall` with type arguments (INT-071's)
 and checks a constrained `infer`'s constraint in its scope; the renderer
 fails on one (INT-079's). Two variadic elements and an optional element
 after one have no form (CD-034, `Proposed`).
+
+## 22. Drift, 465e9495 to 4df3e80e (surveyed 2026-12-05)
+
+`465e9495` is an ancestor of `4df3e80e` (2026-12-05, "Tighten prose in
+server and application docs", upstream main at INT-123's start), 12
+commits; six change the contract crate or what it means: 32bb47b2
+(SUB-489, #493), 777f94f5 (SUB-2580, SUB-2592, #495), d0e9a4e7
+(SUB-2581, #496), 492c5720 (SUB-2503, #497, CD-028), 73b0d4d5
+(SUB-2507, #500, CD-030) and b5e01f80 (SUB-2582, #504); the others are
+documentation, a curated package and a build key. Method as in §17:
+`git diff 465e9495 4df3e80e -- crates/submilli-front-end` and the
+engine's commits read for what they change of the contract's meaning.
+
+**22.1 The contract crate.**
+
+- `TypedExprKind::ClassValue { class: MangledName }` (32bb47b2,
+  SUB-2590): a class read as a value (`const M: unknown = Map`), which
+  behaves as JavaScript's constructor function; `new v(…)` through it is
+  a `MethodCall` of `Member::ConstructSignature`. Its field guards are
+  recorded under `ClassRef C []`. This compiler writes none (INT-071's).
+- Private names (492c5720, SUB-2503, CD-028): `private_name:
+  Option<MangledName>` on `FieldAccess`, `AssignField`, `MethodCall`,
+  `GenericMethodCall` and `PostfixTarget::Field` (the class that
+  declares the name), `private_name: bool` on `TypedClassField`,
+  `TypedClassMethod`, `TypedClassAccessor`'s halves, `FieldSig`,
+  `MethodSig` and `AccessorSig`, with `TypedClassDecl`'s documentation of
+  what a private name means; `PackageDeclaration` keys a private member
+  with its `#` and `has_private_names()`; a package declaration renders
+  `#private;` for them. This compiler writes `None` and `false` (it
+  refuses a private name at its declaration, INT-071's).
+- Abstract members (73b0d4d5, SUB-2507, CD-030): `abstract_member: bool`
+  on `TypedClassMethod`, `TypedClassAccessor`'s halves, `MethodSig` and
+  `AccessorSig` (serde default: an older declaration reads as concrete);
+  an abstract member defines nothing on the prototype. This compiler
+  writes `false` in the tree (a field or a parameter property over an
+  abstract member is INT-071's) and renders a caller's or the prelude's
+  `abstract` member as TypeScript declares it.
+- Internal slots (777f94f5, SUB-2592): `is_internal_slot(owner, name,
+  field)` and `is_internal_slot_name`: a `private` field `[[Name]]` of a
+  class Submilli declares (`mangle::is_builtin`) is no part of the
+  class's TypeScript surface. `mangle::is_prelude_symbol` and
+  `is_builtin_name`; `Type::prelude_class`; `type_rendering` writes
+  `Readonly<Map<…>>` for a read-only class reference as for an
+  interface's.
+- `InterfaceCarrier::RegExp` and the `Temporal*` carriers now name the
+  class (the same test as `instanceof`); a front end tests a class with
+  `InstanceOf`, not through an interface's carriers.
+
+**22.2 The engine.** `Map` and `Set` are classes whose state is an
+internal slot (`[[MapData]]`, `[[SetData]]`), so `instanceof` tests
+them, a script may extend them and host-built instances are class
+instances; `RegExp` (its matcher slot; `test` and `exec` vtable slots;
+`source`, `flags` and `lastIndex` accessors), the eight `Temporal` types
+and `TextEncoder` and `TextDecoder` likewise, each beside its
+`*Constructor` value, which keeps `RegExp(…)` without `new` and the
+statics. `Console` stays an interface (TypeScript's lib), now of the
+vtable, and `console` a real object whose `log` is a closure, so a front
+end reads `console.log` as a value and a spread copies it (SUB-2496); a
+write to `console`, or over a built-in class's method, throws a
+`TypeError`. A typed read, write and `++` of a built-in class's
+accessor call its vtable slot. A cast to `Map<K, V>` or `Set<T>` tests
+the entries (`emit_map_carrier_test`). A call that packs rest arguments
+into a vtable rest closure (`console.log(a, b)`) must be listed in
+`TypedAst.rest_packed_calls` (41f1fe8f's table, §21.1) or codegen packs
+them twice.
+
+**22.3 The declarations** (regenerated at the pin): the prelude's `Map`
+and `Set` are classes with no value and no constructor interface (the
+values `Map` and `Set`, `MapConstructor` and `SetConstructor` are gone);
+`RegExp`, `TextEncoder`, `TextDecoder` and `Temporal.*` are classes
+beside their `*Constructor` values; `Console` is of the vtable.
+`submilli:http`, `submilli:url` and `submilli:ws` name `Map` as a class
+(`Headers`). The global scope's entries 310 → 306.
+
+**Effect on this repository** (D-702 to D-708). INT-123 moves the git
+dependencies to the pin and writes the new fields where it builds their
+structs. The global scope renders a class beside a value of its name as
+TypeScript's library does (an interface of the instance's public members
+beside `declare var`), an abstract member as `abstract` and private
+names as `#private;`, without the internal slots (D-703). The lowering
+reads a built-in class's members as a class's (its accessors by
+`FieldAccess`, its methods through the class, a union of classes by
+`instanceof`), records `rest_packed_calls` at every call that packs a
+rest parameter (D-704), reads `console.log` off any value of `Console`
+by name (D-705), and reads a built-in class's method that is only tested
+as the unbound function that throws (D-706). `instanceof` of a built-in
+class, a script class extending one and a class read as a value
+(`ClassValue`) are planned refusals owned by INT-071 (D-707). The
+ledger at the pin is §22.4's.
+
+**22.4 The ledger at the pin.** Three entries left it, their scripts now
+running as JavaScript: `629_console_spread.ts` (SUB-2496, by SUB-2582:
+`console`'s `log` is a closure a spread copies) and `callers/console at a
+method interface` and `callers/console through a bound and a parameter`
+(SUB-2114: `Console` is of the vtable, so `console` at a caller's
+`Logger` is called by name). None was added: I-582 (a field read off a
+host call whose declaration types its result by a bare alias reference,
+row `alias-reference-field`) is upstream's, its parity script waiting for
+the issue's id (D-219, D-708). Two scripts changed with the declarations,
+not with the back end: `387_new_of_union_values.ts` lost checks 18 and 19
+(`new c<string, number>()` of a `typeof Map | typeof TextEncoder`: `Map`
+has no constructor value, and `typeof Map` is a class's constructor
+type, row `construct-signatures`), and `552_casts_of_named_values.ts`'s
+check 8 casts `RegExp` to `RegExpConstructor` where it cast `Map` to the
+gone `MapConstructor`. Two were added: `868_built_in_classes_read_as_classes.ts`
+(the built-in classes' members, casts, keyed reads, unions and `new` of
+the class form) and `869_console_log_values.ts` (`console.log` and a
+`Console` value's `log` read as values and called, D-705), both passing,
+and, after review round 1, `871_built_in_classes_at_type_parameters_and_unions.ts`
+(a method of a union of `RegExp`, `TextEncoder` or a `Temporal` type and
+a script interface; an accessor off a value of a type parameter bounded
+by a built-in class; a tested method by a key that is no literal;
+`Console | Logger`'s `log`), and after round 2
+`873_aliases_and_views_of_built_in_classes_in_unions.ts` (an alias of
+`Map` or `Query` and the read-only views beside the class or another
+object type), and after round 3
+`876_type_parameters_beside_their_bounds_class.ts` (a type parameter's
+value beside its bound's class) and
+`877_keys_of_type_parameters_beside_their_bounds_class.ts` (its element
+by a key of several names), and after round 5
+`878_computed_keys_off_generic_intersections_with_classes.ts` (a
+pattern's computed key off `T & RegExp` and `T & D`, and the element of
+a `T & Set<number>`), and after round 6
+`880_generic_keys_of_built_in_classes.ts` (an element by a key of a type
+parameter off `RegExp`, `Temporal.Duration` and the read-only views,
+and a method by such a key called or tested, round 7), and after round 8
+`882_this_and_keyed_writes_of_built_in_classes.ts` (a `this` narrowed
+to `RegExp` or `TextEncoder`, and a write by a key of several names off
+a type parameter bounded by `RegExp`). Five upstream
+defects wait for their issues' ids (D-219):
+I-592 (`===` of two `Temporal` objects compares their values, row
+`temporal-identity`), I-595 (an interface extending `ReadonlyMap` is
+rejected by codegen, row `readonly-class-base`, a regression of the back
+end at the pin), I-596 (`JSON.stringify` of a `Set` throws, as at the
+base, row `json-stringify-collections`) and I-602 (`c.log` of a `C |
+Console` is rejected by codegen, row `console-union-dispatch`, a
+regression of the back end at the pin) and I-603 (a built-in class's
+method written throws, as at the base, row
+`builtin-class-method-write`). Every other entry fails as before.
+
+**22.5 Changes toward TypeScript.** The classes make some programs the
+base refused, or ran unlike JavaScript, behave as TypeScript and
+JavaScript do: `new Temporal.PlainTime(10, 20)` (TS2351 at the base: the
+constructor interface had no construct signature) and `x instanceof
+Temporal.PlainDate` (TS2359 at the base) type check (the second is a
+planned refusal of the lowering, INT-071's); `const { log } = console`
+lowers; `new TextEncoder()` at a script's `interface Encodes { encode(…) }`
+runs (the base's back end threw); `forEach` of a `Set<number> |
+number[]` and `add` of a `Temporal.PlainDate | Temporal.PlainDateTime`
+lower, dispatched by the class. One construct the base ran with a wrong
+result now stops: an object literal at a built-in class's type (`const
+fake: TextEncoder = { encode: … }`) fails the class's cast where
+JavaScript calls the object's member (row `nominal-classes`, O-30). Two
+checker results change with the declarations: a spread of a `Map` or a
+`Set` (`{ ...m }`) has none of the class's accessors or methods, as
+TypeScript's spread of a class instance drops them (`o.size` is TS2339;
+the base accepted it and read `undefined` where its type said `number`,
+JavaScript's value), and the types `MapConstructor` and
+`SetConstructor`, gone with the values `Map` and `Set`, are TS2304 as
+any name nothing declares (row `absent-globals`).

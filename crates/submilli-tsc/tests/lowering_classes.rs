@@ -266,7 +266,7 @@ fn a_classs_uses_are_its_constructors_call_its_members_reads_and_calls_and_its_s
             if *iface == main_of("Point") && name.name == "norm")));
     // `this.sum`, an accessor's property read by name; `this` the instance.
     assert!(kinds.iter().any(|e| matches!(&e.kind,
-        TypedExprKind::FieldAccess { receiver, name }
+        TypedExprKind::FieldAccess { receiver, name, .. }
             if name.name == "sum"
                 && matches!(expr(&typed_ast, *receiver).kind, TypedExprKind::This)
                 && expr(&typed_ast, *receiver).ty == point)));
@@ -337,7 +337,7 @@ fn a_static_field_is_written_as_its_global_and_a_this_type_is_the_class() {
 
 /// What this part does not lower, each a program, the text its refusal is
 /// at and the construct it names, by owner.
-const REFUSED: [(&str, &str, &str); 21] = [
+const REFUSED: [(&str, &str, &str); 24] = [
     // The operator's decisions (D-430): a base the prelude declares as an
     // interface (CD-025) and a class's index signature (CD-024), rejected
     // for now, EXT-001's. The soundness rows' forms are their rules'
@@ -345,16 +345,32 @@ const REFUSED: [(&str, &str, &str); 21] = [
     // property over the prototype's member, CD-022, and `super`'s
     // accessor, CD-021, lower since INT-070: `lowering_class_overrides.rs`.)
     (
+        "class R extends Uint8Array {}\nfunction main(): number { return 0; }",
+        "Uint8Array",
+        "the base `Uint8Array` of the class `R`, which the global scope declares as no class",
+    ),
+    // A base the global scope declares as a class whose objects the
+    // runtime makes (`RegExp` since SUB-2580, `Map` since SUB-489, with
+    // the re-pin of INT-123): INT-071's, a planned refusal until then.
+    (
         "class R extends RegExp {}\nfunction main(): number { return 0; }",
         "RegExp",
-        "the base `RegExp` of the class `R`, which the global scope declares as no class",
+        "the base `RegExp` of the class `R`, a class of the global scope whose objects the runtime makes",
     ),
-    // A generic base the global scope declares as no class (CD-025,
-    // EXT-001: `Map` is an interface and its constructor).
     (
         "class M extends Map<string, number> {}\nfunction main(): number { return 0; }",
         "Map<string, number>",
-        "the base `Map<string, number>` of the class `M`, which the global scope declares as no class",
+        "the base `Map<string, number>` of the class `M`, a class of the global scope whose objects the runtime makes",
+    ),
+    (
+        "class E extends TextEncoder {}\nfunction main(): number { return 0; }",
+        "TextEncoder",
+        "the base `TextEncoder` of the class `E`, a class of the global scope whose objects the runtime makes",
+    ),
+    (
+        "class P extends Temporal.Duration {}\nfunction main(): number { return 0; }",
+        "Temporal.Duration",
+        "the base `Temporal.Duration` of the class `P`, a class of the global scope whose objects the runtime makes",
     ),
     (
         "class C {\n  [k: string]: number;\n}\nfunction main(): number { return 0; }",
@@ -476,8 +492,8 @@ fn the_rejected_contract_rows_refusals_name_the_operator_s_repair() {
             "Submilli does not take a class's index signature (the operator's decision on CD-024, owner EXT-001): hold the entries in a field, `entries = new Map<string, number>()`, read and written with `get` and `set`",
         ),
         (
-            "class R extends RegExp {}\nfunction main(): number { return 0; }",
-            "Submilli does not take a class that extends a built-in the global scope declares as no class (the operator's decision on CD-025, owner EXT-001): hold a `RegExp` in a field and forward the methods the class needs to it",
+            "class R extends Uint8Array {}\nfunction main(): number { return 0; }",
+            "Submilli does not take a class that extends a built-in the global scope declares as no class (the operator's decision on CD-025, owner EXT-001): hold a `Uint8Array` in a field and forward the methods the class needs to it",
         ),
         // A class's method read as a value, JavaScript's unbound method (as
         // CD-020 (a), rejected for now: D-433, owner EXT-001).
@@ -512,13 +528,20 @@ fn the_rejected_contract_rows_refusals_name_the_operator_s_repair() {
         assert_eq!(notes, [note], "{source}");
     }
     // A constructor the global scope names is CD-027 (a)'s, INT-071's: no
-    // note of the rejected part.
+    // note of the rejected part, the planned refusal's own (a class whose
+    // objects the runtime makes since the re-pin of INT-123).
     let (_, diagnostics) = typecheck_to_typed_ast(
         "function f(x: unknown): boolean {\n  return x instanceof Map;\n}\nfunction main(): number { return 0; }",
         FILE,
     );
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert!(diagnostics[0].notes.is_empty(), "{diagnostics:#?}");
+    assert!(
+        diagnostics[0]
+            .notes
+            .iter()
+            .all(|(_, note)| note.contains("INT-071") && !note.contains("operator's decision")),
+        "{diagnostics:#?}"
+    );
 }
 
 #[test]

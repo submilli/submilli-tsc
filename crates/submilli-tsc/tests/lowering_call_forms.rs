@@ -135,17 +135,23 @@ fn an_interface_method_beside_a_property_is_read_by_name_and_called_with_its_obj
 
 #[test]
 fn a_global_scope_interface_method_or_a_generic_one_beside_others_keeps_its_refusal() {
-    // (The plain rule's other edges.) `Map`'s `has`, which no read by name
-    // finds (INT-071's refusal: a run-time test of a value's interface).
-    let source = "function f(u: Map<string, number> | { has: (k: string) => boolean }): boolean {\n  return u.has(\"a\");\n}\n";
+    // (The plain rule's other edges.) An array's `includes`, which no read
+    // by name finds (INT-071's refusal: a run-time test of a value's
+    // interface).
+    let source = "function f(u: string[] | { includes: (k: string) => boolean }): boolean {\n  return u.includes(\"a\");\n}\n";
     assert_eq!(
         diagnostics_of(source)
             .into_iter()
             .map(|(message, _)| message)
             .collect::<Vec<_>>(),
-        [not_lowered("the member `u.has` of a union of types")],
+        [not_lowered("the member `u.includes` of a union of types")],
         "{source}"
     );
+    // `Map`'s `has` beside an object's function, which it was until the
+    // re-pin of INT-123: `Map` is a class since SUB-489, its values told
+    // apart by class (D-444), the object's read by name.
+    let source = "function f(u: Map<string, number> | { has: (k: string) => boolean }): boolean {\n  return u.has(\"a\");\n}\n";
+    lowered(source);
     // A method some interface declares generic, whose call passes its type
     // arguments, which a read by name cannot: a call of a union-typed value
     // with a generic member, refused naming row `generic-value-conversions`

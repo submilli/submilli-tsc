@@ -72,6 +72,8 @@ fn type_symbol(name: &str, kind: TypeKind) -> (String, TypeSymbol) {
 
 fn method(params: Vec<Param>, ret: Type) -> MethodSig {
     MethodSig {
+        abstract_member: false,
+        private_name: false,
         overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
@@ -137,6 +139,7 @@ fn class_ref(name: &str, args: Vec<Type>) -> Type {
 
 fn class_field(ty: Type) -> FieldSig {
     FieldSig {
+        private_name: false,
         ty,
         visibility: Visibility::Public,
         readonly: false,
@@ -230,6 +233,8 @@ fn accessor_class(fields: usize) -> PackageDeclaration {
         names
             .iter()
             .map(|name| AccessorSig::Getter {
+                abstract_member: false,
+                private_name: false,
                 name: name.clone(),
                 ret_ty: Type::Number,
             })

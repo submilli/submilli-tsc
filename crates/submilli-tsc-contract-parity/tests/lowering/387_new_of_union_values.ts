@@ -3,9 +3,13 @@
 // whatever constructor the value holds constructs it, through
 // TypeScript's union construct signature; by a parameter, a type
 // parameter's bound, a value that is no binding, under `!`, narrowed, with
-// arguments a constructor takes or leaves, with a generic member's type
-// arguments (which JavaScript does not see), and the callee before the
-// arguments (388: a constructor that throws). A `RegExp` tells which
+// arguments a constructor takes or leaves, and the callee before the
+// arguments (388: a constructor that throws). (A generic member's type
+// arguments, which JavaScript does not see, were `Map`'s: a class since
+// SUB-489, INT-123, with no constructor value, so `typeof Map` is a
+// class's constructor type, refused as a script's `typeof C` is, row
+// `class-values`; no generic constructor value of the global scope is
+// left.) A `RegExp` tells which
 // constructor ran by its string; `in` and `String` of a `TextEncoder` are
 // rows `in-inherited-member` and `host-object-tag`.
 let failed = 0;
@@ -42,12 +46,6 @@ function narrowed(c: typeof RegExp | typeof TextEncoder | string): string {
   }
   return String(new c("n"));
 }
-// (The prelude's `MapConstructor` has one generic construct signature,
-// which the union signature takes; `lib.es2015`'s overloads would not.)
-function mapped(c: typeof Map | typeof TextEncoder): number {
-  const v = new c<string, number>();
-  return typeof v === "object" && v !== null ? 1 : 0;
-}
 let order = "";
 function pick(c: typeof RegExp | typeof TextEncoder): typeof RegExp | typeof TextEncoder {
   order = order + "callee,";
@@ -79,7 +77,5 @@ function main(): number {
   order = "";
   check(ordered(TextEncoder) !== "/y/", 16);
   check(order === "callee,argument,", 17);
-  check(mapped(Map) === 1, 18);
-  check(mapped(TextEncoder) === 1, 19);
   return failed;
 }

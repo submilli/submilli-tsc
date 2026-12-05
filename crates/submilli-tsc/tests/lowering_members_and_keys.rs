@@ -385,37 +385,25 @@ fn a_write_by_a_type_parameters_key_of_one_name_is_its_members_write() {
     }
     // (Round 2.) Only where it writes a member the store writes
     // (`keyed`' `writes_at_constraint`): a read-only one (a `Uint8Array`'s
-    // `length`, a getter) and a value that reads no element by index one
-    // way (a `RegExp`, a `Set`) keep the store's route and its refusal.
-    for (signature, body, write) in [
-        (
-            "<K extends \"length\">(xs: Uint8Array, k: K)",
-            "xs[k] = 5;",
-            None,
-        ),
-        (
-            "<K extends \"length\">(xs: Uint8Array, k: K)",
-            "xs[k] += 1;",
-            None,
-        ),
-        (
-            "<K extends \"lastIndex\">(r: RegExp, k: K)",
-            "r[k] = 3;",
-            Some("r[k]"),
-        ),
-        (
-            "<K extends \"size\">(m: Set<number>, k: K)",
-            "m[k] = 5;",
-            Some("m[k]"),
-        ),
-    ] {
-        let source = format!("function f{signature}: number {{\n  {body}\n  return 0;\n}}\n");
-        let expected = match write {
-            Some(target) => not_lowered(&format!("the write of `{target}`")),
-            None => not_lowered("an element index of type `K`"),
-        };
+    // `length`, a getter) keeps the store's route and its refusal.
+    for body in ["xs[k] = 5;", "xs[k] += 1;"] {
+        let source = format!(
+            "function f<K extends \"length\">(xs: Uint8Array, k: K): number {{\n  {body}\n  return 0;\n}}\n"
+        );
+        let expected = not_lowered("an element index of type `K`");
         assert_eq!(messages(&source), [expected], "{source}");
     }
+    // A built-in class's accessor (`Set#size`, a class since SUB-489,
+    // INT-123): the element written by the key's name, as a script class's
+    // is, which throws JavaScript's `TypeError` of a getter's property
+    // (the parity crate runs it, `868_*.ts`).
+    let source = "function f<K extends \"size\">(m: Set<number>, k: K): number {\n  m[k] = 5;\n  return 0;\n}\n";
+    assert!(messages(source).is_empty(), "{source}");
+    // So is `RegExp`'s `lastIndex`, a class rendered as an interface beside
+    // its value (D-703, `is_class_value`'s `class_of_symbol`; refused at
+    // the base, parity 880).
+    let source = "function f<K extends \"lastIndex\">(r: RegExp, k: K): number {\n  r[k] = 3;\n  r[k] += 2;\n  return 0;\n}\n";
+    assert!(messages(source).is_empty(), "{source}");
     // A key of a member's name and an element's tests the name and writes
     // either.
     let source = "function f(xs: number[], k: \"length\" | 0): number {\n  xs[k] = 1;\n  return xs.length;\n}\n";

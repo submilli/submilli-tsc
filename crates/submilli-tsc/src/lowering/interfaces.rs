@@ -30,6 +30,7 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_limits::{MAX_TYPE_DEPTH, MAX_TYPE_NODES};
+use submilli_front_end::package_declaration::is_internal_slot;
 use submilli_front_end::type_size::{
     TypeLimits, TypeTooLarge, for_each_child, map_children, measure, normalize_tuple,
 };
@@ -685,22 +686,6 @@ impl<'l> Lowerer<'l, '_> {
         false
     }
 
-    /// Whether the interface `mangled` is one the host represents whose
-    /// values the back end's test admits as any object (`TextEncoder`,
-    /// `TextDecoder`: their carrier is `ObjectShape`, which the test of
-    /// an interface passes for every object).
-    pub(super) fn is_tested_as_any_object(&mut self, mangled: &MangledName) -> bool {
-        let Some((entry, package)) = self.library.type_by_mangled(mangled) else {
-            return false;
-        };
-        let TypeKind::Interface { dispatch, .. } = &entry.kind else {
-            return false;
-        };
-        *dispatch != Dispatch::VTable
-            && direct_interface_carriers(package, &entry.name, *dispatch)
-                .contains(&InterfaceCarrier::ObjectShape)
-    }
-
     /// The host values of other interfaces that satisfy the instance
     /// `instance` of `entry` (I-110): each instance of an interface the
     /// host represents that the program lowered a type of
@@ -1076,9 +1061,10 @@ impl<'l> Lowerer<'l, '_> {
     /// The declared type of the prelude's interface of the family
     /// `family`, where the checker's global of that name is the scope's.
     fn family_declared_type(&mut self, family: Family) -> Option<TypeId> {
+        // (`Map` and `Set` are classes since SUB-489.)
         let symbol = self.checker.get_global_symbol(
             family.interface(),
-            crate::prelude::SymbolFlags::INTERFACE,
+            crate::prelude::SymbolFlags::INTERFACE | crate::prelude::SymbolFlags::CLASS,
             None,
         );
         if symbol.is_nil() {
@@ -1306,23 +1292,52 @@ impl<'l> Lowerer<'l, '_> {
     fn read_family_members(&self) -> Option<[FamilyMembers<'l>; 8]> {
         let mut families: [FamilyMembers<'l>; 8] = Default::default();
         for (family, members) in FAMILIES.iter().zip(families.iter_mut()) {
-            let TypeKind::Interface {
-                generics,
-                methods,
-                properties,
-                ..
-            } = &self.library.prelude_type(family.interface())?.kind
-            else {
-                return None;
-            };
+            let entry = self.library.prelude_type(family.interface())?;
+            // A collection is a class since SUB-489 (`Map`, `Set`): its
+            // methods and its fields, but a private name and an internal
+            // slot, which no read by name finds (upstream's `carrier_fit`).
+            let (generics, methods, properties): (_, _, Vec<(&'l str, &'l Type)>) =
+                match &entry.kind {
+                    TypeKind::Interface {
+                        generics,
+                        methods,
+                        properties,
+                        ..
+                    } => (
+                        generics,
+                        methods,
+                        properties
+                            .iter()
+                            .map(|(name, property)| (name.as_str(), &property.ty))
+                            .collect(),
+                    ),
+                    TypeKind::Class {
+                        generics,
+                        methods,
+                        fields,
+                        ..
+                    } => (
+                        generics,
+                        methods,
+                        fields
+                            .iter()
+                            .filter(|(name, field)| {
+                                !field.private_name
+                                    && !is_internal_slot(entry.mangled_name.as_str(), name, field)
+                            })
+                            .map(|(name, field)| (name.as_str(), &field.ty))
+                            .collect(),
+                    ),
+                    _ => return None,
+                };
             let mentions = |ty: &Type| mentions_parameter(ty, generics);
             for (name, sig) in methods {
                 let mentioned =
                     sig.params.iter().any(|param| mentions(&param.ty)) || mentions(&sig.ret);
                 members.insert(name.as_str(), mentioned);
             }
-            for (name, property) in properties {
-                members.insert(name.as_str(), mentions(&property.ty));
+            for (name, ty) in properties {
+                members.insert(name, mentions(ty));
             }
             // Every value has the members of `Object` too: TypeScript
             // finds a member a type lacks there.
@@ -1711,18 +1726,10 @@ fn direct_interface_carriers(
         return carriers;
     }
     let by_name = match name {
-        "RegExp" => Some(InterfaceCarrier::RegExp),
+        // (`RegExp`, the `Temporal` types, `TextEncoder` and `TextDecoder`
+        // are classes since SUB-2580..2582, tested by `InstanceOf`.)
         "RegExpMatchArray" => Some(InterfaceCarrier::RegExpMatchArray),
         "RegExpExecArray" => Some(InterfaceCarrier::RegExpMatch),
-        "Temporal.Instant" => Some(InterfaceCarrier::TemporalInstant),
-        "Temporal.Duration" => Some(InterfaceCarrier::TemporalDuration),
-        "Temporal.ZonedDateTime" => Some(InterfaceCarrier::TemporalZonedDateTime),
-        "Temporal.PlainDate" => Some(InterfaceCarrier::TemporalPlainDate),
-        "Temporal.PlainTime" => Some(InterfaceCarrier::TemporalPlainTime),
-        "Temporal.PlainDateTime" => Some(InterfaceCarrier::TemporalPlainDateTime),
-        "Temporal.PlainYearMonth" => Some(InterfaceCarrier::TemporalPlainYearMonth),
-        "Temporal.PlainMonthDay" => Some(InterfaceCarrier::TemporalPlainMonthDay),
-        "TextEncoder" | "TextDecoder" => Some(InterfaceCarrier::ObjectShape),
         _ => None,
     };
     carriers.extend(by_name);

@@ -1030,16 +1030,24 @@ fn an_interface_and_a_class_of_the_global_scope_are_references_by_mangled_name()
         name: name.to_string(),
         args: Vec::new(),
     };
+    // (`Map`, `Set` and the `Temporal` types are classes since SUB-489
+    // and SUB-2581, INT-123.)
+    let class_at = |name: &str, args: Vec<Type>| Type::ClassRef {
+        mangled: mangle::prelude(name),
+        package: Package::prelude(),
+        name: name.to_string(),
+        args,
+    };
     for (annotation, expected) in [
         ("Console", prelude_interface("Console", Vec::new())),
         ("String", prelude_interface("String", Vec::new())),
         (
             "Map<string, number[]>",
-            prelude_interface("Map", vec![Type::String, array_of(Type::Number)]),
+            class_at("Map", vec![Type::String, array_of(Type::Number)]),
         ),
         (
             "Set<1 | 2>",
-            prelude_interface(
+            class_at(
                 "Set",
                 vec![Type::Union(vec![number_literal(1.0), number_literal(2.0)])],
             ),
@@ -1060,7 +1068,7 @@ fn an_interface_and_a_class_of_the_global_scope_are_references_by_mangled_name()
         // A type of a namespace.
         (
             "Temporal.Instant",
-            Type::InterfaceRef {
+            Type::ClassRef {
                 mangled: mangle::extend(&mangle::prelude("Temporal"), "Instant"),
                 package: Package::prelude(),
                 name: "Temporal.Instant".to_string(),
@@ -1076,7 +1084,7 @@ fn an_interface_and_a_class_of_the_global_scope_are_references_by_mangled_name()
             prelude_alias(
                 "ReadonlyMap",
                 vec![Type::String, Type::Number],
-                readonly(prelude_interface("Map", vec![Type::String, Type::Number])),
+                readonly(class_at("Map", vec![Type::String, Type::Number])),
             ),
         ),
         (
@@ -1084,7 +1092,7 @@ fn an_interface_and_a_class_of_the_global_scope_are_references_by_mangled_name()
             prelude_alias(
                 "ReadonlySet",
                 vec![Type::String],
-                readonly(prelude_interface("Set", vec![Type::String])),
+                readonly(class_at("Set", vec![Type::String])),
             ),
         ),
     ] {

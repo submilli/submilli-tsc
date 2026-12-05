@@ -3,7 +3,8 @@
 // receiver and key held, the target read, the operator on the read and the
 // value, the result written back by the route an `=` takes: a field, an
 // element of an array, a tuple and a record, a property of the global
-// scope's interfaces (`Array#length` shortened, `RegExp#lastIndex`) and of
+// scope's interfaces and classes (`Array#length` shortened, `RegExp#lastIndex`
+// of a class since SUB-2580, INT-123) and of
 // the script's, every operator, `+=` that TypeScript types `string`.
 interface Counter { n: number; label: string }
 type O = { v: number; b: bigint; s: string };

@@ -5,8 +5,13 @@
 //!   contract's `FunctionRef` of its mangled name, upstream's own form of
 //!   a top-level function read as a value: the back end builds its
 //!   closure once, so every read is the same value, as JavaScript's.
+//! - `console.log` read off any value of `Console` is a `FieldAccess` of
+//!   `log` on it (`members::holds_methods_by_name`): `console` is an
+//!   object holding its methods as closures since SUB-2582, as
+//!   JavaScript's console holds functions that read no receiver, and any
+//!   other object of the interface holds its own (D-705).
 //! - A method of an interface of static dispatch read off the built-in
-//!   value itself (`console.log`, `Number.isInteger`,
+//!   value itself (`Number.isInteger`,
 //!   `Temporal.PlainDate.compare`: a receiver that names the global scope)
 //!   is the `FunctionRef` of `<iface>#<name>`, upstream's form of such a
 //!   method read as a value (`namespace_method_as_value`): its function
@@ -14,8 +19,9 @@
 //!   built-in reads none. `Number.parseFloat` and `Number.parseInt` are
 //!   the global `parseFloat` and `parseInt` in JavaScript, so they are
 //!   their `FunctionRef`s; `BigInt.fromString` is the back end's intrinsic.
-//!   Off any other value of such an interface (`c.log` of a `c: Console`,
-//!   which may hold an object of its own), the read is decided by a value
+//!   Off any other value of such an interface (`n.isInteger` of an `n:
+//!   NumberConstructor`, which may hold an object of its own), the read
+//!   is decided by a value
 //!   the lowering cannot test, and is a method read off a value below.
 //! - An intrinsic (`JSON.parse`, `JSON.stringify`, `assert`,
 //!   `BigInt.fromString`), which no function of the global scope stands
@@ -686,12 +692,31 @@ impl<'l> Lowerer<'l, '_> {
         name: &str,
         key: Option<Node>,
     ) -> Step<(TypedExprKind, Type)> {
+        self.lower_method_value_at(node, left, owner, name, key, None)
+    }
+
+    /// [`Self::lower_method_value`], of the type `ty` where the read is
+    /// one branch of a read by a key of several names (`class_keys`: the
+    /// method's own, not the element's union of the names' types); `None`:
+    /// the checker's type of the read.
+    pub(super) fn lower_method_value_at(
+        &mut self,
+        node: Node,
+        left: Node,
+        owner: &TypeSymbol,
+        name: &str,
+        key: Option<Node>,
+        ty: Option<Type>,
+    ) -> Step<(TypedExprKind, Type)> {
         if !self.is_only_tested(node) {
             let of_a_static_value = PropertyRead::of(owner) == Some(PropertyRead::Constant)
                 && !reads_its_receiver(owner, name);
             return Err(self.refuse_method_value(node, of_a_static_value.then_some(owner)));
         }
-        let ty = self.recorded_type(node)?;
+        let ty = match ty {
+            Some(ty) => ty,
+            None => self.recorded_type(node)?,
+        };
         // A key that is no literal (`typeof s[k]` of a `const k =
         // "charAt"`, I-270): the receiver and the key for their effects, in
         // that order, then the function.

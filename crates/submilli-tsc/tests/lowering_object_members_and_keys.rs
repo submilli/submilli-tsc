@@ -190,10 +190,13 @@ fn a_built_ins_member_by_a_key_of_one_name_is_read_at_its_constraint() {
             "return typeof t[k];",
             None,
         ),
+        // (`Map` is a class since SUB-489, INT-123: its member by such a
+        // key is a class's, read by the key's name and cast to the
+        // constraint's type, as a script class's is: below.)
         (
             "<K extends \"size\">(t: Map<string, number>, k: K)",
             "return t[k] * 2;",
-            Some(Type::Number),
+            None,
         ),
         (
             "<K extends \"length\">(xs: number[], k: K)",
@@ -213,7 +216,7 @@ fn a_built_ins_member_by_a_key_of_one_name_is_read_at_its_constraint() {
         (
             "<K extends \"size\">(t: Map<string, number> | undefined, k: K)",
             "return t?.[k];",
-            Some(Type::union(vec![Type::Number, Type::Undefined])),
+            None,
         ),
         // (Round 4.) Of a type parameter's value, through `?.`, the read at
         // the member's own type, not the chain's.
@@ -225,6 +228,16 @@ fn a_built_ins_member_by_a_key_of_one_name_is_read_at_its_constraint() {
     ] {
         let source = format!("function m{signature}: unknown {{\n  {body}\n}}\n");
         let typed_ast = lowered(&source);
+        if signature.contains("Map") && body.contains("t[k] *") {
+            assert!(
+                expressions(&typed_ast).iter().any(|expression| matches!(
+                    &expression.kind,
+                    TypedExprKind::Cast { target_ty: Type::Refined { ty, .. }, .. }
+                        if **ty == Type::Number
+                )),
+                "{source}"
+            );
+        }
         if let Some(ty) = ty {
             assert!(
                 expressions(&typed_ast).iter().any(|expression| matches!(
@@ -236,14 +249,16 @@ fn a_built_ins_member_by_a_key_of_one_name_is_read_at_its_constraint() {
         }
         has_only_the_checkers_error(&source);
     }
-    // A method read as a value is refused as by its name (D-353); a write
-    // by such a key is the write of its one member (I-470, INT-096;
-    // `lowering_members_and_keys.rs`).
+    // A method read as a value is refused as by its name (D-353; a class's
+    // since SUB-489, INT-123); a write by such a key is the write of its
+    // one member (I-470, INT-096; `lowering_members_and_keys.rs`).
     assert_eq!(
         messages(
             "function m<K extends \"get\">(t: Map<string, number>, k: K): unknown {\n  const g = t[k];\n  return g;\n}\n"
         ),
-        [not_lowered("the method `t[k]` read as a value")]
+        [not_lowered(
+            "the method `get` of the class `Map` read as a value"
+        )]
     );
     assert!(
         messages(

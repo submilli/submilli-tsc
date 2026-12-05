@@ -381,9 +381,13 @@ impl<'l> Lowerer<'l, '_> {
         let by_class = several && !self.one_declaring_class(&values, name);
         let mut groups: Vec<Group<'l>> = Vec::new();
         for (value, tag) in values {
+            // (A type parameter's value whose bound is one class's instance,
+            // `T extends Set<number>` beside a `Set<string>`: that class's
+            // instance, its member read through the class, `bound_instance`.)
+            let classed = self.bound_instance(value).unwrap_or(value);
             if by_class
                 && tag == Tag::Object
-                && let Some((class, member)) = self.class_reading(value, name)
+                && let Some((class, member)) = self.class_reading(classed, name)
             {
                 let reading = Reading::Class(member);
                 match groups.iter_mut().find(|group| {
@@ -1020,11 +1024,11 @@ impl<'l> Lowerer<'l, '_> {
                 ),
                 Use::Call,
             ) => Some(Reading::Interface(found)),
-            // A method read as a value (INT-052): of an interface dispatched
-            // through a vtable (the script's, a caller's), the function its
-            // object holds, by name, as a property of one is read; of any
-            // other, off the value's prototype, where the read is only
-            // tested (`read_by_groups`, `keyed`).
+            // A method read as a value (INT-052): of an interface whose
+            // objects hold it (the script's, a caller's, `Console`), the
+            // function its object holds, by name, as a property of one is
+            // read; of any other, off the value's prototype, where the read
+            // is only tested (`read_by_groups`, `keyed`).
             (
                 Some(
                     found @ InterfaceMember {
@@ -1034,7 +1038,7 @@ impl<'l> Lowerer<'l, '_> {
                 ),
                 Use::Read,
             ) => match PropertyRead::of(owner)? {
-                PropertyRead::Field if !mangle::is_builtin(&owner.mangled_name) => {
+                PropertyRead::Field if super::members::holds_methods_by_name(owner) => {
                     Some(Reading::Field)
                 }
                 // Of Submilli's own (`Object#toString`, a host object's):
@@ -1454,12 +1458,16 @@ impl<'l> Lowerer<'l, '_> {
         // A class's method read as a value: JavaScript's unbound method,
         // refused as the class's route refuses it (`classes`), whichever
         // group has it.
-        if let Some((owner, method)) = groups.iter().find_map(|group| match group.reading {
-            Reading::Class(ClassMember {
-                owner,
-                kind: ClassMemberKind::Method(method, _),
-                ..
-            }) => Some((owner, method)),
+        // (A built-in's method only tested is its function that throws:
+        // `is_tested_builtin_method`.)
+        if let Some((owner, method)) = groups.iter().find_map(|group| match &group.reading {
+            Reading::Class(
+                member @ ClassMember {
+                    owner,
+                    kind: ClassMemberKind::Method(method, _),
+                    ..
+                },
+            ) if !self.is_tested_builtin_method(node, member) => Some((*owner, *method)),
             _ => None,
         }) {
             return Err(self.refuse_class_method_value(node, &owner.name, method));
@@ -1470,7 +1478,14 @@ impl<'l> Lowerer<'l, '_> {
                 Reading::Field => {
                     let (receiver, _) = self.lower_receiver(left)?;
                     self.externals.fields.insert(name.name.clone());
-                    Ok((TypedExprKind::FieldAccess { receiver, name }, ty))
+                    Ok((
+                        TypedExprKind::FieldAccess {
+                            private_name: None,
+                            receiver,
+                            name,
+                        },
+                        ty,
+                    ))
                 }
                 Reading::Interface(found) => {
                     let (receiver, _) = self.lower_receiver(left)?;
@@ -1489,7 +1504,14 @@ impl<'l> Lowerer<'l, '_> {
                     self.view_as_part(left, part);
                     let (receiver, _) = self.lower_receiver(left)?;
                     self.externals.fields.insert(name.name.clone());
-                    Ok((TypedExprKind::FieldAccess { receiver, name }, ty))
+                    Ok((
+                        TypedExprKind::FieldAccess {
+                            private_name: None,
+                            receiver,
+                            name,
+                        },
+                        ty,
+                    ))
                 }
                 // A branded primitive's brand, which its primitive has not
                 // (`undefined`) or holds as an element (I-170): the receiver
@@ -1598,12 +1620,24 @@ impl<'l> Lowerer<'l, '_> {
                     self.unbound_method_of_read(node, &read_ty, &found.owner.name, &name.name)?;
                 return Ok((kind, read_ty));
             }
-            // A class's method read as a value is refused before the
-            // dispatch (`read_by_groups`): a defence.
-            Reading::Class(ClassMember {
-                kind: ClassMemberKind::Method(..),
-                ..
-            }) => return Err(self.refuse_kind(node)),
+            // A built-in class's method only tested, as an interface's
+            // (`is_tested_builtin_method`); any other class's method read
+            // as a value is refused before the dispatch (`read_by_groups`):
+            // a defence.
+            Reading::Class(
+                member @ ClassMember {
+                    kind: ClassMemberKind::Method(..),
+                    ..
+                },
+            ) => {
+                if !self.is_tested_builtin_method(node, &member) {
+                    return Err(self.refuse_kind(node));
+                }
+                let read_ty = self.group_member_type(node, &group.types, &name.name)?;
+                let kind =
+                    self.unbound_method_of_read(node, &read_ty, &member.owner.name, &name.name)?;
+                return Ok((kind, read_ty));
+            }
             // An own property by name on its view (`own_view`): the
             // view's field, of the access's type.
             Reading::Own { ty } => {
@@ -1615,6 +1649,7 @@ impl<'l> Lowerer<'l, '_> {
                 let read_ty = self.own_property_type(node, ty)?.read();
                 return Ok((
                     TypedExprKind::FieldAccess {
+                        private_name: None,
                         receiver,
                         name: name.clone(),
                     },
@@ -1641,6 +1676,7 @@ impl<'l> Lowerer<'l, '_> {
             Reading::Field | Reading::ConstraintField { .. } => {
                 self.externals.fields.insert(name.name.clone());
                 TypedExprKind::FieldAccess {
+                    private_name: None,
                     receiver,
                     name: name.clone(),
                 }
@@ -1658,6 +1694,7 @@ impl<'l> Lowerer<'l, '_> {
                         .insert((class.mangled_name.clone(), name.name.clone()));
                 }
                 TypedExprKind::FieldAccess {
+                    private_name: None,
                     receiver,
                     name: name.clone(),
                 }
@@ -3339,6 +3376,7 @@ impl<'l> Lowerer<'l, '_> {
                                 }
                             }
                             let read = TypedExprKind::FieldAccess {
+                                private_name: None,
                                 receiver: viewed,
                                 name: name.clone(),
                             };
@@ -3762,20 +3800,32 @@ impl<'l> Lowerer<'l, '_> {
             // A defence: a class's group holds its class's instances.
             return Err(self.refuse_kind(node));
         };
-        // (Of an intersection, its class's part: `this` of `this & { … }`.)
+        // (Of an intersection, its class's part: `this` of `this & { … }`;
+        // of a type parameter, its bound's.)
+        let instance = self.bound_instance(instance).unwrap_or(instance);
         let Some(instance) = self.class_part(instance, entry) else {
             return Err(self.refuse_kind(node));
         };
-        let mut class = self.lower_type_at(instance, node)?;
-        let Type::ClassRef { mangled, args, .. } = &mut class else {
+        // (Under its labels: an alias of the instance, `type Q = Map<…>`, a
+        // read-only view of it, `ReadonlySet<T>`.)
+        let lowered = self.lower_type_at(instance, node)?;
+        let Type::ClassRef {
+            mangled,
+            package,
+            name,
+            args,
+        } = lowered.peel()
+        else {
             // A defence: a class's group holds its instances.
             return Err(self.refuse_kind(node));
         };
-        for argument in args.iter_mut() {
-            *argument = Type::Unknown;
-        }
         self.externals.classes.insert(mangled.clone());
-        Ok(class)
+        Ok(Type::ClassRef {
+            mangled: mangled.clone(),
+            package: package.clone(),
+            name: name.clone(),
+            args: vec![Type::Unknown; args.len()],
+        })
     }
 
     /// The type the values of a group of a write's or a read's dispatch by
@@ -3791,10 +3841,16 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(entry) = group.class() {
             let mut parts = Vec::with_capacity(group.types.len());
             for ty in &group.types {
-                let Some(part) = self.class_part(*ty, entry) else {
+                // (A type parameter's value: its bound's instance, which the
+                // validator reads its values as.)
+                let ty = self.bound_instance(*ty).unwrap_or(*ty);
+                let Some(part) = self.class_part(ty, entry) else {
                     // A defence: a class's group holds its class's instances.
                     return Err(self.refuse_kind(node));
                 };
+                // (A read-only view of the class beside it, `ReadonlySet<T>
+                // | Set<U>`: the class's instance the view's values are.)
+                let part = self.instance_of_view(part, entry).unwrap_or(part);
                 if !parts.contains(&part) {
                     parts.push(part);
                 }
@@ -3820,6 +3876,56 @@ impl<'l> Lowerer<'l, '_> {
         }
         let union = self.checker.get_union_type(&group.types);
         self.lower_type_at(union, node)
+    }
+
+    /// The bound of `ty`, a type parameter whose bound is one class's
+    /// instance (`T extends Set<number>`, `T extends D`): the type its
+    /// values are read as beside the class's other values in a dispatch by
+    /// class. `None` for any other type (a bound that is a union, an
+    /// object type, no bound).
+    pub(super) fn bound_instance(&mut self, ty: TypeId) -> Option<TypeId> {
+        if !self
+            .checker
+            .ty(ty)
+            .flags
+            .intersects(TypeFlags::TYPE_PARAMETER)
+        {
+            return None;
+        }
+        let bound = self.checker.get_base_constraint_of_type(ty);
+        (bound.is_some() && self.instance_class_entry(bound).is_some()).then_some(bound)
+    }
+
+    /// The instance of the prelude's class `entry` that a value of `part`,
+    /// a read-only view of the class, is (`ReadonlyMap<K, V>`, the
+    /// prelude's alias `Readonly<Map<K, V>>` that the internal file declares
+    /// as an interface of the same type parameters): the class at the
+    /// view's type arguments. `None` where `part` is no view of `entry`.
+    pub(super) fn instance_of_view(&mut self, part: TypeId, entry: &TypeSymbol) -> Option<TypeId> {
+        let symbol = self.checker.ty(part).symbol;
+        if symbol.is_nil() || !submilli_front_end::mangle::is_builtin(&entry.mangled_name) {
+            return None;
+        }
+        let name = crate::sources::text_of(self.ast.names.text(&self.checker.sym(symbol).name));
+        if crate::global_scope::viewed_collection(&name) != Some(entry.name.as_str()) {
+            return None;
+        }
+        let class =
+            self.checker
+                .get_global_symbol(&entry.name, crate::prelude::SymbolFlags::CLASS, None);
+        if class.is_nil() {
+            return None;
+        }
+        let declared = self.checker.get_declared_type_of_symbol(class);
+        let count = self
+            .checker
+            .ty(declared)
+            .data
+            .as_interface_type()?
+            .type_parameters()
+            .len();
+        let arguments = self.checker.type_arguments_of(part).to_vec();
+        (arguments.len() == count).then(|| self.checker.create_type_reference(declared, &arguments))
     }
 
     /// The branch of `group` at the current level: `branch` on the
@@ -4290,6 +4396,7 @@ impl IsArrayCall {
     /// The call of `value`, at `span`.
     pub(super) fn of(self, value: ExprId, span: Span) -> TypedExprKind {
         TypedExprKind::GenericMethodCall {
+            private_name: None,
             receiver: self.global,
             iface: self.iface,
             member: submilli_front_end::Member::Named(Ident {

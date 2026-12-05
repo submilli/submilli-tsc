@@ -87,12 +87,12 @@ fn field_reads(typed_ast: &TypedAst, name: &str) -> Vec<(String, Type)> {
     exprs(typed_ast)
         .into_iter()
         .filter_map(|e| match &e.kind {
-            TypedExprKind::FieldAccess { receiver, name: n } if n.name == name => {
-                match &expr(typed_ast, *receiver).ty {
-                    Type::ClassRef { name, .. } => Some((name.clone(), e.ty.clone())),
-                    _ => None,
-                }
-            }
+            TypedExprKind::FieldAccess {
+                receiver, name: n, ..
+            } if n.name == name => match &expr(typed_ast, *receiver).ty {
+                Type::ClassRef { name, .. } => Some((name.clone(), e.ty.clone())),
+                _ => None,
+            },
             _ => None,
         })
         .collect()

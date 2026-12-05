@@ -74,7 +74,7 @@ fn render(typed_ast: &TypedAst, id: ExprId) -> String {
         TypedExprKind::Number(value) => value.to_string(),
         TypedExprKind::Undefined => "undefined".to_string(),
         TypedExprKind::Boolean(value) => value.to_string(),
-        TypedExprKind::FieldAccess { receiver, name } => {
+        TypedExprKind::FieldAccess { receiver, name, .. } => {
             format!("{}.{}", child(*receiver), name.name)
         }
         TypedExprKind::NonNullAssert { value } => format!("{}!", child(*value)),
@@ -515,8 +515,14 @@ fn a_call_of_an_instantiation_expression_is_the_call_at_its_type_arguments() {
             "return (id<number>)?.(3) ?? 0;",
             vec![args("call", &["number"])],
         ),
-        // A `new` of a host's constructor's instantiation expression, there.
-        ("return new (Map<string, number>)().size;", vec![]),
+        // A `new` of a built-in class's instantiation expression constructs
+        // it there too: `Map` is a class since SUB-489 (INT-123), whose
+        // constructor's call is the one upstream's front end writes for
+        // `new Map<string, number>()`.
+        (
+            "return new (Map<string, number>)().size;",
+            vec![args("call", &["string", "number"])],
+        ),
         // A `new` of a class's instantiation expression constructs it there
         // (its constructor's call).
         (
@@ -989,4 +995,35 @@ fn the_forms_are_the_same_in_any_order_of_the_functions() {
         })
         .collect();
     assert!(forms.iter().all(|form| *form == forms[0]), "{forms:#?}");
+}
+
+#[test]
+fn a_field_of_a_host_calls_result_is_read_off_the_call() {
+    // (I-582.) `ask`'s declaration types its result by a bare reference to
+    // the alias `Answer`, which the call keeps as its type (D-200, round
+    // 4: the back end keeps such a value as a reference of no shape), and
+    // its field is read off the call itself, in a `try` and out of one.
+    // The tree is valid; that the pinned back end's module does not load
+    // is upstream's defect (row `alias-reference-field`).
+    for body in [
+        "try {\n    return ask({ text: \"q?\", answer: \"text\" }).answer;\n  } catch (e) {\n    return \"c\";\n  }",
+        "return ask({ text: \"q?\", answer: \"text\" }).answeredBy;",
+    ] {
+        let source = format!(
+            "import {{ ask }} from \"submilli:human\";\nfunction main(): string {{\n  {body}\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        let read = exprs(&typed_ast).into_iter().find_map(|e| match &e.kind {
+            TypedExprKind::FieldAccess { receiver, .. } => Some(expr(&typed_ast, *receiver)),
+            _ => None,
+        });
+        let Some(receiver) = read else {
+            panic!("{source}");
+        };
+        assert!(
+            matches!(&receiver.kind, TypedExprKind::Call { .. })
+                && matches!(&receiver.ty, Type::AliasRef { name, .. } if name == "Answer"),
+            "{receiver:#?}"
+        );
+    }
 }

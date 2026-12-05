@@ -111,7 +111,7 @@ impl<'l> Lowerer<'l, '_> {
         let Some(owner) = owner else {
             return Ok(None);
         };
-        let TypeKind::Interface { methods, .. } = &owner.kind else {
+        let Some(methods) = super::declared::instance_methods(&owner.kind) else {
             return Ok(None);
         };
         let Some(sig) = methods
@@ -391,10 +391,9 @@ impl<'l> Lowerer<'l, '_> {
         construct: &str,
     ) -> Step<Method<'l>> {
         let found = self.library.prelude_type(interface).and_then(|owner| {
-            let TypeKind::Interface { methods, .. } = &owner.kind else {
-                return None;
-            };
-            methods.get(name).map(|sig| (owner, sig))
+            super::declared::instance_methods(&owner.kind)?
+                .get(name)
+                .map(|sig| (owner, sig))
         });
         let Some((owner, sig)) = found else {
             return Err(self.refuse_syntax(

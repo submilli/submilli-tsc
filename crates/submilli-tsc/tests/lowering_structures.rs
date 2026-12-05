@@ -968,23 +968,38 @@ fn a_proto_property_is_refused_and_a_spread_of_a_union_in_a_computed_literal_low
 
 #[test]
 fn a_property_a_script_interface_inherits_from_the_global_scope_is_read_through_its_interface() {
-    // `M`'s `size` is `Map`'s, whose values may be the host's: read by an
-    // element access as by a property access, through `Map`'s getter
-    // (INT-030); `m.tag` is the script's own field.
-    let typed_ast = lowered(
-        "interface M extends Map<string, number> { tag: number }\n\
-         function f(m: M): number { return m[\"size\"] + m.tag; }\n\
-         function main(): number { return 0; }",
-    );
-    assert!(expressions(&typed_ast).iter().any(|e| matches!(
-        &e.kind,
-        TypedExprKind::InterfacePropertyAccess { iface, name, .. }
-            if iface.as_str().ends_with("#Map") && name.name == "size"
-    )));
-    assert!(expressions(&typed_ast).iter().any(|e| matches!(
-        &e.kind,
-        TypedExprKind::FieldAccess { name, .. } if name.name == "tag"
-    )));
+    // `M`'s `size` is `Map`'s, a class's accessor since SUB-489 (INT-123):
+    // read by an element access as by a property access, by name, as a
+    // property of the script's interface (it was `Map`'s getter, INT-030);
+    // `m.tag` is the script's own field. So is a script class's field or
+    // accessor the interface inherits (`i["x"]`, `i["g"]`, refused before
+    // INT-123; the parity crate runs it, `868_*.ts`).
+    for (source, inherited) in [
+        (
+            "interface M extends Map<string, number> { tag: number }\n\
+             function f(m: M): number { return m[\"size\"] + m.tag; }\n\
+             function main(): number { return 0; }",
+            &["size"][..],
+        ),
+        (
+            "class C { x = 1; get g(): number { return 2; } }\n\
+             interface I extends C { tag: number }\n\
+             function f(i: I): number { return i[\"x\"] + i[\"g\"] + i.tag; }\n\
+             function main(): number { return 0; }",
+            &["x", "g"][..],
+        ),
+    ] {
+        let typed_ast = lowered(source);
+        for name in inherited.iter().chain(&["tag"]) {
+            assert!(
+                expressions(&typed_ast).iter().any(|e| matches!(
+                    &e.kind,
+                    TypedExprKind::FieldAccess { name: read, .. } if read.name == *name
+                )),
+                "{name}: {source}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2104,5 +2119,43 @@ fn a_match_arrays_element_at_an_index_is_its_element() {
     assert!(!kinds.iter().any(|k| matches!(
         k,
         TypedExprKind::InterfacePropertyAccess { name, .. } if name.name == "0"
+    )));
+}
+
+#[test]
+fn a_method_a_script_interface_inherits_from_a_class_read_by_key_is_the_interfaces_member() {
+    // Only a field or an accessor the interface inherits from a class is
+    // the object's own field by key (INT-123): a method it inherits is the
+    // interface's member, `i["m"]()` the call `i.m()` is, and `typeof
+    // i["m"]` the function its object holds, by name (D-515).
+    let class =
+        "class C { m(): number { return 1; } x = 1; }\ninterface I extends C { tag: number }\n";
+    let call = |t: &TypedAst| {
+        expressions(t)
+            .iter()
+            .filter_map(|e| match &e.kind {
+                TypedExprKind::MethodCall {
+                    iface,
+                    member: Member::Named(name),
+                    ..
+                } => Some((iface.as_str().to_string(), name.name.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let by_key = lowered(&format!(
+        "{class}function f(i: I): number {{ return i[\"m\"](); }}\nfunction main(): number {{ return 0; }}"
+    ));
+    let by_name = lowered(&format!(
+        "{class}function f(i: I): number {{ return i.m(); }}\nfunction main(): number {{ return 0; }}"
+    ));
+    assert_eq!(call(&by_key), call(&by_name));
+    assert_eq!(call(&by_key), [("main#I".to_string(), "m".to_string())]);
+    let tested = lowered(&format!(
+        "{class}function f(i: I): string {{ return typeof i[\"m\"]; }}\nfunction main(): number {{ return 0; }}"
+    ));
+    assert!(expressions(&tested).iter().any(|e| matches!(
+        &e.kind,
+        TypedExprKind::FieldAccess { name, .. } if name.name == "m"
     )));
 }

@@ -1618,7 +1618,9 @@ impl<'t> Validator<'t> {
                 receiver,
                 name,
                 value,
+                private_name,
             } => {
+                no_private_name(private_name.as_ref())?;
                 let receiver_ty = self
                     .typed_ast
                     .try_expr(*receiver)
@@ -2161,10 +2163,11 @@ impl<'t> Validator<'t> {
                     return Err(invalid("a bigint literal is not of a bigint's type"));
                 }
             }
-            // A regular expression literal, of the prelude's `RegExp`.
+            // A regular expression literal, of the prelude's class `RegExp`
+            // (SUB-2580).
             TypedExprKind::Regex { .. } => {
                 let regexp = mangle::prelude("RegExp");
-                if !matches!(expression.ty.peel(), Type::InterfaceRef { mangled, .. } if *mangled == regexp)
+                if !matches!(expression.ty.peel(), Type::ClassRef { mangled, .. } if *mangled == regexp)
                 {
                     return Err(invalid("a regular expression is not of the type `RegExp`"));
                 }
@@ -2512,7 +2515,9 @@ impl<'t> Validator<'t> {
                 member,
                 args,
                 type_predicate,
+                private_name,
             } if self.typed_ast.tuple_call_spread_sources.contains(receiver) => {
+                no_private_name(private_name.as_ref())?;
                 // (Of a rest parameter of a type parameter's type, the
                 // last spread's elements, a value of it, I-250, D-479.)
                 let tail = matches!(member, Member::Named(name) if name.name == "slice")
@@ -2549,7 +2554,9 @@ impl<'t> Validator<'t> {
                 member,
                 args,
                 type_predicate,
+                private_name,
             } => {
+                no_private_name(private_name.as_ref())?;
                 let passed = Passed {
                     type_arguments: 0,
                     predicate: self.predicate(type_predicate.as_deref(), args.len())?,
@@ -2567,7 +2574,9 @@ impl<'t> Validator<'t> {
                 args,
                 return_cast,
                 type_predicate,
+                private_name,
             } => {
+                no_private_name(private_name.as_ref())?;
                 let passed = Passed {
                     type_arguments: type_args.len(),
                     predicate: self.predicate(type_predicate.as_deref(), args.len())?,
@@ -2616,7 +2625,12 @@ impl<'t> Validator<'t> {
                 }
                 self.expression_at(*receiver, Some(id), Place::Receiver)?;
             }
-            TypedExprKind::FieldAccess { receiver, name } => {
+            TypedExprKind::FieldAccess {
+                receiver,
+                name,
+                private_name,
+            } => {
+                no_private_name(private_name.as_ref())?;
                 self.field_of(*receiver, &name.name)?;
                 self.expression_at(*receiver, Some(id), Place::Receiver)?;
             }
@@ -5043,6 +5057,25 @@ impl<'t> Validator<'t> {
     fn class_declaration(&mut self, class: &'t TypedClassDecl) -> Result<(), CompilerFailure> {
         const VOID: &Type = &Type::Void;
         self.class_base(class)?;
+        // A private name (SUB-2503, CD-028) and an abstract member
+        // (SUB-2507, CD-030) are INT-071's: the lowering writes neither.
+        let private = class.fields.iter().any(|field| field.private_name)
+            || class.static_fields.values().any(|field| field.private_name)
+            || class.methods.iter().any(|method| method.private_name)
+            || class.accessors.iter().any(TypedClassAccessor::private_name);
+        if private {
+            return Err(invalid("a private name, which the lowering does not write"));
+        }
+        let abstract_member = class.methods.iter().any(|method| method.abstract_member)
+            || class
+                .accessors
+                .iter()
+                .any(TypedClassAccessor::abstract_member);
+        if abstract_member {
+            return Err(invalid(
+                "an abstract method or accessor, which the lowering does not write",
+            ));
+        }
         let instance = Type::class_ref(
             submilli_front_end::Package(self.typed_ast.package_name.clone()),
             class.name.name.clone(),
@@ -6439,7 +6472,7 @@ impl<'t> Validator<'t> {
                     id = *value
                 }
                 (
-                    TypedExprKind::FieldAccess { receiver, name }
+                    TypedExprKind::FieldAccess { receiver, name, .. }
                     | TypedExprKind::InterfacePropertyAccess { receiver, name, .. },
                     Some(step),
                 ) => {
@@ -6698,12 +6731,7 @@ impl<'t> Validator<'t> {
         // `class-generic-key`, `generic_classes`): by the key's name, of
         // the element's generic type (`C[K]`, with `undefined` as a step of
         // an optional chain reads it), upstream's `indexes_by_name`.
-        let indexing = match receiver.ty.peel() {
-            Type::ClassRef { .. } if is_generic_element(element) => {
-                Some(super::elements::Indexing::ByName)
-            }
-            receiver_ty => super::elements::indexing(receiver_ty),
-        };
+        let indexing = element_indexing(&receiver.ty, element);
         let fits = match indexing {
             Some(super::elements::Indexing::ByElement) => keyed(|ty| {
                 matches!(
@@ -7143,6 +7171,15 @@ fn once(seen: &mut [bool], index: u32) -> Result<(), CompilerFailure> {
     Ok(())
 }
 
+/// A member named by a string: a private name (`o.#x`, SUB-2503, CD-028)
+/// is INT-071's, which the lowering does not write.
+fn no_private_name(private_name: Option<&MangledName>) -> Result<(), CompilerFailure> {
+    match private_name {
+        None => Ok(()),
+        Some(_) => Err(invalid("a private name, which the lowering does not write")),
+    }
+}
+
 fn invalid(defect: &str) -> CompilerFailure {
     CompilerFailure::Internal {
         stage: CompilerStage::Infer,
@@ -7233,6 +7270,25 @@ pub(super) fn is_union_with_interface_member(ty: &Type) -> bool {
         && members.iter().all(|member| {
             matches!(member.peel(), Type::InterfaceRef { .. } | Type::Function { .. })
         }))
+}
+
+/// How the tree reads an element of type `element` of a value of type
+/// `receiver`: as `elements::indexing` reads the value, and a class's
+/// instance by the key's name where the element is generic (`C[K]`). The
+/// validator's criterion of an `IndexAccess`, and the lowering's of a
+/// type parameter's element (`keyed`'s `lower_generic_receiver`,
+/// `pattern_reads`' computed key), which refuses a receiver it reads in
+/// no way.
+pub(super) fn element_indexing(
+    receiver: &Type,
+    element: &Type,
+) -> Option<super::elements::Indexing> {
+    match receiver.peel() {
+        Type::ClassRef { .. } if is_generic_element(element) => {
+            Some(super::elements::Indexing::ByName)
+        }
+        receiver => super::elements::indexing(receiver),
+    }
 }
 
 /// Whether `ty`, the type of an element of a class's instance, is the

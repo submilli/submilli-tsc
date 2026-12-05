@@ -85,7 +85,7 @@ fn render(typed_ast: &TypedAst, id: ExprId) -> String {
         TypedExprKind::Number(value) => value.to_string(),
         TypedExprKind::String(value) => format!("{value:?}"),
         TypedExprKind::Unary { operand, .. } => format!("-{}", child(*operand)),
-        TypedExprKind::FieldAccess { receiver, name }
+        TypedExprKind::FieldAccess { receiver, name, .. }
         | TypedExprKind::InterfacePropertyAccess { receiver, name, .. } => {
             format!("{}.{}", child(*receiver), name.name)
         }
@@ -570,13 +570,14 @@ fn a_member_of_a_builtins_value_by_a_key_of_several_names_is_tested_only() {
             "{source}"
         );
     }
-    // Kept, a method is read as a value (CD-020, owner EXT-001).
+    // Kept, a method is read as a value (CD-020, owner EXT-001): a class's
+    // since SUB-489 (INT-123).
     let source = "function v(m: Map<string, number>, k: \"get\" | \"has\"): unknown {\n  const x = m[k];\n  return x;\n}\n";
     let found = diagnostics(source);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(
         found[0].message,
-        not_lowered("the method `m[k]` read as a value")
+        not_lowered("the method `get` of the class `Map` read as a value")
     );
     assert!(found[0].notes[0].1.contains("owner EXT-001"), "{found:#?}");
 }

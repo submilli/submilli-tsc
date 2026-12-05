@@ -87,6 +87,7 @@
 
 use std::collections::BTreeMap;
 
+use submilli_front_end::package_declaration::is_internal_slot;
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{
     AccessorSig, FieldSig, GenericParameters, MangledName, MethodSig, Param, Type, TypeKind,
@@ -711,6 +712,7 @@ impl Lowerer<'_, '_> {
                 into.insert(
                     name,
                     FieldSig {
+                        private_name: false,
                         ty,
                         visibility,
                         readonly: false,
@@ -736,6 +738,7 @@ impl Lowerer<'_, '_> {
                 members.static_fields.insert(
                     name,
                     FieldSig {
+                        private_name: false,
                         ty,
                         visibility,
                         readonly: false,
@@ -780,6 +783,7 @@ impl Lowerer<'_, '_> {
                             .entry(name)
                             .and_modify(|field| field.ty = ret_ty.clone())
                             .or_insert_with(|| FieldSig {
+                                private_name: false,
                                 ty: ret_ty.clone(),
                                 visibility,
                                 readonly: true,
@@ -796,6 +800,7 @@ impl Lowerer<'_, '_> {
                             .entry(name)
                             .and_modify(|field| field.readonly = false)
                             .or_insert_with(|| FieldSig {
+                                private_name: false,
                                 ty: param.ty.clone(),
                                 visibility,
                                 readonly: false,
@@ -974,6 +979,7 @@ impl Lowerer<'_, '_> {
         let optional = member.question_token(ast).is_some();
         let ty = if optional { without_undefined(ty) } else { ty };
         Ok(FieldSig {
+            private_name: false,
             ty,
             visibility,
             readonly: member
@@ -1072,6 +1078,8 @@ impl Lowerer<'_, '_> {
             }
         };
         Ok(MethodSig {
+            abstract_member: false,
+            private_name: false,
             overloads: Vec::new(),
             // `m?() { … }`: TypeScript's type of the member holds
             // `undefined`, so a call goes through `?.` (the prototype's
@@ -1208,6 +1216,7 @@ impl Lowerer<'_, '_> {
             members.fields.insert(
                 param.name.clone(),
                 FieldSig {
+                    private_name: false,
                     ty: submilli_front_end::ObjectField::widen_optional(
                         param.optional,
                         param.ty.clone(),
@@ -1244,6 +1253,8 @@ impl Lowerer<'_, '_> {
                 super::script::return_site(ast, member),
             )?;
             return Ok(AccessorSig::Getter {
+                abstract_member: false,
+                private_name: false,
                 name: name.to_string(),
                 ret_ty,
             });
@@ -1257,6 +1268,8 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(member));
         }
         Ok(AccessorSig::Setter {
+            abstract_member: false,
+            private_name: false,
             name: name.to_string(),
             param,
         })
@@ -1940,6 +1953,30 @@ impl Lowerer<'_, '_> {
             return stop;
         }
         let name = crate::sources::text_of(node.text(self.ast));
+        // A class of the global scope (`Map` since SUB-489) read as a
+        // value: the contract's `ClassValue` since the re-pin, INT-071's;
+        // a script's class is row `class-values`'s alone. (A package's
+        // class read as a value is its import's reference, refused there.)
+        let symbol = self.checker.get_symbol_at_location(node, true);
+        let of_global_scope = !symbol.is_nil()
+            && match self.type_declaration(symbol) {
+                super::declared::TypeDeclaration::Declared(entry, _) => self
+                    .library
+                    .script()
+                    .and_then(|script| script.of_entry(entry))
+                    .is_none(),
+                _ => false,
+            };
+        if of_global_scope {
+            let note = format!(
+                "`{name}` is a class of the global scope, which the runtime's typed AST reads as a value since the re-pin of INT-123 (`ClassValue`); the lowering writes it from INT-071 on: until then, construct it with `new {name}(…)` where it is used"
+            );
+            return self.refuse_with_note(
+                node,
+                &format!("the class `{name}` read as a value"),
+                note,
+            );
+        }
         self.refuse(node, &format!("the class `{name}` read as a value"))
     }
 
@@ -2462,6 +2499,8 @@ impl Lowerer<'_, '_> {
             lowered
                 .accessors
                 .push(submilli_front_end::typed_ast::TypedClassAccessor::Setter {
+                    abstract_member: false,
+                    private_name: false,
                     param: submilli_front_end::typed_ast::TypedParam {
                         name: submilli_front_end::Ident {
                             name: "value".to_string(),
@@ -2608,6 +2647,7 @@ impl Lowerer<'_, '_> {
                 };
                 self.collect_shapes(&sig.ty);
                 lowered.fields.push(TypedClassField {
+                    private_name: false,
                     name,
                     ty: sig.ty.clone(),
                     visibility: sig.visibility,
@@ -2638,6 +2678,7 @@ impl Lowerer<'_, '_> {
                     };
                     self.collect_shapes(&sig.ty);
                     lowered.properties.push(TypedClassField {
+                        private_name: false,
                         name: param.name.clone(),
                         ty: sig.ty.clone(),
                         visibility: sig.visibility,
@@ -2672,6 +2713,7 @@ impl Lowerer<'_, '_> {
                 };
                 self.collect_shapes(&sig.ty);
                 lowered.fields.push(TypedClassField {
+                    private_name: false,
                     name,
                     ty: sig.ty.clone(),
                     visibility: sig.visibility,
@@ -2717,6 +2759,8 @@ impl Lowerer<'_, '_> {
                     )));
                 };
                 lowered.methods.push(TypedClassMethod {
+                    abstract_member: false,
+                    private_name: false,
                     name,
                     generics,
                     params,
@@ -2753,6 +2797,8 @@ impl Lowerer<'_, '_> {
                 let (mut params, return_type, body) = self.lower_member_body(member)?;
                 let accessor = if member.kind(ast) == SyntaxKind::GetAccessor {
                     TypedClassAccessor::Getter {
+                        abstract_member: false,
+                        private_name: false,
                         name,
                         ret_ty: return_type,
                         visibility,
@@ -2763,6 +2809,8 @@ impl Lowerer<'_, '_> {
                         return Err(Stop::Failed(internal("a setter has no one parameter")));
                     };
                     TypedClassAccessor::Setter {
+                        abstract_member: false,
+                        private_name: false,
                         name,
                         param,
                         visibility,
@@ -3209,6 +3257,23 @@ fn instance_class(ty: &Type) -> Option<&MangledName> {
     }
 }
 
+/// The classes whose property a `FieldAccess` of a receiver of the type
+/// `ty` names, as the validator reads it (`field_of`, the refinement's
+/// class and then the class the type peels to): the class of
+/// [`instance_class`], and the class the receiver's type is (a type
+/// parameter's value refined by its bound's class, `T extends
+/// Set<number>`; a `this` narrowed to a built-in class, `this & RegExp`,
+/// whose original is the script's class). Empty where it is no class's.
+fn field_classes(ty: &Type) -> Vec<&MangledName> {
+    let mut classes: Vec<&MangledName> = instance_class(ty).into_iter().collect();
+    if let Type::ClassRef { mangled, .. } = ty.peel()
+        && !classes.contains(&mangled)
+    {
+        classes.push(mangled);
+    }
+    classes
+}
+
 /// The parts of `ty` where it is an intersection, under its labels.
 fn unlabeled_intersection(ty: &Type) -> Option<&[Type]> {
     match ty.peel() {
@@ -3308,8 +3373,13 @@ impl<'l> ClassMember<'l> {
         else {
             return None;
         };
+        // (A class the global file renders as an interface beside its
+        // value has signatures for members, `declared`'s
+        // `rendered_class_interface_member`.)
         let kind = match (kind, is_static) {
-            (SyntaxKind::MethodDeclaration, false) => match methods.get_key_value(name) {
+            (SyntaxKind::MethodDeclaration | SyntaxKind::MethodSignature, false) => match methods
+                .get_key_value(name)
+            {
                 Some((name, sig)) => ClassMemberKind::Method(name, sig),
                 // A bodyless optional method, a field (`m?(): T;`).
                 None => {
@@ -3332,6 +3402,7 @@ impl<'l> ClassMember<'l> {
             }
             (
                 SyntaxKind::PropertyDeclaration
+                | SyntaxKind::PropertySignature
                 | SyntaxKind::Parameter
                 | SyntaxKind::GetAccessor
                 | SyntaxKind::SetAccessor,
@@ -3358,18 +3429,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         let apparent = self.checker.get_apparent_type_exported(ty);
         let symbol = self.checker.ty(apparent).symbol;
-        if symbol.is_nil()
-            || !self
-                .checker
-                .sym(symbol)
-                .flags
-                .intersects(crate::prelude::SymbolFlags::CLASS)
-        {
-            return false;
-        }
-        let super::declared::TypeDeclaration::Declared(mut class, _) =
-            self.type_declaration(symbol)
-        else {
+        let Some(mut class) = self.class_of_symbol(symbol) else {
             return false;
         };
         // Up the `extends` chain of the global scope's classes, each class
@@ -3586,18 +3646,29 @@ impl<'l> Lowerer<'l, '_> {
             ClassMemberKind::Field(..) => {
                 let ty = self.access_type(node, ty)?;
                 let (receiver, receiver_ty) = self.lower_receiver(left)?;
-                // Of the receiver's class, which the validator reads; of
-                // a receiver the lowering replaced (a placeholder, in a
+                // Of the receiver's class, which the validator reads (of a
+                // type parameter's value, its bound's class, which the
+                // value's refinement is: `t.size` of a `T extends Map<…>`);
+                // of a receiver the lowering replaced (a placeholder, in a
                 // program with errors, INT-026), a field read by name, as
                 // an interface's.
-                if let Some(mangled) = instance_class(&receiver_ty) {
+                let classes = field_classes(&receiver_ty);
+                if classes.is_empty() {
+                    self.externals.fields.insert(name.name.clone());
+                }
+                for mangled in classes {
                     self.externals
                         .class_fields
                         .insert((mangled.clone(), name.name.clone()));
-                } else {
-                    self.externals.fields.insert(name.name.clone());
                 }
-                Ok((TypedExprKind::FieldAccess { receiver, name }, ty))
+                Ok((
+                    TypedExprKind::FieldAccess {
+                        private_name: None,
+                        receiver,
+                        name,
+                    },
+                    ty,
+                ))
             }
             ClassMemberKind::StaticField(field, sig) => {
                 // A static method a write names, held in its field, read as
@@ -3681,6 +3752,12 @@ impl<'l> Lowerer<'l, '_> {
                     );
                     return Err(self.refuse(node, &construct));
                 }
+                if self.is_tested_builtin_method(node, &member) {
+                    // A key of one name that is no literal (`typeof m[k]` of
+                    // a `const k = "get"`, I-270) runs after the receiver.
+                    let key = self.take_held_key(left);
+                    return self.lower_method_value_at(node, left, member.owner, method, key, ty);
+                }
                 Err(self.refuse_class_method_value(node, &class, method))
             }
             // A static accessor's property is its getter's call (a
@@ -3762,6 +3839,72 @@ impl<'l> Lowerer<'l, '_> {
                 ))
             }
         }
+    }
+
+    /// The class of the global scope that `node` names (a name, or a
+    /// member of a namespace by name, in parentheses too, or an alias of
+    /// one) whose objects the host makes: the prelude's interfaces SUB-489
+    /// and SUB-2580..2582 made classes (`Map`, `Set`, `RegExp`, the
+    /// `Temporal` types, `TextEncoder`, `TextDecoder`), whose `instanceof`
+    /// and subclasses the lowering does not write yet (owner INT-071,
+    /// D-707). Such a class is a built-in's that holds an internal slot
+    /// (SUB-2592's `[[MapData]]`) or that a value of its name stands
+    /// beside (`TextEncoder`'s `TextEncoderConstructor`, which constructs
+    /// it); a class the prelude declares on its own (`Error` and its
+    /// subclasses) is a class a script's `instanceof` and `extends` read
+    /// as a script's.
+    pub(super) fn host_slot_class(&mut self, node: Node) -> Option<&'l TypeSymbol> {
+        let ast = self.ast;
+        let node = super::expressions::skip_parentheses(ast, node);
+        if !crate::prelude::is_entity_name_expression(ast, node) {
+            return None;
+        }
+        let symbol = self.checker.get_symbol_at_location(node, true);
+        if symbol.is_nil() {
+            return None;
+        }
+        let symbol = if self
+            .checker
+            .sym(symbol)
+            .flags
+            .intersects(crate::prelude::SymbolFlags::ALIAS)
+        {
+            self.checker.resolve_alias(symbol)
+        } else {
+            symbol
+        };
+        let super::declared::TypeDeclaration::Declared(entry, _) = self.type_declaration(symbol)
+        else {
+            return None;
+        };
+        let TypeKind::Class { fields, .. } = &entry.kind else {
+            return None;
+        };
+        let beside_value = submilli_front_end::mangle::is_builtin(&entry.mangled_name)
+            && self
+                .checker
+                .sym(symbol)
+                .flags
+                .intersects(crate::prelude::SymbolFlags::VARIABLE);
+        (beside_value
+            || fields
+                .iter()
+                .any(|(name, field)| is_internal_slot(entry.mangled_name.as_str(), name, field)))
+        .then_some(entry)
+    }
+
+    /// Whether the method `member` is a built-in's, of a class of the
+    /// global scope (the prelude's `Map` since SUB-489), read at `node`
+    /// where its value is only tested: JavaScript reads it off the
+    /// prototype unbound, and with no receiver it throws `TypeError`, as
+    /// a built-in interface's method read so does (`function_values`,
+    /// INT-052): the function of its type that throws if called. (Each
+    /// caller has matched the member as a method.) A class of the script or
+    /// of a caller's package is no built-in: its method read so is refused
+    /// (D-433).
+    pub(super) fn is_tested_builtin_method(&self, node: Node, member: &ClassMember<'_>) -> bool {
+        submilli_front_end::mangle::is_builtin(&member.owner.mangled_name)
+            && self.is_only_tested(node)
     }
 
     /// The refusal of the method `method` of the class `class` read as a
@@ -4026,7 +4169,11 @@ impl<'l> Lowerer<'l, '_> {
                 != self.checker.get_target_type(apparent)
     }
 
-    /// Whether the checker's apparent type of `left` is a class's instance.
+    /// Whether the checker's apparent type of `left` is a class's instance:
+    /// a script's class, or a built-in class whatever its symbol's flags
+    /// (`class_of_symbol`: `RegExp` and `Temporal.*` rendered as an
+    /// interface beside their value, D-703; a read-only view
+    /// `ReadonlySet<T>`).
     pub(super) fn is_class_value(&mut self, left: Node) -> bool {
         let left = super::expressions::skip_parentheses(self.ast, left);
         let Some(ty) = self.expression_facts(left).map(|facts| facts.ty) else {
@@ -4035,11 +4182,12 @@ impl<'l> Lowerer<'l, '_> {
         let apparent = self.checker.get_apparent_type_exported(ty);
         let symbol = self.checker.ty(apparent).symbol;
         symbol.is_some()
-            && self
+            && (self
                 .checker
                 .sym(symbol)
                 .flags
                 .intersects(crate::prelude::SymbolFlags::CLASS)
+                || self.class_of_symbol(symbol).is_some())
     }
 
     /// The member `symbol` of a class read, written or called through
@@ -4515,19 +4663,50 @@ impl<'l> Lowerer<'l, '_> {
         ty: crate::prelude::TypeId,
     ) -> Option<&'l TypeSymbol> {
         let symbol = self.checker.ty(ty).symbol;
+        self.class_of_symbol(symbol)
+    }
+
+    /// The class whose instance a value of the class or interface `symbol`
+    /// is: a class's entry; a class of the global scope beside a value of
+    /// its name (`RegExp`, `TextEncoder`, the `Temporal` types), which the
+    /// global file renders as an interface beside a `declare var` (D-703);
+    /// and a read-only view of a collection that is a class (`ReadonlyMap`,
+    /// SUB-489), whose values are the class's instances and whose members
+    /// are the class's. `None` for any other symbol. The one criterion of
+    /// [`Self::is_class_instance`] and [`Self::instance_class_entries`].
+    pub(super) fn class_of_symbol(
+        &mut self,
+        symbol: crate::prelude::SymbolId,
+    ) -> Option<&'l TypeSymbol> {
         if symbol.is_nil()
-            || !self
-                .checker
-                .sym(symbol)
-                .flags
-                .intersects(crate::prelude::SymbolFlags::CLASS)
+            || !self.checker.sym(symbol).flags.intersects(
+                crate::prelude::SymbolFlags::CLASS | crate::prelude::SymbolFlags::INTERFACE,
+            )
         {
             return None;
         }
-        match self.type_declaration(symbol) {
-            super::declared::TypeDeclaration::Declared(class, _) => Some(class),
-            _ => None,
-        }
+        let class = match self.type_declaration(symbol) {
+            super::declared::TypeDeclaration::Declared(class, _) => class,
+            super::declared::TypeDeclaration::View(collection) => {
+                self.library.prelude_type(collection)?
+            }
+            super::declared::TypeDeclaration::Script
+            | super::declared::TypeDeclaration::Unrendered => return None,
+        };
+        // The prelude's alias of such a view (`type ReadonlyMap<K, V> =
+        // readonly Map<K, V>`), which the internal file declares as an
+        // interface of its own: the class it views.
+        let class = match &class.kind {
+            TypeKind::Alias {
+                ty: Type::Readonly(viewed),
+                ..
+            } => match &**viewed {
+                Type::ClassRef { mangled, .. } => self.library.type_by_mangled(mangled)?.0,
+                _ => return None,
+            },
+            _ => class,
+        };
+        matches!(class.kind, TypeKind::Class { .. }).then_some(class)
     }
 
     /// How many classes the class `class` extends, up its `extends` chain
@@ -4813,6 +4992,19 @@ impl Lowerer<'_, '_> {
     pub(super) fn lower_instance_of(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let right = super::expressions::skip_parentheses(ast, node.right(ast));
+        // A class the host makes the objects of (`Map`, `RegExp`, since
+        // SUB-489 and SUB-2580..2582): INT-071's.
+        if let Some(class) = self.host_slot_class(right) {
+            let construct = format!(
+                "`instanceof` of the class `{}` of the global scope",
+                class.name
+            );
+            let note = format!(
+                "`{}` is a class of the runtime since the re-pin of INT-123 (SUB-489, SUB-2580 to SUB-2582), whose `instanceof` the lowering writes from INT-071 on: tell the values apart by `typeof` or a field of their own until then",
+                class.name
+            );
+            return Err(self.refuse_with_note(node, &construct, note));
+        }
         let tested = match self.constructed_class(right) {
             Some(entry) => Tested::Class(entry),
             None if let Some(built_in) = self.built_in_constructor(right) => built_in,
@@ -5061,7 +5253,10 @@ impl Lowerer<'_, '_> {
     /// class of `receiver_ty` written (`inheritance`): one a class of the
     /// global scope that the class extends declares is admitted by it.
     pub(super) fn note_class_field(&mut self, receiver_ty: &Type, name: &str) {
-        if let Some(mangled) = instance_class(receiver_ty) {
+        // (By the classes the validator's `field_of` reads: of a type
+        // parameter's value refined by its bound's class too, `T extends
+        // Set<number>`, as the field read notes them.)
+        for mangled in field_classes(receiver_ty) {
             self.externals
                 .class_fields
                 .insert((mangled.clone(), name.to_string()));

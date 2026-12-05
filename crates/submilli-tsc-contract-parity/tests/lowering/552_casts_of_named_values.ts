@@ -24,7 +24,9 @@ function main(): number {
   check((parseInt satisfies (s: string) => number)("4") === 4, 5);
   check((inc as typeof inc)(1) === 2, 6);
   check((inc satisfies (x: number) => number)(2) === 3, 7);
-  check(new (Map satisfies MapConstructor)<string, number>().size === 0, 8);
+  // (`Map` is a class since SUB-489, INT-123, with no `MapConstructor`
+  // value: `RegExp`'s constructor value instead.)
+  check(new (RegExp satisfies RegExpConstructor)("a").source === "a", 8);
   const o = { p: 2, m(): number { return 3; } };
   check((o satisfies { p: number }).p === 2, 9);
   check((o satisfies { m(): number }).m() === 3, 10);

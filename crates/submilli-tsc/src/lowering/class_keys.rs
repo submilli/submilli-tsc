@@ -403,6 +403,7 @@ impl<'l> Lowerer<'l, '_> {
         self.leave();
         self.push_stmt(
             TypedStmtKind::AssignField {
+                private_name: None,
                 receiver,
                 name: name.clone(),
                 value: value?,

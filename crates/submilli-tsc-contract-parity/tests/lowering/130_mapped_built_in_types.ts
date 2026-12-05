@@ -1,7 +1,8 @@
 // result: 0
-// Mapped and utility types over the built-in interfaces: each is the
-// object type of the interface's members, in a script's signatures, and
-// `Partial<Console>` holds `console`.
+// Mapped and utility types over the built-in interfaces and classes
+// (`Map` a class since SUB-489, INT-123): each is the object type of the
+// members, in a script's signatures, and `Partial<Console>` holds
+// `console`.
 import { decodeQuery } from "submilli:url";
 let failed = 0;
 function check(ok: boolean, id: number): void {

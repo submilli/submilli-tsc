@@ -125,7 +125,7 @@ fn render(t: &TypedAst, id: ExprId) -> String {
             member.key().describe(),
             list(args)
         ),
-        TypedExprKind::FieldAccess { receiver, name } => {
+        TypedExprKind::FieldAccess { receiver, name, .. } => {
             format!("{}.{}", child(*receiver), name.name)
         }
         TypedExprKind::ArrayLiteral {

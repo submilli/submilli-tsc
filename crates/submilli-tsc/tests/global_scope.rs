@@ -558,6 +558,8 @@ fn a_dependency_method_and_its_parameters_check_as_declared() {
     methods.insert(
         "pad".to_string(),
         MethodSig {
+            abstract_member: false,
+            private_name: false,
             overloads: Vec::new(),
             optional: false,
             generics: GenericParameters::default(),
@@ -882,6 +884,8 @@ fn a_class_extends_a_class_in_another_packages_namespace() {
         },
     };
     let hello = MethodSig {
+        abstract_member: false,
+        private_name: false,
         overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
@@ -1114,6 +1118,57 @@ fn a_read_only_collections_callbacks_receive_it_read_only() {
     );
     checks(
         "const m = new Map<string, number>();\nm.forEach((v, k, inner) => { inner.set(k, v + 1); });\n",
+    );
+}
+
+#[test]
+fn a_read_only_collection_has_its_classs_public_fields_but_no_private_name() {
+    // The view of a class (`Map` since SUB-489) reads its public fields as
+    // its properties, and neither a private name (`#secret`, SUB-2503) nor
+    // an internal slot.
+    let change = |prelude: &mut PackageDeclaration| {
+        let Some(TypeKind::Class { fields, .. }) =
+            prelude.types.get_mut("Map").map(|symbol| &mut symbol.kind)
+        else {
+            panic!("the prelude's Map is no class");
+        };
+        let tag = submilli_front_end::FieldSig {
+            ty: Type::Number,
+            visibility: submilli_front_end::Visibility::Public,
+            readonly: false,
+            optional: false,
+            method: false,
+            over_prototype: false,
+            abstract_property: false,
+            private_name: false,
+            doc: None,
+        };
+        fields.insert(
+            "#secret".to_string(),
+            submilli_front_end::FieldSig {
+                private_name: true,
+                ..tag.clone()
+            },
+        );
+        fields.insert("tag".to_string(), tag);
+    };
+    let read = "const r: ReadonlyMap<string, number> = new Map<string, number>();\nconst n: number = r.tag + r.size;\n";
+    assert_eq!(with_changed_prelude(read, change), []);
+    let private = "const r: ReadonlyMap<string, number> = new Map<string, number>();\nconst n = r[\"#secret\"];\n";
+    let found = with_changed_prelude(private, change);
+    assert!(
+        found
+            .iter()
+            .any(|(message, _)| message.contains("has no index signature")),
+        "{found:?}"
+    );
+    let slot = "const r: ReadonlyMap<string, number> = new Map<string, number>();\nconst n = r[\"[[MapData]]\"];\n";
+    let found = with_changed_prelude(slot, |_| {});
+    assert!(
+        found
+            .iter()
+            .any(|(message, _)| message.contains("has no index signature")),
+        "{found:?}"
     );
 }
 
@@ -1552,6 +1607,7 @@ fn plain_class(
 #[test]
 fn a_private_accessor_is_private() {
     let field = submilli_front_end::FieldSig {
+        private_name: false,
         ty: Type::Number,
         visibility: submilli_front_end::Visibility::Private,
         readonly: true,
@@ -1565,6 +1621,8 @@ fn a_private_accessor_is_private() {
         BTreeMap::from([("x".to_string(), field)]),
         BTreeMap::new(),
         vec![submilli_front_end::AccessorSig::Getter {
+            abstract_member: false,
+            private_name: false,
             name: "x".to_string(),
             ret_ty: Type::Number,
         }],
@@ -1594,6 +1652,7 @@ fn a_protected_member_is_protected() {
     // not constructed (TypeScript's TS2445, TS2674).
     let protected = submilli_front_end::Visibility::Protected;
     let field = submilli_front_end::FieldSig {
+        private_name: false,
         ty: Type::Number,
         visibility: protected,
         readonly: false,
@@ -1608,6 +1667,8 @@ fn a_protected_member_is_protected() {
         BTreeMap::from([(
             "m".to_string(),
             MethodSig {
+                abstract_member: false,
+                private_name: false,
                 overloads: Vec::new(),
                 optional: false,
                 generics: GenericParameters::default(),
@@ -1660,6 +1721,8 @@ fn each_overload_of_a_static_method_is_static() {
     // `static`, so the overload is called on the class (INT-043's review,
     // round 1: only the first was, and `C.s("x")` was TS2345).
     let overloaded = MethodSig {
+        abstract_member: false,
+        private_name: false,
         overloads: vec![submilli_front_end::MethodOverload {
             generics: GenericParameters::default(),
             params: vec![Param::new("b", Type::String)],
@@ -1866,6 +1929,8 @@ fn parameters_and_members_name_only_themselves() {
     );
     // A class method named `constructor` is no constructor.
     let method = MethodSig {
+        abstract_member: false,
+        private_name: false,
         overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
@@ -1902,33 +1967,45 @@ fn parameters_and_members_name_only_themselves() {
 
 #[test]
 fn only_a_class_is_a_parent() {
-    let mut dep = PackageDeclaration::with_package("dep");
-    dep.types.insert(
-        "Z".to_string(),
-        class_symbol(
-            "dep",
-            "Z",
-            plain_class(
-                BTreeMap::new(),
-                BTreeMap::new(),
-                Vec::new(),
-                Some(submilli_front_end::ClassExtends {
-                    parent: submilli_front_end::mangle::prelude("Map"),
-                    args: vec![Type::String, Type::Number],
-                }),
+    // A parent that is no class (the prelude's interface `Console`) is no
+    // base; the prelude's class `Map` (since SUB-489) is one.
+    let child = |parent: &str, args: Vec<Type>| {
+        let mut dep = PackageDeclaration::with_package("dep");
+        dep.types.insert(
+            "Z".to_string(),
+            class_symbol(
+                "dep",
+                "Z",
+                plain_class(
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                    Vec::new(),
+                    Some(submilli_front_end::ClassExtends {
+                        parent: submilli_front_end::mangle::prelude(parent),
+                        args,
+                    }),
+                ),
             ),
-        ),
-    );
+        );
+        dep
+    };
     let found = infer_with(
-        "import { Z } from \"dep\";\nnew Z().set(\"a\", 1);\n",
-        vec![dep],
+        "import { Z } from \"dep\";\nnew Z().log(\"a\");\n",
+        vec![child("Console", Vec::new())],
         &[],
     )
     .unwrap();
     assert!(
-        has(&found, "Property 'set' does not exist", "set"),
+        has(&found, "Property 'log' does not exist", "log"),
         "{found:?}"
     );
+    let found = infer_with(
+        "import { Z } from \"dep\";\nnew Z().set(\"a\", 1);\n",
+        vec![child("Map", vec![Type::String, Type::Number])],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(found, [], "{found:?}");
 }
 
 #[test]
@@ -2082,6 +2159,7 @@ fn a_static_member_does_not_see_the_class_type_parameters() {
         static_fields.insert(
             "s".to_string(),
             submilli_front_end::FieldSig {
+                private_name: false,
                 ty: Type::TypeVar("T".to_string()),
                 visibility: submilli_front_end::Visibility::Public,
                 readonly: true,
@@ -3246,6 +3324,8 @@ fn a_static_member_names_its_modules_type_past_the_class_parameter() {
         statics.insert(
             "make".to_string(),
             MethodSig {
+                abstract_member: false,
+                private_name: false,
                 overloads: Vec::new(),
                 optional: false,
                 generics: GenericParameters::default(),
@@ -3484,6 +3564,18 @@ fn interface_mut<'a>(
     }
 }
 
+/// The methods of the prelude's interface or class `name` (`Map` is a
+/// class since SUB-489), for a change of them.
+fn methods_mut<'a>(
+    prelude: &'a mut PackageDeclaration,
+    name: &str,
+) -> &'a mut BTreeMap<String, MethodSig> {
+    match prelude.types.get_mut(name).map(|symbol| &mut symbol.kind) {
+        Some(TypeKind::Interface { methods, .. } | TypeKind::Class { methods, .. }) => methods,
+        other => panic!("the prelude's {name} is {other:?}"),
+    }
+}
+
 #[test]
 fn a_built_in_iterates_only_by_the_protocol_the_prelude_declares() {
     // The internal file gives `Array` and the collections their iteration
@@ -3510,30 +3602,34 @@ fn a_built_in_iterates_only_by_the_protocol_the_prelude_declares() {
             "{source}: {found:?}"
         );
     }
-    let changes: [(&str, PreludeChange); 4] = [
-        ("an `iterator` with a parameter", |prelude| {
-            if let Some(sig) = interface_mut(prelude, "Map").1.get_mut("iterator") {
+    // (`Map` is a class since SUB-489, of no dispatch; `String` an
+    // interface of direct dispatch.)
+    let strings = "for (const c of \"ab\") { console.log(c); }\n";
+    assert_eq!(with_changed_prelude(strings, |_| {}), []);
+    let changes: [(&str, &str, PreludeChange); 4] = [
+        ("an `iterator` with a parameter", maps, |prelude| {
+            if let Some(sig) = methods_mut(prelude, "Map").get_mut("iterator") {
                 sig.params.push(Param::new("x", Type::Number));
             }
         }),
-        ("a generic `iterator`", |prelude| {
-            if let Some(sig) = interface_mut(prelude, "Map").1.get_mut("iterator") {
+        ("a generic `iterator`", maps, |prelude| {
+            if let Some(sig) = methods_mut(prelude, "Map").get_mut("iterator") {
                 sig.generics.names.push("Z".to_string());
             }
         }),
-        ("an `Iterator` of two arguments", |prelude| {
-            if let Some(sig) = interface_mut(prelude, "Map").1.get_mut("iterator")
+        ("an `Iterator` of two arguments", maps, |prelude| {
+            if let Some(sig) = methods_mut(prelude, "Map").get_mut("iterator")
                 && let Type::InterfaceRef { args, .. } = &mut sig.ret
             {
                 args.push(Type::Number);
             }
         }),
-        ("an interface of vtable dispatch", |prelude| {
-            *interface_mut(prelude, "Map").2 = Dispatch::VTable;
+        ("an interface of vtable dispatch", strings, |prelude| {
+            *interface_mut(prelude, "String").2 = Dispatch::VTable;
         }),
     ];
-    for (what, change) in changes {
-        let found = with_changed_prelude(maps, change);
+    for (what, source, change) in changes {
+        let found = with_changed_prelude(source, change);
         assert!(
             found
                 .iter()
@@ -4003,7 +4099,8 @@ fn a_read_only_view_has_its_collections_bounds() {
     let source = "function size(m: ReadonlyMap<number, string>): number { return m.size; }\nconsole.log(size);\n";
     assert_eq!(with_changed_prelude(source, |_| {}), []);
     let found = with_changed_prelude(source, |prelude| {
-        if let Some(TypeKind::Interface { generics, .. }) =
+        // (A class since SUB-489.)
+        if let Some(TypeKind::Class { generics, .. }) =
             prelude.types.get_mut("Map").map(|symbol| &mut symbol.kind)
             && let Some(key) = generics.names.first().cloned()
         {
@@ -4079,8 +4176,9 @@ fn the_preludes_members_are_typed_as_it_declares_them() {
             "const a = Uint8Array.new([1, 2, 3]);\n",
             "Uint8ArrayConstructor",
         ),
-        ("const m = Map.new();\n", "MapConstructor"),
-        ("const s = Set.new([1]);\n", "SetConstructor"),
+        // (Classes since SUB-489.)
+        ("const m = Map.new();\n", "typeof Map"),
+        ("const s = Set.new([1]);\n", "typeof Set"),
         ("const r = RegExp.new(\"a+\");\n", "RegExpConstructor"),
         ("const e = TextEncoder.new();\n", "TextEncoderConstructor"),
         (

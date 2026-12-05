@@ -1305,8 +1305,9 @@ impl Rules<'_, '_, '_> {
     }
 
     /// The class whose constructor the signature of `not` is, as a message
-    /// names it: the declaration's container (`MapConstructor` of the
-    /// prelude's `Map`), or "the base" where it has none.
+    /// names it: the declaration's container (the prelude's class `Map`,
+    /// or `RegExpConstructor` of the prelude's `RegExp`), or "the base"
+    /// where it has none.
     fn signature_owner(&mut self, not: NotTaken) -> String {
         let (NotTaken::Required { found, .. } | NotTaken::Narrower { found, .. }) = not else {
             return "the base".to_string();

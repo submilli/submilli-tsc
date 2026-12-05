@@ -90,6 +90,7 @@ fn point() -> TypeSymbol {
             fields: [(
                 "secret".to_string(),
                 FieldSig {
+                    private_name: false,
                     ty: Type::Number,
                     visibility: Visibility::Private,
                     readonly: false,

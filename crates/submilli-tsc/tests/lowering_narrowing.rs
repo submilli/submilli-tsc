@@ -178,7 +178,8 @@ fn a_narrowed_read_is_the_plain_read_cast_and_read_back_through_its_binding() {
 
 #[test]
 fn the_cast_of_a_narrowed_read_is_the_contracts_between_its_two_types() {
-    let map = |args: Vec<Type>| Type::InterfaceRef {
+    // (A class since SUB-489, INT-123.)
+    let map = |args: Vec<Type>| Type::ClassRef {
         mangled: submilli_front_end::mangle::package_symbol("submilli:prelude", "Map"),
         package: submilli_front_end::Package::prelude(),
         name: "Map".to_string(),

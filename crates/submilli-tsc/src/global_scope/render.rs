@@ -36,6 +36,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_front_end::package_declaration::is_internal_slot;
 use submilli_front_end::types::MappedModifier;
 use submilli_front_end::{
     AccessorSig, FieldSig, GenericParameters, IndexSignature, MangledName, MethodSig,
@@ -740,13 +741,13 @@ impl<'d> Renderer<'d> {
         let ctx = Context::global(file);
         let mut out = String::new();
         let package = prelude.package_name.as_str();
+        let values = global_values(prelude, host, |package, key| self.hides_value(package, key));
         for (key, symbol) in global_prelude_types(prelude) {
             self.record_entry(file, vec![key.to_string()], package, Symbol::Type(symbol))?;
-            self.type_declaration(&mut out, key, symbol, Scope::Global, &ctx)?;
+            let beside_value = values.contains_key(key);
+            self.type_declaration(&mut out, key, symbol, Scope::Global, beside_value, &ctx)?;
         }
-        for (name, (package, symbol)) in
-            global_values(prelude, host, |package, key| self.hides_value(package, key))
-        {
+        for (name, (package, symbol)) in values {
             self.record_entry(file, vec![name.clone()], package, Symbol::Value(symbol))?;
             self.value_declaration(&mut out, &name, symbol, Scope::Global, &ctx)?;
         }
@@ -786,7 +787,8 @@ impl<'d> Renderer<'d> {
                 continue;
             }
             self.record_entry(plan.file, vec![key.clone()], package, Symbol::Type(symbol))?;
-            self.type_declaration(&mut out, key, symbol, Scope::Exported, &ctx)?;
+            let beside_value = !plan.types_only && declaration.values.contains_key(key);
+            self.type_declaration(&mut out, key, symbol, Scope::Exported, beside_value, &ctx)?;
         }
         // A type of an encoded key is the hidden global, exported under the
         // caller's key only, so no name the renderer made is an export.
@@ -993,12 +995,13 @@ impl<'d> Renderer<'d> {
             package,
             Symbol::Namespace(namespace),
         )?;
-        for (name, symbol) in &namespace.types {
-            let name = names::binding(name);
+        for (key, symbol) in &namespace.types {
+            let name = names::binding(key);
             let mut at = path.clone();
             at.push(name.clone());
             self.record_entry(ctx.file, at, package, Symbol::Type(symbol))?;
-            self.type_declaration(out, &name, symbol, Scope::Namespace, ctx)?;
+            let beside_value = values && name == *key && namespace.values.contains_key(key);
+            self.type_declaration(out, &name, symbol, Scope::Namespace, beside_value, ctx)?;
         }
         for (name, symbol) in &namespace.values {
             if !values || names::binding(name) != *name {
@@ -1085,7 +1088,38 @@ impl<'d> Renderer<'d> {
         Ok(())
     }
 
+    /// The declaration of the type `symbol` as `name`; `beside_value` where
+    /// its scope declares a value of the name too.
     fn type_declaration(
+        &mut self,
+        out: &mut String,
+        name: &str,
+        symbol: &TypeSymbol,
+        scope: Scope,
+        beside_value: bool,
+        ctx: &Context,
+    ) -> Result<(), CompilerFailure> {
+        self.within_budget(out.len())?;
+        let depth = self.generics.len();
+        let result = if beside_value && matches!(symbol.kind, TypeKind::Class { .. }) {
+            self.class_interface(out, name, symbol, scope, ctx)
+        } else {
+            self.type_declaration_in_scope(out, name, symbol, scope, ctx, depth)
+        };
+        self.leave_generics(depth);
+        result
+    }
+
+    /// A class beside a value of its name (the prelude's `RegExp` beside
+    /// its `RegExpConstructor` binding, SUB-2580) as TypeScript's library
+    /// declares it, an interface of the instance's public members beside
+    /// the value (`interface RegExp { … }`, `declare var RegExp:
+    /// RegExpConstructor`): a class and a value of one name are duplicates
+    /// (TS2300), and the value constructs. A property with accessors is
+    /// its field's property, as the library writes it (`readonly source:
+    /// string`, `lastIndex: number`); the class's constructor and statics
+    /// are the value's.
+    fn class_interface(
         &mut self,
         out: &mut String,
         name: &str,
@@ -1093,11 +1127,72 @@ impl<'d> Renderer<'d> {
         scope: Scope,
         ctx: &Context,
     ) -> Result<(), CompilerFailure> {
-        self.within_budget(out.len())?;
-        let depth = self.generics.len();
-        let result = self.type_declaration_in_scope(out, name, symbol, scope, ctx, depth);
-        self.leave_generics(depth);
-        result
+        let TypeKind::Class {
+            generics,
+            fields,
+            methods,
+            method_visibility,
+            accessors,
+            extends,
+            ..
+        } = &symbol.kind
+        else {
+            return Ok(());
+        };
+        self.enter_generics(generics);
+        out.push_str(scope.type_prefix());
+        out.push_str("interface ");
+        out.push_str(name);
+        self.type_parameters(out, generics, ctx, 0)?;
+        if let Some(extends) = extends
+            && let Some(alias) = self.base_alias(&extends.parent, extends.args.len())?
+        {
+            out.push_str(" extends globalThis.");
+            out.push_str(&alias);
+            self.type_arguments(out, &extends.args, ctx, 0)?;
+        }
+        out.push_str(" {\n");
+        for (field, sig) in fields {
+            if sig.visibility != Visibility::Public || sig.private_name {
+                continue;
+            }
+            let member = class_member_name(field);
+            if sig.method
+                && let Type::Function { .. } = &sig.ty
+            {
+                self.function_member(out, &member, true, &sig.ty, ctx)?;
+            } else {
+                self.property(out, &member, sig.readonly, sig.optional, &sig.ty, ctx)?;
+            }
+        }
+        for accessor in accessors {
+            if fields.contains_key(accessor.name()) || accessor.private_name() {
+                continue;
+            }
+            match accessor {
+                AccessorSig::Getter { name, ret_ty, .. } => {
+                    out.push_str("get ");
+                    out.push_str(&class_member_name(name));
+                    out.push_str("(): ");
+                    self.ty(out, ret_ty, ctx, Position::Top, 0)?;
+                    out.push_str(";\n");
+                }
+                AccessorSig::Setter { name, param, .. } => {
+                    out.push_str("set ");
+                    out.push_str(&class_member_name(name));
+                    self.parameters(out, std::slice::from_ref(param), ctx)?;
+                    out.push_str(";\n");
+                }
+            }
+        }
+        for (method, sig) in methods {
+            if sig.private_name || visibility_of(method_visibility, method) != Visibility::Public {
+                continue;
+            }
+            self.member(out, &class_member_name(method), sig, ctx)?;
+        }
+        out.push_str("}\n");
+        Ok(())
     }
 
     /// [`Self::type_declaration`] with its type parameters in scope, which
@@ -1233,9 +1328,12 @@ impl<'d> Renderer<'d> {
                 ..
             } => {
                 out.push_str(scope.value_prefix());
-                // A class of an abstract property is abstract (the pin's
-                // TS1253 otherwise, CD-023): no `new` constructs it.
-                if fields.values().any(|sig| sig.abstract_property) {
+                // A class of an abstract member is abstract (the pin's
+                // TS1253 otherwise, CD-023, CD-030): no `new` constructs it.
+                if fields.values().any(|sig| sig.abstract_property)
+                    || methods.values().any(|sig| sig.abstract_member)
+                    || accessors.iter().any(AccessorSig::abstract_member)
+                {
                     out.push_str("abstract ");
                 }
                 out.push_str("class ");
@@ -1245,6 +1343,12 @@ impl<'d> Renderer<'d> {
                     self.extends_clause(out, &extends.parent, &extends.args, ctx)?;
                 }
                 out.push_str(" {\n");
+                // A class's private names (`#x`) are no part of its
+                // TypeScript surface; TypeScript's declaration emit writes
+                // the one `#private;` that keeps the class nominal (SUB-2503).
+                if symbol.kind.has_private_names() {
+                    out.push_str("#private;\n");
+                }
                 visibility(out, *constructor_visibility);
                 out.push_str("constructor");
                 self.parameters(out, constructor, ctx)?;
@@ -1258,7 +1362,12 @@ impl<'d> Renderer<'d> {
                     })
                     .collect();
                 for (field, sig) in fields {
-                    if accessor_names.contains(field.as_str()) {
+                    // A built-in class's internal slot (`[[MapData]]`) is no
+                    // part of its TypeScript surface (SUB-2592).
+                    if accessor_names.contains(field.as_str())
+                        || sig.private_name
+                        || is_internal_slot(symbol.mangled_name.as_str(), field, sig)
+                    {
                         continue;
                     }
                     visibility(out, sig.visibility);
@@ -1278,21 +1387,27 @@ impl<'d> Renderer<'d> {
                 for accessor in accessors {
                     let (AccessorSig::Getter { name, .. } | AccessorSig::Setter { name, .. }) =
                         accessor;
+                    if accessor.private_name() {
+                        continue;
+                    }
                     visibility(
                         out,
                         fields
                             .get(name)
                             .map_or(Visibility::Public, |field| field.visibility),
                     );
+                    if accessor.abstract_member() {
+                        out.push_str("abstract ");
+                    }
                     match accessor {
-                        AccessorSig::Getter { name, ret_ty } => {
+                        AccessorSig::Getter { name, ret_ty, .. } => {
                             out.push_str("get ");
                             out.push_str(&class_member_name(name));
                             out.push_str("(): ");
                             self.ty(out, ret_ty, ctx, Position::Top, 0)?;
                             out.push_str(";\n");
                         }
-                        AccessorSig::Setter { name, param } => {
+                        AccessorSig::Setter { name, param, .. } => {
                             out.push_str("set ");
                             out.push_str(&class_member_name(name));
                             self.parameters(out, std::slice::from_ref(param), ctx)?;
@@ -1303,8 +1418,14 @@ impl<'d> Renderer<'d> {
                 // Each signature of an overloaded method carries the
                 // modifiers (TS2385 where they differ).
                 for (method, sig) in methods {
+                    if sig.private_name {
+                        continue;
+                    }
                     let mut written = String::new();
                     visibility(&mut written, visibility_of(method_visibility, method));
+                    if sig.abstract_member {
+                        written.push_str("abstract ");
+                    }
                     written.push_str(&class_member_name(method));
                     self.member(out, &written, sig, ctx)?;
                 }
@@ -1333,6 +1454,9 @@ impl<'d> Renderer<'d> {
         ctx: &Context,
     ) -> Result<(), CompilerFailure> {
         for (field, sig) in static_fields {
+            if sig.private_name {
+                continue;
+            }
             visibility(out, sig.visibility);
             out.push_str("static ");
             let member = class_member_name(field);
@@ -1341,6 +1465,9 @@ impl<'d> Renderer<'d> {
         // Each signature of an overloaded static method is `static` (and
         // carries its visibility).
         for (method, sig) in statics {
+            if sig.private_name {
+                continue;
+            }
             let mut written = String::new();
             visibility(&mut written, visibility_of(static_visibility, method));
             written.push_str("static ");
@@ -2384,7 +2511,8 @@ impl<'d> Renderer<'d> {
         for _ in 0..MAX_DEPTH {
             match current {
                 Type::Array(_) | Type::Tuple(_) => return ReadonlyTarget::Array(current),
-                Type::InterfaceRef { mangled, args, .. } => {
+                // `Map` and `Set` are classes since SUB-489.
+                Type::InterfaceRef { mangled, args, .. } | Type::ClassRef { mangled, args, .. } => {
                     return match readonly_view(current) {
                         Some(view) if self.views.get(view) == Some(&args.len()) => {
                             ReadonlyTarget::View(view, args)
@@ -3260,7 +3388,7 @@ impl<'d> Renderer<'d> {
         for (package, symbol, name) in hidden {
             let path = vec![HIDDEN_NAMESPACE.to_string(), name.clone()];
             self.record_entry(file, path, package, Symbol::Type(symbol))?;
-            self.type_declaration(out, &name, symbol, Scope::Namespace, &ctx)?;
+            self.type_declaration(out, &name, symbol, Scope::Namespace, false, &ctx)?;
         }
         out.push_str("}\n");
         Ok(())
@@ -3379,7 +3507,9 @@ pub(super) const READONLY_VIEWS: [(&str, &str, &[&str]); 3] = [
 /// an interface.
 pub(super) fn view_arity(prelude: &PackageDeclaration, collection: &str) -> Option<usize> {
     match prelude.types.get(collection).map(|symbol| &symbol.kind) {
-        Some(TypeKind::Interface { generics, .. }) => Some(generics.len()),
+        Some(TypeKind::Interface { generics, .. } | TypeKind::Class { generics, .. }) => {
+            Some(generics.len())
+        }
         _ => None,
     }
 }
@@ -3392,10 +3522,13 @@ pub(crate) fn viewed_collection(view: &str) -> Option<&'static str> {
         .map(|(collection, _, _)| *collection)
 }
 
-/// The view `readonly <ty>` renders as, for a prelude `Map` or `Set`.
+/// The view `readonly <ty>` renders as, for a prelude `Map` or `Set` (an
+/// interface before SUB-489, a class since).
 fn readonly_view(ty: &Type) -> Option<&'static str> {
     match ty {
-        Type::InterfaceRef { mangled, .. } => readonly_view_of(mangled),
+        Type::InterfaceRef { mangled, .. } | Type::ClassRef { mangled, .. } => {
+            readonly_view_of(mangled)
+        }
         _ => None,
     }
 }
@@ -3485,7 +3618,7 @@ pub(super) fn is_view_alias(key: &str, symbol: &TypeSymbol) -> bool {
     matches!(
         &symbol.kind,
         TypeKind::Alias { ty: Type::Readonly(inner), .. }
-            if matches!(&**inner, Type::InterfaceRef { mangled, .. } if readonly_view_of(mangled) == Some(key))
+            if matches!(&**inner, Type::InterfaceRef { mangled, .. } | Type::ClassRef { mangled, .. } if readonly_view_of(mangled) == Some(key))
     )
 }
 

@@ -147,13 +147,73 @@ fn a_generic_method_of_the_global_scope_boxes_what_its_declaration_types_by_a_ty
 }
 
 #[test]
-fn a_new_through_a_generic_construct_signature_is_its_call() {
-    // `new Map<K, V>()`: the construct signature's call on the constructor
-    // value, as a call signature's is, with the type arguments the check
-    // resolved in the call's type.
+fn a_new_of_a_generic_built_in_class_is_its_constructors_call() {
+    // `new Map<K, V>()`: `Map` and `Set` are classes since SUB-489
+    // (INT-123), so a `new` of one is the class's constructor's call, at
+    // the type arguments the check resolved, as upstream's front end
+    // writes it (it was the construct signature's call on the constructor
+    // value, `MapConstructor`, before).
     let typed_ast = lowered(
         "function f(): number {\n  const m = new Map<string, number>();\n  const s = new Set([1, 2]);\n  const e = new Map([[\"a\", 1n]]);\n  return m.size + s.size + e.size;\n}\n",
     );
+    assert_eq!(
+        described_calls(&typed_ast),
+        [
+            "submilli:prelude#Map#constructor<string, number>(plain): Map<string, number>",
+            "submilli:prelude#Set#constructor<number>(plain): Set<number>",
+            "submilli:prelude#Map#constructor<string, bigint>(plain): Map<string, bigint>",
+        ]
+    );
+}
+
+#[test]
+fn a_new_through_a_generic_construct_signature_of_a_callers_value_is_its_call() {
+    // The prelude has no generic construct signature since SUB-489 (`Map`
+    // and `Set` are classes); a caller's value of an interface with one
+    // (`new <T>(x: T): Box<T>`) is constructed by the signature's call on
+    // the value, with the type arguments the check resolved in the call's
+    // type, written or inferred (`MemberKey::Construct`); as a caller's
+    // generic method (`a_method_takes_its_own_type_arguments_where_upstream_passes_them`),
+    // it takes them by position, its argument of the type parameter boxed.
+    let mut dep = PackageDeclaration::with_package(DEP);
+    let (name, mut boxes) = interface(DEP, "Boxes", Vec::new());
+    if let TypeKind::Interface { construct, .. } = &mut boxes.kind {
+        *construct = Some(method(
+            one_type_parameter(),
+            vec![Param::new("x", var())],
+            Type::InterfaceRef {
+                mangled: submilli_front_end::mangle::package_symbol(DEP, "Box"),
+                package: Package(DEP.to_string()),
+                name: "Box".to_string(),
+                args: vec![var()],
+            },
+        ));
+    }
+    let (box_name, mut box_type) = interface(DEP, "Box", Vec::new());
+    if let TypeKind::Interface {
+        generics,
+        properties,
+        ..
+    } = &mut box_type.kind
+    {
+        *generics = one_type_parameter();
+        properties.insert(
+            "v".to_string(),
+            submilli_front_end::PropertySig {
+                ty: var(),
+                readonly: false,
+                optional: false,
+                intrinsic: false,
+                doc: None,
+            },
+        );
+    }
+    dep.types.extend([(name, boxes), (box_name, box_type)]);
+    dep.values
+        .extend([constant(DEP, "boxes", interface_ref(DEP, "Boxes"))]);
+    let source = "import { boxes } from \"@acme/dep\";\nconst a = new boxes<number>(1);\nconst b = new boxes(\"s\");\nconst n: number = a.v + b.v.length;\n";
+    let (typed_ast, diagnostics) = inferred_with(source, &[dep], &[]);
+    assert_eq!(diagnostics, []);
     let news: Vec<String> = described_calls(&typed_ast)
         .into_iter()
         .filter(|call| call.contains("(new)"))
@@ -161,9 +221,8 @@ fn a_new_through_a_generic_construct_signature_is_its_call() {
     assert_eq!(
         news,
         [
-            "submilli:prelude#MapConstructor.(new)(1): Map<string, number>",
-            "submilli:prelude#SetConstructor.(new)(1): Set<number>",
-            "submilli:prelude#MapConstructor.(new)(1): Map<string, bigint>",
+            "@acme/dep#Boxes.(new)<number>(boxed): Box<number>",
+            "@acme/dep#Boxes.(new)<string>(boxed): Box<string>",
         ]
     );
 }
@@ -177,6 +236,8 @@ fn method(generics: GenericParameters, params: Vec<Param>, ret: Type) -> MethodS
         ret,
         predicate: None,
         doc: None,
+        private_name: false,
+        abstract_member: false,
     }
 }
 
@@ -1282,11 +1343,12 @@ fn a_type_the_subset_lacks_is_refused_once_where_the_call_or_the_predicate_has_i
             "get v() { return \"k\"; }",
             "a `GetAccessor`",
         ),
-        // A method that passes no type argument: the call's type.
+        // A class's `new` (`Map`, a class since SUB-489): its type
+        // argument, refused as itself.
         (
             "function main(): number {\n  const m = new Map<symbol, number>();\n  return 0;\n}\n",
             "new Map<symbol, number>()",
-            "the type `Map<symbol, number>`",
+            "the type `symbol`",
         ),
         // A method that passes its own: the type argument, before the
         // call's type (`symbol[]`), as a function's.

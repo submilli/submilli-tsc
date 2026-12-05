@@ -812,6 +812,7 @@ impl Lowerer<'_, '_> {
         let ty = self.recorded_type(node)?;
         Ok((
             TypedExprKind::MethodCall {
+                private_name: None,
                 receiver,
                 iface,
                 member,

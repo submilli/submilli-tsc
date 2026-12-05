@@ -10,6 +10,7 @@
 
 use submilli_front_end::{FileId, Type, ValueKind};
 
+use super::classes::ClassMemberKind;
 use super::declared::MemberKind;
 use super::script::Lowerer;
 use crate::boundary;
@@ -170,17 +171,38 @@ fn lower_declaration(
             for member in statement.members(ast).iter() {
                 let place = format!("{owner}.{}", name_of(lowerer, member));
                 let declared = lowerer.declared_member(member).map(|member| member.kind);
+                // A member of a class of the global scope (since SUB-489
+                // `Map`, `RegExp`, the `Temporal` types: their classes, or
+                // the interfaces the global file renders beside their
+                // values), compared with the class's own.
+                let class_member = match declared {
+                    Some(_) => None,
+                    None => {
+                        let symbol = lowerer.checker.get_symbol_of_declaration(member);
+                        lowerer.class_member(symbol).map(|found| found.kind)
+                    }
+                };
                 match member.kind(ast) {
                     SyntaxKind::PropertySignature | SyntaxKind::PropertyDeclaration => {
                         let symbol = lowerer.checker.get_symbol_of_declaration(member);
                         let t = lowerer.checker.get_type_of_symbol(symbol);
-                        let declared = match declared {
-                            Some(MemberKind::Property(property)) => {
+                        let declared = match (declared, class_member) {
+                            (Some(MemberKind::Property(property)), _) => {
                                 Some(submilli_front_end::ObjectField::widen_optional(
                                     property.optional,
                                     property.ty.clone(),
                                 ))
                             }
+                            (
+                                None,
+                                Some(
+                                    ClassMemberKind::Field(_, field)
+                                    | ClassMemberKind::StaticField(_, field),
+                                ),
+                            ) => Some(submilli_front_end::ObjectField::widen_optional(
+                                field.optional,
+                                field.ty.clone(),
+                            )),
                             _ => None,
                         };
                         lower(lowerer, sweep, &place, t, declared);
@@ -192,8 +214,22 @@ fn lower_declaration(
                     | SyntaxKind::Constructor
                     | SyntaxKind::GetAccessor
                     | SyntaxKind::SetAccessor => {
-                        let declared = match declared {
-                            Some(MemberKind::Method(_, sig)) => {
+                        let declared = match (declared, class_member) {
+                            (Some(MemberKind::Method(_, sig)), _)
+                            | (
+                                None,
+                                Some(
+                                    ClassMemberKind::Method(_, sig)
+                                    | ClassMemberKind::StaticMethod(_, sig),
+                                ),
+                            ) if matches!(
+                                member.kind(ast),
+                                SyntaxKind::MethodSignature
+                                    | SyntaxKind::MethodDeclaration
+                                    | SyntaxKind::CallSignature
+                                    | SyntaxKind::ConstructSignature
+                            ) =>
+                            {
                                 Some((sig.params.as_slice(), &sig.ret))
                             }
                             _ => None,

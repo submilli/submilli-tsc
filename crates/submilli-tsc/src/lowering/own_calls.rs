@@ -338,8 +338,7 @@ impl<'l> Lowerer<'l, '_> {
                             owner,
                             kind: MemberKind::Method(..),
                         })) => {
-                            let held = PropertyRead::of(owner) == Some(PropertyRead::Field)
-                                && !submilli_front_end::mangle::is_builtin(&owner.mangled_name);
+                            let held = super::members::holds_methods_by_name(owner);
                             interface_method |= held;
                             held
                         }

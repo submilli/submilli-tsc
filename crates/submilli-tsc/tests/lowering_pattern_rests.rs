@@ -286,7 +286,7 @@ fn read_expression(typed_ast: &TypedAst, id: ExprId) -> Option<String> {
     let typed = typed_ast.try_expr(id).unwrap();
     let child = |id: ExprId| expression(typed_ast, id);
     Some(match &typed.kind {
-        TypedExprKind::FieldAccess { receiver, name }
+        TypedExprKind::FieldAccess { receiver, name, .. }
         | TypedExprKind::InterfacePropertyAccess { receiver, name, .. } => {
             format!("{}.{}", child(*receiver), name.name)
         }

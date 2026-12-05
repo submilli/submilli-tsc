@@ -151,7 +151,7 @@ fn the_rest_of_a_narrowed_this_reads_its_own_property() {
     );
     assert_eq!(own_views(&typed_ast), [["z"]]);
     let own_read = exprs(&typed_ast).into_iter().any(|e| match &e.kind {
-        TypedExprKind::FieldAccess { receiver, name } if name.name == "z" => matches!(
+        TypedExprKind::FieldAccess { receiver, name, .. } if name.name == "z" => matches!(
             &expr(&typed_ast, *receiver).kind,
             TypedExprKind::Sequence { .. }
         ),
@@ -320,7 +320,7 @@ fn a_rest_of_a_pattern_of_this_is_the_class_instance_s_rest() {
     ] {
         let typed_ast = lowered(source);
         let read = exprs(&typed_ast).into_iter().any(|e| match &e.kind {
-            TypedExprKind::FieldAccess { receiver, name } if name.name == "w" => matches!(
+            TypedExprKind::FieldAccess { receiver, name, .. } if name.name == "w" => matches!(
                 &expr(&typed_ast, *receiver).ty,
                 Type::Alias { name, ty, .. } if name == "Omit" && matches!(**ty, Type::Object { .. })
             ),

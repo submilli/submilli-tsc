@@ -28,7 +28,7 @@ use submilli_front_end::{ExprId, Ident, MangledName, MemberKey, Type, ValueKind,
 use super::declared::{InterfaceMember, MemberKind};
 use super::dispatch::FieldRead;
 use super::keyed::{is_number_key, is_string_key};
-use super::members::{NotOneInterface, PropertyRead};
+use super::members::{NotOneInterface, PropertyRead, holds_methods_by_name};
 use super::script::{Lowerer, Step};
 use crate::prelude::{Node, SymbolId, SyntaxKind, is_entity_name_expression};
 
@@ -107,6 +107,7 @@ impl Written {
     pub(super) fn statement(self, value: ExprId) -> Option<TypedStmtKind> {
         Some(match self {
             Written::Field { receiver, name } => TypedStmtKind::AssignField {
+                private_name: None,
                 receiver,
                 name,
                 value,
@@ -161,7 +162,14 @@ impl<'l> Lowerer<'l, '_> {
             self.externals.fields.insert(name.name.clone());
         }
         let ty = self.access_type(node, ty)?;
-        Ok((TypedExprKind::FieldAccess { receiver, name }, ty))
+        Ok((
+            TypedExprKind::FieldAccess {
+                private_name: None,
+                receiver,
+                name,
+            },
+            ty,
+        ))
     }
 
     /// The type of the read `node`: `ty`, or the checker's.
@@ -505,17 +513,22 @@ impl<'l> Lowerer<'l, '_> {
                 kind: MemberKind::Method(MemberKey::Named(_), _),
             })) = self.member_of_one_interface(left, property)
             {
-                // Of the script's interface or a caller's: the function its
-                // object holds, by name (no primitive is a value of the
-                // receiver: its read is plain, above).
-                if PropertyRead::of(owner) == Some(PropertyRead::Field)
-                    && !mangle::is_builtin(&owner.mangled_name)
-                {
+                // Of the script's interface, a caller's or `Console`: the
+                // function its object holds, by name (no primitive is a
+                // value of the receiver: its read is plain, above).
+                if holds_methods_by_name(owner) {
                     return self.holding_key(left, key, |lowerer| {
                         let ty = lowerer.access_type(node, ty)?;
                         let (receiver, _) = lowerer.lower_receiver(left)?;
                         lowerer.externals.fields.insert(name.name.clone());
-                        Ok((TypedExprKind::FieldAccess { receiver, name }, ty))
+                        Ok((
+                            TypedExprKind::FieldAccess {
+                                private_name: None,
+                                receiver,
+                                name,
+                            },
+                            ty,
+                        ))
                     });
                 }
                 return self.lower_method_read(node, left, owner, name, key);
@@ -565,7 +578,14 @@ impl<'l> Lowerer<'l, '_> {
         let target = self.element_target(node, &receiver_ty)?;
         self.refuse_held_twice(node, held, target.is_some())?;
         match target {
-            Some(Target::Field(name)) => Ok((TypedExprKind::FieldAccess { receiver, name }, ty)),
+            Some(Target::Field(name)) => Ok((
+                TypedExprKind::FieldAccess {
+                    private_name: None,
+                    receiver,
+                    name,
+                },
+                ty,
+            )),
             Some(Target::Element(index)) => {
                 Ok((TypedExprKind::IndexAccess { receiver, index }, ty))
             }
@@ -587,7 +607,14 @@ impl<'l> Lowerer<'l, '_> {
                     _ => receiver,
                 };
                 self.externals.fields.insert(name.name.clone());
-                Ok((TypedExprKind::FieldAccess { receiver, name }, ty))
+                Ok((
+                    TypedExprKind::FieldAccess {
+                        private_name: None,
+                        receiver,
+                        name,
+                    },
+                    ty,
+                ))
             }
             None => Err(self.refuse_element_of(node, &receiver_ty)),
         }
@@ -1047,13 +1074,28 @@ impl<'l> Lowerer<'l, '_> {
     fn is_own_field(&mut self, ty: &Type, member: SymbolId, name: &str) -> bool {
         match ty.peel() {
             Type::Object { fields, .. } => fields.contains_key(name),
-            Type::InterfaceRef { .. } => matches!(
-                self.interface_member(member),
+            Type::InterfaceRef { .. } => match self.interface_member(member) {
                 Some(InterfaceMember {
                     owner,
                     kind: MemberKind::Property(_),
-                }) if self.is_script_owner(owner)
-            ),
+                }) => self.is_script_owner(owner),
+                Some(_) => false,
+                // A class's field or accessor that the script's interface
+                // inherits (`interface I extends C`, `interface M extends
+                // Map<…>`): its objects hold it by name, as its property
+                // access reads it (`lower_field_read`, INT-123); a method
+                // it inherits is the member a call of it names.
+                None => {
+                    self.is_script_interface(ty)
+                        && matches!(
+                            self.class_member(member),
+                            Some(super::classes::ClassMember {
+                                kind: super::classes::ClassMemberKind::Field(..),
+                                ..
+                            })
+                        )
+                }
+            },
             _ => false,
         }
     }

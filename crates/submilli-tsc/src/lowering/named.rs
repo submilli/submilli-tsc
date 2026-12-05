@@ -1557,12 +1557,19 @@ impl<'l> Lowerer<'l, '_> {
         let Type::Readonly(viewed) = ty else {
             return Err(Outside::Unexpressed.into());
         };
-        let Type::InterfaceRef {
+        // `Map` and `Set` are classes since SUB-489.
+        let (Type::InterfaceRef {
             mangled,
             package,
             name,
             args: parameters,
-        } = &**viewed
+        }
+        | Type::ClassRef {
+            mangled,
+            package,
+            name,
+            args: parameters,
+        }) = &**viewed
         else {
             return Err(Outside::Unexpressed.into());
         };
@@ -1579,8 +1586,12 @@ impl<'l> Lowerer<'l, '_> {
         self.charge_nodes(walk, 2)?;
         let args = self.lower_types_within(arguments, depth.saturating_add(3), walk)?;
         let copies = self.lower_types_within(arguments, depth.saturating_add(3), walk)?;
-        let collection =
-            Type::interface_ref(package.clone(), name.clone(), mangled.clone(), copies);
+        let collection = match &**viewed {
+            Type::ClassRef { .. } => {
+                Type::class_ref(package.clone(), name.clone(), mangled.clone(), copies)
+            }
+            _ => Type::interface_ref(package.clone(), name.clone(), mangled.clone(), copies),
+        };
         // The collection's own instance, for its runtime test.
         self.note_collection_instance(&collection, name, arguments);
         Ok(Type::alias_ty(
@@ -1605,7 +1616,9 @@ impl<'l> Lowerer<'l, '_> {
         let Some(entry) = self.library.prelude_type(collection) else {
             return Err(Outside::Unexpressed.into());
         };
-        let TypeKind::Interface { generics, .. } = &entry.kind else {
+        // `Map` and `Set` are classes since SUB-489.
+        let (TypeKind::Interface { generics, .. } | TypeKind::Class { generics, .. }) = &entry.kind
+        else {
             return Err(Outside::Unexpressed.into());
         };
         let Some(arguments) = arguments.get(..generics.names.len()) else {
@@ -1614,12 +1627,21 @@ impl<'l> Lowerer<'l, '_> {
         // The view and the collection are two nodes.
         self.charge_nodes(walk, 1)?;
         let args = self.lower_types_within(arguments, depth.saturating_add(2), walk)?;
-        let reference = Type::interface_ref(
-            Package::prelude(),
-            entry.name.clone(),
-            entry.mangled_name.clone(),
-            args,
-        );
+        let reference = if matches!(entry.kind, TypeKind::Class { .. }) {
+            Type::class_ref(
+                Package::prelude(),
+                entry.name.clone(),
+                entry.mangled_name.clone(),
+                args,
+            )
+        } else {
+            Type::interface_ref(
+                Package::prelude(),
+                entry.name.clone(),
+                entry.mangled_name.clone(),
+                args,
+            )
+        };
         // The collection's own instance, for its runtime test.
         self.note_collection_instance(&reference, collection, arguments);
         Ok(Type::Readonly(Box::new(reference)))

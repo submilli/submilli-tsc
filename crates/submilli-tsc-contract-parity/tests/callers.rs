@@ -196,6 +196,8 @@ const SHAPES: &str = "@acme/shapes";
 
 fn method(params: Vec<contract::Param>, ret: contract::Type) -> contract::MethodSig {
     contract::MethodSig {
+        abstract_member: false,
+        private_name: false,
         overloads: Vec::new(),
         optional: false,
         generics: contract::GenericParameters::default(),
@@ -617,6 +619,7 @@ fn types() -> contract::PackageDeclaration {
                 fields: [(
                     "id".to_string(),
                     contract::FieldSig {
+                        private_name: false,
                         ty: contract::Type::Number,
                         visibility: contract::Visibility::Public,
                         readonly: false,
@@ -932,6 +935,7 @@ fn generics() -> contract::PackageDeclaration {
         fields: [(
             "value".to_string(),
             contract::FieldSig {
+                private_name: false,
                 ty: var(),
                 visibility: contract::Visibility::Public,
                 readonly: false,
@@ -1669,6 +1673,7 @@ const PROTO: &str = "@acme/proto";
 fn proto() -> contract::PackageDeclaration {
     let name = |name: &str| contract::mangle::package_symbol(PROTO, name);
     let field = |ty: contract::Type| contract::FieldSig {
+        private_name: false,
         ty,
         visibility: contract::Visibility::Public,
         readonly: false,

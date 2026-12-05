@@ -94,7 +94,9 @@ fn field_reads(typed_ast: &TypedAst, name: &str) -> Vec<(String, Receiver)> {
     exprs(typed_ast)
         .into_iter()
         .filter_map(|e| match &e.kind {
-            TypedExprKind::FieldAccess { receiver, name: n } if n.name == name => {
+            TypedExprKind::FieldAccess {
+                receiver, name: n, ..
+            } if n.name == name => {
                 let ty = &expr(typed_ast, *receiver).ty;
                 Some(match ty {
                     Type::Refined { original, .. }

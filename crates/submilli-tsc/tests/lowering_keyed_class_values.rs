@@ -220,15 +220,16 @@ fn a_question_dot_call_by_a_key_reads_an_optional_method_as_its_property() {
         holds(&typed_ast, "callee") && tests_class(&typed_ast),
         "{source}"
     );
-    // A member a value reads off a built-in's prototype (`Map#get`): no
-    // read by name finds it, so the key's route is the base's refusal.
+    // A built-in class's method beside a class's optional one (`Map#get`,
+    // a class since SUB-489, INT-123; it was refused as a member of a
+    // built-in's prototype that no read by name finds): read off the
+    // object view and tested, as two classes of the script are (the
+    // parity crate runs it, `868_*.ts`).
     let source = "class A {\n  get?(k: string): number {\n    return 1;\n  }\n  has?(k: string): boolean {\n    return true;\n  }\n}\nfunction f(u: A | Map<string, number>, k: \"get\" | \"has\"): unknown {\n  return u[k]?.(\"x\");\n}\n";
-    assert_eq!(
-        refused(source),
-        (
-            "u[k]".to_string(),
-            not_lowered("the element `u[k]` of a union of types")
-        )
+    let typed_ast = lowered(source);
+    assert!(
+        holds(&typed_ast, "own") && holds(&typed_ast, "callee"),
+        "{source}"
     );
 }
 

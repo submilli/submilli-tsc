@@ -3317,6 +3317,8 @@ impl Lowerer<'_, '_> {
             }
         };
         Ok(MethodSig {
+            abstract_member: false,
+            private_name: false,
             overloads: Vec::new(),
             optional,
             generics,
@@ -3486,6 +3488,8 @@ impl Lowerer<'_, '_> {
             }
         };
         let sig = MethodSig {
+            abstract_member: false,
+            private_name: false,
             overloads: Vec::new(),
             optional: member.question_token(ast).is_some(),
             generics: generics.clone(),

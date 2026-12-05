@@ -464,17 +464,13 @@ impl<'l> Lowerer<'l, '_> {
                 owner,
                 kind: MemberKind::Property(_),
             }) => self.lower_interface_property(node, owner),
-            // A method of an interface dispatched through a vtable (the
-            // script's, a caller's) read as a value: the function its object
-            // holds, read by name as a property of one is (INT-052).
+            // A method of an interface whose objects hold it (the script's,
+            // a caller's, `Console`) read as a value: the function its
+            // object holds, read by name as a property of one is (INT-052).
             Some(InterfaceMember {
                 owner,
                 kind: MemberKind::Method(MemberKey::Named(_), _),
-            }) if PropertyRead::of(owner) == Some(PropertyRead::Field)
-                && !mangle::is_builtin(&owner.mangled_name) =>
-            {
-                self.lower_interface_property(node, owner)
-            }
+            }) if holds_methods_by_name(owner) => self.lower_interface_property(node, owner),
             // Any other method read as a value (`function_values`, INT-052).
             Some(InterfaceMember {
                 owner,
@@ -776,7 +772,11 @@ impl<'l> Lowerer<'l, '_> {
             }
             PropertyRead::Field => {
                 self.externals.fields.insert(name.name.clone());
-                TypedExprKind::FieldAccess { receiver, name }
+                TypedExprKind::FieldAccess {
+                    private_name: None,
+                    receiver,
+                    name,
+                }
             }
         })
     }
@@ -1132,6 +1132,22 @@ pub(super) enum PropertyRead {
     /// (`Dispatch::VTable`).
     Field,
 }
+
+/// Whether every object of the interface `owner` holds its methods as
+/// fields, so a method read as a value is the function the object holds,
+/// read by name (INT-052): an interface dispatched through a vtable of
+/// the script or a caller, and the prelude's `Console`, whose built-in
+/// object holds `log` as a closure since SUB-2582 (D-705). (The
+/// prelude's other vtable interfaces, `Iterator`'s, `Object`'s, have
+/// built-in objects whose methods are the host's.)
+pub(super) fn holds_methods_by_name(owner: &TypeSymbol) -> bool {
+    PropertyRead::of(owner) == Some(PropertyRead::Field)
+        && (!mangle::is_builtin(&owner.mangled_name)
+            || owner.mangled_name == mangle::prelude(CONSOLE))
+}
+
+/// The prelude's interface of `console` ([`holds_methods_by_name`]).
+const CONSOLE: &str = "Console";
 
 impl PropertyRead {
     /// The read of a property of `interface`; `None` for a type that is

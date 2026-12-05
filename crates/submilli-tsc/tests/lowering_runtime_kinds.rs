@@ -535,8 +535,33 @@ fn an_instanceof_of_no_constructor_named_as_itself_stays_refused() {
             "`instanceof` of the value `pick()` that is no class",
         ),
         (
+            "function f(x: unknown): boolean {\n  return x instanceof Number;\n}\n",
+            "`instanceof` of the value `Number` that is no class",
+        ),
+        // `Map` is a class since SUB-489 (INT-123), whose objects the
+        // runtime makes: INT-071's, a planned refusal until then.
+        (
             "function f(x: unknown): boolean {\n  return x instanceof Map;\n}\n",
-            "`instanceof` of the value `Map` that is no class",
+            "`instanceof` of the class `Map` of the global scope",
+        ),
+        // In parentheses, a namespace's member, an alias of one, and the
+        // classes of no internal slot that a constructor value stands
+        // beside (`TextEncoder`, `TextDecoder`, SUB-2582).
+        (
+            "function f(x: unknown): boolean {\n  return x instanceof (Set);\n}\n",
+            "`instanceof` of the class `Set` of the global scope",
+        ),
+        (
+            "function f(x: unknown): boolean {\n  return x instanceof Temporal.PlainDate;\n}\n",
+            "`instanceof` of the class `Temporal.PlainDate` of the global scope",
+        ),
+        (
+            "function f(x: unknown): boolean {\n  return x instanceof TextEncoder;\n}\n",
+            "`instanceof` of the class `TextEncoder` of the global scope",
+        ),
+        (
+            "function f(x: unknown): boolean {\n  return x instanceof TextDecoder;\n}\n",
+            "`instanceof` of the class `TextDecoder` of the global scope",
         ),
         (
             "function f(x: string): boolean {\n  // @ts-ignore\n  return x instanceof Array;\n}\n",
@@ -545,6 +570,15 @@ fn an_instanceof_of_no_constructor_named_as_itself_stays_refused() {
     ] {
         assert_eq!(messages(source), [not_lowered(construct)], "{source}");
     }
+    // Through an alias (the import is refused on its own).
+    let source = "import D = Temporal.Duration;\nfunction f(x: unknown): boolean {\n  return x instanceof D;\n}\n";
+    assert_eq!(
+        messages(source),
+        [
+            not_lowered("an `ImportEqualsDeclaration`"),
+            not_lowered("`instanceof` of the class `Temporal.Duration` of the global scope")
+        ]
+    );
 }
 
 #[test]

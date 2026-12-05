@@ -11,7 +11,8 @@
 use std::collections::BTreeMap;
 
 use submilli_front_end::{
-    MangledName, MethodSig, PackageDeclaration, PropertySig, Type, TypeKind, TypeSymbol,
+    GenericParameters, MangledName, MethodSig, PackageDeclaration, Type, TypeKind, TypeSymbol,
+    Visibility,
 };
 
 use super::names;
@@ -318,6 +319,52 @@ fn element_of(prelude: &PackageDeclaration, collection: &str) -> Option<String> 
     }
 }
 
+/// What a read-only view or an iteration reads of a prelude collection:
+/// an interface's, or a class's instance members (SUB-489: `Map` and
+/// `Set` are classes), its public properties and methods.
+struct Collection<'p> {
+    generics: &'p GenericParameters,
+    methods: &'p BTreeMap<String, MethodSig>,
+    /// By name: whether it is optional, and its type.
+    properties: Vec<(&'p str, bool, &'p Type)>,
+}
+
+/// The collection `kind` declares, if it is an interface or a class.
+fn collection_of(kind: &TypeKind) -> Option<Collection<'_>> {
+    match kind {
+        TypeKind::Interface {
+            generics,
+            methods,
+            properties,
+            ..
+        } => Some(Collection {
+            generics,
+            methods,
+            properties: properties
+                .iter()
+                .map(|(name, sig)| (name.as_str(), sig.optional, &sig.ty))
+                .collect(),
+        }),
+        // A class's own properties are its public fields (an accessor's
+        // property is its field), never a private name nor a slot.
+        TypeKind::Class {
+            generics,
+            methods,
+            fields,
+            ..
+        } => Some(Collection {
+            generics,
+            methods,
+            properties: fields
+                .iter()
+                .filter(|(_, sig)| sig.visibility == Visibility::Public && !sig.private_name)
+                .map(|(name, sig)| (name.as_str(), sig.optional, &sig.ty))
+                .collect(),
+        }),
+        _ => None,
+    }
+}
+
 /// The internal file of a compile whose prelude is `prelude`, with the
 /// placeholders the other files named.
 pub(crate) fn render<'d>(
@@ -436,7 +483,8 @@ fn readonly_callback_receivers(sig: &MethodSig, own: &MangledName) -> MethodSig 
     for param in &mut sig.params {
         if let Type::Function { params, .. } = &mut param.ty {
             for callback_param in params {
-                if matches!(callback_param, Type::InterfaceRef { mangled, .. } if mangled == own) {
+                if matches!(callback_param, Type::InterfaceRef { mangled, .. } | Type::ClassRef { mangled, .. } if mangled == own)
+                {
                     *callback_param = Type::Readonly(Box::new(callback_param.clone()));
                 }
             }
@@ -462,11 +510,12 @@ fn iterated_element(iterator: &MethodSig) -> Option<&Type> {
 }
 
 /// The prelude's built-in receivers that iterate: an interface of direct
-/// dispatch (a runtime type, not a protocol user code implements) whose
-/// `iterator()` returns `Iterator<U>` iterates as `U` (`classify_for_of_source`,
-/// the structural arm). A protocol interface (`Iterable`, `Iterator`) gets
-/// no member, as user classes implement it without one; iterating it is row
-/// `named-iterator-protocol` (PRF-009).
+/// dispatch (a runtime type, not a protocol user code implements) or a
+/// class (`Map`, `Set`, SUB-489) whose `iterator()` returns `Iterator<U>`
+/// iterates as `U` (`classify_for_of_source`, the structural arm, of an
+/// interface's or a class's reference). A protocol interface (`Iterable`,
+/// `Iterator`) gets no member, as user classes implement it without one;
+/// iterating it is row `named-iterator-protocol` (PRF-009).
 fn iterables(
     renderer: &mut Renderer<'_>,
     out: &mut String,
@@ -474,12 +523,15 @@ fn iterables(
     ctx: &Context,
 ) -> Result<(), CompilerFailure> {
     for (name, symbol) in global_prelude_types(prelude) {
-        let TypeKind::Interface {
+        let (TypeKind::Interface {
             generics,
             methods,
             dispatch: submilli_front_end::Dispatch::Direct,
             ..
-        } = &symbol.kind
+        }
+        | TypeKind::Class {
+            generics, methods, ..
+        }) = &symbol.kind
         else {
             continue;
         };
@@ -521,12 +573,14 @@ fn readonly_view(
         excluded,
         iterates,
     } = *spec;
-    let Some(TypeKind::Interface {
+    let Some(Collection {
         generics,
         methods,
         properties,
-        ..
-    }) = prelude.types.get(collection).map(|symbol| &symbol.kind)
+    }) = prelude
+        .types
+        .get(collection)
+        .and_then(|symbol| collection_of(&symbol.kind))
     else {
         return Ok(());
     };
@@ -548,7 +602,7 @@ fn readonly_view(
                 collection,
                 ViewParts {
                     methods,
-                    properties,
+                    properties: &properties,
                     excluded,
                     iterates,
                 },
@@ -594,8 +648,8 @@ fn readonly_members(
         renderer.ty(out, element, ctx, Position::Top, 0)?;
         out.push_str(">;\n");
     }
-    for (name, sig) in properties {
-        renderer.readonly_property(out, name, sig.optional, &sig.ty, ctx)?;
+    for &(name, optional, ty) in properties {
+        renderer.readonly_property(out, name, optional, ty, ctx)?;
     }
     let own = submilli_front_end::mangle::prelude(collection);
     for (name, sig) in methods {
@@ -609,7 +663,7 @@ fn readonly_members(
 /// What a read-only view takes of its collection.
 struct ViewParts<'p> {
     methods: &'p BTreeMap<String, MethodSig>,
-    properties: &'p BTreeMap<String, PropertySig>,
+    properties: &'p [(&'p str, bool, &'p Type)],
     excluded: &'p [&'p str],
     /// Whether the prelude's `Iterator` lets the view iterate.
     iterates: bool,

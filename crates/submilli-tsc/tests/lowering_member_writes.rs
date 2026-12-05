@@ -150,7 +150,7 @@ fn a_compound_assignment_of_a_field_holds_its_receiver_then_reads_and_writes_it(
     else {
         panic!("the addition");
     };
-    let TypedExprKind::FieldAccess { receiver, name } = &expr(&typed_ast, *lhs).kind else {
+    let TypedExprKind::FieldAccess { receiver, name, .. } = &expr(&typed_ast, *lhs).kind else {
         panic!("the field's read");
     };
     assert_eq!(name.name, "p");
@@ -159,6 +159,7 @@ fn a_compound_assignment_of_a_field_holds_its_receiver_then_reads_and_writes_it(
         receiver,
         name,
         value,
+        ..
     } = stmt(&typed_ast, stmts[2])
     else {
         panic!("the field's write");

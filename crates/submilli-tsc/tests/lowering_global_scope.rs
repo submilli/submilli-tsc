@@ -144,6 +144,7 @@ fn console_log_is_a_method_call_of_the_declaring_interface_with_its_arguments_pa
             member: Member::Named(name),
             args,
             type_predicate: None,
+            ..
         } => Some((*receiver, iface, name, args)),
         _ => None,
     });
@@ -241,7 +242,9 @@ fn the_interface_of_a_value_has_its_runtime_test() {
     );
     assert_eq!(test.methods.iter().collect::<Vec<_>>(), ["log"]);
     assert!(test.non_shape_carriers.is_empty());
-    assert!(!test.shape_allowed && !test.nullable && !test.undefined);
+    // `Console` is dispatched through a vtable since SUB-2582 (INT-123):
+    // an object of the script's may be one, as `console` is.
+    assert!(test.shape_allowed && !test.nullable && !test.undefined);
     // The tests of what the interface's members hold: a function is
     // tested as one, an array of `unknown` structurally.
     for held in [log, array_of(Type::Unknown), Type::Unknown, Type::Void] {
@@ -251,6 +254,527 @@ fn the_interface_of_a_value_has_its_runtime_test() {
             "{held:?}"
         );
     }
+}
+
+#[test]
+fn a_built_in_class_beside_its_value_is_a_classs_instance_in_unions_and_at_bounds() {
+    // `RegExp`, `TextEncoder` and the `Temporal` types render as an
+    // interface beside a `declare var` (D-703); their values are still the
+    // contract's classes' instances: a method of a union of one and a
+    // script interface is dispatched by the class (parity 871).
+    for (parameter, read) in [
+        ("RegExp | { test(s: string): boolean }", "u.test(\"a\")"),
+        (
+            "TextEncoder | { encode(s: string): Uint8Array }",
+            "u.encode(\"a\")",
+        ),
+        (
+            "Temporal.PlainDate | { toString(): string }",
+            "u.toString()",
+        ),
+        ("Temporal.Duration | Temporal.Instant", "u.toJSON()"),
+    ] {
+        lowered(&format!(
+            "function f(u: {parameter}): unknown {{\n  return {read};\n}}\n"
+        ));
+    }
+    // An accessor off a value of a type parameter whose bound is a
+    // built-in class: the `FieldAccess` of the bound's class, which the
+    // validator reads (no internal failure), read and written; in a program
+    // with errors too, with the checker's diagnostic alone (INT-026).
+    for body in [
+        "function f<T extends Map<string, number>>(t: T): number {\n  return t.size;\n}\n",
+        "function f<T extends RegExp>(t: T): string {\n  t.lastIndex = 1;\n  t.lastIndex++;\n  t.lastIndex += 2;\n  return t.source;\n}\n",
+        "function f<T extends Temporal.PlainDate>(t: T): number {\n  return t.year;\n}\n",
+        "class W<M extends Set<number>> {\n  constructor(public m: M) {}\n  n(): number {\n    return this.m.size;\n  }\n}\n",
+    ] {
+        lowered(body);
+        let with_error = format!("{body}const wrong: number = \"s\";\n");
+        let (_, diagnostics) = typecheck_to_typed_ast(&with_error, FILE);
+        assert_eq!(
+            diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.message.as_str())
+                .collect::<Vec<_>>(),
+            ["Type 'string' is not assignable to type 'number'."],
+            "{with_error}"
+        );
+    }
+}
+
+#[test]
+fn an_identity_test_of_two_temporal_values_is_the_contracts_equality_of_the_objects() {
+    // `a === b` of two `Temporal` objects is JavaScript's identity: two
+    // objects `from` one text are two objects (`false`). The lowering
+    // writes TypeScript's meaning, the contract's `Eq` of the two values,
+    // as it does of two instances of a script's class; the pinned back end
+    // compares a `Temporal` object by its value (row `temporal-identity`,
+    // I-592, an upstream defect).
+    let typed_ast = lowered(
+        "function f(a: Temporal.PlainDate, b: Temporal.PlainDate): boolean {\n  return a === b;\n}\n",
+    );
+    let compared = (0..typed_ast.exprs_len())
+        .filter_map(|index| {
+            typed_ast
+                .try_expr(ExprId(u32::try_from(index).unwrap()))
+                .ok()
+        })
+        .filter_map(|expression| match &expression.kind {
+            TypedExprKind::Binary {
+                op: submilli_front_end::BinOp::Eq,
+                lhs,
+                rhs,
+            } => Some(
+                [*lhs, *rhs].map(|id| match &typed_ast.try_expr(id).unwrap().ty {
+                    Type::ClassRef { name, .. } => name.clone(),
+                    other => format!("{other:?}"),
+                }),
+            ),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(compared, [["Temporal.PlainDate", "Temporal.PlainDate"]]);
+}
+
+#[test]
+fn a_script_interface_extending_a_read_only_collection_extends_the_preludes_alias() {
+    // `interface RM extends ReadonlyMap<string, number>` extends the
+    // prelude's alias of the class's read-only view, as TypeScript reads it
+    // (`ReadonlyMap<K, V> = Readonly<Map<K, V>>` since SUB-489); the pinned
+    // back end's codegen fails on that base (row `readonly-class-base`,
+    // I-595, an upstream defect), where it runs a base of the class itself.
+    let typed_ast = lowered(
+        "interface RM extends ReadonlyMap<string, number> {\n  extra?: number;\n}\nfunction f(m: RM): number {\n  return m.size + (m.extra ?? 0);\n}\n",
+    );
+    let extends = typed_ast
+        .types
+        .iter()
+        .find_map(|declaration| match declaration {
+            submilli_front_end::typed_ast::TypedTypeDecl::Interface(interface)
+                if interface.name.name == "RM" =>
+            {
+                Some(interface.extends.clone())
+            }
+            _ => None,
+        })
+        .expect("the interface `RM`");
+    let [Type::Alias { name, ty, .. }] = extends.as_slice() else {
+        panic!("{extends:#?}");
+    };
+    assert_eq!(name, "ReadonlyMap");
+    assert!(
+        matches!(&**ty, Type::Readonly(inner) if matches!(&**inner, Type::ClassRef { name, .. } if name == "Map")),
+        "{ty:#?}"
+    );
+}
+
+#[test]
+fn an_alias_or_a_read_only_view_of_a_built_in_class_in_a_union_is_the_classs_instance() {
+    // A union's value of an alias of a built-in class (`type Q = Map<…>`)
+    // or of its read-only view (`ReadonlySet<T>`, which the internal file
+    // declares as an interface) is the class's instance: tested by the
+    // class (`tested_class` under the alias's label), and grouped with the
+    // class's other values (`class_of_symbol`, `instance_of_view`), at the
+    // same type arguments or at others (parity 873).
+    for (parameter, read) in [
+        ("Q | { size: number }", "u.size"),
+        ("Q | Set<string>", "u.size"),
+        ("Q | { size: number }", "u[\"size\"]"),
+        ("Q | Set<string>", "Number(u.has(\"a\"))"),
+        ("ReadonlySet<number> | Set<number>", "u.size"),
+        (
+            "ReadonlyMap<string, number> | Map<string, number>",
+            "u.get(\"a\") ?? 0",
+        ),
+        (
+            "ReadonlyMap<string, number> | Map<string, string>",
+            "u.size",
+        ),
+        ("ReadonlySet<number> | ReadonlySet<string>", "u.size"),
+    ] {
+        lowered(&format!(
+            "type Q = Map<string, string>;\nfunction f(u: {parameter}): number {{\n  return {read};\n}}\n"
+        ));
+    }
+    // A bound of such a union, read by a key of one name.
+    lowered(
+        "function f<T extends ReadonlySet<number> | Set<number>>(m: T): number {\n  const s = \"size\" as const;\n  return m.size + m[s];\n}\n",
+    );
+    // A view of another collection is no view of the class (the guard's
+    // other edge): `ReadonlyArray` beside a `Set` is told apart by its kind.
+    lowered(
+        "function f(u: ReadonlyArray<number> | Set<number>): number {\n  let n = 0;\n  u.forEach((x: number) => {\n    n += x;\n  });\n  return n;\n}\n",
+    );
+}
+
+/// The number of `InstanceOf` tests in `typed_ast`.
+fn instance_tests(typed_ast: &TypedAst) -> usize {
+    (0..typed_ast.exprs_len())
+        .filter_map(|index| {
+            typed_ast
+                .try_expr(ExprId(u32::try_from(index).unwrap()))
+                .ok()
+        })
+        .filter(|expression| matches!(expression.kind, TypedExprKind::InstanceOf { .. }))
+        .count()
+}
+
+#[test]
+fn a_type_parameters_value_beside_its_bounds_class_is_the_classs_instance() {
+    // A union of a type parameter's value whose bound is a class's
+    // instance and the class (`T | Set<string>` of a `T extends
+    // Set<number>`): one group of the class, its values viewed as the
+    // class's instance at the bound (`bound_instance`), read, written,
+    // destructured, keyed and through `?.` (parity 876); a script class's
+    // too. In a program with errors, the checker's diagnostic alone.
+    for body in [
+        "function g<T extends Set<number>>(m: T | Set<string>): number {\n  return m.size;\n}\n",
+        "function g<T extends Set<number>>(m: T | Set<number>): number {\n  const { size } = m;\n  return size + (m?.size ?? -1) + m[\"size\"];\n}\n",
+        "function g<T extends ReadonlySet<number>>(m: T | Set<number>): boolean {\n  return m.has(1);\n}\n",
+        "function g<T extends RegExp>(m: T | RegExp): number {\n  m.lastIndex = 3;\n  m.lastIndex += 1;\n  return m.lastIndex;\n}\n",
+        "function g<T extends Temporal.Duration>(d: T | Temporal.Duration): number {\n  return d.hours;\n}\n",
+        "class D {\n  size = 5;\n}\nfunction g<T extends D>(m: T | D): number {\n  return m.size;\n}\n",
+        "class B<X> {\n  n = 0;\n}\nfunction g<T extends B<number>>(m: T | B<string>): number {\n  m.n = 2;\n  return m.n;\n}\n",
+        // Beside an object type: the class's group, told apart from the
+        // objects by `instanceof` (at the base one read by name).
+        "function g<T extends Set<number>>(m: T | { size: number }): number {\n  return m.size;\n}\n",
+    ] {
+        lowered(body);
+        let with_error = format!("{body}const wrong: number = \"s\";\n");
+        let (_, diagnostics) = typecheck_to_typed_ast(&with_error, FILE);
+        assert_eq!(
+            diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.message.as_str())
+                .collect::<Vec<_>>(),
+            ["Type 'string' is not assignable to type 'number'."],
+            "{with_error}"
+        );
+    }
+    // A bound that is no class's instance (an object type) is no class's
+    // group (the guard's other edge): the values are read by name, with no
+    // test of a class; a bound of a union of classes is its members'
+    // values (`values_of`), each class's group (the `Set`s one, tested;
+    // the `Map`s the rest).
+    let typed_ast = lowered(
+        "function g<T extends { size: number }>(m: T | { size: number }): number {\n  return m.size;\n}\n",
+    );
+    assert_eq!(instance_tests(&typed_ast), 0);
+    let typed_ast = lowered(
+        "function g<T extends Set<number> | Map<string, number>>(m: T | Set<string>): number {\n  return m.size;\n}\n",
+    );
+    assert_eq!(instance_tests(&typed_ast), 1);
+    // A bound of one class: its values are told apart from the objects by
+    // the class's test.
+    let typed_ast = lowered(
+        "function g<T extends Set<number>>(m: T | { size: number }): number {\n  return m.size;\n}\n",
+    );
+    assert_eq!(instance_tests(&typed_ast), 1);
+}
+
+#[test]
+fn a_key_of_several_names_off_a_type_parameters_value_beside_its_bounds_class_reads_each_name() {
+    // A union whose generic members are type parameters bounded by a
+    // class's instance is no generic element receiver
+    // (`generic_only_through_class_bounds`): an element by a key of several
+    // names reads each name's member, dispatched by the class (parity 877).
+    for body in [
+        "function g<T extends Set<number>>(m: T | Set<string>, k: \"size\" | \"has\"): string {\n  return typeof m[k];\n}\n",
+        "function g<T extends Map<string, number>>(m: T | Map<string, string>, k: \"size\" | \"get\"): number {\n  return m[k] ? 1 : 0;\n}\n",
+        "class D {\n  size = 1;\n  g = 2;\n}\nfunction g<T extends D>(m: T | D, k: \"size\" | \"g\"): number {\n  return m[k];\n}\n",
+    ] {
+        lowered(body);
+    }
+    // Its write is a planned refusal (I-597, owner INT-098), not an
+    // internal failure.
+    let source = "class D {\n  size = 1;\n  g = 2;\n}\nfunction g<T extends D>(m: T | D, k: \"size\" | \"g\"): number {\n  m[k] = 7;\n  return m.g;\n}\n";
+    let expected = not_lowered(source, "m[k]", "the element `m[k]` of a union of types");
+    assert_eq!(refused(source), [expected], "{source}");
+    // A type parameter of another bound beside a class keeps the union a
+    // generic receiver (the guard's other edge), whose class's values the
+    // tree reads by name in no way: refused (`lower_generic_receiver`), not
+    // an internal failure; beside an interface it is read by name.
+    let source = "function g<T extends { size: number; has: number }>(m: T | Set<string>, k: \"size\" | \"has\"): string {\n  return typeof m[k];\n}\n";
+    let expected = not_lowered(source, "m[k]", "the element `m[k]` of a union of types");
+    assert_eq!(refused(source), [expected], "{source}");
+    // So is its write (`lower_written_generic_element`'s guard, a script
+    // class's instance beside the type parameter, whose element the
+    // validator reads in no way): by `=`, a compound assignment and a
+    // destructuring assignment's targets (I-600; an internal failure at
+    // the base).
+    for write in [
+        "m[k] = 5;",
+        "m[k] += 5;",
+        "({ a: m[k] } = o);",
+        "[m[k]] = [1];",
+    ] {
+        let source = format!(
+            "class D {{\n  a = 1;\n  b = 2;\n}}\nfunction f<T extends {{ a: number; b: number }}>(m: T | D, k: \"a\" | \"b\", o: {{ a: number }}): void {{\n  {write}\n}}\n"
+        );
+        let expected = not_lowered(&source, "m[k]", "the element `m[k]` of a union of types");
+        assert_eq!(refused(&source), [expected], "{source}");
+    }
+    // A lone type parameter of that bound writes by the key's name.
+    lowered(
+        "function f<T extends { a: number; b: number }>(m: T, k: \"a\" | \"b\"): void {\n  m[k] = 5;\n  m[k] += 5;\n}\n",
+    );
+    lowered(
+        "interface S {\n  size: number;\n  has(x: string): boolean;\n}\nfunction g<T extends { size: number; has: number }>(m: T | S, k: \"size\" | \"has\"): string {\n  return typeof m[k];\n}\n",
+    );
+    // A pattern's computed key takes the same criterion
+    // (`reads_generic_element_by_name`): refused in a declaration and in a
+    // destructuring assignment, as the element is, not an internal failure;
+    // and the union of two type parameters of object bounds, read by name,
+    // lowers (with a lone one; the union's run is I-601's).
+    let refusal = "a computed key of the type `\"has\" | \"size\"` in a pattern of a value of the type `T | Set<string>`";
+    for (source, at) in [
+        (
+            "function g<T extends { size: number; has: number }>(m: T | Set<string>, k: \"size\" | \"has\"): string {\n  const { [k]: v } = m;\n  return typeof v;\n}\n",
+            "[k]",
+        ),
+        (
+            "function g<T extends { size: number; has: number }>(m: T | Set<string>, k: \"size\" | \"has\"): string {\n  let v: unknown;\n  ({ [k]: v } = m);\n  return typeof v;\n}\n",
+            "[k]",
+        ),
+    ] {
+        let expected = not_lowered(source, at, refusal);
+        assert_eq!(refused(source), [expected], "{source}");
+    }
+    for parameters in [
+        "<T extends { size: number; has: number }>(m: T",
+        "<T extends { size: number; has: number }, U extends { size: number; has: number }>(m: T | U",
+    ] {
+        lowered(&format!(
+            "function g{parameters}, k: \"size\" | \"has\"): string {{\n  const {{ [k]: v }} = m;\n  return typeof v;\n}}\n"
+        ));
+    }
+}
+
+#[test]
+fn a_computed_key_off_a_generic_intersection_with_a_built_in_class_reads_the_classs_members() {
+    // The tree holds `T & RegExp` as the class's instance, which the
+    // validator reads by name only at a generic element
+    // (`validate::element_indexing`): a pattern's computed key of several
+    // names reads each name's member off the class (`member_key_read`), as
+    // the element `m[k]` does, for a built-in class and a script's (parity
+    // 878).
+    for (parameter, keys) in [
+        ("T & RegExp", "\"lastIndex\" | \"source\""),
+        ("T & D", "\"size\" | \"tag\""),
+    ] {
+        lowered(&format!(
+            "class D {{\n  size = 1;\n  tag = \"d\";\n}}\nfunction f<T>(m: {parameter}, k: {keys}): string {{\n  const {{ [k]: v }} = m;\n  return typeof v;\n}}\n"
+        ));
+    }
+    // A key naming a method keeps the class's method as a value: refused
+    // as a script class's method in a pattern is (D-433, owner EXT-001),
+    // in every pattern's form, not an internal failure (round 5).
+    let refusal = "the read of `has` in a pattern, of a value of the type `T & Set<number>`";
+    for (pattern, at) in [
+        ("const { [k]: v } = m;", "[k]: v"),
+        ("let v: unknown;\n  ({ [k]: v } = m);", "[k]: v"),
+        ("const { size: s, [k]: v } = m;", "[k]: v"),
+        ("const { [k]: v = 3 } = m;", "[k]: v = 3"),
+        ("const g = () => m;\n  const { [k]: v } = g();", "[k]: v"),
+        ("for (const { [k]: v } of [m]) {\n    v;\n  }", "[k]: v"),
+    ] {
+        let source = format!(
+            "function f<T>(m: T & Set<number>, k: \"size\" | \"has\"): void {{\n  {pattern}\n}}\n"
+        );
+        let expected = not_lowered(&source, at, refusal);
+        assert_eq!(refused(&source), [expected], "{source}");
+    }
+    let source = "function f<T>(k: \"size\" | \"has\", { [k]: v }: T & Set<number>): string {\n  return typeof v;\n}\n";
+    let expected = not_lowered(source, "[k]: v", refusal);
+    assert_eq!(refused(source), [expected], "{source}");
+}
+
+#[test]
+fn a_key_of_a_type_parameter_off_a_built_in_class_rendered_as_an_interface_reads_its_member() {
+    // `is_class_value` reads a built-in class whatever its symbol's flags
+    // (`class_of_symbol`): `RegExp` and `Temporal.Duration`, interfaces
+    // beside their values (D-703), and the read-only views take the
+    // class-generic-key route as `Set` does (row `class-generic-key`,
+    // parity 880; refused at round 6's candidate, lowered at the base).
+    for (parameter, key) in [
+        ("RegExp", "\"lastIndex\""),
+        ("Temporal.Duration", "\"years\""),
+        ("ReadonlySet<number>", "\"size\""),
+        ("ReadonlyMap<string, number>", "\"size\""),
+        ("Set<number>", "\"size\""),
+    ] {
+        lowered(&format!(
+            "function f<K extends {key}>(r: {parameter}, k: K): unknown {{\n  return r[k];\n}}\n"
+        ));
+    }
+    // A key naming a method keeps JavaScript's unbound method: refused as
+    // a class's method read as a value is (D-433, owner EXT-001, with its
+    // note), named by the class (a view by the class it views; round 7:
+    // `method_a_generic_key_names` reads the class by `class_of_symbol`).
+    for (parameter, key, class, method) in [
+        ("RegExp", "\"test\"", "RegExp", "test"),
+        ("RegExp", "\"exec\" | \"lastIndex\"", "RegExp", "exec"),
+        ("ReadonlySet<number>", "\"has\"", "Set", "has"),
+        ("ReadonlyMap<string, number>", "\"get\"", "Map", "get"),
+        ("TextEncoder", "\"encode\"", "TextEncoder", "encode"),
+        ("Temporal.Duration", "\"add\"", "Temporal.Duration", "add"),
+    ] {
+        let source = format!(
+            "function f<K extends {key}>(r: {parameter}, k: K): unknown {{\n  const g = r[k];\n  return g;\n}}\n"
+        );
+        let diagnostics = refused(&source);
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("{source}\n{diagnostics:#?}");
+        };
+        assert_eq!(
+            diagnostic.message,
+            format!(
+                "this compiler cannot lower the method `{method}` of the class `{class}` read as a value to the runtime's typed AST yet"
+            ),
+            "{source}"
+        );
+        assert_eq!(diagnostic.span, span_of(&source, "r[k]"), "{source}");
+        assert!(!diagnostic.notes.is_empty(), "{source}");
+    }
+    // Called at once (with `!` too) or only tested, it is no value kept:
+    // lowered (D-353, D-706).
+    for body in [
+        "return r[k](\"a\");",
+        "return r[k]!(\"a\");",
+        "return typeof r[k] === \"function\";",
+    ] {
+        lowered(&format!(
+            "function f<K extends \"test\">(r: RegExp, k: K): boolean {{\n  {body}\n}}\n"
+        ));
+    }
+    lowered(
+        "function f<K extends \"has\">(r: ReadonlySet<number>, k: K): boolean {\n  return r[k](1);\n}\n",
+    );
+}
+
+#[test]
+fn a_write_of_a_built_in_classs_method_is_the_fields_write() {
+    // TypeScript lets a method be written (`r.test = f`), JavaScript's own
+    // property over the prototype's; the tree writes it as a script
+    // class's (CD-022 (2)), and the pinned back end throws ("Cannot assign
+    // to the method"): an upstream defect, I-603, row
+    // `builtin-class-method-write`.
+    for source in [
+        "function f(r: RegExp): void {\n  r.test = () => true;\n}\n",
+        "function f(s: Set<number>): void {\n  s.has = () => true;\n}\n",
+        "function f<K extends \"has\">(s: Set<number>, k: K, h: Set<number>[\"has\"]): void {\n  s[k] = h;\n}\n",
+    ] {
+        lowered(source);
+    }
+}
+
+#[test]
+fn a_this_narrowed_to_a_built_in_class_of_no_type_parameters_is_its_instance() {
+    // A `this` a type guard narrows to `RegExp`, `TextEncoder` or a
+    // `Temporal` type (no reference: no type arguments, `constraint_view`
+    // views it as it is) is the class's instance in the branch no value
+    // reaches (`unreached_parts`); a panic of the checker's
+    // `type_arguments_of` at round 8's candidate. A generic class's part
+    // (`Set<number>`) keeps its view (the other edge).
+    for (guarded, read) in [
+        ("RegExp", "this.test(\"a\") ? 1 : 0"),
+        ("RegExp", "this.lastIndex"),
+        ("Temporal.Duration", "this.years"),
+        ("TextEncoder", "this.encode(\"a\").length"),
+        ("Set<number>", "this.size"),
+    ] {
+        lowered(&format!(
+            "function is(x: unknown): x is {guarded} {{\n  return typeof x === \"object\";\n}}\nclass C {{\n  n = 1;\n  m(): number {{\n    if (is(this)) {{\n      return {read};\n    }}\n    return this.n;\n  }}\n}}\n"
+        ));
+    }
+    lowered(
+        "class C {\n  n = 1;\n  isR(): this is RegExp {\n    return false;\n  }\n  m(): number {\n    if (this.isR()) {\n      const t = this;\n      return t.lastIndex;\n    }\n    return this.n;\n  }\n}\n",
+    );
+    // A read-only view is viewed as the class's instance it views
+    // (`instance_of_view` in `unreached_parts`), and an alias's labels are
+    // peeled to the class's instance (`lower_checked_view`): a checked use
+    // of each (`this[k]`, a key of the class's field and the script
+    // class's) is the view the validator reads, not an internal failure
+    // (round 9; refused at the base); a script's generic class under an
+    // alias too (an internal failure at the base).
+    for (prelude, guarded) in [
+        ("", "ReadonlySet<number>"),
+        ("", "ReadonlyMap<string, number>"),
+        ("type Q = Set<number>;\n", "Q"),
+        ("type Q<T> = Set<T>;\n", "Q<number>"),
+        ("type Q = ReadonlySet<number>;\n", "Q"),
+        (
+            "class G<T> {\n  size = 1;\n  v?: T;\n}\ntype Q = G<number>;\n",
+            "Q",
+        ),
+    ] {
+        lowered(&format!(
+            "{prelude}function is(x: unknown): x is {guarded} {{\n  return false;\n}}\nclass C {{\n  n = 1;\n  m(k: \"size\" | \"n\"): unknown {{\n    if (is(this)) {{\n      return [this[k], this.size, this[k] ?? 1];\n    }}\n    return 0;\n  }}\n}}\n"
+        ));
+    }
+}
+
+#[test]
+fn a_write_by_a_key_of_several_names_off_a_type_parameter_bounded_by_a_built_in_class_is_each_members()
+ {
+    // `note_class_field` notes the class the validator's `field_of` reads
+    // (`field_classes`: of a type parameter's value refined by its bound's
+    // class), so the write by each name of the key is the class's field's
+    // (an internal failure, "a field read names no property of its
+    // receiver's class", at round 8's candidate; the base refused it).
+    for (bound, keys, value) in [
+        (
+            "Set<number>",
+            "\"has\" | \"delete\"",
+            "Set<number>[\"has\"] & Set<number>[\"delete\"]",
+        ),
+        (
+            "RegExp",
+            "\"lastIndex\" | \"test\"",
+            "RegExp[\"lastIndex\"] & RegExp[\"test\"]",
+        ),
+        (
+            "ReadonlyMap<string, number>",
+            "\"get\" | \"has\"",
+            "ReadonlyMap<string, number>[\"get\"] & ReadonlyMap<string, number>[\"has\"]",
+        ),
+        (
+            "Temporal.Duration",
+            "\"add\" | \"subtract\"",
+            "Temporal.Duration[\"add\"] & Temporal.Duration[\"subtract\"]",
+        ),
+    ] {
+        lowered(&format!(
+            "function f<T extends {bound}>(r: T, k: {keys}, h: {value}): void {{\n  r[k] = h;\n  [r[k]] = [h];\n}}\n"
+        ));
+    }
+    // A type parameter beside a script class of another bound reads no
+    // field so (the other edge): refused, I-600.
+    let source = "class D {\n  a = 1;\n  b = 2;\n}\nfunction f<T extends { a: number; b: number }>(m: T | D, k: \"a\" | \"b\"): void {\n  m[k] = 5;\n}\n";
+    let expected = not_lowered(source, "m[k]", "the element `m[k]` of a union of types");
+    assert_eq!(refused(source), [expected], "{source}");
+}
+
+#[test]
+fn consoles_log_beside_another_objects_method_is_called_by_name() {
+    // `own_calls` reads a method by name off a union where each part holds
+    // it as a value (`holds_methods_by_name`): `Console`'s `log` is a
+    // closure of the built-in object since SUB-2582 (D-705), so beside a
+    // script interface's method or a class's, the call is the field's.
+    for (other, made) in [
+        ("interface Logger { log(...a: unknown[]): void }", "Logger"),
+        ("class Logger { log(...a: unknown[]): void {} }", "Logger"),
+    ] {
+        let source = format!(
+            "{other}\nfunction f(u: Console | {made}): void {{\n  u.log(\"u\", 1, 2);\n  u.log?.(\"v\");\n}}\n"
+        );
+        lowered(&source);
+    }
+    // A built-in interface whose object's methods are the host's
+    // (`Iterator`'s `next`) is no field to read so (the guard's other
+    // edge): refused beside a script interface's method.
+    let source = "interface Steps { next(): IteratorResult<number> }\nfunction f(u: Iterator<number> | Steps): unknown {\n  return u.next?.();\n}\n";
+    refused(source);
 }
 
 #[test]
@@ -340,6 +864,27 @@ fn a_host_interface_is_carried_as_its_dispatch_says() {
         ["kind", "modifiedAt", "size"]
     );
     assert!(stat.methods.is_empty());
+}
+
+#[test]
+fn console_log_off_a_type_parameters_value_beside_console_is_the_interfaces_method_call() {
+    // `c.log` of a `C | Console` (`C extends Console`) is the interface's
+    // `MethodCall`, the tree the base wrote; the pinned back end's codegen
+    // registers no dispatch of `Console.log` for it since `Console` became
+    // a vtable object (SUB-2582): an upstream defect, I-602, row
+    // `console-union-dispatch`.
+    let source = "function f<C extends Console>(c: C | Console): void {\n  c.log(\"a\");\n}\n";
+    let typed_ast = lowered(source);
+    let (iface, name) = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::MethodCall {
+            iface,
+            member: Member::Named(name),
+            ..
+        } => Some((iface, name)),
+        _ => None,
+    });
+    assert_eq!(*iface, prelude("Console"));
+    assert_eq!(name.name, "log");
 }
 
 #[test]
@@ -533,6 +1078,7 @@ fn a_method_whose_parameter_sits_in_the_erased_slot_boxes_its_argument() {
                 args,
                 return_cast,
                 type_predicate: None,
+                ..
             } => {
                 assert!(type_args.is_empty() && return_cast.is_none());
                 let TypedExprKind::GlobalRef { mangled, .. } = &at(&typed_ast, *receiver).kind
@@ -1273,7 +1819,9 @@ const GUARDS: [(&str, &str, &str); 41] = [
     // interface and class of the global scope, with its type arguments.
     ("const parts = \"a,b\".split(\",\");\n", "", ""),
     ("const c = \"abc\".at(0);\n", "", ""),
-    ("const m = Map;\n", "", ""),
+    // (A class beside its constructor's value: `Map` and `Set` have no
+    // value since SUB-489, `a_class_of_the_global_scope_read_as_a_value_is_refused_with_its_owner`.)
+    ("const r = RegExp;\n", "", ""),
     ("function f(s: String): number {\n  return 1;\n}\n", "", ""),
     ("function f(e: Error): number {\n  return 1;\n}\n", "", ""),
     (
@@ -1723,6 +2271,54 @@ fn each_construct_beside_the_global_scopes_lowering_is_refused_at_its_guard() {
 }
 
 #[test]
+fn a_class_of_the_global_scope_read_as_a_value_is_refused_with_its_owner() {
+    // `Map` and `Set` are classes since SUB-489 (INT-123), with no value
+    // of a constructor interface beside them (`MapConstructor`, which
+    // `const m = Map` read before): the class read as a value is the
+    // contract's `ClassValue`, INT-071's, a planned refusal until then
+    // (upstream's own front end refuses it too).
+    for (source, name) in [
+        ("const m = Map;\n", "Map"),
+        ("const s: unknown = Set;\n", "Set"),
+    ] {
+        let found = refused(source);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        let mut expected =
+            not_lowered(source, name, &format!("the class `{name}` read as a value"));
+        expected.notes = found[0].notes.clone();
+        assert_eq!(found, [expected], "{source}");
+        assert!(
+            found[0].notes[0].1.contains("INT-071") && found[0].notes[0].1.contains("`ClassValue`"),
+            "{found:#?}"
+        );
+    }
+    // A script's class read as a value is refused with no such note (row
+    // `class-values`).
+    let source = "class C {}\nconst c = C;\n";
+    let found = refused(source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        found[0].message,
+        not_lowered(source, "C", "the class `C` read as a value").message
+    );
+    assert!(
+        found[0]
+            .notes
+            .iter()
+            .all(|(_, note)| !note.contains("INT-071") && !note.contains("`ClassValue`")),
+        "{found:#?}"
+    );
+    // The class's constructor type is a class's (`typeof C` of the
+    // script's, row `class-values`); a `new` of it and its instances lower.
+    let source = "type M = typeof Map;\n";
+    assert_eq!(
+        refused(source),
+        [not_lowered(source, "typeof Map", "the type `typeof Map`")]
+    );
+    lowered("const m = new Map<string, number>();\nconst n: number = m.size;\n");
+}
+
+#[test]
 fn a_narrowed_property_and_a_narrowed_value_are_narrowed_reads() {
     // The declaration gives the plain read's type; the checker's narrowed
     // type differs: the `Narrowed` around the property's read, of the path
@@ -1829,6 +2425,8 @@ fn function_of(
 
 fn method(params: Vec<Param>, ret: Type) -> MethodSig {
     MethodSig {
+        abstract_member: false,
+        private_name: false,
         overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
@@ -2571,7 +3169,7 @@ fn a_callers_interface_is_dispatched_through_its_vtable() {
     // A property of an interface dispatched through a vtable is a field of
     // the object of its shape: the back end has no getter to name.
     let (field, receiver) = only(&typed_ast, |expr| match &expr.kind {
-        TypedExprKind::FieldAccess { receiver, name } => {
+        TypedExprKind::FieldAccess { receiver, name, .. } => {
             Some((name.name.as_str(), &at(&typed_ast, *receiver).kind))
         }
         _ => None,
@@ -2587,7 +3185,7 @@ fn a_callers_interface_is_dispatched_through_its_vtable() {
     let (chained, diagnostics) = with_kit(&source);
     assert_eq!(diagnostics, []);
     let (receiver, ty) = only(&chained, |expr| match &expr.kind {
-        TypedExprKind::FieldAccess { receiver, name } if name.name == "level" => {
+        TypedExprKind::FieldAccess { receiver, name, .. } if name.name == "level" => {
             Some((*receiver, &expr.ty))
         }
         _ => None,
@@ -3152,22 +3750,16 @@ fn the_small_rules_of_calls_and_interfaces() {
             ..
         }]
     ));
-    // A host interface an object of its shape may carry (`TextEncoder`).
+    // `TextEncoder` is a class since SUB-2582 (INT-123): no interface's
+    // test (an object of its shape carried one before), the class's own.
     let typed_ast = lowered("function f(e: TextEncoder): void {\n  e;\n}\n");
-    let encoder = Type::InterfaceRef {
-        mangled: prelude("TextEncoder"),
-        package: submilli_front_end::Package::prelude(),
-        name: "TextEncoder".to_string(),
-        args: Vec::new(),
-    };
-    let Some(FieldNarrowingTest::Interface(test)) = typed_ast.runtime_type_tests.get(&encoder)
-    else {
-        panic!("{:#?}", typed_ast.runtime_type_tests.keys());
-    };
-    assert!(test.shape_allowed);
-    assert_eq!(
-        test.non_shape_carriers.iter().collect::<Vec<_>>(),
-        [&submilli_front_end::typed_ast::InterfaceCarrier::ObjectShape]
+    assert!(
+        !typed_ast.runtime_type_tests.keys().any(|key| matches!(
+            key,
+            Type::InterfaceRef { name, .. } if name == "TextEncoder"
+        )),
+        "{:#?}",
+        typed_ast.runtime_type_tests.keys()
     );
     // A generic function whose bound is outside the subset is one error,
     // at the bound; its calls are none.
@@ -4988,4 +5580,43 @@ fn a_generic_member_of_a_generic_interface_keeps_its_own_type_parameters_in_its_
     };
     let own = var(&generics.names[0]);
     assert_eq!((&params[0], &**ret), (&own, &own), "{test:#?}");
+}
+
+#[test]
+fn a_view_of_a_class_with_no_alias_in_the_prelude_reads_the_classs_members() {
+    // `is_class_instance`'s view arm: a prelude that declares no alias
+    // `ReadonlyMap` still has the internal file's view of `Map` (a class
+    // since SUB-489), whose reads are the class's (a `FieldAccess` of its
+    // accessor, its method through the class), as through the alias.
+    let source = "function f(r: ReadonlyMap<string, number>): number {\n  return r.size + (r.has(\"a\") ? 1 : 0);\n}\n";
+    let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
+    assert_eq!(diagnostics, []);
+    let mut all = runtime();
+    for declaration in &mut all {
+        if declaration.package_name == "submilli:prelude" {
+            assert!(declaration.types.remove("ReadonlyMap").is_some());
+        }
+    }
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    let (typed_ast, diagnostics) =
+        infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap();
+    assert_eq!(diagnostics, []);
+    let kinds: Vec<&TypedExprKind> = (0..typed_ast.exprs_len())
+        .map(|index| {
+            &typed_ast
+                .try_expr(ExprId(u32::try_from(index).unwrap()))
+                .unwrap()
+                .kind
+        })
+        .collect();
+    assert!(
+        kinds.iter().any(
+            |kind| matches!(kind, TypedExprKind::FieldAccess { name, .. } if name.name == "size")
+        ),
+        "{kinds:#?}"
+    );
+    assert!(
+        kinds.iter().any(|kind| matches!(kind, TypedExprKind::GenericMethodCall { iface, .. } if *iface == prelude("Map"))),
+        "{kinds:#?}"
+    );
 }

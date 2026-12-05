@@ -294,24 +294,35 @@ impl Lowerer<'_, '_> {
                 .filter(|property| property.is_some())
                 .collect()
         };
-        // A method a class declares (its parent, the class).
-        let (method, class) = properties.into_iter().find_map(|property| {
+        // A method a class declares (its parent, the class: a script's, or a
+        // built-in class whatever its symbol's flags, as `is_class_value`
+        // reads the receiver, `class_of_symbol`: `RegExp`'s interface beside
+        // its value, D-703, named by the class; a read-only view
+        // `ReadonlySet<T>`, by the class it views).
+        let text = |lowerer: &Self, symbol: SymbolId| {
+            crate::sources::text_of(lowerer.ast.names.text(&lowerer.checker.sym(symbol).name))
+        };
+        for property in properties {
             if !self
                 .checker
                 .sym(property)
                 .flags
                 .intersects(SymbolFlags::METHOD)
             {
-                return None;
+                continue;
             }
             let class = self.checker.get_parent_of_symbol_exported(property);
-            (class.is_some() && self.checker.sym(class).flags.intersects(SymbolFlags::CLASS))
-                .then_some((property, class))
-        })?;
-        let text = |lowerer: &Self, symbol: SymbolId| {
-            crate::sources::text_of(lowerer.ast.names.text(&lowerer.checker.sym(symbol).name))
-        };
-        Some((text(self, method), text(self, class)))
+            if class.is_nil() {
+                continue;
+            }
+            if self.checker.sym(class).flags.intersects(SymbolFlags::CLASS) {
+                return Some((text(self, property), text(self, class)));
+            }
+            if let Some(entry) = self.class_of_symbol(class) {
+                return Some((text(self, property), entry.name.clone()));
+            }
+        }
+        None
     }
 
     /// The write `node` (`c[k] = v`) of a class's instance by a key of a
@@ -512,6 +523,7 @@ impl Lowerer<'_, '_> {
             .insert((mangled, ident.name.clone()));
         Ok(Some(super::patterns::Read {
             kind: TypedExprKind::FieldAccess {
+                private_name: None,
                 receiver,
                 name: ident.clone(),
             },

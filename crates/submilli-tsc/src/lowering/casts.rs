@@ -357,7 +357,14 @@ impl Lowerer<'_, '_> {
                     // field names leaves the argument untested
                     // (`class G<T> { get(): T }` as `G<number>`, review
                     // round 2).
-                    if !args.is_empty() && !self.fields_name_every_parameter(mangled) {
+                    // The prelude's `Map` and `Set` are tested by their
+                    // entries at the arguments, as their interfaces were
+                    // before SUB-489 (upstream's `emit_map_carrier_test`,
+                    // `emit_set_carrier_test`).
+                    if !args.is_empty()
+                        && !is_prelude_collection(mangled)
+                        && !self.fields_name_every_parameter(mangled)
+                    {
                         class_part.get_or_insert_with(|| next.clone());
                     }
                     pending.extend(args.iter().map(|arg| (arg, declared)));
@@ -393,11 +400,6 @@ impl Lowerer<'_, '_> {
                 Type::InterfaceRef { mangled, args, .. } => {
                     if !declared && instance.is_none() && self.is_carried_by_instantiation(next) {
                         instance = Some(next.clone());
-                    }
-                    // An interface the host represents whose values the
-                    // back end tests as any object (`TextEncoder`).
-                    if self.is_tested_as_any_object(mangled) {
-                        callable.get_or_insert_with(|| next.clone());
                     }
                     pending.extend(args.iter().map(|arg| (arg, declared)));
                     let concrete = declared || !super::interfaces::names_type_parameter(next);
@@ -1138,6 +1140,14 @@ fn named_type_parameters(ty: &Type, named: &mut BTreeSet<String>) {
     }
 }
 
+/// Whether `mangled` is the prelude's class `Map` or `Set`, whose values
+/// the back end tests by their entries at the class's type arguments
+/// (SUB-489).
+fn is_prelude_collection(mangled: &MangledName) -> bool {
+    *mangled == submilli_front_end::mangle::prelude("Map")
+        || *mangled == submilli_front_end::mangle::prelude("Set")
+}
+
 /// What of a checked cast's target the back end cannot test, by the row
 /// that refuses it.
 #[derive(Clone)]
@@ -1149,9 +1159,10 @@ pub(super) enum Untested {
     /// at type arguments its fields (and its bases') do not all name (row
     /// `cast-targets`): that class.
     Class(Type),
-    /// A function type, an interface of an object's shape with a method or
-    /// a signature, an interface the run time tests as any object (row
-    /// `cast-targets`): that part.
+    /// A function type, or an interface of an object's shape with a method
+    /// or a signature (row `cast-targets`): that part. (`TextEncoder` and
+    /// `TextDecoder`, which the back end tested as any object, are classes
+    /// since SUB-2582, INT-123.)
     Callable(Type),
     /// An interface's instance at type parameters that a primitive, a
     /// collection or a host value may satisfy (I-116).

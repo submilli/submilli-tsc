@@ -214,6 +214,18 @@ impl<'l> Lowerer<'l, '_> {
             }
             return Err(self.refused_elsewhere());
         }
+        // A class the host makes the objects of (`Map`, `TextEncoder`,
+        // since SUB-489 and SUB-2580..2582): INT-071's.
+        if let Some(entry) = self.host_slot_class(expression) {
+            let construct = format!(
+                "the base `{text}` of the class `{class}`, a class of the global scope whose objects the runtime makes"
+            );
+            let note = format!(
+                "`{}` is a class of the runtime since the re-pin of INT-123 (SUB-489, SUB-2580 to SUB-2582), whose subclasses the lowering writes from INT-071 on: hold a `{text}` in a field and forward the methods the class needs to it until then",
+                entry.name
+            );
+            return Err(self.refuse_with_note(base, &construct, note));
+        }
         let named = symbol.is_some()
             && expression.kind(ast) == SyntaxKind::Identifier
             && self

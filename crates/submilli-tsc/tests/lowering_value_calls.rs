@@ -99,7 +99,7 @@ fn render(typed_ast: &TypedAst, id: ExprId) -> String {
             value, target_ty, ..
         } => format!("({} as {target_ty})", child(*value)),
         TypedExprKind::NonNullAssert { value } => format!("{}!: {}", child(*value), typed.ty),
-        TypedExprKind::FieldAccess { receiver, name } => {
+        TypedExprKind::FieldAccess { receiver, name, .. } => {
             format!("{}.{}", child(*receiver), name.name)
         }
         TypedExprKind::CallClosure { callee, args, .. } => {
@@ -365,20 +365,29 @@ fn a_new_of_a_union_with_type_arguments_is_its_instantiated_signature() {
     // (`Map`'s), which JavaScript does not see: the signature the checker
     // instantiated (INT-043's review, round 1). Type arguments the pin
     // rejects (TS2558, suppressed) are not seen either.
-    for (source, new, form) in [
-        (
-            "function make(c: typeof Map | typeof TextEncoder): number {\n  const v = new c<string, number>();\n  return 1;\n}\n",
-            "new c<string, number>()",
-            "c.submilli:prelude#Object#<new>(undefined): Map<string, number> | TextEncoder",
-        ),
-        (
-            "function make(c: typeof TextEncoder | typeof TextDecoder): number {\n  // @ts-ignore\n  const v = new c<number>();\n  return 1;\n}\n",
-            "new c<number>()",
-            "c.submilli:prelude#Object#<new>(): TextDecoder | TextEncoder",
-        ),
-    ] {
-        assert_eq!(form_at(source, new), form, "{source}");
-    }
+    // (`Map` is a class since SUB-489, INT-123, with no constructor value
+    // beside it: `typeof Map` is a class's constructor type, refused as
+    // the script's `typeof C` is, row `construct-signatures`. No generic
+    // constructor value of the global scope is left.)
+    let source = "function make(c: typeof TextEncoder | typeof TextDecoder): number {\n  // @ts-ignore\n  const v = new c<number>();\n  return 1;\n}\n";
+    assert_eq!(
+        form_at(source, "new c<number>()"),
+        "c.submilli:prelude#Object#<new>(): TextDecoder | TextEncoder",
+        "{source}"
+    );
+    let (_, diagnostics) = common::typecheck_to_typed_ast(
+        "function make(c: typeof Map | typeof TextEncoder): number {\n  const v = new c<string, number>();\n  return 1;\n}\n",
+        FILE,
+    );
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "this compiler cannot lower the type `TextEncoderConstructor | typeof Map` to the runtime's typed AST yet"
+        ]
+    );
 }
 
 #[test]

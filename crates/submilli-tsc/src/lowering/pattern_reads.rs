@@ -237,9 +237,14 @@ impl<'l> Lowerer<'l, '_> {
         // whose members are read by name off the instance or through the
         // part that declares each, `dispatch`, I-473, I-476: by the chain
         // of their names too.)
+        // (So is a generic intersection with a class's instance, which the
+        // tree holds as the class's instance, `T & Set<number>`, as its
+        // element `m[k]` is: the validator reads a class's instance by name
+        // only at a generic element, `validate::element_indexing`.)
         if (!self.is_generic_element_type(held.checked)
             || self.class_this_types.contains_key(&held.checked)
-            || self.holds_class_this_type(held.checked))
+            || self.holds_class_this_type(held.checked)
+            || matches!(held.ty.peel(), Type::ClassRef { .. }))
             && let Some(read) = self.member_key_read(at, held, key, key_type, defaulted)?
         {
             return Ok(read);
@@ -282,7 +287,10 @@ impl<'l> Lowerer<'l, '_> {
         // element, tsc's `T[K]`).
         let generic = self.is_generic_element_type(held.checked);
         let indexing = if generic {
+            // (Refused below where the tree reads no element of the value, as
+            // `keyed`'s generic receiver is.)
             Some(Indexing::ByName)
+                .filter(|_| super::validate::element_indexing(&held.ty, &ty).is_some())
         } else {
             super::elements::indexing(&held.ty)
                 .filter(|_| !held.ty.lowers_to_erased_slot() && !is_generic(&held.ty))

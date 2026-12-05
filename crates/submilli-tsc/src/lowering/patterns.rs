@@ -783,6 +783,7 @@ impl Lowerer<'_, '_> {
                 self.note_interface_field(&held.ty, &ident);
                 self.externals.fields.insert(name.to_string());
                 TypedExprKind::FieldAccess {
+                    private_name: None,
                     receiver,
                     name: ident,
                 }

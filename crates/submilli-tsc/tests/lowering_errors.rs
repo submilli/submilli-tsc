@@ -1253,6 +1253,8 @@ fn a_refused_statement_keeps_nothing_of_what_it_held() {
         ["this compiler cannot lower a `GetAccessor` to the runtime's typed AST yet"]
     );
     assert!(checked.typed_ast.authored_arguments.is_empty());
+    // And its rest packing (D-704), taken back with the call.
+    assert!(checked.typed_ast.rest_packed_calls.is_empty());
     let statement = span_of(
         source,
         "const n = Math.max(Math.max(1, 2, 3), (({ get v() { return \"a\"; } }).v).length);",
@@ -1654,6 +1656,7 @@ fn a_statement_of_several_declarators_is_all_or_nothing() {
     assert!(typed_ast.globals.is_empty());
     assert!(typed_ast.rebindable_globals.is_empty());
     assert!(typed_ast.authored_arguments.is_empty());
+    assert!(typed_ast.rest_packed_calls.is_empty());
     assert_eq!(typed_ast.top_level_statements.len(), 1);
     assert_eq!(
         placeholders(typed_ast),

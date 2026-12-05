@@ -31,8 +31,6 @@ limits/closure-arity/a later parameter's type	SUB-2254	codegen	closure signature
 590_class_instance_key_order.ts	SUB-2168	result	0	a,c\n{"a":1,"c":3}\n
 limits/module-limits/a host function's parameters	SUB-2253	codegen	takes 1001 WebAssembly parameters, more than the 1000 a function may have
 116_to_string_not_callable.ts	SUB-1741	result	[object Object]	(nothing)
-callers/console at a method interface	SUB-2114	throws	TypeError: Member is not callable	(nothing)
-callers/console through a bound and a parameter	SUB-2114	throws	TypeError: Member is not callable	(nothing)
 callers/a host writer at a method interface	SUB-664	throws	TypeError: Cannot read property 'close' of this value by name	(nothing)
 138_json_stringify_map.ts	SUB-2271	result	{"a":"1","b":"2"}	(nothing)
 139_json_stringify_bytes.ts	SUB-2271	result	"AQID"	(nothing)
@@ -70,7 +68,6 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 509_for_in_key_order.ts	SUB-2168	result	1	1\n2\n
 553_casts_of_values_at_object_types.ts	SUB-2433	throws	TypeError: type mismatch: expected { length: number }, got string	(nothing)
 628_class_method_read_unbound.ts	SUB-2495	result	11	(nothing)
-629_console_spread.ts	SUB-2496	result	undefined	(nothing)
 660_super_to_string_own.ts	SUB-2504	result	own|own|own	(nothing)
 661_accessor_over_abstract_over_method.ts	SUB-2505	result	1,1,1	(nothing)
 767_package_class_method_by_name.ts	SUB-2518	throws	TypeError: non-null assertion failed: value is null or undefined	8\n9\n10\n11\n

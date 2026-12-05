@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_front_end::compiler_limits::MAX_TYPE_DEPTH;
+use submilli_front_end::package_declaration::is_internal_slot;
 use submilli_front_end::typed_ast::{
     FieldNarrowingTest, InstanceTypeContext, InstantiatedFieldGuard, InterfaceNarrowingTest,
 };
@@ -459,7 +460,14 @@ impl<'l> Lowerer<'l, '_> {
                 });
             }
             for (name, field) in declared {
-                if accessors.contains(name.as_str()) || fields.contains_key(name) {
+                // An accessor reads no stored field, and neither a private
+                // name nor an internal slot is readable by name (upstream's
+                // `record_runtime_class_fields`, SUB-2503, SUB-2592).
+                if accessors.contains(name.as_str())
+                    || fields.contains_key(name)
+                    || field.private_name
+                    || is_internal_slot(class.mangled_name.as_str(), name, field)
+                {
                     continue;
                 }
                 let ty = self.class_field_type(instance, name, field, &bindings)?;

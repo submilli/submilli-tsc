@@ -439,6 +439,7 @@ impl<'l> Lowerer<'l, '_> {
                 elem_ty,
             },
             _ => TypedStmtKind::AssignField {
+                private_name: None,
                 receiver: viewed,
                 name: write.name.clone(),
                 value,
@@ -565,6 +566,7 @@ impl<'l> Lowerer<'l, '_> {
         let value = value?;
         self.push_stmt(
             TypedStmtKind::AssignField {
+                private_name: None,
                 receiver: viewed,
                 name: write.name.clone(),
                 value,

@@ -389,33 +389,30 @@ fn a_call_by_a_key_of_one_literal_type_of_a_class_and_an_object_is_dispatched() 
 #[test]
 fn what_the_property_read_does_not_take_keeps_its_route() {
     // The guards' other edges (rust review, round 2): a member a value of
-    // a direct interface reads off its prototype (`Map#get`, an array's
-    // `at`) beside a class's optional method: the base's refusals of the
-    // union (INT-071). (A key of several names, `u[k]?.()`, is a call by
+    // a direct interface reads off its prototype (an array's `at`) beside
+    // a class's optional method: the base's refusals of the union
+    // (INT-071). (A key of several names, `u[k]?.()`, is a call by
     // the key's names, each read so: `keyed_calls`, INT-085, D-507.)
     lowered(
         "class A {\n  m?(): number {\n    return 1;\n  }\n  n?(): number {\n    return 2;\n  }\n}\nclass B {\n  m?: () => number;\n  n?: () => number;\n}\nfunction f(u: A | B, k: \"m\" | \"n\"): unknown {\n  return u[k]?.();\n}\nfunction main(): number {\n  return 0;\n}\n",
     );
-    for (source, at, construct) in [
+    // A built-in class's method beside a class's optional one (`Map#get`,
+    // a class since SUB-489, INT-123): the classes' dispatch, as two
+    // script classes' (the parity crate runs it, `868_*.ts`).
+    lowered(
+        "class A {\n  get?(k: string): number {\n    return 1;\n  }\n}\nfunction f(u: A | Map<string, number>): unknown {\n  return u.get?.(\"x\");\n}\nfunction main(): number {\n  return 0;\n}\n",
+    );
+    let source = "class A {\n  at?(i: number): number {\n    return 1;\n  }\n}\nfunction f(u: A | number[]): unknown {\n  return u.at?.(0);\n}\nfunction main(): number {\n  return 0;\n}\n";
+    let found = located(source);
+    assert_eq!(found.len(), 1, "{source}\n{found:#?}");
+    assert_eq!(
+        (found[0].0.as_str(), found[0].1.as_str()),
         (
-            "class A {\n  get?(k: string): number {\n    return 1;\n  }\n}\nfunction f(u: A | Map<string, number>): unknown {\n  return u.get?.(\"x\");\n}\nfunction main(): number {\n  return 0;\n}\n",
-            "u.get",
-            "the member `u.get` of a union of types",
-        ),
-        (
-            "class A {\n  at?(i: number): number {\n    return 1;\n  }\n}\nfunction f(u: A | number[]): unknown {\n  return u.at?.(0);\n}\nfunction main(): number {\n  return 0;\n}\n",
             "u.at",
-            "the member `u.at` of a union of types",
+            not_lowered("the member `u.at` of a union of types").as_str()
         ),
-    ] {
-        let found = located(source);
-        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-        assert_eq!(
-            (found[0].0.as_str(), found[0].1.as_str()),
-            (at, not_lowered(construct).as_str()),
-            "{source}"
-        );
-    }
+        "{source}"
+    );
 }
 
 #[test]

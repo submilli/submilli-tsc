@@ -101,7 +101,7 @@ fn render(typed_ast: &TypedAst, id: ExprId) -> String {
         TypedExprKind::Cast {
             value, target_ty, ..
         } => format!("({} as {target_ty})", child(*value)),
-        TypedExprKind::FieldAccess { receiver, name } => {
+        TypedExprKind::FieldAccess { receiver, name, .. } => {
             format!("{}.{}", child(*receiver), name.name)
         }
         TypedExprKind::Call { .. }

@@ -1726,12 +1726,14 @@ fn an_inherited_constructor_that_takes_the_arguments_for_its_own_class_is_repair
 fn a_constructor_of_the_global_scope_is_reported_at_the_class_s_extends_by_position() {
     // `B` inherits the prelude's `Map` constructor at `[string, string]`
     // entries, which `A.make`'s `[["a", 1]]` is not: at `B`'s `extends`,
-    // naming the parameter by its position and the constructor's owner.
+    // naming the parameter by its position and the constructor's owner
+    // (the class `Map` since SUB-489, whose subclass is INT-071's refusal
+    // beside it).
     let source = "class A<T> extends Map<string, T> {\n  static make(): A<number> {\n    return new this([[\"a\", 1]]);\n  }\n}\nclass B extends A<string> {}\nfunction main(): number { return 0; }";
     let found = found(source);
     assert!(
         found.iter().any(|(at, message, help)| at == "A<string>"
-            && message == "`new this(…)` in the static member `A.make` constructs `B` where it runs on it, and the parameter at position 1 of `MapConstructor`'s constructor, which `B` inherits, does not take the type of `A`'s parameter at its position, which TypeScript checks the arguments against"
+            && message == "`new this(…)` in the static member `A.make` constructs `B` where it runs on it, and the parameter at position 1 of `Map`'s constructor, which `B` inherits, does not take the type of `A`'s parameter at its position, which TypeScript checks the arguments against"
             // The repair is in `B`: a declaration file's constructor is
             // not the author's to edit.
             && help == &["declare a constructor in `B` that takes the parameters of `A`'s, or construct the class by name in `A.make`".to_string()]),

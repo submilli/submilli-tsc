@@ -34,7 +34,7 @@
                       "name": "Headers",
                       "args": [],
                       "ty": {
-                        "InterfaceRef": {
+                        "ClassRef": {
                           "mangled": "submilli:prelude#Map",
                           "package": "submilli:prelude",
                           "name": "Map",
@@ -545,7 +545,7 @@
                       "name": "Headers",
                       "args": [],
                       "ty": {
-                        "InterfaceRef": {
+                        "ClassRef": {
                           "mangled": "submilli:prelude#Map",
                           "package": "submilli:prelude",
                           "name": "Map",
@@ -750,7 +750,7 @@
                       "name": "Headers",
                       "args": [],
                       "ty": {
-                        "InterfaceRef": {
+                        "ClassRef": {
                           "mangled": "submilli:prelude#Map",
                           "package": "submilli:prelude",
                           "name": "Map",
@@ -955,7 +955,7 @@
                       "name": "Headers",
                       "args": [],
                       "ty": {
-                        "InterfaceRef": {
+                        "ClassRef": {
                           "mangled": "submilli:prelude#Map",
                           "package": "submilli:prelude",
                           "name": "Map",
@@ -1188,7 +1188,7 @@
                       "name": "Headers",
                       "args": [],
                       "ty": {
-                        "InterfaceRef": {
+                        "ClassRef": {
                           "mangled": "submilli:prelude#Map",
                           "package": "submilli:prelude",
                           "name": "Map",
@@ -1435,7 +1435,7 @@
                       "name": "Headers",
                       "args": [],
                       "ty": {
-                        "InterfaceRef": {
+                        "ClassRef": {
                           "mangled": "submilli:prelude#Map",
                           "package": "submilli:prelude",
                           "name": "Map",
@@ -1682,7 +1682,7 @@
                       "name": "Headers",
                       "args": [],
                       "ty": {
-                        "InterfaceRef": {
+                        "ClassRef": {
                           "mangled": "submilli:prelude#Map",
                           "package": "submilli:prelude",
                           "name": "Map",
@@ -1936,7 +1936,7 @@
                       "name": "Headers",
                       "args": [],
                       "ty": {
-                        "InterfaceRef": {
+                        "ClassRef": {
                           "mangled": "submilli:prelude#Map",
                           "package": "submilli:prelude",
                           "name": "Map",
@@ -2204,7 +2204,7 @@
                       "name": "Headers",
                       "args": [],
                       "ty": {
-                        "InterfaceRef": {
+                        "ClassRef": {
                           "mangled": "submilli:prelude#Map",
                           "package": "submilli:prelude",
                           "name": "Map",
@@ -2500,7 +2500,7 @@
             "constraints": {}
           },
           "ty": {
-            "InterfaceRef": {
+            "ClassRef": {
               "mangled": "submilli:prelude#Map",
               "package": "submilli:prelude",
               "name": "Map",
@@ -2653,7 +2653,7 @@
                   "name": "Headers",
                   "args": [],
                   "ty": {
-                    "InterfaceRef": {
+                    "ClassRef": {
                       "mangled": "submilli:prelude#Map",
                       "package": "submilli:prelude",
                       "name": "Map",

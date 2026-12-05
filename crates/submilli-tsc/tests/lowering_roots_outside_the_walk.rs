@@ -197,7 +197,8 @@ fn a_type_written_of_the_alias_and_a_part_of_its_own_is_refused_too() {
         (
             "function g(): void {\n  const m = new Map<string, S | symbol>();\n}",
             "new Map<string, S | symbol>()",
-            "Map<string, symbol>",
+            // (A class's type argument since SUB-489, refused as itself.)
+            "symbol",
         ),
     ] {
         rooted_at_alias_and_use(body, at, ty);

@@ -1304,6 +1304,7 @@ impl Lowerer<'_, '_> {
             });
         let collected = self.push_expr(
             TypedExprKind::MethodCall {
+                private_name: None,
                 receiver,
                 iface,
                 member: submilli_front_end::Member::Named(Ident {

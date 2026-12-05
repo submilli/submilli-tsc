@@ -492,10 +492,13 @@ fn what_generic_classes_do_not_lower_is_refused_with_its_owner() {
             "class C {\n  static x = 1;\n}\nfunction all<K extends keyof typeof C>(k: K): unknown {\n  return C[k];\n}\nfunction main(): number { return 0; }",
             "the type `(typeof C)[K]`",
         ),
-        // A generic base the global scope declares as no class (CD-025).
+        // A generic base the global scope declares as a class whose objects
+        // the runtime makes (`Map` since SUB-489, INT-123: INT-071's; it was
+        // CD-025's before, and no generic built-in that is no class has a
+        // constructor at the pin).
         (
             "class M extends Map<string, number> {}\nfunction main(): number { return 0; }",
-            "the base `Map<string, number>` of the class `M`, which the global scope declares as no class",
+            "the base `Map<string, number>` of the class `M`, a class of the global scope whose objects the runtime makes",
         ),
     ] {
         assert_eq!(messages(source), [not_lowered(construct)], "{source}");

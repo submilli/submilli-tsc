@@ -144,11 +144,11 @@ fn a_construct_whose_reads_hold_no_error_is_refused_beside_the_errors() {
     );
     // A local of a function's body that its result does not read is no
     // part of the function's type: the member's refusal stays.
-    let source = "type U = Map<string, number> | { has: (k: string) => boolean };\nfunction h(n: number): U {\n  return new Map();\n}\nfunction g() {\n  const y = (z) => z;\n  return h(1);\n}\nfunction main(): void {\n  const b = g().has(\"k\");\n}\n";
+    let source = "type U = string[] | { includes: (k: string) => boolean };\nfunction h(n: number): U {\n  return [];\n}\nfunction g() {\n  const y = (z) => z;\n  return h(1);\n}\nfunction main(): void {\n  const b = g().includes(\"k\");\n}\n";
     let found = located(source);
     assert_eq!(found.len(), 2, "{found:#?}");
     assert_eq!(found[0].0, "z", "{found:#?}");
-    assert_eq!(found[1].0, "g().has", "{found:#?}");
+    assert_eq!(found[1].0, "g().includes", "{found:#?}");
     // A read inside an operator's operand that is not `any` is the
     // operand's own (D-235): the operator's refusal stays.
     let source = "const f = (x) => x;\nfunction h<T extends number | bigint>(a: T, b: T): unknown {\n  return (f(1) ? a : a) * b;\n}\nfunction main(): void {}\n";
@@ -730,7 +730,7 @@ const POSSIBLY_UNDEFINED: &str = "Cannot invoke an object which is possibly 'und
 /// A program of TS2722's forms: `g` calls `call` of `x: receiver`.
 fn nullish_call_program(receiver: &str, call: &str) -> String {
     format!(
-        "class A {{\n  f(): number {{\n    return 1;\n  }}\n}}\nclass B {{\n  f(): number {{\n    return 2;\n  }}\n}}\ntype U = Map<string, number> | {{ has: (k: string) => boolean }};\ntype O = {{ has: (k: string) => boolean }} | {{ has: (k: string) => boolean; n: number }};\ntype H = {{ at?: (i: number) => unknown }};\nfunction g(x: {receiver}): unknown {{\n  return {call};\n}}\nfunction main(): void {{}}\n"
+        "class A {{\n  f(): number {{\n    return 1;\n  }}\n}}\nclass B {{\n  f(): number {{\n    return 2;\n  }}\n}}\ntype U = string[] | {{ includes: (k: string) => boolean }};\ntype O = {{ has: (k: string) => boolean }} | {{ has: (k: string) => boolean; n: number }};\ntype H = {{ at?: (i: number) => unknown }};\nfunction g(x: {receiver}): unknown {{\n  return {call};\n}}\nfunction main(): void {{}}\n"
     )
 }
 
@@ -740,48 +740,44 @@ fn a_plain_call_of_a_chain_that_may_find_no_value_is_refused_as_its_fix_is() {
     // that refuses is reported beside the error, what it lowers is not.
     let program = nullish_call_program;
     // The union's own refusal stays once the error is fixed: beside it.
-    for (receiver, callee, member) in [
-        ("{ u: U } | undefined", "(x?.u.has)", "x?.u.has"),
+    let (receiver, callee, member) = ("{ u: U } | undefined", "(x?.u.includes)", "x?.u.includes");
+    let source = program(receiver, &format!("{callee}(\"a\")"));
+    assert_eq!(
+        located(&source),
+        pairs(&[
+            (callee, POSSIBLY_UNDEFINED),
+            (
+                member,
+                &not_lowered(&format!("the member `{member}` of a union of types"))
+            ),
+        ]),
+        "{source}"
+    );
+    // Its fix keeps the refusal (the base's).
+    let fixed = program(
+        receiver,
+        &format!("{}!)(\"a\")", &callee[..callee.len() - 1]),
+    );
+    assert_eq!(
+        located(&fixed),
+        pairs(&[(
+            member,
+            &not_lowered(&format!("the member `{member}` of a union of types"))
+        )]),
+        "{fixed}"
+    );
+    // The fix lowers: the error alone (I-436's `at?`, a member every value
+    // has, two classes, two object types, one `Map`, a `Map` or a `Set`,
+    // classes since SUB-489, told apart by class, D-444).
+    for (receiver, call) in [
         (
             "{ u: Map<string, number> | Set<string> } | undefined",
-            "(x?.u.has)",
-            "x?.u.has",
+            "(x?.u.has)(\"a\")",
         ),
         (
             "{ m?: Map<string, number> | Set<string> }",
-            "(x.m?.has)",
-            "x.m?.has",
+            "(x.m?.has)(\"a\")",
         ),
-    ] {
-        let source = program(receiver, &format!("{callee}(\"a\")"));
-        assert_eq!(
-            located(&source),
-            pairs(&[
-                (callee, POSSIBLY_UNDEFINED),
-                (
-                    member,
-                    &not_lowered(&format!("the member `{member}` of a union of types"))
-                ),
-            ]),
-            "{source}"
-        );
-        // Its fix keeps the refusal (the base's).
-        let fixed = program(
-            receiver,
-            &format!("{}!)(\"a\")", &callee[..callee.len() - 1]),
-        );
-        assert_eq!(
-            located(&fixed),
-            pairs(&[(
-                member,
-                &not_lowered(&format!("the member `{member}` of a union of types"))
-            )]),
-            "{fixed}"
-        );
-    }
-    // The fix lowers: the error alone (I-436's `at?`, a member every value
-    // has, two classes, two object types, one `Map`).
-    for (receiver, call) in [
         ("{ h: H } | undefined", "(x?.h.at)(1)"),
         (
             "{ h: { at: (i: number) => unknown } } | undefined",
@@ -824,16 +820,16 @@ fn a_plain_call_of_no_chain_or_under_a_directive_is_the_calls_own() {
     // No chain, a union's own refusal: beside the error, as its `!` fix
     // keeps it.
     let source = program(
-        "{ u: Map<string, number> | { has?: (k: string) => boolean } }",
-        "(x.u.has)(\"a\")",
+        "{ u: string[] | { includes?: (k: string) => boolean } }",
+        "(x.u.includes)(\"a\")",
     );
     assert_eq!(
         located(&source),
         pairs(&[
-            ("(x.u.has)", POSSIBLY_UNDEFINED),
+            ("(x.u.includes)", POSSIBLY_UNDEFINED),
             (
-                "x.u.has",
-                &not_lowered("the member `x.u.has` of a union of types")
+                "x.u.includes",
+                &not_lowered("the member `x.u.includes` of a union of types")
             ),
         ])
     );
@@ -883,30 +879,30 @@ fn a_type_written_through_a_refused_alias_is_rooted_at_the_alias() {
 fn an_error_that_does_not_decide_a_declarations_type_roots_no_refusal_of_its_reads() {
     // I-457: an argument's error leaves the call at its declared type, so
     // the reads of what it initializes are refused as without the error.
-    let union = "type U = Map<string, number> | { has: (k: string) => boolean };\nfunction h(n: number): U {\n  return new Map();\n}\n";
+    let union = "type U = string[] | { includes: (k: string) => boolean };\nfunction h(n: number): U {\n  return [];\n}\n";
     let mismatch = "Argument of type 'string' is not assignable to parameter of type 'number'.";
     let source =
-        format!("{union}const u = h(\"a\");\nfunction main(): void {{\n  u.has(\"k\");\n}}\n");
+        format!("{union}const u = h(\"a\");\nfunction main(): void {{\n  u.includes(\"k\");\n}}\n");
     assert_eq!(
         located(&source),
         pairs(&[
             ("\"a\"", mismatch),
             (
-                "u.has",
-                &not_lowered("the member `u.has` of a union of types")
+                "u.includes",
+                &not_lowered("the member `u.includes` of a union of types")
             ),
         ])
     );
     let source = format!(
-        "{union}function k(n: number): number {{\n  return n;\n}}\nfunction g(p = k(\"a\")): U {{\n  return h(p);\n}}\nfunction main(): void {{\n  g().has(\"k\");\n}}\n"
+        "{union}function k(n: number): number {{\n  return n;\n}}\nfunction g(p = k(\"a\")): U {{\n  return h(p);\n}}\nfunction main(): void {{\n  g().includes(\"k\");\n}}\n"
     );
     assert_eq!(
         located(&source),
         pairs(&[
             ("\"a\"", mismatch),
             (
-                "g().has",
-                &not_lowered("the member `g().has` of a union of types")
+                "g().includes",
+                &not_lowered("the member `g().includes` of a union of types")
             ),
         ])
     );
@@ -1008,7 +1004,9 @@ fn a_derived_any_through_a_return_a_loop_head_an_evolving_let_or_a_generic_call_
             ("x", IMPLICIT_ANY),
             (
                 "new Map<number, symbol>([[1, f(1)]])",
-                &not_lowered("the type `Map<number, symbol>`")
+                // (A class's type argument since SUB-489, refused as
+                // itself.)
+                &not_lowered("the type `symbol`")
             ),
         ])
     );
@@ -1265,18 +1263,18 @@ fn an_error_of_a_value_inside_a_body_decides_only_what_the_value_decides() {
 fn an_error_under_a_value_of_a_declared_type_decides_nothing() {
     // F2 of INT-094's review: an error typed with the error type under a
     // call of a declared return type, a cast or a comma's left operand.
-    let union = "type U = Map<string, number> | { has: (k: string) => boolean };\nfunction h(n: number): U {\n  return new Map();\n}\n";
+    let union = "type U = string[] | { includes: (k: string) => boolean };\nfunction h(n: number): U {\n  return [];\n}\n";
     for initializer in ["h(nope)", "(nope, h(1))"] {
         let source = format!(
-            "{union}const u = {initializer};\nfunction main(): void {{\n  u.has(\"k\");\n}}\n"
+            "{union}const u = {initializer};\nfunction main(): void {{\n  u.includes(\"k\");\n}}\n"
         );
         let found = located(&source);
         assert_eq!(found[0].0, "nope", "{source}\n{found:#?}");
         assert_eq!(
             found.last().unwrap(),
             &(
-                "u.has".to_string(),
-                not_lowered("the member `u.has` of a union of types")
+                "u.includes".to_string(),
+                not_lowered("the member `u.includes` of a union of types")
             ),
             "{source}\n{found:#?}"
         );
@@ -1351,31 +1349,31 @@ fn an_error_under_a_call_a_new_a_tag_or_a_cast_of_a_type_of_its_own_decides_noth
             "{source}\n{found:#?}"
         );
     }
-    let union = "type U = Map<string, number> | { has: (k: string) => boolean };\n";
+    let union = "type U = string[] | { includes: (k: string) => boolean };\n";
     for closure in ["() => nope", "() => {\n  return nope;\n}"] {
         let source = format!(
-            "{union}function h(g: () => number): U {{\n  return new Map();\n}}\nconst u = h({closure});\nfunction main(): void {{\n  u.has(\"k\");\n}}\n"
+            "{union}function h(g: () => number): U {{\n  return [];\n}}\nconst u = h({closure});\nfunction main(): void {{\n  u.includes(\"k\");\n}}\n"
         );
         let found = located(&source);
         assert_eq!(
             found.last().unwrap(),
             &(
-                "u.has".to_string(),
-                not_lowered("the member `u.has` of a union of types")
+                "u.includes".to_string(),
+                not_lowered("the member `u.includes` of a union of types")
             ),
             "{source}\n{found:#?}"
         );
     }
     // A comma's left operand in a computed property name: the name is `"k"`.
     let source = format!(
-        "{union}function h(): U {{\n  return new Map();\n}}\nconst o = {{ [(nope, \"k\")]: h() }};\nfunction main(): void {{\n  o.k.has(\"a\");\n}}\n"
+        "{union}function h(): U {{\n  return [];\n}}\nconst o = {{ [(nope, \"k\")]: h() }};\nfunction main(): void {{\n  o.k.includes(\"a\");\n}}\n"
     );
     let found = located(&source);
     assert_eq!(
         found.last().unwrap(),
         &(
-            "o.k.has".to_string(),
-            not_lowered("the member `o.k.has` of a union of types")
+            "o.k.includes".to_string(),
+            not_lowered("the member `o.k.includes` of a union of types")
         ),
         "{found:#?}"
     );
@@ -1391,15 +1389,15 @@ fn an_evolving_arrays_read_and_an_assignments_target_are_told_apart() {
     // The target of an evolving variable's assignment is no read of it: a
     // refusal of the assignment's own value stays.
     let source = format!(
-        "{f}type U = Map<string, number> | {{ has: (k: string) => boolean }};\nfunction h(): U {{\n  return new Map();\n}}\nfunction main(): void {{\n  let v;\n  v = f(1);\n  (v = h()).has(\"k\");\n}}\n"
+        "{f}type U = string[] | {{ includes: (k: string) => boolean }};\nfunction h(): U {{\n  return [];\n}}\nfunction main(): void {{\n  let v;\n  v = f(1);\n  (v = h()).includes(\"k\");\n}}\n"
     );
     assert_eq!(
         located(&source),
         pairs(&[
             ("x", IMPLICIT_ANY),
             (
-                "(v = h()).has",
-                &not_lowered("the member `(v = h()).has` of a union of types")
+                "(v = h()).includes",
+                &not_lowered("the member `(v = h()).includes` of a union of types")
             ),
         ])
     );
@@ -1490,14 +1488,14 @@ fn an_error_at_a_declaration_counts_where_its_value_decides_a_type() {
     let found = located(source);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(found[0].0, "nope", "{found:#?}");
-    let source = "type U = Map<string, number> | { has: (k: string) => boolean };\nfunction h(n: number): U {\n  return new Map();\n}\nconst o = h({ nope } as unknown as number);\nfunction main(): void {\n  o.has(\"k\");\n}\n";
+    let source = "type U = string[] | { includes: (k: string) => boolean };\nfunction h(n: number): U {\n  return [];\n}\nconst o = h({ nope } as unknown as number);\nfunction main(): void {\n  o.includes(\"k\");\n}\n";
     let found = located(source);
     assert_eq!(found[0].0, "nope", "{found:#?}");
     assert_eq!(
         found.last().unwrap(),
         &(
-            "o.has".to_string(),
-            not_lowered("the member `o.has` of a union of types")
+            "o.includes".to_string(),
+            not_lowered("the member `o.includes` of a union of types")
         ),
         "{found:#?}"
     );
@@ -1541,14 +1539,14 @@ fn a_signature_decides_its_type_by_what_it_writes_and_a_property_by_its_value() 
     assert_eq!(uses(&found), uses(&fixed), "{found:#?}");
     // An object literal's property decides by its value: an argument's
     // error under a call of a declared type decides nothing of it.
-    let source = "type U = Map<string, number> | { has: (k: string) => boolean };\nfunction h(n: number): U {\n  return new Map();\n}\nconst i = { p: h(\"a\") };\nfunction main(): void {\n  i.p.has(\"k\");\n}\n";
+    let source = "type U = string[] | { includes: (k: string) => boolean };\nfunction h(n: number): U {\n  return [];\n}\nconst i = { p: h(\"a\") };\nfunction main(): void {\n  i.p.includes(\"k\");\n}\n";
     let found = located(source);
     assert_eq!(found[0].0, "\"a\"", "{found:#?}");
     assert_eq!(
         found.last().unwrap(),
         &(
-            "i.p.has".to_string(),
-            not_lowered("the member `i.p.has` of a union of types")
+            "i.p.includes".to_string(),
+            not_lowered("the member `i.p.includes` of a union of types")
         ),
         "{found:#?}"
     );
@@ -1558,8 +1556,8 @@ fn a_signature_decides_its_type_by_what_it_writes_and_a_property_by_its_value() 
 fn an_evolving_assignment_under_a_value_of_a_declared_type_decides_only_its_variable() {
     // INT-094's behavior fix check, round 4: the assigned value decides
     // `v`, not the declaration around a call or a cast of a type of its
-    // own: `u.has`'s refusal stays, as it does once `[...5]` is fixed.
-    let union = "type U = Map<string, number> | { has: (k: string) => boolean };\nfunction h(): U {\n  return new Map();\n}\nfunction h2(x: unknown): U {\n  return new Map();\n}\nlet v;\n";
+    // own: `u.includes`'s refusal stays, as it does once `[...5]` is fixed.
+    let union = "type U = string[] | { includes: (k: string) => boolean };\nfunction h(): U {\n  return [];\n}\nfunction h2(x: unknown): U {\n  return [];\n}\nlet v;\n";
     for initializer in [
         "h2(v = [...5])",
         "(v = [...5]) as unknown as U",
@@ -1567,15 +1565,15 @@ fn an_evolving_assignment_under_a_value_of_a_declared_type_decides_only_its_vari
         "(v = [...5], h())",
     ] {
         let source = format!(
-            "{union}const u = {initializer};\nfunction main(): void {{\n  u.has(\"k\");\n}}\n"
+            "{union}const u = {initializer};\nfunction main(): void {{\n  u.includes(\"k\");\n}}\n"
         );
         let found = located(&source);
         assert_eq!(found[0].0, "5", "{source}\n{found:#?}");
         assert_eq!(
             found.last().unwrap(),
             &(
-                "u.has".to_string(),
-                not_lowered("the member `u.has` of a union of types")
+                "u.includes".to_string(),
+                not_lowered("the member `u.includes` of a union of types")
             ),
             "{source}\n{found:#?}"
         );
@@ -1750,14 +1748,14 @@ fn only_a_closure_called_where_it_is_written_decides_its_calls_type_by_its_body(
 #[test]
 fn an_error_beside_a_nullish_call_at_its_callee_covers_nothing_of_the_call() {
     // INT-094's rust review, round 5: TS2532 of the chain's `undefined`
-    // beside TS2722 at `(x?.u.has)`: the call is lowered as its fix, and
-    // the union member's refusal stays, as in `(x?.u.has!)("a")`.
-    let source = "type U = Map<string, number> | { has: (k: string) => boolean };\nfunction g(x: { u: U } | undefined): unknown {\n  const r = (x?.u.has)(\"a\");\n  return [r];\n}\nfunction main(): void {}\n";
+    // beside TS2722 at `(x?.u.includes)`: the call is lowered as its fix, and
+    // the union member's refusal stays, as in `(x?.u.includes!)("a")`.
+    let source = "type U = string[] | { includes: (k: string) => boolean };\nfunction g(x: { u: U } | undefined): unknown {\n  const r = (x?.u.includes)(\"a\");\n  return [r];\n}\nfunction main(): void {}\n";
     let found = located(source);
-    assert_eq!(found[0].0, "(x?.u.has)", "{found:#?}");
+    assert_eq!(found[0].0, "(x?.u.includes)", "{found:#?}");
     assert!(
-        found.iter().any(|(at, message)| at == "x?.u.has"
-            && *message == not_lowered("the member `x?.u.has` of a union of types")),
+        found.iter().any(|(at, message)| at == "x?.u.includes"
+            && *message == not_lowered("the member `x?.u.includes` of a union of types")),
         "{found:#?}"
     );
 }
@@ -1930,14 +1928,14 @@ fn an_iterations_error_at_a_value_of_a_declared_type_decides_its_elements() {
     }
     // Under a call of a declared type around it, it decides nothing there.
     let source = format!(
-        "{k}type U = Map<string, number> | {{ has: (k: string) => boolean }};\nfunction h(x: unknown): U {{\n  return new Map();\n}}\nconst u = h([...k()]);\nfunction main(): void {{\n  u.has(\"a\");\n}}\n"
+        "{k}type U = string[] | {{ includes: (k: string) => boolean }};\nfunction h(x: unknown): U {{\n  return [];\n}}\nconst u = h([...k()]);\nfunction main(): void {{\n  u.includes(\"a\");\n}}\n"
     );
     let found = located(&source);
     assert_eq!(
         found.last().unwrap(),
         &(
-            "u.has".to_string(),
-            not_lowered("the member `u.has` of a union of types")
+            "u.includes".to_string(),
+            not_lowered("the member `u.includes` of a union of types")
         ),
         "{found:#?}"
     );
@@ -1946,16 +1944,16 @@ fn an_iterations_error_at_a_value_of_a_declared_type_decides_its_elements() {
 #[test]
 fn a_declaration_under_a_value_of_a_declared_type_marks_nothing_around_it() {
     // INT-094's rust review, round 7: a closure's parameter default passed
-    // to a call of a declared return type: `u.has`'s refusal stays, as in
+    // to a call of a declared return type: `u.includes`'s refusal stays, as in
     // `h(() => nope)` and once `nope` is fixed.
-    let source = "type U = Map<string, number> | { has: (k: string) => boolean };\nfunction h(c: (x?: number) => number): U {\n  return new Map();\n}\nfunction main(): void {\n  const u = h((x = nope) => 1);\n  u.has(\"a\");\n}\n";
+    let source = "type U = string[] | { includes: (k: string) => boolean };\nfunction h(c: (x?: number) => number): U {\n  return [];\n}\nfunction main(): void {\n  const u = h((x = nope) => 1);\n  u.includes(\"a\");\n}\n";
     let found = located(source);
     assert_eq!(found[0].0, "nope", "{found:#?}");
     assert_eq!(
         found.last().unwrap(),
         &(
-            "u.has".to_string(),
-            not_lowered("the member `u.has` of a union of types")
+            "u.includes".to_string(),
+            not_lowered("the member `u.includes` of a union of types")
         ),
         "{found:#?}"
     );
@@ -2009,16 +2007,16 @@ fn an_evolving_variables_read_typed_by_flow_keeps_its_refusal_beside_its_implici
     // error made: the read's refusal stays, as with `let k: U |
     // undefined;`. (A read of a type holding the error's `any` deeper,
     // `k = () => k; { k }`, is I-494's.)
-    let union = "type U = Map<string, number> | { has: (k: string) => boolean };\nfunction h(): U {\n  return new Map();\n}\n";
+    let union = "type U = string[] | { includes: (k: string) => boolean };\nfunction h(): U {\n  return [];\n}\n";
     let source = format!(
-        "{union}function main(): void {{\n  let k;\n  function g() {{\n    return k;\n  }}\n  k = h();\n  k.has(\"a\");\n}}\n"
+        "{union}function main(): void {{\n  let k;\n  function g() {{\n    return k;\n  }}\n  k = h();\n  k.includes(\"a\");\n}}\n"
     );
     let found = located(&source);
     assert_eq!(
         found.last().unwrap(),
         &(
-            "k.has".to_string(),
-            not_lowered("the member `k.has` of a union of types")
+            "k.includes".to_string(),
+            not_lowered("the member `k.includes` of a union of types")
         ),
         "{found:#?}"
     );

@@ -666,6 +666,18 @@ enum Named<'l> {
     StringEnum(Option<&'l str>),
 }
 
+/// The methods of an instance of `kind`: an interface's, or a class's
+/// (the prelude's collections, `RegExp`, the `Temporal` types, `TextEncoder`
+/// and `TextDecoder` are classes since SUB-489 and SUB-2580..2582).
+pub(super) fn instance_methods(
+    kind: &TypeKind,
+) -> Option<&std::collections::BTreeMap<String, submilli_front_end::MethodSig>> {
+    match kind {
+        TypeKind::Interface { methods, .. } | TypeKind::Class { methods, .. } => Some(methods),
+        TypeKind::Alias { .. } | TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } => None,
+    }
+}
+
 /// The names a refusal quotes of the type `mangled`: its own (the names
 /// of its namespaces before it) and its package's, each shortened. A
 /// declaration's names are as long as the declaration wrote: what is
@@ -1196,8 +1208,11 @@ impl<'l> Lowerer<'l, '_> {
         symbol: SymbolId,
     ) -> Option<super::classes::ClassMember<'l>> {
         let ast = self.ast;
-        let (declaration, holder) = self.class_member_declaration(symbol)?;
         let name = text_of(self.ast.names.text(&self.checker.sym(symbol).name));
+        let Some((declaration, holder)) = self.class_member_declaration(symbol) else {
+            let (declaration, owner) = self.rendered_class_interface_member(symbol)?;
+            return super::classes::ClassMember::of(owner, &name, declaration.kind(ast), false);
+        };
         let is_static = declaration
             .modifier_flags(ast)
             .intersects(crate::prelude::ModifierFlags::STATIC);
@@ -1270,6 +1285,42 @@ impl<'l> Lowerer<'l, '_> {
             .filter(|declaration| declaration.kind(ast) == SyntaxKind::ClassDeclaration)
             .filter_map(|class| script.of_declaration(*class))
             .any(|script_type| script_type.is_refused())
+    }
+
+    /// The first declaration of the member `symbol` of a class of the
+    /// global scope that the global file renders as TypeScript's library
+    /// does, an interface beside the value of its name (`interface RegExp`
+    /// beside `declare var RegExp: RegExpConstructor`, `render`'s
+    /// `class_interface`), and that class: a property or a method of an
+    /// interface whose entry is a class, or of the internal file's
+    /// read-only view of a collection that is a class (`ReadonlyMap`
+    /// beside the class `Map`, SUB-489), whose member is the class's.
+    fn rendered_class_interface_member(
+        &mut self,
+        symbol: SymbolId,
+    ) -> Option<(Node, &'l TypeSymbol)> {
+        let ast = self.ast;
+        let declaration = self.checker.sym(symbol).declarations.first().copied()?;
+        if !matches!(
+            declaration.kind(ast),
+            SyntaxKind::PropertySignature
+                | SyntaxKind::MethodSignature
+                | SyntaxKind::GetAccessor
+                | SyntaxKind::SetAccessor
+        ) {
+            return None;
+        }
+        let holder = declaration.parent(ast);
+        if holder.kind(ast) != SyntaxKind::InterfaceDeclaration
+            || self.library_file(holder).is_none()
+        {
+            return None;
+        }
+        let owner = match self.declared_type(holder) {
+            Some((owner, _)) if matches!(owner.kind, TypeKind::Class { .. }) => owner,
+            Some(_) | None => self.viewed_collection(holder)?,
+        };
+        matches!(owner.kind, TypeKind::Class { .. }).then_some((declaration, owner))
     }
 
     /// The first declaration of the member `symbol` of a class and the

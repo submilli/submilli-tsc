@@ -681,6 +681,27 @@ impl<'l> Lowerer<'l, '_> {
         self.is_generic_element_type(ty)
     }
 
+    /// Whether `ty` is a union each of whose generic members is a type
+    /// parameter bounded by one class's instance (`bound_instance`), and
+    /// has one.
+    fn generic_only_through_class_bounds(&mut self, ty: TypeId) -> bool {
+        let TypeData::Union(union) = &self.checker.ty(ty).data else {
+            return false;
+        };
+        let members = union.union_or_intersection.types.to_vec();
+        let mut generic = false;
+        for member in members {
+            if !self.checker.is_generic_object_type(member) {
+                continue;
+            }
+            if self.bound_instance(member).is_none() {
+                return false;
+            }
+            generic = true;
+        }
+        generic
+    }
+
     /// Whether `ty` is an intersection or a union each of whose generic
     /// parts or members (TypeScript's `isGenericObjectType`) is a tuple,
     /// and has one.
@@ -720,6 +741,13 @@ impl<'l> Lowerer<'l, '_> {
         // are such tuples (`[number, ...U] & { tag?: string }`, viewed as
         // its tuple, `indexed_view`; `[number, ...U] | [string, ...V]`).
         if self.checker.is_tuple_type(ty) || self.generic_only_through_tuples(ty) {
+            return false;
+        }
+        // So does a union whose generic members are each a type parameter
+        // bounded by a class's instance (`T | Set<string>` of a `T extends
+        // Set<number>`): its values are the classes' instances, read by the
+        // key's names, each dispatched by its class (`bound_instance`).
+        if self.generic_only_through_class_bounds(ty) {
             return false;
         }
         // (A utility type over a type parameter, or an intersection with
@@ -767,21 +795,42 @@ impl<'l> Lowerer<'l, '_> {
         ty: Option<Type>,
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
-        let receiver = self.lower_generic_receiver(node.expression(ast))?;
+        let (receiver, receiver_ty) = self.lower_generic_receiver(node)?;
         let index = self.lower_property_key(node.argument_expression(ast))?;
         let ty = self.access_type(node, ty)?;
+        self.refuse_unread_generic_receiver(node, &receiver_ty, &ty)?;
         Ok((TypedExprKind::IndexAccess { receiver, index }, ty))
     }
 
     /// The receiver `left` of a type parameter's element, as it is; one
     /// the checker typed through its error recovery (a placeholder) has no
     /// value to read by name: its error covers the element (INT-026).
-    fn lower_generic_receiver(&mut self, left: Node) -> Step<ExprId> {
-        let (receiver, receiver_ty) = self.lower_expression(left)?;
+    fn lower_generic_receiver(&mut self, node: Node) -> Step<(ExprId, Type)> {
+        let (receiver, receiver_ty) = self.lower_expression(node.expression(self.ast))?;
         if receiver_ty == Type::Error {
             return Err(Stop::Covered);
         }
-        Ok(receiver)
+        Ok((receiver, receiver_ty))
+    }
+
+    /// Refuses the element `node` of type `element` of a generic receiver
+    /// of the lowered type `receiver` where the tree reads it in no way
+    /// (`validate::element_indexing`): a union of a type parameter's value
+    /// and a class's instance (`T | Set<string>` of a `T extends { size:
+    /// number }`), and a class's instance at an element no type parameter's
+    /// (`T & Set<number>` by `"size" | "has"`), which the validator's
+    /// `indexed` reads by name only at a generic element. Refused, as an
+    /// element of a union whose values read elements in two ways.
+    fn refuse_unread_generic_receiver(
+        &mut self,
+        node: Node,
+        receiver: &Type,
+        element: &Type,
+    ) -> Step<()> {
+        if super::validate::element_indexing(receiver, element).is_none() {
+            return Err(self.refuse_union_element(node));
+        }
+        Ok(())
     }
 
     /// The write `node` (`o[k] = v`) of an element of a value of a type
@@ -789,9 +838,10 @@ impl<'l> Lowerer<'l, '_> {
     /// (TypeScript's write type, `O[K]`).
     pub(super) fn lower_written_generic_element(&mut self, node: Node) -> Step<Written> {
         let ast = self.ast;
-        let receiver = self.lower_generic_receiver(node.expression(ast))?;
+        let (receiver, receiver_ty) = self.lower_generic_receiver(node)?;
         let index = self.lower_property_key(node.argument_expression(ast))?;
         let elem_ty = self.written_type(node)?;
+        self.refuse_unread_generic_receiver(node, &receiver_ty, &elem_ty)?;
         Ok(Written::Index {
             receiver,
             index,
@@ -1809,12 +1859,16 @@ impl<'l> Lowerer<'l, '_> {
         // A class's method read as a value: JavaScript's unbound method,
         // refused as its read by name is (`read_by_groups`, D-433).
         if let Some((owner, method)) = members.iter().find_map(|member| {
-            member.groups.iter().find_map(|group| match group.reading {
-                Reading::Class(super::classes::ClassMember {
-                    owner,
-                    kind: super::classes::ClassMemberKind::Method(method, _),
-                    ..
-                }) => Some((owner, method)),
+            member.groups.iter().find_map(|group| match &group.reading {
+                // (A built-in's method only tested is its function that
+                // throws: `is_tested_builtin_method`.)
+                Reading::Class(
+                    class_member @ super::classes::ClassMember {
+                        owner,
+                        kind: super::classes::ClassMemberKind::Method(method, _),
+                        ..
+                    },
+                ) if !self.is_tested_builtin_method(node, class_member) => Some((*owner, *method)),
                 _ => None,
             })
         }) {
@@ -2378,6 +2432,7 @@ impl<'l> Lowerer<'l, '_> {
         self.leave();
         self.push_stmt(
             TypedStmtKind::AssignField {
+                private_name: None,
                 receiver,
                 name,
                 value: value?,
