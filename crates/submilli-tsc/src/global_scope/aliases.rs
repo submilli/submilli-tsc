@@ -208,6 +208,7 @@ pub(super) fn same(
                 check,
                 extends,
                 infers,
+                infer_constraints,
                 true_ty,
                 false_ty,
             },
@@ -215,6 +216,7 @@ pub(super) fn same(
                 check: carried_check,
                 extends: carried_extends,
                 infers: carried_infers,
+                infer_constraints: carried_constraints,
                 true_ty: carried_true,
                 false_ty: carried_false,
             },
@@ -223,6 +225,7 @@ pub(super) fn same(
                 && !infers
                     .iter()
                     .any(|name| bindings.contains_key(name.as_str()))
+                && same_constraints(infer_constraints, carried_constraints, &one)?
                 && one(check, carried_check)?
                 && one(extends, carried_extends)?
                 && one(true_ty, carried_true)?
@@ -240,7 +243,16 @@ pub(super) fn same(
             },
         ) => one(object, carried_object)? && one(index, carried_index)?,
         (Type::Tuple(tuple), Type::Tuple(carried)) => {
-            tuple.optional == carried.optional && all(&tuple.elements, &carried.elements)?
+            tuple.optional == carried.optional
+                && all(&tuple.elements, &carried.elements)?
+                // (A variadic element at the same position, INT-091.)
+                && match (&tuple.variadic, &carried.variadic) {
+                    (None, None) => true,
+                    (Some(variadic), Some(carried)) => {
+                        variadic.at == carried.at && one(&variadic.ty, &carried.ty)?
+                    }
+                    _ => false,
+                }
         }
         (
             Type::Refined { original, ty },
@@ -324,6 +336,29 @@ pub(super) fn same(
         (declared, carried) if is_leaf(declared) => declared == carried,
         _ => false,
     })
+}
+
+/// [`same`] of two conditional types' `infer` constraints, by position
+/// (`infer N extends C`, CD-031): each both absent or both the same type.
+fn same_constraints(
+    declared: &[Option<Type>],
+    carried: &[Option<Type>],
+    one: &dyn Fn(&Type, &Type) -> Result<bool, CompilerFailure>,
+) -> Result<bool, CompilerFailure> {
+    if declared.len() != carried.len() {
+        return Ok(false);
+    }
+    for pair in declared.iter().zip(carried) {
+        let same = match pair {
+            (None, None) => true,
+            (Some(declared), Some(carried)) => one(declared, carried)?,
+            _ => false,
+        };
+        if !same {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// [`same`] of two object fields.

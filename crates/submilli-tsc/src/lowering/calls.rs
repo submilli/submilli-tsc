@@ -36,7 +36,7 @@ use std::rc::Rc;
 
 use submilli_front_end::type_size::check;
 use submilli_front_end::typed_ast::{GenericArgument, Intrinsic, TypedArrayElement, TypedExprKind};
-use submilli_front_end::types::{EnumValue, LiteralF64};
+use submilli_front_end::types::{EnumValue, LiteralF64, TupleType};
 use submilli_front_end::{
     DefaultValue, ExprId, Ident, MangledName, Member, MemberKey, MethodSig, Param, Type, TypeKind,
     TypePredicate, TypeSymbol, ValueKind, ValueSymbol, mangle,
@@ -54,6 +54,7 @@ use super::structures::SignaturePredicate;
 use super::templates::Argument;
 use super::types::TypeLimit;
 use super::validate::MethodKey;
+use super::variadic_uses::TypeArgumentSite;
 use crate::prelude::{
     ElementFlags, Node, ObjectFlags, SignatureId, SymbolFlags, SyntaxKind, TupleElementInfo,
     TypeFlags, TypeId, is_entity_name_expression,
@@ -1052,7 +1053,7 @@ impl<'l> Lowerer<'l, '_> {
             let kind = match decided {
                 Some(decided) => TypedExprKind::GenericCall {
                     mangled: mangled.clone(),
-                    type_args: self.decided_type_arguments(node, decided)?,
+                    type_args: self.decided_type_arguments(node, Some(signature), decided)?,
                     args: args
                         .into_iter()
                         .zip(facts.erased.iter().copied())
@@ -1162,7 +1163,7 @@ impl<'l> Lowerer<'l, '_> {
         let type_args = match (callee.generics.len(), &callee.type_arguments) {
             (0, _) => Vec::new(),
             (_, WrittenTypeArguments::Decided(decided)) => {
-                self.decided_type_arguments(node, decided)?
+                self.decided_type_arguments(node, signature, decided)?
             }
             (count, _) => self.call_type_arguments(node, signature, count)?,
         };
@@ -1263,6 +1264,14 @@ impl<'l> Lowerer<'l, '_> {
         let Some(type_arguments) = type_arguments else {
             return Err(self.refuse_kind(node));
         };
+        if let Some(resolved) = signature {
+            self.refuse_rest_element_arguments(
+                node,
+                resolved,
+                &type_arguments,
+                TypeArgumentSite::Call,
+            )?;
+        }
         let span = self.span(node)?;
         let mut type_args = Vec::with_capacity(count);
         for type_argument in type_arguments.iter() {
@@ -1311,7 +1320,15 @@ impl<'l> Lowerer<'l, '_> {
     /// The type arguments `decided` (the checker's) of the call `node`,
     /// lowered each in its turn with its runtime test, as
     /// [`Self::call_type_arguments`] lowers the ones the check resolved.
-    fn decided_type_arguments(&mut self, node: Node, decided: &[TypeId]) -> Step<Vec<Type>> {
+    fn decided_type_arguments(
+        &mut self,
+        node: Node,
+        signature: Option<SignatureId>,
+        decided: &[TypeId],
+    ) -> Step<Vec<Type>> {
+        if let Some(signature) = signature {
+            self.refuse_rest_element_arguments(node, signature, decided, TypeArgumentSite::Call)?;
+        }
         let span = self.span(node)?;
         let mut type_args = Vec::with_capacity(decided.len());
         for type_argument in decided {
@@ -1374,11 +1391,29 @@ impl<'l> Lowerer<'l, '_> {
             generics,
             params,
             ret,
+            overloads,
             ..
         } = &value.kind
         else {
             // A defence: the callers pass a function.
             return Err(self.refuse_kind(node));
+        };
+        // Of an overloaded function (`human.ask`), the signature the call
+        // resolved to, as upstream's `infer_overloaded_function_call` binds
+        // the winning candidate (INT-091).
+        let (generics, params, ret) = if overloads.is_empty() {
+            (generics, params, ret)
+        } else {
+            match self.called_overload(node) {
+                Some(0) => (generics, params, ret),
+                Some(index) => match overloads.get(index.saturating_sub(1)) {
+                    Some(overload) => (&overload.generics, &overload.params, &overload.ret),
+                    None => return Err(self.refuse_kind(node)),
+                },
+                // A defence: the checker resolves a call of no error to
+                // one of the declarations the global scope writes.
+                None => return Err(self.refuse_kind(node)),
+            }
         };
         let facts = self.parameter_facts(params);
         let callee = Callable {
@@ -1390,6 +1425,27 @@ impl<'l> Lowerer<'l, '_> {
             rest_slots: RestSlots::Resolved,
         };
         self.function_call(node, &callee, &facts)
+    }
+
+    /// The position of the declaration among a package function's (its
+    /// own signature, then its overloads, in the order the global scope
+    /// writes them, `ValueKind::function_signatures`) that the call `node`
+    /// resolved to (the declaration an instance of a generic one is of).
+    fn called_overload(&mut self, node: Node) -> Option<usize> {
+        let signature = self.resolved_signature(node)?;
+        let target = self.checker.sig(signature).target;
+        let declared = if target.is_nil() { signature } else { target };
+        let declaration = self.checker.sig(declared).declaration;
+        if declaration.is_nil() || declaration.kind(self.ast) != SyntaxKind::FunctionDeclaration {
+            return None;
+        }
+        let symbol = self.checker.get_symbol_of_declaration(declaration);
+        self.checker
+            .sym(symbol)
+            .declarations
+            .iter()
+            .filter(|declared| declared.kind(self.ast) == SyntaxKind::FunctionDeclaration)
+            .position(|declared| *declared == declaration)
     }
 
     /// A call of the method `method` on the value `receiver`: `MethodCall`
@@ -2216,6 +2272,21 @@ impl<'l> Lowerer<'l, '_> {
         bound
     }
 
+    /// Whether a written argument of the call `node` is a spread of a
+    /// value the checker types as a variadic tuple (`[string, ...A]`).
+    fn spreads_a_variadic_tuple(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        self.call_arguments(node).into_iter().any(|argument| {
+            argument.written().is_some_and(|written| {
+                written.kind(ast) == SyntaxKind::SpreadElement && {
+                    self.checker.begin_query();
+                    let spread = self.checker.get_type_of_expression(written.expression(ast));
+                    self.checker.is_generic_tuple_type(spread)
+                }
+            })
+        })
+    }
+
     /// [`Self::bind_arguments`] of a call whose rest parameter, if it has
     /// one, takes the arguments past the fixed ones as `packing` says;
     /// `held` the temporaries of its written arguments, where they are
@@ -2246,6 +2317,15 @@ impl<'l> Lowerer<'l, '_> {
             // hides: PRF-002's.)
             if !self.leading_arguments_fit(node, callee.signature, fixed) {
                 let note = "TypeScript rejects these arguments, which the fixed parameters do not take, with the error a suppression directive hides here; Submilli's directives suppress nothing (row `suppression-directives`, PRF-002): pass arguments the parameters take".to_string();
+                return Err(self.refuse_with_note(node, &construct, note));
+            }
+            // A spread of a variadic tuple whose fixed elements fill the
+            // fixed parameters (`fn(...args)` of an `args: [string, ...A]`
+            // at `(s: string, ...rest: A)`), which TypeScript accepts: its
+            // split into the fixed arguments and the rest's slice waits for
+            // INT-126.
+            if self.spreads_a_variadic_tuple(node) {
+                let note = "a spread of a variadic tuple (`[string, ...A]`) into fixed parameters and a rest parameter of its variadic element's type is not lowered yet (owner INT-126): pass the fixed arguments and spread the rest (`fn(args[0], ...rest)`)".to_string();
                 return Err(self.refuse_with_note(node, &construct, note));
             }
             return Err(self.refuse(node, &construct));
@@ -2345,21 +2425,31 @@ impl<'l> Lowerer<'l, '_> {
             // rest parameter's union (I-250, D-479).
             Packing::Tuple(tuple) | Packing::Viewed { tuple, .. } => {
                 args.truncate(fixed);
-                let mut written = super::spreads::written_tuple(&tuple, rest.len());
-                // A generic function value among a viewed tuple's
-                // arguments, the checker's type of which is its generic
-                // type, is its instance where it flows (I-412, D-485): of
-                // the instance's type in the tuple.
-                if matches!(packing, Packing::Viewed { .. }) {
-                    for (slot, value) in written.elements.iter_mut().zip(&rest) {
-                        if super::literals::holds_generic_function(slot) {
-                            *slot = self.expression_type(*value)?;
+                let slots = super::spreads::written_slots(&tuple, rest.len());
+                let viewed = matches!(packing, Packing::Viewed { .. });
+                let mut elements = Vec::with_capacity(rest.len());
+                for (index, value) in rest.iter().enumerate() {
+                    // A generic function value among a viewed tuple's
+                    // arguments, the checker's type of which is its generic
+                    // type, is its instance where it flows (I-412, D-485):
+                    // of the instance's type in the tuple. An argument of
+                    // no declared position (past the tuple's, or of a
+                    // variadic element's, INT-091) is of its own type.
+                    let slot = match slots.get(index) {
+                        Some(Some(slot))
+                            if !(viewed && super::literals::holds_generic_function(slot)) =>
+                        {
+                            slot.clone()
                         }
-                    }
+                        _ => self.expression_type(*value)?,
+                    };
+                    elements.push(slot);
                 }
-                for extra in rest.iter().skip(tuple.elements.len()) {
-                    written.elements.push(self.expression_type(*extra)?);
-                }
+                let written = TupleType {
+                    elements,
+                    optional: 0,
+                    variadic: None,
+                };
                 let tuple = self.push_spliced(
                     node,
                     TypedExprKind::TupleLiteral {
@@ -3040,23 +3130,44 @@ impl<'l> Lowerer<'l, '_> {
             }
             _ => None,
         };
-        let slots = self.with_named_type_parameters(&type_parameters, generics, |lowerer| {
-            let mut slots = Vec::with_capacity(positions.unwrap_or(0));
-            for offset in 0..positions.unwrap_or(0) {
-                let Ok(position) = i32::try_from(index.saturating_add(offset)) else {
-                    return Ok(None);
-                };
-                lowerer.checker.begin_query();
-                let slot = lowerer.checker.get_type_at_position(declaration, position);
-                slots.push(lowerer.lower_type_at(slot, node)?);
-            }
-            Ok::<_, Stop>(Some(slots))
-        })?;
         let Some(positions) = positions else {
             return Ok(Some(Packing::ViewedArray { view: rest.clone() }));
         };
-        let Some(elements) = slots.filter(|slots| slots.len() == positions) else {
-            return Ok(None);
+        // Of a union with a variadic member (`["a", ...U] | ["b", number]`),
+        // whose positions the checker reads as deferred indexed accesses,
+        // each slot the union of the members' types at its position (the
+        // validator's `declared_slot_parts`, INT-091).
+        let elements: Vec<Type> = if super::validate::packing_slots(rest)
+            .iter()
+            .any(|slot| matches!(slot, Type::Tuple(tuple) if tuple.is_variadic()))
+        {
+            (0..positions)
+                .map(|position| {
+                    Type::union(
+                        super::validate::declared_slot_parts(rest, position)
+                            .0
+                            .into_iter()
+                            .collect(),
+                    )
+                })
+                .collect()
+        } else {
+            let slots = self.with_named_type_parameters(&type_parameters, generics, |lowerer| {
+                let mut slots = Vec::with_capacity(positions);
+                for offset in 0..positions {
+                    let Ok(position) = i32::try_from(index.saturating_add(offset)) else {
+                        return Ok(None);
+                    };
+                    lowerer.checker.begin_query();
+                    let slot = lowerer.checker.get_type_at_position(declaration, position);
+                    slots.push(lowerer.lower_type_at(slot, node)?);
+                }
+                Ok::<_, Stop>(Some(slots))
+            })?;
+            let Some(elements) = slots.filter(|slots| slots.len() == positions) else {
+                return Ok(None);
+            };
+            elements
         };
         // A slot of a generic function type, which a generic function
         // value among the arguments may be converted from (I-412): the
@@ -3068,6 +3179,7 @@ impl<'l> Lowerer<'l, '_> {
         }
         Ok(Some(Packing::Viewed {
             tuple: submilli_front_end::types::TupleType {
+                variadic: None,
                 elements,
                 optional: 0,
             },

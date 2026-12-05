@@ -252,9 +252,11 @@ fn a_shape_of_no_lowering_stays_refused_beside_an_error_in_a_part() {
         "function g(v: { new (): ReturnType<typeof f> }) {}",
         "function g(v: { (): void; (x: ReturnType<typeof f>): void }) {}",
         "type A = [number, ...ReturnType<typeof f>[]];\nfunction g(v: A) {}",
-        // A variadic element's (refused with its note).
-        "function g<T extends unknown[]>(v: [ReturnType<typeof f>, ...T]) {}",
-        "function g<T extends unknown[]>(v: [...T, ReturnType<typeof f>]) {}",
+        // A tuple of variadic elements the contract does not write
+        // (refused with CD-034's note; one variadic element lowers since
+        // INT-091).
+        "function g<T extends unknown[], U extends unknown[]>(v: [ReturnType<typeof f>, ...T, ...U]) {}",
+        "function g<T extends unknown[]>(v: [...T, ReturnType<typeof f>?]) {}",
         // A `this` parameter's (O-60).
         "function g(v: (this: number, y: ReturnType<typeof f>) => void) {}",
         // A cast's written type, of any part of its own (a `symbol`, a

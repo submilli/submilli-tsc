@@ -3256,6 +3256,30 @@ INT-030.
   { return (...args) => fn(...args); }` of a `wrap(add)(1, 2)`:
   JavaScript `3`, the back end `cast failure` (the instance of the
   function type is the tuple's rest, D-316). The same adapter fixes it.
+- Also (INT-091's behavior review, round 1, 2026-12-05): the variadic
+  forms. A closure of fixed parameters passed where a function of a rest
+  parameter of a variadic tuple is taken, `ap((s: string, n: number) =>
+  s.length + n, 4)` of an `ap<A extends unknown[]>(f: (...a: [string,
+  ...A]) => number, ...a: A)`: JavaScript `5`, the back end `cast
+  failure` (parity `864_fixed_closure_at_a_variadic_rest_type.ts`). And a
+  function of a rest parameter of an array's type held at a rest of a
+  tuple of fixed elements, `fixed(h)` of a `fixed(f: (...a: [string,
+  number, number]) => number)` and `ap(h, 1, 2)` (`A = [number,
+  number]`) of an `h = (s: string, ...xs: number[]) => xs.length * 10 +
+  s.length`: JavaScript `21`, the back end `3` (the packed tuple is
+  passed as the function's own arguments; the non-generic form at the
+  base too; parity `865_rest_function_at_a_tuple_rest_type.ts`). The same
+  adapter fixes them. (A variadic tuple instantiated at an array, whose
+  instance is a tuple of a rest element, is refused instead: row
+  `tuple-rest`, INT-091.)
+- Also (INT-091's behavior review, round 2, 2026-12-05): a function of
+  split parameters held in a generic body at a variadic rest type of the
+  same type parameter (`const h: (...a: [string, ...B]) => number = g` of
+  a `g: (s: string, ...xs: B) => number`): the tree holds `g` at the
+  packed type with no conversion, as at ledger `423`, and the run is
+  silently wrong (`40` for JavaScript's `23`). Parity
+  `867_split_function_at_a_variadic_rest_type_in_a_generic_body.ts`
+  (ledger, SUB-1828).
 - Upstream issue: SUB-1828 (Backlog), which names the adapter. Records:
   row `fixed-function-at-rest-type` (§12); parity scripts
   `tests/lowering/382_fixed_function_at_a_rest_type.ts`,
@@ -3484,6 +3508,10 @@ INT-030.
   number => a.length * 100 + (a[0] ?? 0); }`, `D.f()`: JavaScript `105`,
   the back end `TypeError: Member is not callable`; the tree holds the
   rest function at the base's type, as a `const` of that type does.
+- Fixed upstream at `465e9495` (INT-091's re-pin, D-689): SUB-2432
+  (submilli-runtime #473); parity
+  `857_rest_function_at_as_many_parameters.ts` runs `2|1|1|A` with no
+  ledger entry.
 
 ## I-229 — Upstream note: a closure of an object-typed parameter given an array fails reading its `length`
 
@@ -3912,6 +3940,10 @@ INT-030.
   `tests/lowering/<n>_optional_function_at_fewer_parameters.ts` with the
   first program (`// result: x`) and its ledger entry `<issue>	throws
   cast failure	(nothing)`.
+- Fixed upstream at `465e9495` (INT-091's re-pin, D-689): SUB-2436
+  (submilli-runtime #473); parity
+  `858_optional_function_at_fewer_parameters.ts` runs
+  `xundefined|yundefined`.
 
 ## I-252 — I-212's failed call under a suppression directive is an internal failure
 
@@ -4277,6 +4309,10 @@ INT-030.
   of a `push?:`; parity `627_builtin_push_as_field.ts`, in the ledger
   under SUB-2452: the same fix, a built-in method run on the receiver it
   is called with).
+- Fixed upstream at `465e9495` (INT-091's re-pin, D-689): SUB-2452
+  (submilli-runtime #473): the back end's part (a, b) runs as JavaScript,
+  `Array#push` too; parity 625 and 627 left the ledger. The lowering's
+  part was INT-054's (D-433). Kept as the record of both parts.
 
 ## I-272 — Upstream note: `Object.groupBy` orders its keys by name
 
@@ -4516,6 +4552,11 @@ INT-030.
   the same way. Parity script `535_pattern_iteration_of_a_union.ts` (its
   ledger entry, SUB-2456, `codegen`); a union of a `Set` and a `Map`
   runs.
+- Fixed upstream at `465e9495` (INT-091's re-pin, D-689): SUB-2456
+  (submilli-runtime #473): parity 535, 670 and 671 left the ledger; 670's
+  value is now of both parts (`[1, 2]` at `number[] & (number |
+  string)[]`), as `submilli` mode checks the cast (O-40). Kept as the
+  record of the dispatch the lowering writes.
 
 ## I-280 — Upstream note: `desugar` makes a loop deeper than the height its tree met
 
@@ -4625,6 +4666,9 @@ INT-030.
   program above, `// result: 2`) and its ledger entry (`load`, the message
   above) wait for the issue's id. The fuzz generator's `switch` labels
   leave `null` and `undefined` out until then.
+- Fixed upstream at `465e9495` (INT-091's re-pin, D-689): SUB-2459
+  (submilli-runtime #473); parity `859_switch_nullish_case_unboxed.ts`
+  runs `2|4`.
 
 ## I-286 — Upstream note: a `throw` of a value that is no `Error` traps or fails its module's load
 
@@ -5522,6 +5566,9 @@ INT-030.
   JavaScript does hide, is CD-028's, INT-071).
 - Upstream issue: SUB-2484 (filed 2026-11-25, the Submilli team's `interpreter` project). Records: row `private-field-visibility`
   (§12); the parity script waits for the issue's id (D-219).
+- Fixed upstream at `465e9495` (INT-091's re-pin, D-689): SUB-2484
+  (submilli-runtime #473); parity `855_private_field_visibility.ts` runs
+  `true|true|true|true`.
 
 ## I-322 — An interface whose base is a class renders without its base
 
@@ -5676,6 +5723,9 @@ INT-030.
   (§12); the parity script waits for the issue's id (D-219). The rest
   form may also be row `rest-and-overrides`' (O-35, PRF-004), which
   decides whether an override may replace parameters with a rest.
+- Fixed upstream at `465e9495` (INT-091's re-pin, D-689): SUB-2488
+  (`2deb070f`); parity `856_override_extra_parameters.ts` runs
+  `true|11|3|2`.
 
 ## I-330 — Upstream note: `super(…)` in a `for` loop's head stops the compile
 
@@ -6255,6 +6305,15 @@ INT-030.
   cannot write. INT-088 lowered the other program of the note
   (`Partial<U> & { t?: 1 }`, D-523) and proposed the form (CD-032).
 - Owner: INT-091, once the operator decides CD-032 (D-522; INT-088 before).
+- Lowered by INT-091 (D-690, CD-032 `Implemented` at `465e9495`): `[...U]`,
+  `[A, ...U]`, `[...U, B]` and `[A, ...U, B]` of a type parameter's
+  variadic element, its reads, writes, spreads, iteration and patterns,
+  and calls of a rest parameter of such a tuple (parity
+  `861_variadic_tuple_values.ts`, `862_variadic_tuple_rest_calls.ts`).
+  Left: two variadic elements or an optional element after one
+  (`[...T, ...U]`, `[...U, B?]`), which the contract's tuple cannot write
+  (CD-034, `Proposed`, owner INT-124), and a rest element (`[...number[],
+  B]`, row `tuple-rest`, owner PRF-001).
 
 ## I-397 — Upstream note: an absent optional field named after a member every object inherits reads `undefined`
 
@@ -9973,3 +10032,175 @@ said:
 - Owner: INT-071 (the run-time tests of a value's type): once a function
   or an interface value is tested, `reads_as_field` takes these fields
   and the getter checks them.
+
+## I-582 — A field of a host call's result returned in a `try` gives a module that does not load
+
+- Program (found by INT-091 while writing parity `860_*.ts`, 2026-12-04;
+  the base at `a9c910fb` has it): `import { ask } from "submilli:human";
+  function main(): string { try { return ask({ text: "q?", answer:
+  "text" }).answeredBy; } catch (e) { return "c"; } }`, and `….answer`
+  of the same call.
+- JavaScript: the harness's host reaches no person, so `ask` throws
+  `NoAnswerError` and `main` gives `"c"`.
+- Ours: the back end's module does not load (`type mismatch: expected
+  (ref $type), found (ref null $type)`). The call bound to a local first
+  (`const a = ask(…); return a.answer;`) runs, and so does a field of a
+  script function's result returned in a `try`.
+- Not decided whose (the tree of a field read of an extern call's result
+  in a `try`'s `return`, or the back end's codegen of it): the owner
+  decides and records it as D-190 says (an upstream note, a Linear
+  issue, a `runtime` row and a ledger entry where the tree is valid).
+- Owner: INT-123 (the next re-pin, which re-runs the parity crate and
+  the host packages' calls).
+
+## I-583 — An element of a union of a type parameter's value and a tuple fails internally
+
+- Program (found by INT-091's behavior review, round 1, 2026-12-05; the
+  base at `5b97fb42` has it): `function f<U extends string[]>(t: U |
+  [number, string]): string { return String(t[1]); }` with `f<["a",
+  "b"]>(["a", "b"])`, and the write `t[1] = "z"` of the same receiver.
+- TypeScript: accepted. JavaScript: `"b"` (the write, `"z"`).
+- Ours: an internal failure ("the typed AST is invalid: an element read
+  of a value no element is read of"): the read is written by index of the
+  union of the tuple and `U`, which the validator's `indexing` reads in
+  neither way (a type parameter's value is read by name, the tuple by
+  index). The union of two variadic tuples (`[number, ...U] | [string,
+  ...V]`) and an intersection of one with an object lower since INT-091's
+  fix (both generic through their tuples alone, read by index).
+- Owner: INT-071 (the family of I-187: a view of such a union's type
+  parameter as its bound, which reads by index, the validator admits, or
+  the run-time test of a value's interface that tells the members apart);
+  until then the read should be refused, not fail.
+
+## I-584 — A call that leaves out a rest tuple's leading `void` elements is refused
+
+- Program (found by INT-091's behavior review, round 1, 2026-12-05; the
+  base has the fixed form): `function f<U extends unknown[]>(...args:
+  [void, ...U]): number { return args.length; }` called `f()`, and `g()`
+  of a `g(...args: [void, number?])`.
+- TypeScript: accepted (`getMinArgumentCount` without
+  `VOID_IS_NON_OPTIONAL` counts a parameter that accepts `void` at the
+  end of the required ones as optional). JavaScript: `0`.
+- Ours: STC0025 "a `CallExpression`" (the arity check, `spreads`'
+  `rest_arity`, counts the tuple's required elements, `void` among them,
+  as the contract's tuple does).
+- Owner: INT-098 (the audit of the full lowering's refusals): the call
+  packs only the written arguments (JavaScript's `args` is `[]`, not
+  `[undefined]`), so the rest's tuple is read with its leading `void`
+  elements optional, as TypeScript's arity reads them (`[void?, ...U]`,
+  which the contract's tuple writes: an optional prefix before its
+  variadic element); a decision of its own, recorded where it is built.
+
+## I-585 — A caller's package declaration with a constrained `infer` publishes nothing
+
+- Program (found by INT-091's behavior review, round 2, 2026-12-05): a
+  caller's `PackageDeclaration` whose alias holds a `Conditional` with an
+  `infer_constraints` entry (`type First<T> = T extends (infer N extends
+  string)[] ? N : never`), imported by a script.
+- TypeScript: the declaration means `infer N extends string`; the script
+  compiles.
+- Ours: the renderer's `CompilerFailure::Internal` "render: a constrained
+  `infer` name (INT-079)" (test
+  `a_constrained_infer_name_of_a_package_is_an_internal_failure_until_int_079`,
+  `crates/submilli-tsc/tests/global_scope.rs`): nothing is published, the
+  constraint is never dropped silently.
+- Owner: INT-079, whose acceptance renders `infer N extends C` in a
+  package's declaration (CD-031); it replaces the failure with the
+  rendering.
+
+## I-586 — A method's, a call signature's or a constructor's variadic rest at an array is refused
+
+- Program (found by INT-091's behavior review, round 2, 2026-12-05):
+  `class C { m<A extends unknown[]>(...a: [string, ...A]): number {
+  return a.length; } }` called `new C().m("b", ...xs)` of an `xs:
+  number[]`, or `new C().m<number[]>("a", 1)`; the same of an
+  interface's method, of an interface's call signature `<A extends
+  unknown[]>(...a: [string, ...A]): number`, and of a generic class's
+  `constructor(...a: [string, ...U])` at `new K("a", ...xs)`.
+- TypeScript: accepted. JavaScript: `3` (`42`, `3` for the others).
+- Ours: STC0025 "the type `[string, ...number[]]`" with row
+  `tuple-rest`'s note: these calls bind their arguments at the resolved
+  signature (`bind_arguments` with no held arguments, `rest_packing` of
+  the instance's rest, which is a tuple of a rest element), where a call
+  of a function (or a static method) packs them as its own rest does
+  (D-693's call rule: `f<number[]>("a", 1, 2)` runs).
+- Owner: INT-126 (pack such a call's arguments by the declaration's
+  variadic tuple, as a function's call does).
+
+## I-587 — A spread of a variadic tuple into fixed parameters and a rest is refused
+
+- Program (found by INT-091's behavior review, round 2, 2026-12-05):
+  `function apply<A extends unknown[]>(fn: (s: string, ...rest: A) =>
+  number, ...args: [string, ...A]): number { return fn(...args); }`.
+- TypeScript: accepted (the tuple's fixed element fills `s`, its
+  variadic element `rest`). JavaScript: `fn` gets the arguments one by
+  one.
+- Ours: STC0025 "a call that packs its arguments into `A`" (the defence
+  of `bind_packing` for a rest parameter of a type parameter's type),
+  with a note naming INT-126 since round 2.
+- Owner: INT-126 (the split of the spread tuple: its fixed elements as
+  the fixed arguments, the rest its `slice`).
+
+## I-588 — An operator over an operand the checker's error made `any` is refused beside the error
+
+- Program (found by INT-091's rust review, round 3, 2026-12-05; the base
+  has it): `function f(b: number | boolean): number { const n = 1; return
+  1 + b + n + n; }`.
+- TypeScript: TS2365 at `1 + b` ("Operator '+' cannot be applied to
+  types 'number' and 'number | boolean'").
+- Ours: TS2365, and the lowering's own STC0025 "the operator `+` on
+  `any` and `1`" at the outer `+`, which the error's cover should take
+  (INT-026: a program with errors has the checker's diagnostics alone
+  where they cause the refusal).
+- Owner: INT-098 (the audit of the full lowering's refusals: an error
+  root's cover over the operators it makes `any`).
+
+
+## I-589 — A parameter passed inside a nested instance of a variadic alias is refused at a tuple of fixed elements
+
+- Program (found by INT-091's rust review, round 4, 2026-12-05): `type
+  W<U extends unknown[]> = [0, ...U]; function f<U extends unknown[]>(t:
+  W<W<U>>): number { return t.length; }` called `f<[]>([0, 0])`.
+- TypeScript: accepted. JavaScript: `2`.
+- Ours: STC0025 "the type argument `[]` for `U`" with row `tuple-rest`'s
+  part note: the outer `W` is passed `W<U>`, a reference that names `U`
+  as a part, so `U`'s use counts whatever its argument (D-698, fail-safe).
+  A tuple that spreads the parameter whole (`T1<[boolean, ...A]>`) passes
+  it by shape since round 4; an instance of a declaration that does so is
+  not read that way yet.
+- Owner: INT-126 (read a pass of a declaration's instance by the
+  parameter's shape where that declaration spreads its own parameter
+  whole).
+
+## I-590 — A class instance at a tuple that spreads a type parameter is refused by the generic-value rule
+
+- Program (found by INT-091's rust review, round 5, 2026-12-05): `class
+  Box<U extends unknown[]> { m(...a: [string, ...U]): number { return
+  a.length; } } function g<V extends unknown[]>(b: Box<[number, ...V]>):
+  number { return 1; }` called `g<[boolean]>(new Box<[number,
+  boolean]>())`.
+- TypeScript: accepted. JavaScript: `1`.
+- Ours: STC0036 at the argument: "the generic function type `<U>(callback:
+  (arg0: unknown, arg1: number, arg2: unknown[]) => U[]) => U[]` is used
+  as the generic function type `<U>(callback: (arg0: number | boolean,
+  …) => U[]) => U[]`, whose type parameters differ by position" (the
+  tuple's `flatMap`, compared through the class's instance). The same
+  flow lowers where `Box` holds the parameter as a field, or for a bare
+  tuple.
+- Owner: INT-126 (the variadic tuple's members compared through a class
+  instance by the generic-value rule, `generic_conversions.rs`).
+
+## I-591 — A spread of a union of tuples into a type parameter's rest fails internally
+
+- Program (found by INT-091's rust review, round 5, 2026-12-05; the base
+  has it): `function ap<A extends unknown[]>(...a: A): number { return
+  a.length; } type U = [0] | [1]; function main(): string { const x = [0]
+  as U; return String(ap<U>(...x)); }`, and the inferred `ap(...x)`.
+- TypeScript: accepted. JavaScript: `1`.
+- Ours: "internal compiler failure during Infer: lowering: the typed AST
+  is invalid: a generic call's rest argument is no packed array" (the
+  validator rejects the tree; nothing is published). Since INT-091 a call
+  that also passes a `(...a: [string, ...A]) => number` callback reaches
+  it too (the base refused that program for its variadic type).
+- Owner: INT-126 (a spread into a rest of a type parameter's type: pack a
+  union of tuples' spread as the rest's array, or refuse it).

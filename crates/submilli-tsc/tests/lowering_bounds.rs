@@ -526,6 +526,7 @@ fn the_error_of_an_unsupplied_type_quotes_its_names_shortened() {
             mangled_name: kit_name("level"),
             declaration_span: Span::at(FILE),
             kind: ValueKind::Function {
+                overloads: Vec::new(),
                 generics: GenericParameters::default(),
                 params: Vec::new(),
                 ret: Type::NumberEnum {
@@ -548,6 +549,7 @@ fn the_error_of_an_unsupplied_type_quotes_its_names_shortened() {
             mangled_name: kit_name("other"),
             declaration_span: Span::at(FILE),
             kind: ValueKind::Function {
+                overloads: Vec::new(),
                 generics: GenericParameters::default(),
                 params: Vec::new(),
                 ret: Type::NumberEnum {
@@ -869,6 +871,7 @@ fn a_result_a_declaration_refines_is_one_of_the_scope() {
             mangled_name: kit_name("make"),
             declaration_span: Span::at(FileId(0)),
             kind: ValueKind::Function {
+                overloads: Vec::new(),
                 generics: GenericParameters::default(),
                 params: Vec::new(),
                 ret: refined_to(absent()),

@@ -530,6 +530,7 @@ fn function_value(name: &str, params: Vec<Param>) -> (String, ValueSymbol) {
             mangled_name: mangled(name),
             declaration_span: Span::at(FileId(0)),
             kind: ValueKind::Function {
+                overloads: Vec::new(),
                 generics: GenericParameters::default(),
                 params,
                 ret: Type::Number,
@@ -549,6 +550,7 @@ fn rest_functions() -> [(String, ValueSymbol); 2] {
     let mut tupled = Param::new(
         "args",
         Type::Tuple(submilli_front_end::types::TupleType {
+            variadic: None,
             elements: vec![
                 Type::Number,
                 Type::union(vec![Type::String, Type::Undefined]),
@@ -637,6 +639,7 @@ fn defaults() -> PackageDeclaration {
             mangled_name: mangled("generic"),
             declaration_span: Span::at(FileId(0)),
             kind: ValueKind::Function {
+                overloads: Vec::new(),
                 generics: GenericParameters::unconstrained(vec!["T".to_string()]),
                 params: vec![Param::with_default(
                     "xs",

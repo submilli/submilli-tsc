@@ -148,6 +148,7 @@ fn value(package: &str, key: &str, name: &str, kind: ValueKind) -> (String, Valu
 
 fn function_of(ret: Type) -> ValueKind {
     ValueKind::Function {
+        overloads: Vec::new(),
         generics: GenericParameters::default(),
         params: Vec::new(),
         ret,

@@ -49,6 +49,7 @@ use submilli_front_end::{ExprId, GenericParameters, Type};
 use super::held_generics::{HeldGenerics, held_generics};
 use super::script::{Lowerer, Step, Stop};
 use super::types::{Lowered, Outside, Walk};
+use super::variadic_uses::TypeArgumentSite;
 use crate::generic_conversions::{FlowPlace, RootConversion, Walked};
 use crate::prelude::{Node, SignatureId, SignatureKind, TypeData, TypeFlags, TypeId};
 use crate::sources::text_of;
@@ -1080,6 +1081,14 @@ impl Lowerer<'_, '_> {
         {
             return Err(self.refuse_kind(node));
         }
+        if let Some(source) = self.sole_call_signature(node) {
+            self.refuse_rest_element_arguments(
+                node,
+                source,
+                type_arguments,
+                TypeArgumentSite::Instance,
+            )?;
+        }
         let span = self.span(node)?;
         let mut type_args = Vec::with_capacity(type_arguments.len());
         for argument in type_arguments {
@@ -1113,6 +1122,14 @@ impl Lowerer<'_, '_> {
         let target = self.lower_type_at(instance, node)?;
         if !matches!(target.peel(), Type::Function { generics, .. } if generics.is_empty()) {
             return Ok(Conversion::Refused(instance));
+        }
+        if let Some(source) = self.sole_call_signature(node) {
+            self.refuse_rest_element_arguments(
+                node,
+                source,
+                type_args,
+                TypeArgumentSite::Instance,
+            )?;
         }
         let span = self.span(node)?;
         let mut lowered_args = Vec::with_capacity(type_args.len());
@@ -1520,6 +1537,7 @@ impl Lowerer<'_, '_> {
         {
             return Ok(Conversion::Refused(member));
         }
+        self.refuse_rest_element_arguments(node, source, &arguments, TypeArgumentSite::Instance)?;
         let mut type_args = Vec::with_capacity(count);
         for argument in arguments.iter() {
             let lowered = self.lower_type_at(*argument, node)?;

@@ -147,6 +147,7 @@ fn calc(default: bool) -> PackageDeclaration {
     add(
         "g",
         ValueKind::Function {
+            overloads: Vec::new(),
             generics: GenericParameters::default(),
             params: Vec::new(),
             ret: Type::Number,

@@ -772,8 +772,9 @@ function f(x: F<{ m(): S; m(x: number): symbol }, "m">): void {}"#,
         r#"type P = { k: S; j: symbol };
 function f(x: P["k"]): void {}"#,
     );
-    // An `infer` of a rest takes the rest.
-    refused_as_once_fixed(
+    // An `infer` of a rest takes the rest (a variadic tuple, lowered
+    // since INT-091: the fixed program refuses nothing).
+    rooted_at_alias(
         "type F<T> = T extends [infer A, ...infer B] ? A : never;\nfunction f(x: F<[S, symbol]>): void {}",
     );
 }
@@ -946,9 +947,9 @@ function f(x: F<{ a: S; b: symbol }>): void {}"#,
 function f(x: F<"a">): void {}"#,
         &[r#"F<"a">"#],
     );
-    refused_beyond_the_fixed(
+    refused_beside_the_alias(
         "type F<T> = T extends [infer A, ...infer B] ? A : never;\nfunction f(x: F<[S, symbol, number]>): void {}",
-        &["F<[S, symbol, number]>"],
+        "F<[S, symbol, number]>",
     );
     // Where no answer is kept: a composite past the told depth, a literal
     // of methods, a tuple of an optional element.

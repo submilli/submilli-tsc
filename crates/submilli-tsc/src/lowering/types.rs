@@ -81,9 +81,30 @@ pub(super) enum Outside {
     /// (`TemplateStringsArray`), which the contract has no type for
     /// (CD-016, `templates`).
     TemplateStrings,
-    /// It is or holds a tuple of a variadic element (`[...U]`), which the
-    /// contract's tuple has no form for (CD-032, `Proposed`; INT-091).
+    /// It is or holds a tuple of two variadic elements or of an optional
+    /// element after one (`[...T, ...U]`, `[...U, number?]`), which the
+    /// contract's tuple (one variadic element and required ones after it,
+    /// CD-032) has no form for (CD-034, `Proposed`; INT-124).
     VariadicTuple,
+    /// It is or holds a tuple of a rest element (`[...number[], boolean]`),
+    /// which row `tuple-rest` puts behind a Cargo feature, off (O-65,
+    /// PRF-001).
+    RestTuple,
+    /// It is an instance of a generic interface, class or alias that binds
+    /// a type parameter its declaration writes as a variadic element
+    /// beside fixed ones to a type argument that makes that element a rest
+    /// element (`Box<number[]>` of a `[string, ...A]`), row `tuple-rest`'s
+    /// as the tuple would be (D-693).
+    RestElementInstance,
+    /// It is or holds an object type of several call signatures and
+    /// nothing else (an overloaded function's value, a type literal of
+    /// repeated call signatures), which row `overloads` puts behind a
+    /// Cargo feature, off (O-48, PRF-001).
+    Overloads,
+    /// It is or holds a conditional type of an `infer N extends C`, whose
+    /// constraint the contract's `Conditional` holds since `041ff024`
+    /// (`infer_constraints`, CD-031), which INT-079 writes.
+    ConstrainedInfer,
 }
 
 /// Why the lowering of a type stopped.
@@ -562,6 +583,12 @@ impl Lowerer<'_, '_> {
         // (INT-026). Asked before the alias: an unresolved alias is one.
         if self.covering().has_errors() && self.checker.is_error_type(t) {
             return Ok(Type::Error);
+        }
+        // An instance of a generic declaration whose type parameter is a
+        // variadic element beside fixed ones, at an argument that makes a
+        // rest element of it: row `tuple-rest`'s (`variadic_uses`).
+        if self.instantiates_rest_element(t) {
+            return Err(Outside::RestElementInstance.into());
         }
         let alias = self.checker.ty(t).alias.clone();
         match alias {

@@ -204,9 +204,9 @@ fn super_to_string_through_a_base_of_the_global_scope_is_its_prototype_s() {
     let calls: Vec<(MangledName, String, usize, Type)> = exprs(&typed_ast)
         .into_iter()
         .filter_map(|e| match &e.kind {
-            TypedExprKind::SuperMethodCall { owner, name, args } => {
-                Some((owner.clone(), name.name.clone(), args.len(), e.ty.clone()))
-            }
+            TypedExprKind::SuperMethodCall {
+                owner, name, args, ..
+            } => Some((owner.clone(), name.name.clone(), args.len(), e.ty.clone())),
             _ => None,
         })
         .collect();

@@ -30,7 +30,9 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_limits::{MAX_TYPE_DEPTH, MAX_TYPE_NODES};
-use submilli_front_end::type_size::{TypeTooLarge, for_each_child, map_children, measure};
+use submilli_front_end::type_size::{
+    TypeLimits, TypeTooLarge, for_each_child, map_children, measure, normalize_tuple,
+};
 use submilli_front_end::typed_ast::{InterfaceCarrier, InterfaceNarrowingTest};
 use submilli_front_end::{
     Dispatch, GenericParameters, IndexSignature, MangledName, MethodSig, ObjectField, Param, Type,
@@ -1544,6 +1546,7 @@ impl Lowerer<'_, '_> {
             nodes: 0,
             shadowed: Vec::new(),
             captured,
+            normalizing: TypeLimits::default(),
         };
         let result = rebuild.substitute(ty, 1)?;
         // A defence: the rebuild counts what it writes, and a union's
@@ -1561,6 +1564,12 @@ struct Rebuild<'b> {
     /// The type parameters of the generic function types around the
     /// place, which no binding replaces there.
     shadowed: Vec<String>,
+    /// The work the normalization of the variadic tuples the rebuild
+    /// writes draws on (upstream's `substitute_type_vars` normalizes each,
+    /// INT-091), a phase's allowance as a backstop: each normalization
+    /// builds no more than the type's limit, and what it builds counts
+    /// against the rebuild's.
+    normalizing: TypeLimits,
     /// The type variables the bindings' values name free: a generic
     /// function type's own type parameter of such a name is renamed before
     /// its body is rebuilt (upstream's `substitute_type_vars` with
@@ -1607,7 +1616,36 @@ impl Rebuild<'_> {
             self.nodes = self.nodes.saturating_add(extent.nodes);
             return Ok((*argument).clone());
         }
-        map_children(ty, |child| self.substitute(child, depth.saturating_add(1)))
+        let rebuilt = map_children(ty, |child| self.substitute(child, depth.saturating_add(1)))?;
+        // A variadic tuple whose variadic element the bindings make a
+        // tuple or an array (`[string, ...U]` of `U = [number]`) is the
+        // tuple TypeScript's `createNormalizedTupleType` makes of it
+        // (`[string, number]`), as upstream's substitution writes it.
+        match rebuilt {
+            Type::Tuple(tuple) if tuple.is_variadic() => {
+                // The bindings it splices were counted where substituted:
+                // what counts against the rebuild's limit is what the
+                // normalization adds (a prefix and a suffix per member of a
+                // union it distributes over), so each next normalization
+                // starts within it; the walks that measure it draw on the
+                // normalizations' work allowance.
+                let rebuilt = Type::Tuple(tuple);
+                let before = measure(&rebuilt, MAX_TYPE_NODES, MAX_TYPE_DEPTH)?;
+                let mut budget = self.normalizing.budget();
+                budget.charge_work(before.nodes)?;
+                let normalized = normalize_tuple(rebuilt, &mut budget)?;
+                let after = measure(&normalized, MAX_TYPE_NODES, MAX_TYPE_DEPTH)?;
+                budget.charge_work(after.nodes)?;
+                self.nodes = self
+                    .nodes
+                    .saturating_add(after.nodes.saturating_sub(before.nodes));
+                if self.nodes > MAX_TYPE_NODES {
+                    return Err(TypeTooLarge::Nodes.into());
+                }
+                Ok(normalized)
+            }
+            rebuilt => Ok(rebuilt),
+        }
     }
 
     /// The rebuild of the generic function type `ty`, whose own type

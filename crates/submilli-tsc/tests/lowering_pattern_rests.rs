@@ -402,7 +402,7 @@ fn an_iterations_steps_in_each_place_a_pattern_declares() {
         "the bound's view"
     );
     // (The union's iterator is the prelude's `Iterable#iterator`: parity
-    // `535_*.ts`, SUB-2456.)
+    // `535_*.ts`, which runs since `465e9495`, SUB-2456.)
     assert!(
         body_of(&typed_ast, "u").contains("Iterator<number | [number, number]> = #pattern_"),
         "{}",

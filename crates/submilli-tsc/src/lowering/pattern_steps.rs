@@ -91,7 +91,7 @@ impl<'l> Lowerer<'l, '_> {
         // The receiver's own interface, or else the prelude's `Iterable`,
         // as upstream's `for…of` picks it (`desugar`'s `iterator`: a union,
         // an intersection the lowering writes as an object type; the back
-        // end dispatches it for no such receiver yet, SUB-2456, I-279).
+        // end dispatches it since `465e9495`, SUB-2456, I-279).
         // (A bound read by index, an array's or a tuple's, iterates by its
         // `values()`, the array's `[Symbol.iterator]`, as a `for…of` over
         // it reads it by index.)

@@ -662,10 +662,6 @@ fn a_function_type_with_more_than_one_call_signature_is_refused() {
             "{ (): void; [k: string]: number; }",
         ),
         ("(): void; new (): object", "{ (): void; new (): object; }"),
-        (
-            "(): void; (x: number): void",
-            "{ (): void; (x: number): void; }",
-        ),
     ] {
         let annotation = format!("{{ {members} }}");
         let source = format!("function f(g: {annotation}): number {{\n  return 1;\n}}\n");
@@ -679,6 +675,18 @@ fn a_function_type_with_more_than_one_call_signature_is_refused() {
             "{members}"
         );
     }
+    // Two call signatures alone: row `overloads`'s (O-48, PRF-001).
+    let source = "function f(g: { (): void; (x: number): void }): number {\n  return 1;\n}\n";
+    let found = refused(source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        found[0].message,
+        "this compiler cannot lower the type `{ (): void; (x: number): void; }` to the runtime's typed AST yet"
+    );
+    assert!(
+        found[0].notes[0].1.contains("row `overloads`"),
+        "{found:#?}"
+    );
 }
 
 #[test]

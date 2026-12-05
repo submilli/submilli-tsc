@@ -664,3 +664,23 @@ fn outer_binding_reads_of_many_uses_lower_in_bounded_time() {
     assert!(has_guard(&typed_ast, &format!("D{}", classes - 1)));
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
+
+#[test]
+fn a_variadic_tuple_field_names_its_type_parameter_as_a_fixed_one_does() {
+    // Its variadic element is a type parameter's (upstream's
+    // `type_mentions_erased_parameter` walks `all_types`): checked as the
+    // tuple of a fixed element of it is (INT-091's behavior review, round
+    // 2).
+    let check = |narrow: &str| {
+        let source = format!(
+            "class B<T extends unknown[]> {{\n  v: {narrow} | null;\n  constructor(v: {narrow} | null) {{\n    this.v = v;\n  }}\n}}\nclass N<T extends unknown[]> extends B<T> {{\n  v: {narrow};\n  constructor(v: {narrow}) {{\n    super(v);\n    this.v = v;\n  }}\n}}\nfunction main(): number {{\n  return 1;\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        check_of(&typed_ast, "N", "v").unwrap().clone()
+    };
+    let fixed = check("[string, T]");
+    let variadic = check("[string, ...T]");
+    assert_eq!(variadic.test, fixed.test);
+    assert_eq!(variadic.minimal_test_target, None);
+    assert_eq!(fixed.minimal_test_target, None);
+}

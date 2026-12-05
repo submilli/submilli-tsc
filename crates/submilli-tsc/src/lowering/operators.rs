@@ -96,10 +96,10 @@ impl Lowerer<'_, '_> {
             }
             _ => return Err(Outside::Unexpressed.into()),
         };
-        // An `infer N extends C` keeps its constraint nowhere in the
-        // contract's `Conditional` (its `infers` are names): no form, as
-        // dropping it changes the type (`infer U extends string` matches
-        // fewer types). Proposed as CD-031 (INT-072, D-457); owner INT-079.
+        // An `infer N extends C`: its constraint is the contract's
+        // `Conditional.infer_constraints` at the pin (CD-031, SUB-2508),
+        // which INT-079 writes; until then refused, as dropping it changes
+        // the type (`infer U extends string` matches fewer types).
         let ast = self.ast;
         let constrained = infers.iter().any(|parameter| {
             let symbol = self.checker.ty(*parameter).symbol;
@@ -115,7 +115,7 @@ impl Lowerer<'_, '_> {
                     })
         });
         if constrained {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::ConstrainedInfer.into());
         }
         let infers: Vec<String> = infers
             .iter()
@@ -130,6 +130,7 @@ impl Lowerer<'_, '_> {
         let true_ty = self.lower_type_within(true_ty, below, walk)?;
         let false_ty = self.lower_type_within(false_ty, below, walk)?;
         Ok(Type::Conditional {
+            infer_constraints: Vec::new(),
             check: Box::new(check),
             extends: Box::new(extends),
             infers,

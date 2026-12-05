@@ -96,10 +96,15 @@ const NAMED: &[(&str, &[&str])] = &[
         ],
     ),
     // (INT-119's `never` values: a `number[]` viewed as `never[]`, whose
-    // reads each operator and template takes as JavaScript does, D-665.)
+    // reads each operator and template takes as JavaScript does, D-665;
+    // INT-091's variadic tuple held as `unknown[]` and only read.)
     (
         "array-invariance",
-        &["121_generic_operators.ts", "817_never_values.ts"],
+        &[
+            "121_generic_operators.ts",
+            "817_never_values.ts",
+            "861_variadic_tuple_values.ts",
+        ],
     ),
     // (A `never` path or element of the false branch, the left operand of
     // an `||` that keeps both operands, D-665: they run as JavaScript.)
@@ -387,6 +392,7 @@ fn an_assertion_of_a_package_is_its_declarations_and_one_of_the_script_a_cause()
             mangled_name: up::mangle::package_symbol(CHECKS, "must"),
             declaration_span: up::Span::at(up::FileId(0)),
             kind: up::ValueKind::Function {
+                overloads: Vec::new(),
                 generics: up::GenericParameters::default(),
                 params: vec![up::Param::new("x", up::Type::Unknown)],
                 ret: up::Type::Void,
@@ -943,6 +949,7 @@ fn another_callee_of_the_global_scope_with_a_second_type_argument_is_no_flat() {
             mangled_name: up::mangle::package_symbol(KIT, "second"),
             declaration_span: up::Span::at(up::FileId(0)),
             kind: up::ValueKind::Function {
+                overloads: Vec::new(),
                 generics: two(),
                 params: params(),
                 ret: up::Type::Number,

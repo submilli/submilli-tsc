@@ -337,6 +337,7 @@ impl<'l> Lowerer<'l, '_> {
         })?;
         let copy = self.hold(at, empty, dictionary_of_unknown(), checked, into)?;
         let entry_ty = Type::Tuple(TupleType {
+            variadic: None,
             elements: vec![Type::String, Type::Unknown],
             optional: 0,
         });
@@ -530,6 +531,7 @@ impl<'l> Lowerer<'l, '_> {
         })?;
         self.externals.values.insert(object.mangled_name.clone());
         let entries_ty = Type::Array(Box::new(Type::Tuple(TupleType {
+            variadic: None,
             elements: vec![Type::String, Type::Unknown],
             optional: 0,
         })));

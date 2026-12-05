@@ -145,10 +145,24 @@ fn lower_declaration(
         }
         SyntaxKind::FunctionDeclaration => {
             let place = format!("{scope}{}", name_of(lowerer, statement));
-            let declared = match lowerer.rendered_value(statement).map(|value| &value.kind) {
-                Some(ValueKind::Function { params, ret, .. }) => Some((params.as_slice(), ret)),
-                _ => None,
-            };
+            // (Each declaration of a function is one of its signatures,
+            // in order: its own, then its overloads, INT-091.)
+            let symbol = lowerer.checker.get_symbol_of_declaration(statement);
+            let position = lowerer
+                .checker
+                .sym(symbol)
+                .declarations
+                .iter()
+                .filter(|declared| declared.kind(ast) == SyntaxKind::FunctionDeclaration)
+                .position(|declared| *declared == statement);
+            let signatures = lowerer
+                .rendered_value(statement)
+                .and_then(|value| value.kind.function_signatures());
+            let declared = signatures
+                .as_ref()
+                .zip(position)
+                .and_then(|(signatures, position)| signatures.get(position))
+                .map(|signature| (signature.params.as_slice(), &signature.ret));
             lower_signature(lowerer, sweep, &place, statement, declared);
         }
         SyntaxKind::InterfaceDeclaration | SyntaxKind::ClassDeclaration => {
@@ -361,14 +375,18 @@ const INTERNAL_ONLY: [&str; 10] = [
 
 /// The types whose lowering is not the type their declaration holds
 /// (compared without the labels of aliases, [`plain`]).
-const NOT_AS_DECLARED: [&str; 6] = [
-    // `Question` and `Answer`, aliases of unions of interfaces, and
+const NOT_AS_DECLARED: [&str; 8] = [
+    // `Question`, `Answer` and `AnswerValue`, aliases of unions of
+    // interfaces, and
     // `Completion<T>`, an alias of a union of interfaces, which the
     // declaration names by a reference to the alias (`AliasRef`) and the
     // lowering writes out under the alias's label: the union the alias
     // stands for.
+    "package.007.submilli-human.d.ts:submilli:human.Answers.answers: AnswerValue[] / AnswerValue[]",
     "package.007.submilli-human.d.ts:submilli:human.ask(0): Question / Question",
     "package.007.submilli-human.d.ts:submilli:human.ask(): Answer / Answer",
+    // (Of `ask`'s overload, `ask(questions: Question[])`, INT-091.)
+    "package.007.submilli-human.d.ts:submilli:human.ask(0): Question[] / Question[]",
     "package.008.submilli-llm.d.ts:submilli:llm.batch(): Completion<T>[] / Completion<T>[]",
     "package.008.submilli-llm.d.ts:submilli:llm.call(): Completion<T> / Completion<T>",
     "package.008.submilli-llm.d.ts:submilli:llm.text(): Completion<string> / Completion<string>",
@@ -381,7 +399,7 @@ fn every_type_of_the_runtimes_declarations_lowers() {
     // packages and the standard library hold (a value's, each parameter
     // and result of a function, of a method and of a call signature, each
     // property, each alias's body) lowers, with the declaration's own
-    // type parameters by their names; and but for the six listed it
+    // type parameters by their names; and but for the eight listed it
     // lowers to the type the declaration holds.
     let sweep = sweep(&[]);
     assert_eq!(sweep.unexpressed, INTERNAL_ONLY);

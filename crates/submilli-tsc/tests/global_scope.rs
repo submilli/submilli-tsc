@@ -443,6 +443,7 @@ fn function(package: &str, name: &str, params: Vec<Param>, ret: Type) -> ValueSy
         mangled_name: mangled(package, name),
         declaration_span: Span::at(FileId(0)),
         kind: ValueKind::Function {
+            overloads: Vec::new(),
             generics: GenericParameters::default(),
             params,
             ret,
@@ -4181,4 +4182,51 @@ fn a_new_of_a_packages_class_calls_its_constructor_and_of_a_generic_one_with_its
             "@acme/c#Box#constructor<string>(0)",
         ]
     );
+}
+
+#[test]
+fn a_constrained_infer_name_of_a_package_is_an_internal_failure_until_int_079() {
+    // The pin's `Conditional.infer_constraints` (CD-031): no declaration
+    // the renderer writes holds one until INT-079 renders `infer N extends
+    // C`; one is the renderer's internal failure, never a silent drop of
+    // the constraint.
+    let pkg = "@acme/inf";
+    let conditional = |infer_constraints: Vec<Option<Type>>| Type::Conditional {
+        check: Box::new(Type::TypeVar("T".to_string())),
+        extends: Box::new(Type::Array(Box::new(Type::TypeVar("N".to_string())))),
+        infers: vec!["N".to_string()],
+        infer_constraints,
+        true_ty: Box::new(Type::TypeVar("N".to_string())),
+        false_ty: Box::new(Type::Never),
+    };
+    for constraints in [Vec::new(), vec![Some(Type::String)]] {
+        let mut dep = package_of(
+            pkg,
+            vec![function(
+                pkg,
+                "get",
+                Vec::new(),
+                alias_ref(pkg, "First", vec![Type::Array(Box::new(Type::String))]),
+            )],
+        );
+        dep.types.insert(
+            "First".to_string(),
+            alias_symbol(pkg, "First", &["T"], conditional(constraints.clone())),
+        );
+        let found = infer_with(
+            "import { get } from \"@acme/inf\";\nconst n: string = get();\n",
+            vec![dep],
+            &[],
+        );
+        if constraints.is_empty() {
+            assert_eq!(found.unwrap(), Vec::new());
+        } else {
+            let failure = found.unwrap_err();
+            assert!(
+                format!("{:?}", failure.fatal)
+                    .contains("render: a constrained `infer` name (INT-079)"),
+                "{failure:?}"
+            );
+        }
+    }
 }

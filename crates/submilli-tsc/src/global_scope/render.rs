@@ -1036,20 +1036,41 @@ impl<'d> Renderer<'d> {
         ctx: &Context,
     ) -> Result<(), CompilerFailure> {
         self.within_budget(out.len())?;
-        out.push_str(scope.value_prefix());
         match &symbol.kind {
+            // Each signature (`ValueKind::function_signatures`: its own,
+            // then its overloads, as TypeScript's overloads, INT-091).
             ValueKind::Function {
                 generics,
                 params,
                 ret,
                 type_predicate,
+                overloads,
                 ..
             } => {
-                out.push_str("function ");
-                out.push_str(name);
-                self.function_signature(out, generics, params, ret, type_predicate.as_ref(), ctx)?;
+                let own = (generics, params, ret, type_predicate.as_ref());
+                let others = overloads.iter().map(|overload| {
+                    (
+                        &overload.generics,
+                        &overload.params,
+                        &overload.ret,
+                        overload.predicate.as_ref(),
+                    )
+                });
+                for (index, (generics, params, ret, predicate)) in
+                    std::iter::once(own).chain(others).enumerate()
+                {
+                    if index > 0 {
+                        out.push_str(";\n");
+                        self.within_budget(out.len())?;
+                    }
+                    out.push_str(scope.value_prefix());
+                    out.push_str("function ");
+                    out.push_str(name);
+                    self.function_signature(out, generics, params, ret, predicate, ctx)?;
+                }
             }
             ValueKind::Let { ty, .. } | ValueKind::Const { ty, .. } => {
+                out.push_str(scope.value_prefix());
                 out.push_str(if matches!(symbol.kind, ValueKind::Let { .. }) {
                     "let "
                 } else {
@@ -1759,9 +1780,19 @@ impl<'d> Renderer<'d> {
                 check,
                 extends,
                 infers,
+                infer_constraints,
                 true_ty,
                 false_ty,
             } => {
+                // `infer N extends C` is written by INT-079 (CD-031); until
+                // then no declaration this compiler renders holds one.
+                if !infer_constraints.is_empty() {
+                    return Err(CompilerFailure::Internal {
+                        stage: CompilerStage::Infer,
+                        span: None,
+                        message: "render: a constrained `infer` name (INT-079)".to_string(),
+                    });
+                }
                 // It binds looser than a union, an intersection or an array.
                 let wrap = position != Position::Top;
                 if wrap {
@@ -1858,12 +1889,31 @@ impl<'d> Renderer<'d> {
             }
             Type::Tuple(tuple) => {
                 out.push('[');
-                let required = tuple.required_len();
+                // (A variadic tuple's element, `[string, ...U, boolean]`, is
+                // written at its position, the elements before it optional
+                // from its required prefix's end, INT-091.)
+                let required = tuple.required_prefix_len();
+                let variadic = tuple
+                    .variadic
+                    .as_ref()
+                    .map(|variadic| (tuple.fixed_prefix_len(), variadic.ty.as_ref()));
+                let mut written = false;
                 for (index, element) in tuple.elements.iter().enumerate() {
-                    if index > 0 {
+                    if let Some((at, spread)) = variadic
+                        && at == index
+                    {
+                        if written {
+                            out.push_str(", ");
+                        }
+                        out.push_str("...");
+                        self.ty(out, spread, ctx, Position::Element, depth)?;
+                        written = true;
+                    }
+                    if written {
                         out.push_str(", ");
                     }
-                    let optional = index >= required;
+                    written = true;
+                    let optional = index >= required && variadic.is_none_or(|(at, _)| index < at);
                     self.ty(
                         out,
                         element,
@@ -1878,6 +1928,15 @@ impl<'d> Renderer<'d> {
                     if optional {
                         out.push('?');
                     }
+                }
+                if let Some((at, spread)) = variadic
+                    && at >= tuple.elements.len()
+                {
+                    if written {
+                        out.push_str(", ");
+                    }
+                    out.push_str("...");
+                    self.ty(out, spread, ctx, Position::Element, depth)?;
                 }
                 out.push(']');
             }
@@ -2160,9 +2219,27 @@ impl<'d> Renderer<'d> {
                 }
             }
             Type::Array(element) => {
-                self.eager_unless_deferred(std::slice::from_ref(element), ctx, out, depth)?;
+                self.eager_unless_deferred(std::iter::once(element.as_ref()), ctx, out, depth)?;
             }
-            Type::Tuple(tuple) => self.eager_unless_deferred(&tuple.elements, ctx, out, depth)?,
+            // A variadic tuple's element, written `...X` (INT-091): the
+            // pin's `mayResolveTypeAlias` of a rest element holds unless
+            // `X` is written as an array type (`...E[]`), whose element
+            // decides with the others.
+            Type::Tuple(tuple) => {
+                match tuple.variadic.as_ref().map(|variadic| variadic.ty.as_ref()) {
+                    None => self.eager_unless_deferred(&tuple.elements, ctx, out, depth)?,
+                    Some(Type::Array(element)) => self.eager_unless_deferred(
+                        tuple
+                            .elements
+                            .iter()
+                            .chain(std::iter::once(element.as_ref())),
+                        ctx,
+                        out,
+                        depth,
+                    )?,
+                    Some(_) => {}
+                }
+            }
             Type::Readonly(inner) => match self.readonly_target(inner) {
                 ReadonlyTarget::Array(collection) => self.eager(collection, ctx, out, depth)?,
                 ReadonlyTarget::View(_, args) | ReadonlyTarget::Unknown(_, args) => {
@@ -2224,14 +2301,15 @@ impl<'d> Renderer<'d> {
     }
 
     /// [`Self::eager`] of each of `types`, unless one may name an alias.
-    fn eager_unless_deferred(
+    fn eager_unless_deferred<'t>(
         &mut self,
-        types: &[Type],
+        types: impl IntoIterator<Item = &'t Type, IntoIter: Clone>,
         ctx: &Context,
         out: &mut Vec<AliasNode<'d>>,
         depth: usize,
     ) -> Result<(), CompilerFailure> {
-        for ty in types {
+        let types = types.into_iter();
+        for ty in types.clone() {
             if self.may_name_alias(ty, ctx, depth)? {
                 return Ok(());
             }

@@ -3111,15 +3111,51 @@ fn iterated_type(checker: &mut Checker<'_>, t: TypeId) -> Option<TypeId> {
 /// The value the expression `node`, of `own`, gives where it is spread
 /// (in parentheses or not) into an array literal or a call's arguments: an
 /// array of its iterated type where it is an iterable that is no array or
-/// tuple (`[...set]` gives the set's elements), else `own`.
+/// tuple (`[...set]` gives the set's elements); a tuple spread into an
+/// array literal whose type is an array, an array of its elements as the
+/// checker writes them there (`checkArrayLiteral`'s
+/// `getIndexedAccessTypeOrUndefined(t, numberType)`: `[number, ...V]`
+/// gives `[number, ...V][number]`, which the pin's relation does not
+/// relate to the literal's element type through its members, INT-091);
+/// else `own`.
 fn spread_value(checker: &mut Checker<'_>, ast: &Ast, node: Node, own: TypeId) -> TypeId {
-    if spread_parent(ast, node).kind(ast) != SyntaxKind::SpreadElement {
+    let spread = spread_parent(ast, node);
+    if spread.kind(ast) != SyntaxKind::SpreadElement {
         return own;
     }
-    match iterated_type(checker, own) {
-        Some(element) => checker.create_array_type(element),
-        None => own,
+    if let Some(element) = iterated_type(checker, own) {
+        return checker.create_array_type(element);
     }
+    let literal = spread.parent(ast);
+    if literal.kind(ast) != SyntaxKind::ArrayLiteralExpression || !checker.is_tuple_type(own) {
+        return own;
+    }
+    let Some(whole) = checker
+        .typed_facts()
+        .expression(literal)
+        .map(|facts| facts.ty)
+    else {
+        return own;
+    };
+    if checker.is_tuple_type(whole) {
+        // (A tuple or const context: the literal's tuple holds the
+        // spread's elements as they are.)
+        return own;
+    }
+    let number = checker.number_type;
+    let element = checker.get_indexed_access_type_or_undefined(
+        own,
+        number,
+        crate::prelude::AccessFlags::NONE,
+        Node::NIL,
+        None,
+    );
+    let element = if element.is_nil() {
+        checker.any_type
+    } else {
+        element
+    };
+    checker.create_array_type(element)
 }
 
 /// The parent of the expression `node` past the parentheses and the

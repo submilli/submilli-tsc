@@ -326,7 +326,7 @@ pub(super) fn names_type_parameter(ty: &Type) -> bool {
         match ty.peel() {
             Type::TypeVar(_) | Type::GenericParam { .. } => return true,
             Type::Array(element) => pending.push(element),
-            Type::Tuple(elements) => pending.extend(elements.iter()),
+            Type::Tuple(elements) => pending.extend(elements.all_types()),
             Type::Union(members) => pending.extend(members.iter()),
             Type::Object {
                 fields,

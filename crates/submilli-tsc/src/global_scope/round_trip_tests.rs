@@ -71,6 +71,19 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
         None
     }
 
+    /// The position of the function declaration `declaration` among its
+    /// symbol's.
+    fn function_declaration_position(&mut self, declaration: Node) -> usize {
+        let symbol = self.checker.get_symbol_of_declaration(declaration);
+        self.checker
+            .sym(symbol)
+            .declarations
+            .iter()
+            .filter(|declared| declared.kind(self.ast) == SyntaxKind::FunctionDeclaration)
+            .position(|declared| *declared == declaration)
+            .unwrap_or(usize::MAX)
+    }
+
     fn named(&mut self, symbol: SymbolId) -> Option<(MangledName, Package, String, bool, bool)> {
         let (_, _, entry) = self.entry_of_symbol(symbol)?;
         let Symbol::Type(type_symbol) = entry.symbol else {
@@ -392,7 +405,11 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
                             .intersects(crate::prelude::ElementFlags::OPTIONAL)
                     })
                     .count();
-                let lowered = Type::Tuple(TupleType { elements, optional });
+                let lowered = Type::Tuple(TupleType {
+                    variadic: None,
+                    elements,
+                    optional,
+                });
                 return if tuple.readonly {
                     Type::Readonly(Box::new(lowered))
                 } else {
@@ -768,6 +785,7 @@ fn normalized(ty: &Type) -> Type {
             Type::indexed_access(normalized(object), normalized(index))
         }
         Type::Tuple(tuple) => Type::Tuple(TupleType {
+            variadic: None,
             elements: all(&tuple.elements),
             optional: tuple.optional,
         }),
@@ -1001,19 +1019,21 @@ fn round_trip_entry(
     match entry.symbol {
         Symbol::Namespace(_) => {}
         Symbol::Value(value) => match &value.kind {
-            ValueKind::Function {
-                generics,
-                params,
-                ret,
-                type_predicate,
-                ..
-            } => {
+            // Each rendered declaration of a function is one of its
+            // signatures, in order: its own, then its overloads (INT-091).
+            ValueKind::Function { .. } => {
+                let position = lowerer.function_declaration_position(declaration);
+                let signatures = value.kind.function_signatures().unwrap_or_default();
+                let Some(signature) = signatures.get(position) else {
+                    problems.push(format!("{label}: no signature {position}"));
+                    return;
+                };
                 let lowered = lowerer.signature(declaration);
                 let expected = (
-                    generics.clone(),
-                    expected_params(params),
-                    ret.clone(),
-                    type_predicate.clone(),
+                    signature.generics.clone(),
+                    expected_params(&signature.params),
+                    signature.ret.clone(),
+                    signature.predicate.clone(),
                 );
                 compare(problems, label, "function", &lowered, &expected);
             }
@@ -1568,8 +1588,12 @@ fn round_trip_with(
 /// (the internal file declares the global ones); `00c48549` none, and
 /// `fe70ef28` the interface `submilli:llm#Prompt`, and `a9c910fb` the
 /// module `submilli:human` (SUB-2337: `ask` and its eight types) and the
-/// prelude's class `NoAnswerError`.
-const RUNTIME_ENTRIES: usize = 296;
+/// prelude's class `NoAnswerError`; `465e9495` the module `submilli:ws`
+/// (`exchange` and its five types, three of them aliases each with an
+/// entry of its alias namespace) and `submilli:human`'s `Answers`,
+/// `AnswerValue` (an alias, with its alias namespace's entry),
+/// `ChoiceAnswerValue` and `TextAnswerValue` (SUB-2494).
+const RUNTIME_ENTRIES: usize = 310;
 
 /// The entries of the alias namespaces the kitchen package's aliases add
 /// (`Keys`, bounded, among them).
@@ -1683,6 +1707,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
         mangled_name: mangled(KITCHEN, name),
         declaration_span: span,
         kind: ValueKind::Function {
+            overloads: Vec::new(),
             generics: GenericParameters::unconstrained(
                 generics.into_iter().map(str::to_string).collect(),
             ),
@@ -1884,6 +1909,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                     "pair",
                     property(
                         Type::Tuple(TupleType {
+                            variadic: None,
                             elements: vec![
                                 Type::String,
                                 Type::union(vec![Type::Number, Type::Undefined]),
@@ -1898,6 +1924,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                     "frozen",
                     property(
                         Type::Readonly(Box::new(Type::Tuple(TupleType {
+                            variadic: None,
                             elements: vec![Type::Boolean],
                             optional: 0,
                         }))),
@@ -3069,6 +3096,7 @@ fn forms() -> (PackageDeclaration, PackageDeclaration) {
             mangled_name: mangled(FORMS, name),
             declaration_span: Span::at(FileId(0)),
             kind: ValueKind::Function {
+                overloads: Vec::new(),
                 generics,
                 params,
                 ret,
@@ -3168,6 +3196,7 @@ fn forms() -> (PackageDeclaration, PackageDeclaration) {
         readonly: MappedModifier::Keep,
     };
     let conditional = Type::Conditional {
+        infer_constraints: Vec::new(),
         check: Box::new(var("T")),
         extends: Box::new(Type::Array(Box::new(var("U")))),
         infers: vec!["U".to_string()],
@@ -3297,6 +3326,7 @@ fn forms() -> (PackageDeclaration, PackageDeclaration) {
     // clause; a conditional type as an array's element; a union as an
     // intersection's member.
     let inner = Type::Conditional {
+        infer_constraints: Vec::new(),
         check: Box::new(var("T")),
         extends: Box::new(Type::String),
         infers: Vec::new(),
@@ -3304,6 +3334,7 @@ fn forms() -> (PackageDeclaration, PackageDeclaration) {
         false_ty: Box::new(Type::Never),
     };
     let nested = Type::Conditional {
+        infer_constraints: Vec::new(),
         check: Box::new(var("T")),
         extends: Box::new(Type::Array(Box::new(inner))),
         infers: vec!["A".to_string()],
@@ -3311,6 +3342,7 @@ fn forms() -> (PackageDeclaration, PackageDeclaration) {
         false_ty: Box::new(Type::Never),
     };
     let simple = Type::Conditional {
+        infer_constraints: Vec::new(),
         check: Box::new(var("T")),
         extends: Box::new(Type::String),
         infers: Vec::new(),
@@ -3484,6 +3516,61 @@ fn an_alias_body_of_the_new_forms_is_the_same_only_where_it_is() {
     ));
 }
 
+#[test]
+fn an_alias_body_of_a_variadic_tuple_or_a_constrained_infer_is_the_same_only_where_it_is() {
+    // `aliases::same` of the forms of `465e9495` (INT-091): a tuple's
+    // variadic element (its position and type) and a conditional type's
+    // `infer` constraints (by position, CD-031).
+    use submilli_front_end::types::{TupleType, Variadic};
+    let steps = std::cell::Cell::new(0);
+    let none = BTreeMap::new();
+    let same = |a: &Type, b: &Type| super::aliases::same(a, b, &none, &steps, 0).unwrap();
+    let tuple = |variadic: Option<(usize, &str)>| {
+        Type::Tuple(TupleType {
+            elements: vec![Type::String],
+            optional: 0,
+            variadic: variadic.map(|(at, name)| Variadic {
+                at,
+                ty: Box::new(Type::TypeVar(name.to_string())),
+            }),
+        })
+    };
+    assert!(same(&tuple(Some((1, "T"))), &tuple(Some((1, "T")))));
+    assert!(same(&tuple(None), &tuple(None)));
+    assert!(!same(&tuple(Some((1, "T"))), &tuple(Some((0, "T")))));
+    assert!(!same(&tuple(Some((1, "T"))), &tuple(Some((1, "U")))));
+    assert!(!same(&tuple(Some((1, "T"))), &tuple(None)));
+    assert!(!same(&tuple(None), &tuple(Some((1, "T")))));
+    let conditional = |infer_constraints: Vec<Option<Type>>| Type::Conditional {
+        check: Box::new(Type::TypeVar("T".to_string())),
+        extends: Box::new(Type::Array(Box::new(Type::TypeVar("N".to_string())))),
+        infers: vec!["N".to_string()],
+        infer_constraints,
+        true_ty: Box::new(Type::TypeVar("N".to_string())),
+        false_ty: Box::new(Type::Never),
+    };
+    assert!(same(
+        &conditional(vec![Some(Type::String)]),
+        &conditional(vec![Some(Type::String)])
+    ));
+    assert!(same(&conditional(vec![None]), &conditional(vec![None])));
+    assert!(same(&conditional(Vec::new()), &conditional(Vec::new())));
+    for (declared, carried) in [
+        (vec![Some(Type::String)], vec![Some(Type::Number)]),
+        (vec![Some(Type::String)], vec![None]),
+        (vec![None], vec![Some(Type::String)]),
+        (vec![Some(Type::String)], Vec::new()),
+    ] {
+        assert!(
+            !same(
+                &conditional(declared.clone()),
+                &conditional(carried.clone())
+            ),
+            "{declared:?} {carried:?}"
+        );
+    }
+}
+
 /// `@acme/signatures`, of the forms of `3f7ba121` (INT-029): an interface
 /// `Fn` with a call signature and its overload, a construct signature, and
 /// methods named `"@call"` and `"new"` (SUB-1524); a function `twice` of a
@@ -3559,6 +3646,7 @@ fn signature_forms() -> PackageDeclaration {
             mangled_name: mangled("twice"),
             declaration_span: Span::at(FileId(0)),
             kind: ValueKind::Function {
+                overloads: Vec::new(),
                 generics: GenericParameters::default(),
                 params: vec![Param::new("f", generic(bounded))],
                 ret: Type::Number,
@@ -3711,8 +3799,10 @@ fn many_infer_names_are_looked_up_in_linear_time() {
     let (mut forms, bases) = forms();
     let infers: Vec<String> = (0..200_000).map(|index| format!("I{index}")).collect();
     let conditional = Type::Conditional {
+        infer_constraints: Vec::new(),
         check: Box::new(Type::TypeVar("T".to_string())),
         extends: Box::new(Type::Tuple(TupleType {
+            variadic: None,
             elements: vec![Type::TypeVar("T".to_string()); 30_000],
             optional: 0,
         })),

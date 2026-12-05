@@ -450,6 +450,20 @@ impl Lowerer<'_, '_> {
                 Type::Array(element) | Type::Readonly(element) => pending.push((element, declared)),
                 Type::Tuple(tuple) => {
                     pending.extend(tuple.elements.iter().map(|element| (element, declared)));
+                    // The back end tests a variadic element of an array by
+                    // its element type, and admits one of a type variable
+                    // untested (`emit_tuple_test`'s "erased generic
+                    // spread", `runtime_type_is_testable`): no run-time
+                    // test tells it (row `cast-erased`).
+                    if let Some(variadic) = &tuple.variadic {
+                        match variadic.ty.peel() {
+                            Type::Array(element) => pending.push((element, declared)),
+                            _ if !declared => {
+                                erased.get_or_insert_with(|| next.clone());
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 Type::Object {
                     fields,

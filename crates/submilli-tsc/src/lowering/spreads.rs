@@ -95,6 +95,11 @@ impl Packing {
         match self {
             Packing::None => (0, Some(0)),
             Packing::Array(_) | Packing::Generic(_) | Packing::ViewedArray { .. } => (0, None),
+            // A variadic tuple's (`[string, ...U]`) takes its fixed
+            // elements and any number of the variadic one's (INT-091).
+            Packing::Tuple(tuple) | Packing::Viewed { tuple, .. } if tuple.is_variadic() => {
+                (tuple.required_len(), None)
+            }
             Packing::Tuple(tuple) | Packing::Viewed { tuple, .. } => {
                 (tuple.required_len(), Some(tuple.elements.len()))
             }
@@ -133,12 +138,33 @@ impl Packing {
 /// The tuple of the elements of `tuple` that `count` written arguments
 /// fill, from the first (as many as it has), each of its position's type:
 /// what a call that writes them packs for a rest parameter of the type
-/// `tuple`.
-pub(super) fn written_tuple(tuple: &TupleType, count: usize) -> TupleType {
-    TupleType {
-        elements: tuple.elements.iter().take(count).cloned().collect(),
-        optional: 0,
+/// `tuple`. Of a variadic tuple (`[string, ...U, boolean]`), the written
+/// arguments past its fixed prefix and before its suffix fill the
+/// variadic element, of no declared position: `None` there, of the
+/// argument's own type (INT-091).
+pub(super) fn written_slots(tuple: &TupleType, count: usize) -> Vec<Option<Type>> {
+    if !tuple.is_variadic() {
+        return tuple
+            .elements
+            .iter()
+            .take(count)
+            .cloned()
+            .map(Some)
+            .collect();
     }
+    let prefix = tuple.fixed_prefix_len();
+    let suffix = tuple.elements.get(prefix..).unwrap_or_default();
+    let middle = count.saturating_sub(prefix).saturating_sub(suffix.len());
+    tuple
+        .elements
+        .iter()
+        .take(prefix.min(count))
+        .cloned()
+        .map(Some)
+        .chain(std::iter::repeat_n(None, middle))
+        .chain(suffix.iter().cloned().map(Some))
+        .take(count)
+        .collect()
 }
 
 /// How many levels below the call an argument packed into the rest
@@ -197,6 +223,24 @@ pub(super) fn fewest_arguments(facts: &ParameterFacts, packing: &Packing) -> usi
     match packing.rest_arity() {
         (0, _) => facts.required,
         (required, _) => facts.fixed.saturating_add(required),
+    }
+}
+
+/// The fewest arguments before a spread of no tuple of a call such as
+/// [`fewest_arguments`] counts (`hasCorrectArity`'s spread position): of a
+/// rest parameter of a variadic tuple (`[...U, number]`), the required
+/// elements before its variadic one, as `getMinArgumentCount` counts a
+/// tuple's (its first element that is not required ends them), since the
+/// spread may fill the elements past it (INT-091).
+fn fewest_before_open_spread(facts: &ParameterFacts, packing: &Packing) -> usize {
+    match packing {
+        Packing::Tuple(tuple) | Packing::Viewed { tuple, .. } if tuple.is_variadic() => {
+            match tuple.required_prefix_len().min(tuple.fixed_prefix_len()) {
+                0 => facts.required,
+                required => facts.fixed.saturating_add(required),
+            }
+        }
+        _ => fewest_arguments(facts, packing),
     }
 }
 
@@ -297,7 +341,10 @@ impl<'l> Lowerer<'l, '_> {
         let most = most_arguments(callee.facts, &callee.packing, arity == SpreadArity::Held);
         let effective = self.effective_arguments(arguments);
         let fits = match effective {
-            Effective::OpenFrom(at) => at >= required && most.is_none_or(|most| at < most),
+            Effective::OpenFrom(at) => {
+                at >= fewest_before_open_spread(callee.facts, &callee.packing)
+                    && most.is_none_or(|most| at < most)
+            }
             Effective::Exact(count) => count >= required && most.is_none_or(|most| count <= most),
         };
         if fits {

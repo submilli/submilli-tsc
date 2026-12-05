@@ -2,8 +2,8 @@
 // An array pattern of a value whose members share no one iterator
 // interface, with a default between the iterator's steps (INT-061,
 // D-387): the iterator is the prelude's `Iterable#iterator` of the value,
-// as upstream's `for…of` takes it, which the back end at the pin
-// dispatches for no receiver of a union (SUB-2456, I-279, row
+// as upstream's `for…of` takes it, which the back end dispatched for no
+// receiver of a union until `465e9495` (SUB-2456, I-279, row
 // `union-iterable-dispatch`); a union of sets and a union of a `Set` and a
 // `Map` run.
 let failed = 0;

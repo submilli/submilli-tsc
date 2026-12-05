@@ -184,6 +184,7 @@ fn function(package: &str, name: &str, params: Vec<Param>, ret: Type) -> ValueSy
         mangled_name: mangled(package, name),
         declaration_span: Span::at(FileId(0)),
         kind: ValueKind::Function {
+            overloads: Vec::new(),
             generics: GenericParameters::default(),
             params,
             ret,

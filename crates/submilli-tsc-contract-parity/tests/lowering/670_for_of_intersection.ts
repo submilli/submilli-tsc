@@ -1,9 +1,11 @@
 // result: 2|3|2
 // A `for…of` over an intersection of more than one part that iterates
 // (INT-072, D-455): the value is one object, iterated by its own iterator,
-// as JavaScript iterates it.
+// as JavaScript iterates it. The value is of both parts: `submilli` mode
+// checks the cast at run time (O-40), which an array of strings cast to
+// `number[] & string[]` fails.
 function both(): number {
-  const xs = ["a", "b"] as unknown as number[] & string[];
+  const xs = [1, 2] as unknown as number[] & (number | string)[];
   let n = 0;
   for (const x of xs) n++;
   return n;

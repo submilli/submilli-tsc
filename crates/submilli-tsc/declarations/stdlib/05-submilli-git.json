@@ -591,6 +591,36 @@
                   },
                   "optional": true,
                   "rest": false
+                },
+                {
+                  "name": "options",
+                  "ty": {
+                    "Union": [
+                      "Undefined",
+                      {
+                        "Object": {
+                          "fields": {
+                            "depth": {
+                              "ty": "Number",
+                              "optional": true,
+                              "readonly": false,
+                              "method": false
+                            },
+                            "full": {
+                              "ty": "Boolean",
+                              "optional": true,
+                              "readonly": false,
+                              "method": false
+                            }
+                          },
+                          "index": null
+                        }
+                      }
+                    ]
+                  },
+                  "default": "Undefined",
+                  "optional": true,
+                  "rest": false
                 }
               ],
               "ret": {
@@ -613,39 +643,39 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 266
+                  "end": 485
                 },
-                "summary": "Fetch remote-tracking branches. Empty branch requests every remote branch; every selected branch must be authorized. GIT_TOKEN is optional for public repositories.",
+                "summary": "Fetch remote-tracking branches, defaulting to shallow depth 50 in an empty repository and preserving existing shallow or full history otherwise; pass { depth } or { full: false } for a shallow fetch, or { full: true } for full history / unshallowing. Empty branch requests every remote branch; every selected branch must be authorized. GIT_TOKEN is optional for public repositories.",
                 "params": [],
                 "returns": null,
                 "capabilities": [
                   {
                     "tag_span": {
                       "file": 4294967276,
-                      "start": 171,
-                      "end": 182
+                      "start": 390,
+                      "end": 401
                     },
                     "capability": "git.fetch",
                     "capability_span": {
                       "file": 4294967276,
-                      "start": 183,
-                      "end": 192
+                      "start": 402,
+                      "end": 411
                     },
                     "bindings": [
                       {
                         "field": "path",
                         "field_span": {
                           "file": 4294967276,
-                          "start": 195,
-                          "end": 199
+                          "start": 414,
+                          "end": 418
                         },
                         "kind": {
                           "Type": {
                             "name": "string",
                             "span": {
                               "file": 4294967276,
-                              "start": 201,
-                              "end": 207
+                              "start": 420,
+                              "end": 426
                             }
                           }
                         }
@@ -654,8 +684,8 @@
                         "field": "remoteName",
                         "field_span": {
                           "file": 4294967276,
-                          "start": 209,
-                          "end": 219
+                          "start": 428,
+                          "end": 438
                         },
                         "kind": {
                           "Parameter": {
@@ -663,8 +693,8 @@
                             "path": [],
                             "span": {
                               "file": 4294967276,
-                              "start": 221,
-                              "end": 228
+                              "start": 440,
+                              "end": 447
                             }
                           }
                         }
@@ -673,16 +703,16 @@
                         "field": "remote",
                         "field_span": {
                           "file": 4294967276,
-                          "start": 230,
-                          "end": 236
+                          "start": 449,
+                          "end": 455
                         },
                         "kind": {
                           "Type": {
                             "name": "string",
                             "span": {
                               "file": 4294967276,
-                              "start": 238,
-                              "end": 244
+                              "start": 457,
+                              "end": 463
                             }
                           }
                         }
@@ -691,16 +721,16 @@
                         "field": "branch",
                         "field_span": {
                           "file": 4294967276,
-                          "start": 246,
-                          "end": 252
+                          "start": 465,
+                          "end": 471
                         },
                         "kind": {
                           "Type": {
                             "name": "string",
                             "span": {
                               "file": 4294967276,
-                              "start": 254,
-                              "end": 260
+                              "start": 473,
+                              "end": 479
                             }
                           }
                         }
@@ -992,6 +1022,36 @@
                   },
                   "optional": true,
                   "rest": false
+                },
+                {
+                  "name": "options",
+                  "ty": {
+                    "Union": [
+                      "Undefined",
+                      {
+                        "Object": {
+                          "fields": {
+                            "depth": {
+                              "ty": "Number",
+                              "optional": true,
+                              "readonly": false,
+                              "method": false
+                            },
+                            "full": {
+                              "ty": "Boolean",
+                              "optional": true,
+                              "readonly": false,
+                              "method": false
+                            }
+                          },
+                          "index": null
+                        }
+                      }
+                    ]
+                  },
+                  "default": "Undefined",
+                  "optional": true,
+                  "rest": false
                 }
               ],
               "ret": {
@@ -1018,39 +1078,39 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 205
+                  "end": 367
                 },
-                "summary": "Fetch and fast-forward the current branch under git.fetch. Divergence and dirty worktrees are refused.",
+                "summary": "Fetch and fast-forward the current branch under git.fetch, preserving existing shallow or full history by default; pass { depth } or { full: false } for a shallow fetch, or { full: true } for full history / unshallowing. Divergence and dirty worktrees are refused.",
                 "params": [],
                 "returns": null,
                 "capabilities": [
                   {
                     "tag_span": {
                       "file": 4294967276,
-                      "start": 110,
-                      "end": 121
+                      "start": 272,
+                      "end": 283
                     },
                     "capability": "git.fetch",
                     "capability_span": {
                       "file": 4294967276,
-                      "start": 122,
-                      "end": 131
+                      "start": 284,
+                      "end": 293
                     },
                     "bindings": [
                       {
                         "field": "path",
                         "field_span": {
                           "file": 4294967276,
-                          "start": 134,
-                          "end": 138
+                          "start": 296,
+                          "end": 300
                         },
                         "kind": {
                           "Type": {
                             "name": "string",
                             "span": {
                               "file": 4294967276,
-                              "start": 140,
-                              "end": 146
+                              "start": 302,
+                              "end": 308
                             }
                           }
                         }
@@ -1059,8 +1119,8 @@
                         "field": "remoteName",
                         "field_span": {
                           "file": 4294967276,
-                          "start": 148,
-                          "end": 158
+                          "start": 310,
+                          "end": 320
                         },
                         "kind": {
                           "Parameter": {
@@ -1068,8 +1128,8 @@
                             "path": [],
                             "span": {
                               "file": 4294967276,
-                              "start": 160,
-                              "end": 167
+                              "start": 322,
+                              "end": 329
                             }
                           }
                         }
@@ -1078,16 +1138,16 @@
                         "field": "remote",
                         "field_span": {
                           "file": 4294967276,
-                          "start": 169,
-                          "end": 175
+                          "start": 331,
+                          "end": 337
                         },
                         "kind": {
                           "Type": {
                             "name": "string",
                             "span": {
                               "file": 4294967276,
-                              "start": 177,
-                              "end": 183
+                              "start": 339,
+                              "end": 345
                             }
                           }
                         }
@@ -1096,16 +1156,181 @@
                         "field": "branch",
                         "field_span": {
                           "file": 4294967276,
-                          "start": 185,
-                          "end": 191
+                          "start": 347,
+                          "end": 353
                         },
                         "kind": {
                           "Type": {
                             "name": "string",
                             "span": {
                               "file": 4294967276,
-                              "start": 193,
-                              "end": 199
+                              "start": 355,
+                              "end": 361
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "push": {
+              "optional": false,
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "params": [
+                {
+                  "name": "remote",
+                  "ty": "String",
+                  "default": {
+                    "String": "origin"
+                  },
+                  "optional": true,
+                  "rest": false
+                },
+                {
+                  "name": "branch",
+                  "ty": "String",
+                  "default": {
+                    "String": ""
+                  },
+                  "optional": true,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "Object": {
+                  "fields": {
+                    "branch": {
+                      "ty": "String",
+                      "optional": false,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "current": {
+                      "ty": "String",
+                      "optional": false,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "previous": {
+                      "ty": "String",
+                      "optional": true,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "upToDate": {
+                      "ty": "Boolean",
+                      "optional": false,
+                      "readonly": false,
+                      "method": false
+                    }
+                  },
+                  "index": null
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 305
+                },
+                "summary": "Push a local branch to an HTTPS remote under git.push. Empty branch pushes the current branch; detached HEAD and non-fast-forward updates are refused. Authentication uses host-only GIT_TOKEN when needed.",
+                "params": [],
+                "returns": null,
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 211,
+                      "end": 222
+                    },
+                    "capability": "git.push",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 223,
+                      "end": 231
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 234,
+                          "end": 238
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 240,
+                              "end": 246
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "field": "remoteName",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 248,
+                          "end": 258
+                        },
+                        "kind": {
+                          "Parameter": {
+                            "param": "remote",
+                            "path": [],
+                            "span": {
+                              "file": 4294967276,
+                              "start": 260,
+                              "end": 267
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "field": "remote",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 269,
+                          "end": 275
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 277,
+                              "end": 283
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "field": "branch",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 285,
+                          "end": 291
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 293,
+                              "end": 299
                             }
                           }
                         }
@@ -1587,6 +1812,24 @@
                               "optional": true,
                               "readonly": false,
                               "method": false
+                            },
+                            "depth": {
+                              "ty": "Number",
+                              "optional": true,
+                              "readonly": false,
+                              "method": false
+                            },
+                            "full": {
+                              "ty": "Boolean",
+                              "optional": true,
+                              "readonly": false,
+                              "method": false
+                            },
+                            "singleBranch": {
+                              "ty": "Boolean",
+                              "optional": true,
+                              "readonly": false,
+                              "method": false
                             }
                           },
                           "index": null
@@ -1612,31 +1855,31 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 262
+                  "end": 512
                 },
-                "summary": "Clone HTTPS into an empty VFS directory, following remote HEAD unless branch is specified. Requires only git.clone; authentication uses host-only GIT_TOKEN when needed.",
+                "summary": "Shallow single-branch clone of an HTTPS repository (default depth 50, singleBranch true) into an empty VFS directory, following remote HEAD unless branch is specified. Pass { depth } to change depth, { singleBranch: false } to fetch all remote branches, or { full: true } for full history of all branches (branch implies singleBranch true). Requires only git.clone; authentication uses host-only GIT_TOKEN when needed.",
                 "params": [],
                 "returns": null,
                 "capabilities": [
                   {
                     "tag_span": {
                       "file": 4294967276,
-                      "start": 176,
-                      "end": 187
+                      "start": 426,
+                      "end": 437
                     },
                     "capability": "git.clone",
                     "capability_span": {
                       "file": 4294967276,
-                      "start": 188,
-                      "end": 197
+                      "start": 438,
+                      "end": 447
                     },
                     "bindings": [
                       {
                         "field": "path",
                         "field_span": {
                           "file": 4294967276,
-                          "start": 200,
-                          "end": 204
+                          "start": 450,
+                          "end": 454
                         },
                         "kind": {
                           "Parameter": {
@@ -1644,8 +1887,8 @@
                             "path": [],
                             "span": {
                               "file": 4294967276,
-                              "start": 200,
-                              "end": 204
+                              "start": 450,
+                              "end": 454
                             }
                           }
                         }
@@ -1654,8 +1897,8 @@
                         "field": "remote",
                         "field_span": {
                           "file": 4294967276,
-                          "start": 206,
-                          "end": 212
+                          "start": 456,
+                          "end": 462
                         },
                         "kind": {
                           "Parameter": {
@@ -1663,8 +1906,8 @@
                             "path": [],
                             "span": {
                               "file": 4294967276,
-                              "start": 214,
-                              "end": 218
+                              "start": 464,
+                              "end": 468
                             }
                           }
                         }
@@ -1673,8 +1916,8 @@
                         "field": "remoteName",
                         "field_span": {
                           "file": 4294967276,
-                          "start": 220,
-                          "end": 230
+                          "start": 470,
+                          "end": 480
                         },
                         "kind": {
                           "Literal": {
@@ -1683,8 +1926,8 @@
                             },
                             "span": {
                               "file": 4294967276,
-                              "start": 232,
-                              "end": 240
+                              "start": 482,
+                              "end": 490
                             }
                           }
                         }
@@ -1693,16 +1936,16 @@
                         "field": "branch",
                         "field_span": {
                           "file": 4294967276,
-                          "start": 242,
-                          "end": 248
+                          "start": 492,
+                          "end": 498
                         },
                         "kind": {
                           "Type": {
                             "name": "string",
                             "span": {
                               "file": 4294967276,
-                              "start": 250,
-                              "end": 256
+                              "start": 500,
+                              "end": 506
                             }
                           }
                         }

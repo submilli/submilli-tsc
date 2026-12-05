@@ -354,6 +354,7 @@ fn an_alias_labels_the_type_it_names_and_is_a_declaration() {
     let p_body = object(vec![("x", field(Type::Number))]);
     let id_body = Type::union(vec![Type::Number, Type::String]);
     let pair = Type::Tuple(TupleType {
+        variadic: None,
         elements: vec![Type::Number, Type::String],
         optional: 0,
     });

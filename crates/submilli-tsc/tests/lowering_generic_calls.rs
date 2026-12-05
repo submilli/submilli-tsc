@@ -303,6 +303,7 @@ fn function(
             mangled_name: submilli_front_end::mangle::package_symbol(package, name),
             declaration_span: Span::at(FileId(0)),
             kind: ValueKind::Function {
+                overloads: Vec::new(),
                 generics,
                 params,
                 ret,
@@ -482,6 +483,7 @@ fn a_generic_package_functions_rest_packs_at_the_instance() {
     };
     let tuple = |elements: Vec<Type>| {
         Type::Tuple(submilli_front_end::types::TupleType {
+            variadic: None,
             elements,
             optional: 0,
         })
@@ -523,6 +525,215 @@ fn a_generic_package_functions_rest_packs_at_the_instance() {
     assert!(
         arrays.iter().all(|element| **element != var()),
         "{arrays:?}"
+    );
+}
+
+#[test]
+fn a_package_functions_variadic_tuple_rest_is_rendered_and_checked_as_declared() {
+    // (INT-091, CD-032.) A caller's declaration of a rest parameter of a
+    // variadic tuple's type (`...xs: [string, ...T, boolean]`, the
+    // variadic element at its position, and `[...T]` of it alone) is
+    // written as TypeScript's, so a call checks against it: one that
+    // fits each part, one whose suffix is wrong, and one of too few
+    // (the pin counts the elements before the variadic one).
+    let rest = |ty: Type| Param {
+        rest: true,
+        ..Param::new("xs", ty)
+    };
+    let variadic = |elements: Vec<Type>, at: usize| {
+        Type::Tuple(submilli_front_end::types::TupleType {
+            variadic: Some(submilli_front_end::types::Variadic {
+                at,
+                ty: Box::new(var()),
+            }),
+            elements,
+            optional: 0,
+        })
+    };
+    let bounded = || GenericParameters {
+        names: vec!["T".to_string()],
+        constraints: Box::new([("T".to_string(), array_of(Type::Unknown))].into()),
+    };
+    let mut dep = PackageDeclaration::with_package(DEP);
+    dep.values.extend([
+        function(
+            DEP,
+            "framed",
+            bounded(),
+            vec![rest(variadic(vec![Type::String, Type::Boolean], 1))],
+            Type::Number,
+            None,
+        ),
+        function(
+            DEP,
+            "spread",
+            bounded(),
+            vec![rest(variadic(Vec::new(), 0))],
+            var(),
+            None,
+        ),
+        // `[...T, number]`: a suffix after the variadic element at 0.
+        function(
+            DEP,
+            "last",
+            bounded(),
+            vec![rest(variadic(vec![Type::Number], 0))],
+            Type::Number,
+            None,
+        ),
+        // `[string, ...T]`: the variadic element after the elements.
+        function(
+            DEP,
+            "head",
+            bounded(),
+            vec![rest(variadic(vec![Type::String], 1))],
+            Type::Number,
+            None,
+        ),
+        // `[string?, ...T]`: an optional element before the variadic one.
+        function(
+            DEP,
+            "opt",
+            bounded(),
+            vec![rest(Type::Tuple(submilli_front_end::types::TupleType {
+                variadic: Some(submilli_front_end::types::Variadic {
+                    at: 1,
+                    ty: Box::new(var()),
+                }),
+                elements: vec![Type::union(vec![Type::String, Type::Undefined])],
+                optional: 1,
+            }))],
+            Type::Number,
+            None,
+        ),
+    ]);
+    let source = "import * as dep from \"@acme/dep\";\nfunction main(): number {\n  const t: [number, string] = dep.spread(1, \"a\");\n  return dep.framed(\"a\", true) + dep.framed(\"b\", 1, 2, false) + t[0] + dep.last(1) + dep.last(\"a\", true, 1) + dep.head(\"a\") + dep.head(\"a\", 1, 2) + dep.opt() + dep.opt(\"a\") + dep.opt(undefined, 1);\n}\n";
+    let (_, diagnostics) = inferred_with(source, &[dep.clone()], &[]);
+    assert_eq!(diagnostics, []);
+    let wrong = "import * as dep from \"@acme/dep\";\nexport const a = dep.framed(\"a\", 1);\nexport const b = dep.framed();\nexport const c = dep.last(\"a\");\nexport const d = dep.head();\nexport const e = dep.opt(1);\n";
+    let (_, diagnostics) = inferred_with(wrong, &[dep], &[]);
+    let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(messages.len(), 5, "{messages:?}");
+    assert!(
+        messages[0].contains("is not assignable to parameter of type 'boolean'"),
+        "{messages:?}"
+    );
+    assert!(
+        messages[1].contains("Expected at least 1 arguments"),
+        "{messages:?}"
+    );
+    // The suffix is required, the prefix's first element too; the optional
+    // one is of its declared type.
+    assert!(
+        messages[2].contains("is not assignable to parameter of type 'number'"),
+        "{messages:?}"
+    );
+    assert!(
+        messages[3].contains("Expected at least 1 arguments"),
+        "{messages:?}"
+    );
+    assert!(
+        messages[4].contains("is not assignable to parameter of type 'string'"),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn a_package_functions_overloads_are_declared_and_called_at_the_resolved_one() {
+    // (INT-091; upstream's `ValueKind::Function::overloads`, the re-pin's
+    // `human.ask(questions[])`.) Each overload of a package function is
+    // declared, as TypeScript's are, and a call is bound and typed by the
+    // one the checker resolved (upstream's `infer_overloaded_function_
+    // call`'s winner): its own, a later one, a generic one at its
+    // instance; a call no overload takes is the pin's error.
+    let overload = |generics: GenericParameters, params: Vec<Param>, ret: Type| {
+        submilli_front_end::MethodOverload {
+            generics,
+            params,
+            ret,
+            predicate: None,
+        }
+    };
+    let (name, mut pick) = function(
+        DEP,
+        "pick",
+        GenericParameters::default(),
+        vec![Param::new("x", Type::String)],
+        Type::Number,
+        None,
+    );
+    if let ValueKind::Function { overloads, .. } = &mut pick.kind {
+        overloads.push(overload(
+            GenericParameters::default(),
+            vec![
+                Param::new("xs", array_of(Type::String)),
+                Param::new("n", Type::Number),
+            ],
+            Type::Boolean,
+        ));
+        overloads.push(overload(
+            one_type_parameter(),
+            vec![
+                Param::new("x", var()),
+                Param::new("y", var()),
+                Param::new("z", var()),
+            ],
+            array_of(var()),
+        ));
+    }
+    let mut dep = PackageDeclaration::with_package(DEP);
+    dep.values.insert(name, pick);
+    let source = "import * as dep from \"@acme/dep\";\nexport function main(): number {\n  const b: boolean = dep.pick([\"a\"], 2);\n  const xs: boolean[] = dep.pick(true, false, true);\n  return dep.pick(\"a\") + (b ? 1 : 0) + xs.length;\n}\n";
+    let (typed_ast, diagnostics) = inferred_with(source, &[dep.clone()], &[]);
+    assert_eq!(diagnostics, []);
+    let calls: Vec<String> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::Call { mangled, args, .. } if mangled.as_str().ends_with("#pick") => {
+                Some(format!("Call/{}: {}", args.len(), expr.ty))
+            }
+            TypedExprKind::GenericCall { mangled, args, .. }
+                if mangled.as_str().ends_with("#pick") =>
+            {
+                Some(format!("GenericCall/{}: {}", args.len(), expr.ty))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "Call/2: boolean",
+            "GenericCall/3: boolean[]",
+            "Call/1: number"
+        ],
+        "{calls:?}"
+    );
+    let wrong = "import * as dep from \"@acme/dep\";\nexport const n = dep.pick(1);\n";
+    let (_, diagnostics) = inferred_with(wrong, &[dep.clone()], &[]);
+    let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    // (The one overload of one parameter is the pin's candidate for the
+    // error.)
+    assert_eq!(
+        messages,
+        ["Argument of type 'number' is not assignable to parameter of type 'string'."]
+    );
+    // Its value, of a type of several call signatures, has no form in
+    // the contract: CD-035's (owner INT-125, D-694), not row `overloads`'s
+    // (a program's own repeated call signatures, `lowering.rs`).
+    let value =
+        "import * as dep from \"@acme/dep\";\nfunction main(): void { const f = dep.pick; }\n";
+    let (_, diagnostics) = inferred_with(value, &[dep], &[]);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert!(
+        diagnostics[0]
+            .message
+            .starts_with("this compiler cannot lower the type `{"),
+        "{diagnostics:#?}"
+    );
+    assert!(
+        diagnostics[0].notes[0].1.contains("CD-035, owner INT-125"),
+        "{diagnostics:#?}"
     );
 }
 
@@ -1858,4 +2069,61 @@ fn a_packages_value_is_called_by_its_type() {
             "a call of a value of the union type `(<T>(arg0: T) => T) | (<T>(arg0: T, arg1: number) => T)`, which has the generic member `<T>(arg0: T) => T`".to_string()
         )]
     );
+}
+
+#[test]
+fn an_imported_interfaces_variadic_type_parameter_is_read_from_its_declaration() {
+    // (INT-091's rust review, round 3.) A reference to a package's generic
+    // interface by its imported name resolves to the declaration, whose
+    // rendered syntax tells whether its parameter is a variadic element
+    // beside fixed ones: `Box<number[]>` of one is refused (D-693), of
+    // one whose rest is the parameter alone lowered.
+    let bounded = || GenericParameters {
+        names: vec!["T".to_string()],
+        constraints: Box::new([("T".to_string(), array_of(Type::Unknown))].into()),
+    };
+    let rest = |ty: Type| Param {
+        rest: true,
+        ..Param::new("xs", ty)
+    };
+    let declared = |name: &str, ty: Type| {
+        let (key, mut symbol) = interface(
+            DEP,
+            name,
+            vec![(
+                "f",
+                method(GenericParameters::default(), vec![rest(ty)], Type::Number),
+            )],
+        );
+        if let TypeKind::Interface { generics, .. } = &mut symbol.kind {
+            *generics = bounded();
+        }
+        (key, symbol)
+    };
+    let mut dep = PackageDeclaration::with_package(DEP);
+    dep.types.extend([
+        declared(
+            "Framed",
+            Type::Tuple(submilli_front_end::types::TupleType {
+                variadic: Some(submilli_front_end::types::Variadic {
+                    at: 1,
+                    ty: Box::new(var()),
+                }),
+                elements: vec![Type::String],
+                optional: 0,
+            }),
+        ),
+        declared("Plain", var()),
+    ]);
+    let framed = "import { Framed } from \"@acme/dep\";\nexport function main(b: Framed<number[]>): number { return 1; }\n";
+    let (_, diagnostics) = inferred_with(framed, &[dep.clone()], &[]);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message == not_lowered("the type `Framed<number[]>`")),
+        "{diagnostics:#?}"
+    );
+    let plain = "import { Plain } from \"@acme/dep\";\nexport function main(b: Plain<number[]>): number { return b.f(1, 2); }\n";
+    let (_, diagnostics) = inferred_with(plain, &[dep], &[]);
+    assert_eq!(diagnostics, []);
 }

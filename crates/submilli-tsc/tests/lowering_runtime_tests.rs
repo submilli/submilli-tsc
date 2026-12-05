@@ -679,6 +679,7 @@ fn kit_values() -> Vec<(String, ValueSymbol)> {
                 mangled_name: kit_name("tools"),
                 declaration_span: Span::at(FileId(0)),
                 kind: ValueKind::Function {
+                    overloads: Vec::new(),
                     generics: GenericParameters::default(),
                     params: vec![Param::rest("tools", array_of(kit_ref("Tool", Vec::new())))],
                     ret: Type::Number,
@@ -708,6 +709,7 @@ fn each_kind_of_type_has_its_runtime_test() {
     let tests = &typed_ast.runtime_type_tests;
     let numbers = array_of(Type::Number);
     let pair = Type::Tuple(submilli_front_end::types::TupleType {
+        variadic: None,
         elements: vec![
             Type::Number,
             Type::Union(vec![Type::String, Type::Undefined]),
@@ -1758,6 +1760,7 @@ fn an_enum_of_a_package_that_is_not_supplied_is_an_error_at_its_use() {
                 mangled_name: mangle::package_symbol("@t/b", name),
                 declaration_span: Span::at(FileId(0)),
                 kind: ValueKind::Function {
+                    overloads: Vec::new(),
                     generics: GenericParameters::default(),
                     params,
                     ret,
@@ -2297,4 +2300,55 @@ fn a_callers_interface_method_beside_a_property_is_read_by_name() {
     );
     let typed_ast = lowered_with(&source, std::slice::from_ref(&declaration));
     assert!(own_property_calls(&typed_ast) > 0, "{source}");
+}
+
+#[test]
+fn a_package_class_extends_its_parent_at_its_parameter_as_the_checker_reads_it() {
+    // (INT-091's rust review, round 3.) A package's class extends its
+    // parent through the global `var` of the parent (`extends
+    // __submilli_parent_N<U>`), a value whose construct signatures make
+    // the base: the parameter is passed to the parent's as the checker
+    // resolves the base. A parent whose parameter is a variadic element
+    // beside a fixed one makes `Sub<number[]>` refused (D-693); `Tagged`
+    // over `Holder`, which uses its own plainly, is lowered (above).
+    let mut kit = kit();
+    let framed_rest = Type::Function {
+        generics: GenericParameters::default(),
+        params: vec![Type::Tuple(submilli_front_end::types::TupleType {
+            variadic: Some(submilli_front_end::types::Variadic {
+                at: 1,
+                ty: Box::new(var("A")),
+            }),
+            elements: vec![Type::String],
+            optional: 0,
+        })],
+        optional: 0,
+        ret: Box::new(Type::Number),
+        predicate: None,
+        has_rest: true,
+    };
+    kit.types.extend([
+        class("Framed", vec!["A"], vec![("f", framed_rest)], None),
+        class(
+            "Sub",
+            vec!["U"],
+            Vec::new(),
+            Some(ClassExtends {
+                parent: kit_name("Framed"),
+                args: vec![var("U")],
+            }),
+        ),
+    ]);
+    kit.values.extend([constant(
+        "sub",
+        class_ref("Sub", vec![array_of(Type::Number)]),
+    )]);
+    let (_, diagnostics) = inferred_with(&format!("{IMPORT}const s = kit.sub;\n"), &[kit]);
+    assert!(
+        diagnostics.iter().any(|diagnostic| diagnostic
+            .notes
+            .iter()
+            .any(|(_, note)| note.contains("binds a type parameter"))),
+        "{diagnostics:#?}"
+    );
 }

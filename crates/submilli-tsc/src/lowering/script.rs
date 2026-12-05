@@ -31,8 +31,8 @@ use super::validate::Externals;
 use crate::ast::Ast;
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::prelude::{
-    Checker, ExpressionFacts, Node, NodeFlags, SymbolId, SyntaxKind, TypeFlags, TypeId,
-    is_declaration,
+    Checker, ExpressionFacts, Node, NodeFlags, SymbolFlags, SymbolId, SyntaxKind, TypeFlags,
+    TypeId, is_declaration,
 };
 use crate::scanner_util::{get_token_pos_of_node, is_white_space_like};
 use crate::sources::{Files, text_of};
@@ -269,6 +269,9 @@ pub(super) struct Lowerer<'l, 'a> {
     pub(super) class_expressions_walked: FxHashSet<Node>,
     /// Each checker type lowered so far (`None`: outside the subset).
     pub(super) lowered_types: FxHashMap<TypeId, Result<Type, super::types::Outside>>,
+    /// How each type parameter met is a variadic element beside fixed
+    /// ones (`variadic_uses`, INT-091).
+    pub(super) variadic_uses: super::variadic_uses::VariadicUses,
     /// The checker types of one call signature with type parameters met
     /// so far (`structures`): generic function types, wherever they are
     /// (INT-038, INT-049).
@@ -987,6 +990,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             class_expressions_seen: FxHashSet::default(),
             class_expressions_walked: FxHashSet::default(),
             lowered_types: FxHashMap::default(),
+            variadic_uses: super::variadic_uses::VariadicUses::default(),
             generic_function_types: FxHashSet::default(),
             callee_instances: FxHashMap::default(),
             packed_argument_slots: FxHashMap::default(),
@@ -3327,6 +3331,28 @@ impl Lowerer<'_, '_> {
         self.refuse_type_outside(node, t, outside)
     }
 
+    /// Whether `t` is the type of a function a package declares (its
+    /// symbol a function's, each declaration in a library file): an
+    /// overloaded one's value is CD-035's (D-694), not a program's own
+    /// overloads.
+    fn is_package_function_type(&mut self, t: TypeId) -> bool {
+        let symbol = self.checker.ty(t).symbol;
+        if symbol.is_nil()
+            || !self
+                .checker
+                .sym(symbol)
+                .flags
+                .intersects(SymbolFlags::FUNCTION)
+        {
+            return false;
+        }
+        let declarations = self.checker.sym(symbol).declarations.to_vec();
+        !declarations.is_empty()
+            && declarations
+                .iter()
+                .all(|declaration| !self.is_script_declaration(*declaration))
+    }
+
     /// [`refuse_type`](Self::refuse_type) of `t`, which is outside the
     /// subset as `outside` says.
     pub(super) fn refuse_type_outside(
@@ -3377,20 +3403,72 @@ impl Lowerer<'_, '_> {
             super::types::Outside::TemplateStrings => {
                 return self.refuse_template_strings_type(node);
             }
-            super::types::Outside::VariadicTuple => {
-                let construct = format!("the type `{}`", self.type_text(t));
-                let note = "a tuple of a variadic element (`[...U]`) has no form in the runtime's \
-                            typed AST, whose tuple is a fixed list of elements (proposed as CD-032, \
-                            owner INT-091); give the value the array type its elements are of \
-                            (`number[]`), or the type parameter itself"
-                    .to_string();
-                // (A shape of no lowering whatever its parts are, I-528.)
-                return match self.mixed_cover(node) {
-                    Ok(Some(true)) => Stop::Covered,
-                    Ok(Some(false)) => self.report_noted(node, &construct, None, (None, note)),
-                    Ok(None) => self.refuse_with_note(node, &construct, note),
-                    Err(failure) => Stop::Failed(failure),
+            super::types::Outside::VariadicTuple
+            | super::types::Outside::RestTuple
+            | super::types::Outside::RestElementInstance
+            | super::types::Outside::Overloads
+            | super::types::Outside::ConstrainedInfer => {
+                let text = self.type_text(t);
+                let construct = format!("the type `{text}`");
+                let note = match outside {
+                    super::types::Outside::Overloads if self.is_package_function_type(t) => {
+                        "the value of an overloaded function of a package (a type of several \
+                         call signatures) has no form in the runtime's typed AST (proposed as \
+                         CD-035, owner INT-125); call the function where it is named, or pass a \
+                         function of one signature that calls it"
+                            .to_string()
+                    }
+                    super::types::Outside::Overloads => {
+                        "a type of several call signatures (an overloaded function's value, or a \
+                         type literal of repeated call signatures) is behind the Cargo feature \
+                         `overloads`, off (row `overloads`, the operator's O-48, owner PRF-001); \
+                         call an overloaded function where it is named, or use a function type \
+                         of one signature"
+                            .to_string()
+                    }
+                    super::types::Outside::ConstrainedInfer => {
+                        "a conditional type of an `infer` name with a constraint (`infer U \
+                         extends string`) is not lowered yet: the runtime's typed AST holds the \
+                         constraint (CD-031), which this compiler does not write yet (owner \
+                         INT-079); give the value a type that names no constrained `infer`"
+                            .to_string()
+                    }
+                    super::types::Outside::RestElementInstance => format!(
+                        "`{text}` binds a type parameter that its declaration writes as a \
+                         variadic element beside fixed ones (`[string, ...A]`), or passes where \
+                         this compiler cannot decide whether it is one, to a type argument that \
+                         may make that element a rest element; a tuple of a rest \
+                         element is behind the Cargo feature `tuple-rest`, off (row \
+                         `tuple-rest`, the operator's O-65, owner PRF-001); give that type \
+                         parameter a tuple of fixed elements"
+                    ),
+                    super::types::Outside::RestTuple if self.checker.is_tuple_type(t) => {
+                        let elements = self.elements_text(t);
+                        format!(
+                            "a tuple of a rest element (`{text}`, as an array makes a variadic \
+                             element) is behind the Cargo feature `tuple-rest`, off (row \
+                             `tuple-rest`, the operator's O-65, owner PRF-001); give the value \
+                             the array type its elements are of (`{elements}`), or a tuple of \
+                             fixed elements"
+                        )
+                    }
+                    // (A type that holds one: the tuple is a part of it.)
+                    super::types::Outside::RestTuple => format!(
+                        "`{text}` holds a tuple of a rest element (`[string, ...number[]]`, as \
+                         an array makes a variadic element), which is behind the Cargo feature \
+                         `tuple-rest`, off (row `tuple-rest`, the operator's O-65, owner \
+                         PRF-001); give that tuple the array type its elements are of \
+                         (`(string | number)[]`), or a tuple of fixed elements"
+                    ),
+                    _ => "the runtime's typed AST has a tuple of one variadic element with \
+                          required elements alone after it (`[string, ...U, boolean]`), and no \
+                          form for two variadic elements or an optional element after one \
+                          (`[...T, ...U]`, `[...U, number?]`; proposed as CD-034, owner \
+                          INT-124); give the value the array type its elements are of \
+                          (`unknown[]`), or one variadic element"
+                        .to_string(),
                 };
+                return self.refuse_shape(node, &construct, note);
             }
             // Written through an alias that was refused, the alias's where
             // the alias is its whole cause (`alias_roots`, I-456, I-482).
@@ -3400,6 +3478,40 @@ impl Lowerer<'_, '_> {
             super::types::Outside::Unexpressed => {}
         }
         self.refuse_type_for_itself(node, t)
+    }
+
+    /// The text of the array type of `t`'s elements (`(number | boolean)[]`
+    /// of a `[...number[], boolean]`): the type of a read of `t` by a
+    /// number, as an array of it.
+    fn elements_text(&mut self, t: TypeId) -> String {
+        self.checker.begin_query();
+        let number = self.checker.number_type;
+        let element = self.checker.get_indexed_access_type_or_undefined(
+            t,
+            number,
+            crate::prelude::AccessFlags::NONE,
+            Node::NIL,
+            None,
+        );
+        let element = if element.is_nil() {
+            self.checker.unknown_type
+        } else {
+            element
+        };
+        let array = self.checker.create_array_type(element);
+        self.type_text(array)
+    }
+
+    /// The refusal at `node` of `construct`, a shape of no lowering
+    /// whatever its parts are (I-528), with `note`: the stop of an error
+    /// that covers it, or its diagnostic.
+    pub(super) fn refuse_shape(&mut self, node: Node, construct: &str, note: String) -> Stop {
+        match self.mixed_cover(node) {
+            Ok(Some(true)) => Stop::Covered,
+            Ok(Some(false)) => self.report_noted(node, construct, None, (None, note)),
+            Ok(None) => self.refuse_with_note(node, construct, note),
+            Err(failure) => Stop::Failed(failure),
+        }
     }
 
     /// The refusal at `node` of `t`, refused for itself: its error, or the

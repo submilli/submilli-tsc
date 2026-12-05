@@ -569,8 +569,10 @@ impl<'l> Lowerer<'l, '_> {
         let apparent = self.checker.get_apparent_type_exported(ty);
         // The value's own intersection, which the view refines: a generic
         // one's elements are the generic route's, by the key's name (`o[k]`,
-        // which takes such a receiver first: a defence there).
-        if self.checker.is_generic_object_type(ty) {
+        // which takes such a receiver first: a defence there); but one
+        // generic through its variadic tuple alone, which reads by index
+        // (`[number, ...U] & { tag?: string }`, INT-091).
+        if self.checker.is_generic_object_type(ty) && !self.generic_only_through_tuples(ty) {
             return None;
         }
         let TypeData::Intersection(intersection) = &self.checker.ty(apparent).data else {
@@ -679,6 +681,30 @@ impl<'l> Lowerer<'l, '_> {
         self.is_generic_element_type(ty)
     }
 
+    /// Whether `ty` is an intersection or a union each of whose generic
+    /// parts or members (TypeScript's `isGenericObjectType`) is a tuple,
+    /// and has one.
+    pub(super) fn generic_only_through_tuples(&mut self, ty: TypeId) -> bool {
+        let constituents = match &self.checker.ty(ty).data {
+            TypeData::Intersection(intersection) => {
+                intersection.union_or_intersection.types.to_vec()
+            }
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            _ => return false,
+        };
+        let mut generic = false;
+        for constituent in constituents {
+            if !self.checker.is_generic_object_type(constituent) {
+                continue;
+            }
+            if !self.checker.is_tuple_type(constituent) {
+                return false;
+            }
+            generic = true;
+        }
+        generic
+    }
+
     /// [`Self::is_generic_element_receiver`] of a value of the checker's
     /// type `ty`.
     pub(super) fn is_generic_element_type(&mut self, ty: TypeId) -> bool {
@@ -686,6 +712,14 @@ impl<'l> Lowerer<'l, '_> {
         // access over one, or a form over one (an intersection with one, a
         // generic conditional or mapped type), which the tree erases.
         if !self.checker.is_generic_object_type(ty) {
+            return false;
+        }
+        // A tuple of a variadic element (`[number, ...U]`) is generic and
+        // reads its elements by index, as every tuple does (INT-091); so
+        // does an intersection or a union whose generic parts or members
+        // are such tuples (`[number, ...U] & { tag?: string }`, viewed as
+        // its tuple, `indexed_view`; `[number, ...U] | [string, ...V]`).
+        if self.checker.is_tuple_type(ty) || self.generic_only_through_tuples(ty) {
             return false;
         }
         // (A utility type over a type parameter, or an intersection with

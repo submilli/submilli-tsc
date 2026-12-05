@@ -5,7 +5,7 @@
 //! types `number` with an operand whose bound holds bigints, refused for
 //! row `generic-arithmetic-kind`, I-214), a member of a value of a utility
 //! type over a type parameter (I-429), the type `Partial<U> & { … }` of an
-//! array-bounded `U` (I-393; `[...U]` waits for CD-032, INT-091), and the
+//! array-bounded `U` (I-393; `[...U]` is lowered since CD-032, INT-091), and the
 //! places of a circular pattern read (I-454; row `circular-pattern-read`).
 //! Each runs through upstream's back end in the parity crate
 //! (`tests/lowering/773_*` to `775_*`).
@@ -322,18 +322,42 @@ fn a_generic_mapped_array_type_in_an_intersection_is_the_contracts_intersection(
 }
 
 #[test]
-fn a_variadic_tuple_of_a_type_parameter_is_refused_naming_its_proposal() {
-    // CD-032 (`Proposed`), owner INT-091 (D-522).
-    let source = "function f<U extends number[]>(u: U): number {\n  const t: [...U] = [...u];\n  return t.length;\n}\nfunction main(): void {}\n";
-    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    assert!(!diagnostics.is_empty(), "{source}");
-    assert!(
-        diagnostics.iter().all(|diagnostic| {
-            diagnostic.message == not_lowered("the type `[...U]`")
-                && diagnostic.notes[0].1.contains("CD-032, owner INT-091")
-        }),
-        "{diagnostics:#?}"
-    );
+fn a_variadic_tuple_of_a_type_parameter_is_lowered_and_one_the_contract_lacks_is_refused() {
+    // (INT-091.) `[...U]` is the contract's variadic tuple (CD-032,
+    // `Implemented`), lowered with no diagnostic; two variadic elements
+    // or an optional element after one has no form (CD-034, `Proposed`,
+    // owner INT-124), and a rest element (`[...number[], boolean]`) is
+    // row `tuple-rest`'s (O-65, owner PRF-001): each refused with its
+    // note, one refusal at its type.
+    let lowered_source = "function f<U extends number[]>(u: U): number {\n  const t: [...U] = [...u];\n  return t.length;\n}\nfunction main(): void {}\n";
+    lowered(lowered_source);
+    for (source, ty, note) in [
+        (
+            "function f<T extends number[], U extends number[]>(t: T, u: U): number {\n  const v: [...T, ...U] = [...t, ...u];\n  return v.length;\n}\nfunction main(): void {}\n",
+            "[...T, ...U]",
+            "CD-034, owner INT-124",
+        ),
+        (
+            "function f<U extends number[]>(u: U): number {\n  const v: [...U, number?] = [...u];\n  return v.length;\n}\nfunction main(): void {}\n",
+            "[...U, (number | undefined)?]",
+            "CD-034, owner INT-124",
+        ),
+        (
+            "function f(xs: number[]): number {\n  const v: [...number[], boolean] = [...xs, true];\n  return v.length;\n}\nfunction main(): void {}\n",
+            "[...number[], boolean]",
+            "row `tuple-rest`, the operator's O-65, owner PRF-001",
+        ),
+    ] {
+        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        assert!(!diagnostics.is_empty(), "{source}");
+        assert!(
+            diagnostics.iter().all(|diagnostic| {
+                diagnostic.message == not_lowered(&format!("the type `{ty}`"))
+                    && diagnostic.notes[0].1.contains(note)
+            }),
+            "{source}: {diagnostics:#?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -820,19 +844,42 @@ fn the_place_of_a_circular_read_in_a_tagged_template_is_found_in_linear_time() {
 fn a_variadic_tuple_in_an_alias_pair_is_left_to_the_alias_that_holds_it() {
     // (Round 4) A variadic tuple's failure met while one alias of a cycle
     // is built is left to the alias not built yet, as an unexpressed type's
-    // is (`leave_to_alias`): one refusal, with CD-032's note, not one more
-    // at `ChildPaths` (the pin's `mappedTypeAsClauseIntersectionConstraintIndexedAccess`).
-    let source = "type ChildPaths<T> = [PathTuples<T>] extends [never] ? [] : PathTuples<T>;\ntype PathTuples<T> = T extends object\n  ? {\n      [K in keyof T & string as K extends '_key' ? never : K]: [PathTuples<T[K]>] extends [never]\n        ? never\n        : readonly [K, ...ChildPaths<T[K]>];\n    }[Exclude<keyof T & string, '_key'>]\n  : [];\nfunction main(): void {}\n";
-    let found = located(source);
+    // is (`leave_to_alias`): one refusal, with its note, not one more at
+    // `ChildPaths`. The pin's `mappedTypeAsClauseIntersectionConstraint
+    // IndexedAccess` itself (one variadic element) is lowered since CD-032
+    // (INT-091); two variadic elements have no form (CD-034).
+    let pair = |tuple: &str| {
+        format!(
+            "type ChildPaths<T> = [PathTuples<T>] extends [never] ? [] : PathTuples<T>;\ntype PathTuples<T> = T extends object\n  ? {{\n      [K in keyof T & string as K extends '_key' ? never : K]: [PathTuples<T[K]>] extends [never]\n        ? never\n        : {tuple};\n    }}[Exclude<keyof T & string, '_key'>]\n  : [];\nfunction main(): void {{}}\n"
+        )
+    };
+    lowered(&pair("readonly [K, ...ChildPaths<T[K]>]"));
+    let source = pair("readonly [K, ...ChildPaths<T[K]>, ...ChildPaths<T[K]>]");
+    let found = located(&source);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(
         found[0].1,
         not_lowered("the type `PathTuples<T>`"),
         "{found:#?}"
     );
-    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
     assert!(
-        diagnostics[0].notes[0].1.contains("CD-032, owner INT-091"),
+        diagnostics[0].notes[0].1.contains("CD-034, owner INT-124"),
+        "{diagnostics:#?}"
+    );
+    // A rest element (`...ChildPaths<T[K]>[]`) left to the alias too, with
+    // row `tuple-rest`'s note.
+    let source = pair("readonly [K, ...ChildPaths<T[K]>[]]");
+    let found = located(&source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        found[0].1,
+        not_lowered("the type `PathTuples<T>`"),
+        "{found:#?}"
+    );
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert!(
+        diagnostics[0].notes[0].1.contains("row `tuple-rest`"),
         "{diagnostics:#?}"
     );
 }

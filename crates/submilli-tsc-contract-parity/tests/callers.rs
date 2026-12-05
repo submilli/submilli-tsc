@@ -79,6 +79,7 @@ fn value(name: &str, kind: contract::ValueKind) -> contract::ValueSymbol {
 
 fn function(params: Vec<contract::Param>) -> contract::ValueKind {
     contract::ValueKind::Function {
+        overloads: Vec::new(),
         generics: contract::GenericParameters::default(),
         params,
         ret: contract::Type::Number,
@@ -787,6 +788,7 @@ fn generics() -> contract::PackageDeclaration {
         })
     };
     let function = |generics, params, ret, type_predicate| contract::ValueKind::Function {
+        overloads: Vec::new(),
         generics,
         params,
         ret,
@@ -1044,6 +1046,7 @@ fn a_refined_declaration_of_a_callers_package_compiles_and_loads() {
             value(
                 "refine",
                 contract::ValueKind::Function {
+                    overloads: Vec::new(),
                     generics: contract::GenericParameters::default(),
                     params: Vec::new(),
                     ret: refined(contract::Type::Unknown),
@@ -1194,6 +1197,7 @@ fn a_declaration_by_an_alias_reference_compiles_and_loads() {
         }
         let constant = |ty: contract::Type| contract::ValueKind::Const { ty, doc: None };
         let returning = |ret: contract::Type| contract::ValueKind::Function {
+            overloads: Vec::new(),
             generics: contract::GenericParameters::default(),
             params: Vec::new(),
             ret,
@@ -1503,6 +1507,7 @@ fn defaults() -> contract::PackageDeclaration {
         (
             "collect",
             contract::ValueKind::Function {
+                overloads: Vec::new(),
                 generics: contract::GenericParameters::unconstrained(vec!["T".to_string()]),
                 params: vec![contract::Param::with_default(
                     "xs",
@@ -1517,6 +1522,7 @@ fn defaults() -> contract::PackageDeclaration {
         (
             "gather",
             contract::ValueKind::Function {
+                overloads: Vec::new(),
                 generics: contract::GenericParameters {
                     names: vec!["T".to_string()],
                     constraints: Box::new(
@@ -1543,6 +1549,7 @@ fn defaults() -> contract::PackageDeclaration {
         (
             "pack",
             contract::ValueKind::Function {
+                overloads: Vec::new(),
                 generics: contract::GenericParameters::unconstrained(vec!["T".to_string()]),
                 params: vec![contract::Param {
                     name: "xs".to_string(),
@@ -1559,6 +1566,7 @@ fn defaults() -> contract::PackageDeclaration {
         (
             "tagged",
             contract::ValueKind::Function {
+                overloads: Vec::new(),
                 generics: contract::GenericParameters::unconstrained(vec!["T".to_string()]),
                 params: vec![contract::Param {
                     name: "xs".to_string(),
@@ -1567,6 +1575,7 @@ fn defaults() -> contract::PackageDeclaration {
                             .into_iter()
                             .map(|tag| {
                                 contract::Type::Tuple(contract::TupleType {
+                                    variadic: None,
                                     elements: vec![
                                         contract::Type::StringLiteral(tag.to_string()),
                                         contract::Type::TypeVar("T".to_string()),

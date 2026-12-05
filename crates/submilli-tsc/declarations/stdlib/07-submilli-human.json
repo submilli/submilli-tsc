@@ -11,6 +11,60 @@
       },
       "kind": {
         "Function": {
+          "overloads": [
+            {
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "params": [
+                {
+                  "name": "questions",
+                  "ty": {
+                    "Array": {
+                      "AliasRef": {
+                        "mangled": "submilli:human#Question",
+                        "package": "submilli:human",
+                        "name": "Question",
+                        "args": []
+                      }
+                    }
+                  },
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                },
+                {
+                  "name": "options",
+                  "ty": {
+                    "Union": [
+                      "Undefined",
+                      {
+                        "InterfaceRef": {
+                          "mangled": "submilli:human#AskOptions",
+                          "package": "submilli:human",
+                          "name": "AskOptions",
+                          "args": []
+                        }
+                      }
+                    ]
+                  },
+                  "default": "Undefined",
+                  "optional": true,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "InterfaceRef": {
+                  "mangled": "submilli:human#Answers",
+                  "package": "submilli:human",
+                  "name": "Answers",
+                  "args": []
+                }
+              },
+              "predicate": null
+            }
+          ],
           "generics": {
             "names": [],
             "constraints": {}
@@ -63,35 +117,35 @@
             "span": {
               "file": 4294967267,
               "start": 0,
-              "end": 1613
+              "end": 1916
             },
-            "summary": "Ask a person `question` and wait for the answer: text, or what they picked from `choices`. The question goes to the person the run acts for (`to: \"human\"`, the default), or to an administrator (`to: \"admin\"`). The wait survives restarts and does not count as running time. It lasts until `timeout` (such as `\"10m\"`), which the host caps by its own approval timeout, its default. Throws a catchable `NoAnswerError` when there is no answer: `reason` is `\"declined\"` (the person said no; `message` holds what they said instead), `\"expired\"`, or `\"unanswerable\"` (this run cannot ask anyone). A question that is empty, marks a choice question `sensitive`, or breaks a bound (text 4 KiB; 1 to 20 choices with unique values; a value or label non-empty and at most 256 bytes, a description 1 KiB; `maxLength` a whole number from 1 to 65536; `initial` non-blank, within `maxLength`, and never on a `sensitive` question) throws a `TypeError`, and so does a `timeout` over 30 days. A text answer longer than `maxLength` UTF-16 code units, or any answer that does not fit the question, throws `NoAnswerError` with reason `\"unanswerable\"`. `sensitive: true` asks for a credential, such as a sign-in code. Only a package may ask one: from `main`, including a Function (which runs as `main`), it throws `PermissionDeniedError` whatever the policy says. Its answer is never logged.",
+            "summary": "Ask a person one `question` or an array of 1 to 10 `questions` and wait for the answers: text, or what they picked from `choices`. Passing a single `Question` returns one `Answer`. Passing a `Question[]` array (1 to 10 required questions) returns `Answers` with `answers` in the same order. The call goes to the person the run acts for (`to: \"human\"`, the default), or to an administrator (`to: \"admin\"`). The wait survives restarts and does not count as running time. It lasts until `timeout` (such as `\"10m\"`), which the host caps by its own approval timeout, its default. Throws a catchable `NoAnswerError` when there is no answer: `reason` is `\"declined\"` (the person said no; `message` holds what they said instead), `\"expired\"`, or `\"unanswerable\"` (this run cannot ask anyone). An empty array, more than 10 questions, a question that is empty, marks a choice question `sensitive`, or breaks a bound (text 4 KiB; 1 to 20 choices with unique values; a value or label non-empty and at most 256 bytes, a description 1 KiB; `maxLength` a whole number from 1 to 65536; `initial` non-blank, within `maxLength`, and never on a `sensitive` question) throws a `TypeError`, and so does a `timeout` over 30 days. A text answer longer than `maxLength` UTF-16 code units, or any answer that does not fit its question, throws `NoAnswerError` with reason `\"unanswerable\"`. `sensitive: true` asks for a credential, such as a sign-in code. Only a package may ask one: from `main`, including a Function (which runs as `main`), any call containing a sensitive question throws `PermissionDeniedError` whatever the policy says. Sensitive answers are never logged.",
             "params": [
               {
                 "tag_span": {
                   "file": 4294967267,
-                  "start": 1401,
-                  "end": 1407
+                  "start": 1689,
+                  "end": 1695
                 },
                 "name": "question",
                 "name_span": {
                   "file": 4294967267,
-                  "start": 1408,
-                  "end": 1416
+                  "start": 1696,
+                  "end": 1704
                 },
                 "description": "What to ask, and how it is answered."
               },
               {
                 "tag_span": {
                   "file": 4294967267,
-                  "start": 1457,
-                  "end": 1463
+                  "start": 1745,
+                  "end": 1751
                 },
                 "name": "options",
                 "name_span": {
                   "file": 4294967267,
-                  "start": 1464,
-                  "end": 1471
+                  "start": 1752,
+                  "end": 1759
                 },
                 "description": "Whom to ask, and how long to wait."
               }
@@ -101,22 +155,22 @@
               {
                 "tag_span": {
                   "file": 4294967267,
-                  "start": 1510,
-                  "end": 1521
+                  "start": 1798,
+                  "end": 1809
                 },
                 "capability": "human.ask",
                 "capability_span": {
                   "file": 4294967267,
-                  "start": 1522,
-                  "end": 1531
+                  "start": 1810,
+                  "end": 1819
                 },
                 "bindings": [
                   {
                     "field": "to",
                     "field_span": {
                       "file": 4294967267,
-                      "start": 1534,
-                      "end": 1536
+                      "start": 1822,
+                      "end": 1824
                     },
                     "kind": {
                       "Parameter": {
@@ -126,8 +180,8 @@
                         ],
                         "span": {
                           "file": 4294967267,
-                          "start": 1538,
-                          "end": 1549
+                          "start": 1826,
+                          "end": 1837
                         }
                       }
                     }
@@ -136,8 +190,8 @@
                     "field": "answer",
                     "field_span": {
                       "file": 4294967267,
-                      "start": 1551,
-                      "end": 1557
+                      "start": 1839,
+                      "end": 1845
                     },
                     "kind": {
                       "Parameter": {
@@ -147,8 +201,8 @@
                         ],
                         "span": {
                           "file": 4294967267,
-                          "start": 1559,
-                          "end": 1575
+                          "start": 1847,
+                          "end": 1863
                         }
                       }
                     }
@@ -157,8 +211,8 @@
                     "field": "sensitive",
                     "field_span": {
                       "file": 4294967267,
-                      "start": 1577,
-                      "end": 1586
+                      "start": 1865,
+                      "end": 1874
                     },
                     "kind": {
                       "Parameter": {
@@ -168,8 +222,26 @@
                         ],
                         "span": {
                           "file": 4294967267,
-                          "start": 1588,
-                          "end": 1607
+                          "start": 1876,
+                          "end": 1895
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "count",
+                    "field_span": {
+                      "file": 4294967267,
+                      "start": 1897,
+                      "end": 1902
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967267,
+                          "start": 1904,
+                          "end": 1910
                         }
                       }
                     }
@@ -227,9 +299,170 @@
             "span": {
               "file": 4294967267,
               "start": 0,
-              "end": 86
+              "end": 102
             },
-            "summary": "What `ask` returns: a `TextAnswer` or a `ChoiceAnswer`, told apart by `answer`.",
+            "summary": "What single-question `ask` returns: a `TextAnswer` or a `ChoiceAnswer`, told apart by `answer`.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "AnswerValue": {
+      "name": "AnswerValue",
+      "mangled_name": "submilli:human#AnswerValue",
+      "declaration_span": {
+        "file": 4294967267,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Alias": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "ty": {
+            "Union": [
+              {
+                "InterfaceRef": {
+                  "mangled": "submilli:human#ChoiceAnswerValue",
+                  "package": "submilli:human",
+                  "name": "ChoiceAnswerValue",
+                  "args": []
+                }
+              },
+              {
+                "InterfaceRef": {
+                  "mangled": "submilli:human#TextAnswerValue",
+                  "package": "submilli:human",
+                  "name": "TextAnswerValue",
+                  "args": []
+                }
+              }
+            ]
+          },
+          "doc": {
+            "span": {
+              "file": 4294967267,
+              "start": 0,
+              "end": 109
+            },
+            "summary": "One answer in `Answers.answers`: a `TextAnswerValue` or a `ChoiceAnswerValue`, told apart by `answer`.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "Answers": {
+      "name": "Answers",
+      "mangled_name": "submilli:human#Answers",
+      "declaration_span": {
+        "file": 4294967267,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "methods": {},
+          "properties": {
+            "answeredAt": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967267,
+                  "start": 0,
+                  "end": 54
+                },
+                "summary": "When they answered: an ISO 8601 instant in UTC.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "answeredBy": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967267,
+                  "start": 0,
+                  "end": 67
+                },
+                "summary": "Who answered, as the host names them, such as `\"user:dana\"`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "answers": {
+              "ty": {
+                "Array": {
+                  "AliasRef": {
+                    "mangled": "submilli:human#AnswerValue",
+                    "package": "submilli:human",
+                    "name": "AnswerValue",
+                    "args": []
+                  }
+                }
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967267,
+                  "start": 0,
+                  "end": 65
+                },
+                "summary": "One answer per question, in the same order as `questions`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967267,
+              "start": 0,
+              "end": 98
+            },
+            "summary": "What multi-question `ask` returns: `answers` in question order, plus who answered and when.",
             "params": [],
             "returns": null,
             "capabilities": [],
@@ -575,6 +808,110 @@
         }
       }
     },
+    "ChoiceAnswerValue": {
+      "name": "ChoiceAnswerValue",
+      "mangled_name": "submilli:human#ChoiceAnswerValue",
+      "declaration_span": {
+        "file": 4294967267,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "methods": {},
+          "properties": {
+            "answer": {
+              "ty": {
+                "StringLiteral": "choice"
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967267,
+                  "start": 0,
+                  "end": 27
+                },
+                "summary": "Answered by picking.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "other": {
+              "ty": "String",
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967267,
+                  "start": 0,
+                  "end": 114
+                },
+                "summary": "The person's own answer, when the question allowed `other` and they wrote one, beside or instead of a pick.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "selected": {
+              "ty": {
+                "Array": "String"
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967267,
+                  "start": 0,
+                  "end": 146
+                },
+                "summary": "The `value` of each choice picked, at most one unless the question allowed `multiple`, and none only when the person wrote `other` instead.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967267,
+              "start": 0,
+              "end": 75
+            },
+            "summary": "The answer value for one `ChoiceQuestion` in a multi-question `ask`.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
     "ChoiceQuestion": {
       "name": "ChoiceQuestion",
       "mangled_name": "submilli:human#ChoiceQuestion",
@@ -892,6 +1229,87 @@
               "end": 38
             },
             "summary": "The answer to a `TextQuestion`.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "TextAnswerValue": {
+      "name": "TextAnswerValue",
+      "mangled_name": "submilli:human#TextAnswerValue",
+      "declaration_span": {
+        "file": 4294967267,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "methods": {},
+          "properties": {
+            "answer": {
+              "ty": {
+                "StringLiteral": "text"
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967267,
+                  "start": 0,
+                  "end": 26
+                },
+                "summary": "Answered with text.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "text": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967267,
+                  "start": 0,
+                  "end": 29
+                },
+                "summary": "What the person wrote.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967267,
+              "start": 0,
+              "end": 73
+            },
+            "summary": "The answer value for one `TextQuestion` in a multi-question `ask`.",
             "params": [],
             "returns": null,
             "capabilities": [],

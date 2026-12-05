@@ -64,7 +64,7 @@ use submilli_front_end::typed_ast::{
     TypedObjectFieldSource, TypedObjectMember, TypedParam, TypedStmtKind, TypedTypeDecl,
     TypeofTagKind,
 };
-use submilli_front_end::types::{EnumValue, LiteralF64};
+use submilli_front_end::types::{EnumValue, LiteralF64, TupleType};
 use submilli_front_end::{
     BinOp, EnumVariantPayload, ExprId, GenericParameters, MangledName, Member, MemberKey,
     PredicateKind, Shape, StmtId, Type, TypePredicate, TypedAst, TypedSwitchCase, TypedSwitchValue,
@@ -1167,6 +1167,7 @@ impl<'t> Binders<'t> {
                 check,
                 extends,
                 infers,
+                infer_constraints,
                 true_ty,
                 false_ty,
             } => {
@@ -1175,6 +1176,10 @@ impl<'t> Binders<'t> {
                 let inner = self.enter(scope, infers);
                 pending.push((extends, inner));
                 pending.push((true_ty, inner));
+                // A constraint may name the clause's own `infer` names.
+                for constraint in infer_constraints.iter().flatten() {
+                    pending.push((constraint, inner));
+                }
             }
             // A generic function type binds its own type parameters in its
             // bounds, parameters, result and predicate (INT-038).
@@ -2693,7 +2698,10 @@ impl<'t> Validator<'t> {
                 elements,
                 element_types,
             } => {
-                if !matches!(&expression.ty, Type::Tuple(tuple) if tuple.elements == *element_types)
+                // (Of no variadic tuple's type, whose elements a literal
+                // of no spread does not make, INT-091.)
+                if !matches!(&expression.ty, Type::Tuple(tuple)
+                    if tuple.elements == *element_types && tuple.variadic.is_none())
                     || elements.len() != element_types.len()
                 {
                     return Err(invalid(
@@ -3393,7 +3401,19 @@ impl<'t> Validator<'t> {
             }
             // `super.m(…)` in a member of a class, of a method a class it
             // extends declares (`inheritance`).
-            TypedExprKind::SuperMethodCall { owner, name, args } => {
+            TypedExprKind::SuperMethodCall {
+                owner,
+                name,
+                args,
+                type_args,
+            } => {
+                // `super.m(…)` of a method with type parameters of its own
+                // is refused (CD-026, INT-071).
+                if !type_args.is_empty() {
+                    return Err(invalid(
+                        "a `super.m(…)` with type arguments, which the lowering does not write",
+                    ));
+                }
                 let in_member = self
                     .this_declaration
                     .is_some_and(|class| self.is_ancestor(&class.mangled_name, owner));
@@ -3897,8 +3917,9 @@ impl<'t> Validator<'t> {
                 let fits = match &viewed.ty {
                     Type::Tuple(tuple) => packing_slots(rest).iter().any(|slot| {
                         matches!(slot, Type::Tuple(member)
-                            if (member.required_len()..=member.elements.len())
-                                .contains(&tuple.elements.len()))
+                            if tuple.elements.len() >= member.required_len()
+                                && (member.is_variadic()
+                                    || tuple.elements.len() <= member.elements.len()))
                     }),
                     _ => true,
                 };
@@ -3966,9 +3987,8 @@ impl<'t> Validator<'t> {
                         element_types,
                     },
                     Type::Tuple(declared),
-                ) if matches!(&array.ty, Type::Tuple(written) if written.elements == *element_types && written.optional == 0)
-                    && declared.elements.starts_with(element_types)
-                    && element_types.len() >= declared.required_len() =>
+                ) if matches!(&array.ty, Type::Tuple(written) if written.elements == *element_types && written.optional == 0 && written.variadic.is_none())
+                    && fills_declared_tuple(declared, element_types) =>
                 {
                     Some(elements.clone())
                 }
@@ -6861,6 +6881,44 @@ fn rest_holds(ty: &Type) -> bool {
     matches!(ty.peel(), Type::Array(_) | Type::Tuple(_))
 }
 
+/// The types the members (or parts) of the rest parameter's type `rest`
+/// declare at the position `position` of its packed arguments, each a
+/// union's member apart (a set: a union of many members, a template
+/// literal's, is searched in logarithmic time per part), and whether one
+/// may leave it out (`undefined`): a tuple's element there, or of a
+/// variadic tuple past its fixed prefix (`[string, ...U, boolean]`), what
+/// a read there gives (`U[number] | boolean`, INT-091); an array's
+/// element.
+pub(super) fn declared_slot_parts(rest: &Type, position: usize) -> (BTreeSet<Type>, bool) {
+    let mut allowed: BTreeSet<Type> = BTreeSet::new();
+    let mut undefined = false;
+    let mut add = |ty: &Type| match ty.peel() {
+        Type::Union(members) => allowed.extend(members.iter().map(Type::peel).cloned()),
+        other => {
+            allowed.insert(other.clone());
+        }
+    };
+    for slot in packing_slots(rest) {
+        match slot.peel() {
+            Type::Tuple(member) if member.is_variadic() => {
+                if let Some(at) = member.element_at(position) {
+                    add(&at);
+                }
+                undefined = undefined || member.is_optional_prefix(position);
+            }
+            Type::Tuple(member) => {
+                if let Some(at) = member.elements.get(position) {
+                    add(at);
+                }
+                undefined = undefined || position >= member.required_len();
+            }
+            Type::Array(at) => add(at),
+            _ => {}
+        }
+    }
+    (allowed, undefined)
+}
+
 /// Whether `element` is the declared slot at `position` of a rest
 /// parameter of the union `rest` (`calls`' `declared_view_packing`, the
 /// pin's `getTypeAtPosition`): each of its union's parts an element of a
@@ -6873,22 +6931,8 @@ pub(super) fn is_declared_slot(rest: &Type, position: usize, element: &Type) -> 
             other => vec![other],
         }
     }
-    // (Sets: a union of many members, a template literal's, is searched in
-    // logarithmic time per part.)
-    let mut allowed: BTreeSet<&Type> = BTreeSet::new();
-    let mut undefined = false;
-    for slot in packing_slots(rest) {
-        match slot.peel() {
-            Type::Tuple(member) => {
-                if let Some(at) = member.elements.get(position) {
-                    allowed.extend(parts(at));
-                }
-                undefined = undefined || position >= member.required_len();
-            }
-            Type::Array(at) => allowed.extend(parts(at)),
-            _ => {}
-        }
-    }
+    let (allowed, undefined) = declared_slot_parts(rest, position);
+    let allowed: BTreeSet<&Type> = allowed.iter().collect();
     let element = parts(element);
     let held = |part: &&Type| allowed.contains(part) || (undefined && **part == Type::Undefined);
     if element.iter().all(held) {
@@ -6931,6 +6975,38 @@ fn is_packed_view(typed_ast: &TypedAst, viewed: &submilli_front_end::typed_ast::
         TypedExprKind::MethodCall { receiver, .. } => {
             typed_ast.tuple_call_spread_sources.contains(receiver)
                 && (matches!(viewed.ty, Type::Tuple(_)) || unknown_array(&viewed.ty))
+        }
+        _ => false,
+    }
+}
+
+/// Whether the types `written` of a call's written arguments packed for a
+/// rest parameter of the tuple `declared` are its positions' (the
+/// lowering's `written_slots`): its first ones, as many as are written
+/// and no fewer than it requires; of a variadic tuple (`[string, ...U,
+/// boolean]`, INT-091), its prefix's first and its suffix's last, any
+/// between them the arguments' own (the variadic element's, which the
+/// checker held to the instance).
+pub(super) fn fills_declared_tuple(declared: &TupleType, written: &[Type]) -> bool {
+    if written.len() < declared.required_len() {
+        return false;
+    }
+    if !declared.is_variadic() {
+        return declared.elements.starts_with(written);
+    }
+    let prefix = declared.fixed_prefix_len();
+    let (Some(fixed), Some(suffix)) = (
+        declared.elements.get(..prefix),
+        declared.elements.get(prefix..),
+    ) else {
+        return false;
+    };
+    let leading = written.len().min(prefix);
+    match (written.get(..leading), fixed.get(..leading)) {
+        (Some(written_prefix), Some(fixed_prefix)) => {
+            written_prefix == fixed_prefix
+                && written.len() >= leading.saturating_add(suffix.len())
+                && written.ends_with(suffix)
         }
         _ => false,
     }

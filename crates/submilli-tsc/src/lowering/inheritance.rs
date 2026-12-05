@@ -601,6 +601,7 @@ impl<'l> Lowerer<'l, '_> {
                 let ty = self.recorded_type(node)?;
                 Ok((
                     TypedExprKind::SuperMethodCall {
+                        type_args: Vec::new(),
                         owner: owner.mangled_name.clone(),
                         name,
                         args,
@@ -707,6 +708,7 @@ impl<'l> Lowerer<'l, '_> {
             });
         Ok((
             TypedExprKind::SuperMethodCall {
+                type_args: Vec::new(),
                 owner,
                 name,
                 args: Vec::new(),

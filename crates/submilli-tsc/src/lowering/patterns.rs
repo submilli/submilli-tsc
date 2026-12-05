@@ -913,10 +913,11 @@ impl Lowerer<'_, '_> {
             Type::Tuple(tuple) => Some(tuple.clone()),
             _ => None,
         };
-        // Past a tuple's end: nothing to read.
+        // Past a tuple's end: nothing to read. (A tuple of a variadic
+        // element has no end its type fixes, INT-091.)
         if tuple
             .as_ref()
-            .is_some_and(|tuple| index >= tuple.elements.len())
+            .is_some_and(|tuple| tuple.variadic.is_none() && index >= tuple.elements.len())
         {
             let undefined = self.checker.undefined_type;
             return Ok(Read {
@@ -927,8 +928,13 @@ impl Lowerer<'_, '_> {
         }
         let ty = self.lower_type_at(checked, at)?;
         // A tuple's element is there, or, optional, of a type with
-        // `undefined`, which reads `undefined` where it is not.
-        let may_miss = defaulted && tuple.is_none() && !ty.holds_undefined();
+        // `undefined`, which reads `undefined` where it is not; one at or
+        // past a variadic element may be missing, as an array's may.
+        let may_miss = defaulted
+            && tuple
+                .as_ref()
+                .is_none_or(|tuple| tuple.is_variadic() && index >= tuple.fixed_prefix_len())
+            && !ty.holds_undefined();
         let levels = if may_miss { 3 } else { 2 };
         let (receiver, number) = self.below(at, levels, |lowerer| {
             let receiver = lowerer.read_pattern_value(at, held)?;
@@ -1012,7 +1018,8 @@ impl Lowerer<'_, '_> {
         let read = match held.ty.peel() {
             // (A tuple's optional element past the value's own length is
             // no element of the rest, which a literal would hold.)
-            Type::Tuple(tuple) if tuple.optional == 0 => {
+            // (One of a variadic element is read as an array, below.)
+            Type::Tuple(tuple) if tuple.optional == 0 && !tuple.is_variadic() => {
                 let remaining: Vec<Type> = tuple.elements.iter().skip(index).cloned().collect();
                 let mut elements = Vec::with_capacity(remaining.len());
                 for (offset, ty) in remaining.iter().enumerate() {
@@ -1042,6 +1049,7 @@ impl Lowerer<'_, '_> {
                     elements.push(read);
                 }
                 let ty = Type::Tuple(TupleType {
+                    variadic: None,
                     elements: remaining.clone(),
                     optional: 0,
                 });
@@ -1059,8 +1067,9 @@ impl Lowerer<'_, '_> {
                 let checked = self.rest_type(pattern_element, held, index)?;
                 self.slice_read(element, held, index, checked)?
             }
-            // A tuple with optional elements (whose value may hold fewer),
-            // a union of arrays and tuples: the elements from the position
+            // A tuple with optional elements (whose value may hold fewer)
+            // or a variadic element, a union of arrays and tuples: the
+            // elements from the position
             // as `slice` gives them, an array of the value's elements,
             // which the binding views as TypeScript's rest type (INT-061,
             // D-388).

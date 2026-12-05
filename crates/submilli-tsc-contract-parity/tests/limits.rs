@@ -3688,6 +3688,7 @@ fn wide(parameters: usize) -> contract::PackageDeclaration {
         )
     };
     let taking = |params: Vec<contract::Param>| contract::ValueKind::Function {
+        overloads: Vec::new(),
         generics: contract::GenericParameters::default(),
         params,
         ret: contract::Type::Number,
@@ -3752,6 +3753,7 @@ fn wide(parameters: usize) -> contract::PackageDeclaration {
         (
             "each",
             contract::ValueKind::Function {
+                overloads: Vec::new(),
                 generics: contract::GenericParameters::default(),
                 params: vec![contract::Param::rest(
                     "fs",
@@ -3887,6 +3889,7 @@ fn host_function(parameters: usize) -> contract::PackageDeclaration {
             mangled_name: contract::mangle::package_symbol(WIDE, "f"),
             declaration_span: contract::Span::at(contract::FileId(0)),
             kind: contract::ValueKind::Function {
+                overloads: Vec::new(),
                 generics: contract::GenericParameters::default(),
                 params: (0..parameters)
                     .map(|index| contract::Param::new(format!("p{index}"), contract::Type::Number))

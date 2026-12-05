@@ -155,6 +155,7 @@ mod templates;
 mod tests;
 mod types;
 mod validate;
+mod variadic_uses;
 
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_front_end::typed_ast::InternalModuleExports;

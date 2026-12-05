@@ -1816,6 +1816,7 @@ fn function_of(
             mangled_name: kit_name(name),
             declaration_span: Span::at(FileId(0)),
             kind: ValueKind::Function {
+                overloads: Vec::new(),
                 generics,
                 params,
                 ret,
@@ -3286,6 +3287,7 @@ fn wide(parameters: usize) -> PackageDeclaration {
         args: Vec::new(),
     };
     let taking = |params: Vec<Param>| ValueKind::Function {
+        overloads: Vec::new(),
         generics: GenericParameters::default(),
         params,
         ret: Type::Number,
@@ -3412,6 +3414,7 @@ fn heavy() -> PackageDeclaration {
             mangled_name: submilli_front_end::mangle::package_symbol(HEAVY, "wide"),
             declaration_span: Span::at(FileId(0)),
             kind: ValueKind::Function {
+                overloads: Vec::new(),
                 generics: GenericParameters::default(),
                 params: (0..12)
                     .map(|index| Param::new(format!("p{index}"), union.clone()))
@@ -4032,6 +4035,7 @@ fn aliases_package() -> PackageDeclaration {
         value(
             "mkNum",
             ValueKind::Function {
+                overloads: Vec::new(),
                 generics: GenericParameters::default(),
                 params: Vec::new(),
                 ret: aliases_reference("Num"),

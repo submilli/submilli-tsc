@@ -305,7 +305,8 @@ fn a_for_of_iterates_by_the_kind_its_values_type_decides() {
         ),
         ("xs: Uint8Array", "xs", "number", ForOfKind::Iterable),
         // A union of an array and a set iterates through the prelude's
-        // `Iterable`, which the pinned back end does not dispatch (I-279).
+        // `Iterable`, which the back end dispatches since `465e9495`
+        // (I-279, SUB-2456).
         (
             "xs: number[] | Set<number>",
             "xs",
@@ -708,8 +709,8 @@ fn an_intersection_is_iterated_by_its_part_and_an_erased_value_through_its_bound
             1,
         ),
         // (The lowering writes this one as an object type of the
-        // members of both, which the pinned back end iterates through
-        // the prelude's `Iterable` and does not dispatch, I-279.)
+        // members of both, which the back end iterates through the
+        // prelude's `Iterable`, dispatched since `465e9495`, I-279.)
         (
             "(xs: Set<number> & { tag?: 1 })",
             "xs",

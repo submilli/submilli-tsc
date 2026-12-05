@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use submilli_front_end::types::TupleType;
+use submilli_front_end::types::{TupleType, Variadic};
 use submilli_front_end::{
     GenericParameters, IndexSignature, ObjectField, PredicateKind, Type, TypePredicate,
     split_index_signatures,
@@ -290,8 +290,9 @@ impl Lowerer<'_, '_> {
 
     /// A tuple of required elements and then optional ones, each optional
     /// one holding `undefined` too, as the contract writes it; `readonly`
-    /// as the read-only view. A rest or variadic element is behind a
-    /// feature (row `tuple-rest`).
+    /// as the read-only view. A variadic element (`...U`) is the contract's
+    /// (CD-032, INT-091), with required elements alone after it; a rest
+    /// element is behind a feature (row `tuple-rest`).
     fn lower_tuple_type(
         &mut self,
         t: TypeId,
@@ -315,19 +316,32 @@ impl Lowerer<'_, '_> {
             ),
             _ => return Err(Outside::Unexpressed.into()),
         };
+        // TypeScript's normalized tuple (`createNormalizedTupleType`): its
+        // optional elements end the fixed elements before a variadic one,
+        // and a variadic element stays one only where it is generic
+        // (`...U` of a `U extends unknown[]`).
         let mut optional = 0usize;
-        for element in &flags {
-            if element.intersects(ElementFlags::VARIADIC) {
-                return Err(Outside::VariadicTuple.into());
-            }
+        let mut variadic_at = None;
+        for (index, element) in flags.iter().enumerate() {
             if element.intersects(ElementFlags::REST) {
-                return Err(Outside::Unexpressed.into());
+                return Err(Outside::RestTuple.into());
             }
-            if element.intersects(ElementFlags::OPTIONAL) {
+            if element.intersects(ElementFlags::VARIADIC) {
+                // The contract's tuple holds one variadic element, and
+                // required elements alone after it (CD-034).
+                if variadic_at.is_some() {
+                    return Err(Outside::VariadicTuple.into());
+                }
+                variadic_at = Some(index);
+            } else if element.intersects(ElementFlags::OPTIONAL) {
+                if variadic_at.is_some() {
+                    return Err(Outside::VariadicTuple.into());
+                }
                 optional = optional.saturating_add(1);
             } else if optional > 0 {
                 // A defence: the pin rejects a required element after an
-                // optional one (TS1257).
+                // optional one (TS1257), and normalizes an optional one
+                // before a variadic and a required one to required.
                 return Err(Outside::Unexpressed.into());
             }
         }
@@ -340,17 +354,28 @@ impl Lowerer<'_, '_> {
         } else {
             depth.saturating_add(1)
         };
-        let required = flags.len().saturating_sub(optional);
+        let prefix = variadic_at.unwrap_or(flags.len());
+        let required = prefix.saturating_sub(optional);
         let mut elements = Vec::with_capacity(flags.len());
+        let mut variadic = None;
         for (index, element) in element_types.iter().enumerate() {
             let lowered = self.lower_type_within(*element, below, walk)?;
-            elements.push(if index >= required {
-                Type::union(vec![lowered, Type::Undefined])
+            if Some(index) == variadic_at {
+                variadic = Some(Variadic {
+                    at: index,
+                    ty: Box::new(lowered),
+                });
+            } else if index >= required && index < prefix {
+                elements.push(Type::union(vec![lowered, Type::Undefined]));
             } else {
-                lowered
-            });
+                elements.push(lowered);
+            }
         }
-        let tuple = Type::Tuple(TupleType { elements, optional });
+        let tuple = Type::Tuple(TupleType {
+            elements,
+            optional,
+            variadic,
+        });
         Ok(if readonly {
             Type::Readonly(Box::new(tuple))
         } else {
@@ -443,6 +468,10 @@ impl Lowerer<'_, '_> {
                 // INT-049).
                 self.generic_function_types.insert(t);
                 self.lower_generic_function_type(*signature, depth, walk)
+            }
+            // An overloaded function's value (a package's, INT-091).
+            [_, _, ..] if properties.is_empty() && indexes.is_empty() => {
+                Err(Outside::Overloads.into())
             }
             _ => Err(Outside::Unexpressed.into()),
         }
@@ -590,7 +619,18 @@ impl Lowerer<'_, '_> {
                 // A tuple of no rest element is the rest parameter it is,
                 // which holds what a call passes (INT-044, D-316): a call
                 // packs the tuple of its written arguments.
-                RestTuple::Elements(_, None) => Some(RestParameter::Tuple(declared)),
+                RestTuple::Elements(_, None) | RestTuple::Variadic => {
+                    Some(RestParameter::Tuple(declared))
+                }
+                // An instance of a variadic rest (`(...a: [string, ...A])`
+                // at `A = number[]`) that ends in a rest element is a tuple
+                // of a rest element, which the instance's value packs as
+                // its generic type's substitution does (the contract's
+                // normalization), not as the parameters below: row
+                // `tuple-rest`'s, as the tuple's type is (INT-091).
+                RestTuple::Elements(_, Some(_)) if self.instantiates_variadic_rest(signature) => {
+                    return Err(Outside::RestTuple.into());
+                }
                 // One that ends in a rest element is the parameters
                 // TypeScript reads it as, its elements one by one and the
                 // array of its rest element (the contract's tuple has no
@@ -680,6 +720,26 @@ impl Lowerer<'_, '_> {
         })
     }
 
+    /// Whether `signature` is an instance of a signature whose rest
+    /// parameter is a generic variadic tuple (`[string, ...A]` of an `A
+    /// extends unknown[]`): an instantiation's chain of targets
+    /// (`Signature::target`, which the checker's `instantiateSignature`
+    /// and `getSignatureInstantiation` set) reaches one. A chain too long
+    /// to follow counts as one (fail-safe: its rest is refused).
+    fn instantiates_variadic_rest(&mut self, signature: SignatureId) -> bool {
+        let Some(targets) = self.signature_targets(signature) else {
+            return true;
+        };
+        targets.into_iter().any(|target| {
+            let rest = self.checker.sig(target).parameters.last().copied();
+            self.checker.signature_has_rest_parameter(target)
+                && rest.is_some_and(|rest| {
+                    let declared = self.checker.get_type_of_symbol(rest);
+                    self.checker.is_generic_tuple_type(declared)
+                })
+        })
+    }
+
     /// The elements of `t`, the tuple type of a rest parameter, as the
     /// parameters they are: the types of the elements a call passes one by
     /// one, and the element type of the tuple's rest element when it ends
@@ -700,12 +760,20 @@ impl Lowerer<'_, '_> {
         let Some(elements) = arguments.get(..flags.len()) else {
             return RestTuple::Unexpressed;
         };
+        // A tuple of a variadic element (`...args: [string, ...U]`) is the
+        // tuple it is, as one of no rest element is (INT-091); the tuple's
+        // lowering refuses one of a rest element too with row
+        // `tuple-rest`'s note, and one of two variadic elements with
+        // CD-034's.
+        if flags
+            .iter()
+            .any(|flag| flag.intersects(ElementFlags::VARIADIC))
+        {
+            return RestTuple::Variadic;
+        }
         let mut fixed = Vec::with_capacity(flags.len());
         let mut tail = None;
         for (index, (flag, element)) in flags.iter().zip(elements).enumerate() {
-            if flag.intersects(ElementFlags::VARIADIC) {
-                return RestTuple::Unexpressed;
-            }
             if flag.intersects(ElementFlags::REST) {
                 if index.saturating_add(1) != flags.len() {
                     return RestTuple::Unexpressed;
@@ -825,8 +893,13 @@ impl Lowerer<'_, '_> {
 enum RestTuple {
     /// No tuple: an array, or a type parameter.
     NotATuple,
-    /// A tuple with a variadic element, or a rest element before its end.
+    /// A tuple with a rest element before its end (and no variadic
+    /// element), or one whose elements cannot be read.
     Unexpressed,
+    /// A tuple with a variadic element (a rest element beside it too,
+    /// which the tuple's own lowering refuses with row `tuple-rest`'s
+    /// note): the tuple a call packs.
+    Variadic,
     /// A tuple: the elements a call passes one by one, and the element
     /// type of the rest element it ends in, if it does.
     Elements(Vec<TypeId>, Option<TypeId>),

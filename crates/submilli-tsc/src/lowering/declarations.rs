@@ -3751,9 +3751,17 @@ impl Lowerer<'_, '_> {
     /// (`declare_types`). Never while a declaration is built again to
     /// report its own failure.
     pub(super) fn leave_to_alias(&mut self, t: TypeId, outside: Outside) -> Outside {
-        // (A variadic tuple is unexpressed too, its reason named.)
-        if !matches!(outside, Outside::Unexpressed | Outside::VariadicTuple)
-            || !self.leave_to_aliases
+        // (A variadic or a rest tuple and an overloaded function's type
+        // are unexpressed too, their reason named.)
+        if !matches!(
+            outside,
+            Outside::Unexpressed
+                | Outside::VariadicTuple
+                | Outside::RestTuple
+                | Outside::RestElementInstance
+                | Outside::Overloads
+                | Outside::ConstrainedInfer
+        ) || !self.leave_to_aliases
         {
             return outside;
         }

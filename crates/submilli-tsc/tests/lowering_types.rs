@@ -238,7 +238,13 @@ fn a_union_is_in_the_contracts_canonical_form() {
 
 #[test]
 fn an_array_and_a_tuple_are_the_contracts_with_their_read_only_views() {
-    let pair = |elements: Vec<Type>, optional: usize| Type::Tuple(TupleType { elements, optional });
+    let pair = |elements: Vec<Type>, optional: usize| {
+        Type::Tuple(TupleType {
+            variadic: None,
+            elements,
+            optional,
+        })
+    };
     for (annotation, expected) in [
         ("number[]", array_of(Type::Number)),
         ("Array<string>", array_of(Type::String)),
@@ -466,7 +472,11 @@ fn a_rest_parameter_of_a_tuples_type_is_that_rest_parameter() {
     // reads it as, one for each element and the array of the rest element
     // (the contract's tuple has none).
     let tuple = |elements: Vec<Type>, optional: usize| {
-        Type::Tuple(submilli_front_end::types::TupleType { elements, optional })
+        Type::Tuple(submilli_front_end::types::TupleType {
+            variadic: None,
+            elements,
+            optional,
+        })
     };
     let rest = |params: Vec<Type>, optional: usize| Type::Function {
         generics: GenericParameters::default(),
@@ -808,11 +818,28 @@ fn a_type_parameters_refinement_and_what_stays_generic() {
         ),
         "(...rest: A) => void"
     );
-    // A tuple that spreads one has no form in the contract.
-    let source = "function f<A extends unknown[]>(x: (...rest: [number, ...A]) => void): void {}\n";
+    // A tuple that spreads one is the contract's variadic tuple (CD-032,
+    // INT-091), the rest parameter's type.
+    assert!(
+        matches!(
+            annotated("<A extends unknown[]>", "(...rest: [number, ...A]) => void"),
+            Type::Function { params, has_rest: true, optional: 0, .. }
+                if params == vec![Type::Tuple(submilli_front_end::types::TupleType {
+                    elements: vec![Type::Number],
+                    optional: 0,
+                    variadic: Some(submilli_front_end::types::Variadic {
+                        at: 1,
+                        ty: Box::new(var("A")),
+                    }),
+                })]
+        ),
+        "(...rest: [number, ...A]) => void"
+    );
+    // Two variadic elements have no form in the contract (CD-034).
+    let source = "function f<A extends unknown[]>(x: (...rest: [...A, ...A]) => void): void {}\n";
     assert_eq!(
         refused(source),
-        [no_type("(rest_0: number, ...rest: A) => void")],
+        [no_type("(...rest: [...A, ...A]) => void")],
         "{source}"
     );
 }
@@ -2283,14 +2310,23 @@ fn a_conditional_types_branch_that_names_its_check_type_is_that_type() {
 
 #[test]
 fn an_infer_name_with_a_constraint_has_no_form() {
-    // The contract's `Conditional` keeps `infer` names only: dropping the
-    // constraint would change the type (at `number[]` TypeScript gives
-    // `never`), so the type is refused (CD-031 proposed by INT-072, D-457;
-    // owner INT-079).
+    // The contract's `Conditional` holds the constraint at the pin
+    // (`infer_constraints`, CD-031), which this compiler does not write
+    // yet: dropping it would change the type (at `number[]` TypeScript
+    // gives `never`), so the type is refused with a note naming its owner,
+    // INT-079 (INT-091's review, round 1).
     let source = "function f<T>(x: T extends (infer U extends string)[] ? U : never): void {}\n";
     assert_eq!(
         refused(source),
         [no_type("T extends (infer U extends string)[] ? U : never")]
+    );
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(
+        diagnostics[0]
+            .notes
+            .iter()
+            .any(|(_, note)| note.contains("CD-031") && note.contains("owner INT-079")),
+        "{diagnostics:#?}"
     );
 }
 

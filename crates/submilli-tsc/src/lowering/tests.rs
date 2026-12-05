@@ -4443,6 +4443,7 @@ fn kit_function(
     ret: Type,
 ) -> submilli_front_end::ValueKind {
     submilli_front_end::ValueKind::Function {
+        overloads: Vec::new(),
         generics: GenericParameters::default(),
         params,
         ret,
@@ -5067,6 +5068,7 @@ fn a_bound_type_variable_names_nothing_outside_its_type() {
         readonly: submilli_front_end::types::MappedModifier::Keep,
     };
     let conditional = |check: Type, true_ty: Type, false_ty: Type| Type::Conditional {
+        infer_constraints: Vec::new(),
         check: Box::new(check),
         extends: Box::new(Type::Array(Box::new(Type::TypeVar("U".to_string())))),
         infers: vec!["U".to_string()],
@@ -5342,10 +5344,12 @@ fn an_infer_name_named_before_an_inherited_method_does_not_capture_its_parameter
         kind: TypeKind::Alias {
             generics: GenericParameters::unconstrained(vec!["T".into(), "D".into()]),
             ty: Type::Conditional {
+                infer_constraints: Vec::new(),
                 check: Box::new(variable("T")),
                 extends: Box::new(Type::Array(Box::new(variable("U")))),
                 infers: vec!["U".into()],
                 true_ty: Box::new(Type::Tuple(TupleType {
+                    variadic: None,
                     elements: vec![variable("U"), variable("D")],
                     optional: 0,
                 })),
@@ -10354,6 +10358,7 @@ fn a_generic_packages_spliced_default_is_valid_and_each_defect_found() {
         "collect",
         kit_name("collect"),
         submilli_front_end::ValueKind::Function {
+            overloads: Vec::new(),
             generics: GenericParameters::unconstrained(vec!["T".to_string()]),
             params: vec![submilli_front_end::Param::with_default(
                 "xs",
@@ -10369,6 +10374,7 @@ fn a_generic_packages_spliced_default_is_valid_and_each_defect_found() {
         "pair",
         kit_name("pair"),
         submilli_front_end::ValueKind::Function {
+            overloads: Vec::new(),
             generics: GenericParameters::unconstrained(vec!["T".to_string(), "U".to_string()]),
             params: vec![
                 submilli_front_end::Param::with_default(
@@ -10865,6 +10871,7 @@ fn the_rest_parameters_of_tuples_and_aliases_are_valid_and_each_defect_found() {
                 expression_ids(t, |e| matches!(e.kind, TypedExprKind::TupleLiteral { .. }))[0];
             let e = t.try_expr_mut(tuple).unwrap();
             e.ty = Type::Tuple(submilli_front_end::types::TupleType {
+                variadic: None,
                 elements: vec![Type::String, Type::Number],
                 optional: 0,
             });
@@ -15179,6 +15186,7 @@ fn a_generic_calls_viewed_tuple_of_its_declared_slots_is_held_to_its_form() {
     use submilli_front_end::types::TupleType;
     let tuple = |elements: Vec<Type>| {
         Type::Tuple(TupleType {
+            variadic: None,
             elements,
             optional: 0,
         })
@@ -15270,10 +15278,12 @@ fn a_generic_view_holds_a_slot_whose_union_folds() {
     assert!(super::validate::is_declared_slot(
         &Type::union(vec![
             Type::Tuple(submilli_front_end::types::TupleType {
+                variadic: None,
                 elements: vec![Type::BooleanLiteral(true)],
                 optional: 0,
             }),
             Type::Tuple(submilli_front_end::types::TupleType {
+                variadic: None,
                 elements: vec![Type::BooleanLiteral(false)],
                 optional: 0,
             }),
@@ -15283,6 +15293,7 @@ fn a_generic_view_holds_a_slot_whose_union_folds() {
     ));
     assert!(!super::validate::is_declared_slot(
         &Type::union(vec![Type::Tuple(submilli_front_end::types::TupleType {
+            variadic: None,
             elements: vec![Type::BooleanLiteral(true)],
             optional: 0,
         })]),
@@ -15300,6 +15311,7 @@ fn a_generic_view_holds_a_slot_whose_union_folds() {
                 t,
                 value,
                 Type::Tuple(submilli_front_end::types::TupleType {
+                    variadic: None,
                     elements: types.clone(),
                     optional: 0,
                 }),
@@ -15398,6 +15410,7 @@ fn a_generic_views_other_guards_hold_on_their_own() {
     assert_eq!(defect_with(&typed_ast, &externals), "valid");
     let tuple = |elements: Vec<Type>| {
         Type::Tuple(submilli_front_end::types::TupleType {
+            variadic: None,
             elements,
             optional: 0,
         })
@@ -15514,6 +15527,7 @@ fn a_generic_calls_packed_array_is_of_a_member_of_its_declared_union() {
         defect_after(GENERIC_UNION_REST, |t| {
             let packed = packed(t);
             let number = Type::Tuple(submilli_front_end::types::TupleType {
+                variadic: None,
                 elements: vec![Type::Number],
                 optional: 0,
             });
@@ -15529,6 +15543,7 @@ fn a_generic_calls_packed_array_is_of_a_member_of_its_declared_union() {
     // The slots of a union's members and of their intersections' parts.
     let tuple = |n: usize| {
         Type::Tuple(submilli_front_end::types::TupleType {
+            variadic: None,
             elements: vec![Type::TypeVar("T".into()); n],
             optional: 0,
         })
@@ -17379,4 +17394,261 @@ fn a_narrowed_statics_check_is_valid_and_each_defect_found() {
         }),
         defect
     );
+}
+
+// ---------------------------------------------------------------------
+// Variadic tuples (INT-091, CD-032)
+// ---------------------------------------------------------------------
+
+/// The tuple `[elements…]` with a variadic element of `U` at `at`.
+fn variadic_tuple_type(elements: Vec<Type>, at: usize) -> submilli_front_end::types::TupleType {
+    submilli_front_end::types::TupleType {
+        variadic: Some(submilli_front_end::types::Variadic {
+            at,
+            ty: Box::new(Type::TypeVar("U".to_string())),
+        }),
+        elements,
+        optional: 0,
+    }
+}
+
+/// [`variadic_tuple_type`] as a type.
+fn variadic_tuple(elements: Vec<Type>, at: usize) -> Type {
+    Type::Tuple(variadic_tuple_type(elements, at))
+}
+
+#[test]
+fn a_variadic_rest_tuple_is_filled_by_its_prefix_and_suffix() {
+    use super::validate::fills_declared_tuple;
+    let declared = variadic_tuple_type(vec![Type::String, Type::Boolean], 1);
+    // Its prefix and suffix at their positions, any number between.
+    for written in [
+        vec![Type::String, Type::Boolean],
+        vec![Type::String, Type::Number, Type::Boolean],
+        vec![Type::String, Type::Number, Type::Null, Type::Boolean],
+    ] {
+        assert!(fills_declared_tuple(&declared, &written), "{written:?}");
+    }
+    // Fewer than its fixed elements, a wrong prefix, a wrong suffix.
+    for written in [
+        vec![Type::String],
+        vec![Type::Number, Type::Boolean],
+        vec![Type::String, Type::Boolean, Type::Number],
+    ] {
+        assert!(!fills_declared_tuple(&declared, &written), "{written:?}");
+    }
+    // Of no suffix, an optional prefix element may be left out.
+    let mut optional =
+        variadic_tuple_type(vec![Type::union(vec![Type::String, Type::Undefined])], 1);
+    optional.optional = 1;
+    assert!(fills_declared_tuple(&optional, &[]));
+    assert!(fills_declared_tuple(
+        &optional,
+        &[
+            Type::union(vec![Type::String, Type::Undefined]),
+            Type::Number
+        ]
+    ));
+    assert!(!fills_declared_tuple(&optional, &[Type::Number]));
+    // A tuple of no variadic element: its first ones.
+    let plain = submilli_front_end::types::TupleType {
+        variadic: None,
+        elements: vec![Type::String, Type::Number],
+        optional: 1,
+    };
+    assert!(fills_declared_tuple(&plain, &[Type::String]));
+    assert!(!fills_declared_tuple(&plain, &[]));
+    assert!(!fills_declared_tuple(
+        &plain,
+        &[Type::String, Type::Number, Type::Number]
+    ));
+}
+
+#[test]
+fn a_variadic_members_slot_is_what_a_read_there_gives() {
+    use super::validate::{declared_slot_parts, is_declared_slot};
+    let member = variadic_tuple(vec![Type::StringLiteral("a".to_string()), Type::Boolean], 1);
+    let other = Type::Tuple(submilli_front_end::types::TupleType {
+        variadic: None,
+        elements: vec![Type::StringLiteral("b".to_string()), Type::Number],
+        optional: 0,
+    });
+    let rest = Type::union(vec![member.clone(), other]);
+    // Its prefix's element at its position.
+    let (parts, undefined) = declared_slot_parts(&rest, 0);
+    assert!(parts.contains(&Type::StringLiteral("a".to_string())));
+    assert!(parts.contains(&Type::StringLiteral("b".to_string())));
+    assert!(!undefined);
+    // Past its prefix, the variadic element's and the suffix's.
+    let (parts, _) = declared_slot_parts(&member, 1);
+    let element = Type::IndexedAccess {
+        object: Box::new(Type::TypeVar("U".to_string())),
+        index: Box::new(Type::Number),
+    };
+    assert!(parts.contains(&element), "{parts:?}");
+    assert!(parts.contains(&Type::Boolean), "{parts:?}");
+    assert!(is_declared_slot(&rest, 1, &Type::Number));
+    assert!(is_declared_slot(&rest, 5, &element));
+    assert!(!is_declared_slot(&rest, 0, &Type::Number));
+    // An optional prefix element may be `undefined`.
+    let mut optional =
+        variadic_tuple_type(vec![Type::union(vec![Type::String, Type::Undefined])], 1);
+    optional.optional = 1;
+    assert!(declared_slot_parts(&Type::Tuple(optional), 0).1);
+}
+
+#[test]
+fn a_generic_calls_packed_variadic_rest_is_of_its_declared_prefix_and_suffix() {
+    let source = "function f<U extends unknown[]>(...args: [string, ...U, boolean]): number { return args.length; }\nfunction main(): number { return f(\"a\", 1, 2, true) + f(\"b\", false); }";
+    let packed = |t: &TypedAst| {
+        expression_ids(
+            t,
+            |e| matches!(&e.kind, TypedExprKind::TupleLiteral { elements, .. } if elements.len() == 4),
+        )[0]
+    };
+    // (The variadic part of the arguments' own types, the literals.)
+    let number_literal = |n: f64| Type::NumberLiteral(submilli_front_end::types::LiteralF64(n));
+    let (typed_ast, _) = lowered_tree(source);
+    let literal = typed_ast.try_expr(packed(&typed_ast)).unwrap();
+    assert!(
+        matches!(&literal.kind, TypedExprKind::TupleLiteral { element_types, .. }
+            if element_types == &[Type::String, number_literal(1.0), number_literal(2.0), Type::Boolean]),
+        "{:?}",
+        literal.kind
+    );
+    let retype = |t: &mut TypedAst, at: usize, ty: Type| {
+        let e = t.try_expr_mut(packed(t)).unwrap();
+        if let (TypedExprKind::TupleLiteral { element_types, .. }, Type::Tuple(tuple)) =
+            (&mut e.kind, &mut e.ty)
+        {
+            element_types[at] = ty.clone();
+            tuple.elements[at] = ty;
+        }
+    };
+    // A suffix or a prefix element of another type than its slot's.
+    for (at, ty) in [(3, Type::Number), (0, Type::Number)] {
+        assert_eq!(
+            defect_after(source, |t| retype(t, at, ty)),
+            "a generic call's rest argument is no array of its callee's declared elements"
+        );
+    }
+    // A tuple literal of a variadic tuple's type.
+    assert_eq!(
+        defect_after(source, |t| {
+            let e = t.try_expr_mut(packed(t)).unwrap();
+            if let Type::Tuple(tuple) = &mut e.ty {
+                tuple.variadic = Some(submilli_front_end::types::Variadic {
+                    at: 1,
+                    ty: Box::new(Type::Array(Box::new(Type::Number))),
+                });
+            }
+        }),
+        "a generic call's rest argument is no array of its callee's declared elements"
+    );
+}
+
+#[test]
+fn a_viewed_variadic_rest_fits_a_member_of_at_least_its_fixed_elements() {
+    // `tagged(k, 1)` of a `k: "a" | "b"`: of no one member, viewed as the
+    // union, each slot what the members read there.
+    let source = "function tagged<U extends unknown[]>(...args: [\"a\", ...U] | [\"b\", number]): number { return args.length; }\nfunction pick(): \"a\" | \"b\" { return \"b\"; }\nfunction main(): number { const k = pick(); return tagged(k, 1); }";
+    let (typed_ast, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let views = rest_views(&typed_ast);
+    assert_eq!(views.len(), 1);
+    let value = viewed_value(&typed_ast, views[0]);
+    // Fewer elements than every member requires.
+    assert_eq!(
+        defect_after(source, |t| {
+            let e = t.try_expr_mut(value).unwrap();
+            if let (
+                TypedExprKind::TupleLiteral {
+                    elements,
+                    element_types,
+                },
+                Type::Tuple(tuple),
+            ) = (&mut e.kind, &mut e.ty)
+            {
+                elements.truncate(0);
+                element_types.truncate(0);
+                tuple.elements.truncate(0);
+            }
+        }),
+        "a cast that is no view of a packed rest tuple"
+    );
+}
+
+#[test]
+fn a_tuple_literal_of_a_variadic_tuples_type_is_rejected() {
+    // A literal of no spread makes no variadic tuple (INT-091): the plain
+    // `[1]` retyped as `[number, ...U]`, a type the tree tests and shapes.
+    let source = "function f<U extends number[]>(u: U): number { const v: [number, ...U] = [1, ...u]; const w: [number] = [1]; return v.length + w[0]; }\nfunction main(): number { return f([]); }";
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = expression_ids(
+                t,
+                |e| matches!(&e.kind, TypedExprKind::TupleLiteral { elements, .. } if elements.len() == 1),
+            )[0];
+            t.try_expr_mut(id).unwrap().ty = Type::Tuple(submilli_front_end::types::TupleType {
+                elements: vec![Type::Number],
+                optional: 0,
+                variadic: Some(submilli_front_end::types::Variadic {
+                    at: 1,
+                    ty: Box::new(Type::TypeVar("U".to_string())),
+                }),
+            });
+        }),
+        "a tuple literal is no tuple of its elements' types"
+    );
+}
+
+#[test]
+fn a_super_method_call_with_type_arguments_is_rejected() {
+    // The pin's `SuperMethodCall.type_args`, which INT-071 writes.
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| {
+            let id = expression_ids(t, |e| {
+                matches!(e.kind, TypedExprKind::SuperMethodCall { .. })
+            })[0];
+            if let TypedExprKind::SuperMethodCall { type_args, .. } =
+                &mut t.try_expr_mut(id).unwrap().kind
+            {
+                type_args.push(Type::Number);
+            }
+        }),
+        "a `super.m(…)` with type arguments, which the lowering does not write"
+    );
+}
+
+#[test]
+fn an_infer_constraint_may_name_its_clauses_infer_names() {
+    // The pin's `infer N extends C` (CD-031): the walk binds the clause's
+    // `infer` names in each constraint, and only them.
+    use super::validate::Binders;
+    let free = |ty: &Type| {
+        let mut binders = Binders::default();
+        let mut pending = vec![(ty, 0)];
+        let mut names = Vec::new();
+        while let Some((ty, scope)) = pending.pop() {
+            if let Type::TypeVar(name) = ty
+                && !binders.binds(scope, name)
+            {
+                names.push(name.clone());
+            }
+            binders.push_children(ty, scope, &mut pending);
+        }
+        names
+    };
+    let conditional = |constraint: &str| Type::Conditional {
+        check: Box::new(Type::Unknown),
+        extends: Box::new(Type::Array(Box::new(Type::TypeVar("N".to_string())))),
+        infers: vec!["N".to_string()],
+        infer_constraints: vec![Some(Type::Array(Box::new(Type::TypeVar(
+            constraint.to_string(),
+        ))))],
+        true_ty: Box::new(Type::TypeVar("N".to_string())),
+        false_ty: Box::new(Type::Never),
+    };
+    assert_eq!(free(&conditional("N")), Vec::<String>::new());
+    assert_eq!(free(&conditional("Z")), vec!["Z".to_string()]);
 }

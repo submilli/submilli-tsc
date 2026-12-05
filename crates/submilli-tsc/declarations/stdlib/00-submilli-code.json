@@ -417,9 +417,9 @@
             "span": {
               "file": 4294967275,
               "start": 0,
-              "end": 161
+              "end": 163
             },
-            "summary": "Match file paths relative to /; newest modification first, path breaks ties. Maximum 1000 results. Requires fs.list, fs.stat and fs.read for ignore files.",
+            "summary": "Match file paths relative to /; newest modification first, path breaks ties. Bounded by maxReadSize. Requires fs.list, fs.stat and fs.read for ignore files.",
             "params": [],
             "returns": null,
             "capabilities": [],
@@ -872,9 +872,9 @@
             "span": {
               "file": 4294967275,
               "start": 0,
-              "end": 280
+              "end": 310
             },
-            "summary": "Regex search, ignoring hidden and ignored paths. Modes: matches (default), files, counts. Root defaults to /; context 0; caseSensitive true; limit 1000. Requires fs.list, fs.stat and fs.read, including ignore files; those above the root are skipped where fs.read is denied.",
+            "summary": "Regex search, ignoring hidden and ignored paths. Modes: matches (default), files, counts. Root defaults to /; context 0; caseSensitive true; limit unbounded (bounded by maxReadSize). Requires fs.list, fs.stat and fs.read, including ignore files; those above the root are skipped where fs.read is denied.",
             "params": [],
             "returns": null,
             "capabilities": [],
@@ -974,9 +974,9 @@
             "span": {
               "file": 4294967275,
               "start": 0,
-              "end": 230
+              "end": 232
             },
-            "summary": "Ignored/hidden paths omitted; symlinks listed but never traversed. Depth defaults to 3; maximum 1000 entries. Requires fs.list, fs.stat and fs.read for ignore files; those above the root are skipped where fs.read is denied.",
+            "summary": "Ignored/hidden paths omitted; symlinks listed but never traversed. Depth defaults to 3; bounded by maxReadSize. Requires fs.list, fs.stat and fs.read for ignore files; those above the root are skipped where fs.read is denied.",
             "params": [],
             "returns": null,
             "capabilities": [],

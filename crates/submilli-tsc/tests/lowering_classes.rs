@@ -1234,7 +1234,7 @@ fn a_subclass_names_its_base_calls_super_and_inherits_its_constructor() {
         TypedExprKind::SuperCtorCall { parent, args } if *parent == main_of("B") && args.len() == 2)
         && e.ty == Type::Void));
     assert!(exprs(&typed_ast).iter().any(|e| matches!(&e.kind,
-        TypedExprKind::SuperMethodCall { owner, name, args } if *owner == main_of("B")
+        TypedExprKind::SuperMethodCall { owner, name, args, .. } if *owner == main_of("B")
             && name.name == "m" && args.len() == 1)));
 }
 

@@ -8,15 +8,15 @@ docs/contract-divergences.md. Moving the pin to a newer upstream commit is
 its own change: re-survey, update this file and the `rev`s that
 `scripts/check-contract.py` holds to CONTRACT_PIN, and propose a row for
 anything that cannot follow upstream.
-PIN: a9c910fb (upstream main, 2026-11-25, "SUB-2482: Add abstract_property
-contract flag and codegen (#462)"), upstream main at the start of INT-070
-(D-450, D-451). Section 13 lists every contract change from b13b1727 to
+PIN: 465e9495 (2026-12-02, "Release v0.6.5"), INT-091's re-pin (D-689;
+upstream main at its start had moved past it, INT-123). Section 13 lists every contract change from b13b1727 to
 aa40a204 and is the description of the API (§13.1); section 14 lists every
 change from aa40a204 to 3f7ba121, section 15 every change from 3f7ba121
 to 00c48549, section 16 every change from 00c48549 to fe70ef28, section 17
 every change from fe70ef28 to 15a099b1, section 18 every change from
 15a099b1 to e8c43808, section 19 every change from e8c43808 to d9907470,
-and section 20 every change from d9907470 to the pin. Sections 1 to 7 and
+section 20 every change from d9907470 to a9c910fb, and section 21 every
+change from a9c910fb to the pin. Sections 1 to 7 and
 9 were
 surveyed at b13b1727 (first at e983a4f3, re-surveyed at ecfff0c7 for
 INT-001, moved to 88625380 for INT-012 and to b13b1727 for INT-017, §10 to
@@ -25,18 +25,18 @@ citations of the contract's files are at b13b1727 (`git show
 b13b1727:<path>`), whose files aa40a204 moved to
 `crates/submilli-front-end/src/` (§13). Section 8 is history.
 -->
-# Submilli compiler/runtime contract (submilli-public, pin a9c910fb)
+# Submilli compiler/runtime contract (submilli-public, pin 465e9495)
 
-Read-only survey. Repository: `~/git/submilli-public` at the pin `a9c910fb`
-(2026-11-25, "SUB-2482: Add abstract_property contract flag and codegen
-(#462)"). The original survey (2026-10-28) was at
+Read-only survey. Repository: `~/git/submilli-public` at the pin `465e9495`
+(2026-12-02, "Release v0.6.5"). The original survey (2026-10-28) was at
 `e983a4f3`; sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07
 for INT-001, moved to `88625380` on 2026-11-09 for INT-012 (§11.10), to
 `b13b1727` on 2026-11-13 for INT-017 (§12.9), their changes to `aa40a204`
 are §13 (INT-018), those to `3f7ba121` §14 (INT-029), those to `00c48549`
 §15 (INT-041), those to `fe70ef28` §16 (INT-043), those to `15a099b1`
 §17 (INT-045), those to `e8c43808` §18 (INT-024), those to `d9907470`
-§19 (INT-054), and those to the pin §20 (INT-070). Paths below are under `crates/interpreter/src/` unless
+§19 (INT-054), those to `a9c910fb` §20 (INT-070), and those to the pin
+§21 (INT-091). Paths below are under `crates/interpreter/src/` unless
 they name another crate; sections 1 to 7 cite lines at `b13b1727`.
 Signatures are abbreviated (`PD` = `PackageDeclaration`).
 
@@ -3572,3 +3572,84 @@ global base's `SuperMethodCall` to `toString()`, an abstract property to
 no storage, and `over_prototype` to the chain of the tree's classes. The
 renderer writes a caller's abstract property `abstract`, its class
 `abstract` (the pin's TS1253 otherwise). No contract row is needed.
+
+## 21. Drift, a9c910fb to 465e9495 (surveyed 2026-12-04)
+
+`a9c910fb` is an ancestor of `465e9495` (2026-12-02, "Release v0.6.5"),
+27 commits; five change the contract crate: bd257d48 (SUB-2494, #463),
+ad2cad55 (SUB-2529, #468), 41f1fe8f (#473), 041ff024 (SUB-2501,
+SUB-2508, #483) and 12954eb7 (SUB-2533, #474). Upstream main had moved
+past it by INT-091's start (SUB-489's classes of the global scope and the
+rows after it, INT-123, D-689). Method as in §17: `git diff a9c910fb
+465e9495 -- crates/submilli-front-end` and the engine's commits read for
+what they change of the contract's meaning.
+
+**21.1 The contract crate.**
+
+- `TupleType.variadic: Option<Variadic>` with `Variadic { at: usize, ty:
+  Box<Type> }` (`#[serde(default, skip_serializing_if =
+  "Option::is_none")]`; ad2cad55, SUB-2529, CD-032): the element at `at`
+  is a spread of `ty` (a type parameter, an array or a tuple), the
+  elements from `at` on the suffix, each required. Helpers:
+  `is_variadic`, `fixed_prefix_len`, `suffix_len`, `has_suffix`,
+  `required_prefix_len`, `is_optional_prefix`, `fixed_element`,
+  `element_at`, `all_types`, `element_union`, `variadic_read_type`,
+  `normalize` (TypeScript's `createNormalizedTupleType`: a tuple or an
+  array spread in place, a union distributed) and `map`; `required_len`
+  counts every element where a suffix follows. `type_size::
+  substitute_type_vars` normalizes each tuple it writes and
+  `normalize_tuple` does so within a `TypeBudget`. Rendered `[A, ...U,
+  B]`. `runtime_type_is_testable` takes a variadic tuple only where its
+  `ty` is an array.
+- `ValueKind::Function.overloads: Vec<MethodOverload>` (serde default and
+  skip; bd257d48, SUB-2494) and `ValueKind::function_signatures()` (its
+  own signature, then the overloads), as `MethodSig::signatures`;
+  `submilli:human`'s `ask(questions: Question[], options?)` is the first.
+- `SuperMethodCall.type_args: Vec<Type>` (041ff024, SUB-2501, CD-026) and
+  `Type::Conditional.infer_constraints: Vec<Option<Type>>` (041ff024,
+  SUB-2508, CD-031), each `infers`' constraint by position.
+- `TypedAst.rest_packed_calls` (41f1fe8f): the spans of the calls whose
+  rest arguments upstream's front end packs (`record_rest_packed_call`),
+  which codegen's `unwrap_adapters` reads for a shape interface's method
+  call. This compiler writes none (its packed arrays are its own
+  `ArrayLiteral`s and `TupleLiteral`s, as before).
+- `FileId::WS` (`u32::MAX - 29`, `submilli:ws`; 12954eb7), with
+  `FIRST_RESERVED` moved to it.
+
+**21.2 The engine.** #473 fixes SUB-2432 (the packing adapter by the
+rest flags), SUB-2436 (a function of trailing optional parameters at a
+type of fewer), SUB-2456 (`Iterable#iterator` dispatched over a value of
+no one iterator interface), SUB-2459 (`case null` of an unboxed
+discriminant), SUB-2484 (`in` and `JSON.stringify` of a `private` field)
+and SUB-2452 (a built-in method called as a field's function); 2deb070f
+SUB-2488 (an override of more parameters). Codegen reads a variadic
+tuple as an array (`(ref $Array)`), an index past the fixed prefix of
+`element_at`'s type.
+
+**21.3 The declarations** (regenerated at the pin): the new module
+`submilli:ws` (`exchange` and five types, three aliases with their alias
+namespaces, `15-submilli-ws.json`), `submilli:human`'s `Answers`,
+`AnswerValue`, `ChoiceAnswerValue`, `TextAnswerValue` and `ask`'s
+overload, `submilli:code` and `submilli:git` changes; the prelude is
+unchanged. The global scope's entries 296 → 310.
+
+**21.4 Back end, the ledger** (D-190). The re-run of the parity crate
+at the pin: `535`, `625`, `627`, `670` and `671` run as JavaScript and
+leave the ledger (SUB-2452, SUB-2456), `385` fails later (SUB-2115, its
+entry restated); the scripts that waited for an issue's id (D-219) run
+as they state with no entry: `855` (SUB-2484), `856` (SUB-2488), `857`
+(SUB-2432), `858` (SUB-2436) and `859` (SUB-2459).
+
+**Effect on this repository** (D-689 to D-692). INT-091 moves the git
+dependencies to the pin (and `smallvec` to `=1.15.2`, which the engine's
+`submilli-gix` needs), writes the new fields where it builds their
+structs (none of a variadic tuple, an overload, a super call's type
+argument or an infer constraint but where INT-091 lowers them), lowers
+CD-032 (`Implemented`): a tuple of one variadic element of a type
+parameter with required elements after it, its values, calls of a rest
+parameter of its type and its rendering; renders a package function's
+overloads and binds a call by the one TypeScript resolved. The
+validator rejects a `SuperMethodCall` with type arguments (INT-071's)
+and checks a constrained `infer`'s constraint in its scope; the renderer
+fails on one (INT-079's). Two variadic elements and an optional element
+after one have no form (CD-034, `Proposed`).

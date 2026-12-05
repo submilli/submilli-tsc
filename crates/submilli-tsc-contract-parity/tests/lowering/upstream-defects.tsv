@@ -52,7 +52,7 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 366_object_assign_onto_an_array.ts	SUB-2391	throws	TypeError: Object.assign cannot add named properties to an array	(nothing)
 382_fixed_function_at_a_rest_type.ts	SUB-1828	result	1	1\n2\n3\n
 383_omitted_argument_through_a_function_type.ts	SUB-2115	result	1	1\n2\n3\n
-385_rest_closure_at_an_optional_type.ts	SUB-2115	throws	TypeError: Cannot read property of null or undefined	1\n
+385_rest_closure_at_an_optional_type.ts	SUB-2115	result	1	1\n2\n
 386_fixed_function_in_a_dispatched_rest_field.ts	SUB-1828	throws	TypeError: type mismatch: expected (arg0: number, ...arg1: number[]) => number, got function	(nothing)
 420_tuple_rest_function_at_an_optional_type.ts	SUB-2115	result	1	1\n
 423_fixed_closure_at_a_tuple_rest_type.ts	SUB-1828	throws	cast failure	(nothing)
@@ -61,16 +61,14 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 461_fixed_closure_at_an_instantiated_rest_type_parameter.ts	SUB-1828	throws	cast failure	(nothing)
 672_parameters_rest_fixed_closure.ts	SUB-1828	throws	cast failure	(nothing)
 712_generic_rest_tail_fixed_closure.ts	SUB-1828	throws	cast failure	(nothing)
+864_fixed_closure_at_a_variadic_rest_type.ts	SUB-1828	throws	cast failure	(nothing)
+865_rest_function_at_a_tuple_rest_type.ts	SUB-1828	result	1	1\n2\n
+867_split_function_at_a_variadic_rest_type_in_a_generic_body.ts	SUB-1828	result	1	1\n
 485_written_method_of_a_built_in_at_the_script_interface.ts	SUB-2357	throws	TypeError: Cannot set property 'join' of a built-in value	(nothing)
 498_function_length_of_optional_parameters.ts	SUB-1829	result	1	1\n2\n3\n
 500_built_in_function_length.ts	SUB-1829	result	1	1\n2\n5\n
 509_for_in_key_order.ts	SUB-2168	result	1	1\n2\n
-535_pattern_iteration_of_a_union.ts	SUB-2456	codegen	method dispatch was not registered for `submilli:prelude#Iterable.iterator`
-670_for_of_intersection.ts	SUB-2456	codegen	method dispatch was not registered for `submilli:prelude#Iterable.iterator`
-671_for_of_erased_bound.ts	SUB-2456	codegen	method dispatch was not registered for `submilli:prelude#Iterable.iterator`
 553_casts_of_values_at_object_types.ts	SUB-2433	throws	TypeError: type mismatch: expected { length: number }, got string	(nothing)
-625_builtin_method_at_an_interface.ts	SUB-2452	throws	TypeError: Invalid method argument	(nothing)
-627_builtin_push_as_field.ts	SUB-2452	throws	TypeError: Invalid method argument	(nothing)
 628_class_method_read_unbound.ts	SUB-2495	result	11	(nothing)
 629_console_spread.ts	SUB-2496	result	undefined	(nothing)
 660_super_to_string_own.ts	SUB-2504	result	own|own|own	(nothing)
