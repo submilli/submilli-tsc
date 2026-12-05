@@ -10593,3 +10593,20 @@ said:
 - Owner: INT-098 (the audit of the full lowering's refusals): the view of
   an inherited member through the unreached `this` of a union guard, or
   its planned refusal.
+
+## I-606 — A class that redeclares a base's field as optional publishes no tree beside TS2415
+
+- Program (upstream's engine fixture
+  `classes/field_redeclared_without_initializer_cross_package/lib/lib.ts`,
+  found by the operator's lowering probe, 2026-12-05): `class Animal {}
+  class Dog extends Animal {} class Holder { v: Animal | null | undefined
+  = new Animal(); } class LibReset extends Holder { v?: Dog; }`.
+- TypeScript: TS2415 "Class 'LibReset' incorrectly extends base class
+  'Holder'" (an optional property over a required one).
+- Ours: at `83fd0dd67` (INT-078) the program came back with the checker's
+  error (a program with errors lowers, INT-026, D-235); since INT-121 or
+  INT-091 (`8d43902fe`, and at `3bac5d625`) `check` returns only a
+  `CompileError` with that diagnostic and no tree. The diagnostic is
+  right; the tree is missing.
+- Owner: INT-098 (the audit of the full lowering): a program with errors
+  keeps its tree, or the missing tree's cause is recorded.
