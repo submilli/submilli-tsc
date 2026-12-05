@@ -9904,7 +9904,7 @@ said:
   statement sets the flag and stores the value, as JavaScript's `[[Set]]`
   defines the property; a `let`'s or a `const`'s write keeps the throw
   (JavaScript's TDZ).
-- Upstream issue: to file (the session has no Linear access); row
+- Upstream issue: SUB-2631 (filed 2026-12-05); row
   `static-field-early-write` (runtime); tree-level tests
   `crates/submilli-tsc/tests/lowering_field_checks.rs`
   (a_static_written_before_its_initializer_lowers). The parity script
@@ -9929,7 +9929,7 @@ said:
   field (as the static's guard names its class), and `"b" in this`,
   `Object.keys(this)` and spreads leave such a field out, JavaScript's
   answer in a base's constructor (I-323's variant).
-- Upstream issue: to file; row `instance-field-early-read-default`
+- Upstream issue: SUB-2632 (filed 2026-12-05); row `instance-field-early-read-default`
   (runtime); tree-level tests `lowering_field_checks.rs`
   (an_instance_field_read_before_its_initializer_lowers). The parity
   scripts (`// throws: ReferenceError` of each program) and their ledger
@@ -10004,7 +10004,7 @@ said:
 - Proposed fix (a runtime change): a spread of a class's instance (and any
   other read of its fields by name, `Object.values`, `JSON.stringify`)
   tests each field's `FieldNarrowingCheck` as a `FieldAccess` does.
-- Upstream issue: to file (no Linear access in this session); row
+- Upstream issue: SUB-2633 (filed 2026-12-05); row
   `field-narrowing-spread` (runtime). The parity script (`// throws:
   TypeError` of the program) and its ledger entry (`true`) wait for the
   issue's id (D-219).
@@ -10087,8 +10087,7 @@ said:
 - Proposed fix (a runtime change): codegen's `FieldAccess` casts a
   receiver of a bare alias reference's representation to the alias's
   body (as SUB-2273 did for a method's receiver and an operand).
-- Upstream issue: to file (this session has no Linear access), the
-  Submilli team's `interpreter` project. Records: row
+- Upstream issue: SUB-2634 (filed 2026-12-05). Records: row
   `alias-reference-field` (§12); a tree-level test
   (`crates/submilli-tsc/tests/lowering_calls_and_chains.rs`,
   `a_field_of_a_host_calls_result_is_read_off_the_call`). The parity
@@ -10268,8 +10267,7 @@ said:
 - Proposed fix (a runtime change): codegen's `Eq` and `NotEq` of two
   host-backed `Temporal` values compare the references (as of a class's
   instance), and `equals` stays the comparison by value.
-- Upstream issue: to file (this session has no Linear access), the
-  Submilli team's `interpreter` project. Records: row
+- Upstream issue: SUB-2635 (filed 2026-12-05). Records: row
   `temporal-identity` (§12); a tree-level test
   (`crates/submilli-tsc/tests/lowering_global_scope.rs`,
   `an_identity_test_of_two_temporal_values_is_the_contracts_equality_of_the_objects`).
@@ -10279,6 +10277,9 @@ said:
   `872_temporal_identity.ts SUB-<n> result truetruefalsetrue`.
 - Found by probing the library beyond what INT-123 lowers (D-195): no
   sweep of the library.
+- O-125 (D-198) keeps `===` on objects and class instances structural for
+  now (SUB-2261), and the `Temporal` objects are classes since SUB-2581:
+  SUB-2635 asks whether this is O-125's case, linked to SUB-2261.
 
 ## I-593 — `x instanceof Object` is TS2359
 
@@ -10333,8 +10334,7 @@ said:
 - Proposed fix (a runtime change): codegen resolves an interface base of
   a read-only class reference under an alias as it does the class
   reference itself (the loop over the alias's `Readonly` body ends).
-- Upstream issue: to file (this session has no Linear access), the
-  Submilli team's `interpreter` project. Records: row
+- Upstream issue: SUB-2636 (filed 2026-12-05). Records: row
   `readonly-class-base` (§12); a tree-level test
   (`crates/submilli-tsc/tests/lowering_global_scope.rs`,
   `a_script_interface_extending_a_read_only_collection_extends_the_preludes_alias`).
@@ -10358,8 +10358,7 @@ said:
 - Proposed fix (a runtime change): write a `Set` as JavaScript does
   (`{}`), or decide it with SUB-2271's question of `Map` and
   `Uint8Array`.
-- Upstream issue: to file, the Submilli team's `interpreter` project
-  (or a comment on SUB-2271, which asks the same of `Map`). Records: row
+- Upstream issue: SUB-2271 (a comment of 2026-12-05 adds the `Set` program; it follows SUB-2271's answer for `Map`). Records: row
   `json-stringify-collections`. The parity script and its ledger entry
   wait for the issue's id (D-219): `875_json_stringify_set.ts` with `//
   result: {}{"s":{}}` and the program above, entry
@@ -10515,8 +10514,7 @@ said:
 - Proposed fix (a runtime change): codegen registers `Console`'s methods'
   dispatch for a receiver of a type parameter bounded by `Console` (and
   a union with one), as for `Console` itself.
-- Upstream issue: to file (this session has no Linear access), the
-  Submilli team's `interpreter` project. Records: row
+- Upstream issue: SUB-2637 (filed 2026-12-05). Records: row
   `console-union-dispatch` (§12); a tree-level test
   (`crates/submilli-tsc/tests/lowering_global_scope.rs`,
   `console_log_off_a_type_parameters_value_beside_console_is_the_interfaces_method_call`).
@@ -10547,8 +10545,7 @@ said:
   host class's instance stores an own property, which a call by the name
   on that value reads first (as for a script class's instance, and as
   SUB-2342 proposes for an array's method, row `array-method-write`).
-- Upstream issue: to file (this session has no Linear access), the
-  Submilli team's `interpreter` project. Records: row
+- Upstream issue: SUB-2638 (filed 2026-12-05). Records: row
   `builtin-class-method-write` (§12); a tree-level test
   (`crates/submilli-tsc/tests/lowering_global_scope.rs`,
   `a_write_of_a_built_in_classs_method_is_the_fields_write`). The parity
