@@ -97,9 +97,12 @@ pub(super) fn needs_outer_guard(ast: &Ast, declaration: Node) -> bool {
 /// ([`runs_when_called`]), by their text: what [`needs_outer_guard`]'s
 /// class is used by, outside its body, where a use may need its guard. One
 /// walk of the script.
-pub(super) fn names_used_when_called(ast: &Ast, root: Node) -> FxHashMap<String, Vec<Node>> {
+pub(super) fn names_used_when_called(
+    ast: &Ast,
+    roots: impl IntoIterator<Item = Node>,
+) -> FxHashMap<String, Vec<Node>> {
     let mut used: FxHashMap<String, Vec<Node>> = FxHashMap::default();
-    let mut pending = vec![(root, false)];
+    let mut pending: Vec<(Node, bool)> = roots.into_iter().map(|root| (root, false)).collect();
     while let Some((node, called)) = pending.pop() {
         if called && node.kind(ast) == SyntaxKind::Identifier {
             used.entry(node.text(ast).to_string())

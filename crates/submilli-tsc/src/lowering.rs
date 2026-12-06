@@ -58,8 +58,10 @@
 //! the tree is a placeholder. A program with errors is lowered too
 //! (INT-026, `covering`): what an error covers is a placeholder with no
 //! error of the lowering's, and the tree comes back with every
-//! diagnostic, unfit to compile. A package's
-//! statements are each STC0025 until INT-007 lowers a package (D-154). Every produced tree passes the
+//! diagnostic, unfit to compile. INT-007 lowers a package: its modules
+//! into one tree, in their evaluation order, under upstream's mangled names
+//! (`module_set`), with its exports, its modules' surfaces and its
+//! declaration (`exports`, `package_declaration`). Every produced tree passes the
 //! validator (`validate`) before it is returned. The lowering keeps two
 //! limits of its own, which are the contract's measures of a typed AST:
 //! the tree's height and the size of its types bound the lowering's and
@@ -126,12 +128,14 @@ mod literals;
 mod loops;
 mod member_writes;
 mod members;
+mod module_set;
 mod named;
 mod narrowed_this;
 mod narrowing;
 mod operators;
 mod outer_bindings;
 mod own_calls;
+mod package_declaration;
 mod parameters;
 mod pattern_reads;
 mod pattern_rests;
@@ -158,33 +162,41 @@ mod validate;
 mod variadic_uses;
 
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_front_end::typed_ast::InternalModuleExports;
-use submilli_front_end::{Diagnostic, ModulePath, Severity, TypedAst};
+use submilli_front_end::{Diagnostic, ModulePath, PackageDeclaration, Severity, TypedAst};
 
 use crate::global_scope::GlobalScope;
 use crate::prelude::Node;
-use crate::program::{CheckerPool, Program};
+use crate::program::CheckerPool;
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
+use rustc_hash::FxHashMap;
 pub(crate) use script::LoweringFailure;
 
 /// What a compile lowers: a script (or a package's test script), or the
-/// modules of a package.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Unit {
+/// modules of a package, whose program paths `table` gives and whose root
+/// module is `root`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Unit<'u> {
     Script,
-    Package,
+    Package {
+        table: &'u crate::modules::ModuleTable,
+        root: &'u ModulePath,
+    },
 }
 
+/// What [`lower`] gives: the tree, of a package its declaration, and the
+/// lowering's own errors.
+pub(crate) type Lowering = (TypedAst, Option<PackageDeclaration>, Vec<Diagnostic>);
+
 /// The typed AST of the checked program `files`, whose global scope is
-/// `scope`, for `package_name`, whose modules other than the root are
-/// `internal_modules` (a package's), with the lowering's own errors: the
-/// STC0025 errors of the constructs it cannot express. `reported` are the
-/// diagnostics of the checks before it, the first of which have the
-/// checker's codes, one each, in order: a program with an error is
-/// lowered too, and what an error covers adds no error of the lowering's
-/// (`covering`, INT-026). The tree is always whole and valid; it is fit to
-/// compile only when no diagnostic is an error.
+/// `scope`, for `package_name`, of the script or the package `unit` (a
+/// package's with its declaration, INT-007), with the lowering's own
+/// errors: the STC0025 errors of the constructs it cannot express.
+/// `reported` are the diagnostics of the checks before it, the first of
+/// which have the checker's codes, one each, in order: a program with an
+/// error is lowered too, and what an error covers adds no error of the
+/// lowering's (`covering`, INT-026). The tree is always whole and valid;
+/// it is fit to compile only when no diagnostic is an error.
 ///
 /// # Errors
 ///
@@ -197,11 +209,10 @@ pub(crate) fn lower(
     files: &Files<'_>,
     scope: &GlobalScope<'_>,
     package_name: &str,
-    internal_modules: &[&ModulePath],
-    unit: Unit,
+    unit: Unit<'_>,
     (reported, codes): (&[Diagnostic], &[i32]),
-) -> Result<(TypedAst, Vec<Diagnostic>), LoweringFailure> {
-    match unit {
+) -> Result<Lowering, LoweringFailure> {
+    let mut modules = match unit {
         Unit::Script => {
             let mut roots = files.roots();
             let (Some(root), None) = (roots.next(), roots.next()) else {
@@ -212,70 +223,77 @@ pub(crate) fn lower(
                         .to_string(),
                 }));
             };
-            let ast = pool.program().ast();
-            let library = declared::Library::new(pool.program(), scope);
-            let checker = pool.checker();
-            if !checker.typed_facts().is_settled() {
+            let Some(file) = files.file_of(root) else {
                 return Err(LoweringFailure::from(CompilerFailure::Internal {
                     stage: CompilerStage::Infer,
                     span: None,
-                    message: "lowering: a check of an expression never ended".to_string(),
+                    message: "lowering: the script's file is none of the compile's".to_string(),
                 }));
-            }
-            let mut covering = covering::Covering::with_codes(reported, codes);
-            covering.add_recovered(checker, files, root)?;
-            // The audit of the typed facts (D-230), which keeps something
-            // to find with the checker's `test-support` only: every test
-            // that lowers holds its program to it. In a program with
-            // errors, only the records the lowering reads: the pin types
-            // what it reports an error in by its error recovery (a call
-            // that matched no signature takes a candidate inferred after
-            // the arguments' settled checks), and the lowering reads no
-            // record under a placeholder or in a function it leaves out
-            // (INT-026).
-            let mut mixed = Vec::new();
-            let mut starts = covering::TokenStarts::default();
-            for record in checker.typed_facts().mixed_records() {
-                let start = starts.of(ast, record.node, root);
-                let span = files.span(root, start, record.node.end(ast))?;
-                if !covering.has_errors() {
-                    return Err(LoweringFailure::from(mixed_failure(ast, record)));
-                }
-                mixed.push((record, span));
-            }
-            let (typed_ast, externals, refusals, unread) =
-                script::lower_script(ast, checker, files, library, root, package_name, &covering)?;
-            if let Some((record, _)) = mixed.into_iter().find(|(_, span)| {
-                !unread
-                    .iter()
-                    .any(|outer| outer.start <= span.start && span.end <= outer.end)
-            }) {
-                return Err(LoweringFailure {
-                    failure: mixed_failure(ast, record),
-                    diagnostics: refusals,
-                });
-            }
-            let with_errors = covering.has_errors() || !refusals.is_empty();
-            if let Err(failure) = validate::validate(&typed_ast, &externals, with_errors) {
-                return Err(LoweringFailure {
-                    failure,
-                    diagnostics: refusals,
-                });
-            }
-            Ok((typed_ast, refusals))
+            };
+            module_set::ModuleSet::script(package_name, root, file)
         }
-        Unit::Package => {
-            let covering = covering::Covering::with_codes(reported, codes);
-            lower_package(
-                pool.program(),
-                files,
-                package_name,
-                internal_modules,
-                Checked::of(&covering),
-            )
-            .map_err(LoweringFailure::from)
+        Unit::Package { table, root } => {
+            module_set::ModuleSet::package(files, pool.checker(), table, package_name, root)
         }
+    };
+    let ast = pool.program().ast();
+    let library = declared::Library::new(pool.program(), scope);
+    let checker = pool.checker();
+    modules.bind_imports(ast, checker);
+    if !checker.typed_facts().is_settled() {
+        return Err(LoweringFailure::from(CompilerFailure::Internal {
+            stage: CompilerStage::Infer,
+            span: None,
+            message: "lowering: a check of an expression never ended".to_string(),
+        }));
     }
+    let mut covering = covering::Covering::with_codes(reported, codes);
+    let roots: Vec<Node> = modules.roots().collect();
+    covering.add_recovered(checker, files, &roots)?;
+    // The audit of the typed facts (D-230), which keeps something to find
+    // with the checker's `test-support` only: every test that lowers holds
+    // its program to it. In a program with errors, only the records the
+    // lowering reads: the pin types what it reports an error in by its
+    // error recovery (a call that matched no signature takes a candidate
+    // inferred after the arguments' settled checks), and the lowering
+    // reads no record under a placeholder or in a function it leaves out
+    // (INT-026).
+    let mut mixed = Vec::new();
+    let mut starts: FxHashMap<Node, covering::TokenStarts> = FxHashMap::default();
+    for record in checker.typed_facts().mixed_records() {
+        let root = crate::ast::get_source_file_of_node(ast, record.node);
+        let start = starts.entry(root).or_default().of(ast, record.node, root);
+        let span = files.span(root, start, record.node.end(ast))?;
+        if !covering.has_errors() {
+            return Err(LoweringFailure::from(mixed_failure(ast, record)));
+        }
+        mixed.push((record, span));
+    }
+    let script::Lowered {
+        typed_ast,
+        externals,
+        refusals,
+        unread,
+        declaration,
+    } = script::lower_script(ast, checker, files, library, &modules, &covering)?;
+    if let Some((record, _)) = mixed.into_iter().find(|(_, span)| {
+        !unread.iter().any(|outer| {
+            outer.start <= span.start && span.end <= outer.end && outer.file == span.file
+        })
+    }) {
+        return Err(LoweringFailure {
+            failure: mixed_failure(ast, record),
+            diagnostics: refusals,
+        });
+    }
+    let with_errors = covering.has_errors() || !refusals.is_empty();
+    if let Err(failure) = validate::validate(&typed_ast, &externals, &modules, with_errors) {
+        return Err(LoweringFailure {
+            failure,
+            diagnostics: refusals,
+        });
+    }
+    Ok((typed_ast, declaration, refusals))
 }
 
 /// The internal failure of the audit's record `record` (D-230).
@@ -291,43 +309,6 @@ fn mixed_failure(ast: &crate::ast::Ast, record: crate::prelude::MixedRecord) -> 
             record.operand.end(ast),
         ),
     }
-}
-
-/// A package before INT-007 (D-154): a package of no statement lowers to
-/// the empty typed AST of its package, with, as upstream's, an entry of no
-/// exports in `internal_modules` for each module but the root; each
-/// top-level statement is a lowering error naming its kind.
-fn lower_package(
-    program: &Program,
-    files: &Files<'_>,
-    package_name: &str,
-    internal_modules: &[&ModulePath],
-    checked: Checked,
-) -> Result<(TypedAst, Vec<Diagnostic>), CompilerFailure> {
-    let ast = program.ast();
-    let mut errors = Vec::new();
-    for root in files.roots() {
-        for statement in root.statements(ast).iter() {
-            errors.push(not_lowered(
-                files,
-                root,
-                statement,
-                &kind_phrase(statement.kind(ast)),
-                checked,
-            )?);
-        }
-    }
-    // Upstream records each non-root module's exports (its
-    // `infer_package_checked`); a module of no statement has none.
-    let mut typed_ast = TypedAst::with_package(package_name);
-    if errors.is_empty() {
-        for module in internal_modules {
-            typed_ast
-                .internal_modules
-                .insert((*module).clone(), InternalModuleExports::default());
-        }
-    }
-    Ok((typed_ast, errors))
 }
 
 /// The STC0025 phrase of a construct by its syntax kind: "a `Block`", "an
@@ -372,31 +353,19 @@ impl Checked {
             }
         }
     }
-
-    /// The help of a package's STC0025 error (`compile`).
-    pub(crate) fn package_help(self) -> &'static str {
-        match self {
-            Checked::Clean => {
-                "the package type checks, but it cannot be compiled until the lowering supports packages"
-            }
-            Checked::WithErrors => {
-                "even once the package's errors are fixed, it cannot be compiled until the lowering supports packages"
-            }
-        }
-    }
 }
 
-/// The STC0025 error at `node` of `root` for `construct` ("a `<kind>`",
-/// "the type `<T>`" or "the narrowing of `<x>`"), whose help says whether
-/// the program type checks.
+/// The STC0025 error at `node` for `construct` ("a `<kind>`", "the type
+/// `<T>`" or "the narrowing of `<x>`"), whose help says whether the program
+/// type checks.
 fn not_lowered(
     files: &Files<'_>,
-    root: Node,
     node: Node,
     construct: &str,
     checked: Checked,
 ) -> Result<Diagnostic, CompilerFailure> {
     let ast = files.ast();
+    let root = crate::ast::get_source_file_of_node(ast, node);
     let start = get_token_pos_of_node(ast, node, root, false);
     Ok(Diagnostic {
         severity: Severity::Error,

@@ -1,0 +1,7 @@
+# The top-level statements of a package's modules run in JavaScript's
+# order: each module after the modules it imports, depth first in the
+# order its imports name them, each once; a module of types only is not
+# evaluated by an `import type`, nor is a module the root does not reach
+# (D-716).
+@test/order   lib   -
+main          app   @test/order   root

@@ -1,0 +1,6 @@
+# A package's class of an optional static field (`static label?: string`):
+# its global, the declaration's static field and a dependent's import are
+# all `string | undefined` (D-725 (24)); a script reads it, writes it
+# through its own subclass (an own property) and writes `undefined` to it.
+@test/base   base   -
+main         app    @test/base   root

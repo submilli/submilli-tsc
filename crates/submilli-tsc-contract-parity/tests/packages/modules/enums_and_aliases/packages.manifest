@@ -1,0 +1,4 @@
+# An enum and type aliases of one module used by another and the script:
+# the enum's members by name, a recursive alias, a union alias.
+@test/kinds   lib   -
+main          app   @test/kinds   root

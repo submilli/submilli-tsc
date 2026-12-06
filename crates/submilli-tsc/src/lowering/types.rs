@@ -303,7 +303,7 @@ impl Lowerer<'_, '_> {
         around: TypeId,
         node: Node,
     ) -> Step<Type> {
-        let Some(alias) = self.checker.ty(around).alias.clone() else {
+        let Some(alias) = self.alias_of(around) else {
             return self.lower_type_at(t, node);
         };
         self.checker.begin_query();
@@ -590,7 +590,7 @@ impl Lowerer<'_, '_> {
         if self.instantiates_rest_element(t) {
             return Err(Outside::RestElementInstance.into());
         }
-        let alias = self.checker.ty(t).alias.clone();
+        let alias = self.alias_of(t);
         match alias {
             Some(alias) => self.lower_aliased_type(t, &alias, depth, walk),
             None => self.lower_unaliased_type(t, depth, walk),
@@ -861,7 +861,7 @@ impl Lowerer<'_, '_> {
         let owner = declaration.parent(ast);
         declaration.kind(ast) == SyntaxKind::TypeParameter
             && owner.kind(ast) == SyntaxKind::FunctionDeclaration
-            && owner.parent(ast) == self.root
+            && self.modules.is_root(owner.parent(ast))
     }
 
     /// A number, string, boolean or bigint literal type.

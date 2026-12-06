@@ -204,7 +204,10 @@ impl<'l> Lowerer<'l, '_> {
         let text = self.source_text(base);
         // Its name, in parentheses too (`extends (B)`).
         let expression = super::expressions::skip_parentheses(ast, base.expression(ast));
-        let symbol = self.checker.get_symbol_at_location(expression, true);
+        // A class an import names is the class it imports (`import { B }
+        // from "pkg"`): TypeScript's base is the alias's target.
+        let symbol = self.symbol_at(expression);
+        let symbol = self.resolved_alias(symbol);
         // A class of the script that is refused is the root; one refused
         // for a covered or rooted stop alone is a rooted use, which the
         // fixed program lowers (I-542): the class is built past it.
@@ -226,8 +229,11 @@ impl<'l> Lowerer<'l, '_> {
             );
             return Err(self.refuse_with_note(base, &construct, note));
         }
+        // By its name, or through an own module's namespace import
+        // (`extends m.Cell`, INT-007).
         let named = symbol.is_some()
-            && expression.kind(ast) == SyntaxKind::Identifier
+            && (expression.kind(ast) == SyntaxKind::Identifier
+                || self.is_own_namespace_name(expression))
             && self
                 .checker
                 .sym(symbol)
@@ -417,12 +423,14 @@ impl<'l> Lowerer<'l, '_> {
     /// classes' bases and is its first in the source.
     fn is_first_of_base_cycle(&mut self, declaration: Node) -> bool {
         let ast = self.ast;
-        let start = declaration.pos(ast);
+        // (By file first: a package's modules' offsets are each their
+        // file's.)
+        let start = self.source_place(declaration);
         let mut first = start;
         let mut seen = rustc_hash::FxHashSet::default();
         let mut next = super::declarations::class_base_expression(ast, declaration);
         while let Some(expression) = next.take() {
-            let symbol = self.checker.get_symbol_at_location(expression, true);
+            let symbol = self.symbol_at(expression);
             let Some(base) = self
                 .library
                 .script()
@@ -438,7 +446,7 @@ impl<'l> Lowerer<'l, '_> {
                 // A cycle this class is not on.
                 return false;
             }
-            first = first.min(base.pos(ast));
+            first = first.min(self.source_place(base));
             next = super::declarations::class_base_expression(ast, base);
         }
         false
@@ -632,6 +640,11 @@ impl<'l> Lowerer<'l, '_> {
                     (Some(member), None) => member,
                     (None, _) => return Err(self.refuse_kind(node)),
                 };
+                if let Some(running) = member.runs_on
+                    && let Some(stop) = self.refuse_dependency_static_run(callee, member, running)
+                {
+                    return Err(stop);
+                }
                 // (In a held static method, a method that reads `this` runs
                 // on a class it is no one of, `static_copies`.)
                 if self.is_copy(member, super::static_copies::Half::Method)
@@ -877,6 +890,15 @@ impl<'l> Lowerer<'l, '_> {
         else {
             return Ok(None);
         };
+        // Of a dependency's class through a dependency's subclass below it
+        // (`super.s` in a static of `Mine extends Sub`, `Sub extends Base`
+        // of a package): the subclass may have an own property over it,
+        // which the declaration does not say (I-357's dependents).
+        if let Some(running) = self.running_class()
+            && let Some(subclass) = self.package_class_between(running, member.owner)
+        {
+            return Err(self.refuse_through_package_subclass(node, member, subclass));
+        }
         // A static accessor's property: its getter's call, run on the
         // class the static member runs on (`this`), that class's copy of
         // it where it has one (`static_copies`). One of no getter reads
@@ -898,6 +920,11 @@ impl<'l> Lowerer<'l, '_> {
                 return Ok(None);
             };
             let member = member.reached_through(running);
+            // A dependency's getter, run on a class of the tree: its body
+            // may read `this` (I-357's dependents).
+            if let Some(stop) = self.refuse_dependency_static_run(node, member, running) {
+                return Err(stop);
+            }
             if self.is_copy(member, super::static_copies::Half::Getter)
                 && let Some(stop) = self.refuse_held_super(node)
             {
@@ -1010,6 +1037,7 @@ impl<'l> Lowerer<'l, '_> {
         }
         let ty = self.access_type(node, ty)?;
         let name = self.super_member_name(node, accessor.name)?;
+        self.note_dependency_accessor(accessor, true);
         Ok((
             TypedExprKind::SuperGet {
                 owner: accessor.owner.mangled_name.clone(),
@@ -1037,10 +1065,26 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse(node, &construct));
         }
         let name = self.super_member_name(node, accessor.name)?;
+        self.note_dependency_accessor(accessor, false);
         Ok(super::elements::Written::SuperSetter {
             owner: accessor.owner.mangled_name.clone(),
             name,
         })
+    }
+
+    /// Notes the half (`getter`) of `accessor` called through `super`
+    /// where its class is a dependency's (a package's, not of the tree):
+    /// the back end imports it with the class's declaration (the
+    /// validator's `super_accessors`).
+    fn note_dependency_accessor(&mut self, accessor: SuperAccessor<'_>, getter: bool) {
+        let owner = &accessor.owner.mangled_name;
+        if !self.is_own_mangled(owner) && !submilli_front_end::mangle::is_builtin(owner) {
+            self.externals.super_accessors.insert((
+                owner.clone(),
+                accessor.name.to_string(),
+                getter,
+            ));
+        }
     }
 
     /// The refusal of the member `node` (`super.x`, `super["x"]`) read

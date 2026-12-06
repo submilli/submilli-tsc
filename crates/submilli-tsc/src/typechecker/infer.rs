@@ -18,8 +18,9 @@
 //! among them are global, every other is importable by its name, and the
 //! transitive ones resolve as types; as upstream's, inference fails without
 //! `submilli:prelude`. A package's modules import each other by
-//! `ModulePath` (`modules`, INT-003), and until INT-007 a package's
-//! declaration is the empty one of its name.
+//! `ModulePath` (`modules`, INT-003); a package's declaration is the
+//! lowering's (`lowering::package_declaration`, INT-007), the empty one of
+//! its name where nothing was checked.
 
 #![deny(
     clippy::unwrap_used,
@@ -187,17 +188,18 @@ pub(crate) fn infer_script(
             (table.importer().to_string(), Modules::Test(table))
         }
     };
-    front_end::check(
+    let (typed_ast, _, diagnostics) = front_end::check(
         package_name,
         &[SourceModule {
             path: &path,
             file,
             text: ast.source(),
         }],
-        &[],
+        None,
         &scope,
         importable,
-    )
+    )?;
+    Ok((typed_ast, diagnostics))
 }
 
 pub fn infer_package<'a>(
@@ -317,24 +319,19 @@ pub(crate) fn infer_modules(
             text: source.text(),
         });
     }
-    let internal_modules: Vec<&ModulePath> = ordered
-        .iter()
-        .map(|(path, _, _)| *path)
-        .filter(|path| *path != root_module)
-        .collect();
     let packages: Vec<&PackageDeclaration> = external_packages.values().collect();
     let transitive: Vec<&PackageDeclaration> = transitive_packages.values().collect();
     let scope = GlobalScope::new(&packages, &transitive)?;
-    let (typed_ast, diagnostics) = front_end::check(
+    let (typed_ast, declaration, diagnostics) = front_end::check(
         package_name,
         &source_modules,
-        &internal_modules,
+        Some(root_module),
         &scope,
         Modules::Package(table),
     )?;
     Ok((
         typed_ast,
-        PackageDeclaration::with_package(package_name),
+        declaration.unwrap_or_else(|| PackageDeclaration::with_package(package_name)),
         diagnostics,
     ))
 }

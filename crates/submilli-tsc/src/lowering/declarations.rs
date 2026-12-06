@@ -45,6 +45,7 @@ use submilli_front_end::{
     PropertySig, Span, Type, TypeKind, TypeSymbol, mangle,
 };
 
+use super::module_set::ModuleSet;
 use super::parameters::PastStop;
 use super::script::{Lowerer, Step, Stop, present};
 use super::structures::{SignaturePredicate, without_undefined};
@@ -487,8 +488,8 @@ pub(super) struct ScriptTypes {
 }
 
 impl ScriptTypes {
-    /// No type of the script: a package's compile (INT-007).
-    pub(super) fn none(package: &str) -> Self {
+    /// No type yet, of `package`.
+    fn none(package: &str) -> Self {
         Self {
             package: package.to_string(),
             types: Vec::new(),
@@ -516,9 +517,9 @@ impl ScriptTypes {
         (*reached_at < position).then_some(*statement)
     }
 
-    /// The types that the script `root` of `package` declares, at its top
-    /// level and in the blocks of its functions, in the order of the
-    /// source.
+    /// The types that the modules `modules` declare, at their top level
+    /// and in the blocks of their functions, in the order of the source,
+    /// a package's modules in their evaluation order.
     ///
     /// # Errors
     ///
@@ -527,16 +528,22 @@ impl ScriptTypes {
         ast: &Ast,
         checker: &mut Checker<'_>,
         files: &Files<'_>,
-        root: Node,
-        package: &str,
+        modules: &ModuleSet,
     ) -> Result<Self, CompilerFailure> {
+        let package = modules.package_name();
         let mut found = Self::none(package);
-        found.early_readers = functions_run_early(ast, checker, root);
+        found.early_readers = functions_run_early(ast, checker, modules);
         // The start of each scope, found once: the trivia before a block
         // is as long as its author wrote, and a block declares any number
         // of types.
         let mut scope_starts: FxHashMap<Node, u32> = FxHashMap::default();
-        let declarations = type_declarations(ast, root);
+        // The position of each top-level statement in the order the
+        // modules run.
+        let positions_of: FxHashMap<Node, usize> = top_level_positions(ast, modules);
+        let declarations: Vec<(Node, Option<Node>)> = modules
+            .roots()
+            .flat_map(|root| type_declarations(ast, root))
+            .collect();
         // The declarations of each interface, in the source's order: the
         // first is its entry, the rest its parts (O-73).
         let mut interfaces: FxHashMap<SymbolId, Vec<Node>> = FxHashMap::default();
@@ -554,6 +561,7 @@ impl ScriptTypes {
             }
         }
         for (declaration, block) in declarations {
+            let root = crate::ast::get_source_file_of_node(ast, declaration);
             let kind = match declaration.kind(ast) {
                 SyntaxKind::InterfaceDeclaration => DeclarationKind::Interface,
                 SyntaxKind::TypeAliasDeclaration => DeclarationKind::Alias,
@@ -698,15 +706,9 @@ impl ScriptTypes {
                             .modifier_flags(ast)
                             .intersects(ModifierFlags::CONST)
                     {
-                        let mut positions = vec![None; all.len()];
-                        for (index, statement) in root.statements(ast).iter().enumerate() {
-                            if let Some(part) = all.iter().position(|part| *part == statement)
-                                && let Some(slot) = positions.get_mut(part)
-                            {
-                                *slot = Some(index);
-                            }
-                        }
-                        positions
+                        all.iter()
+                            .map(|part| positions_of.get(part).copied())
+                            .collect()
                     } else {
                         vec![None; all.len()]
                     };
@@ -759,7 +761,7 @@ impl ScriptTypes {
                 },
             };
             let index = found.types.len();
-            let mangled = mangle::package_symbol(package, &key);
+            let mangled = modules.top_symbol(root, &key);
             // A second declaration of a name in its scope takes an entry
             // name of its own. One that does not merge with the first
             // (the pin's error, TS2300) is a symbol of its own, and a
@@ -767,7 +769,7 @@ impl ScriptTypes {
             // refused, and nothing names the second.
             let (key, mangled) = if found.by_mangled.contains_key(&mangled) {
                 let key = format!("{key}%duplicate%{index}");
-                let mangled = mangle::package_symbol(package, &key);
+                let mangled = modules.top_symbol(root, &key);
                 (key, mangled)
             } else {
                 (key, mangled)
@@ -828,7 +830,7 @@ impl ScriptTypes {
                 outer_guard: OnceCell::new(),
             });
         }
-        found.mark_recursive_aliases(ast, checker);
+        found.mark_recursive_aliases(ast, checker, modules);
         Ok(found)
     }
 
@@ -889,7 +891,12 @@ impl ScriptTypes {
     /// graph of the aliases each declaration names (Tarjan's algorithm,
     /// iterative). An interface ends a cycle, as a reference to one is
     /// written by its name.
-    fn mark_recursive_aliases(&mut self, ast: &Ast, checker: &mut Checker<'_>) {
+    fn mark_recursive_aliases(
+        &mut self,
+        ast: &Ast,
+        checker: &mut Checker<'_>,
+        modules: &ModuleSet,
+    ) {
         let count = self.types.len();
         // What each declaration names of the script's types; of an alias
         // in its body, the aliases.
@@ -902,7 +909,9 @@ impl ScriptTypes {
                 && let Some(slot) = base_of.get_mut(index)
             {
                 *slot = class_base_expression(ast, script_type.declaration)
-                    .map(|expression| checker.get_symbol_at_location(expression, true))
+                    .map(|expression| {
+                        modules.own_symbol(checker.get_symbol_at_location(expression, true))
+                    })
                     .and_then(|symbol| self.by_symbol.get(&symbol).copied());
             }
             let mut named = Vec::new();
@@ -920,7 +929,8 @@ impl ScriptTypes {
                     } else {
                         node.expression(ast)
                     };
-                    let symbol = checker.get_symbol_at_location(reference, true);
+                    let symbol =
+                        modules.own_symbol(checker.get_symbol_at_location(reference, true));
                     if let Some(target) = self.by_symbol.get(&symbol).copied() {
                         named.push(target);
                     }
@@ -1149,6 +1159,17 @@ fn recursive_nodes(edges: &[Vec<usize>]) -> Vec<usize> {
         }
     }
     recursive
+}
+
+/// The position of each top-level statement of `modules` in the order
+/// they run: a package's modules in their evaluation order.
+fn top_level_positions(ast: &Ast, modules: &ModuleSet) -> FxHashMap<Node, usize> {
+    modules
+        .roots()
+        .flat_map(|root| root.statements(ast).iter())
+        .enumerate()
+        .map(|(index, statement)| (statement, index))
+        .collect()
 }
 
 /// The type declarations of the script `root`, each with the scope that
@@ -1496,10 +1517,14 @@ fn internal(message: &str) -> CompilerFailure {
 fn functions_run_early(
     ast: &Ast,
     checker: &mut Checker<'_>,
-    root: Node,
+    modules: &ModuleSet,
 ) -> FxHashMap<Node, (usize, Node)> {
     let mut reached: FxHashMap<Node, (usize, Node)> = FxHashMap::default();
-    for (index, statement) in root.statements(ast).iter().enumerate() {
+    let statements: Vec<Node> = modules
+        .roots()
+        .flat_map(|root| root.statements(ast).iter())
+        .collect();
+    for (index, statement) in statements.into_iter().enumerate() {
         // A function runs where it is named; these run nothing.
         if matches!(
             statement.kind(ast),
@@ -1542,7 +1567,7 @@ fn functions_run_early(
             // reached, and what its body, parameters and initializers name
             // (INT-072, review round 2: a read of an enum's member in one).
             if node.kind(ast) == SyntaxKind::Identifier
-                && let Some(class) = top_level_class(ast, checker, root, node)
+                && let Some(class) = top_level_class(ast, checker, modules, node)
                 && !reached.contains_key(&class)
             {
                 reached.insert(class, (index, statement));
@@ -1573,7 +1598,7 @@ fn functions_run_early(
                 }
             }
             if node.kind(ast) == SyntaxKind::Identifier
-                && let Some(function) = top_level_function(ast, checker, root, node)
+                && let Some(function) = top_level_function(ast, checker, modules, node)
                 && !reached.contains_key(&function)
             {
                 reached.insert(function, (index, statement));
@@ -1595,9 +1620,15 @@ fn functions_run_early(
     reached
 }
 
-/// The top-level class of `root` that the identifier `node` names.
-fn top_level_class(ast: &Ast, checker: &mut Checker<'_>, root: Node, node: Node) -> Option<Node> {
-    let symbol = checker.get_symbol_at_location(node, true);
+/// The top-level class of a module of `modules` that the identifier
+/// `node` names.
+fn top_level_class(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    modules: &ModuleSet,
+    node: Node,
+) -> Option<Node> {
+    let symbol = modules.own_symbol(checker.get_symbol_at_location(node, true));
     if symbol.is_nil() {
         return None;
     }
@@ -1607,18 +1638,20 @@ fn top_level_class(ast: &Ast, checker: &mut Checker<'_>, root: Node, node: Node)
         .iter()
         .copied()
         .find(|declaration| {
-            declaration.kind(ast) == SyntaxKind::ClassDeclaration && declaration.parent(ast) == root
+            declaration.kind(ast) == SyntaxKind::ClassDeclaration
+                && modules.is_root(declaration.parent(ast))
         })
 }
 
-/// The top-level function of `root` that the identifier `node` names.
+/// The top-level function of a module of `modules` that the identifier
+/// `node` names.
 fn top_level_function(
     ast: &Ast,
     checker: &mut Checker<'_>,
-    root: Node,
+    modules: &ModuleSet,
     node: Node,
 ) -> Option<Node> {
-    let symbol = checker.get_symbol_at_location(node, true);
+    let symbol = modules.own_symbol(checker.get_symbol_at_location(node, true));
     if symbol.is_nil() {
         return None;
     }
@@ -1631,7 +1664,7 @@ fn top_level_function(
         .copied()
         .find(|declaration| {
             declaration.kind(ast) == SyntaxKind::FunctionDeclaration
-                && declaration.parent(ast) == root
+                && modules.is_root(declaration.parent(ast))
                 && declaration.body(ast).is_some()
         })
 }
@@ -1981,7 +2014,7 @@ impl Lowerer<'_, '_> {
                 _ => None,
             };
             if let Some(name) = name {
-                let symbol = self.checker.get_symbol_at_location(name, true);
+                let symbol = self.symbol_at(name);
                 if symbol != script_type.symbol && symbols.contains(&symbol) {
                     return true;
                 }
@@ -2268,14 +2301,15 @@ impl Lowerer<'_, '_> {
             }
         }
         // The types that are no class, in the order of the source, by
-        // their start, to find those a class's range holds.
-        let mut by_start: Vec<(i32, i32, usize)> = types
+        // their file and start, to find those a class's range holds (a
+        // package's modules' offsets are each their file's).
+        let mut by_start: Vec<((u32, i32), i32, usize)> = types
             .iter()
             .enumerate()
             .filter(|(_, script_type)| script_type.kind() != DeclarationKind::Class)
             .map(|(index, script_type)| {
                 let declaration = script_type.declaration;
-                (declaration.pos(ast), declaration.end(ast), index)
+                (self.source_place(declaration), declaration.end(ast), index)
             })
             .collect();
         by_start.sort_unstable();
@@ -2295,14 +2329,15 @@ impl Lowerer<'_, '_> {
             if let Some(class) = types.get(refused)
                 && class.kind() == DeclarationKind::Class
             {
-                let (start, end) = (class.declaration.pos(ast), class.declaration.end(ast));
-                let first = by_start.partition_point(|(pos, _, _)| *pos < start);
+                let start = self.source_place(class.declaration);
+                let end = class.declaration.end(ast);
+                let first = by_start.partition_point(|(place, _, _)| *place < start);
                 refusing.extend(
                     by_start
                         .get(first..)
                         .unwrap_or_default()
                         .iter()
-                        .take_while(|(pos, _, _)| *pos < end)
+                        .take_while(|(place, _, _)| place.0 == start.0 && place.1 < end)
                         .filter(|(_, type_end, _)| *type_end <= end)
                         .map(|(_, _, index)| *index),
                 );
@@ -2483,7 +2518,7 @@ impl Lowerer<'_, '_> {
         let flags = declaration.modifier_flags(ast);
         // (`abstract` is a class's: `classes`, INT-063.) `export` is a
         // script's module form at its top level (`exports`).
-        let exported = if declaration.parent(ast) == self.root {
+        let exported = if self.modules.is_root(declaration.parent(ast)) {
             ModifierFlags::EXPORT
         } else {
             ModifierFlags::NONE
@@ -2720,10 +2755,7 @@ impl Lowerer<'_, '_> {
         let index = super::alias_operators::skip_parenthesized_types(ast, node.index_type(ast));
         let of_owner = object.kind(ast) == SyntaxKind::ThisType
             || (object.kind(ast) == SyntaxKind::TypeReference
-                && self
-                    .checker
-                    .get_symbol_at_location(object.type_name(ast), true)
-                    == owner_symbol);
+                && self.symbol_at(object.type_name(ast)) == owner_symbol);
         let key = (index.kind(ast) == SyntaxKind::LiteralType)
             .then(|| index.literal(ast))
             .filter(|literal| {
@@ -3805,10 +3837,14 @@ impl Lowerer<'_, '_> {
             })
     }
 
-    /// A zero-length span at the start of the script, for a declaration
-    /// that no source writes (a synthesized alias).
+    /// A zero-length span at the start of the script (of a package's root
+    /// module), for a declaration that no source writes (a synthesized
+    /// alias).
     pub(super) fn script_start(&self) -> Step<Span> {
-        let span = self.span(self.root)?;
+        let Some(root) = self.modules.entry_root() else {
+            return Err(Stop::Failed(internal("a lowering of no module")));
+        };
+        let span = self.span(root)?;
         Ok(Span {
             end: span.start,
             ..span
@@ -3845,7 +3881,9 @@ impl Lowerer<'_, '_> {
                 // without its suffix, as upstream displays one).
                 let shown = entry.name.split('%').next().unwrap_or(&entry.name);
                 let key = format!("{shown}%u{}", index.saturating_add(1));
-                let mangled = mangle::package_symbol(self.package_name(), &key);
+                // (Named in the file of `script_start`, where it is
+                // declared.)
+                let mangled = self.modules.entry_symbol(&key);
                 self.synthesized.push(Synthesized {
                     key,
                     mangled,
@@ -3983,6 +4021,30 @@ impl Lowerer<'_, '_> {
             label.push(with_arguments(arg, &arguments, 1)?);
         }
         Ok((body, label))
+    }
+
+    /// The synthesized aliases as a package's declaration holds them in
+    /// `runtime_types`, where a consumer finds the alias its types name
+    /// (I-621), each at `span`.
+    pub(super) fn synthesized_types(&self, span: Span) -> Vec<TypeSymbol> {
+        self.synthesized
+            .iter()
+            .filter_map(|alias| {
+                let (Some(generics), Some(body)) = (&alias.generics, &alias.body) else {
+                    return None;
+                };
+                Some(TypeSymbol {
+                    name: alias.key.clone(),
+                    mangled_name: alias.mangled.clone(),
+                    declaration_span: span,
+                    kind: TypeKind::Alias {
+                        generics: GenericParameters::unconstrained(generics.clone()),
+                        ty: body.clone(),
+                        doc: None,
+                    },
+                })
+            })
+            .collect()
     }
 
     /// The synthesized aliases as declarations of the tree, in the order

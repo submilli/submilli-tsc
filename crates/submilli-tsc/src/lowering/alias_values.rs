@@ -1131,7 +1131,7 @@ impl Lowerer<'_, '_> {
     fn index_decided_values(&mut self) -> FxHashMap<Node, Vec<Node>> {
         let ast = self.ast;
         let mut decided: FxHashMap<Node, Vec<Node>> = FxHashMap::default();
-        let mut pending = vec![self.root];
+        let mut pending: Vec<Node> = self.modules.roots().collect();
         while let Some(node) = pending.pop() {
             self.charge_alias_walk(1);
             if let Some(found) = super::covering::value_decided(ast, self.checker, node) {
@@ -1387,7 +1387,7 @@ impl Lowerer<'_, '_> {
                     return false;
                 }
                 if at.kind(ast) == SyntaxKind::TypeReference {
-                    let symbol = self.checker.get_symbol_at_location(at.type_name(ast), true);
+                    let symbol = self.symbol_at(at.type_name(ast));
                     if let Some(at) = symbols.iter().position(|own| *own == symbol)
                         && let Some(flag) = inferred.get_mut(at)
                     {
@@ -1506,7 +1506,7 @@ impl Lowerer<'_, '_> {
                 return None;
             }
             if at.kind(ast) == SyntaxKind::TypeReference {
-                let symbol = self.checker.get_symbol_at_location(at.type_name(ast), true);
+                let symbol = self.symbol_at(at.type_name(ast));
                 if let Some(index) = symbols.iter().position(|own| *own == symbol)
                     && let Some(flag) = named.get_mut(index)
                 {

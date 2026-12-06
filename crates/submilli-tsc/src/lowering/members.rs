@@ -377,6 +377,27 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse_import_meta(meta));
         }
         self.refuse_circular_receiver(left)?;
+        // A member of an own module's namespace import is the name it
+        // names (`m.base`, INT-007).
+        if self.is_own_namespace_member(node) {
+            return self.lower_reference(node);
+        }
+        // A class or an enum through it read as a value (`const K = m.C`,
+        // `const e = m.E`): the refusal of its name's read (rows
+        // `class-values`, `enum-forms`; `lower_reference`).
+        if self.is_own_namespace_name(node) {
+            let named = self
+                .expression_facts(node)
+                .and_then(|facts| facts.symbol)
+                .map(|member| self.checker.sym(member).flags);
+            if named.is_some_and(|flags| flags.intersects(SymbolFlags::CLASS)) {
+                return Err(self.refuse_class_value(node));
+            }
+            if named.is_some_and(|flags| flags.intersects(SymbolFlags::ENUM)) {
+                let name = self.source_text(node);
+                return Err(self.refuse(node, &format!("the enum `{name}` as a value")));
+            }
+        }
         // A member of a `this` narrowed to what is no subclass of its class
         // that the class does not declare, decided by the value's class
         // (`narrowed_this`, INT-065).
@@ -678,15 +699,11 @@ impl<'l> Lowerer<'l, '_> {
         if !is_entity_name_expression(self.ast, node) {
             return false;
         }
-        let named = self.checker.get_symbol_at_location(node, true);
+        let named = self.symbol_at(node);
         if named.is_nil() {
             return false;
         }
-        let named = if self.checker.sym(named).flags.intersects(SymbolFlags::ALIAS) {
-            self.checker.resolve_alias(named)
-        } else {
-            named
-        };
+        let named = self.resolved_alias(named);
         named == symbol
     }
 
@@ -1091,7 +1108,8 @@ impl<'l> Lowerer<'l, '_> {
     /// The source text of `node`, from its first token, shortened
     /// ([`shortened`]) for a message.
     pub(super) fn source_text(&self, node: Node) -> String {
-        let text = crate::frontend::diagnosticwriter::FileLike::Source(self.root).text(self.ast);
+        let text =
+            crate::frontend::diagnosticwriter::FileLike::Source(self.root_of(node)).text(self.ast);
         usize::try_from(self.token_start(node))
             .ok()
             .zip(usize::try_from(node.end(self.ast)).ok())

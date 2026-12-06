@@ -373,7 +373,7 @@ impl Lowerer<'_, '_> {
         // list is its initializer.)
         let list = declaration.parent(ast);
         if binding_kind(ast, list) != Some(GlobalKind::Const)
-            || list.parent(ast).parent(ast) == self.root
+            || self.modules.is_root(list.parent(ast).parent(ast))
         {
             return None;
         }
@@ -802,7 +802,11 @@ impl Lowerer<'_, '_> {
     /// that is declared later (a function's body is lowered after every
     /// global).
     pub(super) fn note_pending_globals(&mut self) -> Result<(), CompilerFailure> {
-        self.note_pending(self.root, PendingPlace::Global)
+        let roots: Vec<Node> = self.modules.roots().collect();
+        for root in roots {
+            self.note_pending(root, PendingPlace::Global)?;
+        }
+        Ok(())
     }
 
     /// Notes the variables that the `let` and `const` statements of
@@ -1102,10 +1106,7 @@ impl Lowerer<'_, '_> {
             PendingPlace::Local(scope) => Binding::Local(ty.clone(), scope),
             PendingPlace::Global => {
                 let name = text_of(pending.name.text(self.ast));
-                Binding::Global(
-                    mangle::package_symbol(self.package_name(), &name),
-                    ty.clone(),
-                )
+                Binding::Global(self.top_symbol(pending.name, &name), ty.clone())
             }
         };
         self.closure_state.read_ahead.insert(symbol, ty);
@@ -1347,7 +1348,7 @@ impl Lowerer<'_, '_> {
                 continue;
             };
             let name = self.ident(name_node)?;
-            let mangled = mangle::package_symbol(self.package_name(), &name.name);
+            let mangled = self.top_symbol(name_node, &name.name);
             // A defence: a second declaration of a name is a symbol of its
             // own, which no read resolves to; the first is the tree's.
             if !self.declare_global_name(&mangled, name_node)? {

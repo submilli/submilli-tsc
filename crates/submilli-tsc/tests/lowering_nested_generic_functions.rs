@@ -2503,7 +2503,10 @@ fn a_callers_interface_that_holds_a_generic_member_is_read_past_the_rules_walk()
             let found: Vec<String> =
                 match infer_with_transitive_checked(&source, "main", &tree, &refs, &[]) {
                     Ok((_, diagnostics)) => diagnostics.into_iter().map(|d| d.message).collect(),
-                    Err(error) => error.diagnostics.into_iter().map(|d| d.message).collect(),
+                    Err(error) => {
+                        assert!(error.fatal.is_none(), "{:?}", error.fatal);
+                        error.diagnostics.into_iter().map(|d| d.message).collect()
+                    }
                 };
             let expected = if depth == 1 {
                 "a value of the type `VA` is used as `VB`"

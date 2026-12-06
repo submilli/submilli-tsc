@@ -320,15 +320,9 @@ fn with_lowerer<T: Send>(
             .map(|file| file.name.to_string())
             .collect();
         let covering = super::covering::Covering::default();
-        let mut lowerer = Lowerer::new(
-            ast,
-            pool.checker(),
-            &files,
-            library,
-            root,
-            "main",
-            &covering,
-        );
+        let modules =
+            super::module_set::ModuleSet::script("main", root, files.file_of(root).unwrap());
+        let mut lowerer = Lowerer::new(ast, pool.checker(), &files, library, &modules, &covering);
         work(&mut lowerer, rendered, names)
     })
     .unwrap()
@@ -344,7 +338,8 @@ fn a_question_asked_of_the_checker_starts_its_instantiation_count_afresh() {
     let source = "function f(\n  x: Readonly<Map<string, number[]>> | undefined,\n  y: Iterable<string>,\n  z: Set<number>,\n  w: Set<string>,\n): void {}\nfunction main(): number {\n  return 0;\n}\n";
     with_lowerer(source, &[], |lowerer, _, _| {
         let ast = lowerer.ast;
-        let function = lowerer.root.statements(ast).iter().next().unwrap();
+        let root = lowerer.modules.entry_root().unwrap();
+        let function = root.statements(ast).iter().next().unwrap();
         let types: Vec<TypeId> = function
             .parameters(ast)
             .iter()

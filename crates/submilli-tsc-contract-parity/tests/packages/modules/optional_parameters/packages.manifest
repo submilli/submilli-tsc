@@ -1,0 +1,5 @@
+# Optional and defaulted parameters of every exported form: a function, a
+# class's constructor, method and static, an inherited constructor, and an
+# interface's method, called by the script with and without the argument.
+@test/opt   lib   -
+main        app   @test/opt   root

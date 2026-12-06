@@ -1010,9 +1010,11 @@ throws, deprecated, examples, unknown_tags }` (`doc_comment.rs:14-24`) rides on
 every symbol. `@capability` tags drive capability schemas and rules. A
 script's tree carries the doc of each declaration and member upstream's
 parser attaches one to, read by the contract's `parse_doc_comment` (INT-118,
-D-664, `lowering/docs.rs`); a package's symbols' docs are INT-007's, and with
-them the signatures the tree copies from a class's symbol
-(`TypedClassDecl::static_fields`), which upstream's front end fills too.
+D-664, `lowering/docs.rs`); a package's declaration copies them from the
+tree's declarations onto each type, member, static and signature
+(INT-007, D-718), with the signatures the tree copies from a class's
+symbol (`TypedClassDecl::static_fields`), which upstream's front end fills
+too.
 
 Serialization notes:
 

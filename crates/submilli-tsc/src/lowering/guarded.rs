@@ -145,7 +145,7 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let mut declared: FxHashMap<SymbolId, Declared> = FxHashMap::default();
         let mut identifiers = Vec::new();
-        let mut pending = vec![self.root];
+        let mut pending: Vec<Node> = self.modules.roots().collect();
         while let Some(node) = pending.pop() {
             match node.kind(ast) {
                 SyntaxKind::SwitchStatement => {

@@ -348,7 +348,7 @@ impl<'l> Lowerer<'l, '_> {
     fn written_accesses(&self) -> Vec<Node> {
         let ast = self.ast;
         let mut accesses = Vec::new();
-        let mut pending = vec![self.root];
+        let mut pending: Vec<Node> = self.modules.roots().collect();
         while let Some(node) = pending.pop() {
             node.for_each_child(ast, |child| {
                 pending.push(child);
@@ -1723,8 +1723,14 @@ impl<'l> Lowerer<'l, '_> {
                 break;
             };
             if static_fields.contains_key(name) {
+                let mangled = submilli_front_end::mangle::static_member(&class.mangled_name, name);
+                // A dependency's class's field is the global its package
+                // exports, an external value of the tree (D-722).
+                if !self.is_own_mangled(&class.mangled_name) {
+                    self.externals.values.insert(mangled.clone());
+                }
                 return Ok(TypedExprKind::GlobalRef {
-                    mangled: submilli_front_end::mangle::static_member(&class.mangled_name, name),
+                    mangled,
                     name: Ident {
                         name: format!("{}.{name}", class.name),
                         span,

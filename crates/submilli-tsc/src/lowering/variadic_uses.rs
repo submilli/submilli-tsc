@@ -373,7 +373,7 @@ impl<'l> Lowerer<'l, '_> {
     /// at a [`TypeArgumentSite::Instance`]).
     pub(super) fn instantiates_rest_element(&mut self, t: TypeId) -> bool {
         let mut pairs: Vec<(TypeId, TypeId)> = Vec::new();
-        if let Some(alias) = self.checker.ty(t).alias.clone()
+        if let Some(alias) = self.alias_of(t)
             && !alias.type_arguments.is_empty()
         {
             let parameters = self
@@ -792,7 +792,7 @@ impl<'l> Lowerer<'l, '_> {
         } else {
             reference.expression(ast)
         };
-        let mut target = self.checker.get_symbol_at_location(name, true);
+        let mut target = self.symbol_at(name);
         if !target.is_nil()
             && self
                 .checker
@@ -923,9 +923,7 @@ impl<'l> Lowerer<'l, '_> {
         if node.kind(ast) != SyntaxKind::TypeReference || !node.type_arguments(ast).is_empty() {
             return None;
         }
-        let symbol = self
-            .checker
-            .get_symbol_at_location(node.type_name(ast), true);
+        let symbol = self.symbol_at(node.type_name(ast));
         (!symbol.is_nil() && self.declares_parameter(container, symbol)).then_some(symbol)
     }
 
@@ -966,7 +964,7 @@ impl<'l> Lowerer<'l, '_> {
             }
             allowance.charge().then_some(())?;
             if at.kind(ast) == SyntaxKind::TypeReference {
-                let symbol = self.checker.get_symbol_at_location(at.type_name(ast), true);
+                let symbol = self.symbol_at(at.type_name(ast));
                 if !symbol.is_nil()
                     && !named.contains(&symbol)
                     && self.declares_parameter(container, symbol)

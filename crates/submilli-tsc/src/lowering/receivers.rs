@@ -2663,7 +2663,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         if !class.is_nil()
             && class.kind(ast) == SyntaxKind::ClassDeclaration
-            && class.parent(ast) == self.root
+            && self.modules.is_root(class.parent(ast))
         {
             return Ok(());
         }

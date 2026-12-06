@@ -252,9 +252,7 @@ impl Lowerer<'_, '_> {
         if body.kind(ast) != SyntaxKind::TypeReference || body.type_arguments(ast).len() == 0 {
             return None;
         }
-        let symbol = self
-            .checker
-            .get_symbol_at_location(body.type_name(ast), true);
+        let symbol = self.symbol_at(body.type_name(ast));
         self.applied_alias(symbol)?;
         let mut substituted = Vec::new();
         for argument in body.type_arguments(ast).iter() {
@@ -402,7 +400,7 @@ impl Lowerer<'_, '_> {
                 } else {
                     at.expression(ast)
                 };
-                let symbol = self.checker.get_symbol_at_location(name, true);
+                let symbol = self.symbol_at(name);
                 if self
                     .library
                     .script()
@@ -443,9 +441,7 @@ impl Lowerer<'_, '_> {
         if node.kind(ast) != SyntaxKind::TypeReference || node.type_arguments(ast).len() > 0 {
             return None;
         }
-        let symbol = self
-            .checker
-            .get_symbol_at_location(node.type_name(ast), true);
+        let symbol = self.symbol_at(node.type_name(ast));
         if symbol.is_nil() {
             return None;
         }
@@ -566,9 +562,7 @@ impl Lowerer<'_, '_> {
                         }
                         continue;
                     }
-                    let symbol = self
-                        .checker
-                        .get_symbol_at_location(node.type_name(ast), true);
+                    let symbol = self.symbol_at(node.type_name(ast));
                     let inner = self.applied_alias(symbol).map(|other| {
                         self.reaching_parameters(other, depth.saturating_add(1), false)
                     });
@@ -671,9 +665,7 @@ impl Lowerer<'_, '_> {
         if index.kind(ast) != SyntaxKind::TypeReference || index.type_arguments(ast).len() > 0 {
             return false;
         }
-        let symbol = self
-            .checker
-            .get_symbol_at_location(index.type_name(ast), true);
+        let symbol = self.symbol_at(index.type_name(ast));
         if symbol.is_nil() {
             return false;
         }
@@ -1005,12 +997,8 @@ impl Lowerer<'_, '_> {
     /// Whether two type references name the same declaration.
     fn names_same_type(&mut self, left: Node, right: Node) -> bool {
         let ast = self.ast;
-        let left = self
-            .checker
-            .get_symbol_at_location(left.type_name(ast), true);
-        let right = self
-            .checker
-            .get_symbol_at_location(right.type_name(ast), true);
+        let left = self.symbol_at(left.type_name(ast));
+        let right = self.symbol_at(right.type_name(ast));
         !left.is_nil() && left == right
     }
 
@@ -1092,7 +1080,7 @@ impl Lowerer<'_, '_> {
                 return declared;
             }
             if at.kind(ast) == SyntaxKind::TypeReference {
-                let symbol = self.checker.get_symbol_at_location(at.type_name(ast), true);
+                let symbol = self.symbol_at(at.type_name(ast));
                 if declared.contains(&symbol) {
                     used.insert(symbol);
                     if used.len() == declared.len() {
@@ -1141,9 +1129,7 @@ impl Lowerer<'_, '_> {
             return Parts::Built(self.type_parts(node));
         };
         if object.kind(ast) == SyntaxKind::TypeReference && object.type_arguments(ast).len() > 0 {
-            let symbol = self
-                .checker
-                .get_symbol_at_location(object.type_name(ast), true);
+            let symbol = self.symbol_at(object.type_name(ast));
             if self.applied_alias(symbol).is_some() {
                 let arguments: Vec<Node> = object.type_arguments(ast).iter().collect();
                 if let Parts::Applied {
@@ -1200,9 +1186,7 @@ impl Lowerer<'_, '_> {
         match object.kind(ast) {
             SyntaxKind::TypeLiteral => Some(object),
             SyntaxKind::TypeReference if object.type_arguments(ast).len() == 0 => {
-                let symbol = self
-                    .checker
-                    .get_symbol_at_location(object.type_name(ast), true);
+                let symbol = self.symbol_at(object.type_name(ast));
                 self.script_interface(symbol)
             }
             _ => None,

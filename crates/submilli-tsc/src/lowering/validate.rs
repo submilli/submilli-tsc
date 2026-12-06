@@ -66,13 +66,14 @@ use submilli_front_end::typed_ast::{
 };
 use submilli_front_end::types::{EnumValue, LiteralF64, TupleType};
 use submilli_front_end::{
-    BinOp, EnumVariantPayload, ExprId, GenericParameters, MangledName, Member, MemberKey,
+    BinOp, EnumVariantPayload, ExprId, GenericParameters, Ident, MangledName, Member, MemberKey,
     PredicateKind, Shape, StmtId, Type, TypePredicate, TypedAst, TypedSwitchCase, TypedSwitchValue,
     UnmatchedCases, mangle,
 };
 
 use super::elements::unlabeled;
 use super::held_generics::{HeldGenerics, held_generics};
+use super::module_set::ModuleSet;
 use super::script::MAX_TYPED_HEIGHT;
 
 /// The member an interface call goes through, owned: upstream's
@@ -141,6 +142,12 @@ pub(super) struct Externals {
     /// instance's own property over the prototype's member (`classes`'
     /// `refuse_undeclared_class_write`, CD-022 (2)).
     pub(super) own_properties: BTreeSet<(MangledName, String)>,
+    /// The accessor halves of a dependency's class (a package's, not the
+    /// runtime's) called through `super` in a class of the tree
+    /// (`inheritance`'s `lower_super_get`, `super_written`), by the class,
+    /// the name and whether the getter: its declaration's accessor, which
+    /// the back end imports with the class.
+    pub(super) super_accessors: BTreeSet<(MangledName, String, bool)>,
     /// The global scope's classes an `instanceof` names (`classes`), or
     /// a class of the script extends, directly or through others
     /// (`inheritance`).
@@ -285,6 +292,7 @@ struct Passed<'t> {
 pub(super) fn validate(
     typed_ast: &TypedAst,
     externals: &Externals,
+    modules: &ModuleSet,
     with_errors: bool,
 ) -> Result<(), CompilerFailure> {
     let globals: BTreeSet<&MangledName> = typed_ast
@@ -307,8 +315,8 @@ pub(super) fn validate(
     if globals.len() != typed_ast.globals.len() || functions.len() != typed_ast.functions.len() {
         return Err(invalid("two globals or two functions share a mangled name"));
     }
-    exports_are_held(typed_ast, &globals, &functions)?;
-    interfaces_extend_no_cycle(typed_ast)?;
+    exports_are_held(typed_ast, modules, &globals, &functions)?;
+    interfaces_extend_no_cycle(typed_ast, modules)?;
     let generic_rest = typed_ast
         .functions
         .iter()
@@ -319,7 +327,7 @@ pub(super) fn validate(
         .collect();
     let mut validator = Validator {
         typed_ast,
-        enums: declared_enums(typed_ast),
+        enums: declared_enums(typed_ast, modules),
         type_parameters: BTreeSet::new(),
         type_parameter_bounds: BTreeMap::new(),
         in_scope_types: BTreeSet::new(),
@@ -489,7 +497,7 @@ pub(super) fn validate(
             validator.class_declaration(class)?;
         }
     }
-    declares_what_it_names(typed_ast)?;
+    declares_what_it_names(typed_ast, modules)?;
     // The exhaustive discriminants are those of the `switch`es that have
     // no `default` and leave nothing unmatched (INT-055).
     if typed_ast.exhaustive_switches != validator.exhaustive {
@@ -567,11 +575,13 @@ pub(super) fn validate(
 /// Whether each entry of the tree's `exports` (`exports`) names what the
 /// tree holds: a function's entry a function of the tree, a global's a
 /// global, each under a public name of the tree's package (codegen exports
-/// them by it, and fails on a target it lacks); a type's entry a
+/// them by it, and fails on a target it lacks), a class's static's under
+/// its own name of the class's module; a type's entry a
 /// declaration of the tree, under its own mangled name (a type is never
-/// rebranded).
+/// rebranded: of a package's module, `mod:<package>#…`, INT-007).
 fn exports_are_held(
     typed_ast: &TypedAst,
+    modules: &ModuleSet,
     globals: &BTreeSet<&MangledName>,
     functions: &BTreeMap<&MangledName, Callee>,
 ) -> Result<(), CompilerFailure> {
@@ -582,7 +592,7 @@ fn exports_are_held(
     let types: BTreeSet<MangledName> = typed_ast
         .types
         .iter()
-        .map(|declaration| declared_name(package, declaration))
+        .map(|declaration| declared_name(modules, declaration))
         .collect();
     let prefix = format!("{package}#");
     // A function's and a global's entries share the module's export names.
@@ -591,12 +601,19 @@ fn exports_are_held(
         if !public.insert((entry.kind == ExportKind::Type, &entry.public_name)) {
             return Err(invalid("two exports share a public name"));
         }
-        let held = match entry.kind {
-            ExportKind::Function => functions.contains_key(&entry.target),
-            ExportKind::Global => globals.contains(&entry.target),
-            ExportKind::Type => types.contains(&entry.target) && entry.public_name == entry.target,
+        // A value's public name is the package's, or, of a class's static
+        // (`<class>#static#<name>`), its own name of the class's module.
+        let value_public = entry.public_name.as_str().starts_with(&prefix)
+            || (entry.public_name == entry.target && modules.is_own(entry.public_name.as_str()));
+        let (held, public) = match entry.kind {
+            ExportKind::Function => (functions.contains_key(&entry.target), value_public),
+            ExportKind::Global => (globals.contains(&entry.target), value_public),
+            ExportKind::Type => (
+                types.contains(&entry.target) && entry.public_name == entry.target,
+                modules.is_own(entry.public_name.as_str()),
+            ),
         };
-        if !held || !entry.public_name.as_str().starts_with(&prefix) {
+        if !held || !public {
             return Err(invalid(
                 "an export's target is no declaration of the tree of its kind, or its public name no name of the tree's package",
             ));
@@ -608,14 +625,16 @@ fn exports_are_held(
 /// Whether no interface of the tree extends itself, through the tree's
 /// interfaces its `extends` names (I-382: the back end's walk of the
 /// bases would not end). Iterative, each interface visited once.
-fn interfaces_extend_no_cycle(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
-    let package = typed_ast.package_name.as_str();
+fn interfaces_extend_no_cycle(
+    typed_ast: &TypedAst,
+    modules: &ModuleSet,
+) -> Result<(), CompilerFailure> {
     let bases: BTreeMap<MangledName, Vec<&MangledName>> = typed_ast
         .types
         .iter()
         .filter_map(|declaration| match declaration {
             TypedTypeDecl::Interface(interface) => Some((
-                declared_name(package, declaration),
+                declared_name(modules, declaration),
                 interface
                     .extends
                     .iter()
@@ -660,31 +679,34 @@ fn interfaces_extend_no_cycle(typed_ast: &TypedAst) -> Result<(), CompilerFailur
     Ok(())
 }
 
-/// The mangled name of the type declaration `declaration` of `package`:
-/// a class's own, any other's its name's, a key of the package (the back
-/// end's `mangle::package_symbol`).
-pub(super) fn declared_name(package: &str, declaration: &TypedTypeDecl) -> MangledName {
+/// The mangled name of the type declaration `declaration` of the
+/// lowering's modules: a class's own, any other's its name's in the module
+/// its name is in (`module_set`: of a script, a key of the package, the
+/// back end's `mangle::package_symbol`).
+pub(super) fn declared_name(modules: &ModuleSet, declaration: &TypedTypeDecl) -> MangledName {
     let name = match declaration {
         TypedTypeDecl::Class(declaration) => return declaration.mangled_name.clone(),
-        TypedTypeDecl::Interface(declaration) => &declaration.name.name,
-        TypedTypeDecl::NumberEnum(declaration) => &declaration.name.name,
-        TypedTypeDecl::StringEnum(declaration) => &declaration.name.name,
-        TypedTypeDecl::Alias(declaration) => &declaration.name.name,
+        TypedTypeDecl::Interface(declaration) => &declaration.name,
+        TypedTypeDecl::NumberEnum(declaration) => &declaration.name,
+        TypedTypeDecl::StringEnum(declaration) => &declaration.name,
+        TypedTypeDecl::Alias(declaration) => &declaration.name,
     };
-    mangle::package_symbol(package, name)
+    modules.top_symbol_in_file(name.span.file, &name.name)
 }
 
 /// The members of each enum `typed_ast` declares, by the enum's mangled
 /// name, with their values.
-fn declared_enums(typed_ast: &TypedAst) -> BTreeMap<MangledName, BTreeMap<&str, EnumValue>> {
-    let package = &typed_ast.package_name;
+fn declared_enums<'t>(
+    typed_ast: &'t TypedAst,
+    modules: &ModuleSet,
+) -> BTreeMap<MangledName, BTreeMap<&'t str, EnumValue>> {
     typed_ast
         .types
         .iter()
         .filter_map(|declaration| {
-            let (name, members): (&str, BTreeMap<&str, EnumValue>) = match declaration {
+            let (name, members): (&Ident, BTreeMap<&str, EnumValue>) = match declaration {
                 TypedTypeDecl::NumberEnum(declaration) => (
-                    &declaration.name.name,
+                    &declaration.name,
                     declaration
                         .members
                         .iter()
@@ -697,7 +719,7 @@ fn declared_enums(typed_ast: &TypedAst) -> BTreeMap<MangledName, BTreeMap<&str, 
                         .collect(),
                 ),
                 TypedTypeDecl::StringEnum(declaration) => (
-                    &declaration.name.name,
+                    &declaration.name,
                     declaration
                         .members
                         .iter()
@@ -713,7 +735,10 @@ fn declared_enums(typed_ast: &TypedAst) -> BTreeMap<MangledName, BTreeMap<&str, 
                     return None;
                 }
             };
-            Some((mangle::package_symbol(package, name), members))
+            Some((
+                modules.top_symbol_in_file(name.span.file, &name.name),
+                members,
+            ))
         })
         .collect()
 }
@@ -726,28 +751,23 @@ fn declared_enums(typed_ast: &TypedAst) -> BTreeMap<MangledName, BTreeMap<&str, 
 /// calls, the locals', the globals', the functions' signatures and
 /// bounds, the runtime tests' and the declarations' own. Iterative: a type nests as deep as
 /// its limits allow.
-fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
-    let package = typed_ast.package_name.as_str();
+fn declares_what_it_names(
+    typed_ast: &TypedAst,
+    modules: &ModuleSet,
+) -> Result<(), CompilerFailure> {
     // Each declaration by its mangled name, with its count of type
     // parameters (an enum here has none).
     let declared: BTreeMap<MangledName, usize> = typed_ast
         .types
         .iter()
         .map(|declaration| {
-            let (name, generics) = match declaration {
-                TypedTypeDecl::Interface(declaration) => {
-                    (&declaration.name.name, declaration.generics.len())
-                }
-                TypedTypeDecl::Class(declaration) => {
-                    (&declaration.name.name, declaration.generics.len())
-                }
-                TypedTypeDecl::NumberEnum(declaration) => (&declaration.name.name, 0),
-                TypedTypeDecl::StringEnum(declaration) => (&declaration.name.name, 0),
-                TypedTypeDecl::Alias(declaration) => {
-                    (&declaration.name.name, declaration.generics.len())
-                }
+            let generics = match declaration {
+                TypedTypeDecl::Interface(declaration) => declaration.generics.len(),
+                TypedTypeDecl::Class(declaration) => declaration.generics.len(),
+                TypedTypeDecl::NumberEnum(_) | TypedTypeDecl::StringEnum(_) => 0,
+                TypedTypeDecl::Alias(declaration) => declaration.generics.len(),
             };
-            (mangle::package_symbol(package, name), generics)
+            (declared_name(modules, declaration), generics)
         })
         .collect();
     declarations_name_their_own_parameters(typed_ast)?;
@@ -904,7 +924,7 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
             package: of,
             ..
         } = ty
-            && of.0 == package
+            && of.0 == typed_ast.package_name
         {
             let Some(generics) = declared.get(mangled) else {
                 return Err(invalid(
@@ -1702,15 +1722,23 @@ impl<'t> Validator<'t> {
         if !self.is_ancestor(&class.mangled_name, owner) {
             return Err(invalid("a `super` accessor's call of no base of its class"));
         }
-        let Some(declaration) = self.class_declarations.get(owner) else {
-            return Err(invalid(
-                "a `super` accessor's call of a class not of the tree",
-            ));
+        let half = match self.class_declarations.get(owner) {
+            Some(declaration) => declaration.accessors.iter().any(|accessor| match accessor {
+                TypedClassAccessor::Getter { name: half, .. } => getter && half.name == name,
+                TypedClassAccessor::Setter { name: half, .. } => !getter && half.name == name,
+            }),
+            // A dependency's class: a half its declaration has, which the
+            // lowering read (`super_accessors`); none of the runtime's.
+            None if !submilli_front_end::mangle::is_builtin(owner) => self
+                .externals
+                .super_accessors
+                .contains(&(owner.clone(), name.to_string(), getter)),
+            None => {
+                return Err(invalid(
+                    "a `super` accessor's call of a class not of the tree",
+                ));
+            }
         };
-        let half = declaration.accessors.iter().any(|accessor| match accessor {
-            TypedClassAccessor::Getter { name: half, .. } => getter && half.name == name,
-            TypedClassAccessor::Setter { name: half, .. } => !getter && half.name == name,
-        });
         if !half {
             return Err(invalid(
                 "a `super` accessor's call of a half its class does not declare",
@@ -3436,13 +3464,15 @@ impl<'t> Validator<'t> {
                         "a `super.m(…)` outside a class's member or of no base of its class",
                     ));
                 }
-                // Of a base of the global scope, its prototype's `toString`
-                // alone (CD-021 (c)), of the prelude's `Error` or a class
-                // extending it (`inheritance`'s `error_base`).
+                // Of a built-in base of the global scope, its prototype's
+                // `toString` alone (CD-021 (c)), of the prelude's `Error` or
+                // a class extending it (`inheritance`'s `error_base`); of a
+                // package's class, any method it declares (INT-007), which
+                // `method` finds among the externals.
                 if !self.class_declarations.contains_key(owner)
+                    && submilli_front_end::mangle::is_builtin(owner)
                     && (name.name != "toString"
                         || !args.is_empty()
-                        || !submilli_front_end::mangle::is_builtin(owner)
                         || expression.ty != Type::String)
                 {
                     return Err(invalid(

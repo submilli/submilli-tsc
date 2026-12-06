@@ -10,10 +10,9 @@
 //! its placeholders where an error is, and only fit to compile when no
 //! diagnostic is an error, as the trait says. `Err` is left for what has
 //! no tree: a parse with a syntax error, of which TypeScript checks
-//! nothing (D-235), a limit, an internal failure. A package is not lowered
-//! before INT-007, so [`FrontEnd::check_package`] is `Err` with the
-//! package's TypeScript diagnostics and, beside them, the lowering error
-//! of a package (STC0025).
+//! nothing (D-235), a limit, an internal failure. A package's check gives
+//! its tree and its declaration (INT-007), and `Err` for a package of no
+//! root module, as upstream's front end does.
 //!
 //! Each step runs whole on a compile thread behind the one panic backstop
 //! (`compile_thread`), as the trait promises: callers need not size stacks,
@@ -251,12 +250,11 @@ fn test_module(
 /// against what it may import by name (the stdlib's, the prelude's, the
 /// host's and its dependencies' declarations, a dependency winning over a
 /// runtime package of its name) and the transitive declarations it may not
-/// import, as the engine's front end reads a request. A package has no tree
-/// before INT-007 (D-154), so the result is `Err`: the package's TypeScript
-/// diagnostics, and beside them, never instead of them (INT-026), the
-/// lowering's errors: one of each top-level statement, or for a package of
-/// none, the error of the package at the start of its root module
-/// (STC0025).
+/// import, as the engine's front end reads a request: the package's tree
+/// and declaration (INT-007) with its TypeScript diagnostics and, beside
+/// them, never instead of them (INT-026), the lowering's errors. A syntax
+/// error, or a package of no root module, gives `Err` with the errors, as
+/// upstream's front end does.
 fn check_package(request: &PackageRequest<'_>) -> Result<CheckedPackage, CompileError> {
     crate::compile_thread::run("submilli-tsc-check", || check_package_here(request))
         .unwrap_or_else(|failure| Err(failure.into()))
@@ -283,6 +281,24 @@ fn check_package_here(request: &PackageRequest<'_>) -> Result<CheckedPackage, Co
         trees.push((module, tree));
     }
     if has_errors(&diagnostics) {
+        return Err(diagnostics.into());
+    }
+    // A module whose path holds the mangled names' separator would give a
+    // declaration of it a name another module's can take (upstream's
+    // `mod:<package>#<module>#<name>`): refused, and nothing is lowered.
+    let separated: Vec<Diagnostic> = request
+        .modules
+        .iter()
+        .filter(|module| {
+            module
+                .path
+                .as_str()
+                .contains(submilli_front_end::mangle::SEP)
+        })
+        .map(|module| module_path_not_lowered(module.path.as_str(), module.file))
+        .collect();
+    if !separated.is_empty() {
+        diagnostics.extend(separated);
         return Err(diagnostics.into());
     }
     check_declaration_types(
@@ -316,7 +332,31 @@ fn check_package_here(request: &PackageRequest<'_>) -> Result<CheckedPackage, Co
         .iter()
         .map(|(PackageModule { path, file }, tree)| ((*path).clone(), *file, tree))
         .collect();
-    let (_, _, mut checked) = infer_modules(
+    // The install-time overrides of a `config` module wait for INT-128;
+    // the package is checked beside the refusal (INT-026). With none, the
+    // module is the package's as written, as upstream's substitution of no
+    // override leaves it.
+    if let Some(config) = request.config
+        && !config.is_empty()
+    {
+        // At the `config` module, or of a package of none at its root
+        // module.
+        let module = request
+            .modules
+            .iter()
+            .rfind(|module| module.path.as_str() == "config")
+            .or_else(|| {
+                request
+                    .modules
+                    .iter()
+                    .rfind(|module| module.path == request.root_module)
+            });
+        diagnostics.push(config_not_lowered(
+            request.name,
+            module.map_or(FileId(0), |module| module.file),
+        ));
+    }
+    let (typed_ast, declaration, mut checked) = infer_modules(
         request.name,
         request.root_module,
         modules,
@@ -326,47 +366,59 @@ fn check_package_here(request: &PackageRequest<'_>) -> Result<CheckedPackage, Co
     )
     .map_err(|error| error.with_prior_diagnostics(&diagnostics))?;
     diagnostics.append(&mut checked);
-    // A package of statements has the lowering's error of each (one root
-    // per construct); one of none, the error of the package, beside the
-    // check's errors (INT-026).
-    // Of the modules the check keeps: the last of each path
-    // (`infer_modules`).
-    let mut kept: BTreeMap<&ModulePath, &SyntaxTree> = BTreeMap::new();
-    for (module, tree) in &trees {
-        kept.insert(module.path, tree);
+    // A package of no root module is checked no further (upstream's
+    // `Inferred::Stopped`): its errors are the result.
+    if !request
+        .modules
+        .iter()
+        .any(|module| module.path == request.root_module)
+    {
+        return Err(diagnostics.into());
     }
-    if kept.values().all(|tree| !tree.has_statements()) {
-        // The last module of the root's path, the one the check kept
-        // (`infer_modules`: a later module replaces an earlier one).
-        let root = request
-            .modules
-            .iter()
-            .rfind(|module| module.path == request.root_module)
-            .map_or(FileId(0), |module| module.file);
-        let checked = if has_errors(&diagnostics) {
-            crate::lowering::Checked::WithErrors
-        } else {
-            crate::lowering::Checked::Clean
-        };
-        diagnostics.push(package_not_lowered(request.name, root, checked));
-    }
-    Err(diagnostics.into())
+    Ok(CheckedPackage {
+        typed_ast,
+        declaration,
+        diagnostics,
+    })
 }
 
-/// The STC0025 error of a package, which INT-007 lowers, at the start of its
-/// root module's file `root`.
-fn package_not_lowered(
-    package_name: &str,
-    root: FileId,
-    checked: crate::lowering::Checked,
-) -> Diagnostic {
+/// The STC0025 error of a package's module of the path `path`, which
+/// holds the separator of the mangled names (`#`), at the start of its
+/// file `file`: upstream's names of a module's declarations
+/// (`mod:<package>#<module>#<name>`) would let two declarations share a
+/// name (CD-040 proposes a form that cannot, which INT-128 builds once it
+/// is approved).
+fn module_path_not_lowered(path: &str, file: FileId) -> Diagnostic {
     Diagnostic {
         severity: Severity::Error,
-        span: Span::at(root),
+        span: Span::at(file),
         message: format!(
-            "this compiler cannot lower the package `{package_name}` to the runtime's typed AST yet"
+            "this compiler cannot lower the module `{path}`, whose path holds `#`, to the runtime's typed AST yet"
         ),
-        help: vec![checked.package_help().to_string()],
+        help: vec![
+            "a package's mangled names separate the module's path from its names by `#`, so a declaration of a module whose path holds one could take another's name (CD-040 proposes a form that cannot, owner INT-128): rename the module's file without `#`"
+                .to_string(),
+        ],
+        notes: Vec::new(),
+    }
+}
+
+/// The STC0025 error of the install-time overrides of the package
+/// `package_name`'s `config` module, at the start of the module's file
+/// `file` (the root module's for a package of none, `FileId(0)` for a
+/// package of neither): upstream's front end
+/// substitutes them (`package_config`), which INT-128 ports.
+fn config_not_lowered(package_name: &str, file: FileId) -> Diagnostic {
+    Diagnostic {
+        severity: Severity::Error,
+        span: Span::at(file),
+        message: format!(
+            "this compiler cannot lower the install-time overrides of the `config` module of the package `{package_name}` to the runtime's typed AST yet"
+        ),
+        help: vec![
+            "a package cannot be compiled with overrides of its `config` module until the compiler substitutes them (owner INT-128): compile it with none"
+                .to_string(),
+        ],
         notes: Vec::new(),
     }
 }

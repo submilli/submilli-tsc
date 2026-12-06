@@ -118,12 +118,12 @@ enum Noted {
 }
 
 impl Jumps {
-    /// The jumps of the script `root`: one walk of its syntax (a work
-    /// list), then a walk from each jump up to its target.
-    pub(super) fn of(ast: &Ast, root: Node) -> Self {
+    /// The jumps of the modules `roots`: one walk of their syntax (a
+    /// work list), then a walk from each jump up to its target.
+    pub(super) fn of(ast: &Ast, roots: Vec<Node>) -> Self {
         let mut jumps = Vec::new();
         let mut labeled = false;
-        let mut pending = vec![root];
+        let mut pending = roots;
         while let Some(node) = pending.pop() {
             match node.kind(ast) {
                 SyntaxKind::BreakStatement | SyntaxKind::ContinueStatement => jumps.push(node),
@@ -323,7 +323,7 @@ impl Lowerer<'_, '_> {
         if let Some(jumps) = &self.jumps {
             return Rc::clone(jumps);
         }
-        let jumps = Rc::new(Jumps::of(self.ast, self.root));
+        let jumps = Rc::new(Jumps::of(self.ast, self.modules.roots().collect()));
         self.jumps = Some(Rc::clone(&jumps));
         jumps
     }

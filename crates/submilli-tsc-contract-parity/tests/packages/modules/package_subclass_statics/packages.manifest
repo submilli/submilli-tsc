@@ -1,0 +1,7 @@
+# A package's class that extends another package's class: a static field
+# read through `super` in its static reads the base's, and a write through
+# the subclass (by its name, or by `this` in its static) defines the
+# subclass's own property: the base keeps its value (D-725 (20)).
+@test/base   base   -
+@test/mid    mid    @test/base
+main         app    @test/mid   root

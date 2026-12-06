@@ -673,12 +673,15 @@ impl Lowerer<'_, '_> {
                     );
                     return Err(self.refuse(name_node, &construct));
                 }
-                let into = if is_static {
-                    &mut members.static_fields
+                if is_static {
+                    // A static field's doc is its signature's: the class's
+                    // declaration holds no other node of it (a package's
+                    // declaration reads it there, `document`).
+                    let doc = self.doc_of(member)?;
+                    members.static_fields.insert(name, FieldSig { doc, ..sig });
                 } else {
-                    &mut members.fields
-                };
-                into.insert(name, sig);
+                    members.fields.insert(name, sig);
+                }
             }
             // A static abstract method (the pin's TS1243, under a
             // suppression directive), which JavaScript's class does not
@@ -1213,12 +1216,17 @@ impl Lowerer<'_, '_> {
                 return Err(self.refuse(parameter, &construct));
             }
             members.data.insert(param.name.clone());
+            // Of TypeScript's type: `T | undefined` of an optional one
+            // (`s?: T`), `T` of one with a default (`s: T = d`), which the
+            // field holds once the default is applied (upstream's own
+            // form: the field of the type, the parameter of its slot).
+            let defaulted = !parameter.initializer(ast).is_nil();
             members.fields.insert(
                 param.name.clone(),
                 FieldSig {
                     private_name: false,
                     ty: submilli_front_end::ObjectField::widen_optional(
-                        param.optional,
+                        param.optional && !defaulted,
                         param.ty.clone(),
                     ),
                     visibility: visibility_of(modifiers),
@@ -1952,12 +1960,17 @@ impl Lowerer<'_, '_> {
         if let Some(stop) = self.refuse_prototype_method_value(node) {
             return stop;
         }
-        let name = crate::sources::text_of(node.text(self.ast));
+        // (Through an own module's namespace import, `m.C`, its source.)
+        let name = if node.kind(self.ast) == SyntaxKind::Identifier {
+            crate::sources::text_of(node.text(self.ast))
+        } else {
+            self.source_text(node)
+        };
         // A class of the global scope (`Map` since SUB-489) read as a
         // value: the contract's `ClassValue` since the re-pin, INT-071's;
         // a script's class is row `class-values`'s alone. (A package's
         // class read as a value is its import's reference, refused there.)
-        let symbol = self.checker.get_symbol_at_location(node, true);
+        let symbol = self.symbol_at(node);
         let of_global_scope = !symbol.is_nil()
             && match self.type_declaration(symbol) {
                 super::declared::TypeDeclaration::Declared(entry, _) => self
@@ -2060,7 +2073,7 @@ impl Lowerer<'_, '_> {
         {
             return false;
         }
-        let member = self.checker.get_symbol_at_location(access.name(ast), true);
+        let member = self.symbol_at(access.name(ast));
         if member.is_nil() {
             return false;
         }
@@ -3465,20 +3478,13 @@ impl<'l> Lowerer<'l, '_> {
         owner: &TypeSymbol,
     ) -> Option<&'l TypeSymbol> {
         let node = skip_parentheses_and_assertions(self.ast, node);
-        if node.kind(self.ast) != SyntaxKind::Identifier {
+        // By its name, or through an own module's namespace import
+        // (`m.Cell`, INT-007).
+        if node.kind(self.ast) != SyntaxKind::Identifier && !self.is_own_namespace_name(node) {
             return None;
         }
         let symbol = self.expression_facts(node).and_then(|facts| facts.symbol)?;
-        let symbol = if self
-            .checker
-            .sym(symbol)
-            .flags
-            .intersects(crate::prelude::SymbolFlags::ALIAS)
-        {
-            self.checker.resolve_alias(symbol)
-        } else {
-            symbol
-        };
+        let symbol = self.resolved_alias(symbol);
         let super::declared::TypeDeclaration::Declared(named, _) = self.type_declaration(symbol)
         else {
             return None;
@@ -3526,6 +3532,205 @@ impl<'l> Lowerer<'l, '_> {
         }
     }
 
+    /// The refusal of a dependency's static method or accessor `member`
+    /// run at `node` on `running`, a class of the tree below it (`Mine.m()`,
+    /// `this.m()` or `super.m()` in a static of `Mine`): its body may read
+    /// `this`, which JavaScript makes the class it runs on, and the
+    /// declaration has no body to copy (I-357's dependents, INT-128).
+    /// `None` for any other static.
+    pub(super) fn refuse_dependency_static_run(
+        &mut self,
+        node: Node,
+        member: ClassMember<'l>,
+        running: &'l TypeSymbol,
+    ) -> Option<Stop> {
+        if !matches!(
+            member.kind,
+            ClassMemberKind::StaticMethod(..) | ClassMemberKind::StaticAccessor(..)
+        ) || running.mangled_name == member.owner.mangled_name
+            || !self.is_dependency_class(member.owner)
+        {
+            return None;
+        }
+        let construct = format!(
+            "the static `{}.{}` of a package's class, run on `{}`",
+            member.owner.name,
+            member.name(),
+            running.name
+        );
+        let note = format!(
+            "JavaScript runs an inherited static with `this` the class it is called through, and a package's declaration does not say whether its static reads `this`, which the lowering supports from INT-128 on (I-357): call it through `{}`",
+            member.owner.name
+        );
+        Some(self.refuse_with_note(node, &construct, note))
+    }
+
+    /// The refusal at `node` of the static `member` named through
+    /// `subclass`, a package's class that inherits it, read or written:
+    /// the declaration tells neither whether the static reads `this` nor
+    /// whether the subclass has an own property over a static field, which
+    /// decide what JavaScript runs (I-357's dependents, INT-128).
+    pub(super) fn refuse_through_package_subclass(
+        &mut self,
+        node: Node,
+        member: ClassMember<'l>,
+        subclass: &TypeSymbol,
+    ) -> Stop {
+        let construct = format!(
+            "the static `{}.{}` through `{}`, a package's class that inherits it",
+            member.owner.name,
+            member.name(),
+            subclass.name
+        );
+        let note = format!(
+            "a package's declaration does not say what its static runs on a subclass, which the lowering writes from INT-128 on (I-357): name the static through `{}`, where the subclass declares nothing of its own",
+            member.owner.name
+        );
+        self.refuse_with_note(node, &construct, note)
+    }
+
+    /// The refusal of the write target `node` (`Sub.s`, `Sub["s"]`), a
+    /// static of a package's class named through a package's class that
+    /// inherits it ([`Self::package_subclass_static`]).
+    pub(super) fn refuse_package_subclass_write(&mut self, node: Node) -> Option<Stop> {
+        let (member, subclass) = self.package_subclass_static(node)?;
+        Some(self.refuse_through_package_subclass(node, member, subclass))
+    }
+
+    /// Whether the reference `node` is a static of a package's class named
+    /// through a package's class that inherits it.
+    pub(super) fn is_package_subclass_static(&mut self, node: Node) -> bool {
+        self.package_subclass_static(node).is_some()
+    }
+
+    /// Of the reference `node` (`Sub.s`, `Sub["s"]`), the static of a
+    /// package's class it names and the package's class that inherits it
+    /// it is named through ([`Self::package_subclass_named`]).
+    fn package_subclass_static(&mut self, node: Node) -> Option<(ClassMember<'l>, &'l TypeSymbol)> {
+        let ast = self.ast;
+        let node = super::expressions::skip_parentheses(ast, node);
+        if !matches!(
+            node.kind(ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) {
+            return None;
+        }
+        let symbol = self.expression_facts(node)?.symbol?;
+        let member = self.class_member(symbol)?;
+        if !matches!(
+            member.kind,
+            ClassMemberKind::StaticField(..)
+                | ClassMemberKind::StaticMethod(..)
+                | ClassMemberKind::StaticAccessor(..)
+        ) || !self.is_dependency_class(member.owner)
+        {
+            return None;
+        }
+        let left = skip_parentheses_and_assertions(ast, node.expression(ast));
+        // Through a class of the tree, by its name or as a static's `this`
+        // or `super` (whose receiver is the class it runs on), below a
+        // dependency's subclass (`Mine.s` of `Mine extends Sub`).
+        let receiver = if left.kind(ast) == SyntaxKind::SuperKeyword {
+            self.running_class()
+        } else {
+            self.static_receiver_class(left, member.owner)
+        };
+        if let Some(receiver) = receiver {
+            let subclass = self.package_class_between(receiver, member.owner)?;
+            return Some((member, subclass));
+        }
+        let subclass = self.package_subclass_named(left, member.owner)?;
+        Some((member, subclass))
+    }
+
+    /// Whether `class` is a class of a package the compile depends on, not
+    /// of the tree and not of the runtime's (`submilli:`) packages: one
+    /// this compiler may have compiled, whose static members may read
+    /// `this`, which its declaration does not say.
+    fn is_dependency_class(&self, class: &'l TypeSymbol) -> bool {
+        if self
+            .library
+            .script()
+            .and_then(|script| script.of_entry(class))
+            .is_some()
+        {
+            return false;
+        }
+        !submilli_front_end::mangle::is_builtin(&class.mangled_name)
+    }
+
+    /// The class `node` names, by its name or through an own module's
+    /// namespace import, where it is a class of a package the compile
+    /// depends on ([`Self::is_dependency_class`]) that extends the class
+    /// `owner` below it.
+    fn package_subclass_named(&mut self, node: Node, owner: &TypeSymbol) -> Option<&'l TypeSymbol> {
+        let node = skip_parentheses_and_assertions(self.ast, node);
+        if node.kind(self.ast) != SyntaxKind::Identifier
+            && node.kind(self.ast) != SyntaxKind::PropertyAccessExpression
+        {
+            return None;
+        }
+        let symbol = self.expression_facts(node).and_then(|facts| facts.symbol)?;
+        let symbol = self.resolved_alias(symbol);
+        let super::declared::TypeDeclaration::Declared(named, _) = self.type_declaration(symbol)
+        else {
+            return None;
+        };
+        if named.mangled_name == owner.mangled_name || !self.is_dependency_class(named) {
+            return None;
+        }
+        // Up its `extends` chain, each class once.
+        let mut class = named;
+        let mut seen = rustc_hash::FxHashSet::default();
+        loop {
+            let TypeKind::Class {
+                extends: Some(extends),
+                ..
+            } = &class.kind
+            else {
+                return None;
+            };
+            if !seen.insert(&class.mangled_name) {
+                return None;
+            }
+            class = self.library.type_by_mangled(&extends.parent)?.0;
+            if class.mangled_name == owner.mangled_name {
+                return Some(named);
+            }
+        }
+    }
+
+    /// The first class of a package the compile depends on
+    /// ([`Self::is_dependency_class`]) along the `extends` chain from the
+    /// class `from` (itself included) up to the class `owner` (not
+    /// included): the subclass of `owner` that a static of `owner` read
+    /// through `from` passes. `None` where `from` is `owner`, or the chain
+    /// passes no such class or does not reach `owner`.
+    pub(super) fn package_class_between(
+        &mut self,
+        from: &'l TypeSymbol,
+        owner: &TypeSymbol,
+    ) -> Option<&'l TypeSymbol> {
+        let mut class = from;
+        let mut seen = rustc_hash::FxHashSet::default();
+        loop {
+            if class.mangled_name == owner.mangled_name || !seen.insert(&class.mangled_name) {
+                return None;
+            }
+            if self.is_dependency_class(class) {
+                return Some(class);
+            }
+            let TypeKind::Class {
+                extends: Some(extends),
+                ..
+            } = &class.kind
+            else {
+                return None;
+            };
+            class = self.library.type_by_mangled(&extends.parent)?.0;
+        }
+    }
+
     /// Notes that the static `member` is read or called at `node` through
     /// the class `subclass`, which inherits it (`D.s`, `D.m()`): the read,
     /// or the call it is the callee of, is an entry of
@@ -3540,6 +3745,9 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<()> {
         use super::static_copies::Half;
         let ast = self.ast;
+        if let Some(stop) = self.refuse_dependency_static_run(node, member, subclass) {
+            return Err(stop);
+        }
         let class = &member.owner.mangled_name;
         let mangled = match member.kind {
             ClassMemberKind::StaticField(name, _) => {
@@ -3720,6 +3928,16 @@ impl<'l> Lowerer<'l, '_> {
                         ty,
                     ));
                 }
+                // Of a package's class, a global of the global scope: the
+                // package exports it under its own name (INT-007).
+                if self
+                    .library
+                    .script()
+                    .and_then(|script| script.of_entry(member.owner))
+                    .is_none()
+                {
+                    self.externals.values.insert(mangled.clone());
+                }
                 let ident = submilli_front_end::Ident {
                     name: format!("{class}.{field}"),
                     span: name.span,
@@ -3813,6 +4031,17 @@ impl<'l> Lowerer<'l, '_> {
                     );
                     return Err(self.refuse(node, &construct));
                 }
+                // Of a package's class, whose declaration does not say
+                // whether the method reads `this` (I-357's dependents).
+                if self.is_dependency_class(member.owner) {
+                    let construct = format!(
+                        "the static method `{class}.{method}` of a package's class, read as a value"
+                    );
+                    let note = format!(
+                        "JavaScript calls a static method read as a value with `this` `undefined`, and a package's declaration does not say whether its static reads `this`, which the lowering supports from INT-128 on (I-357): call it through `{class}`"
+                    );
+                    return Err(self.refuse_with_note(node, &construct, note));
+                }
                 // Of the function's own type, whatever the read's: a step
                 // of an optional chain (`C?.["m"]`) is of the chain's type,
                 // with its `undefined`, which the chain's hold reads it at
@@ -3826,6 +4055,17 @@ impl<'l> Lowerer<'l, '_> {
                     None => self.access_type(node, ty)?,
                 };
                 let mangled = self.static_function(member, super::static_copies::Half::Method);
+                // A static method of a class of the runtime's packages is a
+                // function of the global scope read as a value, as a
+                // package's function is (`function_values`).
+                if self
+                    .library
+                    .script()
+                    .and_then(|script| script.of_entry(member.owner))
+                    .is_none()
+                {
+                    self.externals.function_values.insert(mangled.clone());
+                }
                 let ident = submilli_front_end::Ident {
                     name: format!("{class}.{method}"),
                     span: name.span,
@@ -3859,20 +4099,11 @@ impl<'l> Lowerer<'l, '_> {
         if !crate::prelude::is_entity_name_expression(ast, node) {
             return None;
         }
-        let symbol = self.checker.get_symbol_at_location(node, true);
+        let symbol = self.symbol_at(node);
         if symbol.is_nil() {
             return None;
         }
-        let symbol = if self
-            .checker
-            .sym(symbol)
-            .flags
-            .intersects(crate::prelude::SymbolFlags::ALIAS)
-        {
-            self.checker.resolve_alias(symbol)
-        } else {
-            symbol
-        };
+        let symbol = self.resolved_alias(symbol);
         let super::declared::TypeDeclaration::Declared(entry, _) = self.type_declaration(symbol)
         else {
             return None;
@@ -4293,6 +4524,14 @@ impl<'l> Lowerer<'l, '_> {
                     // at (a copy's `this`), that one's; a static method or
                     // accessor that class has a copy of, the copy
                     // (`static_copies`).
+                    // Through a class of the tree below a dependency's
+                    // subclass that inherits it (`Mine.s` of a `Mine
+                    // extends Sub`): the subclass may have an own
+                    // property over it, which the declaration does not
+                    // say (I-357's dependents).
+                    if let Some(subclass) = self.package_class_between(named, member.owner) {
+                        return Err(self.refuse_through_package_subclass(node, member, subclass));
+                    }
                     let member = self.resolved_static(member, named);
                     if named.mangled_name != member.owner.mangled_name {
                         self.note_static_receiver(node, member, named)?;
@@ -4314,6 +4553,8 @@ impl<'l> Lowerer<'l, '_> {
                     // Through a refused subclass (`D.s` of a `D` refused,
                     // `inheritance`): its refusal is the root.
                     Err(self.refused_receiver_stop(node, left, true))
+                } else if let Some(subclass) = self.package_subclass_named(left, member.owner) {
+                    Err(self.refuse_through_package_subclass(node, member, subclass))
                 } else {
                     let text = self.source_text(left);
                     let construct = format!("the class `{text}` read as a value");
@@ -5077,16 +5318,7 @@ impl Lowerer<'_, '_> {
         let Some(symbol) = self.expression_facts(right).and_then(|facts| facts.symbol) else {
             return Err(self.refuse_kind(node));
         };
-        let symbol = if self
-            .checker
-            .sym(symbol)
-            .flags
-            .intersects(crate::prelude::SymbolFlags::ALIAS)
-        {
-            self.checker.resolve_alias(symbol)
-        } else {
-            symbol
-        };
+        let symbol = self.resolved_alias(symbol);
         let used = self.outer_use_at(right);
         // (Guarded, the test is a level below the `Ternary` it stands in,
         // its value two.)
@@ -5098,7 +5330,22 @@ impl Lowerer<'_, '_> {
         } else {
             self.lower_expression(node.left(ast))?
         };
-        let declared = self.checker.get_declared_type_of_symbol(symbol);
+        let mut declared = self.checker.get_declared_type_of_symbol(symbol);
+        // A generic class of a package: at `unknown` for each of its type
+        // parameters, which name nothing outside the package's own
+        // declaration (a script's class keeps its own, set below).
+        if self.is_dependency_class(entry) {
+            let count = self
+                .checker
+                .ty(declared)
+                .data
+                .as_interface_type()
+                .map_or(0, |interface| interface.type_parameters().len());
+            if count > 0 {
+                let unknown = vec![self.checker.unknown_type; count];
+                declared = self.checker.create_type_reference(declared, &unknown);
+            }
+        }
         let mut class = self.lower_type_at(declared, right)?;
         let Type::ClassRef { args, .. } = &mut class else {
             return Err(self.refuse_kind(node));
@@ -5869,7 +6116,13 @@ impl Lowerer<'_, '_> {
             return None;
         }
         let holder = declaration.parent(ast);
-        let mut script_type = self.library.script()?.of_declaration(holder)?;
+        let Some(mut script_type) = self
+            .library
+            .script()
+            .and_then(|script| script.of_declaration(holder))
+        else {
+            return self.package_static_field_target(node, symbol, holder, at);
+        };
         // A class refused after its entry was built declares no global:
         // the write is the member route's, which roots it at the refusal.
         if script_type.is_refused() {
@@ -5913,7 +6166,7 @@ impl Lowerer<'_, '_> {
         }
         if !through_this {
             let named = self.expression_facts(left)?.symbol?;
-            if left.kind(ast) != SyntaxKind::Identifier
+            if (left.kind(ast) != SyntaxKind::Identifier && !self.is_own_namespace_name(left))
                 || named != script_type.symbol
                 || self
                     .checker
@@ -5928,6 +6181,45 @@ impl Lowerer<'_, '_> {
             submilli_front_end::mangle::static_member(&entry.mangled_name, &name),
             submilli_front_end::ObjectField::widen_optional(sig.optional, sig.ty.clone()),
             format!("{}.{name}", script_type.name()),
+            at,
+        ))
+    }
+
+    /// [`Self::static_field_target`] of a static field `symbol` of a
+    /// package's class (the class declaration `holder` of the global
+    /// scope) named through the class itself, by its import or its own
+    /// name: the global the package exports under its own name, which the
+    /// tree names as one of the global scope (INT-007). Through a subclass
+    /// (`D.x` of a `D extends C`), JavaScript's write gives the subclass an
+    /// own property: the member route's.
+    fn package_static_field_target(
+        &mut self,
+        node: Node,
+        symbol: crate::prelude::SymbolId,
+        holder: Node,
+        at: Node,
+    ) -> Option<(MangledName, Type, String, Node)> {
+        let ast = self.ast;
+        let member = self.class_member(symbol)?;
+        let ClassMemberKind::StaticField(field, sig) = member.kind else {
+            return None;
+        };
+        let left = skip_parentheses_and_assertions(ast, node.expression(ast));
+        if left.kind(ast) != SyntaxKind::Identifier {
+            return None;
+        }
+        let named = self.symbol_at(left);
+        let named = self.resolved_alias(named);
+        let class = self.checker.get_symbol_of_declaration(holder);
+        if !named.is_some() || named != class {
+            return None;
+        }
+        let mangled = submilli_front_end::mangle::static_member(&member.owner.mangled_name, field);
+        self.externals.values.insert(mangled.clone());
+        Some((
+            mangled,
+            submilli_front_end::ObjectField::widen_optional(sig.optional, sig.ty.clone()),
+            format!("{}.{field}", member.owner.name),
             at,
         ))
     }

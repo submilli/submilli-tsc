@@ -659,23 +659,22 @@ pub(super) fn lowered_asking(
         // errors `asking` says reported, its tree.
         let mut covering = super::covering::Covering::new(asking.reported);
         covering
-            .add_recovered(pool.checker(), &files, root)
+            .add_recovered(pool.checker(), &files, &[root])
             .unwrap();
+        let modules =
+            super::module_set::ModuleSet::script("main", root, files.file_of(root).unwrap());
         match super::script::lower_script_counting(
             ast,
             pool.checker(),
             &files,
             library,
-            root,
-            "main",
+            &modules,
             &covering,
         ) {
-            Ok(((typed_ast, externals, refusals, _), work))
-                if refusals.is_empty() || !asking.reported.is_empty() =>
-            {
-                (Ok(Ok((typed_ast, externals))), work)
+            Ok((lowered, work)) if lowered.refusals.is_empty() || !asking.reported.is_empty() => {
+                (Ok(Ok((lowered.typed_ast, lowered.externals))), work)
             }
-            Ok(((_, _, refusals, _), work)) => (Ok(Err(refusals)), work),
+            Ok((lowered, work)) => (Ok(Err(lowered.refusals)), work),
             Err(failure) => (
                 Err(format!("{:?}", failure.failure)),
                 super::script::Work::default(),
@@ -822,7 +821,12 @@ fn defect_with(typed_ast: &TypedAst, externals: &Externals) -> String {
 /// The defect of `typed_ast`, which names `externals` of the global scope,
 /// in a tree that comes with errors when `with_errors` is set.
 fn defect_in(typed_ast: &TypedAst, externals: &Externals, with_errors: bool) -> String {
-    match super::validate::validate(typed_ast, externals, with_errors) {
+    let modules = super::module_set::ModuleSet::script(
+        &typed_ast.package_name,
+        crate::prelude::Node::NIL,
+        FileId(0),
+    );
+    match super::validate::validate(typed_ast, externals, &modules, with_errors) {
         Ok(()) => "valid".to_string(),
         Err(submilli_front_end::compiler_error::CompilerFailure::Internal { message, .. }) => {
             message
@@ -14528,8 +14532,10 @@ fn a_super_method_call_of_a_global_base_is_its_to_string_alone() {
         }),
         defect
     );
-    // `E`'s base made a class of the global scope of no prelude's (read,
-    // as the lowering notes a base), its call of that base.
+    // `E`'s base made a package's class (read, as the lowering notes a
+    // base), its call of that base: valid, a package's class runs any
+    // method it declares (INT-007, D-723); one it does not declare is a
+    // defect.
     let (mut typed_ast, mut externals) = lowered_tree(OVERRIDES);
     let other = submilli_front_end::mangle::package_symbol("@acme/x", "Base");
     externals.classes.insert(other.clone());
@@ -14557,7 +14563,16 @@ fn a_super_method_call_of_a_global_base_is_its_to_string_alone() {
     {
         *owner = other;
     }
-    assert_eq!(defect_with(&typed_ast, &externals), defect);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    if let TypedExprKind::SuperMethodCall { name, .. } =
+        &mut typed_ast.try_expr_mut(id).unwrap().kind
+    {
+        name.name = "valueOf".to_string();
+    }
+    assert_eq!(
+        defect_with(&typed_ast, &externals),
+        "a method call names no method of the global scope"
+    );
 }
 
 #[test]

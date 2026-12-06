@@ -182,7 +182,7 @@ impl<'l> Lowerer<'l, '_> {
         if walk.aliases.is_empty() {
             return Ok(None);
         }
-        let Some(alias) = self.checker.ty(t).alias.clone() else {
+        let Some(alias) = self.alias_of(t) else {
             return Ok(None);
         };
         let around = walk
@@ -274,6 +274,36 @@ impl<'l> Lowerer<'l, '_> {
             });
         }
         Ok(at_unnamed_parameters(entry, lowered))
+    }
+
+    /// The alias that names `t`, with a type argument for each of its
+    /// type parameters: the checker's, a missing one filled by its
+    /// parameter's default as the pin fills an application's
+    /// (`fillMissingTypeArguments`, which `getTypeAliasInstantiation`
+    /// runs). The pin's alias of a reference through an import of the
+    /// alias by name (`import { Foo } from "./m"`, a package's module) has
+    /// the written arguments alone (`getTypeFromTypeAliasReference`'s
+    /// `getTypeArgumentsFromNode`), where a reference in the alias's own
+    /// module has them filled.
+    pub(super) fn alias_of(&mut self, t: TypeId) -> Option<std::rc::Rc<TypeAlias>> {
+        let alias = self.checker.ty(t).alias.clone()?;
+        let parameters = self
+            .checker
+            .type_alias_links
+            .try_get(alias.symbol)
+            .filter(|links| alias.type_arguments.len() < links.type_parameters.len())
+            .map(|links| links.type_parameters.clone());
+        if let Some(parameters) = parameters {
+            let min = self.checker.get_min_type_argument_count(&parameters);
+            let type_arguments =
+                self.checker
+                    .fill_missing_type_arguments(&alias.type_arguments, &parameters, min);
+            return Some(std::rc::Rc::new(TypeAlias {
+                symbol: alias.symbol,
+                type_arguments,
+            }));
+        }
+        Some(alias)
     }
 
     /// The type `t` that the alias `alias` names.
@@ -533,7 +563,7 @@ impl<'l> Lowerer<'l, '_> {
         // (A generic mapped type the script writes in place, of no alias,
         // `o: { [K in keyof T]: T[K] }`, is of the type parameters of its
         // constraint, I-497.)
-        let alias = self.checker.ty(t).alias.clone();
+        let alias = self.alias_of(t);
         let viewed = match &alias {
             Some(alias) => self.is_viewed_application(t, alias.symbol),
             None => self.is_script_mapped_type(t),
@@ -588,7 +618,7 @@ impl<'l> Lowerer<'l, '_> {
                 }
                 continue;
             }
-            if let Some(inner) = self.checker.ty(argument).alias.clone() {
+            if let Some(inner) = self.alias_of(argument) {
                 self.push_arguments(&inner, key, &mut pending);
                 continue;
             }
@@ -773,7 +803,7 @@ impl<'l> Lowerer<'l, '_> {
             if current == parameter {
                 return true;
             }
-            let alias = self.checker.ty(current).alias.clone();
+            let alias = self.alias_of(current);
             if let Some(alias) = &alias
                 && matches!(
                     self.labelled_utility(alias.symbol),
@@ -890,7 +920,7 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(modifiers) = self.required_mapped_type(t) {
             return self.read_application_at(modifiers, depth, memo);
         }
-        if let Some(alias) = self.checker.ty(t).alias.clone()
+        if let Some(alias) = self.alias_of(t)
             && self.is_viewed_alias(alias.symbol)
         {
             let labelled = self.labelled_utility(alias.symbol);

@@ -15,8 +15,9 @@
 //! One entry a line, its fields separated by a tab:
 //!
 //! - the test: a script of `tests/lowering/` by its file name, or a case
-//!   of `tests/limits.rs` as `limits/<name>` or of `tests/callers.rs` as
-//!   `callers/<name>`;
+//!   of `tests/limits.rs` as `limits/<name>`, of `tests/callers.rs` as
+//!   `callers/<name>` or of `tests/packages.rs` as `packages/<case>` (its
+//!   directory under `tests/packages/`);
 //! - the upstream issue (`SUB-<n>`);
 //! - how far the run gets: `codegen` (the engine rejects our tree: its
 //!   Submilli rules, `capture`, `desugar` or `codegen`), `load` (its engine does not load the

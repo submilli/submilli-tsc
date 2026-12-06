@@ -139,8 +139,9 @@ fn our_typed_asts_compile_through_upstreams_back_end_and_run_as_they_state() {
 
 #[test]
 fn the_ledger_lists_tests_that_exist() {
-    // A script by its file name, or a case of `tests/limits.rs` or of
-    // `tests/callers.rs`, each of which holds its own entries.
+    // A script by its file name, or a case of `tests/limits.rs`, of
+    // `tests/callers.rs` or of `tests/packages.rs`, each of which holds its
+    // own entries.
     let scripts: Vec<String> = scripts().iter().map(|path| name_of(path)).collect();
     let ledger = Ledger::read();
     let unknown: Vec<&str> = ledger
@@ -148,6 +149,7 @@ fn the_ledger_lists_tests_that_exist() {
         .filter(|test| {
             !test.starts_with("limits/")
                 && !test.starts_with("callers/")
+                && !test.starts_with("packages/")
                 && !scripts.iter().any(|script| script == test)
         })
         .collect();

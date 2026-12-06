@@ -27,8 +27,8 @@ type Found = (String, String, String, Vec<String>);
 
 /// The diagnostics of a package of `modules` (path, text; the first is the
 /// root) named `@acme/app`, inferred with the runtime's declarations and
-/// `external`, and the type-only `transitive` ones, but the lowering's
-/// (STC0025), which every statement gets until INT-007.
+/// `external`, and the type-only `transitive` ones: the checker's alone,
+/// without the lowering's (`tests/lowering_packages.rs` lowers packages).
 fn package(
     modules: &[(&str, &str)],
     external: Vec<PackageDeclaration>,

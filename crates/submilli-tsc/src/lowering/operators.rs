@@ -226,10 +226,10 @@ impl Lowerer<'_, '_> {
     /// the script with a work list.
     fn script_names(&mut self) -> &ScriptNames {
         let ast = self.ast;
-        let root = self.root;
+        let roots: Vec<crate::prelude::Node> = self.modules.roots().collect();
         self.script_type_parameters.get_or_init(|| {
             let mut names = ScriptNames::default();
-            let mut pending = vec![root];
+            let mut pending = roots;
             while let Some(node) = pending.pop() {
                 if node.kind(ast) == SyntaxKind::TypeParameter {
                     let name = text_of(node.name(ast).text(ast));

@@ -748,9 +748,15 @@ fixes an entry removes it in the same change. IDs are never reused.
   `resolve_package_export_statements`): a non-relative `export … from`
   source is skipped, with no export entry and no diagnostic, so the
   package's declaration lacks `origin`.
-- Owner: INT-007 (`PackageDeclaration` export), which decides it with the
-  produced exports (a contract content difference if this compiler
-  exported it; of a type-only package it is STC0028 since INT-003, D-136).
+- Owner: INT-128 (D-720, D-721). INT-007 decided it: a package's
+  re-export of another package's names (`export { x } from "pkg"`,
+  `export * from "pkg"`) is a planned refusal (STC0025 "a re-export of
+  another package's names from a package"), not dropped as upstream drops
+  it, since TypeScript exports the names; INT-128 gives it a form in the
+  declaration (a contract row if one is needed). Of a type-only package it
+  is STC0028 since INT-003 (D-136). Test:
+  `crates/submilli-tsc/tests/lowering_packages.rs`
+  (`re_exports_a_package_cannot_express_yet_are_planned_refusals`).
 
 ## I-050 — Triple-slash directives are resolved as files
 
@@ -966,8 +972,8 @@ fixes an entry removes it in the same change. IDs are never reused.
   `@acme/kit#f` for both calls, which no back end can tell apart.
 - Pin behavior: none; a `PackageDeclaration` is the caller's input, and
   the contract assumes a mangled name names one declaration.
-- Owner: INT-007 (`PackageDeclaration` export, which decides what a valid
-  declaration is and where an invalid one is reported): reject, when the
+- Owner: INT-128 (D-715, from INT-007: a caller's malformed
+  declarations): reject, when the
   global scope is built, declarations that give one mangled name to two
   symbols, with a failure that names them. Until then such declarations
   compile to a tree the runtime rejects or misreads.
@@ -1455,10 +1461,12 @@ fixes an entry removes it in the same change. IDs are never reused.
   mismatch: expected (ref null $type), found f64"). No declaration of the
   runtime's packages holds a refinement, and upstream's front end exports
   none; a hand-written `PackageDeclaration` can.
-- Owner: INT-007, which builds and imports packages' declarations
-  (re-owned by INT-016, D-214: a script cannot write a refinement, so its
-  own declarations hold none; only a package's declaration can). Pick it
-  up there, or earlier if a package's declaration holds such a type.
+- Owner: INT-128 (D-721), beside I-081 and I-120 (a caller's malformed
+  declarations). INT-007 builds packages' declarations and writes no
+  refinement in one: a refinement is a view of an expression the lowering
+  writes, never a declared type, so only a caller's hand-written
+  declaration can hold one. Pick it up with INT-128's check of a caller's
+  declarations.
 
 ## I-112 — Upstream note: `JSON.stringify` of a `Map` and of a `Uint8Array`
 
@@ -1662,8 +1670,8 @@ fixes an entry removes it in the same change. IDs are never reused.
   front end would not write one).
 - Effect: none on a well-formed declaration; a host that writes one gets
   the named type where it may expect an error.
-- Owner: INT-007 (`PackageDeclaration` checks, `check_type_limits`):
-  reject or render a reference of the wrong kind as the unsupplied
+- Owner: INT-128 (D-715, from INT-007: a caller's malformed
+  declarations): reject or render a reference of the wrong kind as the unsupplied
   type's placeholder, as the arity is.
 
 ## I-121 — A caller's recursive alias over a utility type is refused or ends at the type depth
@@ -1803,9 +1811,14 @@ fixes an entry removes it in the same change. IDs are never reused.
   type parameter), and the renderer writes the label.
 - Pin behavior: `getConditionalType` distributes by the root's flag, not
   by the instantiated check type's form.
-- Owner: INT-007 (a package's exported declaration that writes such a
-  body, where a consumer's checker reads it), with a contract proposal
-  (a `distributive` flag in `Type::Conditional`) if a case needs it.
+- Closed by INT-007 (D-721): a package's declaration keeps the alias's
+  label with its arguments over its body (`Alias { name: "IsS", args:
+  [U[K]], ty: Conditional … }`), and a consumer's checker reads the alias
+  by its own declaration, whose naked check type `X` distributes: `M<{ a:
+  string | number }>["a"]` is `1 | 2`, `M<{ a: string }>["a"]` is `1`, as
+  TypeScript's. No contract row. Test:
+  `crates/submilli-tsc/tests/lowering_packages.rs`
+  (`a_conditional_alias_in_an_export_keeps_its_label_and_distributes_for_a_consumer`).
 
 ## I-131 — An interface's runtime test never names the function carriers
 
@@ -3557,6 +3570,15 @@ INT-030.
   too (round 2). Parity `553_casts_of_values_at_object_types.ts`, in the ledger under
   SUB-2433 (to be confirmed as the same root when the issue is worked;
   otherwise a new issue).
+- The same test across packages (INT-007, D-722): a package's generic
+  function bounded by an object type with `length` (`export function
+  longest<T extends { length: number }>(a: T, b: T): T`) called by a
+  script with arrays (`longest([1], [2, 3]).length`): JavaScript `2`; the
+  back end throws `TypeError: type mismatch: expected T & { length:
+  number }, got array`. Parity case
+  `packages/modules/generic_bound_given_an_array`, in the ledger under
+  SUB-2433; called with strings, the same function runs (case
+  `generics_across_modules`).
 
 ## I-230 — Upstream note: an instantiated generic function is no longer `===` to itself
 
@@ -5588,10 +5610,15 @@ INT-030.
   exceeds the compiler limit of 512 levels"). A script reads the same
   members and runs as JavaScript; a package's rendered declaration
   (INT-007) would write `interface Q { … }` with no `extends P`.
-- Owner: INT-007 (a package's declarations), which renders the class
-  base if CD-005 is amended to hold it (a `Proposed` row then), or
-  records the flattening as the form. Pick up when INT-007 renders an
-  interface of a package.
+- Owner: INT-128 (D-720, D-721). INT-007 decided it: an exported
+  interface over a class of public members alone is its flattened
+  members, which TypeScript reads the same (such a class is structural);
+  one over a class's private, protected or `#` member is a planned refusal
+  (STC0025 "the interface `Q`, which a package exports, over a class's
+  non-public member `x`"), since a consumer would read the member as
+  public. INT-128 proposes CD-005's class base if the form needs it. Test:
+  `crates/submilli-tsc/tests/lowering_packages.rs`
+  (`an_exported_interface_over_a_class_s_non_public_member_is_a_planned_refusal`).
 
 ## I-323 — An instance field read before its initializer has run
 
@@ -6071,9 +6098,31 @@ INT-030.
   static member reads `this`, a subclass in another package would run the
   base's own function (no copy is a `TypeSymbol`'s static), and a
   package's modules would see the script's classes alone.
-- Owner: INT-007 (D-492; INT-074 before): carry the copies across modules
-  and packages when it emits them (a contract form for a static member that
-  reads `this`, proposed there if the declaration needs one).
+- Owner: INT-128 (D-715) for a dependent package's subclasses (D-492;
+  INT-074 before): carry the copies across packages (a contract form for
+  a static member that reads `this`, proposed there if the declaration
+  needs one). INT-007 carries them across a package's modules (parity
+  case `packages/modules/static_this_across_modules`), and refuses what
+  crosses a package (D-720): a static read, written or called through a
+  dependency's subclass that inherits it ("the static `Base.describe`
+  through `Sub`, a package's class that inherits it"), and a
+  dependency's static method or accessor run on a class of the tree,
+  through it, its `this` or `super` ("the static `Base.describe` of a
+  package's class, run on `Mine`": JavaScript's `I am mine`, the
+  package's function would give `I am base`); since its review (D-724),
+  a dependency class's static method read as a value ("the static method
+  `C.m` of a package's class, read as a value": JavaScript calls it with
+  `this` `undefined`), and an exported class's static inherited from a
+  class the root does not export; since its second round (D-725), a
+  static of a dependency's class read through a class of the tree below a
+  dependency's subclass (`Mine.count`, `this.count`, `super.count` of a
+  `class Mine extends Sub`, `Sub extends Base` of a package: JavaScript
+  reads it through `Sub`, which may have an own property over it), and a
+  dependency's static getter run through `super` on a class of the tree. A
+  static field inherited through a script's subclass of the declaring
+  class itself lowers (parity case
+  `packages/modules/script_subclass_statics`). Tests:
+  `crates/submilli-tsc/tests/lowering_packages.rs`.
 
 ## I-359 — A static accessor read after a write is narrowed to the written value
 
@@ -6196,7 +6245,10 @@ INT-030.
 - Fix: decide `Load` by the pin's criterion (`isValueAliasDeclaration`,
   `isReferencedAliasDeclaration`) in `exports`' and `lower_import`'s one
   place.
-- Owner: INT-007 (packages' modules and their initialization).
+- Owner: INT-128 (D-715, from INT-007: packages' modules and their
+  initialization). A package's own modules follow the pin's criterion
+  since INT-007's review, round 2 (D-725): `module_set`'s
+  `evaluates_its_module`, which `Load` can take for a package's import.
 
 ## I-386 — A bodyless optional method over a base's optional method is refused
 
@@ -10607,7 +10659,11 @@ said:
   error (a program with errors lowers, INT-026, D-235); since INT-121 or
   INT-091 (`8d43902fe`, and at `3bac5d625`) `check` returns only a
   `CompileError` with that diagnostic and no tree. The diagnostic is
-  right; the tree is missing.
+  right; the tree is missing. The internal failure is "the typed AST is
+  invalid: a field's guard's test has no shape".
+- Held: the parity crate's upstream fixture of that name is a `failure`
+  line of `tests/packages/upstream-outcomes.tsv` (INT-007, D-723); the
+  fix removes the line.
 - Owner: INT-098 (the audit of the full lowering): a program with errors
   keeps its tree, or the missing tree's cause is recorded.
 
@@ -10731,3 +10787,129 @@ said:
   work.
 - Owner: HRD-005 (doubling-ratio scaling tests for check), which measures the
   check of this shape and compares it with the pin.
+
+## I-617 — A call of a class's field of an interface of static dispatch is refused
+
+- Program (found by INT-007's review, round 1, in upstream's fixture
+  `function_at_constructor_interface_cross_package`; a script's own class
+  gives the same): `class M { boolSlot: BooleanConstructor = Boolean; }
+  function main(): boolean { return new M().boolSlot("yes"); }`.
+- TypeScript: accepted; JavaScript returns `true`.
+- Ours: STC0025 "a call of a value of type `BooleanConstructor`"
+  (`callees.rs`, no note): a field's value of an interface of static
+  dispatch (a call and a construct signature) has no function type the
+  call can take. A local or a package's constant of the type lowers
+  (`const b: BooleanConstructor = Boolean; b(1)`). The base has it.
+- Owner: INT-098 (the audit that gives every refusal its owner).
+
+## I-618 — A read through the index signature of a package's interface is refused
+
+- Program (found by INT-007's review, round 1, in upstream's fixture
+  `records/cross_package`): package `export interface Values<T> {
+  [key: string]: T; } export function make(): Values<number> { return {
+  count: 1 }; }`; script `const v = make(); return v.count;` (and
+  `v["count"]`).
+- TypeScript: accepted; JavaScript returns `1`.
+- Ours: STC0025 "a `PropertyAccessExpression`" (an `ElementAccessExpression`
+  for `v["count"]`), no note: a field is read by name off an object type
+  or a script's interface (`elements`' `reads_by_name`), and a package's
+  interface is neither. The same interface declared in the script, or an
+  object type (`{ [key: string]: number }`, `Record<string, number>`) as
+  the package's result, lowers. The base has it for any caller's
+  declaration of such an interface.
+- Owner: INT-128 (the package forms left of INT-007): a key read through a
+  dependency's interface's index signature, read and written.
+
+## I-619 — Upstream: a module path holding `#` gives two declarations one mangled name
+
+- Program (found by INT-007's rust review, round 2, 2026-12-06): a
+  package of modules `a` (`export class C { static s: number = 1; }`) and
+  `a#C#static` (`export let s: number = 2;`), whose root reads both.
+- TypeScript: accepted (`a#C#static.ts` is a valid file name); JavaScript
+  reads `1` and `2`.
+- Upstream (at `4df3e80e`): `mangle::package_module_symbol` and
+  `mangle::static_member` join with `#` and no escape, so both are
+  `mod:<package>#a#C#static#s`: one name for two declarations, in
+  upstream's own front end too. Proposed fix: CD-040 (escape `#` in a
+  module path's part of a mangled name, or refuse such a path where a
+  package is installed). Linear: to file (the session has no Linear
+  access).
+- Ours: STC0025 "the module `a#C#static`, whose path holds `#`" at the
+  module, nothing lowered (D-725); before, an internal failure (the
+  validator's "two globals or two functions share a mangled name").
+- Owner: INT-128 (build CD-040 once approved). Test:
+  `crates/submilli-tsc/tests/lowering_packages.rs`
+  (`a_module_whose_path_holds_the_names_separator_is_a_planned_refusal`).
+
+## I-620 — A star chain of interfaces makes `internal_modules` grow faster than the package
+
+- Program (found by INT-007's rust review, round 3, 2026-12-06): a chain
+  of N modules, `m_i` doing `export * from "./m_{i+1}"` and declaring
+  `interface I_i extends I_{i-1}` with one property.
+- TypeScript: accepts it; JavaScript loads nothing of the interfaces.
+- Ours: each module's surface in `internal_modules` carries every
+  interface its stars export, each a flattened `TypeSymbol` holding its
+  bases' members: N = 200 takes 4.7 GB resident (78 MB at the base, which
+  lowers no package), N = 400 more than 6 GB. Work that grows faster than
+  the source but ends: no finding until HRD-002 (D-204). A probe of it
+  needs a memory watchdog (macOS has no RSS limit).
+- Owner: HRD-002 (budgets): share a module's surface types by mangled
+  name instead of copying them per module, or bound the declaration's
+  size.
+
+## I-621 — Upstream: `exported_signature_types` takes a synthesized utility alias for a private type
+
+- Program (found by INT-007's rust review, round 6, 2026-12-06, probe
+  `cases14/synth`): a package of modules `b` (`export interface Node {
+  name: string; kids: Partial<Node>[] }`, `export function make(): Node {
+  return { name: "r", kids: [{ name: "k" }] }; }`, `export function
+  count(n: Partial<Node>): number { return n.kids === undefined ? 1 :
+  n.kids.length + 1; }`) and `lib` (`export { make, count } from "./b";
+  export type { Node } from "./b";`); a script `const n: Node = make();
+  const k: Partial<Node> = n.kids[0] ?? {};` that returns the template of
+  `n.name`, `count(n)`, `count(k)` and `k.name`, spaced.
+- TypeScript: accepted, every type of the signatures is the global
+  `Partial` or an exported type; JavaScript gives `r 2 1 k`.
+- Ours: the package lowers with no diagnostic; `Partial<Node>` met inside
+  `Node`'s own definition is the alias the lowering synthesizes
+  (`Partial%u1`, SUB-2154's form, `declarations.rs`'s
+  `synthesized_reference`), which `runtime_types` holds.
+- Upstream (at `4df3e80e`): the engine's Submilli rule
+  `exported_signature_types` (row `exported-signature-types`, D-125)
+  reads the `%` name as a type declared in a block and rejects the package:
+  "exported function `count` uses private type `Partial` in its signature
+  … `Partial` is declared in a block". The program names no private type.
+  Proposed fix: the rule takes a synthesized alias (a `%u` key) for the
+  utility it applies, public as the global scope's type is. Linear: to
+  file (the session has no Linear access).
+- Test: `crates/submilli-tsc/tests/lowering_packages.rs`
+  (`a_utility_applied_inside_its_own_argument_lowers_in_a_package`); the
+  parity case (`packages/modules/synthesized_alias_export`, the program
+  above, stating `r 2 1 k`) and its ledger entry (stage `codegen`,
+  failure "uses private type `Partial`") wait for the issue's id (D-219).
+  Row `synthesized-alias-private-type`.
+
+## I-622 — A package's declaration spells three forms unlike upstream's front end
+
+- Programs (found by INT-007's rust review, round 7, 2026-12-06, with the
+  parity crate's `declaration_differences`): a package `@t/p` whose root
+  module exports (1) `export interface I { m?(): number }`; (2) `export
+  type T = \`a-${string}\`; export function t(x: T): number { return 1; }`;
+  (3) `interface P { a: number; b: string }` and `export type Pk =
+  Pick<P, "a">`.
+- TypeScript: accepted. A dependent package and a script that call
+  `i.m?.()`, implement `I`, pass `"a-x"` to `t` and read a `Pk` give
+  JavaScript's result (`17 12 7 -1 5 4 9 1 1` in the reviewer's probe).
+- Ours: (1) `m` is in the interface's `methods` with `optional: true` (a
+  form of the contract's `MethodSig`); (2) `t`'s parameter is the
+  `TemplateLiteral` written in place; (3) `Pk`'s entry is the object
+  `Pick` gives. Each runs with JavaScript's result.
+- Upstream's front end (at `4df3e80e`): (1) an optional property of a
+  function type; (2) `AliasRef` of `@t/p#T`; (3) the object under the
+  `Alias` label of the prelude's `Pick`. Each pair is one TypeScript type,
+  so no finding (D-167); but the parity harness fails a case whose
+  declaration differs, so a case of these forms waits for either a
+  normalization of the spelling (as D-717's) or the lowering writing
+  upstream's.
+- Owner: INT-128 (the package forms left of INT-007), when a package case
+  of one of these forms is added.

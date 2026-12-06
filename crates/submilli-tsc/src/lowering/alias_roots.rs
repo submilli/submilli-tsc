@@ -612,9 +612,7 @@ impl Lowerer<'_, '_> {
         let mut pending = vec![node];
         while let Some(written) = pending.pop() {
             if written.kind(ast) == SyntaxKind::TypeReference {
-                let symbol = self
-                    .checker
-                    .get_symbol_at_location(written.type_name(ast), true);
+                let symbol = self.symbol_at(written.type_name(ast));
                 if self.writes_alias_through(symbol) {
                     return true;
                 }
@@ -656,10 +654,7 @@ impl Lowerer<'_, '_> {
                         if self.is_refused_alias_reference(written) {
                             writes.insert(at);
                         } else {
-                            targets.push(
-                                self.checker
-                                    .get_symbol_at_location(written.type_name(ast), true),
-                            );
+                            targets.push(self.symbol_at(written.type_name(ast)));
                         }
                     }
                     written.for_each_child(ast, |child| {
@@ -752,9 +747,7 @@ impl Lowerer<'_, '_> {
                 return false;
             }
             if written.kind(ast) == SyntaxKind::TypeReference {
-                let symbol = self
-                    .checker
-                    .get_symbol_at_location(written.type_name(ast), true);
+                let symbol = self.symbol_at(written.type_name(ast));
                 if self.is_refused_through_alias(symbol) {
                     return true;
                 }
@@ -1410,9 +1403,7 @@ impl Lowerer<'_, '_> {
         if self.is_refused_alias_reference(node) {
             return true;
         }
-        let symbol = self
-            .checker
-            .get_symbol_at_location(node.type_name(self.ast), true);
+        let symbol = self.symbol_at(node.type_name(self.ast));
         self.writes_alias_through(symbol)
     }
 
@@ -1809,14 +1800,14 @@ impl Lowerer<'_, '_> {
             // A name of a type query (`o` and `o.k` of `typeof o.k`): of its
             // declaration, or of a member's and its receiver's.
             SyntaxKind::QualifiedName => {
-                let symbol = self.checker.get_symbol_at_location(node.right(ast), true);
+                let symbol = self.symbol_at(node.right(ast));
                 self.member_parts(symbol, node.left(ast), None)
             }
             SyntaxKind::Identifier
                 if node.parent(ast).kind(ast) == SyntaxKind::TypeQuery
                     || node.parent(ast).kind(ast) == SyntaxKind::QualifiedName =>
             {
-                let symbol = self.checker.get_symbol_at_location(node, true);
+                let symbol = self.symbol_at(node);
                 self.declared_parts(symbol, None)
             }
             // An interface's own declaration: of its members and of what it
@@ -1825,9 +1816,7 @@ impl Lowerer<'_, '_> {
             SyntaxKind::InterfaceDeclaration => Parts::Made(self.interface_parts(node)),
             // An interface it extends (`extends Q`): as a reference to it.
             SyntaxKind::ExpressionWithTypeArguments if node.type_arguments(ast).len() == 0 => {
-                let symbol = self
-                    .checker
-                    .get_symbol_at_location(node.expression(ast), true);
+                let symbol = self.symbol_at(node.expression(ast));
                 match self.script_interface(symbol) {
                     Some(declaration) => Parts::Made(vec![declaration]),
                     None => Parts::Own,
@@ -1865,9 +1854,7 @@ impl Lowerer<'_, '_> {
         // arguments; of a generic alias, a type the alias builds of them
         // (`Partial<{ a: S }>`, `Pick<…>`, a conditional alias).
         let arguments: Vec<Node> = node.type_arguments(ast).iter().collect();
-        let symbol = self
-            .checker
-            .get_symbol_at_location(node.type_name(ast), true);
+        let symbol = self.symbol_at(node.type_name(ast));
         // (Applying: a refused declaration of the script is of the
         // arguments that reach its instance alone.)
         // (One refused for itself or through another declaration alone is
@@ -2159,9 +2146,7 @@ impl Lowerer<'_, '_> {
     /// a covered or rooted stop alone, or only through such declarations
     /// (`RootedSearch::note_type`, I-542): the fixed program lowers it.
     fn is_refused_alias_reference(&mut self, node: Node) -> bool {
-        let symbol = self
-            .checker
-            .get_symbol_at_location(node.type_name(self.ast), true);
+        let symbol = self.symbol_at(node.type_name(self.ast));
         self.is_root_declaration(symbol)
     }
 }

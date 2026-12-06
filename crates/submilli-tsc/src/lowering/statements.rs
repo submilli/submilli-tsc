@@ -589,11 +589,11 @@ impl Lowerer<'_, '_> {
                 // error covers it (the pin's TS2307 at a module no package
                 // is, I-384): a specifier and names, nothing to search.
                 SyntaxKind::ImportDeclaration | SyntaxKind::ExportDeclaration
-                    if next.parent(ast) == self.root => {}
+                    if self.modules.is_root(next.parent(ast)) => {}
                 // A class of the top level left out, as an error covers its
                 // declaration (`class A<T, T>`, I-366): no refusal of its
                 // own; what its members hold, as a function's body.
-                SyntaxKind::ClassDeclaration if next.parent(ast) == self.root => {
+                SyntaxKind::ClassDeclaration if self.modules.is_root(next.parent(ast)) => {
                     self.report_unlowered_in_class_members(next)?;
                 }
                 // A class below the top level, as the walk refuses it.

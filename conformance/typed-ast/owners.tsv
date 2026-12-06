@@ -49,13 +49,13 @@ an `AsyncKeyword`	PRF-001	Cargo feature `async`
 an `AwaitExpression`	PRF-001	Cargo feature `async`
 an `AwaitKeyword`	PRF-001	Cargo feature `async`
 an `EnumDeclaration`	PRF-001	row `enum-forms`
-an `ExportKeyword`	INT-007	an export of a script: a package's exports are INT-007's
+an `ExportKeyword`	INT-129	an export of a script: a case that is a module is checked as a package of its file by INT-129
 an `Identifier`	PRF-001	row `var`: a `var` loop head
-an `ImportDeclaration`	INT-007	an import a script cannot load
+an `ImportDeclaration`	INT-129	an import a script cannot load: a case that is a module is checked as a package of its file by INT-129
 an `ImportEqualsDeclaration`	PRF-001	row `import-equals`
 an `ImportKeyword`	PRF-001	row `dynamic-import`
 an `InterfaceDeclaration`	INT-098	an interface where the lowering does not lift it
-an import of a relative module	INT-007	a script imports no relative module; a package's modules are INT-007's
+an import of a relative module	INT-129	a script imports no relative module; a case that is a module is checked as a package of its file by INT-129
 an index signature of the class `…`	PRF-008	row `class-forms`
 an instantiation expression of a value of type `…`	INT-101	instantiation expressions
 an interface merged with the class `…`	PRF-008	row `interface-merging`

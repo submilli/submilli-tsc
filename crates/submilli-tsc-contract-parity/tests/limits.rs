@@ -4536,3 +4536,65 @@ fn int121s_forms_are_within_the_contracts_height_and_run_at_it() {
     });
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
+
+/// A package of a root module and a module `z` it does not import (or does,
+/// `evaluated`), whose last statement adds `k` reads of `x`.
+fn package_chain(k: usize, evaluated: bool) -> Vec<(contract::ModulePath, String)> {
+    let terms = vec!["x"; k].join(" + ");
+    let root = if evaluated {
+        "import \"./z\";\nexport const r: number = 1;\n"
+    } else {
+        "export const r: number = 1;\n"
+    };
+    vec![
+        (contract::ModulePath::from("lib"), root.to_string()),
+        (
+            contract::ModulePath::from("z"),
+            format!("let x: number = 1;\nexport let y: number = 0;\ny = {terms};\n"),
+        ),
+    ]
+}
+
+/// Ours of the package [`package_chain`] at `k` (its messages, or `Ok`
+/// with the contract's measure of the tree, `tree_height::check_typed`).
+fn package_height(k: usize, evaluated: bool) -> String {
+    let modules = package_chain(k, evaluated);
+    let modules: Vec<(contract::ModulePath, &str)> = modules
+        .iter()
+        .map(|(path, text)| (path.clone(), text.as_str()))
+        .collect();
+    let stdlib = stdlib();
+    match common::back_end::check_package_with(&TscFrontEnd, "@t/h", &modules, &stdlib, &[], &[]) {
+        Ok(checked) if checked.diagnostics.is_empty() => {
+            match up::tree_height::check_typed(&checked.typed_ast, up::CompilerStage::Infer) {
+                Ok(()) => "Ok".to_string(),
+                Err(failure) => format!("the contract's measure: {failure:?}"),
+            }
+        }
+        Ok(checked) => format!("{:?}", checked.diagnostics),
+        Err(run) => format!("{run:?}"),
+    }
+}
+
+#[test]
+fn an_unevaluated_modules_statement_is_within_the_contracts_height() {
+    // The block that never runs (D-716 (2)) holds an unevaluated module's
+    // statements two levels deeper than an evaluated one's.
+    let failures = on_big_stack(move || {
+        let mut failures = Vec::new();
+        for (evaluated, ours) in [(true, 1023), (false, 1021)] {
+            let at = package_height(ours, evaluated);
+            if at != "Ok" {
+                failures.push(format!("evaluated {evaluated} at {ours}: {at}"));
+            }
+            let past = package_height(ours + 1, evaluated);
+            if !past
+                .contains("lowered expression nesting exceeds the compiler limit of 1024 levels")
+            {
+                failures.push(format!("evaluated {evaluated} at {}: {past}", ours + 1));
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}

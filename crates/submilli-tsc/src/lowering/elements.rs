@@ -1373,12 +1373,11 @@ impl<'l> Lowerer<'l, '_> {
             .is_some_and(|(name, _)| array_index(&name.name).is_none()))
     }
 
-    /// Whether the interface entry `owner` is one the script declares (its
-    /// mangled name is of the script's package).
+    /// Whether the interface entry `owner` is one the script or the
+    /// package declares (its mangled name is of the package being lowered,
+    /// a module's `mod:` name too).
     fn is_script_owner(&self, owner: &submilli_front_end::TypeSymbol) -> bool {
-        owner.mangled_name.as_str().starts_with(
-            submilli_front_end::mangle::package_symbol(self.package_name(), "").as_str(),
-        )
+        self.modules.is_own(owner.mangled_name.as_str())
     }
 
     /// Whether a value of `ty` holds its properties by name, each read as

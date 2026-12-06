@@ -1096,7 +1096,7 @@ impl Lowerer<'_, '_> {
             (type_arguments.iter().next(), type_arguments.iter().last())
         {
             let start = self.token_start(first);
-            let span = self.files().span(self.root, start, last.end(ast))?;
+            let span = self.span_of_range(first, start, last.end(ast))?;
             if self.covering().is_within(span) {
                 return Ok(true);
             }
@@ -1424,7 +1424,7 @@ impl Lowerer<'_, '_> {
 
     /// A read of a local, a global or a function of the script, or of a
     /// value of the global scope.
-    fn lower_reference(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+    pub(super) fn lower_reference(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         // A name a later `case` clause declares has no binding yet: its use
         // outside the clause is that refusal's (`switches`), not one of the
         // global scope's.
@@ -2315,6 +2315,9 @@ impl Lowerer<'_, '_> {
         }
         match callee.kind(ast) {
             SyntaxKind::Identifier => {}
+            // A member of an own module's namespace import is the name it
+            // names (`m.add(1)`, INT-007).
+            SyntaxKind::PropertyAccessExpression if self.is_own_namespace_member(callee) => {}
             SyntaxKind::PropertyAccessExpression => return self.lower_member_call(node, callee),
             // A member named by a literal key is called as its property
             // access is (`s["toUpperCase"]()`, INT-042).
@@ -2515,6 +2518,10 @@ impl Lowerer<'_, '_> {
         if let Some((mangled, ty, name, at)) = self.static_field_target(node) {
             let span = self.span(at)?;
             return Ok((Assigned::Global(mangled, ty), Ident { name, span }));
+        }
+        // Through a package's subclass that inherits it: refused (I-357).
+        if let Some(stop) = self.refuse_package_subclass_write(node) {
+            return Err(stop);
         }
         // A write of a member or an element is `elements`' (INT-019); any
         // other target is refused for its syntax.

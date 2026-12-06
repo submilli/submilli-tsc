@@ -40,10 +40,12 @@ with errors is whole, its placeholders (`null` typed `Error`) where the
 checker typed through its error recovery or a construct was refused, and
 unfit to compile; `Err` only for a syntax error, a limit or an internal
 failure. Submilli's rules and the classification of imports are the
-engine's (D-225). A package is not
-lowered before INT-007, so `check_package` returns `Err` with its
-TypeScript diagnostics and, beside them, the lowering errors of its
-statements, or of the package when it has none. Each step runs on a compile
+engine's (D-225). A package is lowered as
+a script is, its modules into one tree under upstream's mangled names, in
+JavaScript's evaluation order (`lowering::module_set`, INT-007, D-716),
+and its `PackageDeclaration` and module surfaces built from the tree
+(`lowering::package_declaration`, D-718); `check_package` returns them as a
+`CheckedPackage` with every diagnostic. Each step runs on a compile
 thread of `COMPILE_STACK_BYTES` behind the one `catch_unwind`
 (`compile_thread`, D-091), whose failures are `CompilerFailure::Unavailable`
 as upstream's. `front_end` makes one `Program` of the caller's
@@ -378,7 +380,7 @@ narrowing does not hold at run time, the case is a `Proposed` row for the
 operator (`narrowing-across-calls`, `coalesce-condition-narrowing`), no
 rule of the lowering. What it cannot express yet is an STC0025 error at
 the construct (D-154, D-157), whose place is a placeholder; a package's
-statements wait for INT-007. A program with errors is lowered too
+modules lower by the same walk (INT-007). A program with errors is lowered too
 (`covering`, INT-026, D-235): what an error covers is a placeholder or
 refused with no error of its own, so the lowering adds no diagnostic to
 the check's, and a construct refused for its syntax alone is reported

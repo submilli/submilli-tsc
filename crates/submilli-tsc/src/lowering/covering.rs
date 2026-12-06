@@ -360,13 +360,15 @@ impl Covering {
         }
     }
 
-    /// Adds the expressions of the script `root` that the checker typed
-    /// with its error type, and the reads of a name whose declaration
-    /// holds an error or such a read (the module documentation), found by
-    /// one walk of its syntax, in a program with an error (in one without,
-    /// there are none to add). The reads a declaration holds are found
-    /// once, and each declaration is marked once: the work is linear in
-    /// the script.
+    /// Adds the expressions of the files `roots` (a script's, or a
+    /// package's modules) that the checker typed with its error type, and
+    /// the reads of a name whose declaration holds an error or such a read
+    /// (the module documentation), found by one walk of their syntax, in a
+    /// program with an error (in one without, there are none to add). The
+    /// files are walked into one graph of declarations, so a read in one
+    /// module of a declaration of another that holds an error is marked
+    /// (INT-007). The reads a declaration holds are found once, and each
+    /// declaration is marked once: the work is linear in the files.
     ///
     /// # Errors
     ///
@@ -375,13 +377,23 @@ impl Covering {
         &mut self,
         checker: &mut Checker<'_>,
         files: &Files<'_>,
-        root: Node,
+        roots: &[Node],
     ) -> Result<(), CompilerFailure> {
         if !self.reported {
             return Ok(());
         }
         let ast = files.ast();
+        let own_files: FxHashSet<Node> = roots.iter().copied().collect();
+        // The file being walked, its token starts and suppressed lines: the
+        // walk is depth first, so each file's nodes are walked together,
+        // after its root.
+        let Some(&first) = roots.first() else {
+            return Ok(());
+        };
+        let mut root = first;
         let mut starts = TokenStarts::default();
+        // The key of each predicate's written type a guard names.
+        let mut written_keys: FxHashMap<Node, (u32, u32, u32)> = FxHashMap::default();
         let mut declarations = Declarations::default();
         // The targets of evolving variables' assignments: written, no read.
         let mut written: FxHashSet<Node> = FxHashSet::default();
@@ -409,10 +421,10 @@ impl Covering {
         // declaration, and the evolving variables an object rest writes:
         // those reads have no error for their root.
         let mut auto_recovered: Vec<((u32, u32, u32), Node)> = Vec::new();
-        let suppressed = SuppressedLines::of(ast, root);
+        let mut suppressed = SuppressedLines::of(ast, root);
         // The checker's errors on the lines a directive covers, which the
         // program drops (`SuppressedLines::errors`).
-        let suppressed_errors = suppressed.errors(checker, files, root)?;
+        let mut suppressed_errors = suppressed.errors(checker, files, root)?;
         // The root of each member, element or call chain met, by its nodes:
         // each chain is walked down once (`rest_read`).
         let mut spine_roots: FxHashMap<Node, Node> = FxHashMap::default();
@@ -437,23 +449,33 @@ impl Covering {
         // or spread writes again (`overwritten_properties`): no part of the
         // literal's type.
         let mut overwritten: FxHashSet<Node> = FxHashSet::default();
-        let mut pending = vec![Walked {
-            node: root,
-            reads: None,
-            errors: None,
-            counting: Counting::Always,
-            returns: None,
-            place: Place::Other,
-            called: false,
-            part_of: None,
-            part: false,
-            split: false,
-            in_alias: false,
-            built: false,
-            overloaded: false,
-        }];
+        let mut pending: Vec<Walked> = roots
+            .iter()
+            .rev()
+            .map(|&file| Walked {
+                node: file,
+                reads: None,
+                errors: None,
+                counting: Counting::Always,
+                returns: None,
+                place: Place::Other,
+                called: false,
+                part_of: None,
+                part: false,
+                split: false,
+                in_alias: false,
+                built: false,
+                overloaded: false,
+            })
+            .collect();
         while let Some(mut walked) = pending.pop() {
             let node = walked.node;
+            if node != root && own_files.contains(&node) {
+                root = node;
+                starts = TokenStarts::default();
+                suppressed = SuppressedLines::of(ast, root);
+                suppressed_errors = suppressed.errors(checker, files, root)?;
+            }
             if node.kind(ast) == SyntaxKind::ObjectLiteralExpression {
                 overwritten_properties(ast, checker, node, &mut overwritten);
             }
@@ -557,14 +579,30 @@ impl Covering {
                     .map(|symbol| value_declaration(ast, checker, symbol))
                     .filter(|predicate| {
                         !predicate.is_nil()
-                            && crate::ast::get_source_file_of_node(ast, *predicate) == root
+                            && own_files
+                                .contains(&crate::ast::get_source_file_of_node(ast, *predicate))
                     });
                 let written = predicate
                     .map(|predicate| predicate.type_(ast))
                     .filter(|written| {
                         !written.is_nil() && written.kind(ast) == SyntaxKind::TypePredicate
                     });
-                let written = written.map(&mut key_of).transpose()?;
+                // (Keyed in its own file: the predicate may be another
+                // module's, once per predicate.)
+                let written = match written {
+                    Some(written) => Some(match written_keys.get(&written) {
+                        Some(key) => *key,
+                        None => {
+                            let file = crate::ast::get_source_file_of_node(ast, written);
+                            let start = get_token_pos_of_node(ast, written, file, false);
+                            let span = files.span(file, start, written.end(ast).max(start))?;
+                            let key = (span.file.0, span.start, span.end);
+                            written_keys.insert(written, key);
+                            key
+                        }
+                    }),
+                    None => None,
+                };
                 let classes = guard_classes.len();
                 let class = *guard_classes
                     .entry((predicate.unwrap_or(Node::NIL), written))
@@ -897,7 +935,7 @@ impl Covering {
             );
         }
         declarations.link_patterns(&links);
-        declarations.guard_reads(ast, checker, &guard_calls);
+        declarations.guard_reads(ast, checker, &guard_calls, roots);
         self.recovered.extend(
             auto_recovered
                 .into_iter()
@@ -5626,6 +5664,7 @@ impl Declarations {
         ast: &Ast,
         checker: &mut Checker<'_>,
         calls: &FxHashMap<Node, usize>,
+        roots: &[Node],
     ) {
         if self.guards.is_empty() {
             return;
@@ -5640,8 +5679,21 @@ impl Declarations {
                 .push(guard.class);
         }
         let mut declarations: Vec<(Node, Vec<usize>)> = tested.into_iter().collect();
-        // (In source order: the budget is spent the same way each time.)
-        declarations.sort_unstable_by_key(|(declaration, _)| (declaration.pos(ast), *declaration));
+        // (In source order, a package's by its files' order: the budget is
+        // spent the same way each time.)
+        let file_order: FxHashMap<Node, usize> = roots
+            .iter()
+            .enumerate()
+            .map(|(index, root)| (*root, index))
+            .collect();
+        declarations.sort_unstable_by_key(|(declaration, _)| {
+            let file = crate::ast::get_source_file_of_node(ast, *declaration);
+            (
+                file_order.get(&file).copied().unwrap_or(usize::MAX),
+                declaration.pos(ast),
+                *declaration,
+            )
+        });
         let mut walk = GuardWalk {
             calls,
             guards: &self.guards,

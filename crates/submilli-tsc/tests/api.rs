@@ -74,16 +74,6 @@ fn span_at(file: FileId, source: &str, needle: &str, len: usize) -> Span {
     Span::new(file, start, start + u32::try_from(len).unwrap()).unwrap()
 }
 
-/// [`not_lowered`] beside the check's errors (INT-026), whose help says
-/// that fixing them is not enough.
-fn not_lowered_beside_errors(span: Span, kind: &str) -> Diagnostic {
-    let mut diagnostic = not_lowered(span, kind);
-    diagnostic.help = vec![
-        "even once the program's errors are fixed, it cannot be compiled to run until the lowering supports this construct".to_string(),
-    ];
-    diagnostic
-}
-
 fn not_lowered(span: Span, kind: &str) -> Diagnostic {
     error(
         span,
@@ -529,29 +519,23 @@ fn a_two_module_package_checks_through_the_facade_against_stub_declarations() {
                 &[],
                 Vec::new()
             ),
-            // Beside the errors, never instead of them, the lowering's
-            // error of each statement until INT-007 (INT-026).
-            not_lowered_beside_errors(
-                span_of(lib_file, lib, "import { helper, missing } from \"./util\";"),
-                "ImportDeclaration"
-            ),
-            not_lowered_beside_errors(
-                span_of(lib_file, lib, lib.split_once('\n').unwrap().1.trim_end()),
-                "FunctionDeclaration"
-            ),
-            not_lowered_beside_errors(
-                span_of(modules[1].1, util, util.trim_end()),
-                "FunctionDeclaration"
-            ),
         ]
     );
+    // Lowered with the errors' placeholders, and no error of the
+    // lowering's own (INT-026, INT-007).
     assert_eq!(typed_ast.package_name, "@acme/app");
-    assert_eq!(typed_ast.exprs_len(), 0);
-    assert_eq!(declaration, PackageDeclaration::with_package("@acme/app"));
+    let functions: Vec<&str> = typed_ast
+        .functions
+        .iter()
+        .map(|function| function.mangled_name.as_str())
+        .collect();
+    // In the modules' evaluation order: the imported module first.
+    assert_eq!(functions, ["mod:@acme/app#util#helper", "@acme/app#run"]);
+    assert_eq!(declaration.values.keys().collect::<Vec<_>>(), ["run"]);
 }
 
 #[test]
-fn a_valid_package_reports_what_the_lowering_cannot_express_in_each_module() {
+fn a_valid_package_lowers_each_module_into_one_tree() {
     let lib = "import { helper } from \"./util\";\nexport function run(): string {\n    return helper(1);\n}\n";
     let util = "export function helper(n: number): string {\n    return \"\" + n;\n}\n";
     let mut sources = Sources::new();
@@ -565,33 +549,41 @@ fn a_valid_package_reports_what_the_lowering_cannot_express_in_each_module() {
         runtime_by_name(),
         BTreeMap::new(),
     );
+    assert_eq!(diagnostics, []);
+    // The root's export under the package's name, the other module's under
+    // its module's (`mangle_top_symbol`), each function at its module's
+    // file, in the modules' evaluation order (the imported module first).
+    let functions: Vec<(&str, FileId)> = typed_ast
+        .functions
+        .iter()
+        .map(|function| (function.mangled_name.as_str(), function.name.span.file))
+        .collect();
     assert_eq!(
-        diagnostics,
+        functions,
         [
-            not_lowered(
-                span_of(lib_file, lib, "import { helper } from \"./util\";"),
-                "ImportDeclaration"
-            ),
-            not_lowered(
-                span_of(
-                    lib_file,
-                    lib,
-                    "export function run(): string {\n    return helper(1);\n}"
-                ),
-                "FunctionDeclaration"
-            ),
-            not_lowered(
-                span_of(
-                    util_file,
-                    util,
-                    "export function helper(n: number): string {\n    return \"\" + n;\n}"
-                ),
-                "FunctionDeclaration"
-            ),
+            ("mod:@acme/app#util#helper", util_file),
+            ("@acme/app#run", lib_file)
         ]
     );
-    assert_eq!(typed_ast.exprs_len(), 0);
-    assert_eq!(declaration, PackageDeclaration::with_package("@acme/app"));
+    let exports: Vec<(&str, &str)> = typed_ast
+        .exports
+        .iter()
+        .map(|entry| (entry.public_name.as_str(), entry.target.as_str()))
+        .collect();
+    assert_eq!(exports, [("@acme/app#run", "@acme/app#run")]);
+    assert_eq!(typed_ast.package_root_module, Some(ModulePath::from("lib")));
+    let util_surface = &typed_ast.internal_modules[&ModulePath::from("util")];
+    assert_eq!(util_surface.values.keys().collect::<Vec<_>>(), ["helper"]);
+    assert_eq!(
+        util_surface.values["helper"].mangled_name.as_str(),
+        "mod:@acme/app#util#helper"
+    );
+    assert_eq!(declaration.package_name, "@acme/app");
+    assert_eq!(declaration.values.keys().collect::<Vec<_>>(), ["run"]);
+    assert_eq!(
+        declaration.values["run"].mangled_name.as_str(),
+        "@acme/app#run"
+    );
 }
 
 #[test]
@@ -683,9 +675,17 @@ fn check_package(
 
 #[test]
 fn lowering_errors_follow_the_callers_module_order() {
+    // Each module's planned refusal (a default of an exported type
+    // parameter, row `generic-defaults`), in the caller's order.
     let (parsed, diagnostics) = check_package(&[
-        ("lib", "export const a = 1;\n"),
-        ("g", "export const b = 2;\n"),
+        (
+            "lib",
+            "export function a<T = number>(x: T): T { return x; }\n",
+        ),
+        (
+            "g",
+            "export function b<T = number>(x: T): T { return x; }\n",
+        ),
     ]);
     let files: Vec<FileId> = diagnostics
         .iter()
@@ -778,7 +778,7 @@ fn a_package_of_many_modules_is_checked_in_linear_time() {
         "{:?}",
         started.elapsed()
     );
-    assert_eq!(diagnostics.len(), 3_000 * 2 + 1);
+    assert_eq!(diagnostics, []);
 }
 
 #[test]
@@ -820,15 +820,8 @@ fn a_package_of_modules_in_many_directories_is_checked_in_linear_time() {
         "{:?}",
         started.elapsed()
     );
-    // Every import resolves: only the lowering errors, one per statement.
-    assert!(
-        diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.message.starts_with("this compiler cannot lower")),
-        "{:?}",
-        diagnostics.first()
-    );
-    assert_eq!(diagnostics.len(), count * 2 + 1);
+    // Every import resolves, and every module lowers.
+    assert_eq!(diagnostics, []);
 }
 
 #[test]
@@ -845,15 +838,9 @@ fn a_module_named_with_a_noncharacter_is_imported_by_its_name() {
             .iter()
             .map(|diagnostic| diagnostic.message.as_str())
             .collect();
-        // The lowering's error of each statement, beside the check's.
         assert_eq!(
             messages,
-            [
-                "Type 'number' is not assignable to type 'string'.",
-                "this compiler cannot lower an `ImportDeclaration` to the runtime's typed AST yet",
-                "this compiler cannot lower a `VariableStatement` to the runtime's typed AST yet",
-                "this compiler cannot lower a `VariableStatement` to the runtime's typed AST yet"
-            ],
+            ["Type 'number' is not assignable to type 'string'."],
             "{name:?}"
         );
         assert_eq!(diagnostics[0].span.file, parsed[0].1);
@@ -885,6 +872,7 @@ fn a_package_records_its_modules_but_the_root_as_upstream_does() {
             .internal_modules
             .insert(ModulePath::from(module), InternalModuleExports::default());
     }
+    expected.package_root_module = Some(ModulePath::from("a/b"));
     assert_eq!(format!("{typed_ast:?}"), format!("{expected:?}"));
     assert_eq!(declaration, PackageDeclaration::with_package("@acme/p"));
     // A script has no other module.
@@ -934,10 +922,11 @@ fn check_package_with_front_end(
 }
 
 #[test]
-fn a_package_whose_kept_modules_have_no_statement_is_the_packages_error() {
+fn a_package_of_two_modules_at_one_path_is_the_later_one() {
     let lib_path = ModulePath::from("lib");
-    // Of two modules at the root's path the check keeps the later. The replaced module's statements are none of the package's: the kept
-    // one has none, so the error is the package's (INT-026, review round 4).
+    // Of two modules at the root's path the check keeps the later. The
+    // replaced module's statements are none of the package's: the kept one
+    // has none, so the package declares nothing.
     let mut sources = Sources::new();
     let first = sources.add("lib", "export const x: number = 1;\n").unwrap();
     let second = sources.add("lib", "// b\n").unwrap();
@@ -951,25 +940,22 @@ fn a_package_whose_kept_modules_have_no_statement_is_the_packages_error() {
             file: second,
         },
     ];
-    let failed = check_package_with_front_end(&sources, &modules, &[]).unwrap_err();
-    let found: Vec<(&str, FileId)> = failed
-        .diagnostics
-        .iter()
-        .map(|diagnostic| (diagnostic.message.as_str(), diagnostic.span.file))
-        .collect();
+    let checked = check_package_with_front_end(&sources, &modules, &[]).unwrap();
+    assert_eq!(checked.diagnostics, []);
     assert_eq!(
-        found,
-        [(
-            "this compiler cannot lower the package `@acme/app` to the runtime's typed AST yet",
-            second
-        )]
+        checked.declaration,
+        PackageDeclaration::with_package("@acme/app")
+    );
+    assert!(checked.typed_ast.globals.is_empty());
+    assert_eq!(
+        checked.typed_ast.package_root_module,
+        Some(ModulePath::from("lib"))
     );
 }
 
 #[test]
-fn the_front_end_checks_a_package_and_lowers_none_before_int_007() {
-    // A package that type checks has no tree yet: the lowering's error of
-    // the package, at its root module (STC0025, INT-007).
+fn the_front_end_checks_and_lowers_a_package() {
+    // A package that type checks is its tree and its declaration (INT-007).
     let mut sources = Sources::new();
     let util = sources.add("util", "// helpers\n").unwrap();
     let lib = sources.add("lib", "// nothing\n").unwrap();
@@ -984,22 +970,25 @@ fn the_front_end_checks_a_package_and_lowers_none_before_int_007() {
             file: lib,
         },
     ];
+    let checked = check_package_with_front_end(&sources, &modules, &[]).unwrap();
+    assert_eq!(checked.diagnostics, []);
     assert_eq!(
-        check_package_with_front_end(&sources, &modules, &[]).unwrap_err(),
-        CompileError::from(vec![error(
-            Span::at(lib),
-            "this compiler cannot lower the package `@acme/app` to the runtime's typed AST yet",
-            &[
-                "the package type checks, but it cannot be compiled until the lowering supports packages"
-            ],
-            Vec::new()
-        )])
+        checked.typed_ast.package_root_module,
+        Some(ModulePath::from("lib"))
     );
-    // Of two modules at the root's path the check keeps the later, and the
+    assert_eq!(
+        checked
+            .typed_ast
+            .internal_modules
+            .keys()
+            .collect::<Vec<_>>(),
+        [&util_path]
+    );
+    // Of two modules at the root's path the check keeps the later, and an
     // error is at it.
     let mut sources = Sources::new();
     let first = sources.add("lib", "// a\n").unwrap();
-    let second = sources.add("lib", "// b\n").unwrap();
+    let second = sources.add("lib", "const s: number = \"b\";\n").unwrap();
     let modules = [
         PackageModule {
             path: &lib_path,
@@ -1010,8 +999,8 @@ fn the_front_end_checks_a_package_and_lowers_none_before_int_007() {
             file: second,
         },
     ];
-    let failed = check_package_with_front_end(&sources, &modules, &[]).unwrap_err();
-    let files: Vec<FileId> = failed
+    let checked = check_package_with_front_end(&sources, &modules, &[]).unwrap();
+    let files: Vec<FileId> = checked
         .diagnostics
         .iter()
         .map(|diagnostic| diagnostic.span.file)
@@ -1026,24 +1015,20 @@ fn the_front_end_checks_a_package_and_lowers_none_before_int_007() {
         file: lib,
     }];
     let geometry = stub("@acme/geometry");
-    let failed = check_package_with_front_end(&sources, &modules, &[&geometry]).unwrap_err();
-    no_panic_in(&failed);
-    let messages: Vec<&str> = failed
+    let checked = check_package_with_front_end(&sources, &modules, &[&geometry]).unwrap();
+    no_panic(&checked.diagnostics);
+    let messages: Vec<&str> = checked
         .diagnostics
         .iter()
         .map(|diagnostic| diagnostic.message.as_str())
         .collect();
-    // Beside it, never instead of it, the lowering's error of each
-    // statement (INT-026).
+    // Lowered with the error's placeholder, and no error of the lowering's
+    // own (INT-026).
     assert_eq!(
         messages,
-        [
-            "Type 'string' is not assignable to type 'number'.",
-            "this compiler cannot lower an `ImportDeclaration` to the runtime's typed AST yet",
-            "this compiler cannot lower a `VariableStatement` to the runtime's typed AST yet"
-        ]
+        ["Type 'string' is not assignable to type 'number'."]
     );
-    assert_eq!(failed.diagnostics[0].span, span_at(lib, text, "p:", 1));
+    assert_eq!(checked.diagnostics[0].span, span_at(lib, text, "p:", 1));
     // A syntax error stops it before the check; a module the registry
     // lacks is the caller's mistake.
     let mut sources = Sources::new();

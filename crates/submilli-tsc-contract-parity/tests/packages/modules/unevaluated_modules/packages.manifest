@@ -1,0 +1,7 @@
+# A module the package's load does not evaluate writes nothing: one the
+# root does not reach, one it reaches by a type-only import alone, one by an
+# import TypeScript's import elision drops (a name no value reads, a name
+# read in a type alone) and one by a re-export of an interface alone, each
+# writing the root's state when evaluated (D-716). JavaScript runs none.
+@test/e   lib   -
+main      app   @test/e   root

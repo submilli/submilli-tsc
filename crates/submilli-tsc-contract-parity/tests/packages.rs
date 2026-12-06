@@ -1,0 +1,659 @@
+//! Packages through the engine (INT-007, D-167): for every case under
+//! `tests/packages/`, a graph of packages and the script that uses them,
+//! as upstream's fixture runner holds its package fixtures
+//! (`crates/interpreter/tests/fixtures.rs` at the pin, `run_packages_fixture`):
+//!
+//! - a case is a directory with a `packages.manifest`, one package a line,
+//!   `<name> <dir> <deps|-> [root]`: the package `<name>` of the `.ts`
+//!   files of `<dir>`, each a module by its path in the directory without
+//!   its extension (the root module `lib`), which depends on `<deps>`
+//!   (comma-separated); the entry marked `root` is the script, one file,
+//!   that depends on every package;
+//! - each package compiles through our front end and the engine
+//!   (`compile_package_request` with `TscFrontEnd`), in the order of its
+//!   dependencies, against the declarations of its dependencies and,
+//!   resolvable but not importable, of the rest of their closure;
+//! - the script compiles through our front end against every package's
+//!   declaration, and runs with every package linked first, giving what it
+//!   states in its leading comment lines (`common::stated`), JavaScript's
+//!   result. A script of upstream's fixtures (`tests/packages/upstream/`,
+//!   copied from the pin) states nothing: it checks itself with
+//!   `assert`, and a run that ends with no result passes, as upstream's
+//!   runner passes one that does not trap.
+//!
+//! Where the engine at the pin rejects our tree or runs it otherwise, the
+//! case is listed in the ledger of upstream defects
+//! (`tests/lowering/upstream-defects.tsv`, as `packages/<case>`) and held
+//! to that failure, as a script of `tests/lowering/` is.
+//!
+//! An upstream fixture whose TypeScript program does not run to the end
+//! with no trap (upstream's dialect that TypeScript rejects, an
+//! `expect-error` fixture, a planned refusal, JavaScript's own failure) is
+//! listed in `tests/packages/upstream-outcomes.tsv` and held to the
+//! outcome it states there (D-723).
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use common::back_end::{
+    Run, Runtime, check_package_with, compile_ours, compile_package_ours, run_compiled_linked,
+    stdlib,
+};
+use common::ledger::{Ledger, NO_RESULT};
+use common::on_big_stack;
+use common::stated::Stated;
+use submilli_front_end::{CheckedPackage, ModulePath, PackageDeclaration, Severity};
+use submilli_tsc::TscFrontEnd;
+use submilli_tsc_contract_parity::up;
+
+const CASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/packages");
+
+/// How many cases there are at least: one that goes missing is noticed.
+const CASES_AT_LEAST: usize = 120;
+
+/// The outcomes of upstream's fixtures that do not run to the end.
+const OUTCOMES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/packages/upstream-outcomes.tsv"
+);
+
+/// What a line of [`OUTCOMES`] states of its case.
+#[derive(Debug)]
+enum Outcome {
+    /// Our front end stops with exactly these messages.
+    Errors(Vec<String>),
+    /// The same, each a planned refusal (STC0025).
+    Refused(Vec<String>),
+    /// Our front end stops with an internal failure holding the text.
+    Failure(String),
+    /// The run throws the text, JavaScript's result.
+    Throws(String),
+    /// The run throws the text, a host this harness does not provide.
+    Host(String),
+}
+
+/// The planned refusal's wording (STC0025).
+const REFUSAL: &str = "this compiler cannot lower ";
+
+impl Outcome {
+    /// Whether `run` gives this outcome.
+    fn is(&self, run: &Run) -> bool {
+        match (self, run) {
+            (Self::Errors(messages) | Self::Refused(messages), Run::Refused(reported)) => {
+                *reported == format!("{messages:?}")
+            }
+            (Self::Failure(text), Run::Refused(reported)) => {
+                reported.contains("internal compiler failure") && reported.contains(text.as_str())
+            }
+            (Self::Throws(text) | Self::Host(text), Run::Ran(output)) => output
+                .outcome
+                .as_ref()
+                .is_err_and(|failure| failure.contains(text.as_str())),
+            _ => false,
+        }
+    }
+}
+
+/// The lines of [`OUTCOMES`], by case name (as [`name_of`] gives it).
+fn outcomes() -> Result<BTreeMap<String, Outcome>, String> {
+    let text =
+        std::fs::read_to_string(OUTCOMES).map_err(|error| format!("the outcomes: {error}"))?;
+    let mut outcomes = BTreeMap::new();
+    for line in text.lines() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let [case, kind, detail, why] = line.split('\t').collect::<Vec<_>>()[..] else {
+            return Err(format!(
+                "an outcome is `<case>\\t<outcome>\\t<detail>\\t<why>`: {line}"
+            ));
+        };
+        if why.trim().is_empty() {
+            return Err(format!("the outcome of `{case}` says why"));
+        }
+        let messages = || detail.split(" | ").map(str::to_string).collect::<Vec<_>>();
+        let text = || {
+            if detail.trim().is_empty() {
+                Err(format!("the outcome of `{case}` names its text"))
+            } else {
+                Ok(detail.to_string())
+            }
+        };
+        let outcome = match kind {
+            "errors" => Outcome::Errors(messages()),
+            "refused" => {
+                let messages = messages();
+                if !messages.iter().all(|message| message.starts_with(REFUSAL)) {
+                    return Err(format!(
+                        "the outcome of `{case}` is a refusal of each message"
+                    ));
+                }
+                Outcome::Refused(messages)
+            }
+            "failure" => Outcome::Failure(text()?),
+            "throws" => Outcome::Throws(text()?),
+            "host" => Outcome::Host(text()?),
+            _ => return Err(format!("the outcome of `{case}` is unknown: {kind}")),
+        };
+        if outcomes
+            .insert(format!("packages/{case}"), outcome)
+            .is_some()
+        {
+            return Err(format!("the outcomes list `{case}` twice"));
+        }
+    }
+    Ok(outcomes)
+}
+
+/// One entry of a manifest.
+struct Entry {
+    name: String,
+    dir: String,
+    deps: Vec<String>,
+    is_root: bool,
+}
+
+/// The entries of the manifest at `path`.
+fn manifest(path: &Path) -> Result<Vec<Entry>, String> {
+    let text = std::fs::read_to_string(path.join("packages.manifest"))
+        .map_err(|error| format!("the manifest: {error}"))?;
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let [name, dir, deps, rest @ ..] = fields.as_slice() else {
+            return Err(format!(
+                "a manifest line is `<name> <dir> <deps|-> [root]`: {line}"
+            ));
+        };
+        entries.push(Entry {
+            name: (*name).to_string(),
+            dir: (*dir).to_string(),
+            deps: if *deps == "-" {
+                Vec::new()
+            } else {
+                deps.split(',').map(str::to_string).collect()
+            },
+            is_root: rest.first() == Some(&"root"),
+        });
+    }
+    Ok(entries)
+}
+
+/// The `.ts` files under `dir`, each with its module path (its path in
+/// `dir` without the extension), in path order.
+fn modules_of(dir: &Path) -> Result<Vec<(ModulePath, String)>, String> {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(at) = pending.pop() {
+        for entry in std::fs::read_dir(&at).map_err(|error| error.to_string())? {
+            let path = entry.map_err(|error| error.to_string())?.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "ts") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+        .into_iter()
+        .map(|file| {
+            let relative = file
+                .strip_prefix(dir)
+                .map_err(|error| error.to_string())?
+                .with_extension("");
+            let module = relative.to_string_lossy().replace('\\', "/");
+            let source = std::fs::read_to_string(&file).map_err(|error| error.to_string())?;
+            Ok((ModulePath::from(module.as_str()), source))
+        })
+        .collect()
+}
+
+/// The packages of `entries` but the root, each after its dependencies.
+fn dependency_order(entries: &[Entry]) -> Result<Vec<&Entry>, String> {
+    let mut order: Vec<&Entry> = Vec::new();
+    let mut pending: Vec<&Entry> = entries.iter().filter(|entry| !entry.is_root).collect();
+    while !pending.is_empty() {
+        let before = pending.len();
+        let (ready, waiting): (Vec<&Entry>, Vec<&Entry>) = pending.into_iter().partition(|entry| {
+            entry
+                .deps
+                .iter()
+                .all(|dep| order.iter().any(|done| &done.name == dep))
+        });
+        if ready.is_empty() && !waiting.is_empty() {
+            return Err("the manifest's dependencies have a cycle or an unknown package".into());
+        }
+        order.extend(ready);
+        pending = waiting;
+        if pending.len() == before {
+            break;
+        }
+    }
+    Ok(order)
+}
+
+/// The names of the packages `entry` depends on through its dependencies,
+/// but its own dependencies.
+fn transitive(entry: &Entry, entries: &[Entry]) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut pending: Vec<&str> = entry.deps.iter().map(String::as_str).collect();
+    while let Some(name) = pending.pop() {
+        let Some(dep) = entries.iter().find(|candidate| candidate.name == name) else {
+            continue;
+        };
+        for next in &dep.deps {
+            if !seen.contains(next) && !entry.deps.contains(next) {
+                seen.push(next.clone());
+                pending.push(next);
+            }
+        }
+    }
+    seen
+}
+
+/// The run of the case at `path`: its packages compiled through our front
+/// end and the engine, then its script compiled and run with them linked;
+/// with, in `differences`, how each package's check differs from
+/// upstream's front end's ([`declaration_differences`]).
+fn run_case(
+    path: &Path,
+    runtime: &Runtime,
+    stdlib: &[PackageDeclaration],
+    differences: &mut Vec<String>,
+) -> Result<(Run, String), String> {
+    let entries = manifest(path)?;
+    let root = entries
+        .iter()
+        .find(|entry| entry.is_root)
+        .ok_or("the manifest has no `root` entry")?;
+    let scripts = modules_of(&path.join(&root.dir))?;
+    let [(_, source)] = scripts.as_slice() else {
+        return Err("the root entry is one script".to_string());
+    };
+    let mut compiled: BTreeMap<String, up::CompiledPackage> = BTreeMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for entry in dependency_order(&entries)? {
+        let modules = modules_of(&path.join(&entry.dir))?;
+        let modules: Vec<(ModulePath, &str)> = modules
+            .iter()
+            .map(|(module, source)| (module.clone(), source.as_str()))
+            .collect();
+        let dependencies: Vec<&PackageDeclaration> = entry
+            .deps
+            .iter()
+            .filter_map(|dep| compiled.get(dep).map(|package| &package.declaration))
+            .collect();
+        let transitive_names = transitive(entry, &entries);
+        let transitive: Vec<&PackageDeclaration> = transitive_names
+            .iter()
+            .filter_map(|dep| compiled.get(dep).map(|package| &package.declaration))
+            .collect();
+        differences.extend(declaration_differences(
+            &entry.name,
+            &modules,
+            stdlib,
+            &dependencies,
+            &transitive,
+        ));
+        match compile_package_ours(&entry.name, &modules, stdlib, &dependencies, &transitive) {
+            Ok(package) => {
+                compiled.insert(entry.name.clone(), package);
+                order.push(entry.name.clone());
+            }
+            Err(stopped) => {
+                return Ok((stopped, source.clone()));
+            }
+        }
+    }
+    let declarations: Vec<&PackageDeclaration> = order
+        .iter()
+        .filter_map(|name| compiled.get(name).map(|package| &package.declaration))
+        .collect();
+    let packages: Vec<&up::CompiledPackage> =
+        order.iter().filter_map(|name| compiled.get(name)).collect();
+    let run = run_compiled_linked(
+        compile_ours(source, "main.ts", stdlib, &declarations),
+        &packages,
+        runtime,
+    )?;
+    Ok((run, source.clone()))
+}
+
+/// The cases, in path order: each directory under [`CASES`] that has a
+/// manifest.
+fn cases() -> Vec<PathBuf> {
+    let mut cases = Vec::new();
+    let mut pending = vec![PathBuf::from(CASES)];
+    while let Some(dir) = pending.pop() {
+        if dir.join("packages.manifest").is_file() {
+            cases.push(dir);
+            continue;
+        }
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            pending.extend(
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_dir()),
+            );
+        }
+    }
+    cases.sort();
+    cases
+}
+
+/// The ledger's name of the case at `path`.
+fn name_of(path: &Path) -> String {
+    let relative = path.strip_prefix(CASES).unwrap_or(path);
+    format!("packages/{}", relative.to_string_lossy())
+}
+
+fn check_case(
+    path: &Path,
+    runtime: &Runtime,
+    stdlib: &[PackageDeclaration],
+    ledger: &Ledger,
+    outcomes: &BTreeMap<String, Outcome>,
+) -> Result<(), String> {
+    let mut differences = Vec::new();
+    let (run, source) = run_case(path, runtime, stdlib, &mut differences)?;
+    if !differences.is_empty() {
+        return Err(differences.join("\n"));
+    }
+    let name = name_of(path);
+    if let Some(outcome) = outcomes.get(&name) {
+        return if outcome.is(&run) {
+            Ok(())
+        } else {
+            Err(format!(
+                "the outcomes state {outcome:?}, and the run gives {run:?}: a fix changed the case's outcome, so update or remove its line"
+            ))
+        };
+    }
+    let upstream = path.starts_with(Path::new(CASES).join("upstream"));
+    let stated = if upstream {
+        Stated {
+            result: Some(NO_RESULT.to_string()),
+            ..Stated::default()
+        }
+    } else {
+        let stated = Stated::of(&source);
+        if !stated.is_complete() {
+            return Err("a case's script states its result or the failure of its run".into());
+        }
+        stated
+    };
+    ledger
+        .hold(&name, &run, stated.is(&run))
+        .map_err(|failure| format!("{failure}; the script states {stated:?}"))
+}
+
+#[test]
+fn our_packages_compile_link_and_run_as_their_scripts_state() {
+    let paths = cases();
+    assert!(paths.len() >= CASES_AT_LEAST, "the package cases");
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let ledger = Ledger::read();
+        let outcomes = match outcomes() {
+            Ok(outcomes) => outcomes,
+            Err(failure) => return vec![failure],
+        };
+        paths
+            .iter()
+            .filter_map(|path| {
+                check_case(path, &runtime, &stdlib, &ledger, &outcomes)
+                    .err()
+                    .map(|failure| format!("--- {}:\n{failure}", path.display()))
+            })
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        failures.is_empty(),
+        "{} of the cases fail:\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
+#[test]
+fn the_ledger_lists_cases_that_exist() {
+    let names: Vec<String> = cases().iter().map(|path| name_of(path)).collect();
+    let ledger = Ledger::read();
+    let unknown: Vec<&str> = ledger
+        .tests()
+        .filter(|test| test.starts_with("packages/") && !names.iter().any(|name| name == test))
+        .collect();
+    assert!(unknown.is_empty(), "the ledger lists no case {unknown:?}");
+}
+
+#[test]
+fn the_outcomes_list_upstream_cases_that_exist_and_none_in_the_ledger() {
+    let names: Vec<String> = cases().iter().map(|path| name_of(path)).collect();
+    let outcomes = outcomes().unwrap_or_else(|failure| panic!("{failure}"));
+    let ledger = Ledger::read();
+    let wrong: Vec<&String> = outcomes
+        .keys()
+        .filter(|case| {
+            !case.starts_with("packages/upstream/")
+                || !names.contains(case)
+                || ledger.tests().any(|test| test == case.as_str())
+        })
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "the outcomes list only upstream's cases, each once, none in the ledger: {wrong:?}"
+    );
+}
+
+/// How our check of the package `name` differs from upstream's front end's
+/// on the same request (`EngineFrontEnd`), where both check it with no
+/// error: its declaration, and its tree's `exports`, `internal_modules`
+/// and `package_root_module`, the parts of a package's tree its consumers
+/// and the engine's linking read.
+fn declaration_differences(
+    name: &str,
+    modules: &[(ModulePath, &str)],
+    stdlib: &[PackageDeclaration],
+    dependencies: &[&PackageDeclaration],
+    transitive: &[&PackageDeclaration],
+) -> Vec<String> {
+    let upstream = check_package_with(
+        &up::EngineFrontEnd,
+        name,
+        modules,
+        stdlib,
+        dependencies,
+        transitive,
+    );
+    let Ok(upstream) = upstream else {
+        return Vec::new();
+    };
+    if upstream
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == Severity::Error)
+    {
+        return Vec::new();
+    }
+    let ours = match check_package_with(
+        &TscFrontEnd,
+        name,
+        modules,
+        stdlib,
+        dependencies,
+        transitive,
+    ) {
+        Ok(ours) => ours,
+        // The case's run reports it, through `compile_package_ours`.
+        Err(_) => return Vec::new(),
+    };
+    // A check with an error publishes nothing to compare: the case's run
+    // reports it.
+    if ours
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == Severity::Error)
+    {
+        return Vec::new();
+    }
+    let mut differences = Vec::new();
+    let mut compare = |part: &str, ours: String, theirs: String| {
+        if ours != theirs {
+            differences.push(format!(
+                "{name}: the {part} differs from upstream's:\n--- ours\n{ours}\n--- upstream's\n{theirs}"
+            ));
+        }
+    };
+    // The shapes apart: ours may hold more (a shape of an alias's body
+    // that our label writes out, D-717), never fewer.
+    let (our_declaration, our_shapes) = without_shapes(&ours.declaration, name, true);
+    let (their_declaration, their_shapes) = without_shapes(&upstream.declaration, name, false);
+    compare("declaration", our_declaration, their_declaration);
+    let missing: Vec<String> = their_shapes
+        .into_iter()
+        .filter(|shape| !our_shapes.contains(shape))
+        .collect();
+    compare("shapes upstream's has", String::new(), missing.join("\n"));
+    // In any order: the contract's `exports` is one entry per export, read
+    // by name (ours in the source's order, upstream's in its inference
+    // passes', D-717).
+    let entries = |checked: &CheckedPackage| {
+        let mut entries = checked.typed_ast.exports.clone();
+        entries.sort_by(|a, b| {
+            (a.public_name.as_str(), format!("{:?}", a.kind))
+                .cmp(&(b.public_name.as_str(), format!("{:?}", b.kind)))
+        });
+        format!("{entries:#?}")
+    };
+    compare("exports", entries(&ours), entries(&upstream));
+    // Each module's surface (`InternalModuleExports` is not serializable).
+    let internal = |checked: &CheckedPackage, ours: bool| {
+        let modules: Vec<_> = checked
+            .typed_ast
+            .internal_modules
+            .iter()
+            .map(|(path, module)| {
+                (
+                    path.as_str().to_string(),
+                    &module.values,
+                    &module.types,
+                    &module.unexported,
+                )
+            })
+            .collect();
+        normalized(&modules, name, ours)
+    };
+    compare(
+        "internal modules",
+        internal(&ours, true),
+        internal(&upstream, false),
+    );
+    compare(
+        "root module",
+        format!("{:?}", ours.typed_ast.package_root_module),
+        format!("{:?}", upstream.typed_ast.package_root_module),
+    );
+    differences
+}
+
+/// The declaration `declaration` [`normalized`] without its `shapes`, and
+/// the shapes, each [`normalized`].
+fn without_shapes(
+    declaration: &PackageDeclaration,
+    package: &str,
+    ours: bool,
+) -> (String, Vec<String>) {
+    let mut bare = declaration.clone();
+    let shapes = std::mem::take(&mut bare.shapes);
+    let shapes = shapes
+        .iter()
+        .map(|shape| normalized(shape, package, ours))
+        .collect();
+    (normalized(&bare, package, ours), shapes)
+}
+
+/// `value` as JSON, written as the same type whichever of two spellings
+/// each side gives (D-717): an alias's label of a primitive as the
+/// primitive (the checker keeps no alias of a primitive, D-200, where
+/// upstream's front end labels it); a label of an alias of the package
+/// `package` over its body as the alias's reference (upstream's front end
+/// refers to an alias of a recursive cycle by name where the lowering
+/// writes the label once, D-492's walk; the body is the alias's entry in
+/// `runtime_types` either way); of `ours`, a type parameter renamed apart
+/// (`T_1`, the lowering's, D-712) by its written name.
+fn normalized(value: &impl serde::Serialize, package: &str, ours: bool) -> String {
+    fn of_package(mangled: &str, package: &str) -> bool {
+        let own = |rest: &str| {
+            rest.strip_prefix(package)
+                .is_some_and(|rest| rest.starts_with('#'))
+        };
+        own(mangled) || mangled.strip_prefix("mod:").is_some_and(own)
+    }
+    fn written(name: &str) -> String {
+        match name.rsplit_once('_') {
+            Some((written, suffix))
+                if !written.is_empty()
+                    && !suffix.is_empty()
+                    && suffix.bytes().all(|byte| byte.is_ascii_digit()) =>
+            {
+                written.to_string()
+            }
+            _ => name.to_string(),
+        }
+    }
+    fn unlabel(value: &mut serde_json::Value, package: &str, ours: bool) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for field in map.values_mut() {
+                    unlabel(field, package, ours);
+                }
+                if ours {
+                    if let Some(serde_json::Value::String(name)) = map.get_mut("TypeVar") {
+                        *name = written(name);
+                    }
+                    if let Some(serde_json::Value::Array(names)) = map.get_mut("names") {
+                        for name in names.iter_mut() {
+                            if let serde_json::Value::String(text) = name {
+                                *text = written(text);
+                            }
+                        }
+                    }
+                }
+                if map.len() == 1
+                    && let Some(serde_json::Value::Object(alias)) = map.get("Alias")
+                {
+                    if let Some(primitive @ serde_json::Value::String(_)) = alias.get("ty") {
+                        *value = primitive.clone();
+                    } else if let Some(serde_json::Value::String(mangled)) = alias.get("mangled")
+                        && of_package(mangled, package)
+                    {
+                        let mut reference = alias.clone();
+                        reference.remove("ty");
+                        let mut wrapped = serde_json::Map::new();
+                        wrapped
+                            .insert("AliasRef".to_string(), serde_json::Value::Object(reference));
+                        *value = serde_json::Value::Object(wrapped);
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items.iter_mut() {
+                    unlabel(item, package, ours);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut json = serde_json::to_value(value).unwrap_or(serde_json::Value::Null);
+    unlabel(&mut json, package, ours);
+    serde_json::to_string_pretty(&json).unwrap_or_default()
+}

@@ -190,6 +190,12 @@ impl<'p> Files<'p> {
         }
     }
 
+    /// The caller's id of the file `root`, if it is one of the caller's.
+    pub fn file_of(&self, root: Node) -> Option<FileId> {
+        let index = self.by_root.get(&root)?;
+        Some(self.sources.get(*index)?.file)
+    }
+
     /// Whether `file` is one of the caller's files.
     pub fn is_source(&self, file: Node) -> bool {
         self.by_root.contains_key(&file)

@@ -1,0 +1,5 @@
+# Names exported and imported under other names: `export { a as b } from`,
+# `export { x as y }` of the root's own, `import { f as g }`, a name two
+# modules declare apart, and one declaration exported under two names.
+@test/names   lib   -
+main          app   @test/names   root

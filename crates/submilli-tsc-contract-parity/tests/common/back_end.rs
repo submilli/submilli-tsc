@@ -10,8 +10,8 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use submilli_front_end::{
-    CheckedScript, CompileError, Diagnostic, FileId, FrontEnd, PackageDeclaration, ParsedScript,
-    ScriptRequest,
+    CheckedPackage, CheckedScript, CompileError, Diagnostic, FileId, FrontEnd, ModulePath,
+    PackageDeclaration, PackageRequest, PackageSurface, ParsedScript, ScriptRequest,
 };
 use submilli_tsc::TscFrontEnd;
 use submilli_tsc_contract_parity::up;
@@ -99,6 +99,20 @@ impl Runtime {
     /// Runs the compiled script as upstream's `PreparedRuntime::run` does.
     /// An `Err` is the harness's own failure, not the script's.
     pub async fn run(&self, wasm: &[u8], type_info: up::TypeInfoTable) -> Result<Run, String> {
+        self.run_linked(&[], wasm, type_info).await
+    }
+
+    /// [`Self::run`] with the compiled `packages` linked first, in their
+    /// order (each after those it depends on), under their package names,
+    /// as upstream's fixture runner runs a script of packages
+    /// (`PreparedRuntime::run_packages`). An `Err` is the harness's own
+    /// failure; a package the engine does not load is the run's.
+    pub async fn run_linked(
+        &self,
+        packages: &[&up::CompiledPackage],
+        wasm: &[u8],
+        type_info: up::TypeInfoTable,
+    ) -> Result<Run, String> {
         struct Sink(Arc<Mutex<Vec<u8>>>);
         impl Write for Sink {
             fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -134,6 +148,27 @@ impl Runtime {
         };
         let mut linker = self.linker.clone();
         install_runtime_store_bound(&mut linker, &mut store).map_err(failed)?;
+        let mut modules = Vec::with_capacity(packages.len());
+        for package in packages {
+            match Module::new(&self.engine, &package.wasm) {
+                Ok(module) => modules.push(module),
+                Err(error) => return Ok(Run::Unloaded(failed(error))),
+            }
+        }
+        let linked: Vec<up::runtime::LinkedPackageModule<'_>> = packages
+            .iter()
+            .zip(&modules)
+            .map(|(package, module)| up::runtime::LinkedPackageModule {
+                module,
+                declaration: &package.declaration,
+                type_info: &package.type_info,
+            })
+            .collect();
+        if let Err(error) =
+            up::runtime::install_package_modules_async(&mut linker, &mut store, &linked).await
+        {
+            return Ok(Run::Unloaded(failed(error)));
+        }
         let _watchdog = self.config.arm_timeout(&self.engine).map_err(failed)?;
         // A failure of the script's top level or of `main` is the run's.
         let outcome = match up::instantiate_program_async(&linker, &mut store, &module).await {
@@ -250,6 +285,16 @@ fn run_compiled(
     compiled: Result<(Vec<u8>, up::TypeInfoTable), Run>,
     runtime: &Runtime,
 ) -> Result<Run, String> {
+    run_compiled_linked(compiled, &[], runtime)
+}
+
+/// [`run_compiled`] with the compiled `packages` linked first, in their
+/// order (`Runtime::run_linked`).
+pub fn run_compiled_linked(
+    compiled: Result<(Vec<u8>, up::TypeInfoTable), Run>,
+    packages: &[&up::CompiledPackage],
+    runtime: &Runtime,
+) -> Result<Run, String> {
     let (wasm, type_info) = match compiled {
         Ok(compiled) => compiled,
         Err(stopped) => return Ok(stopped),
@@ -258,7 +303,7 @@ fn run_compiled(
         .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
-    tokio.block_on(runtime.run(&wasm, type_info))
+    tokio.block_on(runtime.run_linked(packages, &wasm, type_info))
 }
 
 /// The engine's compile of the script `source` through our front end over
@@ -293,4 +338,93 @@ pub fn run_ours_with(
         compile_ours(source, "script.ts", stdlib, &[package]),
         runtime,
     )
+}
+
+/// The engine's compile of the package `name` of `modules` (each a module
+/// path and its source; the root module `lib`) through our front end
+/// (`compile_package_request` with `TscFrontEnd`: our check, then the
+/// engine's Submilli rules, `capture`, `desugar` and codegen), against the
+/// runtime's declarations, `stdlib`, its `dependencies` and the
+/// `transitive` declarations they name: the compiled package, or how far
+/// the compile got. The engine's warnings stop nothing.
+pub fn compile_package_ours(
+    name: &str,
+    modules: &[(ModulePath, &str)],
+    stdlib: &[PackageDeclaration],
+    dependencies: &[&PackageDeclaration],
+    transitive: &[&PackageDeclaration],
+) -> Result<up::CompiledPackage, Run> {
+    with_package_request(name, modules, stdlib, dependencies, transitive, |request| {
+        // Our check alone first: a refusal of ours is told apart from the
+        // engine's failure on our tree.
+        match TscFrontEnd.check_package(request) {
+            Ok(checked) if checked.diagnostics.is_empty() => {}
+            Ok(checked) => return Err(Run::Refused(messages(&checked.diagnostics))),
+            Err(error) => {
+                return Err(Run::Refused(messages(&error.into_diagnostics(FileId(0)))));
+            }
+        }
+        // The engine's warnings of a package (its rules of doc comments on
+        // exports) stop nothing, as upstream's fixture runner keeps them.
+        up::compile::compile_package_request(&TscFrontEnd, request)
+            .map_err(|error| Run::Rejected(format!("{error:?}")))
+    })
+}
+
+/// The check of the package `name` of `modules` ([`compile_package_ours`]'s
+/// request) by `front_end` alone: what its `check_package` gives.
+pub fn check_package_with(
+    front_end: &dyn FrontEnd,
+    name: &str,
+    modules: &[(ModulePath, &str)],
+    stdlib: &[PackageDeclaration],
+    dependencies: &[&PackageDeclaration],
+    transitive: &[&PackageDeclaration],
+) -> Result<CheckedPackage, Run> {
+    with_package_request(name, modules, stdlib, dependencies, transitive, |request| {
+        front_end
+            .check_package(request)
+            .map_err(|error| Run::Refused(messages(&error.into_diagnostics(FileId(0)))))
+    })
+}
+
+/// Runs `then` with the engine's request of the package `name` of
+/// `modules` (each a module path and its source; the root module `lib`)
+/// against the runtime's declarations, `stdlib`, its `dependencies` and the
+/// `transitive` declarations they name.
+fn with_package_request<T>(
+    name: &str,
+    modules: &[(ModulePath, &str)],
+    stdlib: &[PackageDeclaration],
+    dependencies: &[&PackageDeclaration],
+    transitive: &[&PackageDeclaration],
+    then: impl FnOnce(&PackageRequest<'_>) -> Result<T, Run>,
+) -> Result<T, Run> {
+    let modules: Vec<up::compile::PackageSourceModule<'_>> = modules
+        .iter()
+        .map(|(path, source)| up::compile::PackageSourceModule {
+            path: path.clone(),
+            source,
+        })
+        .collect();
+    let sources = up::compile::package_sources(&modules)
+        .map_err(|error| Run::Refused(format!("the sources: {error:?}")))?;
+    let package_modules = up::compile::package_modules(&sources);
+    let runtime = up::runtime_declarations();
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let root = ModulePath::from("lib");
+    let request = PackageRequest {
+        name,
+        root_module: &root,
+        modules: &package_modules,
+        sources: &sources,
+        prelude: runtime.prelude,
+        host: runtime.host,
+        stdlib: &stdlib,
+        dependencies,
+        transitive,
+        config: None,
+        surface: PackageSurface::Public,
+    };
+    then(&request)
 }

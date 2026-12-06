@@ -1,0 +1,6 @@
+# A package's generic function whose type parameter is bounded by an object
+# type, called by the script with arrays, which TypeScript lets the bound
+# hold: the back end's test of the object type admits only objects (SUB-2433,
+# upstream note I-229), so the case is in the ledger.
+@test/sizes   lib   -
+main          app   @test/sizes   root

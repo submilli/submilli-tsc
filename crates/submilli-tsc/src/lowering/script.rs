@@ -24,6 +24,7 @@ use submilli_front_end::{
 use super::covering::Covering;
 use super::declarations::ScriptTypes;
 use super::declared::Library;
+use super::module_set::ModuleSet;
 use super::parameters::{HeaderParameters, PastStop};
 use super::structures::SignaturePredicate;
 use super::validate::Externals;
@@ -44,6 +45,10 @@ use crate::sources::{Files, text_of};
 /// `codegen` hold a tree to as they walk it recursively), so a tree the
 /// lowering returns is one the contract admits.
 pub(super) const MAX_TYPED_HEIGHT: u32 = 1024;
+
+/// The levels of the tree above an unevaluated module's top-level
+/// statement: the `if (false)` and its block (`leave_out_unevaluated`).
+const UNEVALUATED_LEVELS: u32 = 2;
 
 /// The most parts of a type [`Lowerer::names_only_rooted_declarations`]
 /// takes in.
@@ -163,12 +168,31 @@ pub(super) struct Lowerer<'l, 'a> {
     files: &'l Files<'l>,
     /// The global scope's rendered files (`declared`).
     pub(super) library: Library<'l>,
-    /// The script's file.
-    pub(super) root: Node,
+    /// The modules it lowers: the script's one, or a package's
+    /// (`module_set`, INT-007).
+    pub(super) modules: &'l ModuleSet,
     package: &'l str,
     /// The errors reported before the lowering.
     covering: &'l Covering,
     pub(super) typed_ast: TypedAst,
+    /// Of a package, each module's surface, in the evaluation order
+    /// (`exports`, `package_declaration`).
+    pub(super) surfaces: Vec<super::package_declaration::ModuleSurface>,
+    /// Of a package, the declarations of its surface read for the forms
+    /// its declaration cannot hold yet (`package_declaration`'s
+    /// `surface_forms`), each once.
+    pub(super) surface_read: FxHashSet<Node>,
+    /// The symbols whose declarations the surface walk took, each once
+    /// for the whole package (`package_declaration`'s `surface_forms`).
+    pub(super) surface_symbols: FxHashSet<SymbolId>,
+    /// The interfaces the package exports read for a class's non-public
+    /// member (`package_declaration`'s `refuse_exported_class_bases`),
+    /// each once for the whole package however many modules export it.
+    pub(super) surface_interfaces: FxHashSet<SymbolId>,
+    /// The classes the package exports read for a static accessor
+    /// (`package_declaration`'s `refuse_exported_static_accessors`), each
+    /// once for the whole package however many modules export it.
+    pub(super) surface_classes: FxHashSet<SymbolId>,
     refusals: Vec<Diagnostic>,
     /// Whether a static setter alone a rule rejects is the class's (its
     /// declaration) of the name (`is_rejected_static_setter`), each
@@ -556,27 +580,28 @@ pub(super) struct Lowerer<'l, 'a> {
     pub(super) any_type_parameter: bool,
 }
 
-/// A memo of source positions by position: one owner, never borrowed
-/// across a call, so the borrow cannot fail (a failed one recomputes).
+/// A memo of source positions by file and position (a package's modules
+/// share positions): one owner, never borrowed across a call, so the
+/// borrow cannot fail (a failed one recomputes).
 #[derive(Default)]
-struct PositionMemo(std::cell::RefCell<FxHashMap<i32, i32>>);
+struct PositionMemo(std::cell::RefCell<FxHashMap<(Node, i32), i32>>);
 
 impl PositionMemo {
-    fn get(&self, key: i32) -> Option<i32> {
-        self.0.try_borrow().ok()?.get(&key).copied()
+    fn get(&self, root: Node, key: i32) -> Option<i32> {
+        self.0.try_borrow().ok()?.get(&(root, key)).copied()
     }
 
-    fn insert(&self, key: i32, position: i32) {
+    fn insert(&self, root: Node, key: i32, position: i32) {
         if let Ok(mut memo) = self.0.try_borrow_mut() {
-            memo.insert(key, position);
+            memo.insert((root, key), position);
         }
     }
 }
 
-/// The typed AST of the script `root`, and the STC0025 errors of what it
-/// cannot express, whose places in the tree are placeholders. `covering`
-/// holds the errors reported before the lowering, which cover what they
-/// are in (INT-026).
+/// The typed AST of the modules `modules` (a script's one, or a
+/// package's), and the STC0025 errors of what it cannot express, whose
+/// places in the tree are placeholders. `covering` holds the errors
+/// reported before the lowering, which cover what they are in (INT-026).
 ///
 /// # Errors
 ///
@@ -588,12 +613,22 @@ pub(super) fn lower_script<'a>(
     checker: &mut Checker<'a>,
     files: &Files<'_>,
     library: Library<'_>,
-    root: Node,
-    package: &str,
+    modules: &ModuleSet,
     covering: &Covering,
-) -> Result<(TypedAst, Externals, Vec<Diagnostic>, Vec<Span>), LoweringFailure> {
-    lower_script_counting(ast, checker, files, library, root, package, covering)
+) -> Result<Lowered, LoweringFailure> {
+    lower_script_counting(ast, checker, files, library, modules, covering)
         .map(|(lowered, _)| lowered)
+}
+
+/// What a lowering gives: the tree, what it names of the global scope, its
+/// errors, the spans of what it left out, and of a package its
+/// declaration (`package_declaration`).
+pub(super) struct Lowered {
+    pub(super) typed_ast: TypedAst,
+    pub(super) externals: Externals,
+    pub(super) refusals: Vec<Diagnostic>,
+    pub(super) unread: Vec<Span>,
+    pub(super) declaration: Option<submilli_front_end::PackageDeclaration>,
 }
 
 /// What a lowering did that its bounds are stated in.
@@ -622,16 +657,15 @@ pub(super) fn lower_script_counting<'a>(
     checker: &mut Checker<'a>,
     files: &Files<'_>,
     library: Library<'_>,
-    root: Node,
-    package: &str,
+    modules: &ModuleSet,
     covering: &Covering,
-) -> Result<((TypedAst, Externals, Vec<Diagnostic>, Vec<Span>), Work), LoweringFailure> {
+) -> Result<(Lowered, Work), LoweringFailure> {
     // The types the script declares, found before anything is lowered so
     // that any type can name any of them (INT-016).
     let script_types =
-        ScriptTypes::find(ast, checker, files, root, package).map_err(LoweringFailure::from)?;
+        ScriptTypes::find(ast, checker, files, modules).map_err(LoweringFailure::from)?;
     let library = library.with_script(&script_types);
-    let mut lowerer = Lowerer::new(ast, checker, files, library, root, package, covering);
+    let mut lowerer = Lowerer::new(ast, checker, files, library, modules, covering);
     // A failure keeps the errors the lowering reported before it.
     if let Err(failure) = lowerer.lower_root() {
         return Err(LoweringFailure {
@@ -662,14 +696,24 @@ pub(super) fn lower_script_counting<'a>(
                 .to_string(),
         }));
     }
+    let declaration = match lowerer.package_declaration() {
+        Ok(declaration) => declaration,
+        Err(failure) => {
+            return Err(LoweringFailure {
+                failure,
+                diagnostics: lowerer.sorted_refusals(),
+            });
+        }
+    };
     let refusals = lowerer.sorted_refusals();
     Ok((
-        (
-            lowerer.typed_ast,
-            lowerer.externals,
+        Lowered {
+            typed_ast: lowerer.typed_ast,
+            externals: lowerer.externals,
             refusals,
-            lowerer.unread,
-        ),
+            unread: lowerer.unread,
+            declaration,
+        },
         work,
     ))
 }
@@ -706,18 +750,44 @@ impl Lowerer<'_, '_> {
         self.note_static_shadows();
         self.declare_functions()?;
         self.note_pending_globals()?;
-        self.refuse_labeled_declarations(self.root);
-        // The top-level statements but the functions first, in order, so
+        let roots: Vec<Node> = self.modules.roots().collect();
+        for root in &roots {
+            self.refuse_labeled_declarations(*root);
+        }
+        // The top-level statements but the functions first, in order, a
+        // package's modules in their evaluation order (`module_set`), so
         // that a function's body, lowered after them, can read every
         // global wherever it is declared (the script's scope is one).
-        let statements = self.root.statements(ast);
-        let (functions, others): (Vec<Node>, Vec<Node>) = statements
+        // A module the package's load does not evaluate comes after those
+        // it does (`module_set`): its statements are lowered, then left out
+        // of the tree's body, which JavaScript never runs.
+        let (functions, others): (Vec<(bool, Node)>, Vec<(bool, Node)>) = roots
             .iter()
-            .partition(|statement| statement.kind(ast) == SyntaxKind::FunctionDeclaration);
-        for statement in others {
+            .flat_map(|root| {
+                let evaluated = self
+                    .modules
+                    .of_root(*root)
+                    .is_none_or(|module| module.evaluated);
+                root.statements(ast)
+                    .iter()
+                    .map(move |statement| (evaluated, statement))
+            })
+            .partition(|(_, statement)| statement.kind(ast) == SyntaxKind::FunctionDeclaration);
+        let mut unevaluated_from: Option<(usize, Node)> = None;
+        for (evaluated, statement) in others {
+            if !evaluated && unevaluated_from.is_none() {
+                unevaluated_from = Some((self.typed_ast.top_level_statements.len(), statement));
+            }
             let mark = self.kept_mark();
             let uses = self.rooted_search.uses_mark();
-            match self.lower_top_level(statement) {
+            // An unevaluated module's statement is lowered at the height it
+            // has in the tree, below the block that never runs
+            // (`leave_out_unevaluated`: an `if` and its block).
+            let around = if evaluated { 0 } else { UNEVALUATED_LEVELS };
+            self.depth = self.depth.saturating_add(around);
+            let lowered = self.lower_top_level(statement);
+            self.depth = self.depth.saturating_sub(around);
+            match lowered {
                 Ok(()) => self.rooted_search.forget_uses(uses),
                 Err(stop @ (Stop::Refused | Stop::Covered)) => {
                     // (Searched past a use rooted at a refused alias it
@@ -741,7 +811,10 @@ impl Lowerer<'_, '_> {
                 Err(Stop::Failed(failure)) => return Err(failure),
             }
         }
-        for function in functions {
+        if let Some((from, first)) = unevaluated_from {
+            self.go_on(|lowerer| lowerer.leave_out_unevaluated(from, first))?;
+        }
+        for (_, function) in functions {
             let mark = self.kept_mark();
             match self.lower_function(function) {
                 Ok(lowered) => self.typed_ast.functions.push(lowered),
@@ -929,7 +1002,8 @@ impl Lowerer<'_, '_> {
                 refusals.push(refusal);
             }
         }
-        refusals.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+        // (By file first: a package's modules' places are apart.)
+        refusals.sort_by_key(|diagnostic| span_key(diagnostic.span));
         // Each once at its place: a walk past a stop (a body after its
         // header's, `parameters`' `PastStop`; a statement's search past a
         // rooted use) and the search of what it stopped may meet one
@@ -941,25 +1015,30 @@ impl Lowerer<'_, '_> {
 }
 
 impl<'l, 'a> Lowerer<'l, 'a> {
-    /// The walk of the script `root` of `package`, at its start.
+    /// The walk of the modules `modules`, at its start.
     pub(super) fn new(
         ast: &'a Ast,
         checker: &'l mut Checker<'a>,
         files: &'l Files<'l>,
         library: Library<'l>,
-        root: Node,
-        package: &'l str,
+        modules: &'l ModuleSet,
         covering: &'l Covering,
     ) -> Self {
+        let package = modules.package_name();
         Lowerer {
             ast,
             checker,
             files,
             library,
-            root,
+            modules,
             package,
             covering,
             typed_ast: TypedAst::with_package(package),
+            surfaces: Vec::new(),
+            surface_read: FxHashSet::default(),
+            surface_symbols: FxHashSet::default(),
+            surface_interfaces: FxHashSet::default(),
+            surface_classes: FxHashSet::default(),
             refusals: Vec::new(),
             rejected_static_setters: FxHashMap::default(),
             bindings: FxHashMap::default(),
@@ -1080,12 +1159,22 @@ impl Lowerer<'_, '_> {
     /// error (its declaration's is the root); its STC0025 error comes when
     /// it is lowered.
     fn declare_functions(&mut self) -> Result<(), CompilerFailure> {
+        let roots: Vec<Node> = self.modules.roots().collect();
+        for root in roots {
+            self.declare_functions_of(root)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::declare_functions`] of the module `root`, whose scope is its
+    /// own.
+    fn declare_functions_of(&mut self, root: Node) -> Result<(), CompilerFailure> {
         let ast = self.ast;
         // The names the top-level `let`s and `const`s declare, which are
         // lowered first and so keep the name a function shares with one
         // (TS2300; INT-026).
         let mut variables: FxHashSet<String> = FxHashSet::default();
-        for statement in self.root.statements(ast).iter() {
+        for statement in root.statements(ast).iter() {
             if statement.kind(ast) == SyntaxKind::VariableStatement {
                 for declaration in statement
                     .declaration_list(ast)
@@ -1103,17 +1192,29 @@ impl Lowerer<'_, '_> {
         // Each function name's symbol, and whether a declaration of it so
         // far has a body (an implementation, not an overload's signature).
         let mut functions: FxHashMap<String, (SymbolId, bool)> = FxHashMap::default();
-        for statement in self.root.statements(ast).iter() {
+        for statement in root.statements(ast).iter() {
             if statement.kind(ast) != SyntaxKind::FunctionDeclaration {
                 continue;
             }
             let name = statement.name(ast);
             if name.is_nil() {
+                // A default export of no name (`export default function ()
+                // {}`), O-74's refusal (`lower_function`): its import's
+                // reads are rooted at it.
+                if statement
+                    .modifier_flags(ast)
+                    .intersects(crate::prelude::ModifierFlags::DEFAULT)
+                {
+                    let symbol = self.checker.get_symbol_of_declaration(statement);
+                    if symbol.is_some() {
+                        self.refused.insert(symbol);
+                    }
+                }
                 continue;
             }
             let symbol = self.checker.get_symbol_of_declaration(statement);
             let text = text_of(name.text(ast));
-            let mangled = mangle::package_symbol(self.package, &text);
+            let mangled = self.modules.top_symbol(root, &text);
             self.bindings.insert(symbol, Binding::Function(mangled));
             // A function whose name a variable or a function of another
             // symbol takes is left out (`lower_function`): its calls are
@@ -1451,9 +1552,7 @@ impl Lowerer<'_, '_> {
             Ok(lowered) => Ok(lowered),
             Err(exceeded) => {
                 let at = annotation.unwrap_or(node);
-                let span = self
-                    .files
-                    .span(self.root, self.token_start(at), at.end(self.ast))?;
+                let span = self.node_span(at)?;
                 Err(exceeded.into_failure(Some(span)))
             }
         }
@@ -1493,6 +1592,44 @@ impl Lowerer<'_, '_> {
             Ok(()) | Err(Stop::Refused | Stop::Covered) => Ok(()),
             Err(Stop::Failed(failure)) => Err(failure),
         }
+    }
+
+    /// The top-level statements from `from` on, of the modules the
+    /// package's load does not evaluate (`first` the first of them), put in
+    /// a block that never runs (`if (false) { … }`, at `first`): the tree
+    /// keeps what they lower to, which the other tables name, and the
+    /// package's load runs none of it, as JavaScript's. A class declared
+    /// at a point past `from` is declared after the block, one at `from`
+    /// before it: nothing of the block runs either way.
+    fn leave_out_unevaluated(&mut self, from: usize, first: Node) -> Step<()> {
+        let statements = &mut self.typed_ast.top_level_statements;
+        let body: Vec<StmtId> = statements
+            .get(from..)
+            .map(<[StmtId]>::to_vec)
+            .unwrap_or_default();
+        if body.is_empty() {
+            return Ok(());
+        }
+        statements.truncate(from);
+        let span = self.span(first)?;
+        let condition = self.push_expr(TypedExprKind::Boolean(false), span, Type::Boolean)?;
+        let then_block = self.push_stmt(TypedStmtKind::Block(body), span)?;
+        let never = self.push_stmt(
+            TypedStmtKind::If {
+                condition,
+                then_block,
+                else_block: None,
+            },
+            span,
+        )?;
+        self.typed_ast.top_level_statements.push(never);
+        let after = from.saturating_add(1);
+        for point in self.typed_ast.class_declaration_points.values_mut() {
+            if *point > from {
+                *point = after;
+            }
+        }
+        Ok(())
     }
 
     /// One statement of the script's top level, but a function.
@@ -1772,7 +1909,8 @@ impl Lowerer<'_, '_> {
         globals: &mut Vec<(Option<TypedGlobal>, StmtId)>,
     ) -> Step<MangledName> {
         self.collect_shapes(&ty);
-        let mangled = mangle::package_symbol(self.package, &name.name);
+        // (A temporary's name is of the module its span is in.)
+        let mangled = self.modules.top_symbol_in_file(name.span.file, &name.name);
         // A second declaration of a name is the pin's error at it
         // (TS2451, TS2300): the first is the tree's.
         if let Some((_, name_node)) = symbol
@@ -1969,6 +2107,111 @@ impl Lowerer<'_, '_> {
         self.package
     }
 
+    /// The mangled name of the top-level name `name` declared at `at`, of
+    /// its module (`module_set`).
+    pub(super) fn top_symbol(&self, at: Node, name: &str) -> MangledName {
+        self.modules.top_symbol(self.root_of(at), name)
+    }
+
+    /// The symbol at `node` (`getSymbolAtLocation`), of the declaration
+    /// it names where it is the alias an import of the package's own
+    /// module binds (`module_set`'s `bind_imports`).
+    pub(super) fn symbol_at(&mut self, node: Node) -> SymbolId {
+        let symbol = self.checker.get_symbol_at_location(node, true);
+        self.modules.own_symbol(symbol)
+    }
+
+    /// Whether `node` is a function or a variable that is a member of the
+    /// namespace import of one of the package's own modules (`m.add` of an
+    /// `import * as m from "./m"`), by name: it names the module's
+    /// declaration, as an import of it by name would (`module_set`'s
+    /// `bind_imports`), and the namespace's object is no value of it
+    /// (TypeScript's `m.add` reads the binding). (A class, an enum or a
+    /// type it names is read by its symbol, as any is.)
+    pub(super) fn is_own_namespace_member(&mut self, node: Node) -> bool {
+        self.is_own_namespace_name(node)
+            && self
+                .expression_facts(node)
+                .and_then(|facts| facts.symbol)
+                .is_some_and(|member| {
+                    self.checker.sym(member).flags.intersects(
+                        crate::prelude::SymbolFlags::FUNCTION
+                            | crate::prelude::SymbolFlags::VARIABLE,
+                    )
+                })
+    }
+
+    /// Whether `node` names a member of the namespace import of one of the
+    /// package's own modules (`m.Cell`), by name: of an `import * as m`
+    /// (an `import m = require(…)`, TS1202 under ES modules, is no such
+    /// import).
+    pub(super) fn is_own_namespace_name(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        if self.modules.root_module().is_none()
+            || node.kind(ast) != SyntaxKind::PropertyAccessExpression
+            || node.question_dot_token(ast).is_some()
+            || node.name(ast).kind(ast) != SyntaxKind::Identifier
+        {
+            return false;
+        }
+        let left = node.expression(ast);
+        if left.kind(ast) != SyntaxKind::Identifier {
+            return false;
+        }
+        let named = self.checker.get_symbol_at_location(left, true);
+        if !named.is_some()
+            || !self
+                .checker
+                .sym(named)
+                .flags
+                .intersects(crate::prelude::SymbolFlags::ALIAS)
+            || !self
+                .checker
+                .sym(named)
+                .declarations
+                .iter()
+                .any(|declaration| declaration.kind(ast) == SyntaxKind::NamespaceImport)
+        {
+            return false;
+        }
+        let module = self.checker.resolve_alias(named);
+        self.modules.is_module_symbol(self.checker, module)
+    }
+
+    /// The place of `node` in the order of the lowering's files and then
+    /// of their text: its file's id and its start (a package's modules'
+    /// offsets are each their file's, so a comparison of two nodes' places
+    /// compares the files first).
+    pub(super) fn source_place(&self, node: Node) -> (u32, i32) {
+        let root = crate::ast::get_source_file_of_node(self.ast, node);
+        let file = self
+            .modules
+            .of_root(root)
+            .map_or(u32::MAX, |module| module.file.0);
+        (file, node.pos(self.ast))
+    }
+
+    /// `symbol`, or of an alias the symbol it resolves to (nil stays nil).
+    pub(super) fn resolved_alias(&mut self, symbol: SymbolId) -> SymbolId {
+        if symbol.is_some()
+            && self
+                .checker
+                .sym(symbol)
+                .flags
+                .intersects(crate::prelude::SymbolFlags::ALIAS)
+        {
+            self.checker.resolve_alias(symbol)
+        } else {
+            symbol
+        }
+    }
+
+    /// Whether `mangled` is a name of the lowering's package (a script's,
+    /// or any module's of a package).
+    pub(super) fn is_own_mangled(&self, mangled: &MangledName) -> bool {
+        self.modules.is_own(mangled.as_str())
+    }
+
     /// The signature of the script's generic function `symbol`.
     pub(super) fn generic_function(&self, symbol: SymbolId) -> Option<Rc<GenericSignature>> {
         self.generic_functions.get(&symbol).cloned()
@@ -2144,12 +2387,14 @@ impl Lowerer<'_, '_> {
         statement: Node,
         searched: usize,
     ) -> Result<(), CompilerFailure> {
-        let mut own: Vec<(u32, u32)> = self
+        // (By file first: another module's refusal at the same offsets is
+        // none of this statement's.)
+        let mut own: Vec<(u32, u32, u32)> = self
             .refusals
             .get(searched..)
             .unwrap_or_default()
             .iter()
-            .map(|refusal| (refusal.span.start, refusal.span.end))
+            .map(|refusal| span_key(refusal.span))
             .collect();
         own.sort_unstable();
         for (declaration, symbol) in self.declared_symbols(statement) {
@@ -2158,13 +2403,14 @@ impl Lowerer<'_, '_> {
                 continue;
             }
             let span = self.node_span(declarator)?;
-            let first = own.partition_point(|(start, _)| *start < span.start);
+            let file = span.file.0;
+            let first = own.partition_point(|key| (key.0, key.1) < (file, span.start));
             let holds_own = own
                 .get(first..)
                 .unwrap_or_default()
                 .iter()
-                .take_while(|(start, _)| *start < span.end)
-                .any(|(_, end)| *end <= span.end);
+                .take_while(|key| key.0 == file && key.1 < span.end)
+                .any(|key| key.2 <= span.end);
             if !holds_own {
                 self.rooted_search.note_declarations([symbol]);
             }
@@ -2204,7 +2450,20 @@ impl Lowerer<'_, '_> {
         let mut symbols = Vec::new();
         // A work list: a pattern nests as deep as the parser allows.
         while let Some(declaration) = pending.pop() {
-            if !is_declaration(ast, declaration) || declaration.name(ast).is_nil() {
+            if !is_declaration(ast, declaration) {
+                continue;
+            }
+            // A default export of no name (`export default function () {}`)
+            // declares the module's `default`, which an import reads.
+            if declaration.name(ast).is_nil() {
+                let symbol = self.checker.get_symbol_of_declaration(declaration);
+                if symbol.is_some()
+                    && declaration
+                        .modifier_flags(ast)
+                        .intersects(crate::prelude::ModifierFlags::DEFAULT)
+                {
+                    symbols.push((declaration, symbol));
+                }
                 continue;
             }
             let name = declaration.name(ast);
@@ -2299,11 +2558,7 @@ impl Lowerer<'_, '_> {
     ) -> Result<(), CompilerFailure> {
         let ast = self.ast;
         self.discard_since(mark);
-        let span = self.files.span(
-            self.root,
-            self.token_start(declaration),
-            declaration.end(ast),
-        )?;
+        let span = self.node_span(declaration)?;
         self.unread.push(span);
         let name = declaration.name(ast);
         if name.is_some() && text_of(name.text(ast)) == "main" {
@@ -2608,14 +2863,15 @@ impl Lowerer<'_, '_> {
         // A missing node (of no width, the parser's recovery) starts at its
         // position, not where a node of its position starts: not memoized
         // (INT-026 lowers programs with such nodes).
+        let root = self.root_of(node);
         if node.end(self.ast) <= pos {
-            return get_token_pos_of_node(self.ast, node, self.root, false);
+            return get_token_pos_of_node(self.ast, node, root, false);
         }
-        if let Some(start) = self.token_starts.get(pos) {
+        if let Some(start) = self.token_starts.get(root, pos) {
             return start;
         }
-        let start = get_token_pos_of_node(self.ast, node, self.root, false);
-        self.token_starts.insert(pos, start);
+        let start = get_token_pos_of_node(self.ast, node, root, false);
+        self.token_starts.insert(root, pos, start);
         start
     }
 
@@ -2630,10 +2886,20 @@ impl Lowerer<'_, '_> {
         // symbol, whose export symbol is the declaration's (the symbol the
         // lowering binds it by): TypeScript's `checkIdentifier` reads the
         // export symbol (`getExportSymbolOfValueSymbolIfExported`; I-197).
-        facts.symbol = facts.symbol.map(|symbol| {
-            self.checker
-                .get_export_symbol_of_value_symbol_if_exported(symbol)
-        });
+        // A name an import of the package's own module binds is the
+        // declaration it names (`module_set`'s `bind_imports`). TypeScript
+        // narrows no read of an alias (`checkIdentifier` narrows a
+        // variable's alone): the read is at the declaration's type.
+        if let Some(symbol) = facts.symbol {
+            let own = self.modules.own_symbol(symbol);
+            if own != symbol && facts.declared.is_none() {
+                facts.declared = Some(facts.ty);
+            }
+            facts.symbol = Some(
+                self.checker
+                    .get_export_symbol_of_value_symbol_if_exported(own),
+            );
+        }
         // A sound circular read, or a node its value goes through, at the
         // type TypeScript gives it at the variable's resolved type (I-454):
         // the read of the slot, of its declared type; before a class's
@@ -2695,9 +2961,23 @@ impl Lowerer<'_, '_> {
 
     /// The contract's span of `node`, from its first token to its end.
     pub(super) fn span(&self, node: Node) -> Step<Span> {
-        Ok(self
-            .files
-            .span(self.root, self.token_start(node), node.end(self.ast))?)
+        Ok(self.node_span(node)?)
+    }
+
+    /// The source file of `node`: the file of a module of the lowering, or
+    /// of the global scope's.
+    pub(super) fn root_of(&self, node: Node) -> Node {
+        crate::ast::get_source_file_of_node(self.ast, node)
+    }
+
+    /// The contract's span of the range `pos..end` of `node`'s file.
+    pub(super) fn span_of_range(
+        &self,
+        node: Node,
+        pos: i32,
+        end: i32,
+    ) -> Result<Span, CompilerFailure> {
+        self.files.span(self.root_of(node), pos, end)
     }
 
     /// The identifier `node` as the contract's `Ident`.
@@ -2858,7 +3138,7 @@ impl Lowerer<'_, '_> {
             Ok(false) => {}
             Err(failure) => return Stop::Failed(failure),
         }
-        match super::not_lowered(self.files, self.root, node, construct, self.checked()) {
+        match super::not_lowered(self.files, node, construct, self.checked()) {
             Ok(diagnostic) => {
                 self.refusals.push(diagnostic);
                 Stop::Refused
@@ -2939,8 +3219,7 @@ impl Lowerer<'_, '_> {
 
     /// The contract's span of `node`, from its first token to its end.
     fn node_span(&self, node: Node) -> Result<Span, CompilerFailure> {
-        self.files
-            .span(self.root, self.token_start(node), node.end(self.ast))
+        self.span_of_range(node, self.token_start(node), node.end(self.ast))
     }
 
     /// `Stop::Covered` where an error covers the refusal of `node` for its
@@ -2964,9 +3243,7 @@ impl Lowerer<'_, '_> {
         if let Some(first) = self.declared_values.get(mangled) {
             return Ok(Some(*first));
         }
-        let span = self
-            .files
-            .span(self.root, self.token_start(name), name.end(self.ast))?;
+        let span = self.node_span(name)?;
         self.declared_values.insert(mangled.clone(), span);
         Ok(None)
     }
@@ -3274,7 +3551,7 @@ impl Lowerer<'_, '_> {
         help: Option<String>,
         (note_at, note): (Option<Span>, String),
     ) -> Stop {
-        match super::not_lowered(self.files, self.root, node, construct, self.checked()) {
+        match super::not_lowered(self.files, node, construct, self.checked()) {
             Ok(mut diagnostic) => {
                 if let Some(help) = help {
                     diagnostic.help = vec![help];
@@ -3320,7 +3597,7 @@ impl Lowerer<'_, '_> {
             Ok(false) => {}
             Err(failure) => return Stop::Failed(failure),
         }
-        match super::not_lowered(self.files, self.root, node, construct, self.checked()) {
+        match super::not_lowered(self.files, node, construct, self.checked()) {
             Ok(mut diagnostic) => {
                 diagnostic.help = vec![help];
                 diagnostic.notes.push((note_at, note));
@@ -3821,9 +4098,7 @@ impl Lowerer<'_, '_> {
         if named.kind(ast) != SyntaxKind::TypeReference {
             return false;
         }
-        let symbol = self
-            .checker
-            .get_symbol_at_location(named.type_name(ast), true);
+        let symbol = self.symbol_at(named.type_name(ast));
         !symbol.is_nil()
             && self
                 .checker
@@ -4046,7 +4321,7 @@ impl Lowerer<'_, '_> {
         }
         let (own, package) = names;
         let construct = format!("the type `{own}` of the package `{package}`");
-        match super::not_lowered(self.files, self.root, node, &construct, self.checked()) {
+        match super::not_lowered(self.files, node, &construct, self.checked()) {
             Ok(mut diagnostic) => {
                 diagnostic.message = format!(
                     "{construct} cannot be compiled: the declaration of `{package}` was not supplied"
@@ -4078,7 +4353,7 @@ impl Lowerer<'_, '_> {
             .and_then(super::declared::quoted_names)?;
         let construct = format!("the type `{own}` of the package `{package}`");
         Some(
-            match super::not_lowered(self.files, self.root, node, &construct, self.checked()) {
+            match super::not_lowered(self.files, node, &construct, self.checked()) {
                 Ok(mut diagnostic) => {
                     diagnostic.message = format!(
                         "{construct} cannot be compiled: it is an alias that refers to itself, which TypeScript reads as `any`"

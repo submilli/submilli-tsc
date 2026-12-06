@@ -186,7 +186,8 @@ impl Lowerer<'_, '_> {
         if part.kind(ast) != SyntaxKind::NoSubstitutionTemplateLiteral {
             return part.raw_text(ast).to_string();
         }
-        let text = crate::frontend::diagnosticwriter::FileLike::Source(self.root).text(ast);
+        let text =
+            crate::frontend::diagnosticwriter::FileLike::Source(self.root_of(part)).text(ast);
         let closing = if part.template_flags(ast).contains(TokenFlags::UNTERMINATED) {
             0
         } else {

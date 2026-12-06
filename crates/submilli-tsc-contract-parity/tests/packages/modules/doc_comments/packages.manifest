@@ -1,0 +1,6 @@
+# Doc comments on a package's exports, of its root module and of a module
+# it re-exports from: functions and their parameters, constants, an
+# interface and its members, a class and its members, an enum and an
+# alias, each in the declaration as upstream's front end reads it.
+@test/docs   lib   -
+main         app   @test/docs   root

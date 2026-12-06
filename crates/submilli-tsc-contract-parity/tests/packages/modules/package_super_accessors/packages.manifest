@@ -1,0 +1,7 @@
+# A dependency class's accessor through `super` in a class of the tree, a
+# package's and a script's: the getter and the setter of the base's
+# declaration called on the instance, by name, by a literal key and
+# compound, through a class of the tree between (D-725 (23)).
+@test/base   base   -
+@test/mid    mid    @test/base
+main         app    @test/base,@test/mid   root

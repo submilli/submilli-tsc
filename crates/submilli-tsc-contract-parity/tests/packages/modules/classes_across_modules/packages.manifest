@@ -1,0 +1,6 @@
+# Classes across a package's modules: a base in one module, a subclass in
+# another with a static member, both exported from the root; the script
+# constructs them, calls their methods, reads and writes the static and tests
+# `instanceof`, and subclasses the package's class.
+@test/shapes   lib   -
+main           app   @test/shapes   root

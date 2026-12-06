@@ -1,0 +1,5 @@
+# Generic functions and a generic class of a package's module, with a
+# bound, re-exported by the root and called by the script with inferred
+# and explicit type arguments.
+@test/boxes   lib   -
+main          app   @test/boxes   root

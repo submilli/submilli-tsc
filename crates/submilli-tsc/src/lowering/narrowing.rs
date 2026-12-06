@@ -76,7 +76,7 @@ impl Lowerer<'_, '_> {
     pub(super) fn note_circular_reads(&mut self) {
         let ast = self.ast;
         // An explicit stack: a source nests as deep as the parser allows.
-        let mut stack = vec![self.root];
+        let mut stack: Vec<Node> = self.modules.roots().collect();
         while let Some(node) = stack.pop() {
             node.for_each_child(ast, |child| {
                 stack.push(child);

@@ -1,0 +1,5 @@
+# Closures across a package's modules: a module's function returns a
+# closure over its own state, another module passes a callback, and the
+# script calls the package's closures.
+@test/closures   lib   -
+main             app   @test/closures   root

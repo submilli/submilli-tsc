@@ -1,0 +1,7 @@
+# Packages over packages, each of several modules: `@test/mid` imports
+# `@test/base` (a function, a class, an interface) and re-exports nothing
+# of it; the script imports both, and reaches `@test/base`'s class through
+# `@test/mid`'s value.
+@test/base   base   -
+@test/mid    mid    @test/base
+main         app    @test/base,@test/mid   root

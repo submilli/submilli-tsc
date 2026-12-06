@@ -1,0 +1,6 @@
+# A package of three modules: the root imports a function and a value of
+# its other modules, re-exports one by name and a type, and the script
+# reads them through the root's exports.
+# name        dir   deps        root
+@test/geo     lib   -
+main          app   @test/geo   root

@@ -224,12 +224,14 @@ fn a_script_compiles_and_runs_through_our_front_end() {
 }
 
 #[test]
-fn the_engine_compiles_a_package_through_our_front_end_as_not_lowered() {
-    // A package has no tree before INT-007: the engine's package entry
-    // point gives our lowering error and runs nothing after it.
+fn the_engine_compiles_a_package_through_our_front_end() {
+    // The engine's package entry point compiles our tree and takes our
+    // declaration (INT-007); the parity crate's `packages` runner links and
+    // runs packages. Its rules read the tree: the export's doc comment
+    // keeps the doc rule quiet.
     let modules = [up::compile::PackageSourceModule {
         path: ModulePath::from("lib"),
-        source: "// nothing yet\n",
+        source: "/**\n * The answer.\n * @returns forty-two\n */\nexport function answer(): number { return 42; }\n",
     }];
     let sources = up::compile::package_sources(&modules).unwrap();
     let package_modules = up::compile::package_modules(&sources);
@@ -250,11 +252,12 @@ fn the_engine_compiles_a_package_through_our_front_end_as_not_lowered() {
         config: None,
         surface: PackageSurface::Public,
     };
-    let failed =
-        on_big_stack(|| up::compile::compile_package_request(&TscFrontEnd, &request)).unwrap_err();
-    assert_eq!(failed.fatal, None);
+    let compiled =
+        on_big_stack(|| up::compile::compile_package_request(&TscFrontEnd, &request)).unwrap();
+    assert_eq!(messages(&compiled.warnings), Vec::<String>::new());
+    assert!(!compiled.wasm.is_empty());
     assert_eq!(
-        messages(&failed.diagnostics),
-        ["this compiler cannot lower the package `@acme/app` to the runtime's typed AST yet"]
+        compiled.declaration.values["answer"].mangled_name.as_str(),
+        "@acme/app#answer"
     );
 }

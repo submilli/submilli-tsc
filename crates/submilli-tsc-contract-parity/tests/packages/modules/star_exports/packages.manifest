@@ -1,0 +1,5 @@
+# `export * from` re-exports what a module exports, as TypeScript resolves
+# a module's exports: a name of the module's own shadows a star's, and a
+# star's module's own stars are re-exported through it.
+@test/stars   lib   -
+main          app   @test/stars   root

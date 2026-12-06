@@ -256,13 +256,15 @@ impl Lowerer<'_, '_> {
 
     /// The form of the target `target` of a write: [`target_form`]'s, but a
     /// static field of a class named through the class (`C.x`), which is
-    /// written as the global it is (`classes`), a name's.
+    /// written as the global it is (`classes`), a name's; and so is a
+    /// static of a package's class named through a package's subclass,
+    /// whose write the name's route refuses (`assignment_target`, I-357).
     pub(super) fn write_form(&mut self, target: Node) -> TargetForm {
         let form = target_form(self.ast, target);
+        let reference = written_reference(self.ast, target);
         if form == TargetForm::Member
-            && self
-                .static_field_target(written_reference(self.ast, target))
-                .is_some()
+            && (self.static_field_target(reference).is_some()
+                || self.is_package_subclass_static(reference))
         {
             return TargetForm::Name;
         }

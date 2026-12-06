@@ -40,7 +40,8 @@ impl Lowerer<'_, '_> {
     /// last one between `export` and its next token if there is one.
     pub(super) fn doc_of(&self, declaration: Node) -> Step<Option<DocComment>> {
         let ast = self.ast;
-        let text = FileLike::Source(self.root).text(ast);
+        let root = self.root_of(declaration);
+        let text = FileLike::Source(root).text(ast);
         let text: &str = &text;
         let start = self.token_start(declaration);
         // A first modifier is the declaration's first token (a decorator
@@ -80,9 +81,7 @@ impl Lowerer<'_, '_> {
         };
         let raw = RawDoc {
             text: text_of(text.get(from..to).ok_or_else(outside)?),
-            span: self
-                .files()
-                .span(self.root, position(from)?, position(to)?)?,
+            span: self.files().span(root, position(from)?, position(to)?)?,
         };
         parse_doc_comment(&raw)
             .map(Some)

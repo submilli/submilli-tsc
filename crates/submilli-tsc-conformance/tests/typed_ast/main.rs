@@ -17,7 +17,7 @@
 //! refused (an STC0025 "cannot lower … yet", counted by construct and the
 //! owner row `owners.tsv` gives it), with no tree (a syntax error, of which
 //! TypeScript checks nothing, or a limit), failed (an internal failure), of
-//! several files (refused until INT-007) or not a script (`.tsx`, `.js`,
+//! several files (not checked until INT-129) or not a script (`.tsx`, `.js`,
 //! `.d.ts`). `counts.tsv` holds the counts; any change of a count fails.
 //!
 //! A compared case pairs each `.types` entry with our expression of the
@@ -78,9 +78,9 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// The committed files of the runner, under the repository root.
 const DATA: &str = "conformance/typed-ast";
 
-/// The row that lowers a package of several modules, which owns the cases of
-/// several files.
-const MULTI_FILE_OWNER: &str = "INT-007";
+/// The row that checks a case of several files as a package of its files
+/// (D-715), which owns them.
+const MULTI_FILE_OWNER: &str = "INT-129";
 
 /// The corpus directories, under the pin's `testdata/tests/cases`.
 const CORPUS: &[&str] = &["compiler", "conformance"];
@@ -302,7 +302,8 @@ enum Outcome {
     /// An internal failure of the front end or of the oracle, which no
     /// program may cause.
     Failed(String),
-    /// A case of several files: refused until INT-007 lowers packages.
+    /// A case of several files: not checked until INT-129 checks it as a
+    /// package of its files.
     MultiFile,
     /// A file that is no Submilli script, by its extension.
     NotScript(String),
@@ -837,9 +838,9 @@ mod tests {
 
     #[test]
     fn the_owner_of_multi_file_cases_is_work_to_do() {
-        let planned = documents("| ID | Status |\n|---|---|\n| INT-007 | Planned | x |\n");
+        let planned = documents("| ID | Status |\n|---|---|\n| INT-129 | Planned | x |\n");
         assert!(check_multi_file_owner(&planned).is_none());
-        let done = documents("| ID | Status |\n|---|---|\n| INT-007 | Done | x |\n");
+        let done = documents("| ID | Status |\n|---|---|\n| INT-129 | Done | x |\n");
         assert!(check_multi_file_owner(&done).is_some());
     }
 

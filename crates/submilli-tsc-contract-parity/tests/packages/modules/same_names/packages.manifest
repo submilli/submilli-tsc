@@ -1,0 +1,5 @@
+# Two modules of a package that declare the same names (a function, a
+# `let`, a class, an interface, a type alias), none exported but through
+# a function of each module.
+@test/same   lib   -
+main         app   @test/same   root

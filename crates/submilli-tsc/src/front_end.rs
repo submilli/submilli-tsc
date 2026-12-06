@@ -40,7 +40,9 @@
 use std::rc::Rc;
 
 use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
-use submilli_front_end::{Diagnostic, FileId, ModulePath, Severity, Span, TypedAst};
+use submilli_front_end::{
+    Diagnostic, FileId, ModulePath, PackageDeclaration, Severity, Span, TypedAst,
+};
 
 use crate::ast::{Ast, source_file_info};
 use crate::bindings::Compile;
@@ -81,41 +83,35 @@ pub fn parse(source: &str, file: FileId) -> Result<(SyntaxTree, Vec<Diagnostic>)
         parsed_facts(program, &modules)
     })
     .map_err(|failure| located(failure, &modules))?;
-    let (imports, has_statements, diagnostics) = read.map_err(CompileError::from)?;
-    Ok((
-        SyntaxTree::new(file, source, imports, has_statements),
-        diagnostics,
-    ))
+    let (imports, diagnostics) = read.map_err(CompileError::from)?;
+    Ok((SyntaxTree::new(file, source, imports), diagnostics))
 }
 
-/// The import specifiers, whether it has a statement, and the projected
-/// syntactic diagnostics of the one source of a parse.
+/// The import specifiers and the projected syntactic diagnostics of the
+/// one source of a parse.
 fn parsed_facts(
     program: &Program,
     modules: &[SourceModule<'_>],
-) -> Result<(Vec<String>, bool, Vec<Diagnostic>), CompilerFailure> {
+) -> Result<(Vec<String>, Vec<Diagnostic>), CompilerFailure> {
     let files = Files::of(program, modules, CompilerStage::Parse)?;
     let root = files.only()?;
     let diagnostics = files.project_all(&program::get_syntactic_diagnostics(program, root))?;
     let ast = program.ast();
-    Ok((
-        import_specifiers(ast, root),
-        !root.statements(ast).is_empty(),
-        diagnostics,
-    ))
+    Ok((import_specifiers(ast, root), diagnostics))
 }
 
-/// Checks `modules` as one program and lowers it for `package_name`, whose
-/// modules other than the root are `internal_modules` (none for a script),
-/// with `importable` what their relative specifiers name (`modules`: a
+/// Checks `modules` as one program and lowers it for `package_name`, with
+/// `importable` what their relative specifiers name (`modules`: a
 /// package's modules by their program paths, none for a script, a test's
-/// owner's modules): the diagnostics of the check (not the syntactic ones,
-/// which are the parse's), then the STC0027 errors, the import checks
-/// (`modules`) and the Submilli rules of imports and scripts (`bindings`),
-/// then the lowering's own errors, and the typed AST: the whole tree of a
-/// program with errors too, its placeholders where an error is
-/// (INT-026), and the empty tree of a program with a syntactic
-/// diagnostic, of which the pin checks nothing (D-235).
+/// owner's modules) and, of a package, `root_module` its root: the
+/// diagnostics of the check (not the syntactic ones, which are the
+/// parse's), then the STC0027 errors, the import checks (`modules`) and
+/// the Submilli rules of imports and scripts (`bindings`), then the
+/// lowering's own errors, the typed AST and, of a package, its
+/// declaration (INT-007): the whole tree of a program with errors too, its
+/// placeholders where an error is (INT-026), and the empty tree and no
+/// declaration of a program with a syntactic diagnostic, of which the pin
+/// checks nothing (D-235).
 ///
 /// # Errors
 ///
@@ -124,20 +120,19 @@ fn parsed_facts(
 pub fn check(
     package_name: &str,
     modules: &[SourceModule<'_>],
-    internal_modules: &[&ModulePath],
+    root_module: Option<&ModulePath>,
     scope: &GlobalScope<'_>,
     importable: Modules,
-) -> Result<(TypedAst, Vec<Diagnostic>), CompileError> {
-    // A package's modules wait for INT-007; a script, or a package's test
-    // script, lowers its own code (D-154).
-    let unit = match importable {
-        Modules::Package(_) => crate::lowering::Unit::Package,
-        // The command line's files are never lowered (I-052); were they, a
-        // program of several would be an internal failure, not a partial
-        // tree.
-        Modules::Script | Modules::Test(_) | Modules::Files => crate::lowering::Unit::Script,
-    };
+) -> Result<Checked, CompileError> {
     let resolution = Resolution::new(importable, scope);
+    // A package's modules lower together, a script, or a package's test
+    // script, alone. The command line's files are never lowered (I-052);
+    // were they, a program of several would be an internal failure, not a
+    // partial tree.
+    let unit = match (resolution.table(), root_module) {
+        (Some(table), Some(root)) => crate::lowering::Unit::Package { table, root },
+        _ => crate::lowering::Unit::Script,
+    };
     let options = program_options(modules, Library::Declarations(scope), &resolution)?;
     let checked = boundary::check_program_with_checker(
         options,
@@ -176,7 +171,7 @@ pub fn check(
             }
             // A program TypeScript checked nothing of has no tree (D-235).
             if syntax_errors {
-                return Ok(Ok((TypedAst::with_package(package_name), projected)));
+                return Ok(Ok((TypedAst::with_package(package_name), None, projected)));
             }
             // Errors or not, the program is lowered (INT-026): what an
             // error covers adds no error of the lowering's. A lowering
@@ -187,13 +182,12 @@ pub fn check(
                     &files,
                     scope,
                     package_name,
-                    internal_modules,
                     unit,
                     (&projected, &codes),
                 ) {
-                    Ok((typed_ast, lowered)) => {
+                    Ok((typed_ast, declaration, lowered)) => {
                         projected.extend(lowered);
-                        Ok((typed_ast, projected))
+                        Ok((typed_ast, declaration, projected))
                     }
                     Err(crate::lowering::LoweringFailure {
                         failure,
@@ -209,6 +203,10 @@ pub fn check(
     .map_err(|failure| located(failure, modules))?;
     checked.map_err(CompileError::from)?
 }
+
+/// What [`check`] gives: the typed AST, of a package its declaration, and
+/// the diagnostics.
+pub type Checked = (TypedAst, Option<PackageDeclaration>, Vec<Diagnostic>);
 
 /// The checks of a checked program beside TypeScript's (without a
 /// syntactic diagnostic): the STC0027 errors, the import checks

@@ -1,0 +1,4 @@
+# A module's `let` read through an import is the one binding: a write in
+# its module is seen by every importer, the root's re-export included.
+@test/count   lib   -
+main          app   @test/count   root

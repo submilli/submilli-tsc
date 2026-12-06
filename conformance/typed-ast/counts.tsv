@@ -4,7 +4,7 @@
 compared			1291
 compared-with-errors			1970
 limit			10
-multi-file		INT-007	2159
+multi-file		INT-129	2159
 not-a-script	.cts		5
 not-a-script	.d.ts		57
 not-a-script	.js		603
@@ -62,13 +62,13 @@ refused-construct	an `AsyncKeyword`	PRF-001	60
 refused-construct	an `AwaitExpression`	PRF-001	11
 refused-construct	an `AwaitKeyword`	PRF-001	9
 refused-construct	an `EnumDeclaration`	PRF-001	3
-refused-construct	an `ExportKeyword`	INT-007	3
+refused-construct	an `ExportKeyword`	INT-129	3
 refused-construct	an `Identifier`	PRF-001	5
-refused-construct	an `ImportDeclaration`	INT-007	1
+refused-construct	an `ImportDeclaration`	INT-129	1
 refused-construct	an `ImportEqualsDeclaration`	PRF-001	58
 refused-construct	an `ImportKeyword`	PRF-001	11
 refused-construct	an `InterfaceDeclaration`	INT-098	1
-refused-construct	an import of a relative module	INT-007	15
+refused-construct	an import of a relative module	INT-129	15
 refused-construct	an index signature of the class `…`	PRF-008	97
 refused-construct	an instantiation expression of a value of type `…`	INT-101	1
 refused-construct	an interface merged with the class `…`	PRF-008	32

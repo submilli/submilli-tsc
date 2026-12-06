@@ -1,0 +1,8 @@
+# A namespace import of a package's own module (`import * as m from
+# "./m"`): its values read, its functions called and read as values, its
+# class constructed, extended, tested by `instanceof` and its static read
+# and written (through the namespace and a named import),
+# its enum's member and its interface named, and a name it re-exports
+# called.
+@test/ns   lib   -
+main       app   @test/ns   root

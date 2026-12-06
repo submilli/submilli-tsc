@@ -217,7 +217,7 @@ impl<'l> Lowerer<'l, '_> {
             .any(|script_type| {
                 super::outer_bindings::needs_outer_guard(ast, script_type.declaration)
             })
-            .then(|| super::outer_bindings::names_used_when_called(ast, self.root));
+            .then(|| super::outer_bindings::names_used_when_called(ast, self.modules.roots()));
         for script_type in script.classes() {
             let Some(entry) = script_type.built() else {
                 script_type.note_static_copies(BTreeMap::new());

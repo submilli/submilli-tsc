@@ -40,7 +40,6 @@ pub struct SyntaxTree {
     file: FileId,
     source: String,
     imports: Vec<String>,
-    has_statements: bool,
 }
 
 impl SyntaxTree {
@@ -61,17 +60,11 @@ impl SyntaxTree {
         .unwrap_or_else(|failure| Err(failure.into()))
     }
 
-    pub(crate) fn new(
-        file: FileId,
-        source: &str,
-        imports: Vec<String>,
-        has_statements: bool,
-    ) -> Self {
+    pub(crate) fn new(file: FileId, source: &str, imports: Vec<String>) -> Self {
         Self {
             file,
             source: source.to_string(),
             imports,
-            has_statements,
         }
     }
 
@@ -89,13 +82,6 @@ impl SyntaxTree {
     /// pin's collected module references, `front_end::parse`).
     pub(crate) fn imports(&self) -> &[String] {
         &self.imports
-    }
-
-    /// Whether the source has a statement at its top level: a package's
-    /// modules of none are the only ones whose lowering refuses nothing
-    /// before INT-007 (`lowering::lower_package`).
-    pub(crate) fn has_statements(&self) -> bool {
-        self.has_statements
     }
 
     /// Checks that the tree was parsed from `source` as `file`, as upstream's
