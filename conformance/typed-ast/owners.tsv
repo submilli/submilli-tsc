@@ -1,11 +1,10 @@
 # The owner of each construct the lowering refuses (INT-028): the construct's class, the row of
 # docs/plan.md that lowers it or the profile row's owner that rejects it, and what it is.
 `…`	PRF-001	row `dynamic-import`: `import.meta`
-`…` of the class `…` of the global scope	INT-071	`instanceof` of a class of the global scope, the run-time test of a value's interface
 `…` of the value `…` that is no class	PRF-008	row `class-forms`: `instanceof` of no class
 `…` outside a class	PRF-008	row `this-outside-class`
 a `ClassDeclaration`	PRF-001	Cargo feature `nested-classes`: a class that is a statement's body
-a `ConstructSignature`	INT-071	row `construct-signatures`
+a `ConstructSignature`	PRF-001	Cargo feature `class-values` (row `construct-signatures`, O-64)
 a `Constructor`	PRF-001	Cargo feature `overloads`: a constructor of no body
 a `DebuggerStatement`	INT-098	`debugger`
 a `DeclareKeyword`	INT-098	a `declare` the lowering does not take, such as a function's of a body (the pin's TS1183)
@@ -29,7 +28,7 @@ a `YieldExpression`	PRF-001	Cargo feature `generators`
 a `…` of a value in the constructor of the class `…`	PRF-008	row `class-forms`: a constructor's `return` of a value
 a `…` of a value of type `…`	PRF-001	Cargo feature `class-values`: a `new` of a class value
 a `…` parameter	PRF-008	row `this-outside-class`: a `this` parameter
-a call of `…`, a member some values of a union hold by name as a generic method	INT-071	a member of a union held as a generic method
+a call of `…`, a member some values of a union hold by name as a generic method	INT-047	a member of a union held as a generic method (row `generic-value-conversions`, O-141, I-453)
 a call of a callee that is not a name	PRF-001	row `tagged-templates`: a tag that is not a name
 a call of a value of type `…`	INT-098	a call of a value the lowering does not express
 a call that packs its arguments into `…`	INT-126	variadic tuples' call forms
@@ -63,7 +62,6 @@ an update through `…`	INT-098	an update through a form the lowering does not e
 the `…` object	PRF-001	row `arguments`
 the `…` of `…`	PRF-001	row `delete`
 the auto-accessor `…` of the class `…`	PRF-008	row `class-forms`
-the base `…` of the class `…`, a class of the global scope whose objects the runtime makes	PRF-008	row `class-forms`
 the base `…` of the class `…`, which names no class	PRF-008	row `class-forms`: a base that is no class declaration
 the base `…` of the class `…`, which the global scope declares as no class	PRF-008	row `class-forms`
 the class `…` declared below the top level	PRF-001	Cargo feature `nested-classes` (O-68)
@@ -76,7 +74,6 @@ the enum `…` as a value	PRF-001	row `enum-forms`
 the enum `…` declared as the body of a statement	PRF-001	row `enum-forms`
 the enum `…` of number and string members	PRF-001	row `enum-forms`
 the enum member `…` computed at run time	PRF-001	row `enum-forms`
-the field `…` of the class `…` over the abstract accessor `…` of `…`	INT-098	a field over an abstract accessor
 the index signatures of the interface `…`	INT-098	several index signatures of an interface
 the member `…` of a base read through `…`	INT-098	a base's member read through `super`
 the member `…` of a union of types	INT-098	a member read of a union the lowering does not express
@@ -94,7 +91,7 @@ the overloads of `…` of the interface `…`	PRF-001	Cargo feature `overloads`
 the overloads of `…` that the interface `…` inherits	PRF-001	Cargo feature `overloads`
 the overloads of the call signature of the interface `…`	PRF-001	Cargo feature `overloads`
 the overloads of the constructor of the class `…`	PRF-001	Cargo feature `overloads`
-the private name `…` of the class `…`	INT-071	private names wait for the run-time test of a value's interface
+the private name `…` of the class `…`	INT-130	private names (CD-028)
 the read of `…` in a pattern, of a value of the type `…`	INT-098	a pattern's read of a value the lowering does not express
 the reference to `…`	INT-098	a read of a name the lowering refuses with its declaration
 the spread of a value of type `…`	PRF-009	rows of spreads (`spread-built-in`, `generic-spread`)

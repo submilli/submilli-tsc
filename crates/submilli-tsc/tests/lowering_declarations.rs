@@ -2537,7 +2537,7 @@ fn the_types_a_closure_declares_are_found_where_the_lowering_walks() {
         names[0].contains('A') && names[1].contains('B') && names[2].contains('C'),
         "{names:?}"
     );
-    // Not in a class that is refused (a `#private` name, INT-071), refused
+    // Not in a class that is refused (a `#private` name, INT-130), refused
     // with what it declares: the top level's types of the same names are
     // the tree's.
     let (typed_ast, _) = typecheck_to_typed_ast(

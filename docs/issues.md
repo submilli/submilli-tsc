@@ -2478,7 +2478,7 @@ INT-030.
   name tested and the member or the element read, on every route by index
   (parity 292); a key of a method lowers where the read is only tested since INT-052 (D-353), and is refused where its value is kept, owner EXT-001 (I-266, D-358); a write by such a
   key is I-181's (INT-034, D-273), a key of no literals beside an index signature
-  I-185's (INT-071, CD-027).
+  I-185's (INT-131, D-729; was INT-071, CD-027).
 
 ## I-168 — An element of a union whose objects read elements in two ways (done)
 
@@ -2685,7 +2685,7 @@ INT-030.
   `union-built-in-field`'s class at the pin); and `${string}` beside such a
   part names its methods too, read as the signature's `number`, a type the
   value does not have.
-- Owner: INT-071 (CD-027, D-443; was INT-065, D-412, and INT-024) (the members of a built-in's instance and the run-time
+- Owner: INT-131 (D-729; was INT-071, CD-027, D-443, INT-065, D-412, and INT-024) (the members of a built-in's instance and the run-time
   test of a value's interface), with a `Proposed` row for the method's
   type if its lowering reads one.
 
@@ -2708,7 +2708,7 @@ INT-030.
   lowers since INT-042's review round 3: the objects read the function the
   field holds two ways (through the constraint's view, and by name), which
   a call merges to by name, as a read does.
-- Owner: INT-071 (CD-027, D-443; was INT-065, D-412, and INT-024) (the run-time test of a value's interface, by which a
+- Owner: INT-131 (D-729; was INT-071, CD-027, D-443, INT-065, D-412, and INT-024) (the run-time test of a value's interface, by which a
   group's values are told apart and each viewed as its own), or a view of
   such a group the validator admits.
 
@@ -3139,7 +3139,7 @@ INT-030.
   by a literal that names such a property has no route. No program of it
   runs at the pin: the back end fails on every such interface (SUB-2390,
   I-204).
-- Owner: INT-071 (CD-027, D-443; was INT-065, D-412, and INT-024) (the elements an interface's values read in two ways,
+- Owner: INT-131 (D-729; was INT-071, CD-027, D-443, INT-065, D-412, and INT-024) (the elements an interface's values read in two ways,
   with I-168); its plan row names it.
 
 ## I-209 — TypeScript's `FlatArray<A, -1>` is the array, not its element
@@ -4234,7 +4234,7 @@ INT-030.
   for functions.
 - Ours: the call form as above (the base's too); the value read of such a
   member (`const l = c.log`) is refused, "the method `c.log` of a value
-  of the interface `Console` read as a value" (D-353, owner INT-071, CD-027; was INT-065 and INT-024, D-412, D-443).
+  of the interface `Console` read as a value" (D-353, owner INT-131, D-729; was INT-071, CD-027, INT-065 and INT-024, D-412, D-443).
 - Upstream issue: SUB-2450 (filed 2026-11-23, the Submilli team's `interpreter` project).
   Records: row `static-interface-object` (§12). The parity script waits
   for the issue's id (D-219): `tests/lowering/<n>_static_interface_object.ts`
@@ -5303,6 +5303,10 @@ INT-030.
   over-refusal (no unsound tree). The same run's other refusal, a `T`
   passed to a callee of `StringConstructor | ((v: unknown) => string)`,
   is I-257's.
+- The same with `||` (INT-071's long fuzz, seed `0x71`, 2026-12-06; no
+  construct of that issue): `function f<T>(a: T, b: Object, c: String):
+  string { const h = { a: a, b: b, c: c }; return (a || h.c) ? "y" : "";
+  }`.
 - Owner: INT-047 (the lift of row `generic-value-conversions`).
 
 ## I-305 — Upstream note: a checked cast to a bigint literal type always throws
@@ -5590,7 +5594,7 @@ INT-030.
 - Proposed fix (a runtime change): let `in` and `JSON.stringify` see a
   `private` field as an own property, as the key enumeration does;
   `Visibility` stays the compiler's check (a `#private` name, which
-  JavaScript does hide, is CD-028's, INT-071).
+  JavaScript does hide, is CD-028's, INT-130, D-729).
 - Upstream issue: SUB-2484 (filed 2026-11-25, the Submilli team's `interpreter` project). Records: row `private-field-visibility`
   (§12); the parity script waits for the issue's id (D-219).
 - Fixed upstream at `465e9495` (INT-091's re-pin, D-689): SUB-2484
@@ -5828,7 +5832,7 @@ INT-030.
   uncatchable `cast failure` trap where JavaScript returns 2 (the object
   passes the shape's test and is then held as a `Shape`). A class of
   methods there is refused (row `cast-targets`).
-- Owner: INT-071 (the run-time test of a value's interface, CD-027, I-067; was INT-065, D-443).
+- Owner: INT-131 (D-729; the run-time test of a value's interface, CD-027, I-067; was INT-071, INT-065, D-443).
 
 ## I-334 — A value of another type under a suppression directive gives a module that does not load, or a trap
 
@@ -5848,6 +5852,12 @@ INT-030.
   stored, and traps ("cast failure") where a store is checked.
 - Owner: PRF-002 (row `suppression-directives`, which decides what a
   hidden error's program is).
+- Also (INT-071's rust review, round 1, 2026-12-06; the base `74b150793`
+  fails the same): a value of `unknown` at a `number` place, `function
+  main(): number { const u: unknown = 1; // @ts-ignore\n const x: number =
+  u; return x; }` (and `const u: unknown = Map`, the contract's
+  `ClassValue`): the back end's `Internal { stage: Codegen, "dynamic
+  number conversion collected" }`, where JavaScript returns the value.
 
 ## I-336 — The pin names a class member `[-0]` or `[+1]` otherwise than JavaScript keys it
 
@@ -6634,7 +6644,7 @@ INT-030.
   admit: …"); a value of the field's type reads as it is (parity
   `845_field_narrowing_chains.ts`, check 9 and 10;
   `lowering_static_copies.rs`). Over an accessor of no getter, a method that
-  reads `this` or a generic value the field keeps its global, as before; of a type no cast tests (a function type, an interface of methods) too, left to I-581 (owner INT-071).
+  reads `this` or a generic value the field keeps its global, as before; of a type no cast tests (a function type, an interface of methods) too, left to I-581 (owner INT-131, D-729).
 
 
 ## I-423 — A static field written before its initializer throws at the back end's guard
@@ -6812,7 +6822,7 @@ INT-030.
   name as a generic method", whose note names row
   `generic-value-conversions` (O-141: a call of a union-typed value with a
   generic member) and INT-047: no run-time test tells the interfaces'
-  objects apart (INT-071), and a call through the member's read by name
+  objects apart (INT-131, D-729), and a call through the member's read by name
   passes no type arguments.
 - Owner: INT-047 (the row's lifting, D-530; INT-089 before).
 
@@ -6986,7 +6996,7 @@ INT-030.
   Row `object-slot-getter` (runtime); parity
   `784_object_members_of_a_getter.ts`, in the ledger.
 
-## I-469 — A built-in's member of a union of built-ins by a key of a type parameter of one name is refused
+## I-469 — A built-in's member of a union of built-ins by a key of a type parameter of one name is refused (done)
 
 - Program (found by INT-089's behavior review, round 1): `t[k]` of a `t:
   Map<string, number> | Set<string>` by a `K extends "size"`.
@@ -6995,7 +7005,12 @@ INT-030.
   the name through two interfaces, which no run-time test tells apart (a
   value's interface, INT-071); by name (`t.size`) it is refused the same
   way.
-- Owner: INT-071 (a member the objects of a union reach in two ways).
+- Done (INT-123, D-444; confirmed by INT-071, 2026-12-06): `Map` and
+  `Set` are classes since the re-pin to `4df3e80e`, so the read is
+  dispatched by the value's class and the program runs with JavaScript's
+  result (`size(m, "size") * 10 + size(s, "size")` of a map of one entry
+  and a set of two gives `12`); by name the same (parity
+  `868_built_in_classes_read_as_classes.ts`).
 
 ## I-470 — Forms beside INT-089's refused with no owner of their own
 
@@ -7045,7 +7060,7 @@ said:
   ledger); beside a built-in's value, every member of `Object`'s type,
   `Object`'s method, which the back end runs as each value's own (`1,2`,
   `Error: m`, `[object Map]`; a built-in's beside a member of other
-  parameters stays INT-071's, D-248); a write, a compound assignment, an
+  parameters stays INT-131's, D-248, D-729); a write, a compound assignment, an
   update and a logical assignment by a type parameter's key of one name is
   the write of its one member (`keyed`' `key_write_chain`, the held read at
   the access's constraint read as it is); and a const assertion is a
@@ -9930,7 +9945,7 @@ said:
   the type names a type parameter, `NonNull` where only presence is
   removed, else no check: a value of another object shape reads
   unchecked).
-- Owner: INT-071 (the run-time test of a value's interface): write the
+- Owner: INT-131 (D-729, was INT-071; the run-time test of a value's interface): write the
   members' test as upstream does, once the interface test's carriers are
   the fork's, and the validator's `Interface` clause with it.
 
@@ -10027,7 +10042,7 @@ said:
   `object | number` no check either): no test tells a non-primitive apart
   (upstream's `field_runtime_type_is_testable` the same; INT-121's
   behavior review, round 2).
-- Owner: INT-071 (the run-time tests of a value's type): a test of a
+- Owner: INT-131 (D-729, was INT-071; the run-time tests of a value's type): a test of a
   template-literal type (its pattern), of a bigint literal (its value) and
   of the non-primitive type (`typeof` of an object or a function),
   by the instance form's criterion (upstream's `field_runtime_type_is_testable`,
@@ -10038,7 +10053,7 @@ said:
   checked cast fails at the back end (I-305, parity 852). A brand is a part no run-time test tells (a type-only
   refinement): its check needs the operator's word on O-163 there (a
   refusal of such a redeclaration is a new rejection, rule 4), recorded
-  for the operator with the INT-071 work.
+  for the operator with the INT-131 work (D-729).
 
 ## I-579 — Upstream note: an object spread of an instance copies a narrowed field without its check
 
@@ -10097,7 +10112,7 @@ said:
   type or an interface of methods is none, so the field keeps its global
   and the early read throws `ReferenceError: Cannot access 'D' before
   initialization` (as at the base).
-- Owner: INT-071 (the run-time tests of a value's type): once a function
+- Owner: INT-131 (D-729, was INT-071; the run-time tests of a value's type): once a function
   or an interface value is tested, `reads_as_field` takes these fields
   and the getter checks them.
 
@@ -10164,7 +10179,7 @@ said:
   index). The union of two variadic tuples (`[number, ...U] | [string,
   ...V]`) and an intersection of one with an object lower since INT-091's
   fix (both generic through their tuples alone, read by index).
-- Owner: INT-071 (the family of I-187: a view of such a union's type
+- Owner: INT-131 (D-729, was INT-071; the family of I-187: a view of such a union's type
   parameter as its bound, which reads by index, the validator admits, or
   the run-time test of a value's interface that tells the members apart);
   until then the read should be refused, not fail.
@@ -10333,7 +10348,7 @@ said:
   now (SUB-2261), and the `Temporal` objects are classes since SUB-2581:
   SUB-2635 asks whether this is O-125's case, linked to SUB-2261.
 
-## I-593 — `x instanceof Object` is TS2359
+## I-593 — Upstream note: `x instanceof Object` is TS2359 under the prelude
 
 - Program (found by INT-123's behavior review, round 1, 2026-12-05; the
   base at `8d43902f` has it): `function f(x: unknown): boolean { return
@@ -10344,10 +10359,25 @@ said:
   expression must be either of type 'any', a class, or a type that is
   assignable to the 'Function' interface type": the prelude's
   `ObjectConstructor` declares no construct signature.
-- Owner: INT-071 (`instanceof` of the objects of the global scope): the
-  test of `Object` is the test that the value is an object, which the
-  contract needs a form of (a `Proposed` row there) or the prelude a
-  construct signature of `Object` for (an upstream change).
+- Lowered by INT-071 (D-731, 2026-12-06): the test is the value's
+  `typeof` test, the value held once (`typeof v === "object" ? v !== null
+  : typeof v === "function"`), which no contract form is needed for; the
+  program has the checker's TS2359 alone and runs with JavaScript's
+  results under a `// @ts-ignore` (parity `890_instanceof_object.ts`;
+  test `instanceof_object_is_the_values_typeof_test_and_its_error_the_checkers_alone`
+  of `crates/submilli-tsc/tests/lowering_host_classes.rs`). A left
+  operand of a primitive type (TS2358 as well) stays refused, as every
+  `instanceof` of one. Under the prelude the test narrows nothing
+  (`const o: object = x` in the branch of an `x: unknown` is TS2322),
+  where TypeScript's library narrows the value to `Object`; the branch
+  reads the value at its declared type.
+- Proposed fix (upstream): the prelude's `ObjectConstructor` declares
+  TypeScript's construct signature (`new (value?: any): Object`) or the
+  class form the other built-ins have, so the test checks.
+- Linear: SUB-2647 (filed 2026-12-06, the Submilli team's `interpreter`
+  project). Row `object-constructor-signature` (§11).
+- Owner: the re-pin that brings the signature (INT-098 checks the test
+  then lowers with no error).
 
 ## I-594 — A static field of a caller's package class read fails internally
 
@@ -10646,7 +10676,7 @@ said:
   an inherited member through the unreached `this` of a union guard, or
   its planned refusal.
 
-## I-606 — A class that redeclares a base's field as optional publishes no tree beside TS2415
+## I-606 — A class that redeclares a base's field as optional publishes no tree beside TS2415 (done)
 
 - Program (upstream's engine fixture
   `classes/field_redeclared_without_initializer_cross_package/lib/lib.ts`,
@@ -10666,6 +10696,20 @@ said:
   fix removes the line.
 - Owner: INT-098 (the audit of the full lowering): a program with errors
   keeps its tree, or the missing tree's cause is recorded.
+- Done (INT-071, its rust review, round 2, 2026-12-06): the cause was the
+  test of an optional field's check, whose type is the field's read type
+  with `undefined` (`number | undefined` of `x?: number`), a union no
+  declaration or expression of the tree need hold, so its shape was not
+  in the tree's `shapes` unless something else used the type. The same
+  failed in programs TypeScript accepts where the class is not used
+  (`class A { x?: number | string; } class D extends A { x?: number = 1;
+  }`; `abstract class A { abstract x?: number | string; } class D extends
+  A { x?: number; }`), and, with D-736, for an optional field over an
+  abstract accessor. `classes`' class lowering collects the shapes of a
+  check's test and minimal target where it puts the check on the field
+  (test `an_optional_field_s_check_brings_its_shapes` of
+  `crates/submilli-tsc/tests/lowering_field_checks.rs`); the fixture's
+  line of `upstream-outcomes.tsv` states TypeScript's two errors.
 
 ## I-607 — A literal under `as const` is typed without `readonly`
 
@@ -10914,3 +10958,414 @@ said:
   upstream's.
 - Owner: INT-128 (the package forms left of INT-007), when a package case
   of one of these forms is added.
+
+## I-623 — Upstream note: `JSON.stringify` of a subclass of a host class leaves out its fields
+
+- Program (INT-071, 2026-12-06): `class Counter extends Map<string,
+  number> { bumps = 2; } function main(): number { const c = new
+  Counter(); c.set("a", 1); console.log(JSON.stringify(c)); return 1; }`;
+  the same of a subclass of `Set` and of `RegExp`.
+- TypeScript: accepted. JavaScript: `{"bumps":2}` (the instance's own
+  enumerable fields; a map's entries are no properties).
+- Ours: the contract's class with the prelude's `Map` as its base, the
+  field a `TypedClassField`, the call the `JSON.stringify` intrinsic.
+- Upstream (at `4df3e80e`): `{"a":1}`, the base's JSON (row
+  `json-stringify-collections`) with the subclass's fields left out
+  (`{}` of a `RegExp` subclass), though `Object.keys`, `in` and a spread
+  hold them.
+- Proposed fix (a runtime change): the serializer writes a subclass
+  instance's own fields, as it does for a script's base class.
+- Linear: SUB-2599 (upstream's own issue, which names the case). Row
+  `host-subclass-json` (§12); parity
+  `893_json_of_a_host_class_subclass.ts`, in the ledger.
+
+## I-624 — Upstream note: the prelude's `Map#set` and `Set#add` return the base class, not `this`
+
+- Program (INT-071, 2026-12-06): `class Counter extends Map<string,
+  number> { bump(): number { return this.size; } } function main():
+  number { return new Counter().set("a", 1).bump(); }`; and an override
+  written as TypeScript's library has it, `set(k: string, v: number):
+  this { return super.set(k, v); }`.
+- TypeScript (with its `lib.es2015.collection.d.ts`): accepted, `set`
+  and `add` return `this`. JavaScript: `1`.
+- Ours (`submilli` mode): the pin's TS2339 ("Property 'bump' does not
+  exist on type 'Map<string, number>'") and, for the override, TS2322:
+  the prelude declares `set(key: K, value: V): Map<K, V>` and
+  `add(value: T): Set<T>`. The checker's error alone; the lowering adds
+  none (test `a_chained_call_on_a_subclass_of_map_is_the_checkers_error_alone`
+  of `crates/submilli-tsc/tests/lowering_host_classes.rs`).
+- Proposed fix (upstream): the prelude's `Map#set`, `Set#add` (and
+  `WeakMap`'s and `WeakSet`'s where they exist) return `this`.
+- Linear: SUB-2648 (filed 2026-12-06, the Submilli team's `interpreter`
+  project). Row `map-set-this-result` (§11).
+- Owner: the re-pin that brings the signatures (INT-098 checks the test
+  then lowers with no error).
+
+## I-625 — Upstream note: a subclass's field over a host class's method is skipped through the base's type
+
+- Program (INT-071, 2026-12-06): `class C extends Map<string, number> {
+  has = (k: string): boolean => k === "x"; } function main(): number {
+  const c = new C(); const m: Map<string, number> = c; return (c.has("x")
+  ? 1 : 0) + (m.has("x") ? 1 : 0); }`.
+- TypeScript: accepted. JavaScript: `2` (the instance's own property
+  shadows the prototype's method for every call by the name).
+- Ours: the field flagged `over_prototype` (CD-023) in a class whose
+  base is the prelude's `Map`; `c.has("x")` the field's call, `m.has("x")`
+  a `MethodCall` of `Map`'s `has`: the forms that run as JavaScript where
+  the base is a script's class.
+- Upstream (at `4df3e80e`): `1`: the call through the base's type runs
+  the built-in's method and never reads the own property.
+- Proposed fix (a runtime change): a host class's method call on an
+  instance of a script's subclass reads the instance's own property
+  first, as the script classes' dispatch does (CD-023).
+- The same of a field or a parameter property over an abstract accessor
+  that redeclares a host class's accessor (INT-071's guard audit,
+  2026-12-06; TypeScript takes the field over the abstract accessor,
+  CD-030): `abstract class Named extends Map<string, number> { abstract
+  get size(): number; } class F extends Named { size = 7; }`, `f.size`
+  of an `F` holding one entry: JavaScript `7`; the back end `1`, the
+  host's accessor, through the subclass's own type too, though
+  `Object.keys(f)` is `size`. With a script's base class in `Map`'s place
+  the same tree gives `7`.
+- Linear: SUB-2649 (filed 2026-12-06, the Submilli team's `interpreter`
+  project). Row `host-method-own-property` (§12); parity
+  `892_field_over_a_host_class_method.ts` and
+  `894_field_over_a_host_class_accessor.ts`, in the ledger.
+
+## I-626 — `super.toString()` in a subclass of a host class is refused
+
+- Program (INT-071, 2026-12-06): `class R extends RegExp { toString():
+  string { return "R:" + super.toString(); } }`; the same in a subclass
+  of `Map` (`"[object Map]"` in JavaScript).
+- TypeScript: accepted. JavaScript: `R:/a/` of `new R("a")`.
+- Ours: STC0025 "the call of `super.toString`, a method no class of the
+  chain declares", the planned refusal every chain had that is not the
+  script's alone or an `Error`'s: the contract calls the prototype's
+  `toString` of an `Error` and of `Object` alone (CD-021 (c)), and
+  `Object`'s form is `"[object Object]"`, not a host class's (D-732).
+  The members the prelude's class declares go through `super` as a
+  script base's do.
+- Owner: EXT-001 (a contract form of a host base's prototype
+  `toString`, with CD-021 (c)); tests
+  `what_a_subclass_of_a_host_made_class_leaves_is_refused_with_its_owner`
+  of `crates/submilli-tsc/tests/lowering_host_classes.rs`.
+
+## I-627 — A class value in the operators that fail for a function value
+
+- Programs (INT-071's guard audit, 2026-12-06; D-195): a class of the
+  global scope read as a value (`const m: unknown = Map`, the contract's
+  `ClassValue`, D-730) is one more value that reaches defects of the back
+  end already recorded for a value that may hold an object or a function:
+  `m + ""` and a `+=` of it (JavaScript `"function Map() { [native code]
+  }"`; the module does not load, row `plus-object-operand`, SUB-2376),
+  `Map < Set` under a suppression directive (the module does not load,
+  row `mixed-comparisons`, SUB-2374), `"prototype" in Map` under one
+  (JavaScript `true`; `TypeError: property receiver must be an object`,
+  row `in-function-value`, SUB-2435), `throw Map` (JavaScript's catch
+  holds the class; a `cast failure` trap, as of a thrown closure, I-286),
+  and a cast to a type of a member the constructor has (`interface
+  HasProto { prototype: unknown }`, `Map as unknown as HasProto`:
+  JavaScript holds the class, `typeof h.prototype` `"object"`; O-40's
+  checked cast throws `TypeError: type mismatch: expected HasProto, got
+  function`, a function value having no property to the back end, as
+  `in`'s, SUB-2435; found by INT-071's review, round 1, D-737).
+- Ours: the contract's forms (`Binary`, `Throw`) over the `ClassValue`.
+- Owner: the upstream issues named (no new one: the defects are the
+  operators', not the class value's); the rows hold them.
+
+## I-628 — The statics a subclass inherits from a host class rendered beside a value are refused
+
+- Programs (INT-071's behavior review, round 1, 2026-12-06): `class Day
+  extends Temporal.PlainDate {} function main(): number { return
+  Day.from("2020-01-02").year; }`; `class R extends RegExp {} function
+  main(): string { return R.escape("a.b"); }`; `this.from(s)` and
+  `super.from(s)` in a static method of `Day`.
+- TypeScript: accepted (the base constructor's statics are the
+  subclass's). JavaScript: `2020`, and `RegExp.escape`'s text.
+- Ours: STC0025 "the class `Day` read as a value" (the receiver of a
+  member no class of the chain declares as a static: the prelude renders
+  the class as an interface beside a value of its name, D-703, whose
+  statics are that value's members), and for `super.from(s)` "the call
+  of `super.from`, a method no class of the chain declares". A subclass
+  of a class the prelude declares on its own inherits its statics
+  (`C.groupBy` of a `C extends Map<string, number>` runs).
+- Upstream: SUB-2602 ("A subclass of a Temporal class has no statics"),
+  the back end's own gap for the same form.
+- Owner: INT-132 (D-738): the static of the base's value, called as the
+  base's (`Temporal.PlainDate.from`), which no `this` of the subclass
+  changes for the prelude's statics; with its run tests, or its ledger
+  entry under SUB-2602.
+
+## I-629 — Upstream note: `lastIndex` of a `RegExp` is an accessor pair in the prelude
+
+- Program (INT-071's reviews, round 1, 2026-12-06; D-195): `class R
+  extends RegExp { viaSuper(): unknown { return super.lastIndex; } }`,
+  `const r = new R("a", "g"); r.test("aa");`, then `r.viaSuper()`; and
+  `class G extends RegExp { get lastIndex(): number { return 42; } set
+  lastIndex(n: number) {} }`, `g.test("aa"); g.lastIndex`.
+- TypeScript: accepted. JavaScript: `undefined` (`lastIndex` is the
+  instance's own data property, and `RegExp.prototype` has none) and `1`
+  (the own property hides the subclass's getter).
+- The back end at `4df3e80e`: `1` and `42`. The prelude declares
+  `lastIndex` as a getter and a setter of the class, so `super.lastIndex`
+  is its getter's call (the tree's `SuperGet` of `submilli:prelude#RegExp`,
+  which is what the declaration says) and a subclass's accessor replaces
+  the property.
+- Proposed fix (upstream): `lastIndex` as the instance's own data field.
+- Linear: SUB-2650 (filed 2026-12-06, the Submilli team's `interpreter`
+  project). Row `regexp-last-index-accessor` (§12); parity
+  `896_last_index_of_a_regexp_subclass.ts` with its ledger entry.
+
+## I-630 — Upstream note: a `RegExp` subclass's `exec` is not called by `test` or `replace`
+
+- Program (INT-071's behavior review, round 1, 2026-12-06; D-195):
+  `class Never extends RegExp { exec(s: string): RegExpExecArray | null {
+  return null; } }`, `const e = new Never("a")`, then `e.test("a")` and
+  `"a".replace(e, "b")`.
+- TypeScript: accepted. JavaScript: `false` and `"a"` (`test` and the
+  string methods call the instance's `exec`, `RegExpExec`).
+- The back end at `4df3e80e`: `true` and `"b"` (the built-in matcher).
+  The `Map` and `Set` constructors do call an overridden `set` and `add`.
+- Proposed fix (upstream): `test` and the string methods call a script
+  subclass's `exec`.
+- Linear: SUB-2651 (filed 2026-12-06). Row `regexp-exec-override` (§12);
+  parity `897_exec_of_a_regexp_subclass.ts` with its ledger entry.
+
+## I-631 — Upstream note: JavaScript's objects of a null prototype are plain objects
+
+- Program (INT-071's behavior review, round 1, 2026-12-06; D-195): under
+  a `// @ts-ignore` each (I-593), `"abc".match(/(?<n>b)/)!.groups
+  instanceof Object` and `Object.groupBy([1, 2, 3], (x: number): string
+  => (x % 2 ? "o" : "e")) instanceof Object`; `String(groups)`.
+- JavaScript: `false`, `false`, a `TypeError` (the objects have no
+  prototype).
+- The back end at `4df3e80e`: `true`, `true`, `"[object Object]"`: the
+  runtime makes both plain objects. The lowering's test of `instanceof
+  Object` is the value's `typeof` test (D-731), right for every other
+  value.
+- Proposed fix (upstream): a mark of an object of no prototype that a
+  test reads, or a recorded difference of the runtime.
+- Linear: SUB-2652 (filed 2026-12-06). Row `null-prototype-objects`
+  (§12); parity `898_instanceof_object_of_a_null_prototype_object.ts`
+  with its ledger entry.
+
+## I-632 — Upstream note: `class C extends Map {}` is TS2314 under the prelude
+
+- Program (INT-071's behavior review, round 1, 2026-12-06; the base
+  `74b150793` reports the same): `class C extends Map {} class D extends
+  Set {}`.
+- TypeScript (with its library): accepted, the base given by
+  `MapConstructor`'s `new (): Map<any, any>` (the pin's case
+  `tests/cases/compiler/extendingCollectionsWithCheckJs.ts`).
+- Ours (`submilli` mode): the pin's TS2314 ("Generic type 'Map<K, V>'
+  requires 2 type argument(s)."): the prelude declares `declare class
+  Map<K, V>` and `Set<T>` with no defaults. The checker's error alone
+  (test `a_subclass_of_map_with_no_type_arguments_is_the_checkers_error_alone`
+  of `crates/submilli-tsc/tests/lowering_host_classes.rs`).
+- Proposed fix (upstream): defaults of the type parameters, or another
+  declaration of what the bare name constructs.
+- Linear: SUB-2653 (filed 2026-12-06). Row
+  `map-set-type-argument-defaults` (§11).
+- Owner: the re-pin that brings the declaration (INT-098 checks the test
+  then).
+
+## I-633 — The generic-conversions walk spends its budget on a dense cycle of types (the `Temporal` types)
+
+- Programs (INT-071's behavior review, round 1, 2026-12-06): `class Sub
+  extends Temporal.PlainDate {} function main(): number { const p:
+  Temporal.PlainDate = new Sub(2020, 1, 2); return p.year; }` (an
+  argument, a result and an array element the same; `Instant`,
+  `Duration` and the other `Temporal` types too); and, with no class of
+  INT-071's (the walk's code is the base's, unchanged by the issue),
+  `interface HasYear { year: number; add(d: string): Temporal.PlainDate;
+  } function f(h: HasYear): number { return h.add("P1Y").year; }` called
+  with a `Temporal.PlainDate`, and `interface Mine extends
+  Temporal.PlainDate { tag?: string }` passed to a `Temporal.PlainDate`
+  parameter.
+- TypeScript: accepted. JavaScript: `2020`, `2021`, the year.
+- Ours: STC0025 "a value of the type `Sub` used as `PlainDate`" (and
+  "`PlainDate` used as `HasYear`", "`Mine` used as `PlainDate`"): the
+  fail-safe default of row `generic-value-conversions` (D-339), whose
+  walk was cut short. Measured: `generic_conversions`' `Rule::holds`
+  spends the whole of `PROGRAM_BUDGET` (and then of the lowering's
+  `FLOW_BUDGET`) on the first such type. It keeps what a type holds only
+  once the type is explored in full; a type that reaches back to one
+  still on the path waits for that one, and until then every other path
+  to it explores it again. The `Temporal` types are one dense cycle
+  (each one's methods take and return the others), so the walk is
+  exponential in it, where a subclass of `RegExp` or `Map`, or a script's
+  interface that only holds a `Temporal` value, never asks it.
+- Proposed fix: one exploration per type, by the cycle's strongly
+  connected component (Tarjan's low link by discovery number in place of
+  the path index: a type met again while its component is open gives its
+  number and what it held so far, and the component's types are kept
+  together when its first type is done), with the depth bound re-checked
+  against the longest path of the `Temporal` types.
+- Owner: INT-132 (D-738).
+
+## I-634 — O-159's rule does not see a getter of a base rendered as an interface
+
+- Program (INT-071's behavior review, round 1, 2026-12-06): `class R
+  extends RegExp { set source(v: string) {} }`; `class D extends
+  Temporal.PlainDate { set year(v: number) {} }`.
+- TypeScript: accepted. The operator's O-159 (row `setter-over-getter`)
+  rejects a setter alone over an inherited getter.
+- Ours: rejected, but as the lowering's planned refusal (STC0025 "the
+  accessor `source` of the class `R` with no getter, over `RegExp`'s,
+  which has one"), where the same over `Map`'s `size` is the rule's own
+  error ("the setter `size` hides the getter `size` of `Map`"):
+  `class_rules`' `hidden_by_setter` reads a getter by its declaration in
+  a class, and the global scope renders `RegExp` and the `Temporal`
+  types as an interface beside a value (D-703), an accessor's property
+  as a property signature.
+- Owner: INT-132 (D-738): the rule reads the getter of such a base from
+  the global scope's entry, as the lowering does.
+
+## I-635 — Upstream note: a write to a field that implements an abstract setter throws in a subclass of a host class
+
+- Program (INT-071, the implementer's probes before round 2, 2026-12-06):
+  `abstract class A extends Map<string, number> { abstract get tag():
+  string; abstract set tag(x: string); } class N extends A { tag: string
+  = "n"; } function main(): string { const n = new N(); n.tag = "x";
+  return n.tag; }`.
+- TypeScript: accepted (a property implements an abstract accessor).
+  JavaScript: `"x"` (the field is the instance's own property).
+- Ours: the contract's form (CD-030, D-733): the halves of `A`'s accessor
+  flagged `abstract_member`, `N`'s field flagged `over_prototype`, the
+  write an `AssignField`; the same tree as with a script's class at the
+  root in `Map`'s place, which runs.
+- The back end at `4df3e80e`: the write throws `TypeError: cannot assign
+  to a property backed by a getter with no setter`. The same of a setter
+  alone, a parameter property, a write inside a method of `N` or of `A`,
+  a compound write and an update, a base of `Set`, `RegExp` or
+  `TextEncoder`, and a script's class between `A` and the host's. An
+  abstract getter alone, an abstract property, a concrete pair in `N`
+  and a root of `Error` or of a script's class run as JavaScript.
+- Proposed fix (a runtime change): a write by name on an instance whose
+  chain reaches a host class stores into the instance's own
+  `over_prototype` field where one is declared, before it looks for a
+  setter, as it does for a chain of script classes.
+- Linear: SUB-2656 (filed 2026-12-06, the Submilli team's `interpreter`
+  project; related to SUB-2649, I-625's reads). Row
+  `host-subclass-abstract-setter-write` (§12); parity
+  `900_field_over_an_abstract_setter_of_a_host_subclass.ts` with its
+  ledger entry.
+
+## I-636 — Upstream note: a subclass's member named as a host class's internal slot is rejected by codegen
+
+- Program (INT-071's rust review, round 2, 2026-12-06): `class M extends
+  Map<string, number> { "[[MapData]]" = 5; } function main(): number {
+  const m = new M(); m.set("a", 1); return m.size + m["[[MapData]]"]; }`.
+- TypeScript: accepted (`Map` declares no member of that name).
+  JavaScript: `6` (a specification's internal slot is no property; the
+  name is an ordinary string key).
+- Ours: the class lowered as any other, the field a field of `M`. The
+  contract's entry of `Map` holds the slot as a field (`[[MapData]]`,
+  `package_declaration::is_internal_slot`), which is no member of the
+  class: `inheritance`'s `SlotKind::of` does not count it, so the
+  subclass's member is no redeclaration of one (the round's fix; before
+  it an accessor of that name was refused as "over the field
+  `[[MapData]]`").
+- The back end at `4df3e80e`: `Limit { stage: Codegen, "the member
+  `[[MapData]]` of the class `M` has the name a private name's slot or
+  an internal slot is stored under", help: ["rename the member"] }`. The
+  same of a method of the name, of `"[[SetData]]"` in a subclass of
+  `Set` and of `"[[RegExpMatcher]]"` in one of `RegExp`. An accessor of
+  the name compiles and runs as JavaScript (parity
+  `902_accessor_named_as_a_host_class_internal_slot.ts`).
+- Proposed fix (a runtime change): an internal slot is stored under a
+  key no source name can spell, so a subclass's member of the same text
+  is another property.
+- Linear: SUB-2657 (filed 2026-12-06, the Submilli team's `interpreter`
+  project). Row `host-subclass-internal-slot-name` (§12); parity
+  `901_member_named_as_a_host_class_internal_slot.ts` with its ledger
+  entry (stage `codegen`).
+
+## I-637 — A field over an accessor of a base rendered as an interface is refused
+
+- Program (INT-071's behavior review, round 2, 2026-12-06): `class R
+  extends RegExp { source = "x"; }`; `class D extends Temporal.PlainDate
+  { year = 5; }`; `class G extends RegExp { constructor(public global:
+  boolean) { super("a"); } }`.
+- TypeScript: accepted (the library declares `source`, `year` and
+  `global` as properties of an interface, which a field redeclares; the
+  global scope renders `RegExp` and the `Temporal` types as an interface
+  beside a value, D-703, so the checker here accepts them too).
+  JavaScript: `"x"`, `5`, `true` (the field is the instance's own
+  property, over the prototype's getter).
+- Ours: STC0025 "the field `source` of the class `R` over the accessor
+  `source` of `RegExp`" (PRF-002's text, `inheritance`'s
+  `refuse_redeclared_kind`): the contract's entry of the base has the
+  member as an accessor, and a field over an accessor of a class is the
+  pin's TS2610, which the refusal stands for where the checker reports
+  it. Here the checker reports nothing, so the program is one TypeScript
+  accepts and the lowering does not reach.
+- The form it needs: the field flagged `over_prototype` (D-733's, as a
+  field over an abstract accessor), the base's accessor left on the
+  prototype. Not tried against the back end; SUB-2649 (a field over a
+  host class's method) and SUB-2656 (I-635, a write to a field over a
+  host class's setter) are its neighbours there.
+- Owner: INT-132 (form (d), D-739).
+
+## I-638 — Upstream note: a field `size` in a subclass of `Map` or `Set` is TS2610 under the prelude
+
+- Program (INT-071's behavior review, round 2, 2026-12-06): `class M
+  extends Map<string, number> { size = 5; }`; `class S extends
+  Set<string> { size = 5; }`; `class P extends Map<string, number> {
+  constructor(public size: number) { super(); } }`.
+- TypeScript (with its library): accepted, as `Map` and `Set` are
+  interfaces with `readonly size: number`, a property. JavaScript: `5`,
+  `5`, `3` (the own property shadows the prototype's getter).
+- Ours (`submilli` mode): the pin's TS2610 "'size' is defined as an
+  accessor in class 'Map<string, number>', but is overridden here in 'M'
+  as an instance property.": the prelude declares `declare class Map<K,
+  V>` with `get size(): number`. The checker's error alone, none of the
+  lowering's (the lowering's refusal of the form, PRF-002's, is covered
+  by the error). The base at `74b150793` has it.
+- Proposed fix (upstream): the prelude declares `size` of `Map` and
+  `Set` as a property (`readonly size: number`), as TypeScript's library
+  does, or the two as interfaces beside a constructor value; the runtime
+  then lets a subclass's own field shadow the getter (SUB-2649's area).
+- Linear: SUB-2658 (filed 2026-12-06, the Submilli team's `interpreter`
+  project; related to SUB-2653, SUB-2649). Row `map-set-size-accessor`
+  (§11).
+
+## I-639 — A package's abstract class with no abstract member of its own is constructible by a consumer
+
+- Program (INT-071's behavior review, round 2, 2026-12-06; the base at
+  `74b150793` has it): a package exports `export abstract class Base {
+  abstract m(): number; }`, `export abstract class Mid extends Base {
+  m(): number { return 1; } }` and `export abstract class Plain { x = 1;
+  }`; a consumer writes `new Mid()` and `new Plain()`.
+- TypeScript: TS2511 "Cannot create an instance of an abstract class."
+  at each `new`.
+- Ours: accepted. The consumer's global scope renders a class of a
+  `PackageDeclaration` as `abstract` only where the entry has an
+  abstract member of its own (`global_scope/render.rs`, the class's
+  head), and the contract has no flag for an abstract class with none
+  (`ClassEntry` holds `abstract_member` flags on members alone, CD-030).
+- Not INT-071's: CD-030 gave the member flag the render reads; the
+  class's own modifier needs a field of the entry (a contract row, the
+  operator's) or a rule the consumer can read off the entry.
+- Owner: INT-128 (the package forms left of INT-007): propose the
+  contract's flag (a `Proposed` row) or derive the modifier, with the
+  consumer's TS2511 as its test.
+
+## I-640 — The refusal of the type `typeof C` stands beside the checker's error of the flow
+
+- Program (INT-071's rust review, round 3's fix check, 2026-12-07; the
+  base at `74b150793` has it): `function main(): number { const n:
+  number = 0 || Map; return n; }`; the same of `u ?? Map`, `Map!`, `c ?
+  Map : 1` and `[n] = [Map]` at a place of another type.
+- TypeScript: TS2322 "Type 'typeof Map' is not assignable to type
+  'number'." alone.
+- Ours: that error, and beside it STC0025 "the type `typeof Map`": the
+  composite expression's own type is the constructor's, which the
+  lowering does not write (row `construct-signatures`, O-64), and its
+  refusal is of the type, not of the place, so the error at the
+  declaration's name is no root of it (`covering`). A class value alone
+  at such a place is the checker's error alone since INT-071 (D-737,
+  `classes::is_place_rejected`).
+- Owner: PRF-001 (the constructor's type): with the type written, the
+  refusal is gone; until then the program has an error either way, and
+  the refusal names a type the repair of the error removes.

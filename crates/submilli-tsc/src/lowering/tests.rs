@@ -10772,7 +10772,7 @@ fn the_forms_of_spread_arguments_are_valid_and_each_defect_found() {
         }),
         "a call's rest arguments are no tail of its arguments"
     );
-    // By a private name (CD-028, INT-071's), which the lowering does not
+    // By a private name (CD-028, INT-130's), which the lowering does not
     // write.
     assert_eq!(
         defect_after(tail, |t| {
@@ -14390,9 +14390,10 @@ fn super_set_of(typed_ast: &TypedAst) -> StmtId {
 #[test]
 fn a_super_accessor_s_call_is_of_the_nearest_base_that_declares_its_half() {
     // Valid as lowered (`D`'s `super.x` is `A`'s, past `M`); a defect:
-    // of no base of the class, of a class not of the tree, of a half its
-    // class does not declare, past a nearer class that declares the name
-    // (on its prototype: a method or an accessor).
+    // of no base of the class, of a class not of the tree whose half the
+    // lowering did not read, of a half its class does not declare, past a
+    // nearer class that declares the name (on its prototype: a method or
+    // an accessor).
     let set_owner = |t: &mut TypedAst, owner: &str| {
         let id = super_get_of(t);
         if let TypedExprKind::SuperGet { owner: at, .. } = &mut t.try_expr_mut(id).unwrap().kind {
@@ -14403,19 +14404,56 @@ fn a_super_accessor_s_call_is_of_the_nearest_base_that_declares_its_half() {
         defect_after(OVERRIDES, |t| set_owner(t, "main#T")),
         "a `super` accessor's call of no base of its class"
     );
-    // `E`'s `super.toString()` made a `SuperGet` of `Error`'s `message`.
+    // `A`'s getter made abstract: a half that defines nothing a `super`
+    // access calls (CD-030), as one the class does not declare.
     assert_eq!(
         defect_after(OVERRIDES, |t| {
-            let id = expression_ids(t, |e| {
-                matches!(e.kind, TypedExprKind::SuperMethodCall { .. })
-            })[0];
-            t.try_expr_mut(id).unwrap().kind = TypedExprKind::SuperGet {
-                owner: submilli_front_end::mangle::prelude("Error"),
-                name: ident("message"),
-            };
+            for accessor in &mut named_class(t, "A").accessors {
+                if let submilli_front_end::typed_ast::TypedClassAccessor::Getter {
+                    abstract_member,
+                    ..
+                } = accessor
+                {
+                    *abstract_member = true;
+                }
+            }
         }),
-        "a `super` accessor's call of a class not of the tree"
+        "a `super` accessor's call of a half its class does not declare"
     );
+    // `E`'s `super.toString()` made a `SuperGet` of `Error`'s `message`,
+    // a class of the global scope: a defect where the lowering read no
+    // such half (`super_accessors`), valid where it did, the getter alone.
+    let to_message = |t: &mut TypedAst| {
+        let id = expression_ids(t, |e| {
+            matches!(e.kind, TypedExprKind::SuperMethodCall { .. })
+        })[0];
+        let call = t.try_expr_mut(id).unwrap();
+        call.kind = TypedExprKind::SuperGet {
+            owner: submilli_front_end::mangle::prelude("Error"),
+            name: ident("message"),
+        };
+    };
+    assert_eq!(
+        defect_after(OVERRIDES, to_message),
+        "a `super` accessor's call of a half its class does not declare"
+    );
+    let (mut typed_ast, mut externals) = lowered_tree(OVERRIDES);
+    to_message(&mut typed_ast);
+    externals.super_accessors.insert((
+        submilli_front_end::mangle::prelude("Error"),
+        "message".to_string(),
+        false,
+    ));
+    assert_eq!(
+        defect_with(&typed_ast, &externals),
+        "a `super` accessor's call of a half its class does not declare"
+    );
+    externals.super_accessors.insert((
+        submilli_front_end::mangle::prelude("Error"),
+        "message".to_string(),
+        true,
+    ));
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
     assert_eq!(
         defect_after(OVERRIDES, |t| {
             let id = super_get_of(t);
@@ -14493,15 +14531,17 @@ fn a_super_accessor_s_call_is_of_the_nearest_base_that_declares_its_half() {
 
 #[test]
 fn a_super_method_call_of_a_global_base_is_its_to_string_alone() {
-    // `super.toString()` of `Error`: valid; another name, an argument,
-    // another type or a base of no prelude's is a defect.
+    // `super.toString()` of `Error`, whose prototype's `toString` no
+    // class of the chain declares (`prototype_to_strings`): valid; another
+    // name (a method the class does not declare), an argument or another
+    // type is a defect.
     let call = |t: &TypedAst| {
         expression_ids(t, |e| {
             matches!(&e.kind, TypedExprKind::SuperMethodCall { owner, .. }
                 if *owner == submilli_front_end::mangle::prelude("Error"))
         })[0]
     };
-    let defect = "a `super.m(…)` of a base of the global scope that is no `toString()`";
+    let defect = "a `super.toString(…)` of a base of the global scope that is no `toString()`";
     assert_eq!(
         defect_after(OVERRIDES, |t| {
             let id = call(t);
@@ -14511,7 +14551,7 @@ fn a_super_method_call_of_a_global_base_is_its_to_string_alone() {
                 name.name = "valueOf".to_string();
             }
         }),
-        defect
+        "a method call names no method of the global scope"
     );
     assert_eq!(
         defect_after(OVERRIDES, |t| {
@@ -14564,6 +14604,12 @@ fn a_super_method_call_of_a_global_base_is_its_to_string_alone() {
         *owner = other;
     }
     assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    // (Of a class the lowering wrote no prototype's `toString` for, the
+    // `toString()` clause does not hold: the call's result is the
+    // method's own business, as any method's.)
+    typed_ast.try_expr_mut(id).unwrap().ty = Type::Number;
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    typed_ast.try_expr_mut(id).unwrap().ty = Type::String;
     if let TypedExprKind::SuperMethodCall { name, .. } =
         &mut typed_ast.try_expr_mut(id).unwrap().kind
     {
@@ -17676,21 +17722,153 @@ fn a_tuple_literal_of_a_variadic_tuples_type_is_rejected() {
     );
 }
 
+/// A `super.m<…>(…)` of a method with a type parameter of its own
+/// (CD-026).
+const SUPER_GENERIC: &str = "class A {\n  same<T>(x: T): T {\n    return x;\n  }\n}\nclass B extends A {\n  run(): number {\n    return super.same<number>(1);\n  }\n}\nfunction main(): number {\n  return new B().run();\n}\n";
+
 #[test]
-fn a_super_method_call_with_type_arguments_is_rejected() {
-    // The pin's `SuperMethodCall.type_args`, which INT-071 writes.
+fn a_super_method_call_passes_its_method_s_type_arguments() {
+    // `SuperMethodCall.type_args` (CD-026, SUB-2501): as many as the
+    // method has type parameters of its own, each a type the tree
+    // declares. Valid as lowered; a defect: an argument a method of no
+    // type parameter is passed, none where the method has one, one that
+    // names a type parameter no scope binds.
+    let call = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(e.kind, TypedExprKind::SuperMethodCall { .. })
+        })[0]
+    };
+    assert_eq!(defect_after(SUPER_GENERIC, |_| {}), "valid");
     assert_eq!(
         defect_after(SUBCLASSES, |t| {
-            let id = expression_ids(t, |e| {
-                matches!(e.kind, TypedExprKind::SuperMethodCall { .. })
-            })[0];
+            let id = call(t);
             if let TypedExprKind::SuperMethodCall { type_args, .. } =
                 &mut t.try_expr_mut(id).unwrap().kind
             {
                 type_args.push(Type::Number);
             }
         }),
-        "a `super.m(…)` with type arguments, which the lowering does not write"
+        "a call's type arguments do not match its callee's type parameters"
+    );
+    assert_eq!(
+        defect_after(SUPER_GENERIC, |t| {
+            let id = call(t);
+            if let TypedExprKind::SuperMethodCall { type_args, .. } =
+                &mut t.try_expr_mut(id).unwrap().kind
+            {
+                type_args.clear();
+            }
+        }),
+        "a call's type arguments do not match its callee's type parameters"
+    );
+    assert_eq!(
+        defect_after(SUPER_GENERIC, |t| {
+            let id = call(t);
+            if let TypedExprKind::SuperMethodCall { type_args, .. } =
+                &mut t.try_expr_mut(id).unwrap().kind
+            {
+                *type_args = vec![Type::TypeVar("Z".to_string())];
+            }
+        }),
+        "a type names a type parameter outside its scope"
+    );
+    // (A type argument is a type of the tree as any other: a class the
+    // tree does not declare is a defect.)
+    assert_eq!(
+        defect_after(SUPER_GENERIC, |t| {
+            let id = call(t);
+            if let TypedExprKind::SuperMethodCall { type_args, .. } =
+                &mut t.try_expr_mut(id).unwrap().kind
+            {
+                *type_args = vec![Type::class_ref(
+                    submilli_front_end::Package::user(),
+                    "Nope".to_string(),
+                    name("main#Nope"),
+                    Vec::new(),
+                )];
+            }
+        }),
+        "a type names a type of the tree's package it does not declare"
+    );
+}
+
+#[test]
+fn a_super_method_call_of_an_abstract_method_is_a_defect() {
+    // An abstract method defines nothing a `super` call runs (CD-030; the
+    // pin's TS2513, which the lowering refuses): `P`'s `m`, which `D`
+    // calls through `super`, made abstract.
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| {
+            named_class(t, "P").methods[0].abstract_member = true;
+        }),
+        "a `super.m(…)` of an abstract method"
+    );
+    // Another method of the class made abstract is none of the call's.
+    assert_eq!(
+        defect_after(A_CLASS, |t| {
+            class_of(t).methods[0].abstract_member = true;
+        }),
+        "valid"
+    );
+    // The caller's own method `m` of `D` made abstract: the call is of
+    // `P`'s, which is not.
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| {
+            named_class(t, "D").methods[0].abstract_member = true;
+        }),
+        "valid"
+    );
+}
+
+/// `Map` read as a value (the contract's `ClassValue`).
+const CLASS_VALUE: &str = "class C {}\nfunction main(): number {\n  const m: unknown = Map;\n  const c: unknown = new C();\n  return m !== c ? 1 : 0;\n}\n";
+
+#[test]
+fn a_class_value_is_a_class_of_the_global_scope_the_lowering_read() {
+    // `ClassValue` (SUB-2590, D-730): a class of the prelude the lowering
+    // read as a value (`class_values`), an `unknown`. Valid as lowered; a
+    // defect: of a class of the tree, of a class of the prelude the
+    // lowering did not read so, of a caller's package, of another type.
+    const NOT_READ: &str =
+        "a class read as a value that is no class of the global scope the lowering read";
+    let value =
+        |t: &TypedAst| expression_ids(t, |e| matches!(e.kind, TypedExprKind::ClassValue { .. }))[0];
+    let set_class = |t: &mut TypedAst, to: MangledName| {
+        let id = value(t);
+        if let TypedExprKind::ClassValue { class } = &mut t.try_expr_mut(id).unwrap().kind {
+            *class = to;
+        }
+    };
+    assert_eq!(defect_after(CLASS_VALUE, |_| {}), "valid");
+    assert_eq!(
+        defect_after(CLASS_VALUE, |t| set_class(t, name("main#C"))),
+        NOT_READ
+    );
+    assert_eq!(
+        defect_after(CLASS_VALUE, |t| set_class(
+            t,
+            submilli_front_end::mangle::prelude("Set")
+        )),
+        NOT_READ
+    );
+    // (A class of the tree or of a package the externals list all the
+    // same: the prelude's alone are read so.)
+    let (mut typed_ast, mut externals) = lowered_tree(CLASS_VALUE);
+    let own = name("main#C");
+    externals.class_values.insert(own.clone());
+    set_class(&mut typed_ast, own);
+    assert_eq!(defect_with(&typed_ast, &externals), NOT_READ);
+    let other = submilli_front_end::mangle::package_symbol("@acme/x", "Base");
+    externals.class_values.insert(other.clone());
+    set_class(&mut typed_ast, other);
+    assert_eq!(defect_with(&typed_ast, &externals), NOT_READ);
+    assert_eq!(
+        defect_after(CLASS_VALUE, |t| {
+            // (A type the tree has a test of, `m !== c`'s.)
+            let id = value(t);
+            t.try_expr_mut(id).unwrap().ty = Type::Boolean;
+        }),
+        "a class read as a value that is not of the type `unknown`"
     );
 }
 
@@ -17728,32 +17906,40 @@ fn an_infer_constraint_may_name_its_clauses_infer_names() {
 }
 
 #[test]
-fn a_private_name_or_an_abstract_member_is_a_defect_the_lowering_does_not_write() {
-    // The re-pin's private names (SUB-2503, CD-028) and abstract members
-    // (SUB-2507, CD-030) are INT-071's: a class that declares one, and a
-    // field read, a field write, a method call or a generic method call by
-    // a private name, are defects of a tree the lowering wrote.
+fn a_private_name_or_a_private_abstract_member_is_a_defect_the_lowering_does_not_write() {
+    // The re-pin's private names (SUB-2503, CD-028) are INT-130's: a class
+    // that declares one, and a field read, a field write, a method call or
+    // a generic method call by a private name, are defects of a tree the
+    // lowering wrote. An abstract member (SUB-2507, CD-030) is valid, but
+    // a private one (the pin's TS1243, which the lowering refuses).
     use submilli_front_end::typed_ast::TypedClassAccessor;
     const PRIVATE: &str = "a private name, which the lowering does not write";
-    const ABSTRACT: &str = "an abstract method or accessor, which the lowering does not write";
-    let accessor = |t: &mut TypedAst, private: bool| match &mut class_of(t).accessors[0] {
-        TypedClassAccessor::Getter {
-            private_name,
-            abstract_member,
-            ..
-        }
-        | TypedClassAccessor::Setter {
-            private_name,
-            abstract_member,
-            ..
-        } => {
-            if private {
-                *private_name = true;
-            } else {
-                *abstract_member = true;
+    const ABSTRACT: &str = "an abstract method or accessor that is private";
+    const VALID: &str = "valid";
+    let accessor =
+        |t: &mut TypedAst, private: bool, hidden: bool| match &mut class_of(t).accessors[0] {
+            TypedClassAccessor::Getter {
+                private_name,
+                abstract_member,
+                visibility,
+                ..
             }
-        }
-    };
+            | TypedClassAccessor::Setter {
+                private_name,
+                abstract_member,
+                visibility,
+                ..
+            } => {
+                if private {
+                    *private_name = true;
+                } else {
+                    *abstract_member = true;
+                }
+                if hidden {
+                    *visibility = submilli_front_end::Visibility::Private;
+                }
+            }
+        };
     let declared: Vec<(&str, Box<dyn Fn(&mut TypedAst)>)> = vec![
         (
             PRIVATE,
@@ -17771,12 +17957,36 @@ fn a_private_name_or_an_abstract_member_is_a_defect_the_lowering_does_not_write(
             PRIVATE,
             Box::new(|t| class_of(t).methods[0].private_name = true),
         ),
-        (PRIVATE, Box::new(|t| accessor(t, true))),
+        (PRIVATE, Box::new(|t| accessor(t, true, false))),
         (
-            ABSTRACT,
+            VALID,
             Box::new(|t| class_of(t).methods[0].abstract_member = true),
         ),
-        (ABSTRACT, Box::new(|t| accessor(t, false))),
+        (VALID, Box::new(|t| accessor(t, false, false))),
+        // (A private member that is not abstract is valid.)
+        (
+            VALID,
+            Box::new(|t| {
+                class_of(t).methods[0].visibility = submilli_front_end::Visibility::Private;
+            }),
+        ),
+        (
+            VALID,
+            Box::new(|t| {
+                let method = &mut class_of(t).methods[0];
+                method.abstract_member = true;
+                method.visibility = submilli_front_end::Visibility::Protected;
+            }),
+        ),
+        (
+            ABSTRACT,
+            Box::new(|t| {
+                let method = &mut class_of(t).methods[0];
+                method.abstract_member = true;
+                method.visibility = submilli_front_end::Visibility::Private;
+            }),
+        ),
+        (ABSTRACT, Box::new(|t| accessor(t, false, true))),
     ];
     for (index, (expected, mutate)) in declared.iter().enumerate() {
         assert_eq!(defect_after(A_CLASS, mutate), *expected, "{index}");

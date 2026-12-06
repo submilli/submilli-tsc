@@ -788,7 +788,7 @@ impl<'l> Lowerer<'l, '_> {
     /// prototype, JavaScript's unbound method (CD-020 (a), rejected for
     /// now, D-358: owner EXT-001); off a value of the
     /// interface of static dispatch `static_owner` that is not the built-in
-    /// itself, the method of whatever object the value is (INT-071).
+    /// itself, the method of whatever object the value is (INT-131).
     pub(super) fn refuse_method_value(
         &mut self,
         node: Node,
@@ -801,7 +801,7 @@ impl<'l> Lowerer<'l, '_> {
                 owner.name
             );
             let note = format!(
-                "a value of `{}` may be the built-in or another object that has the method, which the runtime's typed AST cannot tell apart yet (INT-071); read the method off the built-in's own name, or call it where it is read",
+                "a value of `{}` may be the built-in or another object that has the method, which the runtime's typed AST cannot tell apart yet (INT-131); read the method off the built-in's own name, or call it where it is read",
                 owner.name
             );
             return self.refuse_with_note(node, &construct, note);

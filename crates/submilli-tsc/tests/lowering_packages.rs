@@ -871,19 +871,38 @@ fn a_packages_accessor_through_super_lowers_in_a_script_and_a_package() {
 
 #[test]
 fn a_runtime_classs_accessor_through_super_is_no_internal_failure() {
-    // A class of the global scope's (`Map.size`): no dependency's, and its
-    // base a refusal of its own before any `super` (the validator's
-    // `super_accessors` takes no runtime class).
+    // A class of the global scope's (`Map.size`), which a class of the
+    // script extends since INT-071: the accessor's half is read through
+    // `super` as a dependency's is (the validator's `super_accessors`).
     let messages = script_messages(
         &ACCESSORS,
         "class M extends Map<string, number> {\n  get size(): number { return super.size + 1; }\n}\nfunction main(): number {\n  return new M().size;\n}\n",
     );
+    assert_eq!(messages, Vec::<String>::new());
+}
+
+#[test]
+fn a_packages_abstract_member_is_no_member_through_super_and_a_field_implements_it() {
+    // The declaration's `abstract_member` (CD-030), read off a caller's
+    // package as off the script's own class: `super.m()` of an abstract
+    // method and `super.x` of an abstract accessor (the pin's TS2513,
+    // under a suppression directive) are refused, a field over each is
+    // the instance's own property, and a concrete member of the same
+    // class is called through `super`.
+    const SHAPES: [(&str, &str); 1] = [(
+        "lib",
+        "export abstract class Shape {\n  abstract area(): number;\n  abstract get label(): string;\n  twice(): number { return this.area() * 2; }\n}\n",
+    )];
+    let refused = "import { Shape } from \"@acme/p\";\nclass Sq extends Shape {\n  area(): number {\n    // @ts-ignore\n    return super.area();\n  }\n  get label(): string {\n    // @ts-ignore\n    return super.label;\n  }\n}\nfunction main(): number {\n  return new Sq().area();\n}\n";
     assert_eq!(
-        messages,
-        [not_lowered(
-            "the base `Map<string, number>` of the class `M`, a class of the global scope whose objects the runtime makes"
-        )]
+        script_messages(&SHAPES, refused),
+        [
+            "this compiler cannot lower the call through `super` of the abstract method `area` of the class `Shape` to the runtime's typed AST yet",
+            "this compiler cannot lower the member `super.label` of a base read through `super` to the runtime's typed AST yet",
+        ]
     );
+    let implemented = "import { Shape } from \"@acme/p\";\nclass F extends Shape {\n  area = (): number => 3;\n  label = \"f\";\n  twice(): number { return super.twice() + 1; }\n}\nfunction main(): number {\n  return new F().twice();\n}\n";
+    assert_eq!(script_messages(&SHAPES, implemented), Vec::<String>::new());
 }
 
 #[test]

@@ -173,8 +173,11 @@ its static fields' initializers and `class_declaration_points` where it
 is declared, its members read, written and called by the class route
 (`FieldAccess`, `AssignField`, `MethodCall` of the class, a static's
 global or function), `this` of a member and the class's `this` type,
-`instanceof` of a class; the refusals of the class forms later parts
-lower; INT-024, D-414; static accessors as functions of the tree, static
+`instanceof` of a class (of the script, of a package, and one the host
+makes the objects of, `x instanceof Map`; of `Object`, the value's
+`typeof` test in `conditions`; INT-071, D-730, D-731), a class of the
+global scope read as a value (`ClassValue`, D-730); the refusals of the
+class forms later parts lower; INT-024, D-414; static accessors as functions of the tree, static
 blocks, static methods as values, optional methods, literal computed
 names, keys of one name that is no literal, receivers viewed as a
 class's instance; INT-066, D-424, D-425; optional static methods,
@@ -226,7 +229,11 @@ kind refused, an abstract member no class implements refused;
 statics through a subclass noted for `inherited_static_receivers` at the
 expression `push_expr` makes, and the global chain past a base of the
 global scope for the validator (`Externals::class_parents`); `abstract`
-members in `classes`; INT-063, D-419 to D-423),
+members in `classes`, flagged `abstract_member` with no body (CD-030,
+D-733); a base the host makes the objects of (`class M extends Map`) and
+its members through `super` (D-732); the type arguments of a `super`
+call of a generic method (CD-026, D-734); INT-063, D-419 to D-423,
+INT-071),
 `patterns` (binding patterns: the statements that take a value apart, held
 once in `#pattern_<n>` or in the parameter, the loop's `#element_<n>` or
 the catch clause's `#catch_<n>`, each element read as the plain read of it

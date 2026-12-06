@@ -586,7 +586,7 @@ fn presence_is_no_check_of_a_field_that_admits_null() {
 
 #[test]
 fn an_object_type_the_back_end_does_not_test_takes_no_check() {
-    // Upstream's test of its members waits for I-574 (INT-071).
+    // Upstream's test of its members waits for I-574 (INT-131).
     let typed_ast = lowered(
         "class B {\n  v: { a: `x${string}` } | number = 0;\n}\nclass N extends B {\n  v: { a: `x${string}` } = { a: \"xy\" };\n}\nfunction main(): number {\n  return typeof new N().v === \"number\" ? 1 : 0;\n}\n",
     );
@@ -683,4 +683,266 @@ fn a_variadic_tuple_field_names_its_type_parameter_as_a_fixed_one_does() {
     assert_eq!(variadic.test, fixed.test);
     assert_eq!(variadic.minimal_test_target, None);
     assert_eq!(fixed.minimal_test_target, None);
+}
+
+/// The check of `N.v` of a class `N` (`class N extends B` with the body
+/// `body`, made by `new_n`) under an abstract `B` of the members
+/// `accessor`.
+fn over_accessor(
+    above: &str,
+    accessor: &str,
+    body: &str,
+    new_n: &str,
+) -> Option<FieldNarrowingCheck> {
+    let source = format!(
+        "{above}\nabstract class B{extends} {{\n{accessor}\n}}\nclass N extends B {{\n{body}\n}}\nfunction main(): number {{\n  return {new_n}.v === undefined ? 0 : 1;\n}}\n",
+        extends = if above.is_empty() { "" } else { " extends A" },
+    );
+    check_of(&lowered(&source), "N", "v").cloned()
+}
+
+#[test]
+fn a_field_that_implements_an_abstract_accessor_is_checked_as_over_a_field() {
+    // INT-071 (D-736): an abstract accessor defines nothing, so the field
+    // is the property's storage, and code that sees the accessor writes
+    // what its setter takes.
+    const PAIR: &str = "  abstract get v(): string | null;\n  abstract set v(x: string | null);";
+    let check = over_accessor("", PAIR, "  v: string = \"n\";", "new N()").unwrap();
+    assert_eq!(check.test, FieldNarrowingTest::NonNull);
+    assert_eq!(check.declaration, Some(main_of("N")));
+    assert!(
+        check.message.starts_with(
+            "field `v` holds a value its declaration does not admit: `N.v: string` narrows the inherited `B.v: string | null`"
+        ),
+        "{}",
+        check.message
+    );
+    // A field of the accessor's own type holds whatever is written.
+    assert_eq!(
+        over_accessor("", PAIR, "  v: string | null = null;", "new N()"),
+        None
+    );
+    // A parameter property is such a field.
+    let check = over_accessor(
+        "",
+        "  abstract get v(): number | string;\n  abstract set v(x: number | string);",
+        "  constructor(public v: number) {\n    super();\n  }",
+        "new N(1)",
+    )
+    .unwrap();
+    assert_eq!(check.test, FieldNarrowingTest::Shape(Type::Number));
+    // The setter's type is what a write gives: a getter of the field's
+    // type beside a wider setter is checked, and one beside a setter of
+    // the field's type is not.
+    let check = over_accessor(
+        "",
+        "  abstract get v(): number;\n  abstract set v(x: number | string);",
+        "  v: number = 1;",
+        "new N()",
+    )
+    .unwrap();
+    assert_eq!(check.test, FieldNarrowingTest::Shape(Type::Number));
+    assert_eq!(
+        over_accessor(
+            "",
+            "  abstract get v(): number | string;\n  abstract set v(x: number);",
+            "  v: number = 1;",
+            "new N()",
+        ),
+        None
+    );
+    // A getter alone: the property's type (a write through the class is
+    // TypeScript's error, and under a directive the field's own).
+    let check = over_accessor(
+        "",
+        "  abstract get v(): number | string;",
+        "  v: number = 1;",
+        "new N()",
+    )
+    .unwrap();
+    assert_eq!(check.test, FieldNarrowingTest::Shape(Type::Number));
+    assert_eq!(
+        over_accessor(
+            "",
+            "  abstract get v(): number;",
+            "  v: number = 1;",
+            "new N()"
+        ),
+        None
+    );
+}
+
+/// The guards the tree holds for the instances of the class `name`: each
+/// one's field and the class its check names.
+fn guards_of(typed_ast: &TypedAst, name: &str) -> Vec<(String, Option<MangledName>)> {
+    let key = Type::ClassRef {
+        mangled: main_of(name),
+        package: submilli_front_end::Package::user(),
+        name: name.to_string(),
+        args: Vec::new(),
+    };
+    typed_ast
+        .runtime_field_guards
+        .get(&key)
+        .unwrap_or_else(|| panic!("no guards of {name}"))
+        .iter()
+        .map(|guard| (guard.field.clone(), guard.check.declaration.clone()))
+        .collect()
+}
+
+#[test]
+fn an_accessor_s_property_takes_no_check() {
+    // An accessor's property is in the class's entry beside its fields and
+    // is no storage: a write through the declaration above calls its
+    // setter, and the back end has no slot to guard (a guard of one is its
+    // internal failure). A concrete accessor that implements an abstract
+    // property at a narrower type:
+    let typed_ast = lowered(
+        "abstract class A {\n  abstract v: string | number;\n  put(): void {\n    this.v = 5;\n  }\n}\nclass B extends A {\n  calls: number = 0;\n  get v(): string {\n    return \"g\";\n  }\n  set v(x: string) {\n    this.calls += 1;\n  }\n}\nfunction main(): number {\n  const b = new B();\n  b.put();\n  return b.calls;\n}\n",
+    );
+    assert_eq!(guards_of(&typed_ast, "B"), []);
+    // One that implements an abstract accessor (INT-071, D-736):
+    let typed_ast = lowered(
+        "abstract class A {\n  abstract get v(): string | number;\n  abstract set v(x: string | number);\n  put(): void {\n    this.v = 5;\n  }\n}\nclass B extends A {\n  calls: number = 0;\n  get v(): string {\n    return \"g\";\n  }\n  set v(x: string) {\n    this.calls += 1;\n  }\n}\nfunction main(): number {\n  const b = new B();\n  b.put();\n  return b.calls;\n}\n",
+    );
+    assert_eq!(guards_of(&typed_ast, "B"), []);
+    // An abstract accessor that a class in the middle declares again at
+    // a narrower type: the field below is the storage, checked once,
+    // against the topmost declaration; a class below it that declares
+    // the field again at a narrower type has its own check too.
+    let typed_ast = lowered(
+        "abstract class A {\n  abstract get v(): string | number;\n  abstract set v(x: string | number);\n}\nabstract class B extends A {\n  abstract get v(): string;\n  abstract set v(x: string);\n}\nclass N extends B {\n  v: string = \"n\";\n}\nclass M extends N {\n  v: \"m\" = \"m\";\n}\nfunction main(): number {\n  return new N().v.length + new M().v.length;\n}\n",
+    );
+    assert_eq!(
+        guards_of(&typed_ast, "N"),
+        [("v".to_string(), Some(main_of("N")))]
+    );
+    assert_eq!(
+        guards_of(&typed_ast, "M"),
+        [
+            ("v".to_string(), Some(main_of("M"))),
+            ("v".to_string(), Some(main_of("N")))
+        ]
+    );
+    let check = check_of(&typed_ast, "N", "v").unwrap();
+    assert!(
+        check
+            .message
+            .contains("narrows the inherited `A.v: string | number`"),
+        "{}",
+        check.message
+    );
+    // A field of a class that declares an accessor of another name is
+    // checked as before.
+    let typed_ast = lowered(
+        "class A {\n  v: string | number = 1;\n}\nclass B extends A {\n  v: string = \"b\";\n  get w(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  return new B().w;\n}\n",
+    );
+    assert_eq!(
+        guards_of(&typed_ast, "B"),
+        [("v".to_string(), Some(main_of("B")))]
+    );
+}
+
+#[test]
+fn an_optional_field_s_check_brings_its_shapes() {
+    // An optional field's check tests the field's read type, the written
+    // type with `undefined`, which no other part of the tree need write:
+    // the class is used nowhere here, so the check alone brings the
+    // shape (I-606: "a field's guard's test has no shape" before). Over a
+    // field, over an abstract optional property, and at an object type:
+    for (source, class_name, field) in [
+        (
+            "class A {\n  x?: number | string;\n}\nclass D extends A {\n  x?: number = 1;\n}\nfunction main(): number {\n  return 1;\n}\n",
+            "D",
+            "x",
+        ),
+        (
+            "abstract class A {\n  abstract x?: number | string;\n}\nclass D extends A {\n  x?: number;\n}\nfunction main(): number {\n  return 1;\n}\n",
+            "D",
+            "x",
+        ),
+        (
+            "class A {\n  x?: { a: number } | string;\n}\nclass D extends A {\n  x?: { a: number } = { a: 1 };\n}\nfunction main(): number {\n  return 1;\n}\n",
+            "D",
+            "x",
+        ),
+        // Over an abstract accessor (D-736; the pin's TS2416 under a
+        // suppression directive), a pair and a getter alone.
+        (
+            "abstract class A {\n  abstract get x(): number | string;\n  abstract set x(v: number | string);\n}\nclass D extends A {\n  // @ts-ignore\n  x?: number;\n}\nfunction main(): number {\n  return 1;\n}\n",
+            "D",
+            "x",
+        ),
+        (
+            "abstract class A {\n  abstract get x(): number | string;\n}\nclass D extends A {\n  // @ts-ignore\n  x?: number;\n}\nfunction main(): number {\n  return 1;\n}\n",
+            "D",
+            "x",
+        ),
+    ] {
+        let typed_ast = lowered(source);
+        let check = check_of(&typed_ast, class_name, field)
+            .unwrap_or_else(|| panic!("a check of {class_name}.{field}: {source}"));
+        let FieldNarrowingTest::Shape(tested) = &check.test else {
+            panic!("a shape: {check:#?}\n{source}");
+        };
+        assert!(
+            matches!(tested, Type::Union(members) if members.contains(&Type::Undefined)),
+            "{tested:?}\n{source}"
+        );
+    }
+    // Without the directive the checker's error stands alone.
+    let (_, diagnostics) = typecheck_to_typed_ast(
+        "abstract class A {\n  abstract get x(): number | string;\n  abstract set x(v: number | string);\n}\nclass D extends A {\n  x?: number;\n}\nfunction main(): number {\n  return 1;\n}\n",
+        FILE,
+    );
+    let [error] = diagnostics.as_slice() else {
+        panic!("one error: {diagnostics:#?}");
+    };
+    assert!(
+        error.message.starts_with(
+            "Property 'x' in type 'D' is not assignable to the same property in base type 'A'."
+        ),
+        "{}",
+        error.message
+    );
+    // A field that is not optional has a check of its written type, as
+    // before, with no `undefined`.
+    let typed_ast = lowered(
+        "class A {\n  x?: number | string;\n}\nclass D extends A {\n  x: number = 1;\n}\nfunction main(): number {\n  return 1;\n}\n",
+    );
+    assert_eq!(
+        check_of(&typed_ast, "D", "x").map(|check| &check.test),
+        Some(&FieldNarrowingTest::Shape(Type::Number))
+    );
+}
+
+#[test]
+fn an_accessor_above_an_abstract_one_is_no_inherited_declaration_of_a_field() {
+    // A concrete accessor above the abstract one is no storage of the
+    // field's and no declaration the check names: the abstract accessor
+    // is the widest, whatever the concrete one takes.
+    const ABOVE: &str = "class A {\n  s: number | string | boolean = 0;\n  get v(): number | string | boolean {\n    return this.s;\n  }\n  set v(x: number | string | boolean) {\n    this.s = x;\n  }\n}";
+    let check = over_accessor(
+        ABOVE,
+        "  abstract get v(): number | string;\n  abstract set v(x: number | string);",
+        "  v: number = 1;",
+        "new N()",
+    )
+    .unwrap();
+    assert!(
+        check
+            .message
+            .contains("narrows the inherited `B.v: string | number`"),
+        "{}",
+        check.message
+    );
+    assert_eq!(
+        over_accessor(
+            ABOVE,
+            "  abstract get v(): number;\n  abstract set v(x: number);",
+            "  v: number = 1;",
+            "new N()",
+        ),
+        None
+    );
 }

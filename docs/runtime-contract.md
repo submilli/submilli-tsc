@@ -3652,8 +3652,9 @@ CD-032 (`Implemented`): a tuple of one variadic element of a type
 parameter with required elements after it, its values, calls of a rest
 parameter of its type and its rendering; renders a package function's
 overloads and binds a call by the one TypeScript resolved. The
-validator rejects a `SuperMethodCall` with type arguments (INT-071's)
-and checks a constrained `infer`'s constraint in its scope; the renderer
+validator rejected a `SuperMethodCall` with type arguments until
+INT-071 lowered them (CD-026 `Implemented`, D-734: the call's resolved
+type arguments, checked against the method's type parameters) and checks a constrained `infer`'s constraint in its scope; the renderer
 fails on one (INT-079's). Two variadic elements and an optional element
 after one have no form (CD-034, `Proposed`).
 
@@ -3675,7 +3676,11 @@ engine's commits read for what they change of the contract's meaning.
   SUB-2590): a class read as a value (`const M: unknown = Map`), which
   behaves as JavaScript's constructor function; `new v(…)` through it is
   a `MethodCall` of `Member::ConstructSignature`. Its field guards are
-  recorded under `ClassRef C []`. This compiler writes none (INT-071's).
+  recorded under `ClassRef C []`. This compiler writes it for a class
+  of the global scope read where the place's type is not the class's
+  constructor type (`const s: unknown = Set`, `x === Map`, an argument
+  of an `unknown` parameter; INT-071, D-730), typed `unknown`; a place of
+  the type `typeof Map` stays row `construct-signatures`' refusal (O-64).
 - Private names (492c5720, SUB-2503, CD-028): `private_name:
   Option<MangledName>` on `FieldAccess`, `AssignField`, `MethodCall`,
   `GenericMethodCall` and `PostfixTarget::Field` (the class that
@@ -3685,13 +3690,15 @@ engine's commits read for what they change of the contract's meaning.
   what a private name means; `PackageDeclaration` keys a private member
   with its `#` and `has_private_names()`; a package declaration renders
   `#private;` for them. This compiler writes `None` and `false` (it
-  refuses a private name at its declaration, INT-071's).
+  refuses a private name at its declaration, INT-130's, D-729).
 - Abstract members (73b0d4d5, SUB-2507, CD-030): `abstract_member: bool`
   on `TypedClassMethod`, `TypedClassAccessor`'s halves, `MethodSig` and
   `AccessorSig` (serde default: an older declaration reads as concrete);
   an abstract member defines nothing on the prototype. This compiler
-  writes `false` in the tree (a field or a parameter property over an
-  abstract member is INT-071's) and renders a caller's or the prelude's
+  writes `true` for an abstract method or accessor half, with an empty
+  body, in the tree and in a package's declaration, and lowers a field
+  or a parameter property over one as the instance's own property
+  (INT-071, D-733, CD-030 `Implemented`; `false` until then), and renders a caller's or the prelude's
   `abstract` member as TypeScript declares it.
 - Internal slots (777f94f5, SUB-2592): `is_internal_slot(owner, name,
   field)` and `is_internal_slot_name`: a `private` field `[[Name]]` of a
@@ -3743,7 +3750,10 @@ rest parameter (D-704), reads `console.log` off any value of `Console`
 by name (D-705), and reads a built-in class's method that is only tested
 as the unbound function that throws (D-706). `instanceof` of a built-in
 class, a script class extending one and a class read as a value
-(`ClassValue`) are planned refusals owned by INT-071 (D-707). The
+(`ClassValue`) were planned refusals (D-707) until INT-071 lowered them
+(D-730 to D-732: `InstanceOf` of the prelude's class, `ClassExtends` of
+it with the constructor, methods and accessors reached through `super`,
+and `ClassValue`). The
 ledger at the pin is §22.4's.
 
 **22.4 The ledger at the pin.** Three entries left it, their scripts now
@@ -3801,7 +3811,7 @@ base refused, or ran unlike JavaScript, behave as TypeScript and
 JavaScript do: `new Temporal.PlainTime(10, 20)` (TS2351 at the base: the
 constructor interface had no construct signature) and `x instanceof
 Temporal.PlainDate` (TS2359 at the base) type check (the second is a
-planned refusal of the lowering, INT-071's); `const { log } = console`
+planned refusal of the lowering until INT-071, D-730); `const { log } = console`
 lowers; `new TextEncoder()` at a script's `interface Encodes { encode(…) }`
 runs (the base's back end threw); `forEach` of a `Set<number> |
 number[]` and `add` of a `Temporal.PlainDate | Temporal.PlainDateTime`

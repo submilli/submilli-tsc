@@ -4537,6 +4537,100 @@ fn int121s_forms_are_within_the_contracts_height_and_run_at_it() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// INT-071's forms below `k` additions: `x instanceof Map` of a class the
+/// host makes the objects of (the `InstanceOf`, its value a level below),
+/// `x instanceof Object` (the `Sequence`, its `Ternary`, the tests and
+/// their reads of the held value), a class of the global scope read as a
+/// value (`ClassValue`, an operand), a `super` call of a generic method
+/// (`SuperMethodCall` with its type arguments), and a subclass of a host
+/// class's `super` call and `super` accessor.
+fn int071_shape(form: &str, k: usize) -> String {
+    let nested = |inner: &str| format!("{}{inner}{}", "0 + (".repeat(k), ")".repeat(k));
+    let (declared, body) = match form {
+        "host" => (
+            String::new(),
+            format!("return {};", nested("(x instanceof Map ? 0 : 7)")),
+        ),
+        "object" => (
+            String::new(),
+            format!(
+                "// @ts-ignore\n  return {};",
+                nested("(x instanceof Object ? 0 : 7)")
+            ),
+        ),
+        "value" => (
+            String::new(),
+            format!("return {};", nested("(x === Map ? 0 : 7)")),
+        ),
+        "super-generic" => (
+            format!(
+                "class A {{\n  same<T>(v: T): T {{\n    return v;\n  }}\n}}\nclass B extends A {{\n  run(): number {{\n    return {};\n  }}\n}}\n",
+                nested("super.same<number>(7)")
+            ),
+            "return new B().run();".to_string(),
+        ),
+        "super-host" => (
+            format!(
+                "class C extends Map<string, number> {{\n  run(): number {{\n    return {};\n  }}\n}}\n",
+                nested("(super.has(\"a\") ? 0 : 7)")
+            ),
+            "return new C().run();".to_string(),
+        ),
+        _ => (
+            format!(
+                "class C extends Map<string, number> {{\n  run(): number {{\n    return {};\n  }}\n}}\n",
+                nested("(super.size + 7)")
+            ),
+            "return new C().run();".to_string(),
+        ),
+    };
+    format!(
+        "// result: 7\n{declared}function f(x: unknown): number {{\n  {body}\n}}\nfunction main(): number {{\n  return f(1);\n}}\n"
+    )
+}
+
+/// INT-071's forms: the shape of [`int071_shape`] and the most additions
+/// our lowering takes (the contract's measure holds there), each run there.
+const INT071_HEIGHTS: [(&str, usize); 6] = [
+    ("host", 1019),
+    ("object", 1017),
+    ("value", 1019),
+    ("super-generic", 1020),
+    ("super-host", 1019),
+    ("super-accessor", 1020),
+];
+
+#[test]
+fn int071s_forms_are_within_the_contracts_height_and_run_at_it() {
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let mut failures = Vec::new();
+        for (form, ours) in INT071_HEIGHTS {
+            if !is_only(&refused(&int071_shape(form, ours)), "Ok([])") {
+                failures.push(format!("{form}: ours refuses {ours}"));
+            }
+            if let Some(measured) = contract_measure(&int071_shape(form, ours)) {
+                failures.push(format!(
+                    "{form}: the contract's measure at {ours}: {measured}"
+                ));
+            }
+            if !is_only(&refused(&int071_shape(form, ours + 1)), TYPED_HEIGHT) {
+                failures.push(format!("{form}: ours takes {}", ours + 1));
+            }
+            match run_ours(&int071_shape(form, ours), "limit.ts", &runtime, &stdlib) {
+                Ok(run @ Run::Ran(_)) if run.value() == Some("7") => {}
+                other => failures.push(format!(
+                    "{form} at {ours}: {}",
+                    format!("{other:?}").chars().take(600).collect::<String>()
+                )),
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 /// A package of a root module and a module `z` it does not import (or does,
 /// `evaluated`), whose last statement adds `k` reads of `x`.
 fn package_chain(k: usize, evaluated: bool) -> Vec<(contract::ModulePath, String)> {

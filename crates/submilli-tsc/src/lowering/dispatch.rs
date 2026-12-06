@@ -38,7 +38,7 @@
 //! pin traps where the value is a built-in); a method that objects call
 //! through two interfaces, which `typeof` does not tell apart, is refused
 //! as "the member … of a union of types" until the contract has a
-//! run-time test of a value's interface (INT-071, D-248), as is a member
+//! run-time test of a value's interface (INT-131, D-248), as is a member
 //! no value reads in a way the lowering knows.
 
 use submilli_front_end::typed_ast::{
@@ -2201,7 +2201,7 @@ impl<'l> Lowerer<'l, '_> {
     /// does not change (`v.toString!()` of a `string | number`, INT-042).
     pub(super) fn groups_call_methods(&mut self, callee: Node) -> bool {
         let ast = self.ast;
-        // (A private name is a class's, refused at its declaration, INT-071:
+        // (A private name is a class's, refused at its declaration, INT-130:
         // no group reads one.)
         let name = self.callee_member_text(callee);
         let Some(groups) = self.member_groups(callee.expression(ast), &name, Use::Call) else {

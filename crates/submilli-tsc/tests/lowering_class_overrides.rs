@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 
 use common::typecheck_to_typed_ast;
 use submilli_front_end::typed_ast::{
-    TypedClassDecl, TypedExpr, TypedExprKind, TypedStmtKind, TypedTypeDecl,
+    TypedClassAccessor, TypedClassDecl, TypedExpr, TypedExprKind, TypedStmtKind, TypedTypeDecl,
 };
 use submilli_front_end::{Diagnostic, ExprId, FileId, MangledName, StmtId, Type, TypedAst, mangle};
 
@@ -361,7 +361,16 @@ fn an_optional_field_implements_an_abstract_member() {
 /// (CD-021 (c), EXT-001), a bodyless optional method over a base's
 /// optional method (I-386, EXT-001), an optional method a write may
 /// replace called through `?.` or `!` (I-387, INT-084).
-const REFUSED: [(&str, &str, &str); 20] = [
+const REFUSED: [(&str, &str, &str); 26] = [
+    (
+        // An abstract getter beside a concrete setter (the pin's TS2676,
+        // PRF-002): the abstract half defines nothing, so the read
+        // through `super` is of an accessor of no getter (CD-030), not a
+        // call of the abstract half.
+        "abstract class A {\n  // @ts-ignore\n  abstract get x(): number;\n  // @ts-ignore\n  set x(n: number) {}\n}\nclass B extends A {\n  get x(): number {\n    // @ts-ignore\n    return super.x;\n  }\n  set x(n: number) {}\n}\nfunction main(): number { return 0; }",
+        "super.x",
+        "the accessor `super.x` of no getter, read",
+    ),
     (
         // A bodyless optional method over an abstract method (the pin's
         // TS2416, PRF-002): its own refusal, not the abstract member's.
@@ -384,22 +393,24 @@ const REFUSED: [(&str, &str, &str); 20] = [
         "the member `super.m` of a base written through `super`",
     ),
     (
-        // A field over an abstract method or accessor: JavaScript defines
-        // nothing for the abstract member, the contract's class a member
-        // that throws (CD-030, `Proposed`, INT-071).
-        "abstract class B {\n  abstract m?(): number;\n}\nclass C extends B {\n  m?: () => number = (): number => 2;\n}\nfunction main(): number { return 0; }",
-        "m?: () => number = (): number => 2;",
-        "the field `m` of the class `C` over the abstract method `m` of `B`",
+        // An abstract method called through `super` (the pin's TS2513,
+        // under a suppression directive): the contract's abstract member
+        // has no body a `super` call runs (CD-030, PRF-002).
+        "abstract class B {\n  abstract m(): number;\n}\nclass C extends B {\n  m(): number {\n    // @ts-ignore\n    return super.m();\n  }\n}\nfunction main(): number { return 0; }",
+        "super.m()",
+        "the call through `super` of the abstract method `m` of the class `B`",
     ),
     (
-        "abstract class S {\n  abstract get v(): number;\n}\nclass C extends S {\n  v = 5;\n}\nfunction main(): number { return 0; }",
-        "v = 5;",
-        "the field `v` of the class `C` over the abstract accessor `v` of `S`",
+        // A private abstract member (the pin's TS1243, under a suppression
+        // directive), which no subclass implements (CD-030, PRF-002).
+        "abstract class B {\n  // @ts-ignore\n  private abstract m(): number;\n}\nfunction main(): number { return 0; }",
+        "private abstract m(): number;",
+        "the private abstract member `m` of the class `B`",
     ),
     (
-        "abstract class S {\n  abstract m(): number;\n}\nclass C extends S {\n  constructor(public m: () => number) {\n    super();\n  }\n}\nfunction main(): number { return 0; }",
-        "public m: () => number",
-        "the field `m` of the class `C` over the abstract method `m` of `S`",
+        "abstract class B {\n  // @ts-ignore\n  private abstract get x(): number;\n}\nfunction main(): number { return 0; }",
+        "private abstract get x(): number;",
+        "the private abstract member `x` of the class `B`",
     ),
     (
         // `toString` through `super` in a static member is the base's
@@ -475,7 +486,319 @@ const REFUSED: [(&str, &str, &str); 20] = [
         "x(): number {\n    return 2;\n  }",
         "the method `x` of the class `B` over the accessor `x` of `A`",
     ),
+    // A field over an accessor one half of which is concrete (the pin's
+    // TS2676 and TS2610, under suppression directives): the prototype has
+    // the accessor.
+    (
+        "abstract class A {\n  // @ts-ignore\n  abstract get x(): number;\n  // @ts-ignore\n  set x(n: number) {}\n}\nclass B extends A {\n  // @ts-ignore\n  x = 2;\n}\nfunction main(): number { return 0; }",
+        "x = 2;",
+        "the field `x` of the class `B` over the accessor `x` of `A`",
+    ),
+    // A field over an abstract accessor of a body (the pin's TS1318, under
+    // a suppression directive): the prototype has the accessor.
+    (
+        "abstract class A {\n  // @ts-ignore\n  abstract get x(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  x = 2;\n}\nfunction main(): number { return 0; }",
+        "x = 2;",
+        "the field `x` of the class `B` over the accessor `x` of `A`",
+    ),
+    // A static abstract accessor (the pin's TS1243, under a suppression
+    // directive): JavaScript's class defines none.
+    (
+        "abstract class A {\n  // @ts-ignore\n  static abstract get x(): number;\n}\nfunction main(): number { return 0; }",
+        "static abstract get x(): number;",
+        "the static abstract accessor `x` of the class `A`",
+    ),
+    // A static abstract pair of which one half has no body: refused for
+    // that half (the half of a body alone is the class's static accessor,
+    // `a_static_abstract_accessor_of_a_body_is_the_class_s_static_accessor`).
+    (
+        "abstract class A {\n  // @ts-ignore\n  static abstract get x(): number;\n  // @ts-ignore\n  static abstract set x(n: number) {}\n}\nfunction main(): number { return 0; }",
+        "static abstract get x(): number;",
+        "the static abstract accessor `x` of the class `A`",
+    ),
+    // A class that implements no member for an abstract one of a body
+    // (the pin's TS1245 and TS2515, each under a suppression directive)
+    // stays refused as one that implements none: the refusal reads the
+    // modifier (PRF-002).
+    (
+        "abstract class A {\n  // @ts-ignore\n  abstract m(): number {\n    return 1;\n  }\n}\n// @ts-ignore\nclass B extends A {}\nfunction main(): number { return 0; }",
+        "B",
+        "the class `B`, which implements no `m` of the abstract class `A`",
+    ),
 ];
+
+#[test]
+fn a_field_over_an_abstract_member_is_the_instance_s_own_property() {
+    // CD-030 (SUB-2507): the base's abstract method or accessor is
+    // flagged `abstract_member` and defines nothing; a field, a field of
+    // a function, a parameter property or an optional field over it is
+    // the instance's own property, flagged `over_prototype` as one over a
+    // concrete method is. A method or an accessor that implements it is no
+    // field.
+    let source = "abstract class S {\n  abstract m(): number;\n  abstract get v(): number;\n  abstract set v(n: number);\n  abstract get r(): number;\n  call(): number {\n    return this.m() + this.v + this.r;\n  }\n}\nclass F extends S {\n  m = (): number => 2;\n  v = 5;\n  r = 1;\n}\nclass P extends S {\n  v = 0;\n  constructor(public m: () => number, readonly r: number) {\n    super();\n  }\n}\nclass M extends S {\n  w = 1;\n  m(): number {\n    return 3;\n  }\n  get v(): number {\n    return this.w;\n  }\n  set v(n: number) {\n    this.w = n;\n  }\n  get r(): number {\n    return 4;\n  }\n}\nfunction main(): number {\n  return new F().call() + new P(() => 6, 2).call() + new M().call();\n}\n";
+    let typed_ast = lowered(source);
+    let s = class(&typed_ast, "S");
+    assert!(s.fields.is_empty(), "{:#?}", s.fields);
+    assert_eq!(
+        s.methods
+            .iter()
+            .map(|method| (method.name.name.as_str(), method.abstract_member))
+            .collect::<Vec<_>>(),
+        [("m", true), ("call", false)]
+    );
+    assert_eq!(s.accessors.len(), 3);
+    assert!(s.accessors.iter().all(TypedClassAccessor::abstract_member));
+    for (name, field) in [
+        ("F", "m"),
+        ("F", "v"),
+        ("F", "r"),
+        ("P", "m"),
+        ("P", "v"),
+        ("P", "r"),
+    ] {
+        assert_eq!(
+            field_flags(&typed_ast, name, field),
+            (true, false),
+            "{name}.{field}"
+        );
+    }
+    let m = class(&typed_ast, "M");
+    assert_eq!(field_flags(&typed_ast, "M", "w"), (false, false));
+    assert_eq!(m.fields.len(), 1, "{:#?}", m.fields);
+    assert!(m.methods.iter().all(|method| !method.abstract_member));
+    assert!(
+        m.accessors
+            .iter()
+            .all(|accessor| !accessor.abstract_member())
+    );
+}
+
+#[test]
+fn an_abstract_optional_method_is_a_bodyless_optional_method() {
+    // `abstract m?(): T` declares a property that may be absent and
+    // defines nothing, as `m?(): T` does: the field of a method's
+    // signature, no abstract method (the contract's `abstract_member` is
+    // a method's or an accessor's). A field over it is over no prototype
+    // member.
+    let source = "abstract class B {\n  abstract m?(): number;\n  run(): number {\n    return this.m?.() ?? 9;\n  }\n}\nclass C extends B {\n  m?: () => number = (): number => 2;\n}\nfunction main(): number {\n  return new C().run();\n}\n";
+    let typed_ast = lowered(source);
+    let b = class(&typed_ast, "B");
+    assert_eq!(
+        b.methods
+            .iter()
+            .map(|method| (method.name.name.as_str(), method.abstract_member))
+            .collect::<Vec<_>>(),
+        [("run", false)]
+    );
+    let m = b
+        .fields
+        .iter()
+        .find(|field| field.name.name == "m")
+        .unwrap();
+    assert!(m.method_signature && m.optional && !m.abstract_property);
+    assert_eq!(field_flags(&typed_ast, "C", "m"), (false, false));
+}
+
+#[test]
+fn an_abstract_optional_method_is_implemented_or_left_absent() {
+    // A method that implements `abstract m?()` is a method over no
+    // prototype member; a class that leaves it out (the pin's TS2515,
+    // under a suppression directive) has no member of the name, as
+    // JavaScript's; `abstract m?()` over a base's `m?()` the same.
+    let source = "abstract class A {\n  abstract m?(): number;\n  call(): number {\n    return this.m ? this.m() : -1;\n  }\n}\nclass B extends A {\n  m(): number {\n    return 4;\n  }\n}\n// @ts-ignore\nclass C extends A {}\nabstract class P {\n  m?(): number;\n}\nabstract class Q extends P {\n  abstract m?(): number;\n}\nclass R extends Q {\n  m(): number {\n    return 2;\n  }\n}\nfunction main(): number {\n  return new B().call() * 100 + new C().call() * 10 + (new R().m?.() ?? 0);\n}\n";
+    let typed_ast = lowered(source);
+    let methods = |name: &str| -> Vec<(String, bool)> {
+        class(&typed_ast, name)
+            .methods
+            .iter()
+            .map(|method| (method.name.name.clone(), method.abstract_member))
+            .collect()
+    };
+    assert_eq!(methods("A"), [("call".to_string(), false)]);
+    assert_eq!(methods("B"), [("m".to_string(), false)]);
+    assert!(methods("C").is_empty() && class(&typed_ast, "C").fields.is_empty());
+    assert!(methods("Q").is_empty());
+    assert_eq!(methods("R"), [("m".to_string(), false)]);
+}
+
+#[test]
+fn an_accessor_of_no_body_that_is_not_abstract_keeps_the_body_that_throws() {
+    // `get x(): number;` with no `abstract` (the pin's TS1005, under a
+    // suppression directive) is a member the prototype has: its body
+    // throws, as before CD-030, where an abstract half's is the empty
+    // block the contract ignores.
+    let source = "class C {\n  // @ts-ignore\n  get x(): number;\n}\nabstract class D {\n  abstract get x(): number;\n}\nfunction main(): number {\n  try {\n    return new C().x;\n  } catch (e) {\n    return e instanceof TypeError ? 3 : 4;\n  }\n}\n";
+    let typed_ast = lowered(source);
+    let body_of = |name: &str| -> (bool, Vec<bool>) {
+        let [accessor] = class(&typed_ast, name).accessors.as_slice() else {
+            panic!("one accessor of `{name}`");
+        };
+        let TypedStmtKind::Block(statements) = &typed_ast.try_stmt(accessor.body()).unwrap().kind
+        else {
+            panic!("a block");
+        };
+        (
+            accessor.abstract_member(),
+            statements
+                .iter()
+                .map(|id| {
+                    matches!(
+                        typed_ast.try_stmt(*id).unwrap().kind,
+                        TypedStmtKind::Throw { .. }
+                    )
+                })
+                .collect(),
+        )
+    };
+    assert_eq!(body_of("C"), (false, vec![true]));
+    assert_eq!(body_of("D"), (true, Vec::new()));
+}
+
+#[test]
+fn a_static_accessor_of_no_body_keeps_the_body_that_throws() {
+    // `static get x(): number;` (the pin's TS1005, under a suppression
+    // directive): its half is a function of the tree, whose body throws
+    // (an empty block would end a getter with no value of its type).
+    let source = "class C {\n  // @ts-ignore\n  static get x(): number;\n}\nfunction main(): number {\n  try {\n    return C.x;\n  } catch (e) {\n    return e instanceof TypeError ? 3 : 4;\n  }\n}\n";
+    let typed_ast = lowered(source);
+    let [half] = typed_ast
+        .functions
+        .iter()
+        .filter(|function| function.name.name != "main")
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one static half: {:#?}", typed_ast.functions);
+    };
+    let TypedStmtKind::Block(statements) = &typed_ast.try_stmt(half.body).unwrap().kind else {
+        panic!("a block");
+    };
+    let [thrown] = statements.as_slice() else {
+        panic!("one statement: {statements:?}");
+    };
+    assert!(matches!(
+        typed_ast.try_stmt(*thrown).unwrap().kind,
+        TypedStmtKind::Throw { .. }
+    ));
+}
+
+#[test]
+fn a_static_abstract_accessor_of_a_body_is_the_class_s_static_accessor() {
+    // `static abstract get x(): T { … }` (the pin's TS1243 and TS1318,
+    // under a suppression directive): JavaScript's class defines the
+    // accessor, so its halves are functions of the tree with their
+    // bodies, read and written through the class and a subclass (D-733
+    // (8), after round 2; one of no body is refused, `REFUSED`).
+    let source = "abstract class A {\n  static v: number = 1;\n  // @ts-ignore\n  static abstract get x(): number {\n    return A.v + 1;\n  }\n  // @ts-ignore\n  static abstract set x(n: number) {\n    A.v = n;\n  }\n}\nclass B extends A {}\nfunction main(): number {\n  B.x = 5;\n  return A.x * 10 + B.x;\n}\n";
+    let typed_ast = lowered(source);
+    let halves: Vec<_> = typed_ast
+        .functions
+        .iter()
+        .filter(|function| function.name.name != "main")
+        .collect();
+    assert_eq!(halves.len(), 2, "{:#?}", typed_ast.functions);
+    for half in halves {
+        let TypedStmtKind::Block(statements) = &typed_ast.try_stmt(half.body).unwrap().kind else {
+            panic!("a block");
+        };
+        let [statement] = statements.as_slice() else {
+            panic!("one statement: {statements:?}");
+        };
+        // The half's own statement, not the body that throws.
+        assert!(!matches!(
+            typed_ast.try_stmt(*statement).unwrap().kind,
+            TypedStmtKind::Throw { .. }
+        ));
+    }
+}
+
+#[test]
+fn an_abstract_member_of_a_body_is_a_member_the_prototype_has() {
+    // `abstract m(): T { … }` and `abstract get x(): T { … }` (the pin's
+    // TS1245 and TS1318, under a suppression directive): JavaScript's
+    // class has the member, so it is not flagged, its body is lowered, a
+    // field over it is over the prototype's member, and `super` reaches
+    // it.
+    let source = "abstract class A {\n  v: number;\n  constructor() {\n    this.v = this.m();\n  }\n  // @ts-ignore\n  abstract m(): number {\n    return 1;\n  }\n  // @ts-ignore\n  abstract get x(): number {\n    return 4;\n  }\n}\nclass B extends A {\n  m = (): number => 2;\n  get x(): number {\n    // @ts-ignore\n    return super.x + 1;\n  }\n}\nfunction main(): number {\n  const b = new B();\n  return b.v * 10 + b.x;\n}\n";
+    let typed_ast = lowered(source);
+    let a = class(&typed_ast, "A");
+    let [m] = a.methods.as_slice() else {
+        panic!("one method: {:#?}", a.methods);
+    };
+    assert!(!m.abstract_member);
+    let block_len = |id| -> usize {
+        let TypedStmtKind::Block(statements) = &typed_ast.try_stmt(id).unwrap().kind else {
+            panic!("a block");
+        };
+        statements.len()
+    };
+    assert_eq!(block_len(m.body), 1);
+    let [x] = a.accessors.as_slice() else {
+        panic!("one accessor: {:#?}", a.accessors);
+    };
+    assert!(!x.abstract_member());
+    assert_eq!(block_len(x.body()), 1);
+    assert_eq!(field_flags(&typed_ast, "B", "m"), (true, false));
+    assert_eq!(super_gets(&typed_ast), [(main_of("A"), "x".to_string())]);
+}
+
+#[test]
+fn a_concrete_half_beside_an_abstract_one_is_the_accessor_s_through_super() {
+    // An abstract setter beside a concrete getter (the pin's TS2676,
+    // under a suppression directive): `super.x` reads the getter, the
+    // half the prototype has (the read of an abstract getter beside a
+    // concrete setter is refused, `REFUSED`).
+    let source = "abstract class A {\n  // @ts-ignore\n  get x(): number {\n    return 5;\n  }\n  // @ts-ignore\n  abstract set x(n: number);\n}\nclass B extends A {\n  get x(): number {\n    return super.x + 1;\n  }\n  set x(n: number) {}\n}\nfunction main(): number {\n  return new B().x;\n}\n";
+    let typed_ast = lowered(source);
+    assert_eq!(super_gets(&typed_ast), [(main_of("A"), "x".to_string())]);
+}
+
+#[test]
+fn a_private_abstract_property_declares_nothing() {
+    // `private abstract x: T` (the pin's TS1243, under a suppression
+    // directive): an abstract property declares no storage and no
+    // prototype member, private or not; a private abstract method or
+    // accessor is refused (`REFUSED`).
+    let source = "abstract class A {\n  // @ts-ignore\n  private abstract x: number;\n  static one(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  return A.one();\n}\n";
+    let typed_ast = lowered(source);
+    let a = class(&typed_ast, "A");
+    let x = a
+        .fields
+        .iter()
+        .find(|field| field.name.name == "x")
+        .unwrap();
+    assert!(x.abstract_property);
+}
+
+#[test]
+fn an_abstract_member_declared_again_over_a_base_s_is_flagged_and_implemented_below() {
+    // An abstract accessor or method over a base's concrete one (which
+    // TypeScript accepts): flagged, so the base's stays the prototype's
+    // until a subclass implements it; a field that does is over the
+    // prototype's member, and a getter alone that does has the setter
+    // that throws, as one over a base's pair has.
+    let source = "class A {\n  v = 1;\n  get x(): number {\n    return this.v;\n  }\n  set x(n: number) {\n    this.v = n;\n  }\n  m(): string {\n    return \"A\";\n  }\n}\nabstract class B extends A {\n  abstract get x(): number;\n  abstract m(): string;\n}\nclass C extends B {\n  get x(): number {\n    return 7;\n  }\n  m(): string {\n    return \"C\";\n  }\n}\nclass D extends B {\n  x: number = 3;\n  m = (): string => \"D\";\n}\nfunction main(): number {\n  return new C().x + new D().x;\n}\n";
+    let typed_ast = lowered(source);
+    let b = class(&typed_ast, "B");
+    assert!(b.methods.iter().all(|method| method.abstract_member));
+    assert_eq!(field_flags(&typed_ast, "D", "x"), (true, false));
+    assert_eq!(field_flags(&typed_ast, "D", "m"), (true, false));
+    let halves = |name: &str| -> Vec<(bool, bool)> {
+        class(&typed_ast, name)
+            .accessors
+            .iter()
+            .map(|accessor| {
+                (
+                    matches!(accessor, TypedClassAccessor::Getter { .. }),
+                    accessor.abstract_member(),
+                )
+            })
+            .collect()
+    };
+    // (`B`'s abstract getter alone: no setter that throws is written for
+    // a member that defines nothing.)
+    assert_eq!(halves("B"), [(true, true)]);
+    assert_eq!(halves("C"), [(true, false), (false, false)]);
+}
 
 #[test]
 fn what_the_forms_leave_is_refused_with_its_owner() {

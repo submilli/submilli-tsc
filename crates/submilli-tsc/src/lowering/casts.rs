@@ -439,7 +439,7 @@ impl Lowerer<'_, '_> {
                 // A class beside other parts is tested only in part: beside a
                 // primitive the back end tests the primitive alone (a brand,
                 // `number & Y`), and an intersection with a class waits for
-                // its owner (I-332, INT-071).
+                // its owner (I-332, INT-131).
                 Type::Intersection(members) => {
                     if let Some(class) = members
                         .iter()

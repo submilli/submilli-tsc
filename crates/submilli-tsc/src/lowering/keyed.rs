@@ -632,7 +632,7 @@ impl<'l> Lowerer<'l, '_> {
     /// reads names through an index signature (`x["01"]` of a `number[] &
     /// { [k: string]: number }` may be the object part's property, which
     /// no index is; a key of literals is `lower_member_or_element`'s, any
-    /// other INT-071's, I-185).
+    /// other INT-131's, I-185).
     fn refuse_named_by_other_part(&mut self, node: Node, part: TypeId) -> Step<()> {
         let ast = self.ast;
         let key = super::expressions::skip_parentheses(ast, node.argument_expression(ast));
@@ -1389,7 +1389,7 @@ impl<'l> Lowerer<'l, '_> {
     /// reads the member by its name): a read by such a key of literals is
     /// `lower_member_or_element`'s, taken before (I-167); a write is
     /// INT-034's (I-181, D-273), and a key of no literals beside an index
-    /// signature INT-071's (I-185).
+    /// signature INT-131's (I-185).
     pub(super) fn refuse_member_key(&mut self, key: Node) -> Step<()> {
         let written = super::expressions::skip_parentheses(self.ast, key);
         // A number (a branded one too, `number & { __brand?: "idx" }`,
@@ -2486,8 +2486,8 @@ impl<'l> Lowerer<'l, '_> {
     /// The refusal of the element access `node` of a value of a union of
     /// types whose values read no element the lowering knows, or whose
     /// objects read them in two ways that `typeof` does not tell apart,
-    /// which the contract has no test of (INT-071's run-time test of a
-    /// value's interface, I-067, I-168).
+    /// which the contract has no test of (INT-131's members and elements
+    /// reached in two ways, I-067, I-168).
     fn refuse_union_element(&mut self, node: Node) -> Stop {
         let construct = format!(
             "the element `{}` of a union of types",

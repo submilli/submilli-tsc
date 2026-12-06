@@ -38,12 +38,16 @@
 //!
 //! A class's base, its `super` and what it inherits are `inheritance`'s
 //! (INT-063); a class's and a method's type parameters
-//! `generic_classes`' (INT-064); an `abstract` method is a method whose body throws a
-//! `TypeError`, an abstract accessor an accessor of throwing bodies (no
-//! instance reaches one: an abstract class constructed and a class that
-//! leaves one unimplemented are refused, D-423); an abstract property a
-//! field of `abstract_property`, of no initializer, which defines no
-//! storage (CD-023, INT-070).
+//! `generic_classes`' (INT-064); an `abstract` method or accessor is the
+//! contract's `abstract_member`, which defines nothing on the prototype,
+//! of an empty body (CD-030, INT-071, D-733; no instance reaches one: an
+//! abstract class constructed and a class that leaves one unimplemented
+//! are refused, D-423); an abstract property a field of
+//! `abstract_property`, of no initializer, which defines no storage
+//! (CD-023, INT-070). A class of the global scope read as a value is the
+//! contract's `ClassValue` (`lower_class_value`, D-730), and `instanceof`
+//! of a class the host makes the objects of the class's `InstanceOf`
+//! (`lower_instance_of`, D-730).
 //!
 //! Since INT-070 (D-451): a method's name written on an instance, or a
 //! member every object has (`c.toString = f`, `e.toString = f` of an
@@ -66,8 +70,7 @@
 //! What a class does not lower is refused with its owner: at the class,
 //! a decorator (row `decorators`, PRF-001); at
 //! a member, a `#private` name and an auto-accessor, whose storage is a
-//! private name (INT-071: no form of the contract hides a member from the
-//! object's keys), the overloads of a method
+//! private name (INT-130, CD-028), the overloads of a method
 //! or of the constructor (row `overloads`, EXT-001), an index signature
 //! (CD-024, rejected for now, D-430: EXT-001, with the operator's repair),
 //! a computed name of no one literal's name (a unique symbol's, row
@@ -80,15 +83,15 @@
 //! O-120, PRF-008); a static field of no initializer (row
 //! `static-field-init`, O-08, PRF-008); what the pin rejects, under a
 //! suppression directive (a static `prototype`, a member named
-//! `constructor` that no method is, a static abstract method: PRF-002,
-//! D-427). A class declared below the top level and a class expression
+//! `constructor` that no method is, a static abstract method or
+//! accessor: PRF-002, D-427, D-733). A class declared below the top level and a class expression
 //! are row `nested-classes`' (EXT-001), and a class read as a value row
 //! `class-values`' (EXT-001).
 
 use std::collections::BTreeMap;
 
 use submilli_front_end::package_declaration::is_internal_slot;
-use submilli_front_end::typed_ast::TypedExprKind;
+use submilli_front_end::typed_ast::{FieldNarrowingTest, TypedExprKind};
 use submilli_front_end::{
     AccessorSig, FieldSig, GenericParameters, MangledName, MethodSig, Param, Type, TypeKind,
     TypeSymbol, Visibility,
@@ -98,7 +101,7 @@ use super::declarations::{ScriptType, StaticAccessor};
 use super::parameters::PastStop;
 use super::script::{Lowerer, Step, Stop, present};
 use super::structures::without_undefined;
-use crate::prelude::{ModifierFlags, Node, SyntaxKind};
+use crate::prelude::{ModifierFlags, Node, SyntaxKind, TypeFlags, TypeId};
 
 /// The entry of a class before it is built: what a type that names it
 /// reads (its type parameters).
@@ -418,7 +421,8 @@ impl Lowerer<'_, '_> {
         let generics = self.type_parameters_of(declaration)?;
         // The checks of the fields that narrow an inherited one (O-163,
         // `field_checks`).
-        let narrowing_checks = self.field_narrowing_checks(script_type, &fields, base.is_some())?;
+        let narrowing_checks =
+            self.field_narrowing_checks(script_type, &fields, &accessors, base.is_some())?;
         Ok(TypeSymbol {
             kind: TypeKind::Class {
                 generics,
@@ -593,6 +597,17 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_syntax_kind(member));
         }
         let visibility = visibility_of(flags);
+        // A private abstract method or accessor (the pin's TS1243, under a
+        // suppression directive), which no subclass can implement: the
+        // contract's abstract member is none (CD-030; PRF-002). An
+        // abstract property declares nothing, private or not.
+        if flags.intersects(ModifierFlags::ABSTRACT)
+            && visibility == submilli_front_end::Visibility::Private
+            && kind != SyntaxKind::PropertyDeclaration
+        {
+            let construct = format!("the private abstract member `{name}` of the class `{class}`");
+            return Err(self.refuse(member, &construct));
+        }
         // A second member of a name (the pin's TS2300 or TS2393, which
         // covers it) has no place in the entry: one member a name, but a
         // getter and a setter, which are each other's halves.
@@ -763,9 +778,18 @@ impl Lowerer<'_, '_> {
                 into.insert(name.clone(), sig);
                 visible.insert(name, visibility);
             }
-            // An accessor's property is a field of the instance: of its
-            // getter's type, `readonly` without a setter (upstream's
-            // entry); each half is an accessor of its own.
+            // A static abstract accessor of no body (the pin's TS1243,
+            // under a suppression directive), which JavaScript's class
+            // does not define (`C.x` is `undefined`), as the static
+            // abstract method above (PRF-002, D-733). One with a body is
+            // an accessor the class has (D-733 (9)).
+            SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
+                if is_static && is_abstract_member_declaration(ast, member) =>
+            {
+                let construct =
+                    format!("the static abstract accessor `{name}` of the class `{class}`");
+                return Err(self.refuse(member, &construct));
+            }
             // A static accessor's halves are functions of the tree
             // (`static_accessor_function`), which its property's reads and
             // writes call; the entry has no place for them.
@@ -777,6 +801,9 @@ impl Lowerer<'_, '_> {
                     AccessorSig::Setter { param, .. } => noted.setter = Some(param.ty),
                 }
             }
+            // An accessor's property is a field of the instance: of its
+            // getter's type, `readonly` without a setter (upstream's
+            // entry); each half is an accessor of its own.
             SyntaxKind::GetAccessor | SyntaxKind::SetAccessor => {
                 let accessor = self.class_accessor(&name, member)?;
                 match &accessor {
@@ -1081,7 +1108,9 @@ impl Lowerer<'_, '_> {
             }
         };
         Ok(MethodSig {
-            abstract_member: false,
+            // `abstract m(): T;` defines nothing on the prototype
+            // (CD-030, SUB-2507).
+            abstract_member: is_abstract_member_declaration(ast, member),
             private_name: false,
             overloads: Vec::new(),
             // `m?() { … }`: TypeScript's type of the member holds
@@ -1248,6 +1277,9 @@ impl Lowerer<'_, '_> {
     /// result, a setter of its parameter.
     fn class_accessor(&mut self, name: &str, member: Node) -> Step<AccessorSig> {
         let ast = self.ast;
+        // `abstract get x(): T;` defines nothing on the prototype (CD-030,
+        // SUB-2507).
+        let abstract_member = is_abstract_member_declaration(ast, member);
         if member.kind(ast) == SyntaxKind::GetAccessor {
             // A getter has no parameter (the pin's TS1054, TS2784).
             if !member.parameters(ast).is_empty() {
@@ -1261,7 +1293,7 @@ impl Lowerer<'_, '_> {
                 super::script::return_site(ast, member),
             )?;
             return Ok(AccessorSig::Getter {
-                abstract_member: false,
+                abstract_member,
                 private_name: false,
                 name: name.to_string(),
                 ret_ty,
@@ -1276,7 +1308,7 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(member));
         }
         Ok(AccessorSig::Setter {
-            abstract_member: false,
+            abstract_member,
             private_name: false,
             name: name.to_string(),
             param,
@@ -1966,31 +1998,259 @@ impl Lowerer<'_, '_> {
         } else {
             self.source_text(node)
         };
-        // A class of the global scope (`Map` since SUB-489) read as a
-        // value: the contract's `ClassValue` since the re-pin, INT-071's;
-        // a script's class is row `class-values`'s alone. (A package's
-        // class read as a value is its import's reference, refused there.)
-        let symbol = self.symbol_at(node);
-        let of_global_scope = !symbol.is_nil()
-            && match self.type_declaration(symbol) {
-                super::declared::TypeDeclaration::Declared(entry, _) => self
-                    .library
-                    .script()
-                    .and_then(|script| script.of_entry(entry))
-                    .is_none(),
-                _ => false,
-            };
-        if of_global_scope {
-            let note = format!(
-                "`{name}` is a class of the global scope, which the runtime's typed AST reads as a value since the re-pin of INT-123 (`ClassValue`); the lowering writes it from INT-071 on: until then, construct it with `new {name}(…)` where it is used"
-            );
-            return self.refuse_with_note(
-                node,
-                &format!("the class `{name}` read as a value"),
-                note,
-            );
-        }
         self.refuse(node, &format!("the class `{name}` read as a value"))
+    }
+
+    /// Whether `node` (in parentheses or under `!` too) is the receiver of
+    /// a property's or an element's access.
+    fn is_access_receiver(&self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut receiver = node;
+        while matches!(
+            receiver.parent(ast).kind(ast),
+            SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
+        ) {
+            receiver = receiver.parent(ast);
+        }
+        let access = receiver.parent(ast);
+        matches!(
+            access.kind(ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) && access.expression(ast) == receiver
+    }
+
+    /// The class `node` names read as a value (`lower_reference`): of the
+    /// global scope (`Map`, `Set`, `Error`: a class the prelude declares
+    /// with no value of its name beside it), the contract's `ClassValue`
+    /// (SUB-2590, INT-071, D-730), JavaScript's constructor function: one
+    /// value a class, a function to `typeof`, which throws a `TypeError`
+    /// called without `new`. Its type is `unknown`: the contract has no
+    /// type of a class's constructor (`typeof Map`, row
+    /// `construct-signatures`, O-64), so a place that holds the value at
+    /// that type (`const m = Map`, a parameter of `typeof Map`) is refused
+    /// for its type, and a place of `unknown` takes it. A class of the
+    /// script read so is row `class-values`' alone
+    /// ([`Self::refuse_class_value`], which refuses what the access does
+    /// first: a static member through the class, a namespace's export, a
+    /// prototype's method). (A package's class read as a value is its
+    /// import's reference, refused there.)
+    pub(super) fn lower_class_value(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        let symbol = self.symbol_at(node);
+        let entry = if symbol.is_nil() {
+            None
+        } else {
+            match self.type_declaration(symbol) {
+                super::declared::TypeDeclaration::Declared(entry, _)
+                    if submilli_front_end::mangle::is_prelude_symbol(&entry.mangled_name)
+                        && matches!(entry.kind, TypeKind::Class { .. }) =>
+                {
+                    Some(entry)
+                }
+                _ => None,
+            }
+        };
+        let Some(entry) = entry else {
+            return Err(self.refuse_class_value(node));
+        };
+        // The receiver of a member's access (`Map.prototype`, `Map.name`):
+        // what the access does is refused for itself, as a script's
+        // class's is.
+        if self.is_access_receiver(node) {
+            return Err(self.refuse_class_value(node));
+        }
+        // The place the value flows to holds it at a type of no member
+        // (`unknown`, `object`, `{}`): a place whose type names a member
+        // of the constructor (`{ prototype: unknown }`, an interface of
+        // a static's name) reads it off the value at that type, which
+        // the `unknown` of the tree's `ClassValue` does not have
+        // (the constructor's type, row `construct-signatures`, O-64). A
+        // place whose own type does not lower (`typeof Map`, the type of
+        // `const m = Map`) is refused for that type where it is written.
+        // The left operand of `&&` flows nowhere: a class is truthy, so
+        // the whole is the right operand's value.
+        if !self.is_left_of_and(node)
+            && let Some(slot) = crate::generic_conversions::slot_type(self.checker, self.ast, node)
+            && !self.holds_any_object(slot)
+            && matches!(self.lower_type(slot), Ok(Some(_)))
+        {
+            // A place the checker rejected the value at is its error's
+            // alone (INT-026).
+            match self.is_place_rejected(node) {
+                Ok(true) => return Err(Stop::Covered),
+                Ok(false) => {}
+                Err(failure) => return Err(Stop::Failed(failure)),
+            }
+            let construct = format!(
+                "the class `{}` read as a value at the type `{}`",
+                entry.name,
+                self.type_text(slot)
+            );
+            return Err(self.refuse(node, &construct));
+        }
+        self.note_global_chain(entry);
+        self.externals
+            .class_values
+            .insert(entry.mangled_name.clone());
+        Ok((
+            TypedExprKind::ClassValue {
+                class: entry.mangled_name.clone(),
+            },
+            Type::Unknown,
+        ))
+    }
+
+    /// Whether `node`, in parentheses or not, is the left operand of an
+    /// `&&`.
+    fn is_left_of_and(&self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut child = node;
+        let mut parent = node.parent(ast);
+        while parent.kind(ast) == SyntaxKind::ParenthesizedExpression {
+            child = parent;
+            parent = parent.parent(ast);
+        }
+        parent.kind(ast) == SyntaxKind::BinaryExpression
+            && parent.left(ast) == child
+            && parent.operator_token(ast).kind(ast) == SyntaxKind::AmpersandAmpersandToken
+    }
+
+    /// Whether the checker reported an error at the target of the place
+    /// the value of `node` flows to (the pin's TS2322 of a value its place
+    /// does not take): the name of the declaration, of the property or of
+    /// the pattern's element it initializes, the parameter it is the
+    /// default of, the `return` statement it is the value of, or the
+    /// target of the assignment, `node` the whole value or a part of it
+    /// (an operand of `||` or `??`). At an argument, an element, an
+    /// arrow's body or a branch of a conditional the error is at the
+    /// value itself, which [`Lowerer::refuse`] reads.
+    fn is_place_rejected(
+        &self,
+        node: Node,
+    ) -> Result<bool, submilli_front_end::compiler_error::CompilerFailure> {
+        if !self.has_errors() {
+            return Ok(false);
+        }
+        let ast = self.ast;
+        let mut child = node;
+        let mut parent = node.parent(ast);
+        while crate::generic_conversions::is_value_wrapper(ast, parent)
+            || crate::generic_conversions::is_part_of(ast, parent, child)
+        {
+            child = parent;
+            parent = parent.parent(ast);
+        }
+        let target = match parent.kind(ast) {
+            SyntaxKind::VariableDeclaration
+            | SyntaxKind::PropertyDeclaration
+            | SyntaxKind::PropertyAssignment
+            | SyntaxKind::BindingElement
+                if parent.initializer(ast) == child =>
+            {
+                parent.name(ast)
+            }
+            // (The pin's error of a parameter's default is at the
+            // parameter, `getErrorSpanForNode`.)
+            SyntaxKind::Parameter if parent.initializer(ast) == child => parent,
+            // (Of a `return`'s value, at the statement's first token:
+            // `checkReturnExpression`, `getErrorSpanForNode`.)
+            SyntaxKind::ReturnStatement => return self.is_reported_at_construct(parent),
+            SyntaxKind::BinaryExpression
+                if parent.right(ast) == child
+                    && matches!(
+                        parent.operator_token(ast).kind(ast),
+                        SyntaxKind::EqualsToken
+                            | SyntaxKind::BarBarEqualsToken
+                            | SyntaxKind::AmpersandAmpersandEqualsToken
+                            | SyntaxKind::QuestionQuestionEqualsToken
+                    ) =>
+            {
+                parent.left(ast)
+            }
+            _ => return Ok(false),
+        };
+        self.is_error_at(target)
+    }
+
+    /// Whether a place of the type `slot` holds any object with no member
+    /// of its own read off it: `unknown`, the non-primitive type, an
+    /// object type of no member (TypeScript's `isEmptyObjectType`: `{}`,
+    /// an interface of none, an intersection of such) that names no
+    /// class, or a union of such types with primitive ones. A place of
+    /// primitive types alone holds no object (the pin's TS2322, under a
+    /// suppression directive), and a class's instance type, of members or
+    /// none, holds its instances alone (row `nominal-classes`, O-30).
+    fn holds_any_object(&mut self, slot: TypeId) -> bool {
+        let members: Vec<TypeId> = if self.checker.ty(slot).flags.intersects(TypeFlags::UNION) {
+            self.checker.ty(slot).types_list().iter().copied().collect()
+        } else {
+            vec![slot]
+        };
+        let mut holds = false;
+        for member in members {
+            let flags = self.checker.ty(member).flags;
+            if flags.intersects(TypeFlags::UNKNOWN | TypeFlags::NON_PRIMITIVE) {
+                holds = true;
+            } else if flags.intersects(TypeFlags::OBJECT | TypeFlags::INTERSECTION) {
+                if !self.checker.is_empty_object_type(member) || self.names_a_class(member) {
+                    return false;
+                }
+                holds = true;
+            } else if !flags.intersects(
+                TypeFlags::STRING_LIKE
+                    | TypeFlags::NUMBER_LIKE
+                    | TypeFlags::BIG_INT_LIKE
+                    | TypeFlags::BOOLEAN_LIKE
+                    | TypeFlags::ES_SYMBOL_LIKE
+                    | TypeFlags::VOID
+                    | TypeFlags::UNDEFINED
+                    | TypeFlags::NULL,
+            ) {
+                return false;
+            }
+        }
+        holds
+    }
+
+    /// Whether the object type `ty` is a class's instance type, an
+    /// interface that extends one (through any number of interfaces), or
+    /// an intersection with one. Each type is asked once: the walk ends
+    /// with the declarations' bases.
+    fn names_a_class(&mut self, ty: TypeId) -> bool {
+        let mut pending = vec![ty];
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some(ty) = pending.pop() {
+            if !seen.insert(ty) {
+                continue;
+            }
+            let (flags, object_flags, symbol) = {
+                let ty = self.checker.ty(ty);
+                (ty.flags, ty.object_flags, ty.symbol)
+            };
+            if flags.intersects(TypeFlags::INTERSECTION) {
+                pending.extend(self.checker.ty(ty).types_list().iter().copied());
+                continue;
+            }
+            if !flags.intersects(TypeFlags::OBJECT) {
+                continue;
+            }
+            if !symbol.is_nil()
+                && self
+                    .checker
+                    .sym(symbol)
+                    .flags
+                    .intersects(crate::prelude::SymbolFlags::CLASS)
+            {
+                return true;
+            }
+            // An instantiation's bases are its declaration's.
+            let declared = if object_flags.intersects(crate::prelude::ObjectFlags::REFERENCE) {
+                self.checker.ty(ty).target()
+            } else {
+                ty
+            };
+            pending.extend(self.checker.get_base_types(declared));
+        }
+        false
     }
 
     /// Refuses the class `script_type`, of no `abstract` modifier, whose
@@ -2571,10 +2831,20 @@ impl Lowerer<'_, '_> {
         // A field that narrows an inherited one is checked where it is
         // read (O-163, `field_checks`), as its entry records.
         for field in &mut all {
-            field.narrowing_check = narrowing_checks
-                .get(&field.name.name)
-                .cloned()
-                .map(Box::new);
+            let check = narrowing_checks.get(&field.name.name).cloned();
+            // The test's type is the field's read type, an optional
+            // field's with `undefined` (`number | undefined` of `x?:
+            // number`), which no declaration or expression of the tree
+            // need hold: its shapes are the tree's all the same (I-606).
+            if let Some(check) = &check {
+                if let FieldNarrowingTest::Shape(tested) = &check.test {
+                    self.collect_shapes(tested);
+                }
+                if let Some(target) = &check.minimal_test_target {
+                    self.collect_shapes(target);
+                }
+            }
+            field.narrowing_check = check.map(Box::new);
         }
         // A class with no constructor of its own takes its base's
         // parameters, which its entry holds (`inheritance`).
@@ -2772,7 +3042,7 @@ impl Lowerer<'_, '_> {
                     )));
                 };
                 lowered.methods.push(TypedClassMethod {
-                    abstract_member: false,
+                    abstract_member: is_abstract_member_declaration(ast, member),
                     private_name: false,
                     name,
                     generics,
@@ -2808,9 +3078,10 @@ impl Lowerer<'_, '_> {
                 let name = self.member_ident(member)?;
                 let visibility = visibility_of(member.modifier_flags(ast));
                 let (mut params, return_type, body) = self.lower_member_body(member)?;
+                let abstract_member = is_abstract_member_declaration(ast, member);
                 let accessor = if member.kind(ast) == SyntaxKind::GetAccessor {
                     TypedClassAccessor::Getter {
-                        abstract_member: false,
+                        abstract_member,
                         private_name: false,
                         name,
                         ret_ty: return_type,
@@ -2822,7 +3093,7 @@ impl Lowerer<'_, '_> {
                         return Err(Stop::Failed(internal("a setter has no one parameter")));
                     };
                     TypedClassAccessor::Setter {
-                        abstract_member: false,
+                        abstract_member,
                         private_name: false,
                         name,
                         param,
@@ -2853,7 +3124,9 @@ impl Lowerer<'_, '_> {
             return Vec::new();
         };
         let mut halves: BTreeMap<&str, (bool, bool)> = BTreeMap::new();
-        for accessor in accessors {
+        // (An abstract half defines nothing, CD-030: the base's pair is
+        // the prototype's still.)
+        for accessor in accessors.iter().filter(|half| !half.abstract_member()) {
             let half = halves.entry(accessor.name()).or_default();
             match accessor {
                 AccessorSig::Getter { .. } => half.0 = true,
@@ -3027,38 +3300,50 @@ impl Lowerer<'_, '_> {
             };
             lowerer.collect_shapes(&return_type);
             let body = member.body(ast);
-            // An abstract method, which JavaScript's class does not have:
-            // a call of it throws what calling no function throws
-            // (`inheritance`).
+            // An abstract method or accessor, which JavaScript's class
+            // does not have: the contract's `abstract_member` defines
+            // nothing on the prototype and ignores the body, an empty
+            // block of its own (CD-030, SUB-2507). Any other member of
+            // no body is one the tree does not flag: an accessor that is
+            // not abstract (the pin's TS1005, under a suppression
+            // directive), static or not. Its call throws, as before
+            // CD-030 (D-423; an empty block would end a getter with no
+            // value of its type, PRF-002). (A static abstract member is
+            // refused where the class's entry is built.)
             if body.is_nil() {
-                // A defence: a class of the script has a name, and its
-                // member's entry was built of its name.
-                let class = lowerer
-                    .class_context
-                    .as_ref()
-                    .map(|context| context.declaration.name(ast))
-                    .filter(|name| name.is_some())
-                    .map(|name| crate::sources::text_of(name.text(ast)));
-                let (Some(class), Some(name)) = (class, lowerer.class_member_name(member)) else {
-                    return Err(lowerer.refuse_kind(member));
+                let thrown = if is_abstract_member_declaration(ast, member) {
+                    None
+                } else {
+                    // A defence: a class of the script has a name, and
+                    // its member's entry was built of its name.
+                    let class = lowerer
+                        .class_context
+                        .as_ref()
+                        .map(|context| context.declaration.name(ast))
+                        .filter(|name| name.is_some())
+                        .map(|name| crate::sources::text_of(name.text(ast)));
+                    let (Some(class), Some(name)) = (class, lowerer.class_member_name(member))
+                    else {
+                        return Err(lowerer.refuse_kind(member));
+                    };
+                    Some(format!("{class}.prototype.{name} is not a function"))
                 };
-                let message = format!("{class}.prototype.{name} is not a function");
                 // A defaulted or a pattern's parameter is initialized
                 // first, as every function's is (the validator's
-                // prologue): no call runs it, as no instance reaches an
-                // abstract method (D-423; it was an internal failure,
-                // INT-118's review).
+                // prologue): no call runs it.
                 lowerer.enter(member)?;
                 let body = lowerer
                     .lower_parameter_prologue(&headers)
                     .and_then(|prologue| {
-                        if prologue.is_empty() {
-                            return lowerer.throw_type_error(member, message);
-                        }
-                        let thrown = lowerer.below(member, 1, |lowerer| {
-                            lowerer.throw_type_error(member, message)
+                        let below = u32::from(!prologue.is_empty());
+                        let block = lowerer.below(member, below, |lowerer| match thrown {
+                            Some(message) => lowerer.throw_type_error(member, message),
+                            None => lowerer.empty_block(member),
                         })?;
-                        lowerer.wrap_in_prologue(prologue, thrown, member)
+                        if prologue.is_empty() {
+                            return Ok(block);
+                        }
+                        lowerer.wrap_in_prologue(prologue, block, member)
                     });
                 lowerer.leave();
                 return Ok((params, return_type, body?));
@@ -3075,6 +3360,13 @@ impl Lowerer<'_, '_> {
             };
             Ok((params, return_type, lowered))
         })
+    }
+
+    /// A block of no statement at `node`.
+    fn empty_block(&mut self, node: Node) -> Step<submilli_front_end::StmtId> {
+        use submilli_front_end::typed_ast::TypedStmtKind;
+        let span = self.span(node)?;
+        self.push_stmt(TypedStmtKind::Block(Vec::new()), span)
     }
 
     /// The body of a member whose lowering was refused: a block of the
@@ -3648,15 +3940,17 @@ impl<'l> Lowerer<'l, '_> {
     /// this compiler may have compiled, whose static members may read
     /// `this`, which its declaration does not say.
     fn is_dependency_class(&self, class: &'l TypeSymbol) -> bool {
-        if self
-            .library
+        !self.is_script_entry(class) && !submilli_front_end::mangle::is_builtin(&class.mangled_name)
+    }
+
+    /// Whether the tree declares `class` (a class of the script or of the
+    /// package being compiled), not a caller's package or the global
+    /// scope.
+    pub(super) fn is_script_entry(&self, class: &TypeSymbol) -> bool {
+        self.library
             .script()
             .and_then(|script| script.of_entry(class))
             .is_some()
-        {
-            return false;
-        }
-        !submilli_front_end::mangle::is_builtin(&class.mangled_name)
     }
 
     /// The class `node` names, by its name or through an own module's
@@ -4082,24 +4376,42 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The class of the global scope that `node` names (a name, or a
-    /// member of a namespace by name, in parentheses too, or an alias of
-    /// one) whose objects the host makes: the prelude's interfaces SUB-489
+    /// member of a namespace by name or by a literal key, in parentheses
+    /// too, or an alias of one) whose objects the host makes: the prelude's interfaces SUB-489
     /// and SUB-2580..2582 made classes (`Map`, `Set`, `RegExp`, the
-    /// `Temporal` types, `TextEncoder`, `TextDecoder`), whose `instanceof`
-    /// and subclasses the lowering does not write yet (owner INT-071,
-    /// D-707). Such a class is a built-in's that holds an internal slot
+    /// `Temporal` types, `TextEncoder`, `TextDecoder`), which `instanceof`
+    /// tests and a class of the script extends (INT-071, D-730, D-732), as
+    /// a class the prelude declares on its own. Such a class is a
+    /// built-in's that holds an internal slot
     /// (SUB-2592's `[[MapData]]`) or that a value of its name stands
     /// beside (`TextEncoder`'s `TextEncoderConstructor`, which constructs
-    /// it); a class the prelude declares on its own (`Error` and its
-    /// subclasses) is a class a script's `instanceof` and `extends` read
-    /// as a script's.
+    /// it), so the name's value is no class to the checker; a class the
+    /// prelude declares on its own (`Error` and its subclasses, `Map`
+    /// where it is named as a type's class) is found by its name
+    /// ([`Self::constructed_class`]).
     pub(super) fn host_slot_class(&mut self, node: Node) -> Option<&'l TypeSymbol> {
         let ast = self.ast;
         let node = super::expressions::skip_parentheses(ast, node);
-        if !crate::prelude::is_entity_name_expression(ast, node) {
+        // The node the checker reads the name's symbol at: the name, or
+        // the literal key of a namespace's member (`Temporal["PlainDate"]`,
+        // which TypeScript reads as `Temporal.PlainDate`).
+        let named = if crate::prelude::is_entity_name_expression(ast, node) {
+            node
+        } else if node.kind(ast) == SyntaxKind::ElementAccessExpression
+            && crate::prelude::is_entity_name_expression(
+                ast,
+                super::expressions::skip_parentheses(ast, node.expression(ast)),
+            )
+            && matches!(
+                node.argument_expression(ast).kind(ast),
+                SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
+            )
+        {
+            node.argument_expression(ast)
+        } else {
             return None;
-        }
-        let symbol = self.symbol_at(node);
+        };
+        let symbol = self.symbol_at(named);
         if symbol.is_nil() {
             return None;
         }
@@ -5225,29 +5537,25 @@ impl Lowerer<'_, '_> {
     /// prelude's `Array.isArray(x)`, the host's test of an array (which the
     /// prelude's `ArrayConstructor`, of no construct signature, makes the
     /// pin's TS2359 for now: lowered in a program with that error, I-560;
-    /// INT-120, D-666). Any other right operand
-    /// (a value that is no class) needs the run-time test of a value's
-    /// interface: `Map`'s constructor of the global scope CD-027 (a)'s
-    /// (INT-071), a function or a constructor held in a variable CD-027
-    /// (b)'s (rejected for now, D-450: owner EXT-001, I-067).
+    /// INT-120, D-666). A class the host makes the objects of (`Map`,
+    /// `RegExp`, a `Temporal` type) is tested as any class, at `unknown`
+    /// for each of its type parameters (INT-071, D-730), and `x instanceof
+    /// Object` is the value's `typeof` test (`conditions`'
+    /// `lower_instance_of_object`, D-731). Any other right operand (a
+    /// value that is no class) is refused: a global value that is no
+    /// class (`Number`, row `class-forms`), a function or a constructor
+    /// held in a variable CD-027 (b)'s (rejected for now, D-450: owner
+    /// EXT-001, I-067).
     pub(super) fn lower_instance_of(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let right = super::expressions::skip_parentheses(ast, node.right(ast));
-        // A class the host makes the objects of (`Map`, `RegExp`, since
-        // SUB-489 and SUB-2580..2582): INT-071's.
-        if let Some(class) = self.host_slot_class(right) {
-            let construct = format!(
-                "`instanceof` of the class `{}` of the global scope",
-                class.name
-            );
-            let note = format!(
-                "`{}` is a class of the runtime since the re-pin of INT-123 (SUB-489, SUB-2580 to SUB-2582), whose `instanceof` the lowering writes from INT-071 on: tell the values apart by `typeof` or a field of their own until then",
-                class.name
-            );
-            return Err(self.refuse_with_note(node, &construct, note));
-        }
         let tested = match self.constructed_class(right) {
             Some(entry) => Tested::Class(entry),
+            // A class the global scope renders as an interface beside the
+            // value of its name (`RegExp`, `TextEncoder`, a `Temporal`
+            // type, D-703): the value is the class's constructor, whose
+            // `prototype` JavaScript tests.
+            None if let Some(entry) = self.host_slot_class(right) => Tested::Class(entry),
             None if let Some(built_in) = self.built_in_constructor(right) => built_in,
             None => {
                 // A class of the script whose declaration was refused is
@@ -5261,10 +5569,11 @@ impl Lowerer<'_, '_> {
                 }
                 let text = self.source_text(right);
                 let construct = format!("`instanceof` of the value `{text}` that is no class");
-                // A constructor the global scope names (`x instanceof Map`)
-                // is CD-027 (a)'s, which INT-071 builds; any other value (a
-                // function, a constructor held in a variable) is CD-027
-                // (b)'s, rejected for now (D-450).
+                // A value of the global scope that is no class (`x
+                // instanceof Number`) is refused as it is (row
+                // `class-forms`); any other value (a function, a
+                // constructor held in a variable) is CD-027 (b)'s, rejected
+                // for now (D-450).
                 let global = crate::prelude::is_entity_name_expression(ast, right)
                     && self
                         .expression_facts(right)
@@ -5306,6 +5615,7 @@ impl Lowerer<'_, '_> {
                     Type::Boolean,
                 ));
             }
+            Tested::Object => return self.lower_instance_of_object(node),
             // (The value first, as JavaScript evaluates it; the global
             // `Array` has no effect.)
             Tested::Array => {
@@ -5331,10 +5641,11 @@ impl Lowerer<'_, '_> {
             self.lower_expression(node.left(ast))?
         };
         let mut declared = self.checker.get_declared_type_of_symbol(symbol);
-        // A generic class of a package: at `unknown` for each of its type
-        // parameters, which name nothing outside the package's own
-        // declaration (a script's class keeps its own, set below).
-        if self.is_dependency_class(entry) {
+        // A generic class of a package or of the global scope (`Map`): at
+        // `unknown` for each of its type parameters, which name nothing
+        // outside the class's own declaration (a script's class keeps its
+        // own, set below).
+        if !self.is_script_entry(entry) {
             let count = self
                 .checker
                 .ty(declared)
@@ -5396,6 +5707,8 @@ impl Lowerer<'_, '_> {
             Some(Tested::Bytes)
         } else if value.mangled_name == submilli_front_end::mangle::prelude("Array") {
             Some(Tested::Array)
+        } else if value.mangled_name == submilli_front_end::mangle::prelude("Object") {
+            Some(Tested::Object)
         } else {
             None
         }
@@ -5410,6 +5723,9 @@ enum Tested<'l> {
     Bytes,
     /// The host's arrays: `Array.isArray`.
     Array,
+    /// Every object and function: the value's `typeof`
+    /// (`conditions`' `lower_instance_of_object`).
+    Object,
 }
 
 impl Lowerer<'_, '_> {
@@ -6333,6 +6649,18 @@ fn is_literal_name(ast: &crate::ast::Ast, name: Node) -> bool {
     }
 }
 
+/// Whether the method or accessor `member` is the contract's abstract
+/// member (CD-030, `abstract_member`): `abstract` and of no body, which
+/// defines nothing on the prototype. One with a body (the pin's TS1245,
+/// under a suppression directive) is a member the prototype has, as
+/// JavaScript's class has it.
+pub(super) fn is_abstract_member_declaration(ast: &crate::ast::Ast, member: Node) -> bool {
+    member
+        .modifier_flags(ast)
+        .intersects(ModifierFlags::ABSTRACT)
+        && member.body(ast).is_nil()
+}
+
 /// Whether the class `declaration` declares an overload's signature: a
 /// method's or a constructor's of no body, neither abstract nor a bodyless
 /// optional method ([`is_method_signature`]).
@@ -6350,15 +6678,13 @@ fn has_overload_signature(ast: &crate::ast::Ast, declaration: Node) -> bool {
 }
 
 /// Whether the method declaration `member` is a bodyless optional one
-/// (`m?(): T;`, not abstract), which declares a property of the method's
-/// type and defines nothing.
+/// (`m?(): T;`, an abstract one too, `abstract m?(): T;`, which the
+/// contract reads as no abstract member, CD-030), which declares a
+/// property of the method's type and defines nothing.
 pub(super) fn is_method_signature(ast: &crate::ast::Ast, member: Node) -> bool {
     member.kind(ast) == SyntaxKind::MethodDeclaration
         && member.question_token(ast).is_some()
         && member.body(ast).is_nil()
-        && !member
-            .modifier_flags(ast)
-            .intersects(ModifierFlags::ABSTRACT)
 }
 
 /// `node` under its parentheses and non-null assertions (`(C)!`), which

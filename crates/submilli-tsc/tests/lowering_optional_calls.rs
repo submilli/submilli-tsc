@@ -391,7 +391,7 @@ fn what_the_property_read_does_not_take_keeps_its_route() {
     // The guards' other edges (rust review, round 2): a member a value of
     // a direct interface reads off its prototype (an array's `at`) beside
     // a class's optional method: the base's refusals of the union
-    // (INT-071). (A key of several names, `u[k]?.()`, is a call by
+    // (INT-131). (A key of several names, `u[k]?.()`, is a call by
     // the key's names, each read so: `keyed_calls`, INT-085, D-507.)
     lowered(
         "class A {\n  m?(): number {\n    return 1;\n  }\n  n?(): number {\n    return 2;\n  }\n}\nclass B {\n  m?: () => number;\n  n?: () => number;\n}\nfunction f(u: A | B, k: \"m\" | \"n\"): unknown {\n  return u[k]?.();\n}\nfunction main(): number {\n  return 0;\n}\n",
@@ -419,7 +419,7 @@ fn what_the_property_read_does_not_take_keeps_its_route() {
 fn what_the_property_read_leaves_is_refused_with_its_owner() {
     // A member a value reads off a built-in's prototype (an `Error`'s
     // `toString`, `Object`'s) is no property read by name: the base's
-    // refusal of the union (INT-071).
+    // refusal of the union (INT-131).
     let source = "class E extends Error {\n  toString?(): string {\n    return \"e\";\n  }\n}\nfunction f(u: E | Error): unknown {\n  return u.toString?.();\n}\nfunction main(): number {\n  return 0;\n}\n";
     let found = located(source);
     assert_eq!(found.len(), 1, "{found:#?}");

@@ -364,7 +364,7 @@ impl<'l> Lowerer<'l, '_> {
         // and the call of it (I-470; an inherited member, which no read by
         // name finds in the back end, is SUB-2526's). A built-in's value
         // has no property a read by name finds: only `Object`'s method
-        // reaches its member, the route's refusal otherwise, INT-071's.)
+        // reaches its member, the route's refusal otherwise, INT-131's.)
         let object_member =
             object_member && !class_field && self.objects_hold_object_member(&objects, &name);
         if built_in && !object_member {

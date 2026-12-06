@@ -142,12 +142,20 @@ pub(super) struct Externals {
     /// instance's own property over the prototype's member (`classes`'
     /// `refuse_undeclared_class_write`, CD-022 (2)).
     pub(super) own_properties: BTreeSet<(MangledName, String)>,
-    /// The accessor halves of a dependency's class (a package's, not the
-    /// runtime's) called through `super` in a class of the tree
-    /// (`inheritance`'s `lower_super_get`, `super_written`), by the class,
-    /// the name and whether the getter: its declaration's accessor, which
-    /// the back end imports with the class.
+    /// The accessor halves of a class not of the tree (a package's, or
+    /// one of the global scope, `Map`'s `size`) called through `super` in
+    /// a class of the tree (`inheritance`'s `lower_super_get`,
+    /// `super_written`), by the class, the name and whether the getter:
+    /// its declaration's accessor, which the back end imports with the
+    /// class.
     pub(super) super_accessors: BTreeSet<(MangledName, String, bool)>,
+    /// The classes of the global scope read as values (`classes`'
+    /// `lower_class_value`, the contract's `ClassValue`, INT-071).
+    pub(super) class_values: BTreeSet<MangledName>,
+    /// The classes of the global scope whose prototype's `toString`, which
+    /// no class of the chain declares, a `super.toString()` calls
+    /// (`inheritance`'s `lower_super_error_to_string`, CD-021 (c)).
+    pub(super) prototype_to_strings: BTreeSet<MangledName>,
     /// The global scope's classes an `instanceof` names (`classes`), or
     /// a class of the script extends, directly or through others
     /// (`inheritance`).
@@ -792,7 +800,8 @@ fn declares_what_it_names(
                 pending.extend(return_cast);
             }
             TypedExprKind::CallClosure { type_args, .. }
-            | TypedExprKind::InstantiateFunction { type_args, .. } => pending.extend(type_args),
+            | TypedExprKind::InstantiateFunction { type_args, .. }
+            | TypedExprKind::SuperMethodCall { type_args, .. } => pending.extend(type_args),
             TypedExprKind::InstanceOf { class, .. } => pending.push(class),
             TypedExprKind::Closure {
                 generics,
@@ -1723,20 +1732,27 @@ impl<'t> Validator<'t> {
             return Err(invalid("a `super` accessor's call of no base of its class"));
         }
         let half = match self.class_declarations.get(owner) {
-            Some(declaration) => declaration.accessors.iter().any(|accessor| match accessor {
-                TypedClassAccessor::Getter { name: half, .. } => getter && half.name == name,
-                TypedClassAccessor::Setter { name: half, .. } => !getter && half.name == name,
+            // (An abstract half defines nothing a `super` access calls,
+            // CD-030.)
+            Some(declaration) => declaration.accessors.iter().any(|accessor| {
+                !accessor.abstract_member()
+                    && match accessor {
+                        TypedClassAccessor::Getter { name: half, .. } => {
+                            getter && half.name == name
+                        }
+                        TypedClassAccessor::Setter { name: half, .. } => {
+                            !getter && half.name == name
+                        }
+                    }
             }),
-            // A dependency's class: a half its declaration has, which the
-            // lowering read (`super_accessors`); none of the runtime's.
-            None if !submilli_front_end::mangle::is_builtin(owner) => self
-                .externals
-                .super_accessors
-                .contains(&(owner.clone(), name.to_string(), getter)),
+            // A class not of the tree (a dependency's, or one of the
+            // global scope a class of the tree extends, `Map`'s `size`,
+            // INT-071): a half its declaration has, which the lowering
+            // read (`super_accessors`).
             None => {
-                return Err(invalid(
-                    "a `super` accessor's call of a class not of the tree",
-                ));
+                self.externals
+                    .super_accessors
+                    .contains(&(owner.clone(), name.to_string(), getter))
             }
         };
         if !half {
@@ -3449,13 +3465,6 @@ impl<'t> Validator<'t> {
                 args,
                 type_args,
             } => {
-                // `super.m(…)` of a method with type parameters of its own
-                // is refused (CD-026, INT-071).
-                if !type_args.is_empty() {
-                    return Err(invalid(
-                        "a `super.m(…)` with type arguments, which the lowering does not write",
-                    ));
-                }
                 let in_member = self
                     .this_declaration
                     .is_some_and(|class| self.is_ancestor(&class.mangled_name, owner));
@@ -3464,24 +3473,39 @@ impl<'t> Validator<'t> {
                         "a `super.m(…)` outside a class's member or of no base of its class",
                     ));
                 }
-                // Of a built-in base of the global scope, its prototype's
-                // `toString` alone (CD-021 (c)), of the prelude's `Error` or
-                // a class extending it (`inheritance`'s `error_base`); of a
-                // package's class, any method it declares (INT-007), which
-                // `method` finds among the externals.
-                if !self.class_declarations.contains_key(owner)
-                    && submilli_front_end::mangle::is_builtin(owner)
-                    && (name.name != "toString"
-                        || !args.is_empty()
-                        || expression.ty != Type::String)
+                // Of a base of the global scope that declares no such
+                // method, its prototype's `toString` alone (CD-021 (c)),
+                // of the prelude's `Error` or a class extending it
+                // (`inheritance`'s `error_base`); of a class that
+                // declares the method (`Map`'s `set`, INT-071; a
+                // package's class's, INT-007), the method, which `method`
+                // finds among the externals.
+                if self.externals.prototype_to_strings.contains(owner)
+                    && name.name == "toString"
+                    && (!args.is_empty() || expression.ty != Type::String)
                 {
                     return Err(invalid(
-                        "a `super.m(…)` of a base of the global scope that is no `toString()`",
+                        "a `super.toString(…)` of a base of the global scope that is no `toString()`",
                     ));
+                }
+                // An abstract method defines nothing a `super` call runs
+                // (the pin's TS2513, which the lowering refuses, CD-030).
+                if self.class_declarations.get(owner).is_some_and(|class| {
+                    class
+                        .methods
+                        .iter()
+                        .any(|method| method.abstract_member && method.name.name == name.name)
+                }) {
+                    return Err(invalid("a `super.m(…)` of an abstract method"));
+                }
+                // (A method with type parameters of its own takes the
+                // call's type arguments, CD-026.)
+                for type_arg in type_args {
+                    self.type_parameters_in_scope(type_arg)?;
                 }
                 let arities = self.method(owner, &Member::Named(name.clone()))?;
                 let passed = Passed {
-                    type_arguments: 0,
+                    type_arguments: type_args.len(),
                     predicate: false,
                     generic_defaults: &[],
                 };
@@ -3491,6 +3515,25 @@ impl<'t> Validator<'t> {
             // (`inheritance`, CD-021).
             TypedExprKind::SuperGet { owner, name } => {
                 self.super_accessor(owner, &name.name, true)?;
+            }
+            // A class of the global scope read as a value (`classes`'
+            // `lower_class_value`, INT-071): a class of the prelude the
+            // lowering read so, an `unknown` (the contract has no type of
+            // a class's constructor); a class of the tree read so is row
+            // `class-values`', which the lowering refuses.
+            TypedExprKind::ClassValue { class } => {
+                if !self.externals.class_values.contains(class)
+                    || !submilli_front_end::mangle::is_prelude_symbol(class)
+                {
+                    return Err(invalid(
+                        "a class read as a value that is no class of the global scope the lowering read",
+                    ));
+                }
+                if expression.ty != Type::Unknown {
+                    return Err(invalid(
+                        "a class read as a value that is not of the type `unknown`",
+                    ));
+                }
             }
             // `x instanceof C` of a class of the tree or of the global
             // scope, a `boolean` (`classes`); `x instanceof Uint8Array`, of
@@ -5087,8 +5130,8 @@ impl<'t> Validator<'t> {
     fn class_declaration(&mut self, class: &'t TypedClassDecl) -> Result<(), CompilerFailure> {
         const VOID: &Type = &Type::Void;
         self.class_base(class)?;
-        // A private name (SUB-2503, CD-028) and an abstract member
-        // (SUB-2507, CD-030) are INT-071's: the lowering writes neither.
+        // A private name (SUB-2503, CD-028) is INT-130's: the lowering
+        // writes none.
         let private = class.fields.iter().any(|field| field.private_name)
             || class.static_fields.values().any(|field| field.private_name)
             || class.methods.iter().any(|method| method.private_name)
@@ -5096,15 +5139,17 @@ impl<'t> Validator<'t> {
         if private {
             return Err(invalid("a private name, which the lowering does not write"));
         }
-        let abstract_member = class.methods.iter().any(|method| method.abstract_member)
-            || class
-                .accessors
-                .iter()
-                .any(TypedClassAccessor::abstract_member);
-        if abstract_member {
-            return Err(invalid(
-                "an abstract method or accessor, which the lowering does not write",
-            ));
+        // An abstract method or accessor (SUB-2507, CD-030) defines
+        // nothing on the prototype: TypeScript's `abstract` is no
+        // `private` member's (TS1243), which the lowering refuses.
+        let private_abstract = class.methods.iter().any(|method| {
+            method.abstract_member && method.visibility == submilli_front_end::Visibility::Private
+        }) || class.accessors.iter().any(|accessor| {
+            accessor.abstract_member()
+                && accessor.visibility() == submilli_front_end::Visibility::Private
+        });
+        if private_abstract {
+            return Err(invalid("an abstract method or accessor that is private"));
         }
         let instance = Type::class_ref(
             submilli_front_end::Package(self.typed_ast.package_name.clone()),
@@ -7202,7 +7247,7 @@ fn once(seen: &mut [bool], index: u32) -> Result<(), CompilerFailure> {
 }
 
 /// A member named by a string: a private name (`o.#x`, SUB-2503, CD-028)
-/// is INT-071's, which the lowering does not write.
+/// is INT-130's, which the lowering does not write.
 fn no_private_name(private_name: Option<&MangledName>) -> Result<(), CompilerFailure> {
     match private_name {
         None => Ok(()),

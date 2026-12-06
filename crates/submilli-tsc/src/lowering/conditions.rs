@@ -409,6 +409,72 @@ impl Lowerer<'_, '_> {
         ))
     }
 
+    /// `x instanceof Object` (`node`), of the prelude's `Object` itself
+    /// (INT-071, D-731, I-593): JavaScript tests the value's prototype
+    /// chain for `Object.prototype`, which every object and function of
+    /// the runtime reaches and no primitive value does. The value held in
+    /// a temporary (`#typeof_<n>`), then `typeof #typeof_n === "object" ?
+    /// #typeof_n !== null : typeof #typeof_n === "function"`, a
+    /// `boolean`. Its statement and the `Ternary` are a level below it,
+    /// the value two; each test is a level below the `Ternary`, its read
+    /// one more.
+    pub(super) fn lower_instance_of_object(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let held = self
+            .lower_expression(node.left(self.ast))
+            .and_then(|(value, value_ty)| {
+                let name = self.temporary(TYPEOF_TEMPORARY, span);
+                let stmt = self.push_stmt(
+                    TypedStmtKind::Const {
+                        name: name.clone(),
+                        ty: value_ty.clone(),
+                        value,
+                        doc: None,
+                    },
+                    span,
+                )?;
+                Ok((stmt, Temporary { name, ty: value_ty }))
+            });
+        let result = held.and_then(|(stmt, temporary)| {
+            let cond = self.held_typeof_test(node, span, &temporary, TypeofTagKind::Object)?;
+            let then_ = self.below(node, 1, |lowerer| {
+                let (lhs, rhs) = lowerer.below(node, 1, |lowerer| {
+                    let lhs = lowerer.read_temporary(span, &temporary)?;
+                    Ok((
+                        lhs,
+                        lowerer.push_expr(TypedExprKind::Null, span, Type::Null)?,
+                    ))
+                })?;
+                lowerer.push_expr(
+                    TypedExprKind::Binary {
+                        op: submilli_front_end::BinOp::NotEq,
+                        lhs,
+                        rhs,
+                    },
+                    span,
+                    Type::Boolean,
+                )
+            })?;
+            let else_ = self.held_typeof_test(node, span, &temporary, TypeofTagKind::Function)?;
+            let result = self.push_expr(
+                TypedExprKind::Ternary { cond, then_, else_ },
+                span,
+                Type::Boolean,
+            )?;
+            Ok((stmt, result))
+        });
+        self.leave();
+        let (stmt, result) = result?;
+        Ok((
+            TypedExprKind::Sequence {
+                stmts: vec![stmt],
+                result,
+            },
+            Type::Boolean,
+        ))
+    }
+
     /// The chain of [`Self::lower_typeof_value`] over `tags`, a level
     /// below the current one, of the type `ty`. The recursion is one call
     /// a tag, of which there are six.

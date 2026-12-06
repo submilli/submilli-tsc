@@ -3217,6 +3217,16 @@ impl Lowerer<'_, '_> {
         self.refuse_syntax_kind(node)
     }
 
+    /// Whether an error reported before the lowering is at exactly the
+    /// node `node`.
+    pub(super) fn is_error_at(&self, node: Node) -> Result<bool, CompilerFailure> {
+        if !self.covering.has_errors() {
+            return Ok(false);
+        }
+        let span = self.node_span(node)?;
+        Ok(self.covering.is_at(span))
+    }
+
     /// The contract's span of `node`, from its first token to its end.
     fn node_span(&self, node: Node) -> Result<Span, CompilerFailure> {
         self.span_of_range(node, self.token_start(node), node.end(self.ast))

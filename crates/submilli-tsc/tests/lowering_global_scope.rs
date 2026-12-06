@@ -2271,27 +2271,35 @@ fn each_construct_beside_the_global_scopes_lowering_is_refused_at_its_guard() {
 }
 
 #[test]
-fn a_class_of_the_global_scope_read_as_a_value_is_refused_with_its_owner() {
+fn a_class_of_the_global_scope_read_as_a_value_is_its_class_value_and_its_type_refused() {
     // `Map` and `Set` are classes since SUB-489 (INT-123), with no value
     // of a constructor interface beside them (`MapConstructor`, which
     // `const m = Map` read before): the class read as a value is the
-    // contract's `ClassValue`, INT-071's, a planned refusal until then
-    // (upstream's own front end refuses it too).
-    for (source, name) in [
-        ("const m = Map;\n", "Map"),
-        ("const s: unknown = Set;\n", "Set"),
-    ] {
-        let found = refused(source);
-        assert_eq!(found.len(), 1, "{found:#?}");
-        let mut expected =
-            not_lowered(source, name, &format!("the class `{name}` read as a value"));
-        expected.notes = found[0].notes.clone();
-        assert_eq!(found, [expected], "{source}");
-        assert!(
-            found[0].notes[0].1.contains("INT-071") && found[0].notes[0].1.contains("`ClassValue`"),
-            "{found:#?}"
-        );
-    }
+    // contract's `ClassValue`, an `unknown` (INT-071, D-730), where the
+    // place takes an `unknown`; a place that holds it at the class's
+    // constructor type is refused for that type (row
+    // `construct-signatures`, O-64).
+    let typed_ast = lowered("const s: unknown = Set;\n");
+    let class_values: Vec<&MangledName> = (0..typed_ast.exprs_len())
+        .filter_map(|index| {
+            let expr = typed_ast
+                .try_expr(ExprId(u32::try_from(index).unwrap()))
+                .unwrap();
+            match &expr.kind {
+                TypedExprKind::ClassValue { class } => {
+                    assert_eq!(expr.ty, Type::Unknown);
+                    Some(class)
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    assert_eq!(class_values, [&prelude("Set")]);
+    let source = "const m = Map;\n";
+    assert_eq!(
+        refused(source),
+        [not_lowered(source, "Map", "the type `typeof Map`")]
+    );
     // A script's class read as a value is refused with no such note (row
     // `class-values`).
     let source = "class C {}\nconst c = C;\n";

@@ -337,7 +337,7 @@ fn a_static_field_is_written_as_its_global_and_a_this_type_is_the_class() {
 
 /// What this part does not lower, each a program, the text its refusal is
 /// at and the construct it names, by owner.
-const REFUSED: [(&str, &str, &str); 24] = [
+const REFUSED: [(&str, &str, &str); 20] = [
     // The operator's decisions (D-430): a base the prelude declares as an
     // interface (CD-025) and a class's index signature (CD-024), rejected
     // for now, EXT-001's. The soundness rows' forms are their rules'
@@ -348,29 +348,6 @@ const REFUSED: [(&str, &str, &str); 24] = [
         "class R extends Uint8Array {}\nfunction main(): number { return 0; }",
         "Uint8Array",
         "the base `Uint8Array` of the class `R`, which the global scope declares as no class",
-    ),
-    // A base the global scope declares as a class whose objects the
-    // runtime makes (`RegExp` since SUB-2580, `Map` since SUB-489, with
-    // the re-pin of INT-123): INT-071's, a planned refusal until then.
-    (
-        "class R extends RegExp {}\nfunction main(): number { return 0; }",
-        "RegExp",
-        "the base `RegExp` of the class `R`, a class of the global scope whose objects the runtime makes",
-    ),
-    (
-        "class M extends Map<string, number> {}\nfunction main(): number { return 0; }",
-        "Map<string, number>",
-        "the base `Map<string, number>` of the class `M`, a class of the global scope whose objects the runtime makes",
-    ),
-    (
-        "class E extends TextEncoder {}\nfunction main(): number { return 0; }",
-        "TextEncoder",
-        "the base `TextEncoder` of the class `E`, a class of the global scope whose objects the runtime makes",
-    ),
-    (
-        "class P extends Temporal.Duration {}\nfunction main(): number { return 0; }",
-        "Temporal.Duration",
-        "the base `Temporal.Duration` of the class `P`, a class of the global scope whose objects the runtime makes",
     ),
     (
         "class C {\n  [k: string]: number;\n}\nfunction main(): number { return 0; }",
@@ -414,7 +391,7 @@ const REFUSED: [(&str, &str, &str); 24] = [
         "@dec",
         "a decorator",
     ),
-    // INT-071, the private name (CD-028, approved, D-450); EXT-001, a
+    // INT-130, the private name (CD-028, approved, D-450); EXT-001, a
     // constructor's `return` of a value (CD-029) and `instanceof` of a
     // function (CD-027 (b)), rejected for now (moved by INT-078). (A
     // member of a union of classes' instances, or of one beside other
@@ -527,21 +504,14 @@ fn the_rejected_contract_rows_refusals_name_the_operator_s_repair() {
             .collect();
         assert_eq!(notes, [note], "{source}");
     }
-    // A constructor the global scope names is CD-027 (a)'s, INT-071's: no
-    // note of the rejected part, the planned refusal's own (a class whose
-    // objects the runtime makes since the re-pin of INT-123).
+    // A class the global scope names, whose objects the runtime makes, is
+    // tested by the class since INT-071 (`lowering_host_classes.rs`): no
+    // refusal, no note.
     let (_, diagnostics) = typecheck_to_typed_ast(
         "function f(x: unknown): boolean {\n  return x instanceof Map;\n}\nfunction main(): number { return 0; }",
         FILE,
     );
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert!(
-        diagnostics[0]
-            .notes
-            .iter()
-            .all(|(_, note)| note.contains("INT-071") && !note.contains("operator's decision")),
-        "{diagnostics:#?}"
-    );
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
 }
 
 #[test]
@@ -811,7 +781,7 @@ fn a_documentation_comment_of_a_member_lowers() {
 
 #[test]
 fn a_base_classs_member_read_through_a_refused_subclass_is_rooted_at_its_refusal() {
-    // `E` and `B` are refused (a private name, INT-071): the members
+    // `E` and `B` are refused (a private name, INT-130): the members
     // their bases declare, read through their instances, add no error.
     for (source, at) in [
         (
@@ -1395,35 +1365,60 @@ fn a_tuple_spread_into_super_calls_reads_its_elements() {
 }
 
 #[test]
-fn an_abstract_method_and_accessor_throw_and_no_field_is_written_for_them() {
-    let source = "abstract class A {\n  abstract get n(): number;\n  abstract m(): number;\n  twice(): number {\n    return this.m() * 2 + this.n;\n  }\n}\nclass B extends A {\n  get n(): number {\n    return 1;\n  }\n  m(): number {\n    return this.n;\n  }\n}\nfunction main(): number {\n  return new B().twice();\n}\n";
+fn an_abstract_method_and_accessor_are_flagged_and_no_field_is_written_for_them() {
+    // CD-030 (SUB-2507): `abstract_member`, which defines nothing on the
+    // prototype; the body the contract ignores is an empty block. The
+    // implementing class's members are not flagged, and a method beside
+    // the abstract ones is not.
+    let source = "abstract class A {\n  abstract get n(): number;\n  abstract set n(v: number);\n  abstract m(): number;\n  protected abstract p(k: number): string;\n  twice(): number {\n    return this.m() * 2 + this.n;\n  }\n}\nclass B extends A {\n  get n(): number {\n    return 1;\n  }\n  set n(v: number) {}\n  m(): number {\n    return this.n;\n  }\n  protected p(k: number): string {\n    return String(k);\n  }\n}\nfunction main(): number {\n  return new B().twice();\n}\n";
     let typed_ast = lowered(source);
     let a = class(&typed_ast, "A");
     assert!(a.fields.is_empty(), "{:#?}", a.fields);
-    let m = a
-        .methods
-        .iter()
-        .find(|method| method.name.name == "m")
-        .unwrap();
-    let throws = |body| {
-        let TypedStmtKind::Block(body) = &typed_ast.try_stmt(body).unwrap().kind else {
-            panic!("a block");
-        };
+    let empty = |body| {
         matches!(
-            typed_ast.try_stmt(body[0]).unwrap().kind,
-            TypedStmtKind::Throw { .. }
+            &typed_ast.try_stmt(body).unwrap().kind,
+            TypedStmtKind::Block(body) if body.is_empty()
         )
     };
-    assert!(throws(m.body));
-    let getter = a
+    let flags: Vec<(&str, bool, bool)> = a
+        .methods
+        .iter()
+        .map(|method| {
+            (
+                method.name.name.as_str(),
+                method.abstract_member,
+                empty(method.body),
+            )
+        })
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            ("m", true, true),
+            ("p", true, true),
+            ("twice", false, false)
+        ]
+    );
+    let halves: Vec<(bool, bool, bool)> = a
         .accessors
         .iter()
-        .find_map(|accessor| match accessor {
-            TypedClassAccessor::Getter { name, body, .. } if name.name == "n" => Some(*body),
-            _ => None,
+        .map(|accessor| match accessor {
+            TypedClassAccessor::Getter { body, .. } => {
+                (true, accessor.abstract_member(), empty(*body))
+            }
+            TypedClassAccessor::Setter { body, .. } => {
+                (false, accessor.abstract_member(), empty(*body))
+            }
         })
-        .unwrap();
-    assert!(throws(getter));
+        .collect();
+    assert_eq!(halves, [(true, true, true), (false, true, true)]);
+    let b = class(&typed_ast, "B");
+    assert!(b.methods.iter().all(|method| !method.abstract_member));
+    assert!(
+        b.accessors
+            .iter()
+            .all(|accessor| !accessor.abstract_member())
+    );
 }
 
 #[test]
@@ -1566,10 +1561,10 @@ fn a_long_chain_of_classes_and_its_members_read_at_its_end_lower_in_bounded_time
 
 #[test]
 fn an_abstract_methods_destructured_or_defaulted_parameter_lowers() {
-    // An abstract method's body throws (D-427) after its parameters'
-    // prologue, as every function's (it was an internal failure before
-    // INT-118's review): a pattern's parameter, a rest's pattern, and a
-    // default (the pin's TS2371).
+    // An abstract method's body is the empty block the contract ignores
+    // (CD-030, D-733) after its parameters' prologue, as every function's
+    // (it was an internal failure before INT-118's review): a pattern's
+    // parameter, a rest's pattern, and a default (the pin's TS2371).
     let source = "abstract class A {\n  abstract m({ a }: { a: number }, [b]: number[], ...[c]: number[]): number;\n}\nclass B extends A {\n  m({ a }: { a: number }, [b]: number[], ...[c]: number[]): number {\n    return a + b + c;\n  }\n}\nfunction main(): number {\n  const x: A = new B();\n  return x.m({ a: 1 }, [2], 3);\n}\n";
     let typed_ast = lowered(source);
     let abstract_method = class(&typed_ast, "A").methods.first().expect("A's method");

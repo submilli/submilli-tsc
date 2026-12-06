@@ -1727,8 +1727,7 @@ fn a_constructor_of_the_global_scope_is_reported_at_the_class_s_extends_by_posit
     // `B` inherits the prelude's `Map` constructor at `[string, string]`
     // entries, which `A.make`'s `[["a", 1]]` is not: at `B`'s `extends`,
     // naming the parameter by its position and the constructor's owner
-    // (the class `Map` since SUB-489, whose subclass is INT-071's refusal
-    // beside it).
+    // (the class `Map` since SUB-489, whose subclass lowers since INT-071).
     let source = "class A<T> extends Map<string, T> {\n  static make(): A<number> {\n    return new this([[\"a\", 1]]);\n  }\n}\nclass B extends A<string> {}\nfunction main(): number { return 0; }";
     let found = found(source);
     assert!(

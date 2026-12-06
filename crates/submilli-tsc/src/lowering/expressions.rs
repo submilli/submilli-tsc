@@ -1457,7 +1457,7 @@ impl Lowerer<'_, '_> {
                 if self.is_refused(symbol) {
                     return Err(self.refused_elsewhere());
                 }
-                return Err(self.refuse_class_value(node));
+                return self.lower_class_value(node);
             }
             return self.lower_global_reference(node, symbol);
         }
@@ -2077,7 +2077,7 @@ impl Lowerer<'_, '_> {
     /// `k` names: the key as that property's name (a number by
     /// JavaScript's ToPropertyKey, [`Self::lower_property_key`]), the value
     /// as it is, of the checker's type of the test (`boolean`). (A private
-    /// name, `#x in o`, is a class's, refused at its declaration, INT-071.)
+    /// name, `#x in o`, is a class's, refused at its declaration, INT-130.)
     fn lower_in(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let left = node.left(ast);

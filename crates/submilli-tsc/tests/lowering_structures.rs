@@ -1294,7 +1294,7 @@ fn a_dispatch_reads_the_scripts_interface_by_name_and_calls_its_function_propert
     // interface has no getter); a property of the script's interface that
     // holds a function is called as the field's value (INT-030); a method
     // that two built-in objects declare is refused, `typeof` tells no two
-    // objects apart (INT-071's test of a value's interface, D-248).
+    // objects apart (INT-131's test of a value's interface, D-248, D-729).
     let typed_ast = lowered(
         "interface HasLength { length: number }\n\
          interface Holder { f: (n: number) => number }\n\
@@ -1325,7 +1325,7 @@ fn a_dispatch_reads_the_scripts_interface_by_name_and_calls_its_function_propert
     );
     // A call of a member that the objects reach in two ways (two
     // interfaces of the global scope) waits for a run-time test of a
-    // value's interface, which the contract lacks (INT-071, D-248).
+    // value's interface, which the contract lacks (INT-131, D-248, D-729).
     assert_eq!(
         messages(
             "function f(x: string[] | Uint8Array): number { return x.slice(0).length; }\n\

@@ -1,4 +1,4 @@
-types: 49 of 98 tsc entries compared, 2 differ
+types: 57 of 98 tsc entries compared, 2 differ
 
 line 7: x
   tsc:  Record<"a", unknown>

@@ -511,7 +511,7 @@ fn what_of_a_patterns_keys_and_reads_stays_refused_is_refused_with_its_owner() {
     // key of no literal type of a union of objects that read elements in
     // two ways (told apart by `Array.isArray`, as `u[i]`, since INT-120:
     // parity script 835); a read objects take as a method and a field
-    // (INT-071); a defaulted element
+    // (INT-131); a defaulted element
     // of an object literal by a key of no literal type, which TypeScript
     // reads as `undefined` (row `literal-computed-key`, `Proposed`,
     // PRF-007). Each one error. (A default of a string's element by a

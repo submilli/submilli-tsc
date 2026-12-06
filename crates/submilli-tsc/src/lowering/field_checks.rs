@@ -17,7 +17,10 @@
 //!
 //! - a field is checked where it redeclares a data field (a property, a
 //!   parameter property or a bodyless optional method) a class above it
-//!   declares, the topmost of the chain (the widest: the slot is shared
+//!   declares, or implements an abstract accessor of one (which defines
+//!   nothing, CD-030: the field is the property's storage, and code that
+//!   sees the abstract declaration writes what its setter takes; INT-071,
+//!   D-736), the topmost of the chain (the widest: the slot is shared
 //!   with every declaration above), whose type, as the class sees it
 //!   (instantiated through each `extends`), TypeScript does not assign
 //!   to the field's;
@@ -60,11 +63,11 @@
     clippy::cast_precision_loss
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_front_end::typed_ast::{FieldNarrowingCheck, FieldNarrowingTest};
-use submilli_front_end::{FieldSig, ObjectField, Type};
+use submilli_front_end::{AccessorSig, FieldSig, ObjectField, Type};
 
 use super::declarations::ScriptType;
 use super::script::{Lowerer, Step, Stop};
@@ -78,20 +81,25 @@ struct Inherited {
 }
 
 impl Lowerer<'_, '_> {
-    /// The checks of the fields `fields` (the instance's own data
-    /// properties) of the class `script_type`, of a base or none
-    /// (`has_base`), by name: of each field that narrows the widest
-    /// declaration above it (see the module documentation).
+    /// The checks of the fields of the class `script_type`, of a base or
+    /// none (`has_base`), by name: of each field that narrows the widest
+    /// declaration above it (see the module documentation). `fields` are
+    /// the entry's, which hold the properties of the class's `accessors`
+    /// too: an accessor's property is no storage a check guards (a write
+    /// through the inherited declaration calls its setter, and the back
+    /// end has no slot to guard).
     pub(super) fn field_narrowing_checks(
         &mut self,
         script_type: &ScriptType,
         fields: &BTreeMap<String, FieldSig>,
+        accessors: &[AccessorSig],
         has_base: bool,
     ) -> Step<BTreeMap<String, FieldNarrowingCheck>> {
         let mut checks = BTreeMap::new();
         if !has_base || fields.is_empty() {
             return Ok(checks);
         }
+        let accessors: BTreeSet<&str> = accessors.iter().map(AccessorSig::name).collect();
         let declared = self.checker.get_declared_type_of_symbol(script_type.symbol);
         // The instances of the classes above, each as the class sees it,
         // walked once for all its fields (a chain of n classes costs n
@@ -101,6 +109,9 @@ impl Lowerer<'_, '_> {
             return Ok(checks);
         }
         for (name, sig) in fields {
+            if accessors.contains(name.as_str()) {
+                continue;
+            }
             let Some(inherited) = self.widest_inherited_field(&ancestors, name)? else {
                 continue;
             };
@@ -167,10 +178,15 @@ impl Lowerer<'_, '_> {
                 continue;
             }
             last = Some(property);
-            if !declaration.is_some() || !self.is_data_field(declaration) {
+            if !declaration.is_some()
+                || !(self.is_data_field(declaration) || self.is_abstract_accessor(property))
+            {
                 continue;
             }
-            let ty = self.checker.get_type_of_symbol(property);
+            // What code that sees the declaration may write: a field's
+            // type, an abstract accessor's setter's (TypeScript's write
+            // type of the property, its type where it has no setter).
+            let ty = self.checker.get_write_type_of_symbol(property);
             let owner = self.field_owner_name(declaration)?;
             widest = Some(Inherited { ty, owner });
         }
@@ -208,6 +224,25 @@ impl Lowerer<'_, '_> {
             }
             _ => false,
         }
+    }
+
+    /// Whether the property `property` of a class's instance is an
+    /// abstract accessor: every declaration of it a getter or a setter
+    /// that is the contract's abstract member (CD-030: `abstract` and of
+    /// no body, `classes::is_abstract_member_declaration`), which defines
+    /// nothing, so that a field below is the property's storage
+    /// (`inheritance`'s `refuse_redeclared_kind` takes the field over it,
+    /// and refuses one over an accessor the prototype has).
+    fn is_abstract_accessor(&self, property: SymbolId) -> bool {
+        let ast = self.ast;
+        let declarations = &self.checker.sym(property).declarations;
+        !declarations.is_empty()
+            && declarations.iter().all(|&declaration| {
+                matches!(
+                    declaration.kind(ast),
+                    SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
+                ) && super::classes::is_abstract_member_declaration(ast, declaration)
+            })
     }
 
     /// The name of the class that declares the member `declaration` (a

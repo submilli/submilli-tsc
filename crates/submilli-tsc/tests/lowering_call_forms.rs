@@ -136,7 +136,7 @@ fn an_interface_method_beside_a_property_is_read_by_name_and_called_with_its_obj
 #[test]
 fn a_global_scope_interface_method_or_a_generic_one_beside_others_keeps_its_refusal() {
     // (The plain rule's other edges.) An array's `includes`, which no read
-    // by name finds (INT-071's refusal: a run-time test of a value's
+    // by name finds (INT-131's refusal: a run-time test of a value's
     // interface).
     let source = "function f(u: string[] | { includes: (k: string) => boolean }): boolean {\n  return u.includes(\"a\");\n}\n";
     assert_eq!(

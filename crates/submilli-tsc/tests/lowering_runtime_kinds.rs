@@ -109,7 +109,7 @@ fn instanceof_uint8array_is_the_contracts_instance_of_the_byte_array() {
     // prelude's constructor (a local holding it, a parameter): another
     // object of its shape may be there, so no such test (refused, as at
     // the base: it needs the run-time test of a value's interface,
-    // INT-071).
+    // INT-131).
     for (source, right) in [
         (
             "function f(x: unknown): boolean {\n  const U = Uint8Array;\n  return x instanceof U;\n}\n",
@@ -193,7 +193,7 @@ fn a_class_tested_only_in_part_stays_refused_with_the_rows_help() {
     // At type arguments, a field of a type parameter of a function type
     // (its own, or its base's), or a type argument of one; a class beside
     // a primitive (the back end tests the primitive alone) or another
-    // class (I-332, INT-071).
+    // class (I-332, INT-131).
     for (cast, target) in [
         ("u as Lazy<number>", "Lazy<number>"),
         ("u as Sub<number>", "Sub<number>"),
@@ -538,31 +538,6 @@ fn an_instanceof_of_no_constructor_named_as_itself_stays_refused() {
             "function f(x: unknown): boolean {\n  return x instanceof Number;\n}\n",
             "`instanceof` of the value `Number` that is no class",
         ),
-        // `Map` is a class since SUB-489 (INT-123), whose objects the
-        // runtime makes: INT-071's, a planned refusal until then.
-        (
-            "function f(x: unknown): boolean {\n  return x instanceof Map;\n}\n",
-            "`instanceof` of the class `Map` of the global scope",
-        ),
-        // In parentheses, a namespace's member, an alias of one, and the
-        // classes of no internal slot that a constructor value stands
-        // beside (`TextEncoder`, `TextDecoder`, SUB-2582).
-        (
-            "function f(x: unknown): boolean {\n  return x instanceof (Set);\n}\n",
-            "`instanceof` of the class `Set` of the global scope",
-        ),
-        (
-            "function f(x: unknown): boolean {\n  return x instanceof Temporal.PlainDate;\n}\n",
-            "`instanceof` of the class `Temporal.PlainDate` of the global scope",
-        ),
-        (
-            "function f(x: unknown): boolean {\n  return x instanceof TextEncoder;\n}\n",
-            "`instanceof` of the class `TextEncoder` of the global scope",
-        ),
-        (
-            "function f(x: unknown): boolean {\n  return x instanceof TextDecoder;\n}\n",
-            "`instanceof` of the class `TextDecoder` of the global scope",
-        ),
         (
             "function f(x: string): boolean {\n  // @ts-ignore\n  return x instanceof Array;\n}\n",
             "`instanceof` of a primitive value",
@@ -570,14 +545,13 @@ fn an_instanceof_of_no_constructor_named_as_itself_stays_refused() {
     ] {
         assert_eq!(messages(source), [not_lowered(construct)], "{source}");
     }
-    // Through an alias (the import is refused on its own).
+    // Through an alias the import is refused on its own, and the test is
+    // the class's (`lowering_host_classes.rs` holds the classes the host
+    // makes the objects of, which lower since INT-071).
     let source = "import D = Temporal.Duration;\nfunction f(x: unknown): boolean {\n  return x instanceof D;\n}\n";
     assert_eq!(
         messages(source),
-        [
-            not_lowered("an `ImportEqualsDeclaration`"),
-            not_lowered("`instanceof` of the class `Temporal.Duration` of the global scope")
-        ]
+        [not_lowered("an `ImportEqualsDeclaration`")]
     );
 }
 

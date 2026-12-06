@@ -503,7 +503,7 @@ fn an_object_member_of_a_union_is_read_by_name_or_called_as_objects() {
         assert!(calls_object_method(&lowered(&source)), "{source}");
     }
     // A built-in's value beside a member of other parameters: no read by
-    // name finds the built-in's, the route's refusal (INT-071).
+    // name finds the built-in's, the route's refusal (INT-131).
     let source = format!(
         "{OBJECT_MEMBERS}function f(u: T1 | number[]): string {{\n  return u.toString();\n}}\n"
     );

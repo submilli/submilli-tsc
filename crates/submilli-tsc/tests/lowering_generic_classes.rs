@@ -23,6 +23,7 @@ use common::typecheck_to_typed_ast;
 use submilli_front_end::typed_ast::{
     Intrinsic, TypedClassDecl, TypedExpr, TypedExprKind, TypedStmtKind, TypedTypeDecl,
 };
+use submilli_front_end::types::LiteralF64;
 use submilli_front_end::{ExprId, FileId, MangledName, Package, StmtId, Type, TypedAst, mangle};
 
 const FILE: FileId = FileId(4);
@@ -492,14 +493,6 @@ fn what_generic_classes_do_not_lower_is_refused_with_its_owner() {
             "class C {\n  static x = 1;\n}\nfunction all<K extends keyof typeof C>(k: K): unknown {\n  return C[k];\n}\nfunction main(): number { return 0; }",
             "the type `(typeof C)[K]`",
         ),
-        // A generic base the global scope declares as a class whose objects
-        // the runtime makes (`Map` since SUB-489, INT-123: INT-071's; it was
-        // CD-025's before, and no generic built-in that is no class has a
-        // constructor at the pin).
-        (
-            "class M extends Map<string, number> {}\nfunction main(): number { return 0; }",
-            "the base `Map<string, number>` of the class `M`, a class of the global scope whose objects the runtime makes",
-        ),
     ] {
         assert_eq!(messages(source), [not_lowered(construct)], "{source}");
     }
@@ -613,21 +606,81 @@ fn a_method_a_generic_key_may_name_is_called_tested_or_written_but_not_kept() {
 }
 
 #[test]
-fn super_of_a_generic_method_is_refused_until_its_contract_form() {
-    // `SuperMethodCall` carries no type arguments (CD-026, approved,
-    // D-450: INT-071 once upstream builds SUB-2501).
-    for call in ["super.id<number>(5)", "super.id(5)"] {
+fn super_of_a_generic_method_passes_its_type_arguments() {
+    // `SuperMethodCall.type_args` (CD-026, SUB-2501): the call's type
+    // arguments, written or inferred, one per type parameter of the
+    // method's own; in a generic method, its own type parameter.
+    let type_args = |source: &str| -> Vec<Vec<Type>> {
+        let typed_ast = lowered(source);
+        exprs(&typed_ast)
+            .into_iter()
+            .filter_map(|e| match &e.kind {
+                TypedExprKind::SuperMethodCall { type_args, .. } => Some(type_args.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    for (call, result, expected) in [
+        ("super.id<number>(5)", "number", vec![Type::Number]),
+        // (TypeScript infers the literal's type for a type parameter that
+        // is the result's own type, `id<5>(5)`.)
+        (
+            "super.id(5)",
+            "number",
+            vec![Type::NumberLiteral(LiteralF64(5.0))],
+        ),
+        ("super.id<string>(\"s\")", "string", vec![Type::String]),
+        (
+            "super[\"id\"](true)",
+            "boolean",
+            vec![Type::BooleanLiteral(true)],
+        ),
+    ] {
         let source = format!(
-            "class A {{\n  id<U>(u: U): U {{\n    return u;\n  }}\n}}\nclass B extends A {{\n  w(): number {{\n    return {call};\n  }}\n}}\nfunction main(): number {{\n  return new B().w();\n}}\n"
+            "class A {{\n  id<U>(u: U): U {{\n    return u;\n  }}\n}}\nclass B extends A {{\n  w(): {result} {{\n    return {call};\n  }}\n}}\nfunction main(): number {{\n  new B().w();\n  return 0;\n}}\n"
         );
-        assert_eq!(
-            messages(&source),
-            [not_lowered(
-                "the call through `super` of the generic method `id` of the class `A`"
-            )],
-            "{source}"
-        );
+        assert_eq!(type_args(&source), [expected], "{source}");
     }
+    // Two type parameters, and the caller's own type parameter passed on.
+    let source = "class A {\n  pair<T, U>(a: T, b: U): [T, U] {\n    return [a, b];\n  }\n}\nclass B extends A {\n  w<V>(v: V): [V, string] {\n    return super.pair(v, \"s\");\n  }\n}\nfunction main(): number {\n  return new B().w(1)[0];\n}\n";
+    assert_eq!(
+        type_args(source),
+        [vec![Type::TypeVar("V".to_string()), Type::String]]
+    );
+    // A method of no type parameter of its own passes none, and a written
+    // type argument there is the checker's error (TS2558), which the
+    // lowering adds nothing to.
+    let source = "class A {\n  one(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  w(): number {\n    return super.one();\n  }\n}\nfunction main(): number {\n  return new B().w();\n}\n";
+    assert_eq!(type_args(source), [Vec::<Type>::new()]);
+    assert_eq!(
+        messages(&source.replace("super.one()", "super.one<number>()")),
+        ["Expected 0 type arguments, but got 1."]
+    );
+    // (Under a suppression directive the call is refused for the type
+    // arguments its method does not take, as every call's are.)
+    assert_eq!(
+        messages(&source.replace(
+            "return super.one();",
+            "// @ts-ignore\n    return super.one<number>();"
+        )),
+        [not_lowered("a `CallExpression`")]
+    );
+    // In a field's initializer, a constructor, a getter and an arrow of a
+    // method, and of a type parameter with a default: the default where
+    // the call writes none (parity `888_super_generic_method_calls.ts`
+    // runs them).
+    let source = "class A {\n  same<T>(x: T): T {\n    return x;\n  }\n  dflt<T = string>(x?: T): number {\n    return x === undefined ? 1 : 2;\n  }\n}\nclass B extends A {\n  f = super.same<number>(3);\n  n: number;\n  constructor() {\n    super();\n    this.n = super.same<number>(4);\n  }\n  get g(): string {\n    return super.same<string>(\"g\");\n  }\n  arrow(): number {\n    const run = (): number => super.same<number>(5);\n    return run();\n  }\n  d(): number {\n    return super.dflt() * 10 + super.dflt<number>(1);\n  }\n}\nfunction main(): number {\n  return new B().d();\n}\n";
+    assert_eq!(
+        type_args(source),
+        [
+            vec![Type::Number],
+            vec![Type::Number],
+            vec![Type::String],
+            vec![Type::Number],
+            vec![Type::String],
+            vec![Type::Number],
+        ]
+    );
     // A method of the class's type parameters alone is called through
     // `super` (the instance passes them).
     let source = "class A<T> {\n  constructor(public v: T) {}\n  get(): T {\n    return this.v;\n  }\n}\nclass B extends A<number> {\n  w(): number {\n    return super.get();\n  }\n}\nfunction main(): number {\n  return new B(1).w();\n}\n";

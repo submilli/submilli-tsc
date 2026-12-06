@@ -1,0 +1,8 @@
+# A package's abstract class (its abstract method and accessor are in the
+# declaration, `abstract_member`, CD-030) implemented in the script by a
+# method, an accessor, a field and a parameter property; a package's
+# generic method called through `super` with type arguments (CD-026); and a
+# package's subclass of a class the host makes the objects of, extended and
+# tested in the script (INT-071).
+@test/shapes   shapes   -
+main           app      @test/shapes   root
