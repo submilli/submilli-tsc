@@ -10832,8 +10832,7 @@ said:
   `mod:<package>#a#C#static#s`: one name for two declarations, in
   upstream's own front end too. Proposed fix: CD-040 (escape `#` in a
   module path's part of a mangled name, or refuse such a path where a
-  package is installed). Linear: to file (the session has no Linear
-  access).
+  package is installed). Linear: SUB-2639 (filed 2026-12-06).
 - Ours: STC0025 "the module `a#C#static`, whose path holds `#`" at the
   module, nothing lowered (D-725); before, an internal failure (the
   validator's "two globals or two functions share a mangled name").
@@ -10880,13 +10879,13 @@ said:
   "exported function `count` uses private type `Partial` in its signature
   … `Partial` is declared in a block". The program names no private type.
   Proposed fix: the rule takes a synthesized alias (a `%u` key) for the
-  utility it applies, public as the global scope's type is. Linear: to
-  file (the session has no Linear access).
+  utility it applies, public as the global scope's type is. Linear:
+  SUB-2640 (filed 2026-12-06).
 - Test: `crates/submilli-tsc/tests/lowering_packages.rs`
   (`a_utility_applied_inside_its_own_argument_lowers_in_a_package`); the
   parity case (`packages/modules/synthesized_alias_export`, the program
   above, stating `r 2 1 k`) and its ledger entry (stage `codegen`,
-  failure "uses private type `Partial`") wait for the issue's id (D-219).
+  failure "uses private type `Partial`", SUB-2640) are INT-128's (D-219).
   Row `synthesized-alias-private-type`.
 
 ## I-622 — A package's declaration spells three forms unlike upstream's front end
