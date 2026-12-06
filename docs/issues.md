@@ -10836,7 +10836,9 @@ said:
 - Ours: STC0025 "the module `a#C#static`, whose path holds `#`" at the
   module, nothing lowered (D-725); before, an internal failure (the
   validator's "two globals or two functions share a mangled name").
-- Owner: INT-128 (build CD-040 once approved). Test:
+- Owner: none to build: CD-040 `Rejected` for now (D-727), the refusal
+  stays until upstream decides SUB-2639; INT-128 points its note at the
+  decision. Test:
   `crates/submilli-tsc/tests/lowering_packages.rs`
   (`a_module_whose_path_holds_the_names_separator_is_a_planned_refusal`).
 
