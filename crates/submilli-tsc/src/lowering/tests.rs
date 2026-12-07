@@ -18277,3 +18277,84 @@ fn a_tree_of_private_names_is_valid_and_each_defect_found() {
         "valid"
     );
 }
+
+#[test]
+fn a_refinement_to_a_type_named_by_another_kind_is_refused_without_the_check() {
+    // A defence: `global_scope::check_well_formed` rejects a caller's
+    // declaration that names an alias as an interface before a scope is
+    // built (INT-133, I-120); a scope built without it refuses the value
+    // the refinement keeps, as a type no value has.
+    use submilli_front_end::{
+        FileId, GenericParameters, Package, PackageDeclaration, Span, Type, TypeKind, TypeSymbol,
+        ValueKind, ValueSymbol, mangle,
+    };
+    let kit = "@acme/kit";
+    let mut declaration = PackageDeclaration::with_package(kit);
+    declaration.types.insert(
+        "Id".to_string(),
+        TypeSymbol {
+            name: "Id".to_string(),
+            mangled_name: mangle::package_symbol(kit, "Id"),
+            declaration_span: Span::at(FileId(0)),
+            kind: TypeKind::Alias {
+                generics: GenericParameters::default(),
+                ty: Type::String,
+                doc: None,
+            },
+            type_only: false,
+        },
+    );
+    let kept = |reference: Type| ValueSymbol {
+        name: "c".to_string(),
+        mangled_name: mangle::package_symbol(kit, "c"),
+        declaration_span: Span::at(FileId(0)),
+        kind: ValueKind::Const {
+            ty: Type::Refined {
+                original: Box::new(Type::Unknown),
+                ty: Box::new(reference),
+            },
+            doc: None,
+        },
+    };
+    let (mangled, package, name) = (
+        mangle::package_symbol(kit, "Id"),
+        Package(kit.to_string()),
+        "Id".to_string(),
+    );
+    let source = "import * as kit from \"@acme/kit\";\nconst v = kit.c;\nconsole.log(v);\n";
+    let mut wrong = declaration.clone();
+    wrong.values.insert(
+        "c".to_string(),
+        kept(Type::InterfaceRef {
+            mangled: mangled.clone(),
+            package: package.clone(),
+            name: name.clone(),
+            args: Vec::new(),
+        }),
+    );
+    let (lowered, _) = lowered_with_externals(source, &[wrong]);
+    let refusals = lowered.unwrap().err().unwrap();
+    let messages: Vec<&str> = refusals
+        .iter()
+        .map(|refusal| refusal.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "this compiler cannot lower a value that its declaration keeps as a type no value has \
+          to the runtime's typed AST yet"
+        ]
+    );
+    // Named by its kind, the value is the alias's.
+    declaration.values.insert(
+        "c".to_string(),
+        kept(Type::AliasRef {
+            mangled,
+            package,
+            name,
+            args: Vec::new(),
+        }),
+    );
+    let (lowered, _) = lowered_with_externals(source, &[declaration]);
+    assert!(matches!(lowered, Ok(Ok(_))), "{lowered:?}");
+}

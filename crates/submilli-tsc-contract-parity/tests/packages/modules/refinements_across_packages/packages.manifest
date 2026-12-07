@@ -1,0 +1,7 @@
+# A package's declaration holding refinements (`T & { a: number }`, a
+# `Type::Refined` of a type parameter): a generic function's parameter and
+# result, and a generic interface's property. The script calls them with
+# objects of more members and reads both (INT-133, D-752: I-111's rejection
+# would have refused a package this compiler writes).
+@test/refined   lib   -
+main            app   @test/refined   root

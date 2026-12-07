@@ -70,6 +70,7 @@ mod render;
 )]
 mod round_trip_tests;
 mod runtime;
+mod well_formed;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -83,6 +84,7 @@ pub(crate) use internal::{CHECKER_ONLY, PLACEHOLDER_PREFIX};
 pub(crate) use names::RESERVED_PREFIX;
 pub(crate) use render::viewed_collection;
 pub(crate) use runtime::RuntimeDeclarations;
+pub(crate) use well_formed::check_well_formed;
 
 use render::{HOST_PACKAGES, ModuleForm, Renderer};
 
@@ -146,7 +148,7 @@ impl<'d> GlobalScope<'d> {
     /// with the type-only `transitive` packages that `packages` does not
     /// name. As upstream keys packages by name, a later package replaces an
     /// earlier one of its name. The declarations must have passed
-    /// `check_declaration_types`.
+    /// `check_declaration_types` and, for a caller's, [`check_well_formed`].
     ///
     /// # Errors
     ///
@@ -175,15 +177,7 @@ impl<'d> GlobalScope<'d> {
         owner: Option<&str>,
         test_modules: &[(&'d ModulePath, &'d PackageDeclaration)],
     ) -> Result<Self, CompilerFailure> {
-        let by_name: BTreeMap<&str, &'d PackageDeclaration> = packages
-            .iter()
-            .map(|declaration| (declaration.package_name.as_str(), *declaration))
-            .collect();
-        let type_only: BTreeMap<&str, &'d PackageDeclaration> = transitive
-            .iter()
-            .map(|declaration| (declaration.package_name.as_str(), *declaration))
-            .filter(|(name, _)| !by_name.contains_key(name))
-            .collect();
+        let (by_name, type_only) = scope_packages(packages, transitive);
         let prelude =
             by_name
                 .get(PRELUDE_PACKAGE)
@@ -380,6 +374,34 @@ impl<'d> GlobalScope<'d> {
             .strip_prefix('/')?;
         self.files.iter().position(|file| file.name == name)
     }
+}
+
+/// The packages of a scope by name: those it reads in whole, and the
+/// type-only ones.
+type ScopePackages<'d> = (
+    BTreeMap<&'d str, &'d PackageDeclaration>,
+    BTreeMap<&'d str, &'d PackageDeclaration>,
+);
+
+/// The packages a scope of `packages` and `transitive` holds, each by its
+/// name: those of `packages`, a later one replacing an earlier one of its
+/// name as upstream keys them, and the type-only `transitive` ones that
+/// `packages` does not name. `GlobalScope::for_owner` and
+/// `well_formed::check_well_formed` read the same packages so.
+fn scope_packages<'d>(
+    packages: &[&'d PackageDeclaration],
+    transitive: &[&'d PackageDeclaration],
+) -> ScopePackages<'d> {
+    let by_name: BTreeMap<&str, &'d PackageDeclaration> = packages
+        .iter()
+        .map(|declaration| (declaration.package_name.as_str(), *declaration))
+        .collect();
+    let type_only = transitive
+        .iter()
+        .map(|declaration| (declaration.package_name.as_str(), *declaration))
+        .filter(|(name, _)| !by_name.contains_key(name))
+        .collect();
+    (by_name, type_only)
 }
 
 /// Whether a program can import a package named `name`: upstream reads a

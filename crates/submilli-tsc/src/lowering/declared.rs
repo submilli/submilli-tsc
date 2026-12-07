@@ -184,8 +184,9 @@ impl<'l> Library<'l> {
     /// The type of the global scope whose mangled name is `mangled`, with
     /// its package: for a reference that a type of the tree holds (the
     /// contract names a type by its mangled name). The index is built
-    /// once, from every entry of the scope; of two declarations of one
-    /// mangled name (I-081) the first in the scope's order is kept.
+    /// once, from every entry of the scope; the entries of one mangled
+    /// name are one declaration (`global_scope::check_well_formed`,
+    /// I-081), and the first in the scope's order is kept.
     pub(super) fn type_by_mangled(
         &mut self,
         mangled: &MangledName,
@@ -225,9 +226,10 @@ impl<'l> Library<'l> {
 
     /// The value of the global scope whose mangled name is `mangled` (a
     /// parameter's `DefaultValue::GlobalConst` names one, INT-037). The
-    /// index is built once, from every entry of the scope; of two
-    /// declarations of one mangled name the first in the scope's order is
-    /// kept.
+    /// index is built once, from every entry of the scope; the entries of
+    /// one mangled name are one declaration
+    /// (`global_scope::check_well_formed`), and the first in the scope's
+    /// order is kept.
     pub(super) fn value_by_mangled(&mut self, mangled: &MangledName) -> Option<&'l ValueSymbol> {
         let scope = self.scope;
         let by_mangled = self.values_by_mangled.get_or_insert_with(|| {
@@ -341,7 +343,9 @@ impl<'l> Library<'l> {
             | (Named::StringEnum(member), TypeKind::StringEnum { .. }) => {
                 member.is_none_or(|member| self.enum_members(entry).contains(member))
             }
-            // A declaration of another kind.
+            // A declaration of another kind, which no declaration reaching
+            // here names: a caller's that does is rejected before the scope
+            // is built (`global_scope::check_well_formed`, I-120).
             _ => return Some(Kept::Unwritten),
         };
         if is_declared_so { None } else { unsupplied() }

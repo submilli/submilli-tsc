@@ -263,8 +263,10 @@ pub(super) struct StaticAccessor {
 /// `<class>#static#` (CD-038, the halves the script's own classes name,
 /// D-425). A private name's is none (the renderer writes it nowhere); nor a
 /// property of a half whose function is not so named, which a consumer
-/// would not call (a caller's malformed declaration, INT-133's to check). A
-/// half the property lacks takes the key the script's own would.
+/// would not call (a caller's malformed declaration, which
+/// `global_scope::check_well_formed` rejects before the scope is built,
+/// INT-133: no declaration reaches this defence). A half the property
+/// lacks takes the key the script's own would.
 fn declared_static_accessors<'t>(
     types: impl Iterator<Item = &'t TypeSymbol>,
 ) -> FxHashMap<MangledName, BTreeMap<String, StaticAccessor>> {
@@ -4325,5 +4327,64 @@ mod tests {
             .map(|i| if i + 1 < count { vec![i + 1] } else { vec![] })
             .collect();
         assert!(recursive_nodes(&open).is_empty());
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_static_accessor_half_named_outside_its_class_is_no_accessor() {
+        // A defence: `global_scope::check_well_formed` rejects such a
+        // declaration before a scope is built (INT-133); a scope built
+        // without it keeps the class's other accessors and drops this one.
+        use submilli_front_end::{
+            AccessorSig, FileId, GenericParameters, Span, StaticAccessorSig, Type, TypeKind,
+            TypeSymbol, Visibility, mangle,
+        };
+        let class = mangle::package_symbol("@acme/kit", "Box");
+        let getter = |name: &str, function| StaticAccessorSig {
+            accessor: AccessorSig::Getter {
+                name: name.to_string(),
+                ret_ty: Type::Number,
+                private_name: false,
+                abstract_member: false,
+            },
+            function,
+            visibility: Visibility::Public,
+            doc: None,
+        };
+        let symbol = TypeSymbol {
+            name: "Box".to_string(),
+            mangled_name: class.clone(),
+            declaration_span: Span::at(FileId(0)),
+            kind: TypeKind::Class {
+                generics: GenericParameters::default(),
+                fields: std::collections::BTreeMap::new(),
+                narrowing_checks: std::collections::BTreeMap::new(),
+                methods: std::collections::BTreeMap::new(),
+                method_visibility: std::collections::BTreeMap::new(),
+                accessors: Vec::new(),
+                constructor: Vec::new(),
+                constructor_visibility: Visibility::Public,
+                statics: std::collections::BTreeMap::new(),
+                static_visibility: std::collections::BTreeMap::new(),
+                static_fields: std::collections::BTreeMap::new(),
+                static_accessors: vec![
+                    getter("size", mangle::static_member(&class, "size#<get>")),
+                    getter(
+                        "count",
+                        mangle::static_member(
+                            &mangle::package_symbol("@acme/kit", "Other"),
+                            "count#<get>",
+                        ),
+                    ),
+                ],
+                extends: None,
+                implements: Vec::new(),
+                doc: None,
+            },
+            type_only: false,
+        };
+        let declared = super::declared_static_accessors([&symbol].into_iter());
+        let accessors: Vec<&String> = declared.get(&class).unwrap().keys().collect();
+        assert_eq!(accessors, ["size"]);
     }
 }

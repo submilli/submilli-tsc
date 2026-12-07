@@ -2534,38 +2534,63 @@ fn a_packages_static_getter_whose_name_a_method_takes_is_renamed_apart() {
 }
 
 #[test]
-fn a_static_accessor_half_named_outside_its_class_is_none_a_consumer_reads() {
+fn a_static_accessor_half_named_outside_its_class_is_a_malformed_declaration() {
     // A declaration whose half's function is not under `<class>#static#`
-    // (malformed, INT-133 checks it) gives the property no accessor: its
-    // use is refused, not an internal failure; the class's other
-    // accessors are read as declared.
-    let mut package = lowered(&STATIC_ACCESSORS).declaration;
-    let Some(TypeKind::Class {
-        static_accessors, ..
-    }) = package.types.get_mut("Box").map(|symbol| &mut symbol.kind)
-    else {
+    // would give the property no accessor a consumer reads: it is rejected
+    // before the scope is built (INT-133, D-752); the declaration as
+    // written is read.
+    let written = lowered(&STATIC_ACCESSORS).declaration;
+    let mut package = written.clone();
+    let Some(symbol) = package.types.get_mut("Box") else {
         panic!("{:#?}", package.types);
     };
+    let class = symbol.mangled_name.as_str().to_string();
+    let TypeKind::Class {
+        static_accessors, ..
+    } = &mut symbol.kind
+    else {
+        panic!("{symbol:#?}");
+    };
+    let elsewhere = submilli_front_end::mangle::static_member(
+        &submilli_front_end::mangle::package_symbol("@acme/p", "Other"),
+        "count#<get>",
+    );
     for half in static_accessors.iter_mut() {
         if half.accessor.name() == "count" {
-            half.function = submilli_front_end::mangle::static_member(
-                &submilli_front_end::mangle::package_symbol("@acme/p", "Other"),
-                "count#<get>",
-            );
+            half.function = elsewhere.clone();
         }
     }
+    let source =
+        "import { Box } from \"@acme/p\";\nfunction main(): number {\n  return Box.size;\n}\n";
+    let [prelude, host, stdlib] = runtime_groups();
+    let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
+    let host: Vec<&PackageDeclaration> = host.iter().collect();
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let dependencies = [&package];
+    let request = ScriptRequest {
+        stdlib: &stdlib,
+        dependencies: &dependencies,
+        ..ScriptRequest::new(&prelude, &host)
+    };
+    let failure = TscFrontEnd
+        .parse_script(source.to_string(), FileId(0))
+        .check(&request)
+        .err()
+        .and_then(|error| error.fatal);
+    let Some(submilli_front_end::compiler_error::CompilerFailure::Internal { message, .. }) =
+        failure
+    else {
+        panic!("{failure:?}");
+    };
     assert_eq!(
-        script_messages_against(
-            &package,
-            "import { Box } from \"@acme/p\";\nfunction main(): number {\n  Box.count = 1;\n  return Box.count + Box.size;\n}\n"
-        ),
-        vec![not_lowered("the reference to `Box`"); 2]
+        message,
+        format!(
+            "malformed package declaration: the type `Box` of `@acme/p` declares a half of its static accessor `count` as the function `{}`, which is none of its statics (`{class}#static#…`) (the caller's package declarations are to be rebuilt or repaired; the program is not at fault)",
+            elsewhere.as_str()
+        )
     );
     assert_eq!(
-        script_messages_against(
-            &package,
-            "import { Box } from \"@acme/p\";\nfunction main(): number {\n  return Box.size;\n}\n"
-        ),
+        script_messages_against(&written, source),
         Vec::<String>::new()
     );
 }

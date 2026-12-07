@@ -99,8 +99,8 @@ impl From<MemberKey<'_>> for MethodKey {
 /// What a tree names outside itself: the values, functions, methods and
 /// properties of the global scope the lowering read from their
 /// declarations, with what each function and method takes. A name has
-/// one declaration; the declarations of a caller that give one name to
-/// two (I-081) are told apart by what they take.
+/// one declaration: a caller's that give one name to two are rejected
+/// before the scope is built (`global_scope::check_well_formed`, I-081).
 #[derive(Debug, Default)]
 pub(super) struct Externals {
     pub(super) values: BTreeSet<MangledName>,

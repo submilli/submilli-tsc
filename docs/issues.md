@@ -996,6 +996,20 @@ fixes an entry removes it in the same change. IDs are never reused.
   generic function" for a generic `f`), and with the same arity the tree
   is returned and calls the script's function. The same owner and fix: a
   caller's declaration may not take a name of the package being compiled.
+- **Closed by INT-133 (2026-12-07, D-752):** the check of a caller's
+  declarations (`global_scope::well_formed`) runs before the global scope
+  is built and fails the compile with "malformed package declaration:
+  the value `f` of `@acme/kit` and the value `g` of `@acme/kit` are two
+  declarations of one mangled name, `@acme/kit#f`", and for the second
+  repro "the value `g` of `@acme/kit` is declared under `main#f`, a name
+  of the package being compiled (`main`)". Entries of one mangled name
+  that are one declaration (a type re-exported under another name, a
+  namespace's type mirrored in `types`, a class copied into
+  `runtime_types`, a module's export in two of a test's modules) pass.
+  The compiled package's names are rejected wherever a declaration holds
+  one: its types, a class's parent and interfaces, a parameter's default
+  constant or enum, a runtime table's key, a namespace's prefix.
+  Tests: `tests/malformed_declarations.rs`, `well_formed/tests.rs`.
 
 ## I-084 — Upstream note: `Number(text)` reads two signs, and `parseInt` of a long integer is not the nearest double
 
@@ -1477,6 +1491,17 @@ fixes an entry removes it in the same change. IDs are never reused.
   writes, never a declared type, so only a caller's hand-written
   declaration can hold one. Pick it up with INT-133's check of a caller's
   declarations.
+- **Closed by INT-133 (2026-12-07, D-752), with no rejection:** the
+  premise above was wrong. A package this compiler writes holds
+  refinements (`T & { a: number }` lowers to a `Type::Refined` of the type
+  parameter), which a consumer calls and reads through upstream's back end
+  (parity `packages/modules/refinements_across_packages`); and a
+  refinement of `unknown` kept as a number loads in every position this
+  note named, a generic function's result, a plain and a generic
+  interface's property and methods (parity `callers.rs`,
+  `a_refinement_in_a_generic_declaration_or_an_interface_member_compiles_and_loads`).
+  The expected effect does not occur, and a rejection would refuse this
+  compiler's own packages.
 
 ## I-112 — Upstream note: `JSON.stringify` of a `Map` and of a `Uint8Array`
 
@@ -1683,6 +1708,17 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: INT-133 (D-750; D-715, from INT-007: a caller's malformed
   declarations): reject or render a reference of the wrong kind as the unsupplied
   type's placeholder, as the arity is.
+- **Closed by INT-133 (2026-12-07, D-752):** rejected before the global
+  scope is built: "malformed package declaration: the type `Box` of
+  `@acme/kit` names `@acme/kit#Num` as an interface, but the type `Num`
+  of `@acme/kit` is an alias". Kinds match exactly (an interface, a
+  class, an alias or an alias's label, a numeric or a string enum); a
+  reference to a name no package declares, or of another number of type
+  arguments, stays the unsupplied type (I-048). A class's parent must be
+  a class, a default's constant a constant and an enum member's enum of
+  its value's kind (`implements` may name an interface or a class, as
+  TypeScript allows). Tests: `tests/malformed_declarations.rs`,
+  `well_formed/tests.rs`.
 
 ## I-121 — A caller's recursive alias over a utility type is refused or ends at the type depth
 
@@ -11582,3 +11618,52 @@ said:
 - Owner: DIA-002 (the pin's diagnostics through the global scope): render
   the `import type` form for such a name, or record the code's difference.
   Condition: none.
+
+## I-650 — An export name holding `#` takes a class static's or a closure cache's mangled name
+
+- Program (found by INT-133's behavior review, round 2, 2026-12-07): a
+  package `@t/lib` of the module `lib`: `export class C { static s():
+  number { return 1; } } function f(): string { return "x"; } export { f
+  as "C#static#s" };`, and a consumer `import { C, "C#static#s" as g }
+  from "@t/lib"; function main(): string { return \`${C.s()} ${g()}\`; }`.
+  The same with `export { f as "a#<closure>" }` beside an exported
+  `function a`.
+- TypeScript: both accepted (an arbitrary module namespace name);
+  JavaScript gives `"1 x"`.
+- Ours: the package compiles, its declaration holds the value
+  `C#static#s` under `@t/lib#C#static#s`, the name of `C.s`'s function;
+  the consumer's `C.s()` and `g()` are both `Call { mangled:
+  "@t/lib#C#static#s" }`. Since INT-133 a caller's declaration of that
+  shape is rejected before the scope is built (D-752: a value under a
+  class static's or a closure cache's name), so the consumer fails with
+  the malformed-declaration failure instead of binding both calls to one
+  function; the package's own compile still writes it.
+- Upstream: the same cause as I-619 (`mangle` joins names with `#`
+  unescaped; SUB-2639); an export name is a second path to it (to add to
+  SUB-2639: to file).
+- Owner: INT-134 (a package's modules and entries): refuse an export name
+  that holds `#` as D-725 refuses such a module path (STC0025, planned
+  until SUB-2639 decides an escape), or escape it if CD-040 is revived.
+
+## I-651 — Upstream note: the type-limit preflight does not measure index keys
+
+- Program (found by INT-133's rust review, round 2, 2026-12-07): a
+  caller's `@acme/kit` declares the interface `I` with an index
+  signature whose key is `Array` nested 4,000,000 deep; the script
+  `import type { I } from "@acme/kit"; console.log(1);`.
+- TypeScript: no such declaration is written (a key is `string`,
+  `number`, `symbol` or a template); a package's limits reject it.
+- Upstream (at `19268bf9`): `PackageDeclaration::check_type_limits`
+  (`package_declaration.rs:279`) visits an interface's and a narrowing
+  test's index values, not their keys, so a key past the type limits
+  passes the preflight and reaches walks that assume the limits.
+  Proposed fix: visit `index.key` beside `index.value` in
+  `type_symbol_types` and `narrowing_check_types`. Linear: to file.
+- Ours: the renderer stops at its depth (`Limit`, "a declaration nests
+  deeper than 1024 levels"); since INT-133 two declarations of one name
+  are compared only after their keys are measured
+  (`well_formed::check_measured`, the preflight's limit failure), as
+  their comparison recurses (D-752). Test: `well_formed/tests.rs`
+  (`twins_whose_index_keys_are_beyond_the_type_limits_meet_the_limit_on_a_small_stack`).
+- Owner: none to build here; the upstream fix makes `check_measured`
+  redundant (remove it at the re-pin that brings it).

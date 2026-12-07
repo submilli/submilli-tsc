@@ -838,8 +838,7 @@ fn the_type_a_declaration_refines_a_value_to_is_one_of_the_scope() {
         read_of(Type::Array(Box::new(refined_to(Type::Error)))),
         [any]
     );
-    // A type operator on no type parameter, and a name of another kind
-    // than its declaration's (an alias named as an interface).
+    // A type operator on no type parameter.
     let none = "this compiler cannot lower a value that its declaration keeps as a type no value \
                 has to the runtime's typed AST yet";
     for kept in [
@@ -848,22 +847,61 @@ fn the_type_a_declaration_refines_a_value_to_is_one_of_the_scope() {
             object: Box::new(Type::Number),
             index: Box::new(Type::String),
         },
-        kit_ref("Id", Vec::new()),
-        class_ref("Seq", vec![Type::Number]),
-        Type::AliasRef {
-            mangled: kit_name("Seq"),
-            package: Package(KIT.to_string()),
-            name: "Seq".to_string(),
-            args: vec![Type::Number],
-        },
-        Type::StringEnum {
-            mangled: kit_name("Level"),
-            package: Package(KIT.to_string()),
-            name: "Level".to_string(),
-            member: None,
-        },
     ] {
         assert_eq!(read_of(refined_to(kept.clone())), [none], "{kept:?}");
+    }
+}
+
+#[test]
+fn a_refinement_to_a_type_named_by_another_kind_is_a_malformed_declaration() {
+    // A name of another kind than its declaration's (an alias named as an
+    // interface) is a malformed declaration, rejected before the scope is
+    // built (INT-133, I-120).
+    for (kept, named, declared) in [
+        (
+            kit_ref("Id", Vec::new()),
+            "`@acme/kit#Id` as an interface",
+            "the type `Id` of `@acme/kit` is an alias",
+        ),
+        (
+            class_ref("Seq", vec![Type::Number]),
+            "`@acme/kit#Seq` as a class",
+            "the type `Seq` of `@acme/kit` is an interface",
+        ),
+        (
+            Type::AliasRef {
+                mangled: kit_name("Seq"),
+                package: Package(KIT.to_string()),
+                name: "Seq".to_string(),
+                args: vec![Type::Number],
+            },
+            "`@acme/kit#Seq` as an alias",
+            "the type `Seq` of `@acme/kit` is an interface",
+        ),
+        (
+            Type::StringEnum {
+                mangled: kit_name("Level"),
+                package: Package(KIT.to_string()),
+                name: "Level".to_string(),
+                member: None,
+            },
+            "`@acme/kit#Level` as a string enum",
+            "the type `Level` of `@acme/kit` is a numeric enum",
+        ),
+    ] {
+        let source = format!("{IMPORT}const v = kit.c;\n");
+        let failure = try_inferred_with(&source, &[kept_package(refined_to(kept.clone()))]).err();
+        assert_eq!(
+            failure,
+            Some(CompilerFailure::Internal {
+                stage: submilli_front_end::compiler_error::CompilerStage::Infer,
+                span: None,
+                message: format!(
+                    "malformed package declaration: the value `c` of `@acme/kit` names {named}, but {declared} (the caller's package declarations are to be rebuilt or repaired; the program is not at fault)"
+                ),
+            }),
+            "{kept:?}"
+        );
     }
 }
 

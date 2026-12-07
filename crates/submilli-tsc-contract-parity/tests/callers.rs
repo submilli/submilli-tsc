@@ -271,7 +271,9 @@ fn shapes() -> contract::PackageDeclaration {
         if let contract::TypeKind::Interface { construct, .. } = &mut symbol.kind {
             *construct = Some(method(
                 params,
-                contract::Type::InterfaceRef {
+                // The prelude's `TextEncoder` and `RegExp` are classes
+                // (SUB-489, SUB-2582): a reference names them so (INT-133).
+                contract::Type::ClassRef {
                     mangled: contract::mangle::prelude(instance),
                     package: contract::Package(contract::mangle::PRELUDE_PACKAGE.to_string()),
                     name: instance.to_string(),
@@ -1797,6 +1799,112 @@ fn a_callers_class_of_an_abstract_property_or_a_field_over_a_method_compiles_and
         ] {
             let source = format!(
                 "import {{ Base, Over, Shape }} from \"@acme/proto\";\n{statements}\nfunction main(): number {{\n  return 0;\n}}\n"
+            );
+            let run = load_ours_with(&source, &engine, &declarations, &package);
+            assert_eq!(run, Run::Loaded, "{statements}");
+        }
+    });
+}
+
+#[test]
+fn a_refinement_in_a_generic_declaration_or_an_interface_member_compiles_and_loads() {
+    // I-111 (INT-133, D-752): a refinement of a type no parameter is
+    // (`unknown` kept as a number) where the declaration also names a type
+    // parameter, and in an interface's property and methods, of a generic
+    // interface too; and a refinement of a type parameter by a primitive.
+    // Each read and call has its declaration's slot, so the module loads.
+    on_big_stack(|| {
+        let engine = Runtime::new();
+        let declarations = stdlib();
+        let refined = |original: contract::Type, ty: contract::Type| contract::Type::Refined {
+            original: Box::new(original),
+            ty: Box::new(ty),
+        };
+        let unknown_number = || refined(contract::Type::Unknown, contract::Type::Number);
+        let var = || contract::Type::TypeVar("T".to_string());
+        let one = || contract::GenericParameters::unconstrained(vec!["T".to_string()]);
+        let generic_function = |ret| contract::ValueKind::Function {
+            overloads: Vec::new(),
+            generics: one(),
+            params: vec![contract::Param::new("x", var())],
+            ret,
+            type_predicate: None,
+            doc: None,
+        };
+        let mut plain = interface("I", &[("v", unknown_number())]);
+        if let contract::TypeKind::Interface { methods, .. } = &mut plain.kind {
+            methods.insert("m".to_string(), method(Vec::new(), unknown_number()));
+            methods.insert(
+                "g".to_string(),
+                contract::MethodSig {
+                    generics: one(),
+                    ..method(vec![contract::Param::new("x", var())], unknown_number())
+                },
+            );
+        }
+        let mut generic = interface("J", &[("v", unknown_number()), ("w", var())]);
+        if let contract::TypeKind::Interface {
+            generics, methods, ..
+        } = &mut generic.kind
+        {
+            *generics = one();
+            methods.insert(
+                "m".to_string(),
+                method(vec![contract::Param::new("x", var())], unknown_number()),
+            );
+        }
+        let mut package = contract::PackageDeclaration::with_package(KIT);
+        package.types.insert("I".to_string(), plain);
+        package.types.insert("J".to_string(), generic);
+        let generic_instance = contract::Type::InterfaceRef {
+            mangled: mangled("J"),
+            package: contract::Package(KIT.to_string()),
+            name: "J".to_string(),
+            args: vec![contract::Type::String],
+        };
+        for symbol in [
+            value("h", generic_function(unknown_number())),
+            value(
+                "k",
+                generic_function(refined(var(), contract::Type::Number)),
+            ),
+            value(
+                "i",
+                contract::ValueKind::Const {
+                    ty: reference("I"),
+                    doc: None,
+                },
+            ),
+            value(
+                "j",
+                contract::ValueKind::Const {
+                    ty: generic_instance,
+                    doc: None,
+                },
+            ),
+        ] {
+            package.values.insert(symbol.name.clone(), symbol);
+        }
+        let narrowed = |read: &str| {
+            format!(
+                "function f(): number {{\n  const a = {read};\n  if (typeof a === \"number\") {{\n    return a + 1;\n  }}\n  return 0;\n}}"
+            )
+        };
+        let statements = [
+            narrowed("kit.h(1)"),
+            narrowed("kit.h<string>(\"x\")"),
+            narrowed("kit.i.v"),
+            narrowed("kit.i.m()"),
+            narrowed("kit.i.g(\"s\")"),
+            narrowed("kit.j.v"),
+            narrowed("kit.j.m(\"s\")"),
+            "function f(): number {\n  return kit.k(1) + 1;\n}".to_string(),
+            "const xs: unknown[] = [kit.i.v, kit.j.v, kit.h(2), kit.j.w];".to_string(),
+            "const m = kit.i.m;\nconst q = String(m());".to_string(),
+        ];
+        for statements in statements {
+            let source = format!(
+                "import * as kit from \"@acme/kit\";\n{statements}\nfunction main(): number {{\n  return 0;\n}}\n"
             );
             let run = load_ours_with(&source, &engine, &declarations, &package);
             assert_eq!(run, Run::Loaded, "{statements}");

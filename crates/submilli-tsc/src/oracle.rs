@@ -148,6 +148,12 @@ pub(crate) fn with_script_program<T>(
     crate::typechecker::infer::check_declaration_types(
         importable.iter().chain(request.transitive).copied(),
     )?;
+    crate::global_scope::check_well_formed(
+        submilli_front_end::mangle::USER_PACKAGE,
+        &importable,
+        request.transitive,
+        &[],
+    )?;
     let scope = GlobalScope::for_owner(
         &importable,
         request.transitive,

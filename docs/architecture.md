@@ -575,7 +575,11 @@ interface's call and construct signatures (its `call` and `construct`
 since the re-pin of INT-029) are TypeScript's signatures, apart from its
 methods, and a generic function type is written with its type parameters;
 what the prelude declares since SUB-2202 and the internal file declared
-before, the internal file adds only where a prelude lacks it. The command line checks with the same global scope (`command_line`,
+before, the internal file adds only where a prelude lacks it. Before a
+scope is built from a caller's declarations, `global_scope::well_formed`
+rejects malformed ones with an internal failure that names them (INT-133,
+D-752): two declarations under one mangled name, a name of the package
+being compiled, or a reference of the wrong kind. The command line checks with the same global scope (`command_line`,
 INT-011, D-129): its library files in memory over the file system it reads.
 No product crate holds a `lib.*.d.ts` (D-128); `pin` mode's are test data the
 dev harness reads from the pinned checkout (`frontend::bundled`, built only

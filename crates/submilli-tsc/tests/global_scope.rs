@@ -60,6 +60,18 @@ fn messages(source: &str, diagnostics: &[Diagnostic]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The failure that names a malformed declaration (INT-133).
+fn malformed(message: &str) -> CompileError {
+    CompileError::from(CompilerFailure::Internal {
+        stage: CompilerStage::Infer,
+        span: None,
+        message: format!(
+            "malformed package declaration: {message}{}",
+            " (the caller's package declarations are to be rebuilt or repaired; the program is not at fault)"
+        ),
+    })
+}
+
 fn checks(source: &str) {
     assert_eq!(errors(source), [], "{source}");
 }
@@ -1060,8 +1072,10 @@ fn generic_function(
     value
 }
 
+/// The prelude's `Map`, a class since SUB-489: a reference names it so
+/// (INT-133).
 fn prelude_map(args: Vec<Type>) -> Type {
-    Type::InterfaceRef {
+    Type::ClassRef {
         mangled: submilli_front_end::mangle::prelude("Map"),
         package: Package::prelude(),
         name: "Map".to_string(),
@@ -1975,9 +1989,10 @@ fn parameters_and_members_name_only_themselves() {
 }
 
 #[test]
-fn only_a_class_is_a_parent() {
-    // A parent that is no class (the prelude's interface `Console`) is no
-    // base; the prelude's class `Map` (since SUB-489) is one.
+fn only_a_class_is_a_parent_and_a_parent_of_another_kind_is_malformed() {
+    // A parent that is no class (the prelude's interface `Console`) is a
+    // malformed declaration (INT-133, D-752); the prelude's class `Map`
+    // (since SUB-489) is a base.
     let child = |parent: &str, args: Vec<Type>| {
         let mut dep = PackageDeclaration::with_package("dep");
         dep.types.insert(
@@ -2002,11 +2017,12 @@ fn only_a_class_is_a_parent() {
         "import { Z } from \"dep\";\nnew Z().log(\"a\");\n",
         vec![child("Console", Vec::new())],
         &[],
-    )
-    .unwrap();
-    assert!(
-        has(&found, "Property 'log' does not exist", "log"),
-        "{found:?}"
+    );
+    assert_eq!(
+        found,
+        Err(malformed(
+            "the type `Z` of `dep` names `submilli:prelude#Console` as a class, but the type `Console` of `submilli:prelude` is an interface"
+        ))
     );
     let found = infer_with(
         "import { Z } from \"dep\";\nnew Z().set(\"a\", 1);\n",
@@ -2493,9 +2509,9 @@ fn a_type_and_a_value_of_one_encoded_key_are_both_imported() {
 }
 
 #[test]
-fn twin_declarations_of_one_mangled_name_keep_their_own_members() {
-    // Two keys that are no identifiers hold different interfaces under one
-    // mangled name: each is its own hidden declaration, found by identity.
+fn twin_declarations_of_one_mangled_name_are_malformed_and_one_under_two_keys_is_not() {
+    // Two keys that are no identifiers hold one interface under one
+    // mangled name: each is a hidden declaration, found by identity.
     let mut m = PackageDeclaration::with_package("@acme/m");
     m.types.insert(
         "a-b".to_string(),
@@ -2503,22 +2519,29 @@ fn twin_declarations_of_one_mangled_name_keep_their_own_members() {
     );
     m.types.insert(
         "c-d".to_string(),
+        interface("@acme/m", "I", &[("x", Type::Number)]),
+    );
+    let source = "import type { \"a-b\" as AB, \"c-d\" as CD } from \"@acme/m\";\nfunction fx(v: AB): number { return v.x; }\nfunction fy(v: CD): number { return v.x; }\nconsole.log(fx, fy);\n";
+    assert_eq!(infer_with(source, vec![m.clone()], &[]), Ok(Vec::new()));
+    // Two interfaces under it are two declarations of one name (INT-133,
+    // I-081).
+    m.types.insert(
+        "c-d".to_string(),
         interface("@acme/m", "I", &[("y", Type::String)]),
     );
-    let found = infer_with(
-        "import type { \"a-b\" as AB, \"c-d\" as CD } from \"@acme/m\";\nfunction fx(v: AB): number { return v.x; }\nfunction fy(v: CD): string { return v.y; }\nconsole.log(fx, fy);\n",
-        vec![m],
-        &[],
-    )
-    .unwrap();
-    assert_eq!(found, []);
+    assert_eq!(
+        infer_with(source, vec![m], &[]),
+        Err(malformed(
+            "the type `a-b` of `@acme/m` and the type `c-d` of `@acme/m` are two declarations of one mangled name, `@acme/m#I`"
+        ))
+    );
 }
 
 #[test]
-fn declarations_sharing_a_mangled_name_are_each_their_own() {
-    // `@acme/a`'s `X` and `@acme/b`'s `Y<T, U>` share a mangled name; `b`
-    // names it with no arguments, which its own `Y` does not take: an
-    // unknown type, not the reference `X`'s arity let through.
+fn declarations_sharing_a_mangled_name_across_packages_are_malformed() {
+    // `@acme/a`'s `X` and `@acme/b`'s `Y<T, U>` share a mangled name: two
+    // declarations of one name (INT-133, I-081), which the renderer and the
+    // lowering would each find one of.
     let shared = mangled("@acme/a", "X");
     let mut a = PackageDeclaration::with_package("@acme/a");
     a.types.insert(
@@ -2550,11 +2573,12 @@ fn declarations_sharing_a_mangled_name_are_each_their_own() {
         "import { g } from \"@acme/b\";\nconst n: number = g().anything;\n",
         vec![a, b],
         &[],
-    )
-    .unwrap();
-    assert!(
-        has(&found, "Property 'anything' does not exist", "anything"),
-        "{found:?}"
+    );
+    assert_eq!(
+        found,
+        Err(malformed(
+            "the type `X` of `@acme/a` and the type `Y` of `@acme/b` are two declarations of one mangled name, `@acme/a#X`"
+        ))
     );
 }
 
@@ -3148,9 +3172,10 @@ fn readonly_reads_through_aliases() {
 }
 
 #[test]
-fn a_circular_twin_of_a_shared_mangled_name_is_unknown() {
+fn a_circular_twin_of_a_shared_mangled_name_is_malformed() {
     // `dep:b`'s own `C` (a's mangled name) is `string | C`, circular where
-    // TypeScript resolves at once; `dep:a`'s `C` is `number`. Each is its own.
+    // TypeScript resolves at once; `dep:a`'s `C` is `number`: two
+    // declarations of one name (INT-133, I-081).
     let shared = alias_ref("dep:a", "C", Vec::new());
     let mut a = PackageDeclaration::with_package("dep:a");
     a.types.insert(
@@ -3168,11 +3193,12 @@ fn a_circular_twin_of_a_shared_mangled_name_is_unknown() {
         "import { get } from \"dep:b\";\nconst b: boolean = get();\nconsole.log(b);\n",
         vec![a, b],
         &[],
-    )
-    .unwrap();
-    assert!(
-        has(&found, "is not assignable to type 'boolean'", "b"),
-        "{found:?}"
+    );
+    assert_eq!(
+        found,
+        Err(malformed(
+            "the type `C` of `dep:a` and the type `C` of `dep:b` are two declarations of one mangled name, `dep:a#C`"
+        ))
     );
 }
 

@@ -49,7 +49,7 @@ use submilli_front_end::{
 };
 
 use crate::front_end::{self, SCRIPT_PATH, SourceModule};
-use crate::global_scope::GlobalScope;
+use crate::global_scope::{GlobalScope, check_well_formed};
 use crate::modules::{ModuleTable, Modules, TestModuleTable};
 use crate::syntax_tree::SyntaxTree;
 
@@ -180,6 +180,7 @@ pub(crate) fn infer_script(
         .collect();
     check_declaration_types(rendered.iter().map(|(_, declaration)| *declaration))?;
     check_declaration_types(packages.iter().chain(transitive).copied())?;
+    check_well_formed(package_name, packages, transitive, &rendered)?;
     let scope = GlobalScope::for_owner(packages, transitive, owning_package, &rendered)?;
     let (path, importable) = match test_modules {
         None => (SCRIPT_PATH.to_string(), Modules::Script),
@@ -321,6 +322,7 @@ pub(crate) fn infer_modules(
     }
     let packages: Vec<&PackageDeclaration> = external_packages.values().collect();
     let transitive: Vec<&PackageDeclaration> = transitive_packages.values().collect();
+    check_well_formed(package_name, &packages, &transitive, &[])?;
     let scope = GlobalScope::new(&packages, &transitive)?;
     let (typed_ast, declaration, diagnostics) = front_end::check(
         package_name,
@@ -364,30 +366,28 @@ pub(crate) fn check_declaration_types<'d>(
 ) -> Result<(), CompilerFailure> {
     for declaration in declarations {
         declaration.check_type_limits().map_err(|exceeded| {
-            if exceeded == TypeTooLarge::Allocation {
-                return CompilerFailure::Internal {
-                    stage: CompilerStage::Infer,
-                    span: None,
-                    message: format!(
-                        "could not validate package `{}`: {exceeded}",
-                        declaration.package_name
-                    ),
-                };
-            }
-            CompilerFailure::Limit {
-                stage: CompilerStage::Infer,
-                span: None,
-                message: format!(
-                    "package `{}` declares a type beyond a compiler limit: {exceeded}",
-                    declaration.package_name
-                ),
-                help: vec![
-                    "rebuild the package with a compiler that enforces the same limits".into(),
-                ],
-            }
+            declaration_limit_failure(declaration.package_name.as_str(), exceeded)
         })?;
     }
     Ok(())
+}
+
+/// The failure of the package `package`'s declaration holding a type past
+/// the type limits (`exceeded`), or of its measure running out of memory.
+pub(crate) fn declaration_limit_failure(package: &str, exceeded: TypeTooLarge) -> CompilerFailure {
+    if exceeded == TypeTooLarge::Allocation {
+        return CompilerFailure::Internal {
+            stage: CompilerStage::Infer,
+            span: None,
+            message: format!("could not validate package `{package}`: {exceeded}"),
+        };
+    }
+    CompilerFailure::Limit {
+        stage: CompilerStage::Infer,
+        span: None,
+        message: format!("package `{package}` declares a type beyond a compiler limit: {exceeded}"),
+        help: vec!["rebuild the package with a compiler that enforces the same limits".into()],
+    }
 }
 
 #[cfg(test)]
