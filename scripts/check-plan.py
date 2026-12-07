@@ -13,8 +13,10 @@ their workflow. Exit 1 with one line per problem.
 The second form also fails when, since <commit>, the working tree's
 docs/contract-divergences.md gained an `Approved` or `Rejected` status,
 changed an Approval cell, dropped a row, or marked a row `Implemented`
-without an approval: only the operator approves (D-022). The loop script
-runs it after every session.
+without an approval: only the operator approves (D-022). Notes appended to
+an Approval cell pass (D-311), and so does a row going from `Approved` to
+`Implemented` whose agent notes after the operator's words changed (D-749).
+The loop script runs it after every session.
 """
 
 import re
@@ -32,6 +34,9 @@ CONTRACT = "docs/contract-divergences.md"
 CONTRACT_ID = re.compile(r"^CD-[0-9]{3}$")
 CONTRACT_STATUSES = {"Proposed", "Approved", "Rejected", "Implemented"}
 CELL_SPLIT = re.compile(r"(?<!\\)\|")
+# The end of the operator's words in an Approval cell: what follows is the
+# agent's notes (D-749).
+OPERATOR_WORDS_END = re.compile(r"at the operator's explicit request(?: \(D-[0-9]{3}\))?\.")
 
 
 def table_rows(path, text=None):
@@ -141,7 +146,17 @@ def check_approvals_unchanged(base, problems):
         # re-pin or the row that implements it writes) keeps the approval: the
         # operator's text must stay, unchanged, at the start of the cell (D-311).
         appended = bool(old_approval) and approval.startswith(old_approval)
-        if approval != old_approval and not appended:
+        # The row that builds an approved divergence sets it `Implemented` and
+        # may rewrite the agent's notes after the operator's words (its own
+        # "INT-xxx builds it" pointer becomes the evidence); the operator's
+        # words, through "entered by the agent at the operator's explicit
+        # request (D-nnn).", must stay unchanged at the start of the cell
+        # (D-749).
+        operator_words = OPERATOR_WORDS_END.search(old_approval)
+        built = (status == "Implemented" and old_status in ("Approved", "Implemented")
+                 and operator_words is not None
+                 and approval.startswith(old_approval[:operator_words.end()]))
+        if approval != old_approval and not appended and not built:
             problems.append(f"{CONTRACT}:{number}: {cd} approval changed since {base}; only the operator writes it")
         if status == "Implemented" and old_status not in ("Approved", "Implemented"):
             problems.append(f"{CONTRACT}:{number}: {cd} marked Implemented but was {old_status or 'absent'} at {base}")
