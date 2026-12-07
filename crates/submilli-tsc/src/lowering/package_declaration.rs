@@ -59,7 +59,7 @@ use submilli_front_end::{
     mangle,
 };
 
-use super::exports::{Exported, Namespace};
+use super::exports::{Exported, Exports, Namespace};
 use super::script::{Binding, Lowerer, Step, present};
 use crate::prelude::{ModifierFlags, Node, SyntaxKind};
 use crate::sources::text_of;
@@ -269,6 +269,16 @@ impl Lowerer<'_, '_> {
                     };
                     let mut declared = declared.clone();
                     declared.name.clone_from(&name.public);
+                    // A class or an enum a `type` export names gives a
+                    // consumer its type alone (CD-039): TypeScript reports a
+                    // use of its value (TS1362).
+                    declared.type_only = name.what == Exports::TypeOnly
+                        && matches!(
+                            declared.kind,
+                            TypeKind::Class { .. }
+                                | TypeKind::NumberEnum { .. }
+                                | TypeKind::StringEnum { .. }
+                        );
                     surface.types.insert(name.public.clone(), (true, declared));
                 }
             }
@@ -304,191 +314,12 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// The STC0025 errors of the forms of the surface of `exported` that a
-    /// package's declaration cannot hold yet ([`Self::surface_forms`]):
-    /// each default of a type parameter (row `generic-defaults`: the
-    /// contract's `GenericParameters` holds no default, so a consumer
-    /// would infer what TypeScript fills with it; CD-036 proposes the
-    /// form), and each predicate of `this` (`isLeaf(): this is Leaf`: the
-    /// tree writes such a function with no predicate, D-357, so a
-    /// consumer's checker would not narrow its receiver after a call where
-    /// TypeScript does; CD-037 proposes the form). Planned refusals
-    /// (INT-128, once the operator approves them).
-    pub(super) fn refuse_exported_surface_forms(
-        &mut self,
-        root: Node,
-        exported: &[Exported],
-    ) -> Step<()> {
-        let exporter = self.exporter_of(root);
-        for form in self.surface_forms(exported) {
-            let stop = match form {
-                SurfaceForm::Default {
-                    default,
-                    parameter,
-                    place,
-                } => self.refuse_with_note(
-                    default,
-                    &format!(
-                        "the default of the type parameter `{parameter}` of `{place}`, which {exporter} exports"
-                    ),
-                    "a package's declaration holds no type parameter's default (row \
-                     `generic-defaults`; CD-036 proposes one, which INT-128 builds once it \
-                     is approved), so a consumer could not fill it as TypeScript does: \
-                     write the type argument at each use, or do not export the declaration \
-                     (a module's exports are in the package's declaration, for its tests)"
-                        .to_string(),
-                ),
-                SurfaceForm::ThisPredicate { predicate, place } => self.refuse_with_note(
-                    predicate,
-                    &format!("the predicate of `this` in `{place}`, which {exporter} exports"),
-                    "a package's declaration holds no predicate of `this` (CD-037 proposes one, \
-                     which INT-128 builds once it is approved), so \
-                     a consumer's checker would not narrow the receiver after a call as TypeScript \
-                     does: return a predicate of a parameter (`isLeaf(n: Node): n is Leaf`), or do \
-                     not export the declaration (a module's exports are in the package's \
-                     declaration, for its tests)"
-                        .to_string(),
-                ),
-            };
-            if let super::script::Stop::Failed(failure) = stop {
-                return Err(super::script::Stop::Failed(failure));
-            }
-        }
-        Ok(())
-    }
-
-    /// The defaults of type parameters and the predicates of `this` of the
-    /// surface of `exported`: of each declaration an export names, and of
-    /// each top-level declaration of the package that one of them names
-    /// in turn (a type, a base, a value), as a consumer reads them through
-    /// the declaration. A declaration's syntax is read but a function
-    /// body whose return type is written (which shapes none of it), a
-    /// constructor's, a setter's and a static block; a body of an
-    /// inferred return type is read, its names too (which may name more
-    /// than the type holds: a fail-safe reading). Each declaration is
-    /// read once for the whole package (`surface_read`), in the order of
-    /// `exported`.
-    fn surface_forms(&mut self, exported: &[Exported]) -> Vec<SurfaceForm> {
-        let ast = self.ast;
-        let mut forms = Vec::new();
-        let mut declarations: Vec<Node> = Vec::new();
-        for name in exported {
-            let symbol = self.resolved_alias(name.symbol);
-            if self.surface_symbols.insert(symbol) {
-                declarations.extend(self.checker.sym(symbol).declarations.iter().copied());
-            }
-        }
-        declarations.reverse();
-        while let Some(declaration) = declarations.pop() {
-            if !self.surface_read.insert(declaration) {
-                continue;
-            }
-            let mut pending = vec![declaration];
-            while let Some(node) = pending.pop() {
-                match node.kind(ast) {
-                    SyntaxKind::TypeParameter => {
-                        let default = node.default_type(ast);
-                        if default.is_some() {
-                            forms.push(SurfaceForm::Default {
-                                default,
-                                parameter: text_of(node.name(ast).text(ast)),
-                                place: self.surface_place(node),
-                            });
-                        }
-                    }
-                    SyntaxKind::TypePredicate
-                        if node.parameter_name(ast).kind(ast) == SyntaxKind::ThisType =>
-                    {
-                        forms.push(SurfaceForm::ThisPredicate {
-                            predicate: node,
-                            place: self.surface_place(node),
-                        });
-                    }
-                    SyntaxKind::Identifier => {
-                        let symbol = self.symbol_at(node);
-                        if symbol.is_some() {
-                            let symbol = self.resolved_alias(symbol);
-                            // (Each symbol's declarations taken once: an
-                            // interface of many declarations named in each.)
-                            if !self.surface_symbols.insert(symbol) {
-                                continue;
-                            }
-                            let named = self.checker.sym(symbol).declarations.clone();
-                            for named in named {
-                                if self.is_top_level_declaration(named) {
-                                    declarations.push(named);
-                                }
-                            }
-                        }
-                    }
-                    SyntaxKind::Block if !shapes_the_surface(ast, node) => continue,
-                    SyntaxKind::ClassStaticBlockDeclaration => continue,
-                    _ => {}
-                }
-                // (The initializer of a declaration whose type is written
-                // gives no type of it: a variable's, a property's, a
-                // parameter's default value.)
-                let unread = written_initializer(ast, node);
-                node.for_each_child(ast, |child| {
-                    if Some(child) != unread {
-                        pending.push(child);
-                    }
-                    false
-                });
-            }
-        }
-        forms
-    }
-
-    /// Whether `declaration` is a top-level declaration of a module of the
-    /// package (a variable's, of a top-level statement).
-    fn is_top_level_declaration(&self, declaration: Node) -> bool {
-        let ast = self.ast;
-        let statement = if declaration.kind(ast) == SyntaxKind::VariableDeclaration {
-            declaration.parent(ast).parent(ast)
-        } else {
-            declaration
-        };
-        statement.is_some() && self.modules.is_root(statement.parent(ast))
-    }
-
-    /// The place of `node` a refusal names: the names of the declarations
-    /// it is in, from the top level (`Shape.isRound`, `f` of `const f = <T
-    /// = string>() => …`).
-    fn surface_place(&self, node: Node) -> String {
-        let ast = self.ast;
-        let mut names: Vec<String> = Vec::new();
-        let mut at = node.parent(ast);
-        while at.is_some() && !self.modules.is_root(at) {
-            if matches!(
-                at.kind(ast),
-                SyntaxKind::FunctionDeclaration
-                    | SyntaxKind::ClassDeclaration
-                    | SyntaxKind::InterfaceDeclaration
-                    | SyntaxKind::TypeAliasDeclaration
-                    | SyntaxKind::MethodDeclaration
-                    | SyntaxKind::MethodSignature
-                    | SyntaxKind::PropertyDeclaration
-                    | SyntaxKind::PropertySignature
-                    | SyntaxKind::GetAccessor
-                    | SyntaxKind::VariableDeclaration
-                    | SyntaxKind::ModuleDeclaration
-            ) && at.name(ast).is_some()
-            {
-                names.push(self.source_text(at.name(ast)));
-            }
-            at = at.parent(ast);
-        }
-        names.reverse();
-        names.join(".")
-    }
-
     /// The STC0025 error of each interface a package exports whose class
     /// base has a private or protected member (I-322): the declaration
     /// holds an interface's members and no class base (CD-005), so a
     /// consumer would read the member as a public property, which
     /// TypeScript rejects outside the class, and lose the nominal check a
-    /// non-public member gives. A planned refusal (INT-128); a base of
+    /// non-public member gives. A planned refusal (INT-135); a base of
     /// public members alone is its members, as TypeScript reads them.
     /// Each interface is read once for the whole package
     /// (`surface_interfaces`), however many of its modules export it.
@@ -539,86 +370,8 @@ impl Lowerer<'_, '_> {
                     "the interface `{interface}`, which {exporter} exports, over a class's non-public member `{member}`"
                 ),
                 "a package's declaration holds an interface's members and no class base yet (CD-005; \
-                 owner INT-128), so a consumer would read the member as a public one: export an \
+                 owner INT-135), so a consumer would read the member as a public one: export an \
                  interface of public members, or the class itself"
-                    .to_string(),
-            );
-            if let super::script::Stop::Failed(failure) = stop {
-                return Err(super::script::Stop::Failed(failure));
-            }
-        }
-        Ok(())
-    }
-
-    /// The STC0025 error of each static accessor of a class a package
-    /// exports, its own or inherited (`static get size()`): the tree writes
-    /// its halves as static functions of the class (D-425), which the
-    /// contract's class declaration has no form for (CD-038 proposes one),
-    /// so a consumer's checker would not find the property. A planned
-    /// refusal (INT-128, once the operator approves it). Each class is
-    /// read once for the whole package (`surface_classes`), however many of
-    /// its modules export it.
-    pub(super) fn refuse_exported_static_accessors(
-        &mut self,
-        root: Node,
-        exported: &[Exported],
-    ) -> Step<()> {
-        let exporter = self.exporter_of(root);
-        let ast = self.ast;
-        let mut refused: Vec<(Node, String, String)> = Vec::new();
-        for name in exported {
-            if name.namespace != Namespace::Type
-                || !self
-                    .checker
-                    .sym(name.symbol)
-                    .flags
-                    .intersects(crate::prelude::SymbolFlags::CLASS)
-                || !self.surface_classes.insert(name.symbol)
-            {
-                continue;
-            }
-            let constructor = self.checker.get_type_of_symbol(name.symbol);
-            let properties = self.checker.get_properties_of_type(constructor);
-            let accessor = properties.iter().copied().find_map(|property| {
-                let symbol = self.checker.sym(property);
-                symbol
-                    .declarations
-                    .iter()
-                    .copied()
-                    .find(|declaration| {
-                        matches!(
-                            declaration.kind(ast),
-                            SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
-                        )
-                    })
-                    .map(|declaration| (declaration, text_of(ast.names.text(&symbol.name))))
-            });
-            let Some((accessor, property)) = accessor else {
-                continue;
-            };
-            // At the accessor where the class declares it, at the class's
-            // name where it inherits it.
-            let declarations = &self.checker.sym(name.symbol).declarations;
-            let at = if declarations.contains(&accessor.parent(ast)) {
-                Some(accessor)
-            } else {
-                declarations
-                    .first()
-                    .map(|declaration| present(declaration.name(ast)).unwrap_or(*declaration))
-            };
-            if let Some(at) = at {
-                refused.push((at, name.public.clone(), property));
-            }
-        }
-        for (declaration, class, accessor) in refused {
-            let stop = self.refuse_with_note(
-                declaration,
-                &format!("the static accessor `{class}.{accessor}` of a class {exporter} exports"),
-                "a package's declaration holds a class's static methods and fields and no \
-                 static accessor (CD-038 proposes one, which INT-128 builds once it is \
-                 approved), so a consumer would not find the property: export a static \
-                 method or field in its place, or do not export the class (a module's \
-                 exports are in the package's declaration, for its tests)"
                     .to_string(),
             );
             if let super::script::Stop::Failed(failure) = stop {
@@ -633,9 +386,9 @@ impl Lowerer<'_, '_> {
     /// root does not export (`class D extends C`, `C` of another module):
     /// the declaration holds `C` in `runtime_types`, its layout without its
     /// statics (upstream's), so a consumer would not find `D.s`, which
-    /// TypeScript reads. A planned refusal (INT-128, with I-357's
-    /// statics); at the class's name, the first such static. A static
-    /// accessor is [`Self::refuse_exported_static_accessors`]'.
+    /// TypeScript reads. A planned refusal (INT-135, with I-357's
+    /// statics); at the class's name, the first such static, a static
+    /// accessor's too (its halves are the hidden class's, CD-038).
     pub(super) fn refuse_exported_hidden_statics(&mut self, exported: &[Exported]) -> Step<()> {
         let ast = self.ast;
         let shown: BTreeSet<crate::prelude::SymbolId> = exported
@@ -669,10 +422,7 @@ impl Lowerer<'_, '_> {
                     continue;
                 };
                 let holder = declaration.parent(ast);
-                if matches!(
-                    declaration.kind(ast),
-                    SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
-                ) || !matches!(
+                if !matches!(
                     holder.kind(ast),
                     SyntaxKind::ClassDeclaration | SyntaxKind::ClassExpression
                 ) || !self
@@ -711,7 +461,7 @@ impl Lowerer<'_, '_> {
                 ),
                 format!(
                     "a package's declaration holds a class it does not export without its statics, \
-                     so a consumer would not find `{class}.{property}` (owner INT-128, with I-357's \
+                     so a consumer would not find `{class}.{property}` (owner INT-135, with I-357's \
                      statics): export `{base}` from the package too, or declare the static on `{class}`"
                 ),
             );
@@ -727,7 +477,7 @@ impl Lowerer<'_, '_> {
     /// tree's `finalizer_argument` records, and the `run` of a
     /// `@functions/<name>` package, whose host invocation `function_invoke`
     /// plans (upstream's `record_finalizer_argument` and
-    /// `record_function_invoke`). A planned refusal (INT-128).
+    /// `record_function_invoke`). A planned refusal (INT-134).
     pub(super) fn refuse_runtime_exports(&mut self, exported: &[Exported]) -> Step<()> {
         let functions = self.package_name().starts_with(FUNCTIONS_PACKAGE_PREFIX);
         let mut refused: Vec<(Node, String)> = Vec::new();
@@ -747,7 +497,7 @@ impl Lowerer<'_, '_> {
                     "a package's `finalizer` export".to_string(),
                     "the runtime calls a package's `finalizer` with the value it stored, which the \
                      tree checks by its `finalizer_argument`; the lowering writes that check from \
-                     INT-128 on"
+                     INT-134 on"
                         .to_string(),
                 )
             } else {
@@ -755,7 +505,7 @@ impl Lowerer<'_, '_> {
                     "the `run` export of a `@functions/` package".to_string(),
                     "the host invokes a `@functions/` package's `run` with JSON arguments, which \
                      the tree checks by its `function_invoke` plan; the lowering writes that plan \
-                     from INT-128 on"
+                     from INT-134 on"
                         .to_string(),
                 )
             };
@@ -1038,50 +788,6 @@ impl Lowerer<'_, '_> {
             }
             _ => {}
         }
-    }
-}
-
-/// A form of a package's surface its declaration cannot hold yet
-/// ([`Lowerer::surface_forms`]), with the place a refusal names.
-enum SurfaceForm {
-    /// The default `default` of the type parameter `parameter`.
-    Default {
-        default: Node,
-        parameter: String,
-        place: String,
-    },
-    /// The predicate of `this` `predicate`.
-    ThisPredicate { predicate: Node, place: String },
-}
-
-/// The initializer of `node` where it is a variable, a property or a
-/// parameter whose type is written (`const v: number = f()`, `x: T = d`),
-/// which shapes none of the declaration's surface.
-fn written_initializer(ast: &crate::ast::Ast, node: Node) -> Option<Node> {
-    if !matches!(
-        node.kind(ast),
-        SyntaxKind::VariableDeclaration | SyntaxKind::PropertyDeclaration | SyntaxKind::Parameter
-    ) || node.type_(ast).is_nil()
-    {
-        return None;
-    }
-    let initializer = node.initializer(ast);
-    initializer.is_some().then_some(initializer)
-}
-
-/// Whether the block `block` may shape a declaration's surface: any block
-/// but the body of a function whose return type is written, of a
-/// constructor or of a setter, whose statements give no type of it.
-fn shapes_the_surface(ast: &crate::ast::Ast, block: Node) -> bool {
-    let parent = block.parent(ast);
-    match parent.kind(ast) {
-        SyntaxKind::Constructor | SyntaxKind::SetAccessor => false,
-        SyntaxKind::FunctionDeclaration
-        | SyntaxKind::FunctionExpression
-        | SyntaxKind::ArrowFunction
-        | SyntaxKind::MethodDeclaration
-        | SyntaxKind::GetAccessor => parent.type_(ast).is_nil(),
-        _ => true,
     }
 }
 

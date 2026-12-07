@@ -1236,6 +1236,23 @@ impl<'l> Lowerer<'l, '_> {
             owner
         } else {
             let (owner, _) = self.declared_type(holder)?;
+            // A static accessor's property of a package's class: each half
+            // its function (CD-038).
+            if is_static
+                && matches!(
+                    declaration.kind(ast),
+                    SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
+                )
+            {
+                let (name, accessor) = self
+                    .library
+                    .script?
+                    .declared_static_accessor(&owner.mangled_name, &name)?;
+                return Some(super::classes::ClassMember::new(
+                    owner,
+                    super::classes::ClassMemberKind::StaticAccessor(name, accessor),
+                ));
+            }
             owner
         };
         super::classes::ClassMember::of(owner, &name, declaration.kind(ast), is_static)

@@ -17,8 +17,8 @@ use submilli_front_end::typed_ast::{
     TypedStmtKind,
 };
 use submilli_front_end::{
-    Diagnostic, ExprId, GenericParameters, Ident, MangledName, Shape, Span, StmtId, Type,
-    TypePredicate, TypedAst,
+    Diagnostic, ExprId, GenericParameters, Ident, MangledName, PredicateSubject, Shape, Span,
+    StmtId, Type, TypePredicate, TypedAst,
 };
 
 use super::covering::Covering;
@@ -178,21 +178,10 @@ pub(super) struct Lowerer<'l, 'a> {
     /// Of a package, each module's surface, in the evaluation order
     /// (`exports`, `package_declaration`).
     pub(super) surfaces: Vec<super::package_declaration::ModuleSurface>,
-    /// Of a package, the declarations of its surface read for the forms
-    /// its declaration cannot hold yet (`package_declaration`'s
-    /// `surface_forms`), each once.
-    pub(super) surface_read: FxHashSet<Node>,
-    /// The symbols whose declarations the surface walk took, each once
-    /// for the whole package (`package_declaration`'s `surface_forms`).
-    pub(super) surface_symbols: FxHashSet<SymbolId>,
     /// The interfaces the package exports read for a class's non-public
     /// member (`package_declaration`'s `refuse_exported_class_bases`),
     /// each once for the whole package however many modules export it.
     pub(super) surface_interfaces: FxHashSet<SymbolId>,
-    /// The classes the package exports read for a static accessor
-    /// (`package_declaration`'s `refuse_exported_static_accessors`), each
-    /// once for the whole package however many modules export it.
-    pub(super) surface_classes: FxHashSet<SymbolId>,
     refusals: Vec<Diagnostic>,
     /// Whether a static setter alone a rule rejects is the class's (its
     /// declaration) of the name (`is_rejected_static_setter`), each
@@ -668,8 +657,9 @@ pub(super) fn lower_script_counting<'a>(
 ) -> Result<(Lowered, Work), LoweringFailure> {
     // The types the script declares, found before anything is lowered so
     // that any type can name any of them (INT-016).
-    let script_types =
+    let mut script_types =
         ScriptTypes::find(ast, checker, files, modules).map_err(LoweringFailure::from)?;
+    script_types.note_declared_static_accessors(library.types().map(|(symbol, _)| symbol));
     let library = library.with_script(&script_types);
     let mut lowerer = Lowerer::new(ast, checker, files, library, modules, covering);
     // A failure keeps the errors the lowering reported before it.
@@ -1041,10 +1031,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             covering,
             typed_ast: TypedAst::with_package(package),
             surfaces: Vec::new(),
-            surface_read: FxHashSet::default(),
-            surface_symbols: FxHashSet::default(),
             surface_interfaces: FxHashSet::default(),
-            surface_classes: FxHashSet::default(),
             refusals: Vec::new(),
             rejected_static_setters: FxHashMap::default(),
             bindings: FxHashMap::default(),
@@ -1327,7 +1314,8 @@ impl Lowerer<'_, '_> {
     /// the subset, each of its parameters' and its result's types lowered
     /// or so rooted, and one so rooted
     /// (`lower_function` refuses it at that part, with no error of its
-    /// own), its type parameters' bounds too; of no predicate.
+    /// own), its type parameters' bounds and defaults too; of no
+    /// predicate.
     fn is_rooted_function(&mut self, declaration: Node) -> Step<bool> {
         let ast = self.ast;
         if !self.header_is_lowerable(declaration) {
@@ -1335,9 +1323,16 @@ impl Lowerer<'_, '_> {
         }
         let mut parts = Vec::new();
         for type_parameter in declaration.type_parameters(ast).iter() {
-            if let Some(constraint) = present(type_parameter.constraint(ast)) {
-                let bound = self.checker.get_type_from_type_node(constraint);
-                parts.push((bound, constraint));
+            // (Its bound and its default, CD-036.)
+            for written in [
+                present(type_parameter.constraint(ast)),
+                present(type_parameter.default_type(ast)),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let t = self.checker.get_type_from_type_node(written);
+                parts.push((t, written));
             }
         }
         for parameter in declaration.parameters(ast).iter() {
@@ -1398,13 +1393,20 @@ impl Lowerer<'_, '_> {
         }
         let mut lowerable = true;
         for type_parameter in declaration.type_parameters(ast).iter() {
-            if let Some(constraint) = present(type_parameter.constraint(ast)) {
-                let bound = self.checker.get_type_from_type_node(constraint);
+            // (Its bound and its default, CD-036.)
+            for written in [
+                present(type_parameter.constraint(ast)),
+                present(type_parameter.default_type(ast)),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let t = self.checker.get_type_from_type_node(written);
                 // Lowered here for its type limit, which fails at the
-                // bound. One outside the subset is refused where the
-                // function is lowered.
+                // bound or the default. One outside the subset is refused
+                // where the function is lowered.
                 if self
-                    .signature_type(bound, type_parameter, Some(constraint))?
+                    .signature_type(t, type_parameter, Some(written))?
                     .is_none()
                 {
                     lowerable = false;
@@ -1444,9 +1446,14 @@ impl Lowerer<'_, '_> {
         // The type a guard or an assertion asserts, as `function_predicate`
         // lowers it.
         match self.signature_predicate(signature) {
-            SignaturePredicate::Absent | SignaturePredicate::OfParameter { asserted: None, .. } => {
-            }
+            SignaturePredicate::Absent
+            | SignaturePredicate::OfParameter { asserted: None, .. }
+            | SignaturePredicate::OfThis { asserted: None, .. } => {}
             SignaturePredicate::OfParameter {
+                asserted: Some(asserted),
+                ..
+            }
+            | SignaturePredicate::OfThis {
                 asserted: Some(asserted),
                 ..
             } => {
@@ -1469,9 +1476,9 @@ impl Lowerer<'_, '_> {
     /// level or of a block, an arrow function or a function expression),
     /// of the signature `signature`: a type guard's or an assertion's
     /// (CD-012), written or inferred by TypeScript (`(x) => x === 2`),
-    /// whose asserted type is located at `site`. A predicate of `this`
-    /// (`function f(x: unknown): this is string`, which TypeScript takes
-    /// on any function) is none the tree writes (D-357). One that names
+    /// whose asserted type is located at `site`, of a parameter or of
+    /// `this` (`function f(x: unknown): this is string`, which TypeScript
+    /// takes on any function; CD-037, D-751). One that names
     /// no parameter is the pin's error (TS1225) at the
     /// predicate: the type is refused there, under that error (no error
     /// of the lowering's beside it, INT-026), and so reported only where
@@ -1484,7 +1491,8 @@ impl Lowerer<'_, '_> {
         site: Option<Node>,
         (at, own): (Node, TypeId),
     ) -> Step<Option<TypePredicate>> {
-        let (kind, parameter_index, asserted) = match self.signature_predicate(signature) {
+        let (kind, (subject, parameter_index), asserted) = match self.signature_predicate(signature)
+        {
             SignaturePredicate::Absent => return Ok(None),
             SignaturePredicate::Malformed => {
                 return Err(self.refuse_type(site.unwrap_or(at), own));
@@ -1493,7 +1501,14 @@ impl Lowerer<'_, '_> {
                 kind,
                 parameter_index,
                 asserted,
-            } => (kind, parameter_index, asserted),
+            } => (
+                kind,
+                (PredicateSubject::Parameter, parameter_index),
+                asserted,
+            ),
+            SignaturePredicate::OfThis { kind, asserted } => {
+                (kind, (PredicateSubject::This, 0), asserted)
+            }
         };
         let asserted_type = match asserted {
             Some(asserted) => self.lower_annotated_type_at(asserted, declaration, site)?,
@@ -1503,6 +1518,7 @@ impl Lowerer<'_, '_> {
             parameter_index,
             asserted_type,
             kind,
+            subject,
         }))
     }
 

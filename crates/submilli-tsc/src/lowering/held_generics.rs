@@ -478,6 +478,17 @@ fn canonical(ty: &Type, bound: &mut Vec<(String, String)>) -> Type {
                         .map(|constraint| (renamed.clone(), canonical(constraint, bound)))
                 })
                 .collect();
+            let defaults = generics
+                .names
+                .iter()
+                .zip(&names)
+                .filter_map(|(name, renamed)| {
+                    generics
+                        .defaults
+                        .get(name)
+                        .map(|default| (renamed.clone(), canonical(default, bound)))
+                })
+                .collect();
             let body = ty
                 .clone()
                 .with_type_parameters(GenericParameters::default());
@@ -491,6 +502,7 @@ fn canonical(ty: &Type, bound: &mut Vec<(String, String)>) -> Type {
             rebuilt.with_type_parameters(GenericParameters {
                 names,
                 constraints: Box::new(constraints),
+                defaults: Box::new(defaults),
             })
         }
         _ => match map_children(ty, |child| {

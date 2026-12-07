@@ -1,0 +1,7 @@
+# A type parameter's default (CD-036, D-751): an interface's, a class's of
+# two parameters whose second defaults to the first, and a function's, in
+# the package's declaration; a dependent package and the script name the
+# types without their type arguments, the checker filling each default.
+@test/defaults   defaults   -
+@test/uses       uses       @test/defaults
+main             app        @test/defaults,@test/uses   root

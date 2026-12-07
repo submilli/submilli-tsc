@@ -118,6 +118,7 @@ pub(super) fn class_stub(generics: GenericParameters) -> TypeKind {
         statics: BTreeMap::new(),
         static_visibility: BTreeMap::new(),
         static_fields: BTreeMap::new(),
+        static_accessors: Vec::new(),
         extends: None,
         implements: Vec::new(),
         doc: None,
@@ -227,6 +228,14 @@ struct StaticHalves {
     setter: Option<Type>,
     /// Whether the property is a private name (`static get #g()`).
     private_name: bool,
+    /// Each half's signature, visibility and doc, as the class's entry
+    /// holds it (CD-038; the doc is its declaration's, which the class's
+    /// declaration of the tree holds no node of, as a static field's).
+    sigs: Vec<(
+        AccessorSig,
+        Visibility,
+        Option<submilli_front_end::DocComment>,
+    )>,
 }
 
 impl Members {
@@ -442,7 +451,12 @@ impl Lowerer<'_, '_> {
         let (keys, mut taken) =
             super::static_shadows::static_function_keys(&statics, &held, &static_fields, &methods);
         script_type.note_static_keys(keys);
-        script_type.note_static_accessors(static_accessor_keys(static_accessors, &mut taken));
+        let (static_accessors, static_accessor_sigs) = static_accessor_keys(
+            static_accessors,
+            &mut taken,
+            &script_type.entry().mangled_name,
+        );
+        script_type.note_static_accessors(static_accessors);
         // A class with no constructor of its own takes its base's
         // (`inheritance`).
         let (constructor, constructor_visibility) = match (constructor, &base) {
@@ -468,6 +482,7 @@ impl Lowerer<'_, '_> {
                 statics,
                 static_visibility,
                 static_fields,
+                static_accessors: static_accessor_sigs,
                 extends: base.as_ref().map(super::inheritance::ClassBase::extends),
                 implements,
                 doc: None,
@@ -880,15 +895,28 @@ impl Lowerer<'_, '_> {
             }
             // A static accessor's halves are functions of the tree
             // (`static_accessor_function`), which its property's reads and
-            // writes call; the entry has no place for them.
+            // writes call; the entry holds each half with its function
+            // (`static_accessors`, CD-038).
             SyntaxKind::GetAccessor | SyntaxKind::SetAccessor if is_static => {
-                let accessor = self.class_accessor(&name, member)?;
-                let noted = members.static_accessors.entry(name).or_default();
-                noted.private_name = is_private_name_member(ast, member);
-                match accessor {
-                    AccessorSig::Getter { ret_ty, .. } => noted.getter = Some(ret_ty),
-                    AccessorSig::Setter { param, .. } => noted.setter = Some(param.ty),
+                let mut accessor = self.class_accessor(&name, member)?;
+                let private_name = is_private_name_member(ast, member);
+                let (AccessorSig::Getter {
+                    private_name: flag, ..
                 }
+                | AccessorSig::Setter {
+                    private_name: flag, ..
+                }) = &mut accessor;
+                *flag = private_name;
+                let doc = self.doc_of(member)?;
+                let noted = members.static_accessors.entry(name).or_default();
+                noted.private_name = private_name;
+                match &accessor {
+                    AccessorSig::Getter { ret_ty, .. } => noted.getter = Some(ret_ty.clone()),
+                    AccessorSig::Setter { param, .. } => noted.setter = Some(param.ty.clone()),
+                }
+                noted
+                    .sigs
+                    .push((accessor, member_visibility(ast, member), doc));
             }
             // An accessor's property is a field of the instance: of its
             // getter's type, `readonly` without a setter (upstream's
@@ -998,12 +1026,18 @@ impl Lowerer<'_, '_> {
             }
             let (storage, field) = storage(self, &sig)?;
             members.static_fields.insert(storage, field);
+            let halves = auto_accessor_halves(name, &ty, private_name, abstract_member);
+            let doc = self.doc_of(member)?;
             members.static_accessors.insert(
                 name.to_string(),
                 StaticHalves {
                     getter: Some(ty.clone()),
                     setter: Some(ty),
                     private_name,
+                    sigs: halves
+                        .into_iter()
+                        .map(|half| (half, visibility, doc.clone()))
+                        .collect(),
                 },
             );
             return Ok(());
@@ -1027,24 +1061,12 @@ impl Lowerer<'_, '_> {
                 doc: None,
             },
         );
-        members.accessors.push(AccessorSig::Getter {
-            name: name.to_string(),
-            ret_ty: ty.clone(),
+        members.accessors.extend(auto_accessor_halves(
+            name,
+            &ty,
             private_name,
             abstract_member,
-        });
-        members.accessors.push(AccessorSig::Setter {
-            name: name.to_string(),
-            param: Param {
-                name: super::auto_accessors::VALUE.to_string(),
-                ty,
-                default: None,
-                optional: false,
-                rest: false,
-            },
-            private_name,
-            abstract_member,
-        });
+        ));
         Ok(())
     }
 
@@ -1298,18 +1320,19 @@ impl Lowerer<'_, '_> {
         if let Some(past) = past {
             return Err(past.stop());
         }
-        // A type guard or an assertion of a parameter is the method's
-        // predicate.
-        let predicate = match self
-            .lower_part(|lowerer, walk| lowerer.lower_type_predicate(signature, 1, walk))
-        {
-            Ok(Some(predicate)) => predicate,
-            Ok(None) => return Err(self.refuse_kind(member)),
-            Err(limit) => {
-                let span = self.span(member)?;
-                return Err(Stop::Failed(limit.into_failure(Some(span))));
-            }
+        // A type guard or an assertion of a parameter or of `this` is the
+        // method's predicate, its asserted type refused at its own place as
+        // the result's is (as a static method's, `lower_static_function`).
+        let own = {
+            let symbol = self.checker.get_symbol_of_declaration(member);
+            self.checker.get_type_of_symbol(symbol)
         };
+        let predicate = self.function_predicate(
+            member,
+            signature,
+            super::script::return_site(ast, member),
+            (member.name(ast), own),
+        )?;
         Ok(MethodSig {
             // `abstract m(): T;` defines nothing on the prototype
             // (CD-030, SUB-2507).
@@ -3785,12 +3808,19 @@ pub(super) fn static_accessor_suffix(is_getter: bool) -> String {
 /// key or name: a static of a string name may be named so, `static
 /// "x#<get>"()`; or that of an instance's method named `static#<key>`,
 /// I-335), each key then taken. Each key takes at most one more suffix
-/// than there are keys taken.
+/// than there are keys taken. Beside them, each half as the entry of the
+/// class `class` holds it (CD-038): its signature, its function and its
+/// visibility and doc, by the property's name, the getter first.
 fn static_accessor_keys(
     accessors: BTreeMap<String, StaticHalves>,
     taken: &mut std::collections::BTreeSet<String>,
-) -> BTreeMap<String, StaticAccessor> {
-    accessors
+    class: &MangledName,
+) -> (
+    BTreeMap<String, StaticAccessor>,
+    Vec<submilli_front_end::StaticAccessorSig>,
+) {
+    let mut sigs = Vec::new();
+    let accessors = accessors
         .into_iter()
         .map(|(name, halves)| {
             let mut key_of = |is_getter: bool| {
@@ -3809,9 +3839,52 @@ fn static_accessor_keys(
                 keys,
                 private_name: halves.private_name,
             };
+            let mut halves = halves.sigs;
+            halves.sort_by_key(|(half, ..)| matches!(half, AccessorSig::Setter { .. }));
+            sigs.extend(halves.into_iter().map(|(half, visibility, doc)| {
+                let is_getter = matches!(half, AccessorSig::Getter { .. });
+                submilli_front_end::StaticAccessorSig {
+                    function: static_accessor_function(class, &accessor, is_getter),
+                    accessor: half,
+                    visibility,
+                    doc,
+                }
+            }));
             (name, accessor)
         })
-        .collect()
+        .collect();
+    (accessors, sigs)
+}
+
+/// The halves of the auto-accessor `name` of the type `ty` (a private name
+/// where `private_name` says, abstract where `abstract_member` does): its
+/// getter, then its setter of one parameter (`auto_accessors::VALUE`).
+fn auto_accessor_halves(
+    name: &str,
+    ty: &Type,
+    private_name: bool,
+    abstract_member: bool,
+) -> [AccessorSig; 2] {
+    [
+        AccessorSig::Getter {
+            name: name.to_string(),
+            ret_ty: ty.clone(),
+            private_name,
+            abstract_member,
+        },
+        AccessorSig::Setter {
+            name: name.to_string(),
+            param: Param {
+                name: super::auto_accessors::VALUE.to_string(),
+                ty: ty.clone(),
+                default: None,
+                optional: false,
+                rest: false,
+            },
+            private_name,
+            abstract_member,
+        },
+    ]
 }
 
 /// The function of the tree a static accessor's half is: the static
@@ -4145,7 +4218,7 @@ impl<'l> Lowerer<'l, '_> {
     /// run at `node` on `running`, a class of the tree below it (`Mine.m()`,
     /// `this.m()` or `super.m()` in a static of `Mine`): its body may read
     /// `this`, which JavaScript makes the class it runs on, and the
-    /// declaration has no body to copy (I-357's dependents, INT-128).
+    /// declaration has no body to copy (I-357's dependents, INT-135).
     /// `None` for any other static.
     pub(super) fn refuse_dependency_static_run(
         &mut self,
@@ -4168,7 +4241,7 @@ impl<'l> Lowerer<'l, '_> {
             running.name
         );
         let note = format!(
-            "JavaScript runs an inherited static with `this` the class it is called through, and a package's declaration does not say whether its static reads `this`, which the lowering supports from INT-128 on (I-357): call it through `{}`",
+            "JavaScript runs an inherited static with `this` the class it is called through, and a package's declaration does not say whether its static reads `this`, which the lowering supports from INT-135 on (I-357): call it through `{}`",
             member.owner.name
         );
         Some(self.refuse_with_note(node, &construct, note))
@@ -4178,7 +4251,7 @@ impl<'l> Lowerer<'l, '_> {
     /// `subclass`, a package's class that inherits it, read or written:
     /// the declaration tells neither whether the static reads `this` nor
     /// whether the subclass has an own property over a static field, which
-    /// decide what JavaScript runs (I-357's dependents, INT-128).
+    /// decide what JavaScript runs (I-357's dependents, INT-135).
     pub(super) fn refuse_through_package_subclass(
         &mut self,
         node: Node,
@@ -4192,7 +4265,7 @@ impl<'l> Lowerer<'l, '_> {
             subclass.name
         );
         let note = format!(
-            "a package's declaration does not say what its static runs on a subclass, which the lowering writes from INT-128 on (I-357): name the static through `{}`, where the subclass declares nothing of its own",
+            "a package's declaration does not say what its static runs on a subclass, which the lowering writes from INT-135 on (I-357): name the static through `{}`, where the subclass declares nothing of its own",
             member.owner.name
         );
         self.refuse_with_note(node, &construct, note)
@@ -4614,7 +4687,8 @@ impl<'l> Lowerer<'l, '_> {
                         format!("the static accessor `{class}.{property}` of no getter, read");
                     return Err(self.refuse(node, &construct));
                 };
-                let mangled = self.static_function(member, super::static_copies::Half::Getter);
+                let mangled =
+                    self.called_static_function(member, super::static_copies::Half::Getter);
                 Ok((
                     TypedExprKind::Call {
                         mangled,
@@ -4658,7 +4732,7 @@ impl<'l> Lowerer<'l, '_> {
                         "the static method `{class}.{method}` of a package's class, read as a value"
                     );
                     let note = format!(
-                        "JavaScript calls a static method read as a value with `this` `undefined`, and a package's declaration does not say whether its static reads `this`, which the lowering supports from INT-128 on (I-357): call it through `{class}`"
+                        "JavaScript calls a static method read as a value with `this` `undefined`, and a package's declaration does not say whether its static reads `this`, which the lowering supports from INT-135 on (I-357): call it through `{class}`"
                     );
                     return Err(self.refuse_with_note(node, &construct, note));
                 }
@@ -4674,7 +4748,8 @@ impl<'l> Lowerer<'l, '_> {
                     Some(own) => without_undefined(self.lower_type_at(own, node)?),
                     None => self.access_type(node, ty)?,
                 };
-                let mangled = self.static_function(member, super::static_copies::Half::Method);
+                let mangled =
+                    self.called_static_function(member, super::static_copies::Half::Method);
                 // A static method of a class of the runtime's packages is a
                 // function of the global scope read as a value, as a
                 // package's function is (`function_values`).
@@ -5807,7 +5882,8 @@ impl<'l> Lowerer<'l, '_> {
                     Ok(view) => view,
                     Err(stop) => return Some(Err(stop)),
                 };
-                let mangled = self.static_function(member, super::static_copies::Half::Method);
+                let mangled =
+                    self.called_static_function(member, super::static_copies::Half::Method);
                 Some(match view {
                     None => self.lower_static_call(node, (member.owner, mangled), sig),
                     // The call's result, of the method's own type, viewed at
@@ -6535,7 +6611,8 @@ impl<'l> Lowerer<'l, '_> {
                     self.note_static_receiver(node, member, named)?;
                 }
                 Ok(Some(StaticWritten::Setter {
-                    mangled: self.static_function(member, super::static_copies::Half::Setter),
+                    mangled: self
+                        .called_static_function(member, super::static_copies::Half::Setter),
                 }))
             }
             ClassMemberKind::StaticField(field, sig) => {
@@ -6624,6 +6701,35 @@ impl<'l> Lowerer<'l, '_> {
             }
             ClassMemberKind::Field(..) | ClassMemberKind::Method(..) => Ok(None),
         }
+    }
+
+    /// Whether `node` names a class as [`Self::names_class`] does, or a
+    /// class by an import (whose symbol is the import's alias): a class of
+    /// the global scope (`import { C } from "p"`), or a class of another
+    /// module of the package (`import { C } from "./m"`): the receiver of
+    /// its statics,
+    /// which a search under a placeholder (`expressions`' `search_under`)
+    /// searches, not walks as a value (the walk reads no package's class
+    /// as a value), and through which a static no class declares is
+    /// written (`elements`).
+    pub(super) fn names_class_searched(&mut self, node: Node) -> bool {
+        if self.names_class(node) {
+            return true;
+        }
+        let node = skip_parentheses_and_assertions(self.ast, node);
+        if node.kind(self.ast) != SyntaxKind::Identifier || !self.is_class_constructor(node) {
+            return false;
+        }
+        let Some(symbol) = self.expression_facts(node).and_then(|facts| facts.symbol) else {
+            return false;
+        };
+        let resolved = self.resolved_alias(symbol);
+        resolved != symbol
+            && self
+                .checker
+                .sym(resolved)
+                .flags
+                .intersects(crate::prelude::SymbolFlags::CLASS)
     }
 
     /// Whether `node` names a class with no value of its own (its name, in

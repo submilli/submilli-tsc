@@ -1469,14 +1469,19 @@ impl Lowerer<'_, '_> {
             own.insert(name, fresh);
         }
         let mut constraints = BTreeMap::new();
+        let mut defaults = BTreeMap::new();
         for (name, renamed) in sig.generics.names.iter().zip(&names) {
             if let Some(bound) = sig.generics.constraints.get(name) {
                 constraints.insert(renamed.clone(), self.substituted(bound, &own)?);
+            }
+            if let Some(default) = sig.generics.defaults.get(name) {
+                defaults.insert(renamed.clone(), self.substituted(default, &own)?);
             }
         }
         let generics = GenericParameters {
             names,
             constraints: Box::new(constraints),
+            defaults: Box::new(defaults),
         };
         let function = self.method_type(sig, &own)?.with_type_parameters(generics);
         submilli_front_end::type_size::check(&function)?;

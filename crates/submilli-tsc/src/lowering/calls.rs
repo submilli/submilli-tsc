@@ -38,8 +38,8 @@ use submilli_front_end::type_size::check;
 use submilli_front_end::typed_ast::{GenericArgument, Intrinsic, TypedArrayElement, TypedExprKind};
 use submilli_front_end::types::{EnumValue, LiteralF64, TupleType};
 use submilli_front_end::{
-    DefaultValue, ExprId, Ident, MangledName, Member, MemberKey, MethodSig, Param, Type, TypeKind,
-    TypePredicate, TypeSymbol, ValueKind, ValueSymbol, mangle,
+    DefaultValue, ExprId, Ident, MangledName, Member, MemberKey, MethodSig, Param,
+    PredicateSubject, Type, TypeKind, TypePredicate, TypeSymbol, ValueKind, ValueSymbol, mangle,
 };
 
 use super::callees::ByType;
@@ -1347,7 +1347,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The predicate of the call `node`, where `signature`, the signature
     /// the call reads its callee as, is a type guard's or an assertion's
-    /// of a parameter: the checker's, so the asserted type is at the
+    /// of a parameter or of `this` (CD-037): the checker's, so the asserted type is at the
     /// call's type arguments (upstream instantiates the declaration's),
     /// and a call has one exactly where TypeScript reads one (a
     /// declaration of a package whose predicate names no parameter is
@@ -1359,13 +1359,22 @@ impl<'l> Lowerer<'l, '_> {
         signature: Option<SignatureId>,
     ) -> Step<Option<Box<TypePredicate>>> {
         let predicate = signature.map(|signature| self.signature_predicate(signature));
-        let Some(SignaturePredicate::OfParameter {
-            kind,
-            parameter_index,
-            asserted,
-        }) = predicate
-        else {
-            return Ok(None);
+        let (kind, (subject, parameter_index), asserted) = match predicate {
+            Some(SignaturePredicate::OfParameter {
+                kind,
+                parameter_index,
+                asserted,
+            }) => (
+                kind,
+                (PredicateSubject::Parameter, parameter_index),
+                asserted,
+            ),
+            Some(SignaturePredicate::OfThis { kind, asserted }) => {
+                (kind, (PredicateSubject::This, 0), asserted)
+            }
+            Some(SignaturePredicate::Absent | SignaturePredicate::Malformed) | None => {
+                return Ok(None);
+            }
         };
         let asserted_type = match asserted {
             Some(asserted) => self.lower_type_at(asserted, node)?,
@@ -1375,6 +1384,7 @@ impl<'l> Lowerer<'l, '_> {
             parameter_index,
             asserted_type,
             kind,
+            subject,
         })))
     }
 

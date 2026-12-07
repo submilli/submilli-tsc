@@ -114,6 +114,7 @@ fn stub(name: &str) -> PackageDeclaration {
                 ty: Type::Number,
                 doc: None,
             },
+            type_only: false,
         },
     );
     declaration
@@ -675,16 +676,16 @@ fn check_package(
 
 #[test]
 fn lowering_errors_follow_the_callers_module_order() {
-    // Each module's planned refusal (a default of an exported type
-    // parameter, row `generic-defaults`), in the caller's order.
+    // Each module's planned refusal (an exported interface over a
+    // class's non-public member, INT-135), in the caller's order.
     let (parsed, diagnostics) = check_package(&[
         (
             "lib",
-            "export function a<T = number>(x: T): T { return x; }\n",
+            "class H { private h: number = 1; }\nexport interface J extends H {}\n",
         ),
         (
             "g",
-            "export function b<T = number>(x: T): T { return x; }\n",
+            "class K { private k: number = 1; }\nexport interface L extends K {}\n",
         ),
     ]);
     let files: Vec<FileId> = diagnostics
@@ -1079,6 +1080,7 @@ fn a_package_test_through_the_front_end_imports_its_owners_modules() {
                 ty: Type::Number,
                 doc: None,
             },
+            type_only: false,
         },
     );
     let surface = submilli_front_end::PackageTestSurface {

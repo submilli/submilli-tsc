@@ -2485,6 +2485,7 @@ fn interface(
                 dispatch: Dispatch::VTable,
                 doc: None,
             },
+            type_only: false,
         },
     )
 }
@@ -2527,6 +2528,7 @@ fn alias() -> (String, TypeSymbol) {
                 ty: Type::String,
                 doc: None,
             },
+            type_only: false,
         },
     )
 }
@@ -2685,6 +2687,7 @@ fn kit() -> PackageDeclaration {
                 kind: submilli_front_end::PredicateKind::Guard,
                 parameter_index: 0,
                 asserted_type: Type::String,
+                subject: submilli_front_end::PredicateSubject::Parameter,
             }),
         ),
         function("one", Vec::new(), Type::Number),
@@ -2993,6 +2996,7 @@ fn kit_types() -> Vec<(String, TypeSymbol)> {
             kind: submilli_front_end::PredicateKind::Guard,
             parameter_index: 0,
             asserted_type: Type::String,
+            subject: submilli_front_end::PredicateSubject::Parameter,
         }),
         ..method(vec![Param::new("x", Type::Unknown)], Type::Boolean)
     };
@@ -4315,6 +4319,7 @@ fn member_types() -> Vec<(&'static str, Type, bool)> {
             kind: submilli_front_end::PredicateKind::Guard,
             parameter_index: 0,
             asserted_type: Type::String,
+            subject: submilli_front_end::PredicateSubject::Parameter,
         })),
         has_rest: false,
     };
@@ -4579,6 +4584,7 @@ fn aliases_package() -> PackageDeclaration {
                     ty,
                     doc: None,
                 },
+                type_only: false,
             },
         )
     };
@@ -4677,6 +4683,7 @@ fn aliases_enums() -> [(String, TypeSymbol); 4] {
                     variants: vec![("Low".to_string(), 0.0), ("High".to_string(), 5.0)],
                     doc: None,
                 },
+                type_only: false,
             },
         ),
         (
@@ -4689,6 +4696,7 @@ fn aliases_enums() -> [(String, TypeSymbol); 4] {
                     variants: vec![("A".to_string(), "a".to_string())],
                     doc: None,
                 },
+                type_only: false,
             },
         ),
         (
@@ -4701,6 +4709,7 @@ fn aliases_enums() -> [(String, TypeSymbol); 4] {
                     variants: vec![("One".to_string(), 1.0)],
                     doc: None,
                 },
+                type_only: false,
             },
         ),
         (
@@ -4713,6 +4722,7 @@ fn aliases_enums() -> [(String, TypeSymbol); 4] {
                     variants: vec![("Dark".to_string(), "dark".to_string())],
                     doc: None,
                 },
+                type_only: false,
             },
         ),
     ]
@@ -5004,6 +5014,7 @@ fn kit_with_bases() -> PackageDeclaration {
         parameter_index: 0,
         asserted_type: Type::String,
         kind: submilli_front_end::PredicateKind::Asserts,
+        subject: submilli_front_end::PredicateSubject::Parameter,
     });
     package.types.extend([
         interface("A", Vec::new(), vec![("a", Type::Number)]),
@@ -5131,6 +5142,7 @@ fn an_inherited_assertion_signature_has_its_predicate() {
             parameter_index: 0,
             asserted_type: Type::String,
             kind: submilli_front_end::PredicateKind::Asserts,
+            subject: submilli_front_end::PredicateSubject::Parameter,
         })
     );
     let narrowed = only(&typed_ast, |expr| match &expr.kind {

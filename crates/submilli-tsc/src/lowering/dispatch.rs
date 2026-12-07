@@ -4442,6 +4442,7 @@ impl IsArrayCall {
                 parameter_index: 0,
                 asserted_type: self.asserted,
                 kind: submilli_front_end::PredicateKind::Guard,
+                subject: submilli_front_end::PredicateSubject::Parameter,
             })),
         }
     }

@@ -1,7 +1,7 @@
 # A script's class that extends a package's class: a static field inherited
 # through the subclass reads the base's, and a write through the subclass
 # defines the subclass's own property (the base keeps its value). A static
-# method of the package run on the subclass is a planned refusal (INT-128,
+# method of the package run on the subclass is a planned refusal (INT-135,
 # I-357: the declaration does not say whether it reads `this`).
 @test/base   lib   -
 main         app   @test/base   root

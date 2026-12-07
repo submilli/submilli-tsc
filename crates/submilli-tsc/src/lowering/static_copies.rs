@@ -26,7 +26,7 @@
 //! has it (`resolved_static`: a copy reads the statics the running class
 //! redeclares or owns, as JavaScript's `this` does), and a method or an
 //! accessor's half it has a copy of is the copy's function
-//! (`static_function`), every other the member's own, read at the class
+//! (`called_static_function`), every other the member's own, read at the class
 //! (`inherited_static_receivers`).
 //!
 //! A static a copy's `this` reaches below the checker's (a class it runs
@@ -461,8 +461,15 @@ impl<'l> Lowerer<'l, '_> {
     /// The function of the tree that the static method or accessor's half
     /// `half` of `member` is where it is reached (`ClassMember::runs_on`):
     /// the running class's copy of it where it has one, the member's own
-    /// function otherwise.
-    pub(super) fn static_function(&self, member: ClassMember<'l>, half: Half) -> MangledName {
+    /// function otherwise, for a call the tree makes of it. A half of a
+    /// package's class's static accessor is a function of the global scope
+    /// (CD-038): this notes it for the validator (`Externals`), a getter's
+    /// call of no argument, a setter's of one and a write.
+    pub(super) fn called_static_function(
+        &mut self,
+        member: ClassMember<'l>,
+        half: Half,
+    ) -> MangledName {
         if let Some(key) = self.copy_key(member, half) {
             if let Some(runs_on) = member.runs_on {
                 return submilli_front_end::mangle::static_member(&runs_on.mangled_name, key);
@@ -470,11 +477,33 @@ impl<'l> Lowerer<'l, '_> {
         }
         match (member.kind, half) {
             (ClassMemberKind::StaticAccessor(_, accessor), Half::Getter | Half::Setter) => {
-                super::classes::static_accessor_function(
+                let is_getter = half == Half::Getter;
+                let mangled = super::classes::static_accessor_function(
                     &member.owner.mangled_name,
                     accessor,
-                    half == Half::Getter,
-                )
+                    is_getter,
+                );
+                let of_script = self
+                    .library
+                    .script()
+                    .is_some_and(|script| script.of_entry(member.owner).is_some());
+                if !of_script {
+                    if !is_getter {
+                        self.externals.static_setters.insert(mangled.clone());
+                    }
+                    self.externals
+                        .functions
+                        .entry(mangled.clone())
+                        .or_default()
+                        .insert(super::validate::Arity {
+                            params: usize::from(!is_getter),
+                            packs_rest: false,
+                            type_arguments: 0,
+                            predicate: false,
+                            defaults_to_array: false,
+                        });
+                }
+                mangled
             }
             _ => self.static_method_function(member.owner, member.name()),
         }

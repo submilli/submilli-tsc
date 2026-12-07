@@ -662,6 +662,7 @@ fn defaults() -> PackageDeclaration {
                 variants: vec![("Low".to_string(), 0.0), ("High".to_string(), 5.0)],
                 doc: None,
             },
+            type_only: false,
         },
     )]);
     declaration

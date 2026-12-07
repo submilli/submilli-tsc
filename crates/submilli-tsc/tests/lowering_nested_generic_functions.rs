@@ -2435,6 +2435,7 @@ fn generic_handlers() -> submilli_front_end::PackageDeclaration {
                         dispatch: Dispatch::VTable,
                         doc: None,
                     },
+                    type_only: false,
                 },
             )
         };

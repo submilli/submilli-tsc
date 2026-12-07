@@ -1,0 +1,8 @@
+# A class's static accessors (CD-038, D-751): a getter and setter pair, a
+# getter alone and a static auto-accessor, each half a function the
+# package exports; a dependent package and the script read, write and
+# compound-write them through their halves, the script also by writes
+# whose value is used, a pattern and a loop head.
+@test/counter   counter   -
+@test/uses      uses      @test/counter
+main            app       @test/counter,@test/uses   root

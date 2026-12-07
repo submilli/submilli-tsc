@@ -143,6 +143,22 @@ pub fn placeholders(typed_ast: &TypedAst) -> Vec<submilli_front_end::Span> {
     found.into_iter().map(|(_, span)| span).collect()
 }
 
+/// A call's predicate as [`described_calls`] writes it: ` [<kind> of
+/// <parameter index or this>: <asserted type>]`, or nothing.
+fn described_predicate(predicate: Option<&submilli_front_end::TypePredicate>) -> String {
+    let Some(predicate) = predicate else {
+        return String::new();
+    };
+    let subject = match predicate.subject {
+        submilli_front_end::PredicateSubject::Parameter => predicate.parameter_index.to_string(),
+        submilli_front_end::PredicateSubject::This => "this".to_string(),
+    };
+    format!(
+        " [{:?} of {subject}: {}]",
+        predicate.kind, predicate.asserted_type
+    )
+}
+
 /// The calls of `typed_ast` of a function or of a method, in the order
 /// they were made, each as a text of what the tree says of it: the
 /// callee (a function's mangled name; a method's interface and member),
@@ -170,13 +186,7 @@ pub fn described_calls(typed_ast: &TypedAst) -> Vec<String> {
         Some(ty) => format!(" as {ty}"),
         None => String::new(),
     };
-    let guard = |predicate: &Option<Box<TypePredicate>>| match predicate.as_deref() {
-        Some(predicate) => format!(
-            " [{:?} of {}: {}]",
-            predicate.kind, predicate.parameter_index, predicate.asserted_type
-        ),
-        None => String::new(),
-    };
+    let guard = |predicate: &Option<Box<TypePredicate>>| described_predicate(predicate.as_deref());
     let member = |member: &Member| match member {
         Member::Named(name) => name.name.clone(),
         Member::CallSignature(_) => "(call)".to_string(),

@@ -125,6 +125,12 @@ impl Lowerer<'_, '_> {
                     let lowered = lowerer.lower_type_within(bound, below, walk)?;
                     generics.constraints.insert(name.clone(), lowered);
                 }
+                // (Its default, as a declaration's, CD-036.)
+                let default = lowerer.checker.get_default_from_type_parameter(*parameter);
+                if default.is_some() {
+                    let lowered = lowerer.lower_type_within(default, below, walk)?;
+                    generics.defaults.insert(name.clone(), lowered);
+                }
             }
             lowerer.lower_function_type_with(signature, generics, depth, walk)
         })

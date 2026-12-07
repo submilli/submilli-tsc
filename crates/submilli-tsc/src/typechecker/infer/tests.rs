@@ -115,7 +115,9 @@ fn point() -> TypeSymbol {
             extends: None,
             implements: Vec::new(),
             doc: None,
+            static_accessors: Vec::new(),
         },
+        type_only: false,
     }
 }
 
@@ -235,7 +237,7 @@ fn a_tests_default_import_of_its_owners_module_is_typescripts_error() {
 fn a_tests_import_of_its_owners_module_waits_for_the_packages_lowering() {
     // INT-014 lowers a script's imports of packages; an import of a
     // relative module, the owner's, is refused once (a package's lowering,
-    // INT-007, lowers its own modules; a test's import of them is INT-128's),
+    // INT-007, lowers its own modules; a test's import of them is INT-134's),
     // and the reads of its names are no new error.
     let source = "import { origin } from \"../src/geo\";\nimport * as S from \"../src/util/strings\";\nconst p = origin();\nconst s = S.pad();\nconsole.log(s);\n";
     let file = FileId(4);

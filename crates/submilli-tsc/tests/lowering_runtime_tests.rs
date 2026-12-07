@@ -179,6 +179,7 @@ fn type_symbol(name: &str, kind: TypeKind) -> (String, TypeSymbol) {
             mangled_name: kit_name(name),
             declaration_span: Span::at(FileId(0)),
             kind,
+            type_only: false,
         },
     )
 }
@@ -299,6 +300,7 @@ fn class(
             extends,
             implements: Vec::new(),
             doc: None,
+            static_accessors: Vec::new(),
         },
     )
 }
@@ -1700,6 +1702,7 @@ fn chain(links: usize) -> PackageDeclaration {
                     dispatch: Dispatch::VTable,
                     doc: None,
                 },
+                type_only: false,
             },
         );
     }
@@ -1764,6 +1767,7 @@ fn big(members: usize) -> PackageDeclaration {
                 dispatch: Dispatch::VTable,
                 doc: None,
             },
+            type_only: false,
         },
     );
     declaration

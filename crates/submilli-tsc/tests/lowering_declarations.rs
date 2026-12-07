@@ -869,7 +869,8 @@ fn an_interface_member_outside_the_contract_is_refused_at_it() {
         ),
         // (A `this` parameter is O-60's refusal, with its repair note:
         // INT-039, `tests/lowering_methods.rs`. A predicate of `this` is
-        // none the entry writes, D-357: `tests/lowering_generic_calls.rs`.
+        // the entry's with its `This` subject, D-751:
+        // `tests/lowering_generic_calls.rs`.
         // A pattern's parameter lowers since INT-118:
         // `an_interfaces_destructured_parameter_is_named_as_a_functions`.)
     ] {

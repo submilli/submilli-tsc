@@ -131,7 +131,7 @@ impl Lowerer<'_, '_> {
 
     /// The refusal of a package's re-export `statement` of `specifier`
     /// that its declaration has no form for: of another package's names
-    /// (`export { x } from "pkg"`, `export * from "pkg"`, planned, INT-128),
+    /// (`export { x } from "pkg"`, `export * from "pkg"`, planned, INT-134),
     /// which a package's declaration would have to hold as its own; and of
     /// a module's namespace (`export * as ns from …`), a module namespace
     /// object (EXT-001, D-411).
@@ -158,7 +158,7 @@ impl Lowerer<'_, '_> {
                 statement,
                 "a re-export of another package's names from a package",
                 "a package exports the declarations of its own modules; the export of another \
-                 package's names has no form in its declaration yet (owner INT-128): import \
+                 package's names has no form in its declaration yet (owner INT-134): import \
                  them from that package where they are used"
                     .to_string(),
             ));
@@ -225,7 +225,7 @@ impl Lowerer<'_, '_> {
         if submilli_front_end::source::is_relative_specifier(&package) {
             // A package's module is one of the tree's, evaluated in its
             // order (`module_set`); a script's is a test's owner's
-            // (INT-128).
+            // (INT-134).
             if self.modules.root_module().is_some() {
                 return Ok(());
             }
@@ -372,11 +372,6 @@ impl Lowerer<'_, '_> {
                         } else {
                             Exports::TypeAndValue
                         };
-                        if package && what == Exports::TypeOnly && self.has_class_value(symbol) {
-                            let stop = self.refuse_type_only_class_export(element, &public);
-                            go_on(stop)?;
-                            continue;
-                        }
                         self.push_exported(&mut names, &mut seen, (symbol, public), at, what);
                     }
                 }
@@ -390,11 +385,6 @@ impl Lowerer<'_, '_> {
                         Exports::TypeAndValue
                     };
                     for (public, symbol) in self.star_exports(root, *statement, &mut own_exports) {
-                        if what == Exports::TypeOnly && self.has_class_value(symbol) {
-                            let stop = self.refuse_type_only_class_export(*statement, &public);
-                            go_on(stop)?;
-                            continue;
-                        }
                         self.push_exported(&mut names, &mut seen, (symbol, public), at, what);
                     }
                 }
@@ -403,12 +393,10 @@ impl Lowerer<'_, '_> {
         }
         // Of every module of a package, not of its root alone: a module's
         // exports are its surface in the declaration's `internal_modules`,
-        // which a test of the package reads (INT-128) as a consumer reads
+        // which a test of the package reads (INT-134) as a consumer reads
         // the root's (D-725).
         if package {
-            self.refuse_exported_surface_forms(root, &names)?;
             self.refuse_exported_class_bases(root, &names)?;
-            self.refuse_exported_static_accessors(root, &names)?;
             if self
                 .modules
                 .of_root(root)
@@ -419,35 +407,6 @@ impl Lowerer<'_, '_> {
             }
         }
         Ok(names)
-    }
-
-    /// Whether `symbol` declares a class or an enum, whose declaration in a
-    /// package's declaration carries its value (a class's constructor and
-    /// statics, an enum's members) beside its type.
-    fn has_class_value(&self, symbol: SymbolId) -> bool {
-        self.checker
-            .sym(symbol)
-            .flags
-            .intersects(SymbolFlags::CLASS | SymbolFlags::ENUM)
-    }
-
-    /// The refusal at `node` of a package's `type` export of the class or
-    /// enum `public` (`export type { C }`, `export { type C }`, `export type
-    /// * from`, or of a `type` import): TypeScript gives a consumer its type
-    /// alone, a use of its value an error (TS1362), and a package's
-    /// declaration has no type-only form of a class or an enum, so a
-    /// consumer would read its value (CD-039 proposes one, which INT-128
-    /// builds once it is approved).
-    fn refuse_type_only_class_export(&mut self, node: Node, public: &str) -> Stop {
-        self.refuse_with_note(
-            node,
-            &format!("the `type` export of the class or enum `{public}` from a package"),
-            "a package's declaration has no form for a class or an enum exported as a type \
-             alone (CD-039 proposes one, which INT-128 builds once it is approved), so a \
-             consumer could use its value, where TypeScript reports TS1362: export it with \
-             its value (`export { C }`), or export an interface of its instances"
-                .to_string(),
-        )
     }
 
     /// The refusal at the export specifier `element` of a package's export
@@ -497,7 +456,7 @@ impl Lowerer<'_, '_> {
     /// a declaration of the lowering's modules. `None` for a name of no
     /// declaration (the pin reports it) and, in a script, of a package
     /// (a script's re-export gives no entry); in a package, a name of
-    /// another package is refused (a planned refusal, INT-128), `None`
+    /// another package is refused (a planned refusal, INT-134), `None`
     /// too, the walk going on.
     fn own_export_target(&mut self, element: Node, alias: SymbolId) -> Step<Option<SymbolId>> {
         if alias.is_nil() {
@@ -529,7 +488,7 @@ impl Lowerer<'_, '_> {
             element,
             &format!("the export of `{name}`, a name of another package, from a package"),
             "a package exports the declarations of its own modules; the export of another \
-             package's name has no form in its declaration yet (I-055, owner INT-128): import \
+             package's name has no form in its declaration yet (I-055, owner INT-134): import \
              it from that package where it is used"
                 .to_string(),
         );
@@ -815,12 +774,14 @@ struct ExportedTypes {
 
 /// One entry per public static of the class `entry`, keyed by
 /// `<class>#static#<name>`: a static method's a function's, a static
-/// field's a global's (upstream's `static_export_entries`).
+/// field's a global's, then a static accessor's half's its function's
+/// (upstream's `static_export_entries`).
 fn static_entries(entry: &TypeSymbol, at: Span) -> Vec<ExportEntry> {
     let TypeKind::Class {
         statics,
         static_visibility,
         static_fields,
+        static_accessors,
         ..
     } = &entry.kind
     else {
@@ -830,21 +791,24 @@ fn static_entries(entry: &TypeSymbol, at: Span) -> Vec<ExportEntry> {
     let methods = statics
         .keys()
         .filter(|name| static_visibility.get(*name) != Some(&Visibility::Private))
-        .map(|name| (name, ExportKind::Function));
+        .map(|name| (mangle::static_member(class, name), ExportKind::Function));
     let fields = static_fields
         .iter()
         .filter(|(_, field)| field.visibility != Visibility::Private)
-        .map(|(name, _)| (name, ExportKind::Global));
+        .map(|(name, _)| (mangle::static_member(class, name), ExportKind::Global));
+    // A static accessor's halves, each its function (CD-038).
+    let accessors = static_accessors
+        .iter()
+        .filter(|half| !half.accessor.private_name() && half.visibility != Visibility::Private)
+        .map(|half| (half.function.clone(), ExportKind::Function));
     methods
         .chain(fields)
-        .map(|(name, kind)| {
-            let key = mangle::static_member(class, name);
-            ExportEntry {
-                public_name: key.clone(),
-                target: key,
-                kind,
-                span: at,
-            }
+        .chain(accessors)
+        .map(|(key, kind)| ExportEntry {
+            public_name: key.clone(),
+            target: key,
+            kind,
+            span: at,
         })
         .collect()
 }

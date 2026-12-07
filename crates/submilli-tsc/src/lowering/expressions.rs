@@ -536,7 +536,7 @@ impl Lowerer<'_, '_> {
                         .expression_facts(skip_parentheses(ast, receiver))
                         .and_then(|facts| facts.symbol)
                         .is_some_and(|symbol| self.is_namespace_object(symbol));
-                    let value = !self.names_class(receiver) && !namespace;
+                    let value = !self.names_class_searched(receiver) && !namespace;
                     pending.push((receiver, value));
                     None
                 }
@@ -888,9 +888,10 @@ impl Lowerer<'_, '_> {
         if target.kind(ast) == SyntaxKind::ElementAccessExpression {
             pending.push((target.argument_expression(ast), true));
         }
-        // (A static's class is named, with no value: `classes`.)
+        // (A static's class is named, with no value: `classes`; a
+        // package's class by its import too.)
         let receiver = target.expression(ast);
-        let value = !self.names_class(receiver);
+        let value = !self.names_class_searched(receiver);
         pending.push((receiver, value));
     }
 

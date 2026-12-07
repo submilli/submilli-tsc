@@ -40,8 +40,8 @@ use submilli_front_end::package_declaration::is_internal_slot;
 use submilli_front_end::types::MappedModifier;
 use submilli_front_end::{
     AccessorSig, FieldSig, GenericParameters, IndexSignature, MangledName, MethodSig,
-    NamespaceSymbol, ObjectField, PackageDeclaration, Param, PredicateKind, Type, TypeKind,
-    TypePredicate, TypeSymbol, ValueKind, ValueSymbol, Visibility,
+    NamespaceSymbol, ObjectField, PackageDeclaration, Param, PredicateKind, StaticAccessorSig,
+    Type, TypeKind, TypePredicate, TypeSymbol, ValueKind, ValueSymbol, Visibility,
 };
 
 use super::entries::{Entries, Symbol};
@@ -360,7 +360,21 @@ pub(super) struct ModulePlan<'d> {
     pub(super) file: FileIndex,
     pub(super) declaration: &'d PackageDeclaration,
     types_only: bool,
-    encoded: Vec<(&'d str, String)>,
+    /// Each type exported under a key other than its own declaration's:
+    /// the key, the name the module imports it by, and whether it is
+    /// exported as a type alone ([`Encoded`]).
+    encoded: Vec<Encoded<'d>>,
+}
+
+/// A type a module exports under its key `key` by importing it as `local`
+/// from the name `from` (`import local = from;`), or, where `from` is
+/// `None`, by the name `local` the module declares; as a type alone where
+/// `type_only` says (`export type { local as key }`).
+struct Encoded<'d> {
+    key: &'d str,
+    local: String,
+    from: Option<String>,
+    type_only: bool,
 }
 
 /// The module file of one non-entry module of a package test's owner
@@ -370,8 +384,9 @@ pub(super) struct TestModulePlan<'d> {
     file: FileIndex,
     declaration: &'d PackageDeclaration,
     /// Each exported type's key and mangled name, re-exported from the
-    /// one place of its mangled name.
-    types: Vec<(&'d str, &'d str)>,
+    /// one place of its mangled name, and whether the module exports it as
+    /// a type alone (a class's or an enum's `type` export, CD-039).
+    types: Vec<(&'d str, &'d str, bool)>,
 }
 
 impl<'d> Renderer<'d> {
@@ -674,6 +689,7 @@ impl<'d> Renderer<'d> {
     ) -> Result<ModulePlan<'d>, CompilerFailure> {
         let package = declaration.package_name.as_str();
         let mut encoded = Vec::new();
+        let mut type_only_values = Vec::new();
         for (key, symbol) in module_types(declaration) {
             if exported_as_is(key, symbol, types_only) {
                 self.add_exported(symbol, file, package, vec![key.clone()])?;
@@ -681,6 +697,8 @@ impl<'d> Renderer<'d> {
                     self.module_aliases
                         .push((file, package, key.as_str(), symbol));
                 }
+            } else if !types_only && symbol.type_only && is_value_type(symbol) {
+                type_only_values.push((key.as_str(), symbol));
             } else {
                 // A key that is no identifier is no export a type reference
                 // writes, and a type-only package's class or enum is no value
@@ -688,8 +706,43 @@ impl<'d> Renderer<'d> {
                 // module exports it under the caller's key only, as a type
                 // only for a type-only package.
                 let hidden = self.hide(package, symbol)?;
-                encoded.push((key.as_str(), hidden));
+                encoded.push(Encoded {
+                    key: key.as_str(),
+                    local: names::binding(key),
+                    from: Some(format!("{HIDDEN_NAMESPACE}.{hidden}")),
+                    type_only: types_only,
+                });
             }
+        }
+        // A class or an enum the package exports as a type alone (CD-039):
+        // the declaration the module exports with its value under another
+        // key, where there is one (one class, as TypeScript's `export type
+        // { C as D }` beside `export { C }` names it), else its hidden one,
+        // exported as a type alone, so that a use of its value is the
+        // pin's TS1362.
+        for (key, symbol) in type_only_values {
+            let declared = self
+                .places
+                .get(symbol.mangled_name.as_str())
+                .and_then(|places| places.exported.get(&file))
+                .and_then(|place| place.path.first())
+                .cloned();
+            let (local, from) = match declared {
+                Some(local) => (local, None),
+                None => {
+                    let hidden = self.hide(package, symbol)?;
+                    (
+                        names::binding(key),
+                        Some(format!("{HIDDEN_NAMESPACE}.{hidden}")),
+                    )
+                }
+            };
+            encoded.push(Encoded {
+                key,
+                local,
+                from,
+                type_only: true,
+            });
         }
         // A package's namespace is a global namespace of a reserved name:
         // every package names its types (upstream's type registry holds
@@ -790,29 +843,36 @@ impl<'d> Renderer<'d> {
             let beside_value = !plan.types_only && declaration.values.contains_key(key);
             self.type_declaration(&mut out, key, symbol, Scope::Exported, beside_value, &ctx)?;
         }
-        // A type of an encoded key is the hidden global, exported under the
-        // caller's key only, so no name the renderer made is an export.
-        for (key, hidden) in &plan.encoded {
+        // A type of an encoded key is the hidden global (or the module's
+        // own declaration of another key), exported under the caller's key
+        // only, so no name the renderer made is an export.
+        for encoded in &plan.encoded {
             self.within_budget(out.len())?;
-            let local = names::binding(key);
-            out.push_str("import ");
-            out.push_str(&local);
-            out.push_str(" = ");
-            out.push_str(HIDDEN_NAMESPACE);
-            out.push('.');
-            out.push_str(hidden);
-            out.push_str(";\n");
-            // A type-only package's class or enum is exported as a type only.
-            if plan.types_only {
+            let Encoded {
+                key,
+                local,
+                from,
+                type_only,
+            } = encoded;
+            if let Some(from) = from {
+                out.push_str("import ");
+                out.push_str(local);
+                out.push_str(" = ");
+                out.push_str(from);
+                out.push_str(";\n");
+            }
+            // A type-only package's class or enum, and one a package exports
+            // as a type alone (CD-039), is exported as a type only.
+            if *type_only {
                 out.push_str("export type { ");
-                out.push_str(&local);
-                if local != *key {
+                out.push_str(local);
+                if local != key {
                     out.push_str(" as ");
                     names::export_name(&mut out, key);
                 }
                 out.push_str(" };\n");
             } else {
-                export_alias(&mut out, &local, key);
+                export_alias(&mut out, local, key);
             }
         }
         let values = if plan.types_only {
@@ -883,7 +943,11 @@ impl<'d> Renderer<'d> {
             if !placed {
                 self.hide(package, symbol)?;
             }
-            types.push((key.as_str(), symbol.mangled_name.as_str()));
+            types.push((
+                key.as_str(),
+                symbol.mangled_name.as_str(),
+                symbol.type_only && is_value_type(symbol),
+            ));
         }
         Ok(TestModulePlan {
             file,
@@ -908,7 +972,7 @@ impl<'d> Renderer<'d> {
         self.imports.clear();
         self.imports_relative = false;
         let mut out = String::new();
-        for (index, (key, mangled)) in plan.types.iter().enumerate() {
+        for (index, (key, mangled, type_only)) in plan.types.iter().enumerate() {
             self.within_budget(out.len())?;
             // `place_test_module` placed every type it lists.
             let Some(place) = self.places.get(*mangled).and_then(Places::shared) else {
@@ -934,7 +998,11 @@ impl<'d> Renderer<'d> {
                     local
                 }
             };
-            out.push_str("export { ");
+            out.push_str(if *type_only {
+                "export type { "
+            } else {
+                "export { "
+            });
             out.push_str(&local);
             out.push_str(" as ");
             names::export_name(&mut out, key);
@@ -1324,6 +1392,7 @@ impl<'d> Renderer<'d> {
                 statics,
                 static_visibility,
                 static_fields,
+                static_accessors,
                 extends,
                 ..
             } => {
@@ -1435,7 +1504,12 @@ impl<'d> Renderer<'d> {
                 // own type of such a name is written otherwise.
                 self.leave_generics(depth);
                 self.shadow_on(generics);
-                let rendered = self.statics(out, static_fields, statics, static_visibility, ctx);
+                let rendered = self.statics(
+                    out,
+                    (static_fields, statics, static_visibility),
+                    static_accessors,
+                    ctx,
+                );
                 self.shadow_off(generics);
                 rendered?;
                 out.push_str("}\n");
@@ -1444,13 +1518,18 @@ impl<'d> Renderer<'d> {
         Ok(())
     }
 
-    /// A class's static fields and methods.
+    /// A class's static fields and methods, then its static accessors'
+    /// halves (`static get x(): T;`, `static set x(v: T);`, CD-038), each
+    /// with its visibility.
     fn statics(
         &mut self,
         out: &mut String,
-        static_fields: &BTreeMap<String, FieldSig>,
-        statics: &BTreeMap<String, MethodSig>,
-        static_visibility: &BTreeMap<String, Visibility>,
+        (static_fields, statics, static_visibility): (
+            &BTreeMap<String, FieldSig>,
+            &BTreeMap<String, MethodSig>,
+            &BTreeMap<String, Visibility>,
+        ),
+        static_accessors: &[StaticAccessorSig],
         ctx: &Context,
     ) -> Result<(), CompilerFailure> {
         for (field, sig) in static_fields {
@@ -1473,6 +1552,27 @@ impl<'d> Renderer<'d> {
             written.push_str("static ");
             written.push_str(&class_member_name(method));
             self.member(out, &written, sig, ctx)?;
+        }
+        for half in static_accessors {
+            if half.accessor.private_name() {
+                continue;
+            }
+            visibility(out, half.visibility);
+            match &half.accessor {
+                AccessorSig::Getter { name, ret_ty, .. } => {
+                    out.push_str("static get ");
+                    out.push_str(&class_member_name(name));
+                    out.push_str("(): ");
+                    self.ty(out, ret_ty, ctx, Position::Top, 0)?;
+                    out.push_str(";\n");
+                }
+                AccessorSig::Setter { name, param, .. } => {
+                    out.push_str("static set ");
+                    out.push_str(&class_member_name(name));
+                    self.parameters(out, std::slice::from_ref(param), ctx)?;
+                    out.push_str(";\n");
+                }
+            }
         }
         Ok(())
     }
@@ -1752,8 +1852,12 @@ impl<'d> Renderer<'d> {
         depth: usize,
     ) -> Result<(), CompilerFailure> {
         let subject = predicate.and_then(|predicate| {
+            // (`this is T`, `asserts this is T`, `asserts this`: CD-037.)
+            if predicate.subject.is_this() {
+                return Some(("this", &predicate.asserted_type));
+            }
             let index = usize::try_from(predicate.parameter_index).ok()?;
-            Some((names.get(index)?, &predicate.asserted_type))
+            Some((names.get(index)?.as_str(), &predicate.asserted_type))
         });
         // `x is T`, `asserts x is T` or `asserts x` (CD-012).
         match (subject, predicate.map(|predicate| predicate.kind)) {
@@ -3299,11 +3403,12 @@ impl<'d> Renderer<'d> {
         Ok(())
     }
 
-    /// `<T extends C, U>` of `generics`, which [`Self::enter_generics`] has
-    /// put in scope (a bound may name any of them), each name declarable
-    /// ([`names::binding`]) and each bound (`GenericParameters::constraints`)
-    /// as `ctx` writes types at `depth` (a declaration's are at `0`, a
-    /// generic function type's at the type's own); nothing for none.
+    /// `<T extends C = D, U>` of `generics`, which [`Self::enter_generics`]
+    /// has put in scope (a bound or a default may name any of them), each
+    /// name declarable ([`names::binding`]) and each bound
+    /// (`GenericParameters::constraints`) and default (`defaults`) as `ctx`
+    /// writes types at `depth` (a declaration's are at `0`, a generic
+    /// function type's at the type's own); nothing for none.
     pub(super) fn type_parameters(
         &mut self,
         out: &mut String,
@@ -3320,7 +3425,7 @@ impl<'d> Renderer<'d> {
         Ok(())
     }
 
-    /// `T extends C, U` of `generics`, as [`Self::type_parameters`].
+    /// `T extends C = D, U` of `generics`, as [`Self::type_parameters`].
     fn type_parameter_list(
         &mut self,
         out: &mut String,
@@ -3336,6 +3441,12 @@ impl<'d> Renderer<'d> {
             if let Some(bound) = generics.constraints.get(name) {
                 out.push_str(" extends ");
                 self.ty(out, bound, ctx, Position::Top, depth)?;
+            }
+            // Its default (CD-036), which a consumer's checker fills an
+            // omitted type argument with.
+            if let Some(default) = generics.defaults.get(name) {
+                out.push_str(" = ");
+                self.ty(out, default, ctx, Position::Top, depth)?;
             }
         }
         Ok(())
@@ -3700,13 +3811,18 @@ fn module_namespace_name(file: FileIndex, key: &str) -> String {
 
 /// Whether a module's type of `key` is declared and exported as itself:
 /// its key is an identifier, and it is no value (a class or enum) of a
-/// type-only package.
+/// type-only package or one the package exports as a type alone
+/// (`TypeSymbol::type_only`, CD-039).
 fn exported_as_is(key: &str, symbol: &TypeSymbol, types_only: bool) -> bool {
-    let value = matches!(
+    names::binding(key) == *key && !((types_only || symbol.type_only) && is_value_type(symbol))
+}
+
+/// Whether `symbol` is a type that carries a value: a class or an enum.
+fn is_value_type(symbol: &TypeSymbol) -> bool {
+    matches!(
         symbol.kind,
         TypeKind::Class { .. } | TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. }
-    );
-    names::binding(key) == *key && !(types_only && value)
+    )
 }
 
 /// `export { local as "name" };` when a declaration exported as `local`

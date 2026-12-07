@@ -8,16 +8,18 @@ docs/contract-divergences.md. Moving the pin to a newer upstream commit is
 its own change: re-survey, update this file and the `rev`s that
 `scripts/check-contract.py` holds to CONTRACT_PIN, and propose a row for
 anything that cannot follow upstream.
-PIN: 4df3e80e (2026-12-05, "Tighten prose in server and application
-docs"), INT-123's re-pin (D-702; upstream main at its start). Section 13 lists every contract change from b13b1727 to
+PIN: 19268bf9 (2026-12-07, "SUB-2645: Support overloaded package
+functions as values"), INT-128's re-pin (D-750; upstream main at its
+start). Section 13 lists every contract change from b13b1727 to
 aa40a204 and is the description of the API (§13.1); section 14 lists every
 change from aa40a204 to 3f7ba121, section 15 every change from 3f7ba121
 to 00c48549, section 16 every change from 00c48549 to fe70ef28, section 17
 every change from fe70ef28 to 15a099b1, section 18 every change from
 15a099b1 to e8c43808, section 19 every change from e8c43808 to d9907470,
 section 20 every change from d9907470 to a9c910fb, section 21 every
-change from a9c910fb to 465e9495, and section 22 every change from
-465e9495 to the pin. Sections 1 to 7 and
+change from a9c910fb to 465e9495, section 22 every change from
+465e9495 to 4df3e80e, and section 23 every change from 4df3e80e to the
+pin. Sections 1 to 7 and
 9 were
 surveyed at b13b1727 (first at e983a4f3, re-surveyed at ecfff0c7 for
 INT-001, moved to 88625380 for INT-012 and to b13b1727 for INT-017, §10 to
@@ -26,10 +28,10 @@ citations of the contract's files are at b13b1727 (`git show
 b13b1727:<path>`), whose files aa40a204 moved to
 `crates/submilli-front-end/src/` (§13). Section 8 is history.
 -->
-# Submilli compiler/runtime contract (submilli-public, pin 4df3e80e)
+# Submilli compiler/runtime contract (submilli-public, pin 19268bf9)
 
-Read-only survey. Repository: `~/git/submilli-public` at the pin `4df3e80e`
-(2026-12-05, "Tighten prose in server and application docs"). The original survey (2026-10-28) was at
+Read-only survey. Repository: `~/git/submilli-public` at the pin `19268bf9`
+(2026-12-07, "SUB-2645: Support overloaded package functions as values"). The original survey (2026-10-28) was at
 `e983a4f3`; sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07
 for INT-001, moved to `88625380` on 2026-11-09 for INT-012 (§11.10), to
 `b13b1727` on 2026-11-13 for INT-017 (§12.9), their changes to `aa40a204`
@@ -37,7 +39,8 @@ are §13 (INT-018), those to `3f7ba121` §14 (INT-029), those to `00c48549`
 §15 (INT-041), those to `fe70ef28` §16 (INT-043), those to `15a099b1`
 §17 (INT-045), those to `e8c43808` §18 (INT-024), those to `d9907470`
 §19 (INT-054), those to `a9c910fb` §20 (INT-070), those to `465e9495`
-§21 (INT-091), and those to the pin §22 (INT-123). Paths below are under `crates/interpreter/src/` unless
+§21 (INT-091), those to `4df3e80e` §22 (INT-123), and those to the pin
+§23 (INT-128). Paths below are under `crates/interpreter/src/` unless
 they name another crate; sections 1 to 7 cite lines at `b13b1727`.
 Signatures are abbreviated (`PD` = `PackageDeclaration`).
 
@@ -3829,3 +3832,78 @@ the base accepted it and read `undefined` where its type said `number`,
 JavaScript's value), and the types `MapConstructor` and
 `SetConstructor`, gone with the values `Map` and `Set`, are TS2304 as
 any name nothing declares (row `absent-globals`).
+
+## 23. Drift, 4df3e80e to 19268bf9 (surveyed 2026-12-07)
+
+`4df3e80e` is an ancestor of `19268bf9` (2026-12-07, "SUB-2645: Support
+overloaded package functions as values", upstream main at INT-128's
+start), seven commits; five change the contract crate: c5854c4c
+(SUB-2641, #508, CD-036), e6a55df1 (SUB-2642, #509, CD-037), bd16fd5d
+(SUB-2643, #510, CD-038), 5c08ab13 (SUB-2644, #512, CD-039) and 19268bf9
+(SUB-2645, #513, CD-035); the others are a curated package
+(`@submilli/fathom`, #506) and a server retry (SUB-2654, #511). Method
+as in §17: `git diff 4df3e80e 19268bf9 -- crates/submilli-front-end` and
+the engine's commits read for what they change of the contract's
+meaning.
+
+**23.1 The contract crate.**
+
+- `GenericParameters::defaults: Box<BTreeMap<String, Type>>` (SUB-2641,
+  serde default, omitted when empty): each type parameter's default in
+  the declaration's own type parameters, a later one's naming an earlier
+  one by `Type::TypeVar`; a generic function type's normal form renames
+  them with its bounds, so two function types that differ in a default
+  are two types. This compiler writes every default where it writes the
+  list (D-751), in the tree and a package's declaration, and renders a
+  caller's `<T = D>` (CD-036 `Implemented`).
+- `TypePredicate::subject: PredicateSubject { Parameter, This }`
+  (SUB-2642): a predicate of the receiver, `parameter_index` written `0`
+  and ignored. This compiler writes `This` for every predicate of `this`
+  (D-751, revising D-357's `Absent`), checks its subject in the
+  validator, and renders a caller's `this is T` (CD-037 `Implemented`).
+- `TypeKind::Class::static_accessors: Vec<StaticAccessorSig { accessor,
+  function, visibility, doc }>` (SUB-2643, serde default): one entry per
+  half, each naming its self-less function (conventionally
+  `<class>#static#<name>#<get>` and `#<set>`), part of
+  `has_private_names`, the type limits and the shapes; upstream's
+  `static_export_entries` exports each public or protected half's
+  function after the statics' methods and fields, and `runtime_types`
+  keeps them (it clears `statics` and `static_fields` alone). This
+  compiler writes each half of a class's static accessors (D-425's
+  functions), exports them so, renders a caller's `static get`/`static
+  set`, and lowers a consumer's read and write as the halves' calls
+  (CD-038 `Implemented`).
+- `TypeSymbol::type_only: bool` (SUB-2644, serde default): a class or
+  enum exported as a type alone, whose value a consumer may not use;
+  upstream's renderer writes `export type { C }`. This compiler sets it
+  for a class or enum a package exports so, and renders a caller's so
+  (CD-039 `Implemented`).
+- `RuntimeFunction::has_rest` and `generic_count` (SUB-2645): what an
+  overloaded package function's implementation takes, for its value
+  (`FunctionRef` of an overloaded function, typed as the intersection of
+  its signatures; `InstantiateFunction` of a generic overload's). This
+  compiler writes no `runtime_functions` (its tests fill the fields);
+  CD-035's value of an overloaded package function is INT-125's to
+  build.
+
+**23.2 The engine.** Codegen imports a dependency class's public and
+protected static accessor halves as functions
+(`codegen/imported_classes.rs`), counts them as the class's statics in
+a dependency's usage (`codegen/dependency_usage.rs`), and binds an
+overloaded function's value to its one implementation through a cached
+adapter (SUB-2645). The runtime's own
+declarations regenerate byte-identical at the pin (no built-in declares a
+default, a `this` predicate, a static accessor or a type-only export).
+
+**23.3 The parity ledger.** The re-pin changes no ledger entry's result:
+every listed script fails as before and every other runs as stated
+(the parity run at the pin, before the builds). INT-128 adds one entry,
+I-621's `packages/modules/synthesized_alias_export` (SUB-2640, stage
+`codegen`), and four package cases that run as stated
+(`type_parameter_defaults`, `this_predicates`, `static_accessors`,
+`type_only_classes`). The comparison with upstream's front end reads
+ours without `type_only` and an export entry repeated with the same
+name, target and kind once, as upstream's front end writes no
+`type_only` and gives a type's entry at each name it is exported under
+(D-751).
+

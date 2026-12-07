@@ -380,14 +380,15 @@ impl Lowerer<'_, '_> {
     }
 
     /// The type parameters `declaration` writes, named as the scope renames
-    /// them, with their bounds; any stop of a bound ends them.
+    /// them, with their bounds and defaults; any stop of one ends them.
     pub(super) fn type_parameters_of(&mut self, declaration: Node) -> Step<GenericParameters> {
         self.lower_type_parameters(declaration, TypeParameterNaming::Renamed, BoundStops::End)
             .map(|(generics, _)| generics)
     }
 
     /// The type parameters `declaration` writes, each named as `naming`
-    /// says, with their bounds, a bound's stop handled as `stops` says.
+    /// says, with their bounds and defaults, a stop of one handled as
+    /// `stops` says.
     fn lower_type_parameters(
         &mut self,
         declaration: Node,
@@ -404,12 +405,27 @@ impl Lowerer<'_, '_> {
                 }
                 TypeParameterNaming::Renamed => self.type_parameter_name(parameter),
             };
-            if let Some(constraint) = present(parameter.constraint(ast)) {
-                let bound_id = self.checker.get_type_from_type_node(constraint);
+            // Its bound, then its default (CD-036: `<T = string>`, which a
+            // consumer of a package's declaration fills an omitted type
+            // argument with), each lowered as written.
+            let written = [
+                (present(parameter.constraint(ast)), false),
+                (present(parameter.default_type(ast)), true),
+            ];
+            for (node, is_default) in written {
+                let Some(node) = node else {
+                    continue;
+                };
+                let type_id = self.checker.get_type_from_type_node(node);
                 let mark = self.part_mark();
-                match self.lower_annotated_type_at(bound_id, parameter, Some(constraint)) {
-                    Ok(bound) => {
-                        generics.constraints.insert(name.clone(), bound);
+                match self.lower_annotated_type_at(type_id, parameter, Some(node)) {
+                    Ok(lowered) => {
+                        let into = if is_default {
+                            &mut generics.defaults
+                        } else {
+                            &mut generics.constraints
+                        };
+                        into.insert(name.clone(), lowered);
                     }
                     Err(stop) => match stops {
                         BoundStops::End => return Err(stop),

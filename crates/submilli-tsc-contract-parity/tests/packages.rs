@@ -515,7 +515,15 @@ fn declaration_differences(
     };
     // The shapes apart: ours may hold more (a shape of an alias's body
     // that our label writes out, D-717), never fewer.
-    let (our_declaration, our_shapes) = without_shapes(&ours.declaration, name, true);
+    // Upstream's front end writes no `type_only` (CD-039 is the
+    // contract's and its renderer's, not its front end's): ours is compared
+    // without it, and tested on its own (`tests/lowering_packages.rs`,
+    // D-751).
+    let mut our_declaration = ours.declaration.clone();
+    for symbol in our_declaration.types.values_mut() {
+        symbol.type_only = false;
+    }
+    let (our_declaration, our_shapes) = without_shapes(&our_declaration, name, true);
     let (their_declaration, their_shapes) = without_shapes(&upstream.declaration, name, false);
     compare("declaration", our_declaration, their_declaration);
     let missing: Vec<String> = their_shapes
@@ -525,16 +533,37 @@ fn declaration_differences(
     compare("shapes upstream's has", String::new(), missing.join("\n"));
     // In any order: the contract's `exports` is one entry per export, read
     // by name (ours in the source's order, upstream's in its inference
-    // passes', D-717).
-    let entries = |checked: &CheckedPackage| {
+    // passes', D-717). Upstream's front end gives a type's entry at each
+    // name it is exported under, ours once (D-751; codegen reads no type's
+    // entry and the rest read them as a set): upstream's repeated entry
+    // (the same name, target and kind) is read once, at its first span,
+    // and ours has none.
+    let entries = |checked: &CheckedPackage, ours: bool| {
         let mut entries = checked.typed_ast.exports.clone();
         entries.sort_by(|a, b| {
-            (a.public_name.as_str(), format!("{:?}", a.kind))
-                .cmp(&(b.public_name.as_str(), format!("{:?}", b.kind)))
+            (
+                a.public_name.as_str(),
+                format!("{:?}", a.kind),
+                a.span.start,
+            )
+                .cmp(&(
+                    b.public_name.as_str(),
+                    format!("{:?}", b.kind),
+                    b.span.start,
+                ))
         });
+        let before = entries.len();
+        entries.dedup_by(|later, earlier| {
+            later.public_name == earlier.public_name
+                && later.target == earlier.target
+                && later.kind == earlier.kind
+        });
+        if ours && entries.len() != before {
+            return format!("{:#?}\n(ours repeats an entry)", checked.typed_ast.exports);
+        }
         format!("{entries:#?}")
     };
-    compare("exports", entries(&ours), entries(&upstream));
+    compare("exports", entries(&ours, true), entries(&upstream, false));
     // Each module's surface (`InternalModuleExports` is not serializable).
     let internal = |checked: &CheckedPackage, ours: bool| {
         let modules: Vec<_> = checked

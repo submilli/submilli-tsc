@@ -690,7 +690,9 @@ fn a_conditional_checked_on_an_argument_is_of_the_branch_it_takes() {
         "const k = 1;\ntype F<T, U> = U extends number ? T : [U];\nfunction f(x: F<S, typeof k>): void {}",
     );
     rooted_at_alias("type F<T> = T extends T ? 1 : 2;\nfunction f(x: F<S>): void {}");
-    rooted_at_alias("type F<T, U = symbol> = T extends U ? 1 : 2;\nfunction f(x: F<S>): void {}");
+    // (A default is lowered with its alias since CD-036, so it is one of
+    // the subset: `symbol`'s would be refused in the fixed program too.)
+    rooted_at_alias("type F<T, U = boolean> = T extends U ? 1 : 2;\nfunction f(x: F<S>): void {}");
     rooted_at_alias(
         "type F<T> = (T extends number ? 1 : 2) extends 1 ? 3 : 4;\nfunction f(x: F<S>): void {}",
     );

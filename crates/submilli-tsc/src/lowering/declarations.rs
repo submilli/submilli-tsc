@@ -257,6 +257,81 @@ pub(super) struct StaticAccessor {
     pub(super) private_name: bool,
 }
 
+/// The static accessors of the classes `types` of the global scope, each
+/// class's by its mangled name, then by the property's: each half's type,
+/// and its key among the class's statics, its function's name past
+/// `<class>#static#` (CD-038, the halves the script's own classes name,
+/// D-425). A private name's is none (the renderer writes it nowhere); nor a
+/// property of a half whose function is not so named, which a consumer
+/// would not call (a caller's malformed declaration, INT-133's to check). A
+/// half the property lacks takes the key the script's own would.
+fn declared_static_accessors<'t>(
+    types: impl Iterator<Item = &'t TypeSymbol>,
+) -> FxHashMap<MangledName, BTreeMap<String, StaticAccessor>> {
+    let mut by_class = FxHashMap::default();
+    for symbol in types {
+        let TypeKind::Class {
+            static_accessors, ..
+        } = &symbol.kind
+        else {
+            continue;
+        };
+        if static_accessors.is_empty() {
+            continue;
+        }
+        let prefix = submilli_front_end::mangle::static_member(&symbol.mangled_name, "");
+        let mut halves: BTreeMap<&str, [Option<(&Type, &str)>; 2]> = BTreeMap::new();
+        let mut malformed: BTreeSet<&str> = BTreeSet::new();
+        for half in static_accessors {
+            let name = half.accessor.name();
+            if half.accessor.private_name() {
+                continue;
+            }
+            let Some(key) = half.function.as_str().strip_prefix(prefix.as_str()) else {
+                malformed.insert(name);
+                continue;
+            };
+            let [getter, setter] = halves.entry(name).or_default();
+            match &half.accessor {
+                submilli_front_end::AccessorSig::Getter { ret_ty, .. } => {
+                    *getter = Some((ret_ty, key));
+                }
+                submilli_front_end::AccessorSig::Setter { param, .. } => {
+                    *setter = Some((&param.ty, key));
+                }
+            }
+        }
+        let accessors: BTreeMap<String, StaticAccessor> = halves
+            .into_iter()
+            .filter(|(name, _)| !malformed.contains(name))
+            .map(|(name, [getter, setter])| {
+                let key = |half: Option<(&Type, &str)>, is_getter: bool| {
+                    half.map_or_else(
+                        || {
+                            format!(
+                                "{name}{}",
+                                super::classes::static_accessor_suffix(is_getter)
+                            )
+                        },
+                        |(_, key)| key.to_string(),
+                    )
+                };
+                let accessor = StaticAccessor {
+                    getter: getter.map(|(ty, _)| ty.clone()),
+                    setter: setter.map(|(ty, _)| ty.clone()),
+                    keys: [key(getter, true), key(setter, false)],
+                    private_name: false,
+                };
+                (name.to_string(), accessor)
+            })
+            .collect();
+        by_class
+            .entry(symbol.mangled_name.clone())
+            .or_insert(accessors);
+    }
+    by_class
+}
+
 impl StaticAccessor {
     /// The key of its getter (where `is_getter` says) or its setter among
     /// the class's static methods.
@@ -488,6 +563,10 @@ pub(super) struct ScriptTypes {
     /// The script's top-level functions that its top-level statements
     /// run, each with the first statement that does.
     early_readers: FxHashMap<Node, (usize, Node)>,
+    /// The static accessors of the global scope's classes (a package's
+    /// declaration, CD-038), by the class's mangled name, then the
+    /// property's ([`declared_static_accessors`]).
+    declared_static_accessors: FxHashMap<MangledName, BTreeMap<String, StaticAccessor>>,
 }
 
 impl ScriptTypes {
@@ -501,7 +580,30 @@ impl ScriptTypes {
             by_mangled: FxHashMap::default(),
             build_order: Vec::new(),
             early_readers: FxHashMap::default(),
+            declared_static_accessors: FxHashMap::default(),
         }
+    }
+
+    /// Notes the static accessors of the global scope's classes `types`
+    /// ([`declared_static_accessors`]).
+    pub(super) fn note_declared_static_accessors<'t>(
+        &mut self,
+        types: impl Iterator<Item = &'t TypeSymbol>,
+    ) {
+        self.declared_static_accessors = declared_static_accessors(types);
+    }
+
+    /// The static accessor's property `name` of the global scope's class
+    /// `class` (its mangled name), where its declaration holds one.
+    pub(super) fn declared_static_accessor(
+        &self,
+        class: &MangledName,
+        name: &str,
+    ) -> Option<(&str, &StaticAccessor)> {
+        self.declared_static_accessors
+            .get(class)?
+            .get_key_value(name)
+            .map(|(name, accessor)| (name.as_str(), accessor))
     }
 
     /// The top-level statement that runs the function `function`, if
@@ -823,6 +925,7 @@ impl ScriptTypes {
                     mangled_name: mangled,
                     declaration_span: span,
                     kind: stub_kind,
+                    type_only: false,
                 },
                 state: Cell::new(State::Found),
                 built: OnceCell::new(),
@@ -2626,49 +2729,78 @@ impl Lowerer<'_, '_> {
             }
         };
         // The lifted parameters under the names the stub gives them (one
-        // that the declaration's own shadows is renamed).
+        // that the declaration's own shadows is renamed), with their bounds
+        // and defaults (CD-036).
         for (parameter, name) in script_type.lifted.iter().zip(names) {
             let constraint = self.checker.get_constraint_of_type_parameter(*parameter);
-            if constraint.is_some() {
-                // A bound of no lowering is the function's own error, where
-                // its signature writes the bound.
-                let bound = match self.lower_type(constraint) {
-                    Ok(Some(bound)) => bound,
+            let default = self.checker.get_default_from_type_parameter(*parameter);
+            for (written, is_default) in [(constraint, false), (default, true)] {
+                if written.is_nil() {
+                    continue;
+                }
+                // A bound or a default of no lowering is the function's own
+                // error, where its signature writes it.
+                let lowered = match self.lower_type(written) {
+                    Ok(Some(lowered)) => lowered,
                     Ok(None) => return Err(self.refused_elsewhere()),
                     Err(exceeded) => {
                         let span = self.span(script_type.declaration)?;
                         return Err(Stop::Failed(exceeded.into_failure(Some(span))));
                     }
                 };
-                generics.constraints.insert(name.clone(), bound);
+                let into = if is_default {
+                    &mut generics.defaults
+                } else {
+                    &mut generics.constraints
+                };
+                into.insert(name.clone(), lowered);
             }
             generics.names.push(name);
         }
         let own = self.type_parameters_of(script_type.generic_declaration)?;
         generics.names.extend(own.names);
         generics.constraints.extend(*own.constraints);
+        generics.defaults.extend(*own.defaults);
         // A merged interface's type parameter takes the first constraint
         // any of its declarations writes (TypeScript's
-        // `getConstraintDeclaration` over the parameter's declarations).
+        // `getConstraintDeclaration` over the parameter's declarations),
+        // and the first default (`getResolvedTypeParameterDefault`'s
+        // `getDefaultTypeNodeOfTypeParameter` over them), CD-036.
         let ast = self.ast;
-        let mut constrained: Vec<(String, Node, Node)> = Vec::new();
+        let mut written: Vec<(String, Node, Node, bool)> = Vec::new();
+        let mut taken: rustc_hash::FxHashSet<(String, bool)> = rustc_hash::FxHashSet::default();
         for declaration in
             std::iter::once(script_type.declaration).chain(script_type.parts.iter().copied())
         {
             for parameter in declaration.type_parameters(ast).iter() {
                 let name = self.type_parameter_name(parameter);
-                if let Some(constraint) = present(parameter.constraint(ast))
-                    && !generics.constraints.contains_key(&name)
-                    && !constrained.iter().any(|(seen, _, _)| *seen == name)
-                {
-                    constrained.push((name, parameter, constraint));
+                for (node, is_default) in [
+                    (present(parameter.constraint(ast)), false),
+                    (present(parameter.default_type(ast)), true),
+                ] {
+                    let held = if is_default {
+                        &generics.defaults
+                    } else {
+                        &generics.constraints
+                    };
+                    if let Some(node) = node
+                        && !held.contains_key(&name)
+                        && taken.insert((name.clone(), is_default))
+                    {
+                        written.push((name.clone(), parameter, node, is_default));
+                    }
                 }
             }
         }
-        for (name, parameter, constraint) in constrained {
-            let bound_id = self.checker.get_type_from_type_node(constraint);
-            let bound = self.lower_annotated_type_at(bound_id, parameter, Some(constraint))?;
-            generics.constraints.insert(name, bound);
+        for (name, parameter, node, is_default) in written {
+            let type_id = self.checker.get_type_from_type_node(node);
+            let lowered = self.lower_annotated_type_at(type_id, parameter, Some(node))?;
+            let into = if is_default {
+                &mut generics.defaults
+            } else {
+                &mut generics.constraints
+            };
+            into.insert(name, lowered);
         }
         Ok(generics)
     }
@@ -3336,13 +3468,16 @@ impl Lowerer<'_, '_> {
                 SignaturePredicate::OfParameter {
                     asserted: Some(asserted),
                     ..
+                }
+                | SignaturePredicate::OfThis {
+                    asserted: Some(asserted),
+                    ..
                 },
             ) => return Err(self.refuse_type(heritage, asserted)),
             // One that names no parameter (the pin's error, TS1225): the
             // base's method is refused where it is declared, the root.
             (None, SignaturePredicate::Malformed) => return Err(self.refused_elsewhere()),
-            // A defence: every other predicate lowers (one of `this` as
-            // none, D-357).
+            // A defence: every other predicate lowers.
             (None, _) => {
                 let construct = format!(
                     "the predicate of {member} that the interface `{}` inherits",
@@ -3382,6 +3517,12 @@ impl Lowerer<'_, '_> {
             if constraint.is_some() {
                 let bound = self.lower_annotated_type_at(constraint, heritage, None)?;
                 generics.constraints.insert(name.clone(), bound);
+            }
+            // (Its default, CD-036.)
+            let default = self.checker.get_default_from_type_parameter(*parameter);
+            if default.is_some() {
+                let default = self.lower_annotated_type_at(default, heritage, None)?;
+                generics.defaults.insert(name.clone(), default);
             }
             generics.names.push(name.clone());
         }
@@ -4045,6 +4186,7 @@ impl Lowerer<'_, '_> {
                         ty: body.clone(),
                         doc: None,
                     },
+                    type_only: false,
                 })
             })
             .collect()

@@ -1,0 +1,7 @@
+# I-621: a utility applied inside its own argument's definition
+# (`Partial<Node>` in `Node`) is the alias the lowering synthesizes
+# (SUB-2154's form), which an exported signature names; the engine's
+# `exported_signature_types` rule reads it as a private type (SUB-2640,
+# in the ledger).
+@test/nodes   nodes   -
+main          app     @test/nodes   root

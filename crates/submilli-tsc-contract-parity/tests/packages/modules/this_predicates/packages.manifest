@@ -1,0 +1,7 @@
+# A predicate of `this` (CD-037, D-751): a guard (`this is Round`) and an
+# assertion (`asserts this is Round`) of a package's class, written with
+# the `This` subject; a dependent package and the script narrow the
+# receiver after each call.
+@test/shapes     shapes     -
+@test/geometry   geometry   @test/shapes
+main             app        @test/shapes,@test/geometry   root

@@ -166,6 +166,7 @@ fn interface(package: &str, name: &str, properties: &[(&str, Type)]) -> TypeSymb
             dispatch: Dispatch::VTable,
             doc: None,
         },
+        type_only: false,
     }
 }
 
@@ -591,6 +592,7 @@ fn a_rooted_package_is_named_from_every_file() {
                 ty: Type::Number,
                 doc: None,
             },
+            type_only: false,
         },
     );
     let mut number = runtime()

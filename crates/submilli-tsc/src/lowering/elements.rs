@@ -1194,8 +1194,9 @@ impl<'l> Lowerer<'l, '_> {
         // A static the class does not declare, written through it (`C.nope
         // = 1`, the pin's TS2339, which covers the access; under a
         // suppression directive JavaScript gives the class an own property,
-        // PRF-002, D-427): no receiver to lower, the class named.
-        if member.is_none() && self.names_class(node.expression(ast)) {
+        // PRF-002, D-427): no receiver to lower, the class named (a
+        // package's class by its import too).
+        if member.is_none() && self.names_class_searched(node.expression(ast)) {
             return Err(self.refuse_undeclared_static_write(node));
         }
         let written = match node.kind(ast) {

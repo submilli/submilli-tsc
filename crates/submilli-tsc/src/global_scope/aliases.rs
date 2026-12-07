@@ -81,7 +81,7 @@ pub(super) fn same(
         ) => parts == carried_parts && all(substitutions, carried_substitutions)?,
         // A generic function type's own type parameters are bound inside
         // it, as a mapped type's key is (below): the same names, none a
-        // declaration's type parameter, with the same bounds.
+        // declaration's type parameter, with the same bounds and defaults.
         (
             Type::Function {
                 generics,
@@ -106,6 +106,7 @@ pub(super) fn same(
                     .iter()
                     .any(|name| bindings.contains_key(name.as_str()))
                 && same_bounds(&generics.constraints, &carried_generics.constraints, &one)?
+                && same_bounds(&generics.defaults, &carried_generics.defaults, &one)?
                 && optional == carried_optional
                 && has_rest == carried_has_rest
                 && all(params, carried_params)?
@@ -113,7 +114,10 @@ pub(super) fn same(
                 && match (predicate, carried_predicate) {
                     (None, None) => true,
                     (Some(predicate), Some(carried)) => {
-                        predicate.parameter_index == carried.parameter_index
+                        // (A predicate of `this` names no parameter, CD-037.)
+                        predicate.subject == carried.subject
+                            && (predicate.subject.is_this()
+                                || predicate.parameter_index == carried.parameter_index)
                             && predicate.kind == carried.kind
                             && one(&predicate.asserted_type, &carried.asserted_type)?
                     }

@@ -1297,7 +1297,7 @@ impl<'l> Lowerer<'l, '_> {
                         "an own static field is over an accessor of no getter",
                     )));
                 };
-                let mangled = self.static_function(
+                let mangled = self.called_static_function(
                     inherited.reached_through(entry),
                     super::static_copies::Half::Getter,
                 );
@@ -1402,7 +1402,7 @@ impl<'l> Lowerer<'l, '_> {
                 span,
             )?);
         }
-        let mangled = self.static_function(accessor, super::static_copies::Half::Getter);
+        let mangled = self.called_static_function(accessor, super::static_copies::Half::Getter);
         let call = self.push_expr(
             TypedExprKind::Call {
                 mangled,
@@ -1504,7 +1504,7 @@ impl<'l> Lowerer<'l, '_> {
             )?);
         }
         if inherited.setter.is_some() {
-            let mangled = self.static_function(accessor, super::static_copies::Half::Setter);
+            let mangled = self.called_static_function(accessor, super::static_copies::Half::Setter);
             let value = self.push_expr(
                 TypedExprKind::LocalRef {
                     ident: param.clone(),

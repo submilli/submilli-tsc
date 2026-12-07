@@ -65,6 +65,7 @@ fn interface(name: &str, properties: &[(&str, contract::Type)]) -> contract::Typ
             dispatch: contract::Dispatch::VTable,
             doc: None,
         },
+        type_only: false,
     }
 }
 
@@ -252,6 +253,7 @@ fn shapes() -> contract::PackageDeclaration {
             dispatch: contract::Dispatch::VTable,
             doc: None,
         },
+        type_only: false,
     };
     // The interface `symbol` with the call signature `(n: number): number`.
     let callable = |mut symbol: contract::TypeSymbol| {
@@ -473,6 +475,7 @@ fn types() -> contract::PackageDeclaration {
         mangled_name: types_name(name),
         declaration_span: contract::Span::at(contract::FileId(0)),
         kind,
+        type_only: false,
     };
     let interface = |name: &str,
                      generics: Vec<&str>,
@@ -643,6 +646,7 @@ fn types() -> contract::PackageDeclaration {
                 extends: None,
                 implements: Vec::new(),
                 doc: None,
+                static_accessors: Vec::new(),
             },
         ),
     ] {
@@ -788,6 +792,7 @@ fn generics() -> contract::PackageDeclaration {
             parameter_index: 0,
             asserted_type,
             kind,
+            subject: submilli_front_end::PredicateSubject::Parameter,
         })
     };
     let function = |generics, params, ret, type_predicate| contract::ValueKind::Function {
@@ -959,6 +964,7 @@ fn generics() -> contract::PackageDeclaration {
         extends: None,
         implements: Vec::new(),
         doc: None,
+        static_accessors: Vec::new(),
     };
     for (symbol, kind) in [("Tool", interface), ("Box", class)] {
         declaration.types.insert(
@@ -968,6 +974,7 @@ fn generics() -> contract::PackageDeclaration {
                 mangled_name: name(symbol),
                 declaration_span: contract::Span::at(contract::FileId(0)),
                 kind,
+                type_only: false,
             },
         );
     }
@@ -1112,6 +1119,7 @@ fn a_declaration_by_an_alias_reference_compiles_and_loads() {
                 ty,
                 doc: None,
             },
+            type_only: false,
         };
         let mut package = contract::PackageDeclaration::with_package(KIT);
         for symbol in [
@@ -1147,6 +1155,7 @@ fn a_declaration_by_an_alias_reference_compiles_and_loads() {
                     variants: vec![("Low".to_string(), 0.0), ("High".to_string(), 5.0)],
                     doc: None,
                 },
+                type_only: false,
             },
             alias(
                 "Strs",
@@ -1537,6 +1546,7 @@ fn defaults() -> contract::PackageDeclaration {
                         .into_iter()
                         .collect(),
                     ),
+                    defaults: Box::default(),
                 },
                 params: vec![contract::Param {
                     name: "xs".to_string(),
@@ -1621,6 +1631,7 @@ fn defaults() -> contract::PackageDeclaration {
                 variants: vec![("Low".to_string(), 0.0), ("High".to_string(), 5.0)],
                 doc: None,
             },
+            type_only: false,
         },
     )]);
     declaration
@@ -1714,6 +1725,7 @@ fn proto() -> contract::PackageDeclaration {
         extends: extends.map(|base| contract::ClassExtends::plain(name(base))),
         implements: Vec::new(),
         doc: None,
+        static_accessors: Vec::new(),
     };
     let mut declaration = contract::PackageDeclaration::with_package(PROTO);
     for (symbol, kind) in [
@@ -1761,6 +1773,7 @@ fn proto() -> contract::PackageDeclaration {
                 mangled_name: name(symbol),
                 declaration_span: contract::Span::at(contract::FileId(0)),
                 kind,
+                type_only: false,
             },
         );
     }

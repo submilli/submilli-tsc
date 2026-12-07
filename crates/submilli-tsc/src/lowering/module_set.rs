@@ -28,7 +28,7 @@
 //! does not evaluate it when the package is loaded, so the lowering checks
 //! and lowers its declarations and leaves its top-level statements out of
 //! the tree's body (`Module::evaluated`; a test of the package that imports
-//! it is INT-128's).
+//! it is INT-134's).
 
 #![deny(
     clippy::unwrap_used,

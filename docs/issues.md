@@ -365,6 +365,16 @@ fixes an entry removes it in the same change. IDs are never reused.
   types, `__submilli_hidden_1_Token` (a class of a type-only package or a
   hidden type) and `__submilli_unresolved_0_K` (a placeholder, D-104);
   DIA-002's help names the declaration instead.
+- Also (the INT-128 review, round 1): a class or enum a package exports
+  as a type alone (`class Hidden {}`, `export type { Hidden }`, CD-039)
+  is rendered under its hidden name, so a consumer's messages print it:
+  `const n: number = make();` gives "Type '__submilli_hidden_2_Hidden' is
+  not assignable to type 'number'." and `class M implements C` "Class 'M'
+  incorrectly implements class '__submilli_hidden_2_C'", where TypeScript
+  names `Hidden` and `C`. Before INT-128 the export was refused. The same
+  repair (DIA-002), or the renderer declaring the class under its own
+  name, unexported, beside `export type { Hidden }` (upstream's renderer's
+  form).
 
 ## I-030 — On-demand global types of rejected constructs are not found, unlocated
 
@@ -748,11 +758,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   `resolve_package_export_statements`): a non-relative `export … from`
   source is skipped, with no export entry and no diagnostic, so the
   package's declaration lacks `origin`.
-- Owner: INT-128 (D-720, D-721). INT-007 decided it: a package's
+- Owner: INT-134 (D-750; D-720, D-721). INT-007 decided it: a package's
   re-export of another package's names (`export { x } from "pkg"`,
   `export * from "pkg"`) is a planned refusal (STC0025 "a re-export of
   another package's names from a package"), not dropped as upstream drops
-  it, since TypeScript exports the names; INT-128 gives it a form in the
+  it, since TypeScript exports the names; INT-134 gives it a form in the
   declaration (a contract row if one is needed). Of a type-only package it
   is STC0028 since INT-003 (D-136). Test:
   `crates/submilli-tsc/tests/lowering_packages.rs`
@@ -972,7 +982,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   `@acme/kit#f` for both calls, which no back end can tell apart.
 - Pin behavior: none; a `PackageDeclaration` is the caller's input, and
   the contract assumes a mangled name names one declaration.
-- Owner: INT-128 (D-715, from INT-007: a caller's malformed
+- Owner: INT-133 (D-750; D-715, from INT-007: a caller's malformed
   declarations): reject, when the
   global scope is built, declarations that give one mangled name to two
   symbols, with a failure that names them. Until then such declarations
@@ -1461,11 +1471,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   mismatch: expected (ref null $type), found f64"). No declaration of the
   runtime's packages holds a refinement, and upstream's front end exports
   none; a hand-written `PackageDeclaration` can.
-- Owner: INT-128 (D-721), beside I-081 and I-120 (a caller's malformed
+- Owner: INT-133 (D-750; D-721), beside I-081 and I-120 (a caller's malformed
   declarations). INT-007 builds packages' declarations and writes no
   refinement in one: a refinement is a view of an expression the lowering
   writes, never a declared type, so only a caller's hand-written
-  declaration can hold one. Pick it up with INT-128's check of a caller's
+  declaration can hold one. Pick it up with INT-133's check of a caller's
   declarations.
 
 ## I-112 — Upstream note: `JSON.stringify` of a `Map` and of a `Uint8Array`
@@ -1670,7 +1680,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   front end would not write one).
 - Effect: none on a well-formed declaration; a host that writes one gets
   the named type where it may expect an error.
-- Owner: INT-128 (D-715, from INT-007: a caller's malformed
+- Owner: INT-133 (D-750; D-715, from INT-007: a caller's malformed
   declarations): reject or render a reference of the wrong kind as the unsupplied
   type's placeholder, as the arity is.
 
@@ -5614,13 +5624,13 @@ INT-030.
   exceeds the compiler limit of 512 levels"). A script reads the same
   members and runs as JavaScript; a package's rendered declaration
   (INT-007) would write `interface Q { … }` with no `extends P`.
-- Owner: INT-128 (D-720, D-721). INT-007 decided it: an exported
+- Owner: INT-135 (D-750; D-720, D-721). INT-007 decided it: an exported
   interface over a class of public members alone is its flattened
   members, which TypeScript reads the same (such a class is structural);
   one over a class's private, protected or `#` member is a planned refusal
   (STC0025 "the interface `Q`, which a package exports, over a class's
   non-public member `x`"), since a consumer would read the member as
-  public. INT-128 proposes CD-005's class base if the form needs it. Test:
+  public. INT-135 proposes CD-005's class base if the form needs it. Test:
   `crates/submilli-tsc/tests/lowering_packages.rs`
   (`an_exported_interface_over_a_class_s_non_public_member_is_a_planned_refusal`).
 
@@ -6108,7 +6118,7 @@ INT-030.
   static member reads `this`, a subclass in another package would run the
   base's own function (no copy is a `TypeSymbol`'s static), and a
   package's modules would see the script's classes alone.
-- Owner: INT-128 (D-715) for a dependent package's subclasses (D-492;
+- Owner: INT-135 (D-750; D-715) for a dependent package's subclasses (D-492;
   INT-074 before): carry the copies across packages (a contract form for
   a static member that reads `this`, proposed there if the declaration
   needs one). INT-007 carries them across a package's modules (parity
@@ -6255,7 +6265,7 @@ INT-030.
 - Fix: decide `Load` by the pin's criterion (`isValueAliasDeclaration`,
   `isReferencedAliasDeclaration`) in `exports`' and `lower_import`'s one
   place.
-- Owner: INT-128 (D-715, from INT-007: packages' modules and their
+- Owner: INT-134 (D-750; D-715, from INT-007: packages' modules and their
   initialization). A package's own modules follow the pin's criterion
   since INT-007's review, round 2 (D-725): `module_set`'s
   `evaluates_its_module`, which `Load` can take for a package's import.
@@ -10884,7 +10894,7 @@ said:
   object type (`{ [key: string]: number }`, `Record<string, number>`) as
   the package's result, lowers. The base has it for any caller's
   declaration of such an interface.
-- Owner: INT-128 (the package forms left of INT-007): a key read through a
+- Owner: INT-135 (D-750; the package forms left of INT-007): a key read through a
   dependency's interface's index signature, read and written.
 
 ## I-619 — Upstream: a module path holding `#` gives two declarations one mangled name
@@ -10904,8 +10914,8 @@ said:
   module, nothing lowered (D-725); before, an internal failure (the
   validator's "two globals or two functions share a mangled name").
 - Owner: none to build: CD-040 `Rejected` for now (D-727), the refusal
-  stays until upstream decides SUB-2639; INT-128 points its note at the
-  decision. Test:
+  stays until upstream decides SUB-2639; its note names the decision
+  (INT-128). Test:
   `crates/submilli-tsc/tests/lowering_packages.rs`
   (`a_module_whose_path_holds_the_names_separator_is_a_planned_refusal`).
 
@@ -10942,8 +10952,9 @@ said:
   `Node`'s own definition is the alias the lowering synthesizes
   (`Partial%u1`, SUB-2154's form, `declarations.rs`'s
   `synthesized_reference`), which `runtime_types` holds.
-- Upstream (at `4df3e80e`): the engine's Submilli rule
-  `exported_signature_types` (row `exported-signature-types`, D-125)
+- Upstream (at `4df3e80e`, and at `19268bf9`, INT-128): the engine's
+  Submilli rule `exported_signature_types` (row
+  `exported-signature-types`, D-125)
   reads the `%` name as a type declared in a block and rejects the package:
   "exported function `count` uses private type `Partial` in its signature
   … `Partial` is declared in a block". The program names no private type.
@@ -10954,7 +10965,8 @@ said:
   (`a_utility_applied_inside_its_own_argument_lowers_in_a_package`); the
   parity case (`packages/modules/synthesized_alias_export`, the program
   above, stating `r 2 1 k`) and its ledger entry (stage `codegen`,
-  failure "uses private type `Partial`", SUB-2640) are INT-128's (D-219).
+  failure "uses private type `Partial`", SUB-2640), added by INT-128
+  (D-219).
   Row `synthesized-alias-private-type`.
 
 ## I-622 — A package's declaration spells three forms unlike upstream's front end
@@ -10979,7 +10991,7 @@ said:
   declaration differs, so a case of these forms waits for either a
   normalization of the spelling (as D-717's) or the lowering writing
   upstream's.
-- Owner: INT-128 (the package forms left of INT-007), when a package case
+- Owner: INT-135 (D-750; the package forms left of INT-007), when a package case
   of one of these forms is added.
 
 ## I-623 — Upstream note: `JSON.stringify` of a subclass of a host class leaves out its fields
@@ -11370,7 +11382,7 @@ said:
 - Not INT-071's: CD-030 gave the member flag the render reads; the
   class's own modifier needs a field of the entry (a contract row, the
   operator's) or a rule the consumer can read off the entry.
-- Owner: INT-128 (the package forms left of INT-007): propose the
+- Owner: INT-135 (D-750; the package forms left of INT-007): propose the
   contract's flag (a `Proposed` row) or derive the modifier, with the
   consumer's TS2511 as its test.
 
@@ -11472,7 +11484,101 @@ said:
   field of a private name the class did not write); its name alone
   (`#x_accessor_storage`) is also one a class may declare beside a
   getter `x`, which TypeScript renders `#private` for.
-- Owner: INT-128 (the package forms left of INT-007): render `#private;`
+- Owner: INT-135 (D-750; the package forms left of INT-007): render `#private;`
   only for the private names the source declares, by the class's
   declaration where the package's source is at hand, or a storage mark
   proposed for `FieldSig` (a contract row).
+
+## I-645 — A package's class named by its import, written in error, is reported as a reference
+
+- Program (INT-128, 2026-12-07): a package's `export class R { static f:
+  number = 1; static get g(): number { return 1; } }`, and a consumer's
+  `R.nope = 2;` (TS2339 at `nope`) or `R.g = 2;` (TS2540 at `g`).
+- TypeScript: the one error.
+- Ours before: the error, and STC0025 "the reference to `R`": the search
+  under the write's placeholder (`expressions`' `search_under`) walked the
+  receiver as a value, since `names_class` reads the import's alias
+  symbol, no class's; a package's class is read as no value, so the walk
+  refused it, beside the error. A script's own class (`L.s = 2`) gave the
+  error alone.
+- Fixed in INT-128 (D-751 (6)): `names_class_searched` takes a package's
+  class by its import, for the search and for a write of a static no
+  class declares. Test: `crates/submilli-tsc/tests/lowering_packages.rs`
+  (`a_packages_class_written_in_error_is_searched_by_its_import_not_read_as_a_value`).
+
+## I-646 — A consumer's value use of a type-only class under `@ts-ignore` runs
+
+- Program (the INT-128 review, round 1): a package's `class C { v = 1;
+  static s = 2; }` and `export type { C };`; a consumer's `import { C }
+  from "@acme/p"; // @ts-ignore` then `console.log(new C());` (or `class
+  M extends C {}` under the directive, or a dependent package's `new
+  C()`).
+- TypeScript: TS1362, which the directive hides; JavaScript fails at the
+  module's link, as the package's module exports no value `C`.
+- Ours: the program lowers with no diagnostic and constructs through the
+  class's own function, which the package exports; `// @ts-ignore C.s`
+  is refused ("the reference to `C`"), so two value uses of one name
+  disagree.
+- Owner: INT-135 (a dependency's classes read by a consumer): a value use
+  of a `type_only` class or enum is the planned refusal of the use, as a
+  hidden class's is. Condition: with INT-135's static forms.
+
+## I-647 — A consumer's use of a package class's private static under `@ts-ignore` compiles
+
+- Program (the INT-128 review, round 1; the base has it for static
+  methods and fields): a package's `export class Box { private static
+  pm(): number { return 1; } private static pf: number = 2; private
+  static get priv(): number { return 3; } }`; a consumer's `//
+  @ts-ignore` then `console.log(Box.pm());`, `Box.pf` or `Box.priv` (or a
+  write of a setter whose half is private).
+- TypeScript: TS2341, which the directive hides; JavaScript reads the
+  value (privacy is the checker's alone).
+- Ours: the program lowers with no diagnostic and calls the private
+  member's function, which the package does not export (upstream's
+  `static_export_entries` exports public and protected statics alone), so
+  linking fails.
+- Owner: INT-135: refuse the use as a planned refusal (the function is
+  not on the package's surface), or export what a use may reach.
+  Condition: with INT-135's static forms.
+
+## I-648 — A predicate whose type intersects its own class is refused in the class's method
+
+- Program (the INT-128 review, round 1): `class Opt { v: number |
+  undefined = 1; isSome(): this is Opt & { v: number } { return this.v
+  !== undefined; } }` with a call `o.isSome() ? o.v + 1 : 0`; the
+  parameter form `isSome(x: unknown): x is Opt & { v: number }` and a
+  result `m(): Opt & { v: number }` in the same class.
+- TypeScript: accepted; JavaScript gives `2` for `new Opt()`.
+- Ours: STC0025 "the type `Opt & { v: number; }`" at the predicate (or
+  the result): an intersection of a class with an object type does not
+  lower inside that class's own body, though it lowers outside it (`function
+  isSome(o: Opt): o is Opt & { v: number }` runs). Before INT-128 the `this`
+  form lowered, as the tree wrote no predicate of `this` (D-357), and the
+  parameter and result forms were refused already (the method's predicate
+  as "a `MethodDeclaration`", which INT-128 makes the type's own refusal
+  at the predicate, D-751 (9)).
+- Also (the INT-128 fix check): a call's predicate of `this` instantiated
+  at a narrowed receiver, outside the class: `class Node1 { next: Node1 |
+  undefined = undefined; hasNext(): this is { next: Node1 } { … }
+  isSelf(): this is this { return true; } }` and, in `main`, `if
+  (n.hasNext()) { c = `${n.isSelf()}`; }`: the call's predicate is `this`
+  at the receiver's narrowed type, `Node1 & { next: Node1; }`, refused as
+  that intersection (STC0025 "the type `Node1 & { next: Node1; }`"). The
+  base wrote no predicate of `this` and ran it (`true`).
+- Owner: INT-098 (the type `…` refusals): the class's intersection in its
+  own body, and a class's intersection with an object type at a call.
+  Condition: none beyond INT-098's order.
+
+## I-649 — A re-export of an `import type` name is rendered as `export type`
+
+- Program (the INT-128 review, round 1): a package's `import type { C }
+  from "./m"; export { C };` and a consumer's `import { C } from
+  "@test/imp"; new C();`.
+- TypeScript: TS1361 "'C' cannot be used as a value because it was
+  imported using 'import type'."
+- Ours: TS1362 "'C' cannot be used as a value because it was exported
+  using 'export type'.": the renderer writes the declaration's type-only
+  export, the same rejection under the other code.
+- Owner: DIA-002 (the pin's diagnostics through the global scope): render
+  the `import type` form for such a name, or record the code's difference.
+  Condition: none.

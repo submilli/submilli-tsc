@@ -91,3 +91,4 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 943_private_static_brand_check_before_its_initializer.ts	SUB-2659	result	true true	(nothing)
 944_brand_check_before_the_field_is_defined.ts	SUB-2618	result	true true	(nothing)
 packages/modules/generic_bound_given_an_array	SUB-2433	throws	TypeError: type mismatch: expected T & { length: number }, got array	(nothing)
+packages/modules/synthesized_alias_export	SUB-2640	codegen	uses private type `Partial`

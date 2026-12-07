@@ -1,0 +1,9 @@
+# A class and an enum exported as a type alone (CD-039, D-751): a class
+# the package keeps to itself exported by `export type`, and a class and an
+# enum exported both as values and, renamed, as types alone; a dependent
+# package types values by the hidden class, the script by each type alone.
+# (A dependent package naming `PointType` would differ from upstream's front
+# end in its reference's display name alone, `Point` ours: D-751.)
+@test/shapes   shapes   -
+@test/uses     uses     @test/shapes
+main           app      @test/shapes,@test/uses   root

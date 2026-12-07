@@ -3651,6 +3651,7 @@ fn wide(parameters: usize) -> contract::PackageDeclaration {
                 dispatch: contract::Dispatch::VTable,
                 doc: None,
             },
+            type_only: false,
         };
     let run = contract::MethodSig {
         abstract_member: false,
@@ -3717,6 +3718,8 @@ fn wide(parameters: usize) -> contract::PackageDeclaration {
         contract::package_declaration::RuntimeFunction {
             params: vec![contract::Type::Number; parameters],
             ret: contract::Type::Number,
+            generic_count: 0,
+            has_rest: false,
         },
     );
     for (name, kind) in [
@@ -4008,6 +4011,7 @@ fn fan_of_interfaces(levels: usize) -> contract::PackageDeclaration {
                     dispatch: contract::Dispatch::VTable,
                     doc: None,
                 },
+                type_only: false,
             },
         );
     }
@@ -4060,7 +4064,9 @@ fn chain_of_classes(classes: usize) -> contract::PackageDeclaration {
                     extends,
                     implements: Vec::new(),
                     doc: None,
+                    static_accessors: Vec::new(),
                 },
+                type_only: false,
             },
         );
     }

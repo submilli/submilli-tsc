@@ -191,6 +191,10 @@ pub(super) struct Externals {
     /// `Cast` of the held inherited value to the field's type, with its
     /// check, in the own property's getter.
     pub(super) narrowed_statics: BTreeSet<ExprId>,
+    /// The setters of the static accessors of the global scope's classes
+    /// a write calls (CD-038, `static_copies`' `called_static_function`): a
+    /// write's value is the call's argument, as a setter's of the tree.
+    pub(super) static_setters: BTreeSet<MangledName>,
     /// The object literals built by name as `{}` of a generic literal
     /// (`literals`' `is_generic_literal`) that the tree types as an object
     /// type: an intersection of a generic mapped type over a type
@@ -2004,7 +2008,8 @@ impl<'t> Validator<'t> {
     /// The argument of the call `call`, where it is the call of a static
     /// accessor's setter of the tree (`classes`' `static_accessor_function`:
     /// a function whose key among its class's static methods ends in
-    /// `#<set>`, of one argument). (A static method the source names so,
+    /// `#<set>`, of one argument), or of one of the global scope's classes
+    /// (`Externals::static_setters`). (A static method the source names so,
     /// `static "x#<set>"(n)`, passes too: the tree tells it from a setter
     /// by nothing, and the lowering writes no held store of one.)
     fn static_setter_call(&self, call: ExprId) -> Result<Option<ExprId>, CompilerFailure> {
@@ -2016,8 +2021,9 @@ impl<'t> Validator<'t> {
         let [value] = args.as_slice() else {
             return Ok(None);
         };
-        let of_tree = self.function_params.contains_key(mangled);
-        Ok((of_tree && mangled.as_str().ends_with(setter.as_str())).then_some(*value))
+        let of_tree = self.function_params.contains_key(mangled)
+            && mangled.as_str().ends_with(setter.as_str());
+        Ok((of_tree || self.externals.static_setters.contains(mangled)).then_some(*value))
     }
 
     /// The instance of the held value `held` that the statement `kind`
@@ -7107,7 +7113,8 @@ impl<'t> Validator<'t> {
     }
 
     /// Whether a call of `params` arguments has a predicate, `predicate`,
-    /// which names one of its parameters and asserts a type whose type
+    /// which names one of its parameters or its receiver and asserts a
+    /// type whose type
     /// parameters are in scope.
     fn predicate(
         &mut self,
@@ -7117,9 +7124,7 @@ impl<'t> Validator<'t> {
         let Some(predicate) = predicate else {
             return Ok(false);
         };
-        let names_parameter =
-            usize::try_from(predicate.parameter_index).is_ok_and(|index| index < params);
-        if !names_parameter {
+        if !names_its_subject(predicate, params) {
             return Err(invalid("a call's type predicate names no parameter"));
         }
         self.type_parameters_in_scope(&predicate.asserted_type)?;
@@ -7363,13 +7368,19 @@ fn omittable_count(params: &[TypedParam]) -> usize {
 /// `return_type`, names one of them, and the function returns what its
 /// kind does: a guard a `boolean`, an assertion nothing.
 fn predicate_fits(predicate: &TypePredicate, params: usize, return_type: &Type) -> bool {
-    let names_parameter =
-        usize::try_from(predicate.parameter_index).is_ok_and(|index| index < params);
     let returns = match predicate.kind {
         PredicateKind::Guard => Type::Boolean,
         PredicateKind::Asserts | PredicateKind::AssertsTruthy => Type::Void,
     };
-    names_parameter && *return_type.peel() == returns
+    names_its_subject(predicate, params) && *return_type.peel() == returns
+}
+
+/// Whether `predicate` of a function of `params` parameters names its
+/// subject: one of the parameters, or the receiver (`this`, CD-037, whose
+/// `parameter_index` the contract ignores).
+fn names_its_subject(predicate: &TypePredicate, params: usize) -> bool {
+    predicate.subject.is_this()
+        || usize::try_from(predicate.parameter_index).is_ok_and(|index| index < params)
 }
 
 /// A call of the function `callee` of the tree has a predicate exactly

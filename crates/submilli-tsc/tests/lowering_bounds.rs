@@ -66,6 +66,7 @@ fn type_symbol(name: &str, kind: TypeKind) -> (String, TypeSymbol) {
             mangled_name: kit_name(name),
             declaration_span: Span::at(FileId(0)),
             kind,
+            type_only: false,
         },
     )
 }
@@ -180,6 +181,7 @@ fn class(
             extends,
             implements: Vec::new(),
             doc: None,
+            static_accessors: Vec::new(),
         },
     )
 }

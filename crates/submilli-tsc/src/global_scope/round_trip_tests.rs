@@ -638,6 +638,7 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
                     kind: submilli_front_end::PredicateKind::Guard,
                     parameter_index: u32::try_from(index).unwrap(),
                     asserted_type: asserted,
+                    subject: submilli_front_end::PredicateSubject::Parameter,
                 }),
             )
         } else if return_node.is_some() {
@@ -925,6 +926,7 @@ fn normalized(ty: &Type) -> Type {
                         .map(|(name, bound)| (name.clone(), normalized(bound)))
                         .collect(),
                 ),
+                defaults: Box::default(),
             },
             params: all(params),
             optional: *optional,
@@ -934,6 +936,7 @@ fn normalized(ty: &Type) -> Type {
                     kind: submilli_front_end::PredicateKind::Guard,
                     parameter_index: predicate.parameter_index,
                     asserted_type: normalized(&predicate.asserted_type),
+                    subject: submilli_front_end::PredicateSubject::Parameter,
                 })
             }),
             has_rest: *has_rest,
@@ -1071,6 +1074,7 @@ impl Normalize for GenericParameters {
         GenericParameters {
             names: self.names.clone(),
             constraints: Box::new(self.constraints.normalize()),
+            defaults: Box::default(),
         }
     }
 }
@@ -1081,6 +1085,7 @@ impl Normalize for TypePredicate {
             kind: submilli_front_end::PredicateKind::Guard,
             parameter_index: self.parameter_index,
             asserted_type: normalized(&self.asserted_type),
+            subject: submilli_front_end::PredicateSubject::Parameter,
         }
     }
 }
@@ -1352,6 +1357,7 @@ fn round_trip_entry(
                 statics,
                 static_visibility,
                 static_fields,
+                static_accessors,
                 extends,
                 ..
             } => {
@@ -1378,6 +1384,8 @@ fn round_trip_entry(
                 let mut lowered_methods = BTreeMap::new();
                 let mut lowered_constructor = None;
                 let mut lowered_accessors: Vec<(String, &str, Type, Visibility)> = Vec::new();
+                let mut lowered_static_accessors: Vec<(String, &str, Type, Visibility)> =
+                    Vec::new();
                 for member in declaration.members(ast).iter() {
                     let name = || text_of_name(ast, member);
                     let visibility = modifier_visibility(ast, member);
@@ -1422,12 +1430,22 @@ fn round_trip_entry(
                         }
                         SyntaxKind::GetAccessor => {
                             let ty = lowerer.type_of_node(member.type_(ast));
-                            lowered_accessors.push((name(), "get", ty, visibility));
+                            let table = if is_static {
+                                &mut lowered_static_accessors
+                            } else {
+                                &mut lowered_accessors
+                            };
+                            table.push((name(), "get", ty, visibility));
                         }
                         SyntaxKind::SetAccessor => {
                             let parameter = member.parameters(ast).iter().next().expect("a value");
                             let ty = lowerer.type_of_node(parameter.type_(ast));
-                            lowered_accessors.push((name(), "set", ty, visibility));
+                            let table = if is_static {
+                                &mut lowered_static_accessors
+                            } else {
+                                &mut lowered_accessors
+                            };
+                            table.push((name(), "set", ty, visibility));
                         }
                         other => problems.push(format!("{label}: unexpected member {other:?}")),
                     }
@@ -1587,6 +1605,33 @@ fn round_trip_entry(
                     "accessors",
                     &summary(&lowered_accessors),
                     &summary(&expected_accessors),
+                );
+                // Each static accessor's half with its own visibility
+                // (CD-038); a private name's is not rendered.
+                let mut expected_static_accessors: Vec<(String, &str, Type, Visibility)> =
+                    static_accessors
+                        .iter()
+                        .filter(|half| !half.accessor.private_name())
+                        .map(|half| {
+                            let (name, kind, ty) = match &half.accessor {
+                                submilli_front_end::AccessorSig::Getter {
+                                    name, ret_ty, ..
+                                } => (name, "get", ret_ty.clone()),
+                                submilli_front_end::AccessorSig::Setter { name, param, .. } => {
+                                    (name, "set", param.ty.clone())
+                                }
+                            };
+                            (name.clone(), kind, ty, half.visibility)
+                        })
+                        .collect();
+                expected_static_accessors.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+                lowered_static_accessors.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+                compare(
+                    problems,
+                    label,
+                    "static accessors",
+                    &summary(&lowered_static_accessors),
+                    &summary(&expected_static_accessors),
                 );
             }
             TypeKind::NumberEnum { variants, .. } => {
@@ -1819,6 +1864,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
             dispatch: Dispatch::VTable,
             doc: None,
         },
+        type_only: false,
     };
     let field =
         |ty: Type, visibility: Visibility, readonly: bool, optional: bool, method: bool| FieldSig {
@@ -1900,7 +1946,9 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                 extends: None,
                 implements: Vec::new(),
                 doc: None,
+                static_accessors: Vec::new(),
             },
+            type_only: false,
         },
     );
 
@@ -1931,6 +1979,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                 ],
                 doc: None,
             },
+            type_only: false,
         },
     );
     kitchen.types.insert(
@@ -1943,6 +1992,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                 variants: vec![("Low".to_string(), 1.0), ("High".to_string(), 2.5)],
                 doc: None,
             },
+            type_only: false,
         },
     );
     let tree_ref = Type::AliasRef {
@@ -1985,6 +2035,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                 },
                 doc: None,
             },
+            type_only: false,
         },
     );
     kitchen.types.insert(
@@ -2001,6 +2052,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                 },
                 doc: None,
             },
+            type_only: false,
         },
     );
     kitchen.types.insert(
@@ -2087,6 +2139,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                                 kind: submilli_front_end::PredicateKind::Guard,
                                 parameter_index: 0,
                                 asserted_type: Type::String,
+                                subject: submilli_front_end::PredicateSubject::Parameter,
                             })),
                             has_rest: true,
                         },
@@ -2325,7 +2378,44 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                 extends: Some(ClassExtends::plain(mangled(BASE, "Base"))),
                 implements: Vec::new(),
                 doc: None,
+                // Static accessors' halves, each of its own visibility
+                // (CD-038; a private name's is `class_forms`').
+                static_accessors: [
+                    ("total", true, Visibility::Public),
+                    ("total", false, Visibility::Public),
+                    ("limit", true, Visibility::Protected),
+                ]
+                .into_iter()
+                .map(|(name, getter, visibility)| {
+                    let accessor = if getter {
+                        AccessorSig::Getter {
+                            abstract_member: false,
+                            private_name: false,
+                            name: name.to_string(),
+                            ret_ty: Type::Number,
+                        }
+                    } else {
+                        AccessorSig::Setter {
+                            abstract_member: false,
+                            private_name: false,
+                            name: name.to_string(),
+                            param: Param::new("value", Type::Number),
+                        }
+                    };
+                    let half = if getter { "<get>" } else { "<set>" };
+                    submilli_front_end::StaticAccessorSig {
+                        accessor,
+                        function: submilli_front_end::mangle::static_member(
+                            &mangled(KITCHEN, "Widget"),
+                            &format!("{name}#{half}"),
+                        ),
+                        visibility,
+                        doc: None,
+                    }
+                })
+                .collect(),
             },
+            type_only: false,
         },
     );
     // A protected constructor, and a protected static method with an
@@ -2383,7 +2473,9 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                 extends: None,
                 implements: Vec::new(),
                 doc: None,
+                static_accessors: Vec::new(),
             },
+            type_only: false,
         },
     );
     kitchen.types.insert(
@@ -2419,7 +2511,9 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                 extends: Some(ClassExtends::plain(mangled(KITCHEN, "Figure"))),
                 implements: Vec::new(),
                 doc: None,
+                static_accessors: Vec::new(),
             },
+            type_only: false,
         },
     );
     kitchen.types.insert(
@@ -2443,7 +2537,9 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                 extends: None,
                 implements: Vec::new(),
                 doc: None,
+                static_accessors: Vec::new(),
             },
+            type_only: false,
         },
     );
     kitchen.values.insert(
@@ -2524,10 +2620,12 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                 generics: GenericParameters {
                     names: vec!["T".to_string()],
                     constraints: bounded(&[("T", Type::NonPrimitive)]),
+                    defaults: Box::default(),
                 },
                 ty: Type::KeyOf(Box::new(var("T"))),
                 doc: None,
             },
+            type_only: false,
         },
     );
     let mut best = method(
@@ -2541,6 +2639,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
         *generics = GenericParameters {
             names: vec!["T".to_string()],
             constraints: bounded(&[("T", Type::Number)]),
+            defaults: Box::default(),
         };
     }
     kitchen.types.insert("Ranked".to_string(), ranked);
@@ -2865,6 +2964,7 @@ fn a_callers_match_array_keeps_its_bases() {
                 dispatch: submilli_front_end::Dispatch::VTable,
                 doc: None,
             },
+            type_only: false,
         },
     );
     let mut packages: Vec<&PackageDeclaration> = runtime.packages();
@@ -2987,6 +3087,7 @@ fn package_alias(name: &str, ty: Type) -> submilli_front_end::TypeSymbol {
             ty,
             doc: None,
         },
+        type_only: false,
     }
 }
 
@@ -3057,6 +3158,7 @@ fn twin_declarations_of_a_deep_key_are_told_apart_by_identity() {
             dispatch: submilli_front_end::Dispatch::VTable,
             doc: None,
         },
+        type_only: false,
     };
     let limited = std::thread::Builder::new()
         .stack_size(256 << 20)
@@ -3085,6 +3187,7 @@ fn bound_chain(levels: usize) -> Type {
             generics: GenericParameters {
                 names: vec!["T".to_string()],
                 constraints: Box::new(BTreeMap::from([("T".to_string(), ty)])),
+                defaults: Box::default(),
             },
             params: Vec::new(),
             optional: 0,
@@ -3160,6 +3263,7 @@ fn a_deep_index_key_of_generic_function_types_is_a_limit_on_the_documented_stack
                         dispatch: submilli_front_end::Dispatch::VTable,
                         doc: None,
                     },
+                    type_only: false,
                 },
             );
             // The renderer on 16 MiB; the declaration's drop, level by
@@ -3197,6 +3301,7 @@ fn forms() -> (PackageDeclaration, PackageDeclaration) {
     let generics = |names: &[&str]| GenericParameters {
         names: names.iter().map(|name| (*name).to_string()).collect(),
         constraints: Box::default(),
+        defaults: Box::default(),
     };
     let property = |ty: Type| PropertySig {
         ty,
@@ -3243,6 +3348,7 @@ fn forms() -> (PackageDeclaration, PackageDeclaration) {
             dispatch: Dispatch::VTable,
             doc: None,
         },
+        type_only: false,
     };
     let reference = |package: &str, name: &str, args: Vec<Type>| {
         Type::interface_ref(
@@ -3293,6 +3399,7 @@ fn forms() -> (PackageDeclaration, PackageDeclaration) {
             parameter_index: 0,
             asserted_type: Type::String,
             kind: PredicateKind::Asserts,
+            subject: submilli_front_end::PredicateSubject::Parameter,
         }),
     );
     let truthy = method(
@@ -3302,6 +3409,7 @@ fn forms() -> (PackageDeclaration, PackageDeclaration) {
             parameter_index: 0,
             asserted_type: Type::Unknown,
             kind: PredicateKind::AssertsTruthy,
+            subject: submilli_front_end::PredicateSubject::Parameter,
         }),
     );
     forms.types.extend([
@@ -3633,6 +3741,7 @@ fn an_alias_body_of_the_new_forms_is_the_same_only_where_it_is() {
             parameter_index: 0,
             asserted_type: Type::String,
             kind,
+            subject: submilli_front_end::PredicateSubject::Parameter,
         })),
         has_rest: false,
     };
@@ -3646,6 +3755,29 @@ fn an_alias_body_of_the_new_forms_is_the_same_only_where_it_is() {
         &guard(PredicateKind::Guard),
         &none
     ));
+    // A predicate's subject (CD-037): a `This` predicate is no
+    // parameter's, and its index, which names nothing, is not compared.
+    let subject = |subject: submilli_front_end::PredicateSubject, index: u32| Type::Function {
+        generics: GenericParameters::default(),
+        params: vec![Type::Unknown],
+        optional: 0,
+        ret: Box::new(Type::Boolean),
+        predicate: Some(Box::new(TypePredicate {
+            parameter_index: index,
+            asserted_type: Type::String,
+            kind: PredicateKind::Guard,
+            subject,
+        })),
+        has_rest: false,
+    };
+    let (this, parameter) = (
+        submilli_front_end::PredicateSubject::This,
+        submilli_front_end::PredicateSubject::Parameter,
+    );
+    assert!(same(&subject(this, 0), &subject(this, 0), &none));
+    assert!(same(&subject(this, 0), &subject(this, 1), &none));
+    assert!(!same(&subject(this, 0), &subject(parameter, 0), &none));
+    assert!(!same(&subject(parameter, 0), &subject(parameter, 1), &none));
     let mapped = Type::Mapped {
         key: "K".to_string(),
         constraint: Box::new(Type::KeyOf(Box::new(Type::TypeVar("T".to_string())))),
@@ -3789,6 +3921,7 @@ fn signature_forms() -> PackageDeclaration {
                 dispatch: Dispatch::VTable,
                 doc: None,
             },
+            type_only: false,
         },
     );
     let generic = |generics: GenericParameters| Type::Function {
@@ -3802,6 +3935,7 @@ fn signature_forms() -> PackageDeclaration {
     let bounded = GenericParameters {
         names: vec!["T".to_string(), "U".to_string()],
         constraints: Box::new(BTreeMap::from([("T".to_string(), Type::String)])),
+        defaults: Box::default(),
     };
     declaration.values.insert(
         "twice".to_string(),
@@ -3833,6 +3967,7 @@ fn signature_forms() -> PackageDeclaration {
                 ])),
                 doc: None,
             },
+            type_only: false,
         },
     );
     declaration
@@ -3911,6 +4046,7 @@ fn a_generic_function_types_alias_body_is_the_same_only_where_it_is() {
                     .map(|bound| BTreeMap::from([("T".to_string(), bound)]))
                     .unwrap_or_default(),
             ),
+            defaults: Box::default(),
         },
         params: vec![var("T")],
         optional: 0,
@@ -3950,6 +4086,32 @@ fn a_generic_function_types_alias_body_is_the_same_only_where_it_is() {
     assert!(same(
         &outer,
         &function(&["T"], Some(Type::Number)),
+        &bound_to
+    ));
+    // The defaults too (CD-036): a default is part of the type.
+    let defaulted = |default: Option<Type>| Type::Function {
+        generics: GenericParameters {
+            names: vec!["T".to_string()],
+            constraints: Box::default(),
+            defaults: Box::new(
+                default
+                    .map(|default| BTreeMap::from([("T".to_string(), default)]))
+                    .unwrap_or_default(),
+            ),
+        },
+        params: Vec::new(),
+        optional: 0,
+        ret: Box::new(var("T")),
+        predicate: None,
+        has_rest: false,
+    };
+    let of_string = defaulted(Some(Type::String));
+    assert!(same(&of_string, &of_string, &none));
+    assert!(!same(&of_string, &defaulted(Some(Type::Number)), &none));
+    assert!(!same(&of_string, &defaulted(None), &none));
+    assert!(same(
+        &defaulted(Some(var("A"))),
+        &defaulted(Some(Type::Number)),
         &bound_to
     ));
 }
@@ -4061,7 +4223,9 @@ fn class_forms() -> PackageDeclaration {
             extends: None,
             implements: Vec::new(),
             doc: None,
+            static_accessors: Vec::new(),
         },
+        type_only: false,
     };
     let class_ref = |name: &str| Type::ClassRef {
         mangled: mangled(name),
@@ -4111,9 +4275,21 @@ fn class_forms() -> PackageDeclaration {
     if let TypeKind::Class {
         static_fields,
         statics,
+        static_accessors,
         ..
     } = &mut shape.kind
     {
+        static_accessors.push(submilli_front_end::StaticAccessorSig {
+            accessor: AccessorSig::Getter {
+                abstract_member: false,
+                private_name: true,
+                name: "#sa".to_string(),
+                ret_ty: Type::Number,
+            },
+            function: submilli_front_end::mangle::static_member(&mangled("Shape"), "#sa#<get>"),
+            visibility: Visibility::Private,
+            doc: None,
+        });
         static_fields.insert("#s".to_string(), private(Type::Number));
         statics.insert(
             "#t".to_string(),
@@ -4270,7 +4446,7 @@ fn the_class_forms_of_the_repin_render_as_typescript_declares_them() {
         .nth(1)
         .and_then(|rest| rest.split("\n}\n").next())
         .unwrap();
-    for name in ["#x", "#p", "#g", "#s", "#t", "#pm", "#pg"] {
+    for name in ["#x", "#p", "#g", "#s", "#t", "#sa", "#pm", "#pg"] {
         assert!(!module.contains(name), "{name} in\n{module}");
     }
     // What a script reads of them, as TypeScript reads such declarations.

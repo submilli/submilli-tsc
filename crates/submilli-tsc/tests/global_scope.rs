@@ -425,6 +425,7 @@ fn interface(package: &str, name: &str, properties: &[(&str, Type)]) -> TypeSymb
             dispatch: Dispatch::VTable,
             doc: None,
         },
+        type_only: false,
     }
 }
 
@@ -596,6 +597,7 @@ fn a_dependency_method_and_its_parameters_check_as_declared() {
                 dispatch: Dispatch::VTable,
                 doc: None,
             },
+            type_only: false,
         },
     );
     declaration.values.insert(
@@ -819,6 +821,7 @@ fn an_enum_member_of_any_name_is_its_member_type() {
                 ],
                 doc: None,
             },
+            type_only: false,
         },
     );
     let member = Type::StringEnum {
@@ -881,7 +884,9 @@ fn a_class_extends_a_class_in_another_packages_namespace() {
             extends,
             implements: Vec::new(),
             doc: None,
+            static_accessors: Vec::new(),
         },
+        type_only: false,
     };
     let hello = MethodSig {
         abstract_member: false,
@@ -1233,6 +1238,7 @@ fn a_type_parameter_does_not_capture_a_module_type() {
                 ty: Type::String,
                 doc: None,
             },
+            type_only: false,
         },
     );
     let found = infer_with(
@@ -1577,6 +1583,7 @@ fn class_symbol(package: &str, name: &str, kind: TypeKind) -> TypeSymbol {
         mangled_name: mangled(package, name),
         declaration_span: Span::at(FileId(0)),
         kind,
+        type_only: false,
     }
 }
 
@@ -1601,6 +1608,7 @@ fn plain_class(
         extends,
         implements: Vec::new(),
         doc: None,
+        static_accessors: Vec::new(),
     }
 }
 
@@ -1911,6 +1919,7 @@ fn parameters_and_members_name_only_themselves() {
             kind: submilli_front_end::PredicateKind::Guard,
             parameter_index: 1,
             asserted_type: Type::String,
+            subject: submilli_front_end::PredicateSubject::Parameter,
         });
     }
     let found = infer_with(
@@ -2117,6 +2126,7 @@ fn imports_of_long_package_names_are_within_the_budget() {
             mangled_name: submilli_front_end::mangle::package_symbol("x", "m"),
             declaration_span: Span::at(FileId(0)),
             kind: plain_class(BTreeMap::new(), BTreeMap::new(), Vec::new(), None),
+            type_only: false,
         },
     );
     let mut children = PackageDeclaration::with_package("@k");
@@ -2209,6 +2219,7 @@ fn a_predicate_names_its_own_parameter_among_equal_names() {
             kind: submilli_front_end::PredicateKind::Guard,
             parameter_index: 1,
             asserted_type: Type::String,
+            subject: submilli_front_end::PredicateSubject::Parameter,
         });
     }
     let found = infer_with(
@@ -2588,6 +2599,7 @@ fn an_index_key_of_an_alias_indexes_by_its_body() {
                 ty: Type::String,
                 doc: None,
             },
+            type_only: false,
         },
     );
     let found = infer_with(
@@ -2791,6 +2803,7 @@ fn alias_symbol(package: &str, name: &str, generics: &[&str], ty: Type) -> TypeS
             ty,
             doc: None,
         },
+        type_only: false,
     }
 }
 
@@ -3376,6 +3389,7 @@ fn a_type_only_packages_classes_and_enums_are_no_values() {
                 variants: vec![("A".to_string(), 1.0)].into_iter().collect(),
                 doc: None,
             },
+            type_only: false,
         },
     );
     let found = infer_with(
@@ -3510,6 +3524,7 @@ fn a_parameter_does_not_capture_typeof_its_modules_enum() {
                 .collect(),
                 doc: None,
             },
+            type_only: false,
         },
     );
     let found = infer_with(
@@ -3772,10 +3787,12 @@ fn a_bound_of_a_callers_declaration_is_its_extends_clause() {
                 generics: GenericParameters {
                     names: vec!["T".to_string()],
                     constraints: Box::new([("T".to_string(), Type::NonPrimitive)].into()),
+                    defaults: Box::default(),
                 },
                 ty: Type::KeyOf(Box::new(t())),
                 doc: None,
             },
+            type_only: false,
         },
     );
     let found = infer_with(

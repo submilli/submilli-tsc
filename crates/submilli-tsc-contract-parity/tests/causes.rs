@@ -404,6 +404,7 @@ fn an_assertion_of_a_package_is_its_declarations_and_one_of_the_script_a_cause()
                     parameter_index: 0,
                     asserted_type: up::Type::String,
                     kind: up::PredicateKind::Asserts,
+                    subject: submilli_front_end::PredicateSubject::Parameter,
                 }),
                 doc: None,
             },
@@ -1013,6 +1014,7 @@ fn another_callee_of_the_global_scope_with_a_second_type_argument_is_no_flat() {
                 dispatch: up::Dispatch::VTable,
                 doc: None,
             },
+            type_only: false,
         },
     );
     let source = "import { second, tool } from \"@acme/kit\";\nconst a = second<number, -1>(1, -1);\nconst b = tool.pair<number, -1>(1, -1);\nconst c = second<number, 0>(1, 0);\nfunction main(): number {\n  return 0;\n}\n";
@@ -1051,6 +1053,7 @@ fn a_function_of_the_script_held_at_a_packages_predicate_is_a_site() {
             parameter_index: 0,
             asserted_type,
             kind,
+            subject: submilli_front_end::PredicateSubject::Parameter,
         }),
         doc: None,
     };
@@ -1088,6 +1091,7 @@ fn a_function_of_the_script_held_at_a_packages_predicate_is_a_site() {
                 dispatch: up::Dispatch::VTable,
                 doc: None,
             },
+            type_only: false,
         },
     );
     let source = "import type { Checks } from \"@acme/checks\";\nfunction describe(c: Checks, v: string | number): string {\n  if (c.isShort(v)) {\n    return \"short:\" + v;\n  }\n  c.must(v);\n  return String(v + 1);\n}\nfunction main(): string {\n  const c: Checks = {\n    isShort: (x: string | number): x is string => typeof x === \"string\" && x.length < 3,\n    must: (x: string | number): asserts x is number => {},\n  };\n  return describe(c, \"ab\") + \",\" + describe(c, 4);\n}\n";

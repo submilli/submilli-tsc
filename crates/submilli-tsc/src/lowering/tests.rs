@@ -2957,6 +2957,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             kind: submilli_front_end::PredicateKind::Guard,
             parameter_index,
             asserted_type,
+            subject: submilli_front_end::PredicateSubject::Parameter,
         }))
     };
     let predicate = || predicate_of(0, Type::String);
@@ -3148,6 +3149,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
         kind,
         parameter_index,
         asserted_type,
+        subject: submilli_front_end::PredicateSubject::Parameter,
     };
     use submilli_front_end::PredicateKind::{Asserts, AssertsTruthy, Guard};
     assert_eq!(
@@ -4537,6 +4539,7 @@ fn kit_interface(
             dispatch,
             doc: None,
         },
+        type_only: false,
     };
     ((text.to_string(), symbol), reference)
 }
@@ -4645,6 +4648,7 @@ fn guarded_chain(links: usize, deep: usize) -> submilli_front_end::PackageDeclar
                 mangled_name: name(text),
                 declaration_span: Span::at(FileId(0)),
                 kind,
+                type_only: false,
             },
         )
     };
@@ -4724,6 +4728,7 @@ fn guarded_chain(links: usize, deep: usize) -> submilli_front_end::PackageDeclar
                 extends: None,
                 implements: Vec::new(),
                 doc: None,
+                static_accessors: Vec::new(),
             },
         )]);
     }
@@ -5278,6 +5283,7 @@ fn a_binder_inside_a_global_bases_method_avoids_its_type_parameters() {
             },
             doc: None,
         },
+        type_only: false,
     };
     // `m<P, P_1>(x: Rec<keyof P, P_1>)`, whose key is written by neither
     // of its names (lowered first: no other binder holds `P_1` yet), and
@@ -5322,6 +5328,7 @@ fn a_binder_inside_a_global_bases_method_avoids_its_type_parameters() {
             dispatch: Dispatch::VTable,
             doc: None,
         },
+        type_only: false,
     };
     package.types.insert("Rec".into(), rec);
     package.types.insert("Base".into(), base);
@@ -5381,6 +5388,7 @@ fn an_infer_name_named_before_an_inherited_method_does_not_capture_its_parameter
             },
             doc: None,
         },
+        type_only: false,
     };
     let n = MethodSig {
         abstract_member: false,
@@ -5417,6 +5425,7 @@ fn an_infer_name_named_before_an_inherited_method_does_not_capture_its_parameter
             dispatch: Dispatch::VTable,
             doc: None,
         },
+        type_only: false,
     };
     package.types.insert("Pair".into(), pair);
     package.types.insert("Base".into(), base);
@@ -8638,6 +8647,7 @@ fn a_closure_is_valid_and_each_defect_found() {
             parameter_index: 0,
             asserted_type: Type::Number,
             kind: submilli_front_end::types::PredicateKind::Guard,
+            subject: submilli_front_end::PredicateSubject::Parameter,
         }))
     };
     for change in [0, 1, 2, 3, 4, 5] {
@@ -16988,6 +16998,7 @@ fn a_getters_read_of_a_generic_type_is_of_its_declared_type_where_that_names_no_
             dispatch: Dispatch::Direct,
             doc: None,
         },
+        type_only: false,
     };
     let generic = Type::union(vec![
         Type::Undefined,

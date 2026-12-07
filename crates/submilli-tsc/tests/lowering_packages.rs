@@ -15,8 +15,9 @@ use std::collections::BTreeMap;
 
 use common::runtime_groups;
 use submilli_front_end::{
-    CheckedPackage, CompileError, FileId, FrontEnd, ModulePath, PackageDeclaration, PackageModule,
-    PackageRequest, PackageSurface, ScriptRequest, Sources, Type, TypeKind, Visibility,
+    AccessorSig, CheckedPackage, CompileError, FileId, FrontEnd, ModulePath, PackageDeclaration,
+    PackageModule, PackageRequest, PackageSurface, PredicateKind, ScriptRequest, Sources, Type,
+    TypeKind, ValueKind, Visibility,
     typed_ast::{TypedExprKind, TypedStmtKind, TypedTypeDecl},
 };
 use submilli_tsc::TscFrontEnd;
@@ -509,33 +510,64 @@ fn a_class_re_exported_through_a_chain_of_modules_is_refused_once() {
         .iter()
         .map(|(a, b)| (a.as_str(), b.as_str()))
         .collect();
+    // (`C`'s static accessor is in the declaration, CD-038.)
     let messages = messages_of("@acme/p", &modules);
-    assert_eq!(messages.len(), 2, "{messages:#?}");
-    assert!(
-        messages
-            .iter()
-            .any(|message| message.contains("the static accessor `C.v`"))
-            && messages
-                .iter()
-                .any(|message| message.contains("the interface `J`")),
-        "{messages:#?}"
-    );
+    assert_eq!(messages.len(), 1, "{messages:#?}");
+    assert!(messages[0].contains("the interface `J`"), "{messages:#?}");
 }
 
 #[test]
-fn an_exported_type_parameters_default_is_a_planned_refusal() {
-    let messages = messages_of(
-        "@acme/p",
-        &[(
-            "lib",
-            "export function id<T = number>(x: T): T { return x; }\nexport interface Box<T = string> { value: T; }\n",
-        )],
+fn an_exported_type_parameters_default_is_in_the_declaration_and_a_consumers() {
+    // CD-036: a function's, an interface's and a later parameter's default
+    // naming an earlier one.
+    let checked = lowered(&[(
+        "lib",
+        "export function id<T = number>(x: T): T { return x; }\nexport interface Box<T = string> { value: T; }\nexport interface Pair<A = number, B = A> { a: A; b: B; }\n",
+    )]);
+    let Some(ValueKind::Function { generics, .. }) = checked
+        .declaration
+        .values
+        .get("id")
+        .map(|value| &value.kind)
+    else {
+        panic!("{:?}", checked.declaration.values);
+    };
+    assert_eq!(generics.defaults.get("T"), Some(&Type::Number));
+    let Some(TypeKind::Interface { generics, .. }) = checked
+        .declaration
+        .types
+        .get("Pair")
+        .map(|symbol| &symbol.kind)
+    else {
+        panic!("{:?}", checked.declaration.types);
+    };
+    assert_eq!(generics.defaults.get("A"), Some(&Type::Number));
+    assert!(
+        matches!(generics.defaults.get("B"), Some(Type::TypeVar(name)) if name == "A"),
+        "{generics:?}"
+    );
+    // A consumer leaves the type arguments out, as TypeScript's.
+    let package = [(
+        "lib",
+        "export function id<T = number>(x: T): T { return x; }\nexport interface Box<T = string> { value: T; }\nexport interface Pair<A = number, B = A> { a: A; b: B; }\n",
+    )];
+    assert_eq!(
+        script_messages(
+            &package,
+            "import { id, Box, Pair } from \"@acme/p\";\nfunction main(): number {\n  const b: Box = { value: \"s\" };\n  const p: Pair = { a: 1, b: 2 };\n  console.log(b.value);\n  return id(1) + p.a + p.b;\n}\n",
+        ),
+        Vec::<String>::new()
+    );
+    // And the defaults' types are checked: TS2322 at each.
+    let messages = script_messages(
+        &package,
+        "import { Box, Pair } from \"@acme/p\";\nfunction main(): number {\n  const b: Box = { value: 1 };\n  const p: Pair<string> = { a: \"x\", b: 2 };\n  return 0;\n}\n",
     );
     assert_eq!(
         messages,
         [
-            not_lowered("the default of the type parameter `T` of `id`, which a package exports"),
-            not_lowered("the default of the type parameter `T` of `Box`, which a package exports"),
+            "Type 'number' is not assignable to type 'string'.",
+            "Type 'number' is not assignable to type 'string'.",
         ]
     );
     // One the package keeps to itself is TypeScript's, lowered.
@@ -619,7 +651,7 @@ fn config_overrides_are_a_planned_refusal_and_none_leave_the_module_as_written()
     assert_eq!(
         checked.diagnostics.first().map(|diagnostic| diagnostic.help.clone()),
         Some(vec![
-            "a package cannot be compiled with overrides of its `config` module until the compiler substitutes them (owner INT-128): compile it with none"
+            "a package cannot be compiled with overrides of its `config` module until the compiler substitutes them (owner INT-134): compile it with none"
                 .to_string()
         ])
     );
@@ -676,7 +708,7 @@ fn a_module_whose_path_holds_the_names_separator_is_a_planned_refusal() {
 #[test]
 fn a_script_s_import_of_a_relative_module_is_still_refused() {
     // A script has no other module (a package test's imports of its
-    // owner's modules are INT-128's).
+    // owner's modules are INT-134's).
     let (_, diagnostics) =
         common::typecheck_to_typed_ast("import { a } from \"./a\";\nconsole.log(a);\n", FileId(0));
     assert!(!diagnostics.is_empty());
@@ -686,12 +718,17 @@ fn a_script_s_import_of_a_relative_module_is_still_refused() {
 /// declaration of the package `@acme/p` of `modules` (which must lower), and
 /// whether the script lowers.
 fn script_messages(modules: &[(&str, &str)], source: &str) -> Vec<String> {
-    let package = lowered(modules).declaration;
+    script_messages_against(&lowered(modules).declaration, source)
+}
+
+/// The messages of the check of the script `source` against the
+/// declaration `package`.
+fn script_messages_against(package: &PackageDeclaration, source: &str) -> Vec<String> {
     let [prelude, host, stdlib] = runtime_groups();
     let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
     let host: Vec<&PackageDeclaration> = host.iter().collect();
     let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
-    let dependencies = [&package];
+    let dependencies = [package];
     let request = ScriptRequest {
         stdlib: &stdlib,
         dependencies: &dependencies,
@@ -1085,19 +1122,39 @@ fn an_exported_interface_over_a_class_s_non_public_member_is_a_planned_refusal()
 }
 
 #[test]
-fn an_exported_predicate_of_this_is_a_planned_refusal() {
-    let messages = messages_of(
-        "@acme/p",
-        &[(
-            "lib",
-            "export class Shape {\n  kind: string = \"\";\n  isRound(): this is Round { return this.kind === \"round\"; }\n}\nexport class Round extends Shape { radius: number = 1; }\n",
-        )],
-    );
+fn an_exported_predicate_of_this_is_in_the_declaration_and_narrows_a_consumers_receiver() {
+    // CD-037: `this is T`, written with the `This` subject.
+    let package = [(
+        "lib",
+        "export class Shape {\n  kind: string = \"\";\n  isRound(): this is Round { return this.kind === \"round\"; }\n}\nexport class Round extends Shape { radius: number = 1; }\nexport interface Checked {\n  ok(): this is Valid;\n}\nexport interface Valid extends Checked { value: number; }\n",
+    )];
+    let checked = lowered(&package);
+    let Some(TypeKind::Class { methods, .. }) = checked
+        .declaration
+        .types
+        .get("Shape")
+        .map(|symbol| &symbol.kind)
+    else {
+        panic!("{:?}", checked.declaration.types);
+    };
+    let predicate = methods["isRound"].predicate.as_ref().unwrap();
+    assert!(predicate.subject.is_this(), "{predicate:?}");
+    assert_eq!(predicate.kind, PredicateKind::Guard);
+    // A consumer's receiver narrows, as TypeScript's.
     assert_eq!(
-        messages,
-        [not_lowered(
-            "the predicate of `this` in `Shape.isRound`, which a package exports"
-        )]
+        script_messages(
+            &package,
+            "import { Shape, Round } from \"@acme/p\";\nfunction main(): number {\n  const s: Shape = new Round();\n  if (s.isRound()) {\n    return s.radius;\n  }\n  return 0;\n}\n",
+        ),
+        Vec::<String>::new()
+    );
+    // And not past the guard: TS2339.
+    assert_eq!(
+        script_messages(
+            &package,
+            "import { Shape, Round } from \"@acme/p\";\nfunction main(): number {\n  const s: Shape = new Round();\n  return s.radius;\n}\n",
+        ),
+        ["Property 'radius' does not exist on type 'Shape'."]
     );
 }
 
@@ -1206,20 +1263,199 @@ fn a_packages_static_method_run_on_a_scripts_subclass_is_a_planned_refusal() {
     }
 }
 
+const STATIC_ACCESSORS: [(&str, &str); 1] = [(
+    "lib",
+    "export class Box {\n  static #n: number = 1;\n  /** The size. */\n  static get size(): number { return Box.#n; }\n  static get count(): number { return Box.#n; }\n  static set count(value: number) { Box.#n = value; }\n  protected static get inner(): number { return 0; }\n  static get #hidden(): number { return 0; }\n  static accessor auto: string = \"a\";\n}\n",
+)];
+
 #[test]
-fn an_exported_classs_static_accessor_is_a_planned_refusal() {
-    let refused = |class: &str| {
-        [not_lowered(&format!(
-            "the static accessor `{class}.size` of a class a package exports"
-        ))]
+fn an_exported_classs_static_accessors_are_in_its_entry_and_its_exports() {
+    // CD-038: each half, its function and visibility, the getter first;
+    // a private name's in the entry alone.
+    let checked = lowered(&STATIC_ACCESSORS);
+    let Some(TypeKind::Class {
+        static_accessors, ..
+    }) = checked
+        .declaration
+        .types
+        .get("Box")
+        .map(|symbol| &symbol.kind)
+    else {
+        panic!("{:?}", checked.declaration.types);
     };
-    let own = "export class Box {\n  static get size(): number { return 1; }\n}\n";
-    assert_eq!(messages_of("@acme/p", &[("lib", own)]), refused("Box"));
-    // Inherited from a class the package keeps to itself, at the export.
+    let halves: Vec<(String, bool, &str, Visibility)> = static_accessors
+        .iter()
+        .map(|half| {
+            (
+                half.accessor.name().to_string(),
+                matches!(half.accessor, AccessorSig::Getter { .. }),
+                half.function.as_str(),
+                half.visibility,
+            )
+        })
+        .collect();
+    let class = &checked.declaration.types["Box"].mangled_name;
+    let function = |key: &str| format!("{}#static#{key}", class.as_str());
+    let expected = [
+        (
+            "#hidden",
+            true,
+            function("#hidden#<get>"),
+            Visibility::Private,
+        ),
+        ("auto", true, function("auto#<get>"), Visibility::Public),
+        ("auto", false, function("auto#<set>"), Visibility::Public),
+        ("count", true, function("count#<get>"), Visibility::Public),
+        ("count", false, function("count#<set>"), Visibility::Public),
+        (
+            "inner",
+            true,
+            function("inner#<get>"),
+            Visibility::Protected,
+        ),
+        ("size", true, function("size#<get>"), Visibility::Public),
+    ];
+    assert_eq!(
+        halves,
+        expected
+            .iter()
+            .map(|(name, getter, function, visibility)| (
+                name.to_string(),
+                *getter,
+                function.as_str(),
+                *visibility
+            ))
+            .collect::<Vec<_>>()
+    );
+    // The getter's doc is its function's.
+    let size = static_accessors
+        .iter()
+        .find(|half| half.accessor.name() == "size")
+        .unwrap();
+    assert_eq!(
+        size.doc.as_ref().map(|doc| doc.summary.as_str()),
+        Some("The size.")
+    );
+    // Each public or protected half's function is exported, as upstream's
+    // `static_export_entries` gives it; a private name's is not.
+    let exported: Vec<&str> = checked
+        .typed_ast
+        .exports
+        .iter()
+        .map(|entry| entry.target.as_str())
+        .filter(|target| target.contains("#<"))
+        .collect();
+    assert_eq!(
+        exported,
+        [
+            function("auto#<get>"),
+            function("auto#<set>"),
+            function("count#<get>"),
+            function("count#<set>"),
+            function("inner#<get>"),
+            function("size#<get>"),
+        ]
+    );
+}
+
+#[test]
+fn a_consumer_reads_and_writes_a_packages_static_accessor_through_its_halves() {
+    // Each read is the getter's call, each write the setter's, a compound
+    // write both.
+    let source = "import { Box } from \"@acme/p\";\nfunction main(): number {\n  Box.count = Box.size;\n  Box.count += 2;\n  Box.count++;\n  Box[\"count\"] = 4;\n  Box.auto = Box.auto + \"b\";\n  return Box.count;\n}\n";
+    assert_eq!(
+        script_messages(&STATIC_ACCESSORS, source),
+        Vec::<String>::new()
+    );
+    // TypeScript's errors: a getter alone written, a protected one read,
+    // a private name not on the surface.
+    let messages = script_messages(
+        &STATIC_ACCESSORS,
+        "import { Box } from \"@acme/p\";\nfunction main(): number {\n  Box.size = 2;\n  return Box.inner;\n}\n",
+    );
+    assert_eq!(
+        messages,
+        [
+            "Cannot assign to 'size' because it is a read-only property.",
+            "Property 'inner' is protected and only accessible within class 'Box' and its subclasses.",
+        ]
+    );
+}
+
+#[test]
+fn a_packages_class_written_in_error_is_searched_by_its_import_not_read_as_a_value() {
+    // The pin's error is at the member's name; the class its import names
+    // is no value the search walks (a package's class is read as no value).
+    let package = [(
+        "lib",
+        "export class R {\n  static f: number = 1;\n  static get g(): number { return 1; }\n}\n",
+    )];
+    for (write, error) in [
+        (
+            "R.nope = 2;",
+            "Property 'nope' does not exist on type 'typeof R'.",
+        ),
+        (
+            "R[\"nope\"] = 2;",
+            "Element implicitly has an 'any' type because expression of type '\"nope\"' can't be used to index type 'typeof R'.",
+        ),
+        (
+            "R.g = 2;",
+            "Cannot assign to 'g' because it is a read-only property.",
+        ),
+        (
+            "R[\"g\"] += 2;",
+            "Cannot assign to 'g' because it is a read-only property.",
+        ),
+        (
+            "(R).nope = 2;",
+            "Property 'nope' does not exist on type 'typeof R'.",
+        ),
+    ] {
+        let source = format!(
+            "import {{ R }} from \"@acme/p\";\nfunction main(): number {{\n  {write}\n  return R.f;\n}}\n"
+        );
+        assert_eq!(script_messages(&package, &source), [error], "{write}");
+    }
+    // A class of another module of the package, by its import, is searched
+    // so too.
+    assert_eq!(
+        messages_of(
+            "@acme/p",
+            &[
+                (
+                    "lib",
+                    "import { C } from \"./m\";\nexport function h(): number {\n  C.nope = 2;\n  return C.f;\n}\n",
+                ),
+                ("m", "export class C {\n  static f: number = 1;\n}\n"),
+            ]
+        ),
+        ["Property 'nope' does not exist on type 'typeof C'."]
+    );
+    // A class read as a value is still that refusal (a local naming it is
+    // no class).
+    assert_eq!(
+        script_messages(
+            &package,
+            "import { R } from \"@acme/p\";\nfunction main(): number {\n  const K = R;\n  K.nope = 2;\n  return R.f;\n}\n"
+        ),
+        [
+            "Property 'nope' does not exist on type 'typeof R'.".to_string(),
+            not_lowered("the reference to `R`")
+        ]
+    );
+}
+
+#[test]
+fn a_static_accessor_a_class_inherits_from_one_its_package_does_not_export_is_a_planned_refusal() {
+    // The hidden class's halves are not exported (INT-135, with I-357's
+    // statics).
     let inherited = "class Hidden {\n  static get size(): number { return 1; }\n}\nexport class Shown extends Hidden {}\n";
     assert_eq!(
         messages_of("@acme/p", &[("lib", inherited)]),
-        refused("Shown")
+        [not_lowered(
+            "the static `Hidden.size` that `Shown`, a class a package exports, inherits from a class it does not export"
+        )]
     );
     // An instance's accessor is the declaration's, and a class the package
     // keeps to itself has its static accessors.
@@ -1352,9 +1588,9 @@ fn a_classs_static_field_has_its_doc() {
 }
 
 #[test]
-fn a_type_export_of_a_class_or_an_enum_is_a_planned_refusal() {
+fn a_type_export_of_a_class_or_an_enum_is_its_type_alone() {
     // TypeScript gives a consumer its type alone (TS1362 at a use of its
-    // value); the declaration has no such form (CD-039).
+    // value): the declaration marks it `type_only` (CD-039).
     for (modules, public) in [
         (vec![("lib", "class C {}\nexport type { C };\n")], "C"),
         (vec![("lib", "enum E { A }\nexport { type E };\n")], "E"),
@@ -1383,27 +1619,20 @@ fn a_type_export_of_a_class_or_an_enum_is_a_planned_refusal() {
             "C",
         ),
     ] {
-        let checked = check_with("@acme/p", &modules, None).unwrap();
-        let messages: Vec<String> = checked
-            .diagnostics
-            .iter()
-            .map(|diagnostic| diagnostic.message.clone())
-            .collect();
-        assert_eq!(
-            messages,
-            [not_lowered(&format!(
-                "the `type` export of the class or enum `{public}` from a package"
-            ))],
+        let checked = lowered(&modules);
+        let symbol = &checked.declaration.types[public];
+        assert!(symbol.type_only, "{modules:?}");
+        // The tree exports the type and none of its value.
+        assert!(
+            checked
+                .typed_ast
+                .exports
+                .iter()
+                .all(|entry| !entry.public_name.as_str().contains("#static#")),
             "{modules:?}"
         );
-        assert!(
-            format!("{:?}", checked.diagnostics[0])
-                .contains("a class or an enum exported as a type alone (CD-039"),
-            "{:?}",
-            checked.diagnostics[0]
-        );
     }
-    // Of an interface or an alias, the type it is: lowered.
+    // Of an interface or an alias, the type it is: no mark.
     let checked = lowered(&[
         ("lib", "export type { I, T } from \"./m\";\n"),
         (
@@ -1411,7 +1640,45 @@ fn a_type_export_of_a_class_or_an_enum_is_a_planned_refusal() {
             "export interface I { p: number; }\nexport type T = string;\n",
         ),
     ]);
-    assert!(checked.declaration.types.contains_key("I"));
+    assert!(!checked.declaration.types["I"].type_only);
+    assert!(!checked.declaration.types["T"].type_only);
+    // A class exported with its value: no mark.
+    let checked = lowered(&[("lib", "export class C { static s: number = 1; }\n")]);
+    assert!(!checked.declaration.types["C"].type_only);
+}
+
+/// A package of a class `C` (with a static) and an enum `E`, each
+/// exported with its value under its name and as a type alone under
+/// another (`T`, `F`), and a function that makes a `C`.
+const TYPE_ONLY: [(&str, &str); 1] = [(
+    "lib",
+    "export class C { x: number = 1; static s: number = 2; }\nexport enum E { A = 1 }\nexport type { C as T, E as F };\nclass Hidden { y: number = 3; }\nexport type { Hidden };\nexport function make(): Hidden { return new Hidden(); }\n",
+)];
+
+#[test]
+fn a_consumer_uses_a_type_only_class_or_enum_as_a_type_alone() {
+    // Its type, its value's statics and a value of it: TypeScript's.
+    assert_eq!(
+        script_messages(
+            &TYPE_ONLY,
+            "import { C, E, make } from \"@acme/p\";\nimport type { T, F, Hidden } from \"@acme/p\";\nfunction main(): number {\n  const t: T = new C();\n  const h: Hidden = make();\n  const f: F = E.A;\n  return t.x + h.y + C.s + f;\n}\n",
+        ),
+        Vec::<String>::new()
+    );
+    // A use of its value: the pin's TS1362, at each.
+    let messages = script_messages(
+        &TYPE_ONLY,
+        "import { Hidden, T, F } from \"@acme/p\";\nfunction main(): number {\n  const h = new Hidden();\n  const t = new T();\n  return h.y + t.x + F.A;\n}\n",
+    );
+    assert_eq!(messages.len(), 3, "{messages:?}");
+    for (message, name) in messages.iter().zip(["Hidden", "T", "F"]) {
+        assert_eq!(
+            *message,
+            format!(
+                "'{name}' cannot be used as a value because it was exported using 'export type'."
+            )
+        );
+    }
 }
 
 #[test]
@@ -1422,16 +1689,17 @@ fn the_lowerings_errors_are_in_the_order_of_the_files() {
         &[
             (
                 "lib",
-                "// A comment that puts the export later in the file.\nimport \"./m\";\nclass C {}\nexport type { C };\n",
+                "// A comment that puts the export later in the file.\nimport \"./m\";\nimport * as z from \"./z\";\nexport { z };\n",
             ),
-            ("m", "class D {}\nexport type { D };\n"),
+            ("m", "import * as y from \"./z\";\nexport { y };\n"),
+            ("z", "export const v: number = 1;\n"),
         ],
     );
     assert_eq!(
         messages,
         [
-            not_lowered("the `type` export of the class or enum `C` from a package"),
-            not_lowered("the `type` export of the class or enum `D` from a package"),
+            not_lowered("the export of `z`, a module's namespace import, from a package"),
+            not_lowered("the export of `y`, a module's namespace import, from a package"),
         ]
     );
 }
@@ -1580,39 +1848,51 @@ fn a_write_of_a_static_through_a_packages_subclass_is_a_planned_refusal() {
 }
 
 #[test]
-fn every_default_and_this_predicate_the_exported_surface_reaches_is_a_planned_refusal() {
+fn every_default_and_this_predicate_the_exported_surface_reaches_lowers() {
     // A method's, a static's, an interface member's and a function value's
     // default, a predicate of `this` a class inherits from a base the
     // package keeps to itself, and a type an export names: each reaches a
     // consumer through the declaration (CD-036, CD-037).
-    let messages = messages_of(
-        "@acme/p",
-        &[(
-            "lib",
-            "export class C {\n  m<T = string>(x?: T): T | undefined { return x; }\n  static s<U = number>(x?: U): U | undefined { return x; }\n}\nexport interface I {\n  f<V = boolean>(x?: V): V | undefined;\n}\nexport const g = <W = string>(x?: W): W | undefined => x;\nclass Node0 {\n  isLeaf(): this is Leaf { return this instanceof Leaf; }\n}\nexport class Leaf extends Node0 {\n  value: number = 1;\n}\ntype Maker = <X = string>() => X | undefined;\nexport function maker(): Maker { return () => undefined; }\n",
-        )],
+    let package = [(
+        "lib",
+        "export class C {\n  m<T = string>(x?: T): T | undefined { return x; }\n  static s<U = number>(x?: U): U | undefined { return x; }\n}\nexport interface I {\n  f<V = boolean>(x?: V): V | undefined;\n}\nexport const g = <W = string>(x?: W): W | undefined => x;\nclass Node0 {\n  isLeaf(): this is Leaf { return this instanceof Leaf; }\n}\nexport class Leaf extends Node0 {\n  value: number = 1;\n}\ntype Maker = <X = string>() => X | undefined;\nexport function maker(): Maker { return () => undefined; }\n",
+    )];
+    lowered(&package);
+    // The defaults a consumer's checker reads: `m()`'s `T` is `string`.
+    assert_eq!(
+        script_messages(
+            &package,
+            "import { C } from \"@acme/p\";\nfunction main(): number {\n  const r: string | undefined = new C().m();\n  const s: number | undefined = C.s();\n  console.log(r);\n  return s ?? 0;\n}\n",
+        ),
+        Vec::<String>::new()
     );
-    let mut expected: Vec<String> = [
-        ("T", "C.m"),
-        ("U", "C.s"),
-        ("V", "I.f"),
-        ("W", "g"),
-        ("X", "Maker"),
-    ]
-    .iter()
-    .map(|(parameter, place)| {
-        not_lowered(&format!(
-            "the default of the type parameter `{parameter}` of `{place}`, which a package exports"
-        ))
-    })
-    .collect();
-    expected.push(not_lowered(
-        "the predicate of `this` in `Node0.isLeaf`, which a package exports",
-    ));
-    let mut sorted = messages;
-    sorted.sort();
-    expected.sort();
-    assert_eq!(sorted, expected);
+    assert_eq!(
+        script_messages(
+            &package,
+            "import { C } from \"@acme/p\";\nfunction main(): number {\n  const r = new C().m();\n  const n: number | undefined = r;\n  return n ?? 0;\n}\n",
+        ),
+        ["Type 'string | undefined' is not assignable to type 'number | undefined'."]
+    );
+    // A function value's, an interface method's (called, and read as a
+    // value) and a function type's default, each the checker's.
+    assert_eq!(
+        script_messages(
+            &package,
+            "import { g, maker } from \"@acme/p\";\nimport type { I } from \"@acme/p\";\nfunction main(i: I): number {\n  const a: string | undefined = g();\n  const b: boolean | undefined = i.f();\n  const f = i.f;\n  const c: boolean | undefined = f();\n  const d: string | undefined = maker()();\n  console.log(a, b, c, d);\n  return 0;\n}\n",
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        script_messages(
+            &package,
+            "import { g, maker } from \"@acme/p\";\nimport type { I } from \"@acme/p\";\nfunction main(i: I): number {\n  const a = g();\n  const f = i.f;\n  const c = f();\n  const d = maker()();\n  const na: number | undefined = a;\n  const nc: number | undefined = c;\n  const nd: number | undefined = d;\n  return (na ?? 0) + (nc ?? 0) + (nd ?? 0);\n}\n",
+        ),
+        [
+            "Type 'string | undefined' is not assignable to type 'number | undefined'.",
+            "Type 'boolean | undefined' is not assignable to type 'number | undefined'.",
+            "Type 'string | undefined' is not assignable to type 'number | undefined'.",
+        ]
+    );
     // A default the surface does not reach is the package's own: in the
     // body of a function of a written return type, of a function no export
     // names.
@@ -1725,7 +2005,7 @@ fn a_guard_by_another_modules_predicate_is_keyed_in_its_file() {
 }
 
 #[test]
-fn a_default_a_module_exports_is_refused_as_the_modules() {
+fn a_default_and_a_static_accessor_a_module_exports_are_in_its_surface() {
     // A module's exports are its surface in the tree's `internal_modules`,
     // which the package's tests read (D-725 (6)).
     let messages = messages_of(
@@ -1741,14 +2021,9 @@ fn a_default_a_module_exports_is_refused_as_the_modules() {
             ),
         ],
     );
-    assert_eq!(
-        messages,
-        [not_lowered(
-            "the default of the type parameter `T` of `f`, which the package's module `a` exports"
-        )]
-    );
-    // So is a static accessor, and an interface over a class's non-public
-    // member.
+    assert_eq!(messages, Vec::<String>::new());
+    // So is a static accessor (CD-038); an interface over a class's
+    // non-public member is refused as the root's is.
     let messages = messages_of(
         "@acme/p",
         &[
@@ -1764,12 +2039,9 @@ fn a_default_a_module_exports_is_refused_as_the_modules() {
     );
     assert_eq!(
         messages,
-        [
-            not_lowered("the static accessor `K.size` of a class the package's module `a` exports"),
-            not_lowered(
-                "the interface `Open`, which the package's module `a` exports, over a class's non-public member `secret`"
-            ),
-        ]
+        [not_lowered(
+            "the interface `Open`, which the package's module `a` exports, over a class's non-public member `secret`"
+        )]
     );
 }
 
@@ -2129,5 +2401,260 @@ fn a_package_of_many_modules_lowers_in_bounded_time() {
         started.elapsed() < std::time::Duration::from_secs(60),
         "{:?}",
         started.elapsed()
+    );
+}
+
+#[test]
+fn the_four_forms_lower_beside_the_checkers_errors() {
+    // INT-026: a package exporting a default, a predicate of `this`, a
+    // static accessor and a type-only class, with an error of the checker,
+    // gives that error alone; so does a consumer's script with an error
+    // that uses each form (D-751).
+    const FORMS: &str = "export function box<T = number>(x: T): T { return x; }\nexport interface Tree { isLeaf(): this is Leaf }\nexport interface Leaf extends Tree { value: number }\nexport class Counter {\n  static #n: number = 1;\n  static get n(): number { return Counter.#n; }\n  static set n(v: number) { Counter.#n = v; }\n}\nclass Hidden { y: number = 3; }\nexport type { Hidden };\nexport function make(): Hidden { return new Hidden(); }\n";
+    let errored = format!("{FORMS}const wrong: number = \"x\";\n");
+    assert_eq!(
+        messages_of("@acme/p", &[("lib", &errored)]),
+        ["Type 'string' is not assignable to type 'number'."]
+    );
+    let source = "import { box, Counter, make } from \"@acme/p\";\nimport type { Tree, Hidden } from \"@acme/p\";\nfunction main(t: Tree): number {\n  const h: Hidden = make();\n  Counter.n = box(2);\n  const wrong: string = 1;\n  return (t.isLeaf() ? t.value : 0) + Counter.n + h.y;\n}\n";
+    assert_eq!(
+        script_messages(&[("lib", FORMS)], source),
+        ["Type 'number' is not assignable to type 'string'."]
+    );
+}
+
+#[test]
+fn a_packages_static_accessor_run_on_a_subclass_is_a_planned_refusal() {
+    // As a package's other statics (INT-135): run on a script's subclass
+    // (its `this` and `super` too), or read through a package's subclass.
+    let messages = script_messages(
+        &STATIC_ACCESSORS,
+        "import { Box } from \"@acme/p\";\nclass Mine extends Box {\n  static f(): number { return this.count + super.count; }\n}\nfunction main(): number {\n  Mine.count = 5;\n  return Mine.count + Mine.f();\n}\n",
+    );
+    assert_eq!(
+        messages,
+        vec![not_lowered("the static `Box.count` of a package's class, run on `Mine`"); 3]
+    );
+    let sub = [(
+        "lib",
+        "export class Box {\n  static #n: number = 1;\n  static get count(): number { return Box.#n; }\n  static set count(v: number) { Box.#n = v; }\n}\nexport class Sub extends Box {}\n",
+    )];
+    assert_eq!(
+        script_messages(
+            &sub,
+            "import { Sub } from \"@acme/p\";\nfunction main(): number {\n  Sub.count = 1;\n  return Sub.count;\n}\n"
+        ),
+        vec![
+            not_lowered("the static `Box.count` through `Sub`, a package's class that inherits it");
+            2
+        ]
+    );
+}
+
+#[test]
+fn a_packages_static_accessor_halves_are_the_getters_first_whatever_the_order() {
+    // A setter declared first, and a setter alone: the entry's halves are
+    // each property's getter then setter; a consumer writes either, and
+    // reading the setter alone is row `setter-only-read`'s refusal.
+    let package = [(
+        "lib",
+        "export class W {\n  static set w(v: number) {}\n  static set s(v: number) {}\n  static get s(): number { return 1; }\n}\n",
+    )];
+    let checked = lowered(&package);
+    let Some(TypeKind::Class {
+        static_accessors, ..
+    }) = checked
+        .declaration
+        .types
+        .get("W")
+        .map(|symbol| &symbol.kind)
+    else {
+        panic!("{:#?}", checked.declaration.types);
+    };
+    let halves: Vec<&str> = static_accessors
+        .iter()
+        .map(|half| half.function.as_str())
+        .collect();
+    assert_eq!(
+        halves,
+        [
+            "@acme/p#W#static#s#<get>",
+            "@acme/p#W#static#s#<set>",
+            "@acme/p#W#static#w#<set>"
+        ]
+    );
+    assert_eq!(
+        script_messages(
+            &package,
+            "import { W } from \"@acme/p\";\nfunction main(): number {\n  W.w = 1;\n  W.s = W.s + 1;\n  return W.s;\n}\n"
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        script_messages(
+            &package,
+            "import { W } from \"@acme/p\";\nfunction main(): number {\n  const n: number | undefined = W.w;\n  return 0;\n}\n"
+        ),
+        [not_lowered("the static accessor `W.w` of no getter, read")]
+    );
+}
+
+#[test]
+fn a_packages_static_getter_whose_name_a_method_takes_is_renamed_apart() {
+    // D-425's key `f#<get>` is the method's: the getter's function is
+    // renamed apart, and a consumer reads it by the declared name
+    // (`static_accessors`' parity case runs both).
+    let package = [(
+        "lib",
+        "export class T {\n  static get f(): number { return 1; }\n  static \"f#<get>\"(): number { return 2; }\n}\n",
+    )];
+    let checked = lowered(&package);
+    let Some(TypeKind::Class {
+        static_accessors, ..
+    }) = checked
+        .declaration
+        .types
+        .get("T")
+        .map(|symbol| &symbol.kind)
+    else {
+        panic!("{:#?}", checked.declaration.types);
+    };
+    let halves: Vec<&str> = static_accessors
+        .iter()
+        .map(|half| half.function.as_str())
+        .collect();
+    assert_eq!(halves, ["@acme/p#T#static#f#<get>#<get>"]);
+    assert_eq!(
+        script_messages(
+            &package,
+            "import { T } from \"@acme/p\";\nfunction main(): number {\n  return T.f + T[\"f#<get>\"]();\n}\n"
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_static_accessor_half_named_outside_its_class_is_none_a_consumer_reads() {
+    // A declaration whose half's function is not under `<class>#static#`
+    // (malformed, INT-133 checks it) gives the property no accessor: its
+    // use is refused, not an internal failure; the class's other
+    // accessors are read as declared.
+    let mut package = lowered(&STATIC_ACCESSORS).declaration;
+    let Some(TypeKind::Class {
+        static_accessors, ..
+    }) = package.types.get_mut("Box").map(|symbol| &mut symbol.kind)
+    else {
+        panic!("{:#?}", package.types);
+    };
+    for half in static_accessors.iter_mut() {
+        if half.accessor.name() == "count" {
+            half.function = submilli_front_end::mangle::static_member(
+                &submilli_front_end::mangle::package_symbol("@acme/p", "Other"),
+                "count#<get>",
+            );
+        }
+    }
+    assert_eq!(
+        script_messages_against(
+            &package,
+            "import { Box } from \"@acme/p\";\nfunction main(): number {\n  Box.count = 1;\n  return Box.count + Box.size;\n}\n"
+        ),
+        vec![not_lowered("the reference to `Box`"); 2]
+    );
+    assert_eq!(
+        script_messages_against(
+            &package,
+            "import { Box } from \"@acme/p\";\nfunction main(): number {\n  return Box.size;\n}\n"
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_private_static_accessors_half_is_not_exported_and_a_string_enum_may_be_type_only() {
+    let checked = lowered(&[(
+        "lib",
+        "export class P {\n  private static get a(): number { return 1; }\n  static get b(): number { return P.a; }\n}\nenum S { A = \"a\" }\nexport type { S };\nexport function s(): S { return S.A; }\n",
+    )]);
+    let exported: Vec<&str> = checked
+        .typed_ast
+        .exports
+        .iter()
+        .map(|entry| entry.target.as_str())
+        .collect();
+    assert_eq!(
+        exported,
+        [
+            "@acme/p#P#static#b#<get>",
+            "@acme/p#P",
+            "@acme/p#s",
+            "mod:@acme/p#lib#S"
+        ]
+    );
+    let type_only: Vec<(&str, bool)> = checked
+        .declaration
+        .types
+        .iter()
+        .map(|(name, symbol)| (name.as_str(), symbol.type_only))
+        .collect();
+    assert_eq!(type_only, [("P", false), ("S", true)]);
+}
+
+#[test]
+fn a_merged_interfaces_defaults_are_each_parts() {
+    // TypeScript merges the parts' type parameters by position, each
+    // default from the part that declares it, in either order; a consumer
+    // omits both arguments.
+    for source in [
+        "export interface A<T = number> { x: T }\nexport interface A<T, U = string> { y: U }\n",
+        "export interface A<T, U = string> { y: U }\nexport interface A<T = number> { x: T }\n",
+    ] {
+        let package = [("lib", source)];
+        let checked = lowered(&package);
+        let Some(TypeKind::Interface { generics, .. }) = checked
+            .declaration
+            .types
+            .get("A")
+            .map(|symbol| &symbol.kind)
+        else {
+            panic!("{:#?}", checked.declaration.types);
+        };
+        assert_eq!(generics.names, ["T", "U"], "{source}");
+        assert_eq!(generics.defaults.get("T"), Some(&Type::Number), "{source}");
+        assert_eq!(generics.defaults.get("U"), Some(&Type::String), "{source}");
+        assert_eq!(
+            script_messages(
+                &package,
+                "import type { A } from \"@acme/p\";\nfunction main(): number {\n  const a: A = { x: 1, y: \"s\" };\n  return a.x;\n}\n"
+            ),
+            Vec::<String>::new(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_consumer_reads_every_predicate_of_this_a_setter_alone_and_a_string_named_type_export() {
+    // The renderer's forms (D-751): `asserts this is T` and `asserts this`
+    // on methods, `this is T` on a function, a static setter alone, and a
+    // class exported as a type alone under a string name.
+    let package = [(
+        "lib",
+        "export interface Tree {\n  check(): asserts this is Leaf;\n  ok(): asserts this;\n}\nexport interface Leaf extends Tree {\n  value: number;\n}\nexport function isStr(x: unknown): this is string {\n  return true;\n}\nexport class W {\n  static set w(v: number) {}\n}\nclass C {\n  c: number = 1;\n}\nexport type { C as \"a-b\" };\nexport function c(): C { return new C(); }\n",
+    )];
+    assert_eq!(
+        script_messages(
+            &package,
+            "import { isStr, W, c } from \"@acme/p\";\nimport type { Tree } from \"@acme/p\";\nfunction main(t: Tree): number {\n  t.ok();\n  t.check();\n  W.w = 1;\n  console.log(isStr(1));\n  return t.value + c().c;\n}\n"
+        ),
+        Vec::<String>::new()
+    );
+    // With no assertion, the receiver is not narrowed.
+    assert_eq!(
+        script_messages(
+            &package,
+            "import type { Tree } from \"@acme/p\";\nfunction main(t: Tree): number {\n  return t.value;\n}\n"
+        ),
+        ["Property 'value' does not exist on type 'Tree'."]
     );
 }

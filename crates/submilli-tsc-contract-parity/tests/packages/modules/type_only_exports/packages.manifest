@@ -1,6 +1,6 @@
 # Type-only exports of a package: an interface and an alias by `export
 # type`, and a class the script imports with `import type`, the script
 # typing values by them through the package's functions. (A class exported
-# as a type alone, `export type { C }`, is a planned refusal: CD-039, D-725.)
+# as a type alone, `export type { C }`, is `type_only_classes`', CD-039.)
 @test/types   lib   -
 main          app   @test/types   root

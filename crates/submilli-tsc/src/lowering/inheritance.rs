@@ -675,7 +675,8 @@ impl<'l> Lowerer<'l, '_> {
                 {
                     return Err(stop);
                 }
-                let mangled = self.static_function(member, super::static_copies::Half::Method);
+                let mangled =
+                    self.called_static_function(member, super::static_copies::Half::Method);
                 self.lower_static_call(node, (member.owner, mangled), sig)
             }
             // A static method a write names, held in a static field (or a
@@ -954,7 +955,7 @@ impl<'l> Lowerer<'l, '_> {
             {
                 return Err(stop);
             }
-            let mangled = self.static_function(member, super::static_copies::Half::Getter);
+            let mangled = self.called_static_function(member, super::static_copies::Half::Getter);
             let kind = TypedExprKind::Call {
                 mangled,
                 args: Vec::new(),

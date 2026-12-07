@@ -590,6 +590,7 @@ fn a_function_type_has_its_optional_and_rest_parameters_and_its_guard() {
                 kind: submilli_front_end::PredicateKind::Guard,
                 parameter_index: 1,
                 asserted_type: Type::String,
+                subject: submilli_front_end::PredicateSubject::Parameter,
             })),
             has_rest: false,
         }
@@ -626,6 +627,7 @@ fn a_function_type_has_its_optional_and_rest_parameters_and_its_guard() {
                 kind,
                 parameter_index,
                 asserted_type,
+                subject: submilli_front_end::PredicateSubject::Parameter,
             }),
             "{annotation}"
         );
@@ -1444,6 +1446,7 @@ fn type_symbol(name: &str, kind: TypeKind) -> (String, TypeSymbol) {
             mangled_name: types_name(name),
             declaration_span: Span::at(FileId(0)),
             kind,
+            type_only: false,
         },
     )
 }

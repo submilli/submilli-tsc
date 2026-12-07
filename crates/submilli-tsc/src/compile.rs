@@ -332,7 +332,7 @@ fn check_package_here(request: &PackageRequest<'_>) -> Result<CheckedPackage, Co
         .iter()
         .map(|(PackageModule { path, file }, tree)| ((*path).clone(), *file, tree))
         .collect();
-    // The install-time overrides of a `config` module wait for INT-128;
+    // The install-time overrides of a `config` module wait for INT-134;
     // the package is checked beside the refusal (INT-026). With none, the
     // module is the package's as written, as upstream's substitution of no
     // override leaves it.
@@ -386,8 +386,8 @@ fn check_package_here(request: &PackageRequest<'_>) -> Result<CheckedPackage, Co
 /// holds the separator of the mangled names (`#`), at the start of its
 /// file `file`: upstream's names of a module's declarations
 /// (`mod:<package>#<module>#<name>`) would let two declarations share a
-/// name (CD-040 proposes a form that cannot, which INT-128 builds once it
-/// is approved).
+/// name (CD-040 proposed a form that cannot; the operator rejected it for
+/// now, D-727, until upstream decides SUB-2639).
 fn module_path_not_lowered(path: &str, file: FileId) -> Diagnostic {
     Diagnostic {
         severity: Severity::Error,
@@ -396,7 +396,7 @@ fn module_path_not_lowered(path: &str, file: FileId) -> Diagnostic {
             "this compiler cannot lower the module `{path}`, whose path holds `#`, to the runtime's typed AST yet"
         ),
         help: vec![
-            "a package's mangled names separate the module's path from its names by `#`, so a declaration of a module whose path holds one could take another's name (CD-040 proposes a form that cannot, owner INT-128): rename the module's file without `#`"
+            "a package's mangled names separate the module's path from its names by `#`, so a declaration of a module whose path holds one could take another's name (CD-040, which proposed a form that cannot, is rejected for now, D-727): rename the module's file without `#`"
                 .to_string(),
         ],
         notes: Vec::new(),
@@ -407,7 +407,7 @@ fn module_path_not_lowered(path: &str, file: FileId) -> Diagnostic {
 /// `package_name`'s `config` module, at the start of the module's file
 /// `file` (the root module's for a package of none, `FileId(0)` for a
 /// package of neither): upstream's front end
-/// substitutes them (`package_config`), which INT-128 ports.
+/// substitutes them (`package_config`), which INT-134 ports.
 fn config_not_lowered(package_name: &str, file: FileId) -> Diagnostic {
     Diagnostic {
         severity: Severity::Error,
@@ -416,7 +416,7 @@ fn config_not_lowered(package_name: &str, file: FileId) -> Diagnostic {
             "this compiler cannot lower the install-time overrides of the `config` module of the package `{package_name}` to the runtime's typed AST yet"
         ),
         help: vec![
-            "a package cannot be compiled with overrides of its `config` module until the compiler substitutes them (owner INT-128): compile it with none"
+            "a package cannot be compiled with overrides of its `config` module until the compiler substitutes them (owner INT-134): compile it with none"
                 .to_string(),
         ],
         notes: Vec::new(),

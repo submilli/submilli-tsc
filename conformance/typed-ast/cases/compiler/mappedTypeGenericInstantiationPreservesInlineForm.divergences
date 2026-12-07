@@ -2,11 +2,11 @@ types: 3 of 5 tsc entries compared, 3 differ
 
 line 3: test1
   tsc:  <T = Record<string, never>>(schema: { [K in keyof Required<T>]: T[K]; }) => void
-  ours: <T_1>(arg0: { [K_1 in keyof T_1]: T_1[K_1] }) => void
+  ours: <T_1 = { [key: string]: never }>(arg0: { [K_1 in keyof T_1]: T_1[K_1] }) => void
 
 line 3: <T = Record<string, never>>(schema: { [K in keyof Required<T>]: T[K]; }) => {}
   tsc:  <T = Record<string, never>>(schema: { [K in keyof Required<T>]: T[K]; }) => void
-  ours: <T_1>(arg0: { [K_1 in keyof T_1]: T_1[K_1] }) => void
+  ours: <T_1 = { [key: string]: never }>(arg0: { [K_1 in keyof T_1]: T_1[K_1] }) => void
 
 line 7: schema
   tsc:  { [K in keyof Required<T>]: T[K]; }

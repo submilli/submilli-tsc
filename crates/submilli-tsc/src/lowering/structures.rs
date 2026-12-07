@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 
 use submilli_front_end::types::{TupleType, Variadic};
 use submilli_front_end::{
-    GenericParameters, IndexSignature, ObjectField, PredicateKind, Type, TypePredicate,
-    split_index_signatures,
+    GenericParameters, IndexSignature, ObjectField, PredicateKind, PredicateSubject, Type,
+    TypePredicate, split_index_signatures,
 };
 
 use super::script::Lowerer;
@@ -28,20 +28,22 @@ use crate::sources::{literal_text, text_of};
 /// The predicate of a signature as the checker reads it.
 #[derive(Clone, Copy)]
 pub(super) enum SignaturePredicate {
-    /// The signature has none the tree writes: none, or a predicate of
-    /// `this` (`this is T`, `asserts this is T`, which TypeScript takes on
-    /// any function or method). The contract's predicate is of a
-    /// parameter, and a predicate only narrows the reads after a call,
-    /// which are the checker's (`narrowing`), not the value: the back end
-    /// ignores it (`typed_ast.rs:107` at the pin). So a function with a
-    /// predicate of `this` is the function of its result, `boolean` or
-    /// `void`, with none (D-357).
+    /// The signature has none.
     Absent,
     /// `x is T`, `asserts x is T` or `asserts x` (which asserts no type:
     /// `asserted` is none), of the parameter at `parameter_index`.
     OfParameter {
         kind: PredicateKind,
         parameter_index: u32,
+        asserted: Option<TypeId>,
+    },
+    /// `this is T`, `asserts this is T` or `asserts this`, of the
+    /// receiver, which TypeScript takes on any function or method: the
+    /// contract's `PredicateSubject::This` (CD-037), which a consumer of a
+    /// package's declaration narrows its receiver by; the back end reads
+    /// no predicate (D-751, revising D-357, where the tree wrote none).
+    OfThis {
+        kind: PredicateKind,
         asserted: Option<TypeId>,
     },
     /// A predicate of a parameter that names none (the pin's error,
@@ -786,24 +788,31 @@ impl Lowerer<'_, '_> {
         RestTuple::Elements(fixed, tail)
     }
 
-    /// The predicate of `signature`, if it has one the tree writes: a
-    /// type guard (`x is T`) or an assertion (`asserts x is T`, `asserts
-    /// x`; CD-012), of the parameter it names (a predicate of `this` is
-    /// none, [`SignaturePredicate::Absent`]).
+    /// The predicate of `signature`, if it has one: a type guard (`x is
+    /// T`, `this is T`) or an assertion (`asserts x is T`, `asserts x`;
+    /// CD-012), of the parameter it names or of the receiver (CD-037).
     pub(super) fn lower_type_predicate(
         &mut self,
         signature: SignatureId,
         depth: u32,
         walk: &mut Walk,
     ) -> Result<Option<TypePredicate>, NotLowered> {
-        let (kind, parameter_index, asserted) = match self.signature_predicate(signature) {
+        let (kind, (subject, parameter_index), asserted) = match self.signature_predicate(signature)
+        {
             SignaturePredicate::Absent => return Ok(None),
             SignaturePredicate::Malformed => return Err(Outside::Unexpressed.into()),
             SignaturePredicate::OfParameter {
                 kind,
                 parameter_index,
                 asserted,
-            } => (kind, parameter_index, asserted),
+            } => (
+                kind,
+                (PredicateSubject::Parameter, parameter_index),
+                asserted,
+            ),
+            SignaturePredicate::OfThis { kind, asserted } => {
+                (kind, (PredicateSubject::This, 0), asserted)
+            }
         };
         let asserted_type = match asserted {
             Some(asserted) => self.lower_type_within(asserted, depth, walk)?,
@@ -814,6 +823,7 @@ impl Lowerer<'_, '_> {
             parameter_index,
             asserted_type,
             kind,
+            subject,
         }))
     }
 
@@ -830,16 +840,26 @@ impl Lowerer<'_, '_> {
             (predicate.kind, predicate.parameter_index, predicate.t)
         };
         let asserted = (!asserted.is_nil()).then_some(asserted);
+        let asserts = match asserted {
+            Some(_) => PredicateKind::Asserts,
+            None => PredicateKind::AssertsTruthy,
+        };
         let kind = if kind == TypePredicateKind::IDENTIFIER {
             PredicateKind::Guard
         } else if kind == TypePredicateKind::ASSERTS_IDENTIFIER {
-            match asserted {
-                Some(_) => PredicateKind::Asserts,
-                None => PredicateKind::AssertsTruthy,
-            }
+            asserts
         } else {
-            // `this is T`, `asserts this is T` or `asserts this`.
-            return SignaturePredicate::Absent;
+            // `this is T`, `asserts this is T` or `asserts this` (a guard
+            // asserts a type).
+            let kind = if kind == TypePredicateKind::THIS {
+                PredicateKind::Guard
+            } else {
+                asserts
+            };
+            return match (kind, asserted) {
+                (PredicateKind::Guard, None) => SignaturePredicate::Malformed,
+                _ => SignaturePredicate::OfThis { kind, asserted },
+            };
         };
         // (A predicate of a parameter names one, and a guard asserts a
         // type.)
@@ -853,12 +873,13 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// The type the predicate of `signature` asserts, where it is a
-    /// predicate of a parameter that asserts one: the type that is outside
-    /// the subset where the rest of a predicate is in it.
+    /// The type the predicate of `signature` asserts, where it asserts
+    /// one: the type that is outside the subset where the rest of a
+    /// predicate is in it.
     pub(super) fn asserted_type(&mut self, signature: SignatureId) -> Option<TypeId> {
         match self.signature_predicate(signature) {
-            SignaturePredicate::OfParameter { asserted, .. } => asserted,
+            SignaturePredicate::OfParameter { asserted, .. }
+            | SignaturePredicate::OfThis { asserted, .. } => asserted,
             SignaturePredicate::Absent | SignaturePredicate::Malformed => None,
         }
     }
