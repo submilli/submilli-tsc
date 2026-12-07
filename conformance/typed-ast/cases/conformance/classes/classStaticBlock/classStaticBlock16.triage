@@ -1,0 +1,1 @@
+line 2, 16 type: artifact the outer binding's state of a class with a static block (`C.#<defined>`, I-425) is a `boolean` the tree writes at the class's name, where tsc types the class

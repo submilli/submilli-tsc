@@ -841,7 +841,10 @@ impl Lowerer<'_, '_> {
             return Ok(Some(format!("the operator `{}`", token_to_string(token))));
         }
         pending.push((node.right(ast), true));
-        pending.push((node.left(ast), true));
+        // (The private name of a brand check, `#x in o`, is no value.)
+        if node.left(ast).kind(ast) != SyntaxKind::PrivateIdentifier {
+            pending.push((node.left(ast), true));
+        }
         Ok(None)
     }
 
@@ -2081,6 +2084,10 @@ impl Lowerer<'_, '_> {
     fn lower_in(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let left = node.left(ast);
+        // A brand check (`#x in o`, `private_names`).
+        if left.kind(ast) == SyntaxKind::PrivateIdentifier {
+            return self.lower_private_in(node);
+        }
         let lhs = self.lower_property_key(left)?;
         // A key the checker typed through its error recovery (a
         // placeholder, INT-026) names no property: its error covers the

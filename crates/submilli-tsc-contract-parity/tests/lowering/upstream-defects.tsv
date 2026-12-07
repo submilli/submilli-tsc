@@ -86,4 +86,8 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 898_instanceof_object_of_a_null_prototype_object.ts	SUB-2652	result	1	1\n2\n
 900_field_over_an_abstract_setter_of_a_host_subclass.ts	SUB-2656	throws	TypeError: cannot assign to a property backed by a getter with no setter	(nothing)
 901_member_named_as_a_host_class_internal_slot.ts	SUB-2657	codegen	the member `[[MapData]]` of the class `Counted` has the name a private name's slot or an internal slot is stored under
+939_private_names_before_their_class_installs_them.ts	SUB-2618	result	1	1\n2\n3\n4\n5\n6\n
+940_private_static_read_before_its_initializer.ts	SUB-2659	result	other other	(nothing)
+943_private_static_brand_check_before_its_initializer.ts	SUB-2659	result	true true	(nothing)
+944_brand_check_before_the_field_is_defined.ts	SUB-2618	result	true true	(nothing)
 packages/modules/generic_bound_given_an_array	SUB-2433	throws	TypeError: type mismatch: expected T & { length: number }, got array	(nothing)

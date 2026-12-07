@@ -1937,9 +1937,9 @@ fn a_member_read_or_called_through_an_index_signature_has_the_index_signatures_t
     // A `new` of a class whose declaration is refused is that error's.
     assert_eq!(
         messages(
-            "class C extends Error { #v: number = 1; }\nfunction f(): number { const c = new C(); return 0; }\nfunction main(): number { return 0; }"
+            "class C extends Error { [k: string]: unknown; }\nfunction f(): number { const c = new C(); return 0; }\nfunction main(): number { return 0; }"
         ),
-        [not_lowered("the private name `#v` of the class `C`")]
+        [not_lowered("an index signature of the class `C`")]
     );
 }
 

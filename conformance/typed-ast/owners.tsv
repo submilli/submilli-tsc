@@ -61,7 +61,6 @@ an interface merged with the class `…`	PRF-008	row `interface-merging`
 an update through `…`	INT-098	an update through a form the lowering does not express
 the `…` object	PRF-001	row `arguments`
 the `…` of `…`	PRF-001	row `delete`
-the auto-accessor `…` of the class `…`	PRF-008	row `class-forms`
 the base `…` of the class `…`, which names no class	PRF-008	row `class-forms`: a base that is no class declaration
 the base `…` of the class `…`, which the global scope declares as no class	PRF-008	row `class-forms`
 the class `…` declared below the top level	PRF-001	Cargo feature `nested-classes` (O-68)
@@ -91,10 +90,11 @@ the overloads of `…` of the interface `…`	PRF-001	Cargo feature `overloads`
 the overloads of `…` that the interface `…` inherits	PRF-001	Cargo feature `overloads`
 the overloads of the call signature of the interface `…`	PRF-001	Cargo feature `overloads`
 the overloads of the constructor of the class `…`	PRF-001	Cargo feature `overloads`
-the private name `…` of the class `…`	INT-130	private names (CD-028)
+the private name `…` beside a member named by its text, of the class `…`	EXT-001	contract shape: a class keys its members by name (CD-028, D-744)
 the read of `…` in a pattern, of a value of the type `…`	INT-098	a pattern's read of a value the lowering does not express
 the reference to `…`	INT-098	a read of a name the lowering refuses with its declaration
 the spread of a value of type `…`	PRF-009	rows of spreads (`spread-built-in`, `generic-spread`)
+the static auto-accessor `…` of the class `…` of no initializer	PRF-008	row `static-field-init`
 the static field `…` of the class `…` of no initializer	PRF-008	row `static-field-init`
 the static member `…` that no class declares, written as `…`	INT-098	a static member no class declares
 the static member that no class declares, written as `…`	INT-098	a static member no class declares

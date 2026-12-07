@@ -1908,6 +1908,7 @@ fn shadows_of(
                     getter: Some(ty.clone()),
                     setter: Some(ty),
                     keys,
+                    private_name: static_fields.get(&name).is_some_and(|sig| sig.private_name),
                 },
                 value: submilli_front_end::mangle::static_member(&entry.mangled_name, &value),
                 present: submilli_front_end::mangle::static_member(&entry.mangled_name, &present),

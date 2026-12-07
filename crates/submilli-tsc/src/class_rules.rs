@@ -1795,6 +1795,18 @@ fn class_declares(checker: &Checker<'_>, ast: &Ast, symbol: SymbolId, kind: Synt
     })
 }
 
+/// Whether a class declares the member `symbol` as an auto-accessor
+/// (`accessor x`): a getter and a setter over a storage of its own.
+fn class_declares_auto_accessor(checker: &Checker<'_>, ast: &Ast, symbol: SymbolId) -> bool {
+    class_declares(checker, ast, symbol, SyntaxKind::PropertyDeclaration)
+        && checker.sym(symbol).declarations.iter().any(|declaration| {
+            declaration.kind(ast) == SyntaxKind::PropertyDeclaration
+                && declaration
+                    .modifier_flags(ast)
+                    .intersects(ModifierFlags::ACCESSOR)
+        })
+}
+
 /// O-156, O-159, O-166: what the setter `setter`, not abstract, which its
 /// class declares with no getter of its name, hides of the member of that
 /// name the class inherits ([`hidden_by_setter`]), with the type it was
@@ -1894,7 +1906,10 @@ fn hidden_by_setter(
                     .intersects(ModifierFlags::ABSTRACT)
             });
         let parent = data.parent;
-        if class_declares(checker, ast, inherited, SyntaxKind::GetAccessor) {
+        // (An auto-accessor, `accessor x`, has a getter too.)
+        if class_declares(checker, ast, inherited, SyntaxKind::GetAccessor)
+            || class_declares_auto_accessor(checker, ast, inherited)
+        {
             let hidden = if is_abstract {
                 Hidden::AbstractGetter
             } else {

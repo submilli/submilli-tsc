@@ -90,6 +90,17 @@ pub(super) enum Tag {
 }
 
 impl Tag {
+    /// The name of the tag's type (`typeof`'s), as a message names it.
+    pub(super) fn type_name(self) -> &'static str {
+        match self {
+            Tag::String => "string",
+            Tag::Number => "number",
+            Tag::Boolean => "boolean",
+            Tag::BigInt => "bigint",
+            Tag::Object => "object",
+        }
+    }
+
     fn typeof_kind(self) -> TypeofTagKind {
         match self {
             Tag::String => TypeofTagKind::String,
@@ -3675,7 +3686,12 @@ impl<'l> Lowerer<'l, '_> {
 
     /// `typeof <temporary> === "<tag>"` at the current level, the read of
     /// the temporary one below it.
-    fn typeof_test(&mut self, node: Node, receiver: &Temporary, tag: Tag) -> Step<ExprId> {
+    pub(super) fn typeof_test(
+        &mut self,
+        node: Node,
+        receiver: &Temporary,
+        tag: Tag,
+    ) -> Step<ExprId> {
         let span = self.span(node)?;
         self.enter(node)?;
         let value = self.read_temporary(span, receiver);
@@ -4171,17 +4187,30 @@ impl<'l> Lowerer<'l, '_> {
     /// check, an upcast (`classes`' `view_class_receiver`).
     pub(super) fn view_as_class(&mut self, receiver: Node, class: TypeId) {
         let receiver = super::expressions::skip_parentheses(self.ast, receiver);
-        self.dispatch_state.class = Some((receiver, class));
+        self.dispatch_state.class = Some((receiver, class, false));
     }
 
-    /// The class to view the receiver `receiver` as
-    /// ([`Self::view_as_class`]), taken.
-    pub(super) fn take_class_view(&mut self, receiver: Node) -> Option<TypeId> {
+    /// Has the next lowering of the receiver `receiver` view it as the
+    /// instance of the class `class` through a checked `Cast`: a value the
+    /// contract writes as no class's instance (an intersection with one,
+    /// written as one object type), whose private name is read on it
+    /// (`private_names`).
+    pub(super) fn view_as_checked_class(&mut self, receiver: Node, class: TypeId) {
+        let receiver = super::expressions::skip_parentheses(self.ast, receiver);
+        self.dispatch_state.class = Some((receiver, class, true));
+    }
+
+    /// The class to view the receiver `receiver` as, and whether the view
+    /// is checked ([`Self::view_as_class`],
+    /// [`Self::view_as_checked_class`]), taken. (The check is the view's
+    /// own, so that a view taken inside the receiver's lowering, of a
+    /// nested access, cannot change it.)
+    pub(super) fn take_class_view(&mut self, receiver: Node) -> Option<(TypeId, bool)> {
         let receiver = super::expressions::skip_parentheses(self.ast, receiver);
         match self.dispatch_state.class {
-            Some((viewed, class)) if viewed == receiver => {
+            Some((viewed, class, checked)) if viewed == receiver => {
                 self.dispatch_state.class = None;
-                Some(class)
+                Some((class, checked))
             }
             _ => None,
         }
@@ -4459,8 +4488,9 @@ pub(super) struct DispatchState {
     /// (`view_as_part`).
     part: Option<(Node, TypeId)>,
     /// The receiver to view as a class every value of it is an instance
-    /// of, and the class's instance type (`view_as_class`, `classes`).
-    class: Option<(Node, TypeId)>,
+    /// of, the class's instance type, and whether the view is checked
+    /// (`view_as_class`, `view_as_checked_class`).
+    class: Option<(Node, TypeId, bool)>,
     /// The narrowed `this` a dispatch of a member its class does not
     /// declare holds (`narrowed_this`), which `receivers`' `lower_this`
     /// lowers as its class's instance.

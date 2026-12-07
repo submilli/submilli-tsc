@@ -1023,7 +1023,7 @@ fn a_type_declared_in_a_closure_is_lifted_and_one_in_a_refused_function_is_refus
         "{names:?}"
     );
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(
-        "class C {\n  #p = 1;\n  m(): number {\n    type N = number;\n    const n: N = 1;\n    return n;\n  }\n}\nfunction f(): number {\n  return 1;\n}\n",
+        "class C {\n  [k: string]: unknown;\n  m(): number {\n    type N = number;\n    const n: N = 1;\n    return n;\n  }\n}\nfunction f(): number {\n  return 1;\n}\n",
         FILE,
     );
     assert!(!diagnostics.is_empty());
@@ -2537,11 +2537,11 @@ fn the_types_a_closure_declares_are_found_where_the_lowering_walks() {
         names[0].contains('A') && names[1].contains('B') && names[2].contains('C'),
         "{names:?}"
     );
-    // Not in a class that is refused (a `#private` name, INT-130), refused
-    // with what it declares: the top level's types of the same names are
-    // the tree's.
+    // Not in a class that is refused (an index signature), refused with
+    // what it declares: the top level's types of the same names are the
+    // tree's.
     let (typed_ast, _) = typecheck_to_typed_ast(
-        "class C { #p = 1; static { type T = number; } f = () => { type U = number; return 1; }; }\ntype T = string; type U = string;\nfunction main(): number { return 0; }",
+        "class C { [k: string]: unknown; static { type T = number; } f = () => { type U = number; return 1; }; }\ntype T = string; type U = string;\nfunction main(): number { return 0; }",
         FILE,
     );
     let names: Vec<&str> = typed_ast.types.iter().map(declaration_name).collect();

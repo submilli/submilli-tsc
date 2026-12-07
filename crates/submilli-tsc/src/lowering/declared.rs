@@ -1208,7 +1208,7 @@ impl<'l> Lowerer<'l, '_> {
         symbol: SymbolId,
     ) -> Option<super::classes::ClassMember<'l>> {
         let ast = self.ast;
-        let name = text_of(self.ast.names.text(&self.checker.sym(symbol).name));
+        let name = self.member_symbol_name(symbol);
         let Some((declaration, holder)) = self.class_member_declaration(symbol) else {
             let (declaration, owner) = self.rendered_class_interface_member(symbol)?;
             return super::classes::ClassMember::of(owner, &name, declaration.kind(ast), false);
@@ -1219,13 +1219,13 @@ impl<'l> Lowerer<'l, '_> {
         let owner = if self.library_file(holder).is_none() {
             let script_type = self.library.script?.of_declaration(holder)?;
             let owner = script_type.built()?;
-            // A static accessor's property, which the class's entry has no
-            // place for (`classes`).
+            // A static accessor's property (an auto-accessor's too), which
+            // the class's entry has no place for (`classes`).
             if is_static
-                && matches!(
+                && (matches!(
                     declaration.kind(ast),
                     SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
-                )
+                ) || super::auto_accessors::is_auto_accessor(ast, declaration))
             {
                 let (name, accessor) = script_type.static_accessor(&name)?;
                 return Some(super::classes::ClassMember::new(

@@ -1,0 +1,1 @@
+line 8 type: artifact a static accessor's write is its setter's call at the target's span (`void`), where tsc types the target by the property

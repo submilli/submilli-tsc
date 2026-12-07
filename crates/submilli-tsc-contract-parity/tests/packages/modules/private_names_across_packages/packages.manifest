@@ -1,0 +1,7 @@
+# A package's classes of private names and auto-accessors (INT-130,
+# CD-028): its private members are in its declaration, flagged, and no
+# part of its surface; the script's subclass declares its own `#count`,
+# another member than the package class's, and an auto-accessor over the
+# package's; a package's private static read through its own method.
+@test/counters   counters   -
+main             app        @test/counters   root

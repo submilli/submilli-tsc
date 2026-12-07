@@ -1330,7 +1330,9 @@ impl SlotKind {
     }
 
     /// The kind of the instance member `name` that the class `entry`
-    /// declares, if it declares one.
+    /// declares, if it declares one. A private name (`#x`) is the class's
+    /// own member, which no member of a subclass named by its text (`"#x"`)
+    /// redeclares (`private_names`).
     fn of(entry: &TypeSymbol, name: &str) -> Option<Self> {
         let TypeKind::Class {
             fields,
@@ -1341,19 +1343,32 @@ impl SlotKind {
         else {
             return None;
         };
-        if methods.contains_key(name) {
+        if methods.get(name).is_some_and(|method| !method.private_name) {
             Some(SlotKind::Method)
-        } else if accessors.iter().any(|accessor| accessor.name() == name) {
+        } else if accessors.iter().any(|accessor| {
+            accessor.name() == name
+                && !matches!(
+                    accessor,
+                    submilli_front_end::AccessorSig::Getter {
+                        private_name: true,
+                        ..
+                    } | submilli_front_end::AccessorSig::Setter {
+                        private_name: true,
+                        ..
+                    }
+                )
+        }) {
             Some(SlotKind::Accessor)
         } else if fields.get(name).is_some_and(|field| {
             // An internal slot of a class Submilli declares (`[[MapData]]`)
             // is no member TypeScript sees: a subclass's member of the
             // name redeclares nothing.
-            !submilli_front_end::package_declaration::is_internal_slot(
-                entry.mangled_name.as_str(),
-                name,
-                field,
-            )
+            !field.private_name
+                && !submilli_front_end::package_declaration::is_internal_slot(
+                    entry.mangled_name.as_str(),
+                    name,
+                    field,
+                )
         }) {
             Some(SlotKind::Field)
         } else {
@@ -1450,6 +1465,15 @@ impl<'l> Lowerer<'l, '_> {
             let flags = member.modifier_flags(ast);
             let (kind, at, name) = match member.kind(ast) {
                 _ if flags.intersects(ModifierFlags::STATIC) => continue,
+                // A private name is its class's own member, over nothing
+                // (`private_names`).
+                _ if super::classes::is_private_name_member(ast, member) => continue,
+                // An auto-accessor is an accessor (`auto_accessors`).
+                SyntaxKind::PropertyDeclaration
+                    if super::auto_accessors::is_auto_accessor(ast, member) =>
+                {
+                    (SlotKind::Accessor, member, None)
+                }
                 SyntaxKind::PropertyDeclaration => (SlotKind::Field, member, None),
                 SyntaxKind::GetAccessor | SyntaxKind::SetAccessor => {
                     (SlotKind::Accessor, member, None)

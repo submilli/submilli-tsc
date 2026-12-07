@@ -4631,6 +4631,82 @@ fn int071s_forms_are_within_the_contracts_height_and_run_at_it() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// INT-130's forms at `k` additions: a private field read, a private
+/// method called, a private field read through a union of subclasses
+/// (viewed as the declaring class), the brand check of an instance's
+/// private name (`InstanceOf`) and of a private static (`o === C`), and an
+/// auto-accessor read through its getter.
+fn int130_shape(form: &str, k: usize) -> String {
+    let nested = |inner: &str| format!("{}{inner}{}", "0 + (".repeat(k), ")".repeat(k));
+    let run = "new C().run(new D(), new C(), [1])";
+    let (inner, probe, call) = match form {
+        "read" => (nested("this.#x"), "7".to_string(), run),
+        "call" => (nested("this.#m()"), "7".to_string(), run),
+        "union" => (nested("o.#x"), "7".to_string(), run),
+        "brand" => (nested("(#x in o ? 7 : 0)"), "7".to_string(), run),
+        "static-brand" => (nested("(#s in o ? 0 : 7)"), "7".to_string(), run),
+        // A brand check guarded for the four primitive tags `{}` may
+        // hold, and for the one of `{ length: number }` (D-748 (c)).
+        "guarded-four" => (nested("(#x in p ? 7 : 0)"), "7".to_string(), run),
+        "guarded-one" => (nested("(#x in l ? 0 : 7)"), "7".to_string(), run),
+        // A private name read on an intersection: a checked view.
+        "checked-view" => ("7".to_string(), nested("q.#x"), "C.probe(new D())"),
+        // A private static through a subclass's `this`, which throws. (The
+        // two forms of `probe` are each two levels under a `try`.)
+        "thrown-static" => ("7".to_string(), nested("this.#t()"), "D.probe(new D())"),
+        _ => (nested("this.a"), "7".to_string(), run),
+    };
+    format!(
+        "// result: 7\nclass C {{\n  #x = 7;\n  static #s = 0;\n  accessor a = 7;\n  static #t(): number {{\n    return 0;\n  }}\n  #m(): number {{\n    return 7;\n  }}\n  run(o: C | D, p: {{}}, l: {{ length: number }}): number {{\n    return {inner};\n  }}\n  static probe(q: C & {{ k: number }}): number {{\n    try {{\n      return {probe};\n    }} catch (e) {{\n      return 7;\n    }}\n  }}\n}}\nclass D extends C {{\n  d = 1;\n  k = 1;\n}}\nfunction main(): number {{\n  return {call};\n}}\n"
+    )
+}
+
+/// INT-130's forms: the shape of [`int130_shape`] and the most additions
+/// our lowering takes (the contract's measure holds there), each run there.
+const INT130_HEIGHTS: [(&str, usize); 10] = [
+    ("read", 1020),
+    ("call", 1020),
+    ("union", 1019),
+    ("brand", 1019),
+    ("static-brand", 1019),
+    ("guarded-four", 1010),
+    ("guarded-one", 1013),
+    ("checked-view", 1017),
+    ("thrown-static", 1014),
+    ("auto", 1020),
+];
+
+#[test]
+fn int130s_forms_are_within_the_contracts_height_and_run_at_it() {
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let mut failures = Vec::new();
+        for (form, ours) in INT130_HEIGHTS {
+            if !is_only(&refused(&int130_shape(form, ours)), "Ok([])") {
+                failures.push(format!("{form}: ours refuses {ours}"));
+            }
+            if let Some(measured) = contract_measure(&int130_shape(form, ours)) {
+                failures.push(format!(
+                    "{form}: the contract's measure at {ours}: {measured}"
+                ));
+            }
+            if !is_only(&refused(&int130_shape(form, ours + 1)), TYPED_HEIGHT) {
+                failures.push(format!("{form}: ours takes {}", ours + 1));
+            }
+            match run_ours(&int130_shape(form, ours), "limit.ts", &runtime, &stdlib) {
+                Ok(run @ Run::Ran(_)) if run.value() == Some("7") => {}
+                other => failures.push(format!(
+                    "{form} at {ours}: {}",
+                    format!("{other:?}").chars().take(600).collect::<String>()
+                )),
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 /// A package of a root module and a module `z` it does not import (or does,
 /// `evaluated`), whose last statement adds `k` reads of `x`.
 fn package_chain(k: usize, evaluated: bool) -> Vec<(contract::ModulePath, String)> {

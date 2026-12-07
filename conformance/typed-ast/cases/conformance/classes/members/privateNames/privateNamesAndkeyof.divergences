@@ -1,0 +1,33 @@
+types: 8 of 35 tsc entries compared, 8 differ
+
+line 11: k
+  tsc:  keyof A
+  ours: "bar" | "baz"
+
+line 12: k
+  tsc:  keyof A
+  ours: "bar" | "baz"
+
+line 14: k
+  tsc:  keyof A
+  ours: "bar" | "baz"
+
+line 15: k
+  tsc:  keyof A
+  ours: "bar" | "baz"
+
+line 16: k
+  tsc:  keyof A
+  ours: "bar" | "baz"
+
+line 18: k
+  tsc:  keyof A
+  ours: "bar" | "baz"
+
+line 19: k
+  tsc:  keyof A
+  ours: "bar" | "baz"
+
+line 20: k
+  tsc:  keyof A
+  ours: "bar" | "baz"

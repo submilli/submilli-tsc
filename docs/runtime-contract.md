@@ -3689,8 +3689,11 @@ engine's commits read for what they change of the contract's meaning.
   `MethodSig` and `AccessorSig`, with `TypedClassDecl`'s documentation of
   what a private name means; `PackageDeclaration` keys a private member
   with its `#` and `has_private_names()`; a package declaration renders
-  `#private;` for them. This compiler writes `None` and `false` (it
-  refuses a private name at its declaration, INT-130's, D-729).
+  `#private;` for them. This compiler writes them since INT-130 (D-744
+  to D-747): each private member flagged, each access naming its
+  declaring class, a receiver of another type viewed as that class, the
+  brand check as `InstanceOf` (or `o === C` through `ClassValue` of a
+  private static), and an auto-accessor's storage as a private field.
 - Abstract members (73b0d4d5, SUB-2507, CD-030): `abstract_member: bool`
   on `TypedClassMethod`, `TypedClassAccessor`'s halves, `MethodSig` and
   `AccessorSig` (serde default: an older declaration reads as concrete);

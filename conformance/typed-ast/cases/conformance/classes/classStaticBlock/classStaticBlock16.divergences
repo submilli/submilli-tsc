@@ -1,0 +1,9 @@
+types: 13 of 39 tsc entries compared, 2 differ
+
+line 2: C
+  tsc:  C
+  ours: boolean
+
+line 16: D
+  tsc:  D
+  ours: boolean

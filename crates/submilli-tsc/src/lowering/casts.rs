@@ -226,14 +226,32 @@ impl Lowerer<'_, '_> {
             let TypeKind::Class {
                 generics,
                 fields,
+                accessors,
                 extends,
                 ..
             } = &entry.kind
             else {
                 break;
             };
+            // The fields the back end's test reads (`runtime_tests`'
+            // `runtime_class_fields`, upstream's `record_runtime_class_fields`):
+            // no accessor's property, private name or internal slot, which
+            // no read by name finds (an auto-accessor's storage is a private
+            // name, INT-130).
+            let accessor_names: BTreeSet<&str> =
+                accessors.iter().map(|accessor| accessor.name()).collect();
             let mut named = BTreeSet::new();
-            for field in fields.values() {
+            for (field_name, field) in fields {
+                if field.private_name
+                    || accessor_names.contains(field_name.as_str())
+                    || submilli_front_end::package_declaration::is_internal_slot(
+                        name.as_str(),
+                        field_name,
+                        field,
+                    )
+                {
+                    continue;
+                }
                 named_type_parameters(&field.ty, &mut named);
             }
             class = extends.as_ref().map(|base| base.parent.clone());

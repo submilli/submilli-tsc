@@ -906,6 +906,55 @@ fn a_packages_abstract_member_is_no_member_through_super_and_a_field_implements_
 }
 
 #[test]
+fn a_packages_private_names_are_flagged_in_its_declaration_and_no_part_of_its_surface() {
+    // CD-028 (INT-130): an exported class's private members (an
+    // auto-accessor's storage among them) are in its declaration, each
+    // flagged, for a consumer to lay out a subclass; the class's rendered
+    // surface has none of them, so a consumer's read of one is the
+    // checker's error alone, and a consumer's subclass declares a private
+    // name of the same text as its own.
+    const COUNTER: [(&str, &str); 1] = [(
+        "lib",
+        "export class Counter {\n  #count = 0;\n  static #made = 0;\n  accessor step = 1;\n  #bump(): void { this.#count += this.step; }\n  get #twice(): number { return this.#count * 2; }\n  tick(): number { this.#bump(); Counter.#made++; return this.#twice; }\n}\n",
+    )];
+    let declaration = lowered(&COUNTER).declaration;
+    let TypeKind::Class {
+        fields,
+        methods,
+        accessors,
+        static_fields,
+        ..
+    } = &declaration.types["Counter"].kind
+    else {
+        panic!("no class");
+    };
+    for private in ["#count", "#step_accessor_storage"] {
+        assert!(fields[private].private_name, "{private}");
+        assert_eq!(fields[private].visibility, Visibility::Private);
+    }
+    assert!(!fields["step"].private_name);
+    assert!(methods["#bump"].private_name);
+    assert!(accessors.iter().any(|accessor| matches!(
+        accessor,
+        submilli_front_end::AccessorSig::Getter { name, private_name: true, .. } if name == "#twice"
+    )));
+    assert!(static_fields["#made"].private_name);
+    let used = "import { Counter } from \"@acme/p\";\nfunction main(): number {\n  const c = new Counter();\n  c.step = 2;\n  return c.tick() + c.step;\n}\n";
+    assert_eq!(script_messages(&COUNTER, used), Vec::<String>::new());
+    let subclass = "import { Counter } from \"@acme/p\";\nclass Sub extends Counter {\n  #count = 10;\n  more(): number { return this.#count + this.tick(); }\n}\nfunction main(): number {\n  return new Sub().more();\n}\n";
+    assert_eq!(script_messages(&COUNTER, subclass), Vec::<String>::new());
+    let read = "import { Counter } from \"@acme/p\";\nfunction main(): number {\n  const c = new Counter();\n  return c.#count;\n}\n";
+    let found = script_messages(&COUNTER, read);
+    assert!(
+        !found.is_empty()
+            && found
+                .iter()
+                .all(|message| !message.starts_with("this compiler cannot lower")),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn a_utility_applied_inside_its_own_argument_lowers_in_a_package() {
     // `Partial<Node>` inside `Node`: the alias the lowering synthesizes
     // (SUB-2154), in `runtime_types`, where a consumer finds what the
@@ -1609,7 +1658,7 @@ fn a_refused_class_refuses_no_type_of_another_module_at_its_offsets() {
     // which are lowered all the same.
     let padding = "/* padding */ ".repeat(20);
     let bad = format!(
-        "export class Bad {{\n  #h: number = 1;\n  m(): number {{ return this.#h; }}\n  {padding}\n}}\n"
+        "export class Bad {{\n  [k: string]: unknown;\n  m(): number {{ return 1; }}\n  {padding}\n}}\n"
     );
     let checked = check_with(
         "@acme/p",

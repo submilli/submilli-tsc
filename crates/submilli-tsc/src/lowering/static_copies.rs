@@ -107,19 +107,24 @@ pub(super) enum Half {
 }
 
 impl Half {
-    /// The half the static member `member` (a declaration of a class) is,
-    /// where it is a static method or accessor of a body.
-    fn of(ast: &crate::ast::Ast, member: Node) -> Option<Self> {
-        if !member.modifier_flags(ast).intersects(ModifierFlags::STATIC)
-            || member.body(ast).is_nil()
-        {
-            return None;
+    /// The halves the static member `member` (a declaration of a class)
+    /// is: of a static method or accessor of a body, the one; of a static
+    /// auto-accessor, both of its own (`auto_accessors`).
+    fn of(ast: &crate::ast::Ast, member: Node) -> &'static [Self] {
+        if !member.modifier_flags(ast).intersects(ModifierFlags::STATIC) {
+            return &[];
+        }
+        if super::auto_accessors::is_auto_accessor(ast, member) {
+            return &[Half::Getter, Half::Setter];
+        }
+        if member.body(ast).is_nil() {
+            return &[];
         }
         match member.kind(ast) {
-            SyntaxKind::MethodDeclaration => Some(Half::Method),
-            SyntaxKind::GetAccessor => Some(Half::Getter),
-            SyntaxKind::SetAccessor => Some(Half::Setter),
-            _ => None,
+            SyntaxKind::MethodDeclaration => &[Half::Method],
+            SyntaxKind::GetAccessor => &[Half::Getter],
+            SyntaxKind::SetAccessor => &[Half::Setter],
+            _ => &[],
         }
     }
 }
@@ -153,13 +158,23 @@ impl<'l> Lowerer<'l, '_> {
                 continue;
             }
             for member in script_type.declaration.members(ast).iter() {
-                let Some(half) = Half::of(ast, member) else {
-                    continue;
-                };
-                if half == Half::Method && self.is_written_static_method(member) {
+                let halves = Half::of(ast, member);
+                if halves.is_empty()
+                    || (halves.contains(&Half::Method) && self.is_written_static_method(member))
+                {
                     continue;
                 }
-                if crate::class_rules::reads_this_of_its_own(self.checker, ast, member).is_none() {
+                // A private static is its declaring class's alone: no
+                // subclass's `this` reaches it (JavaScript throws,
+                // `private_names`).
+                if super::classes::is_private_name_member(ast, member) {
+                    continue;
+                }
+                // (An auto-accessor's halves read `this`'s storage.)
+                if !super::auto_accessors::is_auto_accessor(ast, member)
+                    && crate::class_rules::reads_this_of_its_own(self.checker, ast, member)
+                        .is_none()
+                {
                     continue;
                 }
                 let Some(name) = self.class_member_name(member) else {
@@ -167,13 +182,14 @@ impl<'l> Lowerer<'l, '_> {
                 };
                 self.copied_declarations.insert(member);
                 for subclass in &runs_on {
-                    plan.entry(subclass.mangled_name.clone())
-                        .or_default()
-                        .insert(Copied {
+                    let copies = plan.entry(subclass.mangled_name.clone()).or_default();
+                    for &half in halves {
+                        copies.insert(Copied {
                             owner: entry.mangled_name.clone(),
                             name: name.clone(),
                             half,
                         });
+                    }
                 }
             }
         }
@@ -330,14 +346,18 @@ impl<'l> Lowerer<'l, '_> {
             let receivers = std::mem::take(&mut self.static_receivers);
             let reported = self.errors_reported();
             let mangled = submilli_front_end::mangle::static_member(&entry.mangled_name, key);
-            let lowered = self.lower_static_function(owner, member, mangled);
+            let lowered = if super::auto_accessors::is_auto_accessor(self.ast, member) {
+                self.auto_accessor_function(owner, member, copied.half == Half::Getter, mangled)
+            } else {
+                self.lower_static_function(owner, member, mangled)
+            };
             self.set_aside_copy_refusals(reported);
             self.static_receivers = receivers;
             self.class_context = around;
             self.typed_ast.functions.push(lowered?);
             static_methods.insert(
                 key.clone(),
-                super::classes::visibility_of(member.modifier_flags(self.ast)),
+                super::classes::member_visibility(self.ast, member),
             );
         }
         Ok(())
@@ -348,7 +368,7 @@ impl<'l> Lowerer<'l, '_> {
     fn copied_declaration(&mut self, owner: &ScriptType, copied: &Copied) -> Option<Node> {
         let ast = self.ast;
         owner.declaration.members(ast).iter().find(|&member| {
-            Half::of(ast, member) == Some(copied.half)
+            Half::of(ast, member).contains(&copied.half)
                 && self.class_member_name(member).as_deref() == Some(copied.name.as_str())
         })
     }

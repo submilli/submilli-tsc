@@ -226,6 +226,7 @@ impl Lowerer<'_, '_> {
             return Ok((read, declared));
         };
         let narrowed_ty = self.lower_type_at(narrowed, node)?;
+        self.narrowed_in_scope(node, narrowed, &narrowed_ty)?;
         // Two types of the checker that are one type of the contract (a
         // place declared `NoInfer<T>` holds a `T`: the mark is no
         // narrowing): the read is the plain one.
@@ -312,6 +313,9 @@ impl Lowerer<'_, '_> {
         let Some((declared, narrowed)) = self.access_narrowing(node)? else {
             return read(self, None);
         };
+        if let Some(recorded) = self.expression_facts(node).map(|facts| facts.ty) {
+            self.narrowed_in_scope(node, recorded, &narrowed)?;
+        }
         let Some(path) = self.reference_path(node) else {
             // The flow walk narrows a reference only (`isMatchingReference`),
             // whose root may be no binding of the tree: the intrinsics'
@@ -326,6 +330,16 @@ impl Lowerer<'_, '_> {
             .and_then(|(plain, ty)| self.wrap_narrowed(node, plain, ty, narrowed, path));
         self.leave();
         wrapped
+    }
+
+    /// The refusal of the read `node` narrowed to `narrowed` (the checker's
+    /// `recorded`) where that names a type parameter out of scope: `#x in
+    /// o` in a static member of a generic class narrows `o` to the class's
+    /// declared type (the pin's `getDeclaredTypeOfSymbol`), whose own type
+    /// parameters no static member has (INT-130, D-748; as D-327's type
+    /// arguments).
+    fn narrowed_in_scope(&mut self, node: Node, recorded: TypeId, narrowed: &Type) -> Step<()> {
+        self.type_argument_in_scope(node, recorded, narrowed)
     }
 
     /// The `Narrowed` of the plain read `read` of `node`, of the type

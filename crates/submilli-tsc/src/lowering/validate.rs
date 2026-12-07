@@ -369,20 +369,51 @@ pub(super) fn validate(
                 _ => None,
             })
             .collect(),
+        private_members: typed_ast
+            .types
+            .iter()
+            .filter_map(|declaration| match declaration {
+                TypedTypeDecl::Class(class) => Some(class),
+                _ => None,
+            })
+            .flat_map(|class| {
+                let owner = &class.mangled_name;
+                let methods = class
+                    .methods
+                    .iter()
+                    .filter(|method| method.private_name)
+                    .map(move |method| (owner, method.name.name.as_str(), true));
+                let fields = class
+                    .fields
+                    .iter()
+                    .filter(|field| field.private_name)
+                    .map(move |field| (owner, field.name.name.as_str(), false));
+                let accessors = class
+                    .accessors
+                    .iter()
+                    .filter(|accessor| accessor.private_name())
+                    .map(move |accessor| (owner, accessor.name().name.as_str(), false));
+                methods.chain(fields).chain(accessors)
+            })
+            .collect(),
         class_properties: typed_ast
             .types
             .iter()
             .filter_map(|declaration| match declaration {
                 TypedTypeDecl::Class(class) => Some((
                     &class.mangled_name,
+                    // (A private name is no property: no read by name finds
+                    // it, `private_access`.)
                     class
                         .fields
                         .iter()
+                        .filter(|field| !field.private_name)
                         .map(|field| field.name.name.as_str())
                         .chain(
                             class
                                 .accessors
                                 .iter()
+                                .filter(|accessor| !accessor.private_name())
                                 .map(|accessor| accessor.name().name.as_str()),
                         )
                         .collect(),
@@ -1259,6 +1290,10 @@ struct Validator<'t> {
     class_properties: BTreeMap<&'t MangledName, BTreeSet<&'t str>>,
     /// Each class the tree declares, by its mangled name.
     class_declarations: BTreeMap<&'t MangledName, &'t TypedClassDecl>,
+    /// The private names (CD-028) each class of the tree declares: its
+    /// mangled name, the name, and whether it is a method's (else a
+    /// field's or an accessor's).
+    private_members: BTreeSet<(&'t MangledName, &'t str, bool)>,
     /// The class each class of the tree extends, by their mangled names.
     class_parents: BTreeMap<&'t MangledName, &'t MangledName>,
     /// The rest parameters' slots of every function of the tree that has
@@ -1647,9 +1682,18 @@ impl<'t> Validator<'t> {
                 receiver,
                 name,
                 value,
-                private_name,
+                private_name: Some(owner),
             } => {
-                no_private_name(private_name.as_ref())?;
+                self.private_access(*receiver, owner, &name.name, false)?;
+                self.expression_at(*receiver, None, Place::Receiver)?;
+                self.expression(*value, None)
+            }
+            TypedStmtKind::AssignField {
+                receiver,
+                name,
+                value,
+                private_name: None,
+            } => {
                 let receiver_ty = self
                     .typed_ast
                     .try_expr(*receiver)
@@ -2600,7 +2644,17 @@ impl<'t> Validator<'t> {
                 type_predicate,
                 private_name,
             } => {
-                no_private_name(private_name.as_ref())?;
+                if let (Some(owner), Member::Named(name)) = (private_name, member) {
+                    self.private_access(*receiver, owner, &name.name, true)?;
+                } else if private_name.is_some() {
+                    return Err(invalid("a call or construct signature is no private name"));
+                } else if let Member::Named(name) = member
+                    && self
+                        .private_members
+                        .contains(&(iface, name.name.as_str(), true))
+                {
+                    return Err(invalid("a private method called with no class's flag"));
+                }
                 let passed = Passed {
                     type_arguments: 0,
                     predicate: self.predicate(type_predicate.as_deref(), args.len())?,
@@ -2620,7 +2674,17 @@ impl<'t> Validator<'t> {
                 type_predicate,
                 private_name,
             } => {
-                no_private_name(private_name.as_ref())?;
+                if let (Some(owner), Member::Named(name)) = (private_name, member) {
+                    self.private_access(*receiver, owner, &name.name, true)?;
+                } else if private_name.is_some() {
+                    return Err(invalid("a call or construct signature is no private name"));
+                } else if let Member::Named(name) = member
+                    && self
+                        .private_members
+                        .contains(&(iface, name.name.as_str(), true))
+                {
+                    return Err(invalid("a private method called with no class's flag"));
+                }
                 let passed = Passed {
                     type_arguments: type_args.len(),
                     predicate: self.predicate(type_predicate.as_deref(), args.len())?,
@@ -2674,8 +2738,10 @@ impl<'t> Validator<'t> {
                 name,
                 private_name,
             } => {
-                no_private_name(private_name.as_ref())?;
-                self.field_of(*receiver, &name.name)?;
+                match private_name {
+                    Some(owner) => self.private_access(*receiver, owner, &name.name, false)?,
+                    None => self.field_of(*receiver, &name.name)?,
+                }
                 self.expression_at(*receiver, Some(id), Place::Receiver)?;
             }
             // `delete` of an optional property (`deletes`, INT-035): a
@@ -3522,11 +3588,14 @@ impl<'t> Validator<'t> {
             // a class's constructor); a class of the tree read so is row
             // `class-values`', which the lowering refuses.
             TypedExprKind::ClassValue { class } => {
+                // (A class of the tree is read so by the brand check of its
+                // private static alone, `#s in o`: `private_names`.)
                 if !self.externals.class_values.contains(class)
-                    || !submilli_front_end::mangle::is_prelude_symbol(class)
+                    || !(submilli_front_end::mangle::is_prelude_symbol(class)
+                        || self.class_declarations.contains_key(class))
                 {
                     return Err(invalid(
-                        "a class read as a value that is no class of the global scope the lowering read",
+                        "a class read as a value that is no class of the global scope or of the tree the lowering read",
                     ));
                 }
                 if expression.ty != Type::Unknown {
@@ -5130,15 +5199,7 @@ impl<'t> Validator<'t> {
     fn class_declaration(&mut self, class: &'t TypedClassDecl) -> Result<(), CompilerFailure> {
         const VOID: &Type = &Type::Void;
         self.class_base(class)?;
-        // A private name (SUB-2503, CD-028) is INT-130's: the lowering
-        // writes none.
-        let private = class.fields.iter().any(|field| field.private_name)
-            || class.static_fields.values().any(|field| field.private_name)
-            || class.methods.iter().any(|method| method.private_name)
-            || class.accessors.iter().any(TypedClassAccessor::private_name);
-        if private {
-            return Err(invalid("a private name, which the lowering does not write"));
-        }
+        self.private_names(class)?;
         // An abstract method or accessor (SUB-2507, CD-030) defines
         // nothing on the prototype: TypeScript's `abstract` is no
         // `private` member's (TS1243), which the lowering refuses.
@@ -5292,6 +5353,107 @@ impl<'t> Validator<'t> {
         Ok(())
     }
 
+    /// An access to the private name `name` (CD-028) on the value
+    /// `receiver`: the class `owner` of the tree declares it (a method
+    /// where `method` says, else a field or an accessor), and the receiver
+    /// is an instance of `owner` or of a class that extends it, as
+    /// upstream's codegen resolves it (`private_names::LocalClasses::key`).
+    fn private_access(
+        &self,
+        receiver: ExprId,
+        owner: &MangledName,
+        name: &str,
+        method: bool,
+    ) -> Result<(), CompilerFailure> {
+        if !self.class_declarations.contains_key(owner) {
+            return Err(invalid("a private name of no class of the tree"));
+        }
+        if !self.private_members.contains(&(owner, name, method)) {
+            return Err(invalid("a private name its class does not declare"));
+        }
+        let receiver = self.typed_ast.try_expr(receiver).map_err(arena)?;
+        let Type::ClassRef { mangled, .. } = receiver.ty.peel() else {
+            return Err(invalid(
+                "a private name read on a value that is no class's instance",
+            ));
+        };
+        let mut next = Some(mangled);
+        let mut steps = 0usize;
+        while let Some(class) = next {
+            if class == owner {
+                return Ok(());
+            }
+            if steps > self.class_parents.len() {
+                break;
+            }
+            steps = steps.saturating_add(1);
+            next = self.class_parents.get(class).copied();
+        }
+        Err(invalid(
+            "a private name read on an instance of no class that declares it",
+        ))
+    }
+
+    /// The private names (CD-028) of the class `class`: each `Private`; a
+    /// field, method or accessor's name with its `#` (a static's, in the
+    /// class's static tables), which no member named by a string beside
+    /// it has (the contract's `TypedClassDecl`: the class's entry keys its
+    /// members by name).
+    fn private_names(&self, class: &TypedClassDecl) -> Result<(), CompilerFailure> {
+        let instance = class
+            .fields
+            .iter()
+            .map(|field| {
+                (
+                    field.name.name.as_str(),
+                    field.private_name,
+                    field.visibility,
+                )
+            })
+            .chain(class.methods.iter().map(|method| {
+                (
+                    method.name.name.as_str(),
+                    method.private_name,
+                    method.visibility,
+                )
+            }))
+            .chain(class.accessors.iter().map(|accessor| {
+                (
+                    accessor.name().name.as_str(),
+                    accessor.private_name(),
+                    accessor.visibility(),
+                )
+            }));
+        let statics = class
+            .static_fields
+            .iter()
+            .map(|(name, field)| (name.as_str(), field.private_name, field.visibility));
+        for members in [instance.collect::<Vec<_>>(), statics.collect::<Vec<_>>()] {
+            let named: rustc_hash::FxHashSet<&str> = members
+                .iter()
+                .filter(|&&(_, private, _)| !private)
+                .map(|&(name, _, _)| name)
+                .collect();
+            for &(name, private, visibility) in &members {
+                if !private {
+                    continue;
+                }
+                if !name.starts_with('#') {
+                    return Err(invalid("a private name is not named with its `#`"));
+                }
+                if visibility != submilli_front_end::Visibility::Private {
+                    return Err(invalid("a private name that is not `Private`"));
+                }
+                if named.contains(name) {
+                    return Err(invalid(
+                        "a class declares a private name and a member named by its string",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the class `receiver`, or a class it extends, declares the
     /// property `name`: a class of the tree by its declaration; past the
     /// tree's classes, a class of the global scope by the reads the
@@ -5330,11 +5492,11 @@ impl<'t> Validator<'t> {
             if declaration
                 .methods
                 .iter()
-                .any(|method| method.name.name == name)
+                .any(|method| method.name.name == name && !method.private_name)
                 || declaration
                     .accessors
                     .iter()
-                    .any(|accessor| accessor.name().name == name)
+                    .any(|accessor| accessor.name().name == name && !accessor.private_name())
             {
                 return Some(true);
             }
@@ -5359,7 +5521,7 @@ impl<'t> Validator<'t> {
             if declaration
                 .methods
                 .iter()
-                .any(|method| method.name.name == name)
+                .any(|method| method.name.name == name && !method.private_name)
             {
                 return true;
             }
@@ -7246,8 +7408,8 @@ fn once(seen: &mut [bool], index: u32) -> Result<(), CompilerFailure> {
     Ok(())
 }
 
-/// A member named by a string: a private name (`o.#x`, SUB-2503, CD-028)
-/// is INT-130's, which the lowering does not write.
+/// A member named by a string: a call of the elements of a call's rest
+/// arguments is of no private name.
 fn no_private_name(private_name: Option<&MangledName>) -> Result<(), CompilerFailure> {
     match private_name {
         None => Ok(()),
@@ -7800,6 +7962,7 @@ fn is_temporary(name: &str) -> bool {
         super::chains::CALLED_TEMPORARY,
         super::static_copies::REDECLARED_TEMPORARY,
         super::narrowed_this::OWN_TEMPORARY,
+        super::private_names::BRAND_TEMPORARY,
     ]
     .iter()
     .any(|role| is_role(name, role))

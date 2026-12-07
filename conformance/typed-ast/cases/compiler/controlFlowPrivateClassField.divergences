@@ -1,0 +1,5 @@
+types: 10 of 23 tsc entries compared, 1 differ
+
+line 22: this.#test
+  tsc:  number
+  ours: number | undefined

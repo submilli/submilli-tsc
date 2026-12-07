@@ -210,11 +210,13 @@ impl Lowerer<'_, '_> {
             SyntaxKind::ClassDeclaration | SyntaxKind::ClassExpression
         );
         match declaration.kind(ast) {
+            // (An auto-accessor, `accessor x`, is an accessor.)
             SyntaxKind::PropertyDeclaration => {
                 in_class
                     && !declaration
                         .modifier_flags(ast)
                         .intersects(ModifierFlags::STATIC)
+                    && !super::auto_accessors::is_auto_accessor(ast, declaration)
             }
             SyntaxKind::Parameter => declaration
                 .modifier_flags(ast)
@@ -232,16 +234,19 @@ impl Lowerer<'_, '_> {
     /// no body, `classes::is_abstract_member_declaration`), which defines
     /// nothing, so that a field below is the property's storage
     /// (`inheritance`'s `refuse_redeclared_kind` takes the field over it,
-    /// and refuses one over an accessor the prototype has).
+    /// and refuses one over an accessor the prototype has). An abstract
+    /// auto-accessor (`abstract accessor x`) is one: its halves have no
+    /// body and it has no storage (`auto_accessors`).
     fn is_abstract_accessor(&self, property: SymbolId) -> bool {
         let ast = self.ast;
         let declarations = &self.checker.sym(property).declarations;
         !declarations.is_empty()
             && declarations.iter().all(|&declaration| {
-                matches!(
+                let accessor = matches!(
                     declaration.kind(ast),
                     SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
-                ) && super::classes::is_abstract_member_declaration(ast, declaration)
+                ) || super::auto_accessors::is_auto_accessor(ast, declaration);
+                accessor && super::classes::is_abstract_member_declaration(ast, declaration)
             })
     }
 

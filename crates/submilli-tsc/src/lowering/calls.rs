@@ -102,6 +102,11 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(meta) = self.import_meta_receiver(left) {
             return Err(self.refuse_import_meta(meta));
         }
+        // A private name (`o.#m()`), its declaring class's member
+        // (`private_names`).
+        if super::private_names::is_private_access(ast, callee) {
+            return self.lower_private_call(node, callee);
+        }
         // A method of a `this` narrowed to what is no subclass of its class
         // that the class does not declare, decided by the value's class
         // (`narrowed_this`, INT-065).
@@ -1601,6 +1606,9 @@ impl<'l> Lowerer<'l, '_> {
             MemberKey::Construct => Member::ConstructSignature(self.span(method.at)?),
         };
         let iface = owner.mangled_name.clone();
+        // A private method (`o.#m()`) names its declaring class
+        // (`private_names`).
+        let private_name = sig.private_name.then(|| iface.clone());
         let type_predicate = self.call_predicate(node, signature)?;
         self.externals
             .methods
@@ -1620,7 +1628,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         if !boxed_result && !boxes && type_args.is_empty() {
             return Ok(TypedExprKind::MethodCall {
-                private_name: None,
+                private_name,
                 receiver,
                 iface,
                 member,
@@ -1637,7 +1645,7 @@ impl<'l> Lowerer<'l, '_> {
         // declared type, which is the call's (`declared_call_type`).
         let return_cast = if boxed_result { Some(ty) } else { None };
         Ok(TypedExprKind::GenericMethodCall {
-            private_name: None,
+            private_name,
             receiver,
             iface,
             member,
@@ -1830,11 +1838,11 @@ impl<'l> Lowerer<'l, '_> {
         // A view of the value (a part's of its intersection, `view_as_part`,
         // a class's, `view_as_class`, or a type parameter's through its
         // bound) is of the held receiver, a level above the hold.
-        if let Some(class) = self.take_class_view(receiver) {
+        if let Some((class, checked)) = self.take_class_view(receiver) {
             self.enter(receiver)?;
             let viewed = self
                 .lower_held_receiver(receiver, key)
-                .and_then(|(held, _)| self.class_view(receiver, held, class));
+                .and_then(|(held, _)| self.class_view(receiver, held, (class, checked)));
             self.leave();
             return viewed;
         }
@@ -1910,11 +1918,11 @@ impl<'l> Lowerer<'l, '_> {
     fn lower_receiver_value(&mut self, receiver: Node) -> Step<(ExprId, Type)> {
         // A value viewed as a class's instance (`view_as_class`), a level
         // of the tree above it.
-        if let Some(class) = self.take_class_view(receiver) {
+        if let Some((class, checked)) = self.take_class_view(receiver) {
             self.enter(receiver)?;
             let viewed = self
                 .lower_expression(receiver)
-                .and_then(|(value, _)| self.class_view(receiver, value, class));
+                .and_then(|(value, _)| self.class_view(receiver, value, (class, checked)));
             self.leave();
             return viewed;
         }
@@ -2052,8 +2060,15 @@ impl<'l> Lowerer<'l, '_> {
     /// The value `value` of the receiver `receiver` viewed as the instance
     /// of the class `class` (the class's declared type), which every value
     /// of the receiver is: a `Cast` with no check, an upcast the checker
-    /// proved (`classes`' `view_class_receiver`).
-    fn class_view(&mut self, receiver: Node, value: ExprId, class: TypeId) -> Step<(ExprId, Type)> {
+    /// proved (`classes`' `view_class_receiver`); checked where `checked`
+    /// says, of a value written as no class's instance, an intersection's
+    /// object type (`private_names`).
+    fn class_view(
+        &mut self,
+        receiver: Node,
+        value: ExprId,
+        (class, checked): (TypeId, bool),
+    ) -> Step<(ExprId, Type)> {
         let ty = self.lower_type_at(class, receiver)?;
         // A value the tree types as that instance already (a union of the
         // class and its `this`, `B | this`, is the class's instance) is
@@ -2070,11 +2085,14 @@ impl<'l> Lowerer<'l, '_> {
             TypedExprKind::Cast {
                 value,
                 target_ty: ty.clone(),
-                check: None,
+                check: checked.then(|| Box::new(ty.clone())),
             },
             span,
             ty.clone(),
         )?;
+        if checked {
+            self.externals.casts.insert(cast);
+        }
         Ok((cast, ty))
     }
 

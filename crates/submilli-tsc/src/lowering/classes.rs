@@ -124,8 +124,32 @@ pub(super) fn class_stub(generics: GenericParameters) -> TypeKind {
     }
 }
 
-/// The visibility a member's modifiers `flags` give it. (`#private` is
-/// refused before.)
+/// Whether the member `member` of a class is named by a private name
+/// (`#x`, CD-028).
+pub(super) fn is_private_name_member(ast: &crate::ast::Ast, member: Node) -> bool {
+    // (Of a member's kind alone: another node, an expando's assignment,
+    // has no name to read.)
+    matches!(
+        member.kind(ast),
+        SyntaxKind::PropertyDeclaration
+            | SyntaxKind::MethodDeclaration
+            | SyntaxKind::GetAccessor
+            | SyntaxKind::SetAccessor
+    ) && member.name(ast).kind(ast) == SyntaxKind::PrivateIdentifier
+}
+
+/// The visibility of the member `member` of a class: `Private` for a
+/// private name (the contract's `TypedClassDecl`), else its modifiers'.
+pub(super) fn member_visibility(ast: &crate::ast::Ast, member: Node) -> Visibility {
+    if is_private_name_member(ast, member) {
+        Visibility::Private
+    } else {
+        visibility_of(member.modifier_flags(ast))
+    }
+}
+
+/// The visibility a member's modifiers `flags` give it (a private name's
+/// is `Private`, [`member_visibility`]).
 pub(super) fn visibility_of(flags: ModifierFlags) -> Visibility {
     if flags.intersects(ModifierFlags::PRIVATE) {
         Visibility::Private
@@ -170,6 +194,9 @@ struct Members {
     /// parameter property (no accessor's property, no bodyless optional
     /// method), whose `over_prototype` the chain decides.
     data: std::collections::BTreeSet<String>,
+    /// The private names declared so far (`#x`), each with whether it is
+    /// static.
+    private_names: std::collections::BTreeSet<(String, bool)>,
 }
 
 /// Whether the `this` `node` is a class's (its container, past arrow
@@ -198,6 +225,8 @@ struct StaticHalves {
     getter: Option<Type>,
     /// The setter's parameter's type.
     setter: Option<Type>,
+    /// Whether the property is a private name (`static get #g()`).
+    private_name: bool,
 }
 
 impl Members {
@@ -390,14 +419,17 @@ impl Lowerer<'_, '_> {
             static_accessors,
             held,
             data,
+            private_names: _,
         } = members;
         // A data property of the name of a method or an accessor a class
         // of the base's chain declares is the instance's own property over
-        // the prototype's member (CD-022's `over_prototype`).
+        // the prototype's member (CD-022's `over_prototype`); a private
+        // name is over nothing (`private_names`).
         let mut fields = fields;
         if let Some(base) = &base {
             for name in &data {
-                if self.is_over_prototype(base, name)
+                if fields.get(name).is_some_and(|field| !field.private_name)
+                    && self.is_over_prototype(base, name)
                     && let Some(field) = fields.get_mut(name)
                 {
                     field.over_prototype = true;
@@ -555,13 +587,9 @@ impl Lowerer<'_, '_> {
             _ => return Err(self.refuse_syntax_kind(member)),
         }
         let name_node = member.name(ast);
-        if name_node.kind(ast) == SyntaxKind::PrivateIdentifier {
-            let construct = format!(
-                "the private name `{}` of the class `{class}`",
-                crate::sources::text_of(name_node.text(ast))
-            );
-            return Err(self.refuse(name_node, &construct));
-        }
+        // A private name (`#x`, CD-028): the declaring class's own member,
+        // keyed by its name with its `#` and flagged (`private_names`).
+        let private_name = name_node.kind(ast) == SyntaxKind::PrivateIdentifier;
         let Some(name) = self.class_member_name(member) else {
             // A computed name that the checker names by no string or
             // number literal, or that the pin names otherwise than
@@ -575,10 +603,8 @@ impl Lowerer<'_, '_> {
             }
             return Err(self.refuse_syntax_kind(name_node));
         };
-        if flags.intersects(ModifierFlags::ACCESSOR) {
-            let construct = format!("the auto-accessor `{name}` of the class `{class}`");
-            return Err(self.refuse(member, &construct));
-        }
+        // An auto-accessor (`accessor x`, `auto_accessors`).
+        let auto_accessor = super::auto_accessors::is_auto_accessor(ast, member);
         // `async` and a generator are rows `async` and `generators`, and
         // `declare` an ambient field's: their syntax.
         // `declare` (an ambient field) is the gate's error at the keyword,
@@ -591,12 +617,42 @@ impl Lowerer<'_, '_> {
         {
             return Err(self.refuse(modifier, "a `declare` member"));
         }
+        // `accessor` on a member that is no property (the pin's TS1275 at
+        // the keyword, which covers its refusal there; under a suppression
+        // directive, PRF-002).
+        if !auto_accessor
+            && let Some(modifier) = member
+                .modifiers(ast)
+                .nodes(ast)
+                .iter()
+                .find(|modifier| modifier.kind(ast) == SyntaxKind::AccessorKeyword)
+        {
+            return Err(self.refuse(modifier, "an `accessor` modifier of no property"));
+        }
         let generator =
             kind == SyntaxKind::MethodDeclaration && member.asterisk_token(ast).is_some();
-        if !(flags & !MEMBER_MODIFIERS).is_empty() || generator {
+        let modifiers = if auto_accessor {
+            MEMBER_MODIFIERS.union(ModifierFlags::ACCESSOR)
+        } else {
+            MEMBER_MODIFIERS
+        };
+        if !(flags & !modifiers).is_empty() || generator {
             return Err(self.refuse_syntax_kind(member));
         }
-        let visibility = visibility_of(flags);
+        // A private name is `Private` (the contract's `TypedClassDecl`).
+        let visibility = if private_name {
+            Visibility::Private
+        } else {
+            visibility_of(flags)
+        };
+        // An abstract private name (the pin's TS18019) and `#constructor`
+        // (TS18012), under a suppression directive (PRF-002): the contract
+        // has no abstract private name, and JavaScript's parser rejects
+        // `#constructor` before the script runs.
+        if private_name && (flags.intersects(ModifierFlags::ABSTRACT) || name == "#constructor") {
+            let construct = format!("the private name `{name}` of the class `{class}`");
+            return Err(self.refuse(member, &construct));
+        }
         // A private abstract method or accessor (the pin's TS1243, under a
         // suppression directive), which no subclass can implement: the
         // contract's abstract member is none (CD-030; PRF-002). An
@@ -613,8 +669,31 @@ impl Lowerer<'_, '_> {
         // getter and a setter, which are each other's halves.
         let accessor = matches!(kind, SyntaxKind::GetAccessor | SyntaxKind::SetAccessor);
         if members.declares(&name, is_static, accessor.then_some(kind)) {
-            let construct = format!("the second declaration of `{name}` of the class `{class}`");
+            // A private name beside a member named by the same string (`#x`
+            // and `"#x"`), which TypeScript accepts: the contract's class
+            // keys its members by name, and refuses such a class (CD-028,
+            // the contract's `TypedClassDecl`; D-744).
+            let other_private = members.private_names.contains(&(name.clone(), is_static));
+            let construct = if other_private == private_name {
+                format!("the second declaration of `{name}` of the class `{class}`")
+            } else {
+                format!(
+                    "the private name `{name}` beside a member named by its text, of the class `{class}`"
+                )
+            };
             return Err(self.refuse(member, &construct));
+        }
+        // A private name declared static and of the instance both (the
+        // pin's TS2804, under a suppression directive, PRF-002):
+        // JavaScript's parser rejects it before the script runs.
+        if private_name && members.private_names.contains(&(name.clone(), !is_static)) {
+            let construct = format!(
+                "the private name `{name}` of the class `{class}`, static and of the instance"
+            );
+            return Err(self.refuse(member, &construct));
+        }
+        if private_name {
+            members.private_names.insert((name.clone(), is_static));
         }
         // A static `prototype` (the pin's TS2699) and a field named
         // `constructor` by no computed name (TS18006), under a suppression
@@ -645,6 +724,9 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse(member, &construct));
         }
         match kind {
+            SyntaxKind::PropertyDeclaration if auto_accessor => {
+                self.build_auto_accessor(member, (class, &name, private_name), members)?;
+            }
             // A static abstract property (the pin's TS1243) or one of an
             // initializer (TS1267), under a suppression directive
             // (PRF-002): JavaScript defines the property, which the
@@ -678,7 +760,10 @@ impl Lowerer<'_, '_> {
                 );
             }
             SyntaxKind::PropertyDeclaration => {
-                let sig = self.class_field(member, visibility)?;
+                let sig = FieldSig {
+                    private_name,
+                    ..self.class_field(member, visibility)?
+                };
                 if !is_static {
                     members.data.insert(name.clone());
                 }
@@ -769,7 +854,10 @@ impl Lowerer<'_, '_> {
                 );
             }
             SyntaxKind::MethodDeclaration => {
-                let sig = self.class_method(class, &name, member)?;
+                let sig = MethodSig {
+                    private_name,
+                    ..self.class_method(class, &name, member)?
+                };
                 let (into, visible) = if is_static {
                     (&mut members.statics, &mut members.static_visibility)
                 } else {
@@ -796,6 +884,7 @@ impl Lowerer<'_, '_> {
             SyntaxKind::GetAccessor | SyntaxKind::SetAccessor if is_static => {
                 let accessor = self.class_accessor(&name, member)?;
                 let noted = members.static_accessors.entry(name).or_default();
+                noted.private_name = is_private_name_member(ast, member);
                 match accessor {
                     AccessorSig::Getter { ret_ty, .. } => noted.getter = Some(ret_ty),
                     AccessorSig::Setter { param, .. } => noted.setter = Some(param.ty),
@@ -805,7 +894,14 @@ impl Lowerer<'_, '_> {
             // getter's type, `readonly` without a setter (upstream's
             // entry); each half is an accessor of its own.
             SyntaxKind::GetAccessor | SyntaxKind::SetAccessor => {
-                let accessor = self.class_accessor(&name, member)?;
+                let mut accessor = self.class_accessor(&name, member)?;
+                let (AccessorSig::Getter {
+                    private_name: flag, ..
+                }
+                | AccessorSig::Setter {
+                    private_name: flag, ..
+                }) = &mut accessor;
+                *flag = private_name;
                 match &accessor {
                     AccessorSig::Getter { ret_ty, .. } => {
                         members
@@ -813,7 +909,7 @@ impl Lowerer<'_, '_> {
                             .entry(name)
                             .and_modify(|field| field.ty = ret_ty.clone())
                             .or_insert_with(|| FieldSig {
-                                private_name: false,
+                                private_name,
                                 ty: ret_ty.clone(),
                                 visibility,
                                 readonly: true,
@@ -830,7 +926,7 @@ impl Lowerer<'_, '_> {
                             .entry(name)
                             .and_modify(|field| field.readonly = false)
                             .or_insert_with(|| FieldSig {
-                                private_name: false,
+                                private_name,
                                 ty: param.ty.clone(),
                                 visibility,
                                 readonly: false,
@@ -847,6 +943,108 @@ impl Lowerer<'_, '_> {
             // A defence: the kinds were matched above.
             _ => return Err(self.refuse_syntax_kind(member)),
         }
+        Ok(())
+    }
+
+    /// The auto-accessor `member` (`accessor x`, named `name`, a private
+    /// name where `private_name` says) of the class `class`, into
+    /// `members` (`auto_accessors`): the property's halves, of its
+    /// declared type, and its storage, a private field (static where the
+    /// member is) of that type, which an abstract one has none of. A
+    /// static one of no initializer is refused as a static field of none
+    /// is (its storage would hold `undefined` where its type may have
+    /// none); a static abstract one as a static abstract accessor is.
+    fn build_auto_accessor(
+        &mut self,
+        member: Node,
+        (class, name, private_name): (&str, &str, bool),
+        members: &mut Members,
+    ) -> Step<()> {
+        let ast = self.ast;
+        let flags = member.modifier_flags(ast);
+        let is_static = flags.intersects(ModifierFlags::STATIC);
+        let abstract_member = flags.intersects(ModifierFlags::ABSTRACT);
+        let visibility = member_visibility(ast, member);
+        let sig = self.class_field(member, visibility)?;
+        // The property's type: of an optional one (`accessor x?: T`),
+        // with `undefined`.
+        let ty = submilli_front_end::ObjectField::widen_optional(sig.optional, sig.ty.clone());
+        let storage = |lowerer: &mut Self, sig: &FieldSig| {
+            let Some(storage) = lowerer.auto_accessor_storage(member) else {
+                return Err(lowerer.refuse_kind(member));
+            };
+            Ok((
+                storage,
+                FieldSig {
+                    private_name: true,
+                    visibility: super::auto_accessors::STORAGE_VISIBILITY,
+                    readonly: false,
+                    doc: None,
+                    ..sig.clone()
+                },
+            ))
+        };
+        if is_static {
+            if abstract_member {
+                let construct =
+                    format!("the static abstract accessor `{name}` of the class `{class}`");
+                return Err(self.refuse(member, &construct));
+            }
+            if member.initializer(ast).is_nil() {
+                let construct = format!(
+                    "the static auto-accessor `{name}` of the class `{class}` of no initializer"
+                );
+                return Err(self.refuse(member.name(ast), &construct));
+            }
+            let (storage, field) = storage(self, &sig)?;
+            members.static_fields.insert(storage, field);
+            members.static_accessors.insert(
+                name.to_string(),
+                StaticHalves {
+                    getter: Some(ty.clone()),
+                    setter: Some(ty),
+                    private_name,
+                },
+            );
+            return Ok(());
+        }
+        if !abstract_member {
+            let (storage, field) = storage(self, &sig)?;
+            members.data.insert(storage.clone());
+            members.fields.insert(storage, field);
+        }
+        members.fields.insert(
+            name.to_string(),
+            FieldSig {
+                private_name,
+                ty: ty.clone(),
+                visibility,
+                readonly: false,
+                optional: false,
+                method: false,
+                over_prototype: false,
+                abstract_property: false,
+                doc: None,
+            },
+        );
+        members.accessors.push(AccessorSig::Getter {
+            name: name.to_string(),
+            ret_ty: ty.clone(),
+            private_name,
+            abstract_member,
+        });
+        members.accessors.push(AccessorSig::Setter {
+            name: name.to_string(),
+            param: Param {
+                name: super::auto_accessors::VALUE.to_string(),
+                ty,
+                default: None,
+                optional: false,
+                rest: false,
+            },
+            private_name,
+            abstract_member,
+        });
         Ok(())
     }
 
@@ -909,6 +1107,11 @@ impl Lowerer<'_, '_> {
         let name = member.name(ast);
         if name.kind(ast) == SyntaxKind::ComputedPropertyName && !is_literal_name(ast, name) {
             return self.late_bound_member_name(member);
+        }
+        // A private name is its text, `#` and all (the checker's symbol is
+        // named apart for its class, `__#<class>@#x`).
+        if name.kind(ast) == SyntaxKind::PrivateIdentifier {
+            return Some(crate::sources::text_of(name.text(ast)));
         }
         self.declared_member_name(member)
     }
@@ -1522,7 +1725,13 @@ impl Lowerer<'_, '_> {
             {
                 continue;
             }
-            let Some(field) = self.class_member_name(member) else {
+            // A static auto-accessor's initializer is its storage's.
+            let field = if super::auto_accessors::is_auto_accessor(ast, member) {
+                self.auto_accessor_storage(member)
+            } else {
+                self.class_member_name(member)
+            };
+            let Some(field) = field else {
                 return Err(self.refuse_kind(member));
             };
             let (Some(sig), Some(initializer)) =
@@ -2898,7 +3107,99 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let is_static = member.modifier_flags(ast).intersects(ModifierFlags::STATIC);
         match member.kind(ast) {
+            // A static auto-accessor's halves: functions of the tree, as a
+            // static accessor's (its storage is a static field,
+            // `lower_static_fields`).
+            SyntaxKind::PropertyDeclaration
+                if is_static && super::auto_accessors::is_auto_accessor(ast, member) =>
+            {
+                let name = self.member_ident(member)?;
+                let class = &script_type.entry().mangled_name;
+                let Some((_, accessor)) = script_type.static_accessor(&name.name) else {
+                    return Err(Stop::Failed(internal(
+                        "a class's static auto-accessor is not noted",
+                    )));
+                };
+                for is_getter in [true, false] {
+                    lowered.static_accessors.insert(
+                        accessor.key(is_getter).to_string(),
+                        member_visibility(ast, member),
+                    );
+                    let mangled = static_accessor_function(class, accessor, is_getter);
+                    let function =
+                        self.auto_accessor_function(script_type, member, is_getter, mangled)?;
+                    self.typed_ast.functions.push(function);
+                }
+            }
             SyntaxKind::PropertyDeclaration if is_static => {}
+            // An auto-accessor: its storage, a private field where the
+            // declaration is among the fields, initialized by its
+            // initializer, and its halves (`auto_accessors`).
+            SyntaxKind::PropertyDeclaration
+                if super::auto_accessors::is_auto_accessor(ast, member) =>
+            {
+                let name = self.member_ident(member)?;
+                let Some(property) = entry_fields.get(&name.name) else {
+                    return Err(Stop::Failed(internal(
+                        "a class's auto-accessor is not in its entry",
+                    )));
+                };
+                let storage = match self.auto_accessor_storage(member) {
+                    Some(storage) if entry_fields.contains_key(&storage) => Some(storage),
+                    // An abstract one has none.
+                    _ if member
+                        .modifier_flags(ast)
+                        .intersects(ModifierFlags::ABSTRACT) =>
+                    {
+                        None
+                    }
+                    _ => {
+                        return Err(Stop::Failed(internal(
+                            "an auto-accessor's storage is not in its entry",
+                        )));
+                    }
+                };
+                if let Some(storage) = &storage
+                    && let Some(sig) = entry_fields.get(storage)
+                {
+                    let initializer = self.field_initializer(member, sig)?;
+                    self.collect_shapes(&sig.ty);
+                    lowered.fields.push(TypedClassField {
+                        private_name: true,
+                        name: submilli_front_end::Ident {
+                            name: storage.clone(),
+                            span: name.span,
+                        },
+                        ty: sig.ty.clone(),
+                        visibility: sig.visibility,
+                        readonly: false,
+                        optional: sig.optional,
+                        initializer,
+                        auto_assigned: false,
+                        method_signature: false,
+                        over_prototype: sig.over_prototype,
+                        abstract_property: false,
+                        narrowing_check: None,
+                        doc: None,
+                    });
+                }
+                let ty = property.ty.clone();
+                let Some(instance) = self
+                    .class_context
+                    .as_ref()
+                    .map(|context| context.instance.clone())
+                else {
+                    return Err(Stop::Failed(internal(
+                        "an auto-accessor of a class lowered with no class context",
+                    )));
+                };
+                let halves = self.auto_accessor_halves(
+                    member,
+                    (&script_type.entry().mangled_name, &instance),
+                    (&name, &ty, storage.as_deref()),
+                )?;
+                lowered.accessors.extend(halves);
+            }
             SyntaxKind::PropertyDeclaration => {
                 let name = self.member_ident(member)?;
                 let Some(sig) = entry_fields.get(&name.name) else {
@@ -2906,31 +3207,10 @@ impl Lowerer<'_, '_> {
                         "a class's field is not in its entry",
                     )));
                 };
-                let initializer = match present(member.initializer(ast)) {
-                    Some(initializer) => {
-                        self.enter(member)?;
-                        let value = self.in_member(member, |lowerer| {
-                            lowerer.lower_member_initializer(initializer)
-                        });
-                        self.leave();
-                        Some(value?)
-                    }
-                    // An optional field is defined all the same, `undefined`
-                    // (JavaScript's field definition, TypeScript's emit at
-                    // ESNext): `in` and the keys see it. An abstract one
-                    // defines nothing (CD-023).
-                    None if sig.optional && !sig.abstract_property => {
-                        let span = self.span(member.name(ast))?;
-                        self.enter(member)?;
-                        let value = self.push_expr(TypedExprKind::Undefined, span, Type::Undefined);
-                        self.leave();
-                        Some(value?)
-                    }
-                    None => None,
-                };
+                let initializer = self.field_initializer(member, sig)?;
                 self.collect_shapes(&sig.ty);
                 lowered.fields.push(TypedClassField {
-                    private_name: false,
+                    private_name: sig.private_name,
                     name,
                     ty: sig.ty.clone(),
                     visibility: sig.visibility,
@@ -3043,7 +3323,7 @@ impl Lowerer<'_, '_> {
                 };
                 lowered.methods.push(TypedClassMethod {
                     abstract_member: is_abstract_member_declaration(ast, member),
-                    private_name: false,
+                    private_name: is_private_name_member(ast, member),
                     name,
                     generics,
                     params,
@@ -3068,7 +3348,7 @@ impl Lowerer<'_, '_> {
                 };
                 lowered.static_accessors.insert(
                     accessor.key(is_getter).to_string(),
-                    visibility_of(member.modifier_flags(ast)),
+                    member_visibility(ast, member),
                 );
                 let mangled = static_accessor_function(class, accessor, is_getter);
                 let function = self.lower_static_function(script_type, member, mangled)?;
@@ -3076,13 +3356,14 @@ impl Lowerer<'_, '_> {
             }
             SyntaxKind::GetAccessor | SyntaxKind::SetAccessor => {
                 let name = self.member_ident(member)?;
-                let visibility = visibility_of(member.modifier_flags(ast));
+                let private_name = is_private_name_member(ast, member);
+                let visibility = member_visibility(ast, member);
                 let (mut params, return_type, body) = self.lower_member_body(member)?;
                 let abstract_member = is_abstract_member_declaration(ast, member);
                 let accessor = if member.kind(ast) == SyntaxKind::GetAccessor {
                     TypedClassAccessor::Getter {
                         abstract_member,
-                        private_name: false,
+                        private_name,
                         name,
                         ret_ty: return_type,
                         visibility,
@@ -3094,7 +3375,7 @@ impl Lowerer<'_, '_> {
                     };
                     TypedClassAccessor::Setter {
                         abstract_member,
-                        private_name: false,
+                        private_name,
                         name,
                         param,
                         visibility,
@@ -3107,6 +3388,37 @@ impl Lowerer<'_, '_> {
             _ => {}
         }
         Ok(())
+    }
+
+    /// The initializer of the field `member` (of the signature `sig`) in
+    /// the tree: its own, lowered in the member; else `undefined` where it
+    /// is optional (JavaScript's field definition, TypeScript's emit at
+    /// ESNext: `in` and the keys see it), but an abstract one, which
+    /// defines nothing (CD-023); else none.
+    fn field_initializer(
+        &mut self,
+        member: Node,
+        sig: &FieldSig,
+    ) -> Step<Option<submilli_front_end::ExprId>> {
+        let ast = self.ast;
+        match present(member.initializer(ast)) {
+            Some(initializer) => {
+                self.enter(member)?;
+                let value = self.in_member(member, |lowerer| {
+                    lowerer.lower_member_initializer(initializer)
+                });
+                self.leave();
+                Ok(Some(value?))
+            }
+            None if sig.optional && !sig.abstract_property => {
+                let span = self.span(member.name(ast))?;
+                self.enter(member)?;
+                let value = self.push_expr(TypedExprKind::Undefined, span, Type::Undefined);
+                self.leave();
+                Ok(Some(value?))
+            }
+            None => Ok(None),
+        }
     }
 
     /// The properties the class `entry` declares as an accessor of a getter
@@ -3185,7 +3497,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// The name of the member `member` as an `Ident`, at its name.
-    fn member_ident(&mut self, member: Node) -> Step<submilli_front_end::Ident> {
+    pub(super) fn member_ident(&mut self, member: Node) -> Step<submilli_front_end::Ident> {
         let Some(name) = self.class_member_name(member) else {
             return Err(self.refuse_kind(member));
         };
@@ -3198,7 +3510,11 @@ impl Lowerer<'_, '_> {
     /// `lower` in the body of the member `member`, a function's body to
     /// the walk (`in_function`, `current_function`), with a scope of its
     /// own.
-    fn in_member<T>(&mut self, member: Node, lower: impl FnOnce(&mut Self) -> Step<T>) -> Step<T> {
+    pub(super) fn in_member<T>(
+        &mut self,
+        member: Node,
+        lower: impl FnOnce(&mut Self) -> Step<T>,
+    ) -> Step<T> {
         let in_function = std::mem::replace(&mut self.in_function, true);
         let in_constructor = std::mem::replace(
             &mut self.in_constructor,
@@ -3491,6 +3807,7 @@ fn static_accessor_keys(
                 getter: halves.getter,
                 setter: halves.setter,
                 keys,
+                private_name: halves.private_name,
             };
             (name, accessor)
         })
@@ -4154,18 +4471,27 @@ impl<'l> Lowerer<'l, '_> {
                 // of a receiver the lowering replaced (a placeholder, in a
                 // program with errors, INT-026), a field read by name, as
                 // an interface's.
-                let classes = field_classes(&receiver_ty);
-                if classes.is_empty() {
-                    self.externals.fields.insert(name.name.clone());
-                }
-                for mangled in classes {
+                // (A private name is its declaring class's member alone,
+                // `private_names`.)
+                let private_name = super::private_names::private_owner(&member);
+                if let Some(owner) = &private_name {
                     self.externals
                         .class_fields
-                        .insert((mangled.clone(), name.name.clone()));
+                        .insert((owner.clone(), name.name.clone()));
+                } else {
+                    let classes = field_classes(&receiver_ty);
+                    if classes.is_empty() {
+                        self.externals.fields.insert(name.name.clone());
+                    }
+                    for mangled in classes {
+                        self.externals
+                            .class_fields
+                            .insert((mangled.clone(), name.name.clone()));
+                    }
                 }
                 Ok((
                     TypedExprKind::FieldAccess {
-                        private_name: None,
+                        private_name,
                         receiver,
                         name,
                     },
@@ -5010,8 +5336,7 @@ impl<'l> Lowerer<'l, '_> {
                 // Other & Third`): through the part that declares it at a
                 // type TypeScript's read holds, as a pattern reads it
                 // (`receivers`' `class_this_part`, I-476).
-                let name =
-                    crate::sources::text_of(self.ast.names.text(&self.checker.sym(symbol).name));
+                let name = self.member_symbol_name(symbol);
                 // (A write's part, by its writability: `class_this_part`.)
                 let access = self
                     .out_of_parentheses_and_assertions(left)
@@ -6416,7 +6741,10 @@ impl Lowerer<'_, '_> {
         // (A static method a write names is held in a static field,
         // `static_shadows`.)
         let field = match declaration.kind(ast) {
-            SyntaxKind::PropertyDeclaration => true,
+            // (An auto-accessor is a static accessor.)
+            SyntaxKind::PropertyDeclaration => {
+                !super::auto_accessors::is_auto_accessor(ast, declaration)
+            }
             // A bodyless optional static method is a static field, and so
             // is one a write names (`static_shadows`).
             SyntaxKind::MethodDeclaration => {
@@ -6445,7 +6773,7 @@ impl Lowerer<'_, '_> {
             return None;
         }
         let mut entry = script_type.built()?;
-        let name = crate::sources::text_of(self.ast.names.text(&self.checker.sym(symbol).name));
+        let name = self.member_symbol_name(symbol);
         // Named through the class, with no value of its own, or through
         // the `this` of its own static member (`receivers`): of a copy
         // that runs on a class that declares a static field of the name
@@ -6453,6 +6781,13 @@ impl Lowerer<'_, '_> {
         let left = skip_parentheses_and_assertions(ast, node.expression(ast));
         let mut through_this = false;
         if let Some(named) = self.static_this_class(left) {
+            // A private static is its declaring class's alone: through the
+            // `this` of another class, JavaScript throws (the member
+            // route's, `private_names`).
+            if is_private_name_member(ast, declaration) && named.mangled_name != entry.mangled_name
+            {
+                return None;
+            }
             if named.mangled_name != entry.mangled_name
                 && let Some(member) = self.class_member(symbol)
                 && let resolved = self.resolved_static(member, named)

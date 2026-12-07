@@ -218,6 +218,12 @@ its `this` that class, called through it, by name, `this` or `super`; a
 static reached through a class, its nearest redeclaration, and the
 redeclaration's read held at the checker's type in a declaration;
 INT-069, D-435; INT-074, D-492),
+`private_names` (a class's `#private` members, CD-028: each access names
+the class that declares the name, its receiver viewed as that class; a
+private static through a subclass's `this` throws; `#x in o`; INT-130,
+D-746, D-747),
+`auto_accessors` (an auto-accessor's private storage, named apart, and
+its two halves; a static one's halves and their copies; INT-130, D-745),
 `generic_classes` (generic classes: the instance of a generic class a
 value of a subclass is, for the view of a union receiver; an element of
 a class's instance by a key of a type parameter; a method's type

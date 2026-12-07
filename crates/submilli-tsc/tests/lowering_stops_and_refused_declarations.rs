@@ -513,7 +513,7 @@ fn generator_async_and_private_members_of_a_covered_class_are_refused_once() {
     for body in [
         "class C { a = f(1); *g() { yield 1; } }",
         "class C { a = f(1); async g() { await 1; return 1; } }",
-        "class C { a = f(1); #p = 1; h(o: C) { return #p in o; } }",
+        "class C { a = f(1); #p = 1; static accessor #s: number; h(o: C) { return #p in o; } }",
     ] {
         covered_as_fixed(body);
     }

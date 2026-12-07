@@ -1,0 +1,1 @@
+line 22 type: artifact a narrowed read with no binding of the tree to narrow (a private name's, `this.#test`) is held in a temporary of its own span (`narrow_held`), whose held read the comparison pairs, at the declared type; the Narrowed result is tsc's `number`

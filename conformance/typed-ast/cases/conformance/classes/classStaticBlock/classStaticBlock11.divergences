@@ -1,0 +1,9 @@
+types: 6 of 15 tsc entries compared, 2 differ
+
+line 1: getX
+  tsc:  any
+  ours: unknown
+
+line 10: getX
+  tsc:  any
+  ours: unknown

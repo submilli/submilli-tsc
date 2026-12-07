@@ -496,6 +496,12 @@ pub(super) struct Lowerer<'l, 'a> {
     /// each class extending their class has a copy of (`static_copies`),
     /// noted once before any static is lowered.
     pub(super) copied_declarations: FxHashSet<Node>,
+    /// The private name of each auto-accessor's storage, decided per class
+    /// (`auto_accessors`).
+    pub(super) auto_accessor_storages: FxHashMap<Node, String>,
+    /// The private names each class declares, with whether each is static
+    /// (`private_names`' `declaring_class`).
+    pub(super) private_declarations: FxHashMap<Node, FxHashMap<String, bool>>,
     /// The places of each class's static members that decide whether a
     /// body run on it may read a static field before the field's
     /// initializer has run, by the class (`static_copies`), found once each.
@@ -1128,6 +1134,8 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             script_subclasses: FxHashMap::default(),
             static_methods_reading_this: FxHashMap::default(),
             copied_declarations: FxHashSet::default(),
+            auto_accessor_storages: FxHashMap::default(),
+            private_declarations: FxHashMap::default(),
             copy_refusals: Vec::new(),
             early_reads: FxHashMap::default(),
             pattern_targets: FxHashMap::default(),

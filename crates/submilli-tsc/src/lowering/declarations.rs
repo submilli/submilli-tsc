@@ -252,6 +252,9 @@ pub(super) struct StaticAccessor {
     /// methods (`classes`' `static_accessor_keys`), apart from every other
     /// static's name.
     pub(super) keys: [String; 2],
+    /// Whether the property is a private name (`static get #g()`, `static
+    /// accessor #a`).
+    pub(super) private_name: bool,
 }
 
 impl StaticAccessor {

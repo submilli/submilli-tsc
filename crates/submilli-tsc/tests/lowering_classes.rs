@@ -355,9 +355,9 @@ const REFUSED: [(&str, &str, &str); 20] = [
         "an index signature of the class `C`",
     ),
     (
-        "class C {\n  accessor x = 1;\n}\nfunction main(): number { return 0; }",
-        "accessor x = 1;",
-        "the auto-accessor `x` of the class `C`",
+        "class C {\n  static accessor s: number;\n}\nfunction main(): number { return 0; }",
+        "s",
+        "the static auto-accessor `s` of the class `C` of no initializer",
     ),
     (
         "class C {\n  static s?: number = 1;\n}\nfunction main(): number {\n  delete C.s;\n  return 0;\n}",
@@ -391,15 +391,16 @@ const REFUSED: [(&str, &str, &str); 20] = [
         "@dec",
         "a decorator",
     ),
-    // INT-130, the private name (CD-028, approved, D-450); EXT-001, a
+    // EXT-001: a private name beside a member of its string (CD-028's
+    // contract, D-744; private names lower since INT-130), a
     // constructor's `return` of a value (CD-029) and `instanceof` of a
     // function (CD-027 (b)), rejected for now (moved by INT-078). (A
     // member of a union of classes' instances, or of one beside other
     // values, lowers since INT-065: `lowering_class_dispatch.rs`.)
     (
-        "class C {\n  #x: number = 1;\n}\nfunction main(): number { return 0; }",
-        "#x",
-        "the private name `#x` of the class `C`",
+        "class C {\n  #x: number = 1;\n  \"#x\": number = 2;\n}\nfunction main(): number { return 0; }",
+        "\"#x\": number = 2;",
+        "the private name `#x` beside a member named by its text, of the class `C`",
     ),
     (
         "class C {\n  x: number = 1;\n  constructor() {\n    return { x: 2 };\n  }\n}\nfunction main(): number { return new C().x; }",
@@ -679,14 +680,14 @@ fn an_abstract_member_no_class_implements_and_super_read_are_refused_under_a_dir
 #[test]
 fn a_class_refused_is_the_root_of_its_uses_and_of_the_types_it_declares() {
     // Its `new`, its members, its type and `instanceof` of it add no error.
-    let source = "class C<T> {\n  #h = 0;\n  m(): number {\n    type N = number;\n    const n: N = 1;\n    return n;\n  }\n}\nfunction f(c: C<number>): number {\n  const u: unknown = c;\n  return c.m() + (u instanceof C ? 1 : 0);\n}\nfunction main(): number {\n  return f(new C<number>());\n}\n";
+    let source = "class C<T> {\n  [k: string]: unknown;\n  m(): number {\n    type N = number;\n    const n: N = 1;\n    return n;\n  }\n}\nfunction f(c: C<number>): number {\n  const u: unknown = c;\n  return c.m() + (u instanceof C ? 1 : 0);\n}\nfunction main(): number {\n  return f(new C<number>());\n}\n";
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
     let found = at_texts(source, &diagnostics);
     assert_eq!(
         found,
         [(
-            "#h".to_string(),
-            not_lowered("the private name `#h` of the class `C`")
+            "[k: string]: unknown;".to_string(),
+            not_lowered("an index signature of the class `C`")
         )]
     );
     assert!(typed_ast.types.is_empty(), "{:#?}", typed_ast.types);
@@ -781,20 +782,20 @@ fn a_documentation_comment_of_a_member_lowers() {
 
 #[test]
 fn a_base_classs_member_read_through_a_refused_subclass_is_rooted_at_its_refusal() {
-    // `E` and `B` are refused (a private name, INT-130): the members
+    // `E` and `B` are refused (an index signature, CD-024): the members
     // their bases declare, read through their instances, add no error.
     for (source, at) in [
         (
-            "class E extends Error {\n  #p = 1;\n}\nfunction main(): number {\n  return new E(\"m\").message.length;\n}",
-            "#p",
+            "class E extends Error {\n  [k: string]: unknown;\n}\nfunction main(): number {\n  return new E(\"m\").message.length;\n}",
+            "[k: string]: unknown;",
         ),
         (
-            "class E extends Error {\n  #p = 1;\n}\nfunction main(): number {\n  try {\n    throw new E(\"m\");\n  } catch (e) {\n    if (e instanceof E) {\n      return e.message.length;\n    }\n  }\n  return 0;\n}",
-            "#p",
+            "class E extends Error {\n  [k: string]: unknown;\n}\nfunction main(): number {\n  try {\n    throw new E(\"m\");\n  } catch (e) {\n    if (e instanceof E) {\n      return e.message.length;\n    }\n  }\n  return 0;\n}",
+            "[k: string]: unknown;",
         ),
         (
-            "class A {\n  x = 1;\n}\nclass B extends A {\n  #p = 1;\n}\nfunction main(): number {\n  return new B().x;\n}",
-            "#p",
+            "class A {\n  x = 1;\n}\nclass B extends A {\n  [k: string]: unknown;\n}\nfunction main(): number {\n  return new B().x;\n}",
+            "[k: string]: unknown;",
         ),
     ] {
         let found = located(source);
@@ -806,13 +807,13 @@ fn a_base_classs_member_read_through_a_refused_subclass_is_rooted_at_its_refusal
 #[test]
 fn a_class_that_implements_a_refused_interface_is_refused_with_no_error_of_its_own() {
     // `I` names `B` (refused, generic), and `A` implements `I`.
-    let source = "interface I {\n  x: number;\n  b?: B<number>;\n}\nclass B<T> {\n  #h = 0;\n  i: I | null = null;\n}\nclass A implements I {\n  x = 1;\n}\nfunction main(): number {\n  return 0;\n}\n";
+    let source = "interface I {\n  x: number;\n  b?: B<number>;\n}\nclass B<T> {\n  [k: string]: unknown;\n  i: I | null = null;\n}\nclass A implements I {\n  x = 1;\n}\nfunction main(): number {\n  return 0;\n}\n";
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(
         at_texts(source, &diagnostics),
         [(
-            "#h".to_string(),
-            not_lowered("the private name `#h` of the class `B`")
+            "[k: string]: unknown;".to_string(),
+            not_lowered("an index signature of the class `B`")
         )]
     );
     assert!(typed_ast.types.is_empty(), "{:#?}", typed_ast.types);
@@ -822,13 +823,13 @@ fn a_class_that_implements_a_refused_interface_is_refused_with_no_error_of_its_o
 fn the_types_of_a_class_refused_through_its_component_are_refused_with_it() {
     // `A` is refused with `B`, which it names, after its build: the alias
     // its method declares is no type of the tree.
-    let source = "class A {\n  b: B<number> | null = null;\n  m(): number {\n    type N = { q: number };\n    const n: N = { q: 1 };\n    return n.q;\n  }\n}\nclass B<T> {\n  #h = 0;\n  a: A | null = null;\n}\nfunction main(): number {\n  return 1;\n}\n";
+    let source = "class A {\n  b: B<number> | null = null;\n  m(): number {\n    type N = { q: number };\n    const n: N = { q: 1 };\n    return n.q;\n  }\n}\nclass B<T> {\n  [k: string]: unknown;\n  a: A | null = null;\n}\nfunction main(): number {\n  return 1;\n}\n";
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(
         at_texts(source, &diagnostics),
         [(
-            "#h".to_string(),
-            not_lowered("the private name `#h` of the class `B`")
+            "[k: string]: unknown;".to_string(),
+            not_lowered("an index signature of the class `B`")
         )]
     );
     assert!(typed_ast.types.is_empty(), "{:#?}", typed_ast.types);
@@ -839,13 +840,13 @@ fn the_types_of_a_chain_of_classes_refused_through_their_bodies_are_refused() {
     // `X` is refused (generic); `A`'s method returns `J1`, a type of
     // `X`'s body, so `A` is refused, then `B` by `A`'s `K1`, then `C` by
     // `B`'s `L1`: no type of their bodies stays in the tree.
-    let source = "class X<T> {\n  #h = 0;\n  m() { interface J1 { a: number } const j: J1 = { a: 1 }; return j; }\n}\nclass A {\n  k() { return new X<number>().m(); }\n  n() { interface K1 { a: number } const q: K1 = { a: 1 }; return q; }\n}\nclass B {\n  k() { return new A().n(); }\n  p() { interface L1 { c: number } const l: L1 = { c: 1 }; return l; }\n}\nclass C {\n  k() { return new B().p(); }\n  r() { interface M1 { c: C | null } const l: M1 = { c: null }; return l.c === null ? 1 : 0; }\n}\nfunction main(): number {\n  return 0;\n}\n";
+    let source = "class X<T> {\n  [k: string]: unknown;\n  m() { interface J1 { a: number } const j: J1 = { a: 1 }; return j; }\n}\nclass A {\n  k() { return new X<number>().m(); }\n  n() { interface K1 { a: number } const q: K1 = { a: 1 }; return q; }\n}\nclass B {\n  k() { return new A().n(); }\n  p() { interface L1 { c: number } const l: L1 = { c: 1 }; return l; }\n}\nclass C {\n  k() { return new B().p(); }\n  r() { interface M1 { c: C | null } const l: M1 = { c: null }; return l.c === null ? 1 : 0; }\n}\nfunction main(): number {\n  return 0;\n}\n";
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(
         at_texts(source, &diagnostics),
         [(
-            "#h".to_string(),
-            not_lowered("the private name `#h` of the class `X`")
+            "[k: string]: unknown;".to_string(),
+            not_lowered("an index signature of the class `X`")
         )]
     );
     assert!(typed_ast.types.is_empty(), "{:#?}", typed_ast.types);
@@ -857,7 +858,7 @@ fn a_chain_of_many_classes_refused_through_their_bodies_is_refused_in_linear_tim
     // the work list refuses them all, at a cost linear in the classes.
     let count = 2_000;
     let mut source = String::from(
-        "class X0<T> {\n  #h = 0;\n  n() { interface K0 { a: number } const q: K0 = { a: 1 }; return q; }\n}\n",
+        "class X0<T> {\n  [k: string]: unknown;\n  n() { interface K0 { a: number } const q: K0 = { a: 1 }; return q; }\n}\n",
     );
     for index in 1..count {
         let previous = index - 1;
@@ -886,7 +887,7 @@ fn the_uses_of_a_class_refused_through_its_component_are_rooted_at_its_refusal()
     // `A` is built, then refused with `B`, which it names: each use of
     // its members, read, called or written (a static too, which is no
     // global of the tree), is refused with no error of its own.
-    let header = "class A {\n  b: B<number> | null = null;\n  n: number = 1;\n  static s: number = 1;\n  m(): number { return 2; }\n}\nclass B<T> {\n  #h = 0;\n  a: A | null = null;\n}\n";
+    let header = "class A {\n  b: B<number> | null = null;\n  n: number = 1;\n  static s: number = 1;\n  m(): number { return 2; }\n}\nclass B<T> {\n  [k: string]: unknown;\n  a: A | null = null;\n}\n";
     let uses = [
         "A.s = 2;\n  return 1;",
         "A.s++;\n  return 1;",
@@ -903,8 +904,8 @@ fn the_uses_of_a_class_refused_through_its_component_are_rooted_at_its_refusal()
         assert_eq!(
             located(&source),
             [(
-                "#h".to_string(),
-                not_lowered("the private name `#h` of the class `B`")
+                "[k: string]: unknown;".to_string(),
+                not_lowered("an index signature of the class `B`")
             )],
             "{source}"
         );
@@ -1013,7 +1014,7 @@ fn types_in_a_refused_class_are_refused_in_linear_time() {
         body.push('}');
     }
     let source = format!(
-        "class C<U> {{\n  #h = 0;\n  m(): void {{ {body} }}\n}}\nfunction main(): number {{ return 0; }}\n"
+        "class C<U> {{\n  [k: string]: unknown;\n  m(): void {{ {body} }}\n}}\nfunction main(): number {{ return 0; }}\n"
     );
     let started = std::time::Instant::now();
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(&source, FILE);
@@ -1183,14 +1184,14 @@ fn one_class_of_many_members_lowers_in_linear_time() {
 fn a_class_that_names_a_refused_class_is_refused_with_no_error_of_its_own() {
     // `A` names `B` (refused, generic) and `B` names `A`: one component,
     // built in the order of the source, `A` before `B`'s refusal.
-    let source = "class A {\n  b: B<number> | null = null;\n  n: number = 1;\n}\nclass B<T> {\n  #h = 0;\n  a: A | null = null;\n  v: T | null = null;\n}\nfunction main(): number {\n  return 0;\n}\n";
+    let source = "class A {\n  b: B<number> | null = null;\n  n: number = 1;\n}\nclass B<T> {\n  [k: string]: unknown;\n  a: A | null = null;\n  v: T | null = null;\n}\nfunction main(): number {\n  return 0;\n}\n";
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
     let found = at_texts(source, &diagnostics);
     assert_eq!(
         found,
         [(
-            "#h".to_string(),
-            not_lowered("the private name `#h` of the class `B`")
+            "[k: string]: unknown;".to_string(),
+            not_lowered("an index signature of the class `B`")
         )]
     );
     assert!(typed_ast.types.is_empty(), "{:#?}", typed_ast.types);
@@ -1510,12 +1511,12 @@ fn a_super_or_a_base_the_checker_rejects_is_its_error_alone() {
 
 #[test]
 fn a_static_through_a_refused_subclass_is_rooted_at_its_refusal() {
-    let source = "class B {\n  static s: number = 1;\n  static m(): number {\n    return 2;\n  }\n  x = 3;\n}\nclass D extends B {\n  #p = 1;\n}\nfunction main(): number {\n  return D.s + D.m() + new D().x;\n}";
+    let source = "class B {\n  static s: number = 1;\n  static m(): number {\n    return 2;\n  }\n  x = 3;\n}\nclass D extends B {\n  [k: string]: unknown;\n}\nfunction main(): number {\n  return D.s + D.m() + new D().x;\n}";
     assert_eq!(
         located(source),
         [(
-            "#p".to_string(),
-            not_lowered("the private name `#p` of the class `D`")
+            "[k: string]: unknown;".to_string(),
+            not_lowered("an index signature of the class `D`")
         )]
     );
 }

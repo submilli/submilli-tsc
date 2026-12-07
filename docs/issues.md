@@ -10001,6 +10001,29 @@ said:
   (an_instance_field_read_before_its_initializer_lowers). The parity
   scripts (`// throws: ReferenceError` of each program) and their ledger
   entries (the defaults above) wait for the issue's id (D-219).
+- Private names (INT-130's guard audit and behavior review, round 1,
+  2026-12-07): `class Late extends Base { #z: number = 2; accessor x = 3;
+  #m(): number { return 7; } override probe(): boolean[] { … } }` whose
+  `probe`, which the base's constructor calls, tests `#z in this`, reads
+  and writes `this.#z`, calls `this.#m()` and reads and writes `this.x`.
+  JavaScript installs `Late`'s private names after `super()` returns:
+  `false`, then a `TypeError` for each. The back end gives `true` (the
+  contract's `InstanceOf` of the declaring class, which the instance
+  already passes) and reads, writes and calls the slots. The tree is the
+  contract's form (`TypedClassDecl`'s brand check); the proposed fix
+  extends to it: the slot's state decides the access (a `TypeError`,
+  JavaScript's own here) and the brand check. Upstream issue SUB-2618 (a
+  private field read early, filed with SUB-2503's review; comment
+  2026-12-07 with these forms; SUB-2632 has one too); parity
+  `939_private_names_before_their_class_installs_them.ts` with its ledger
+  entry (checks 1 to 6 fail).
+- The same class's own field (INT-130's behavior review, round 2,
+  2026-12-07): `class A { early: boolean = #b in this; #b = 1; late:
+  boolean = #b in this; }` (TypeScript reports nothing; TS2729 is of
+  reads). JavaScript: `false true`; the back end `true true` (the
+  contract's `InstanceOf`). The same fix: the slot's state decides the
+  brand check. SUB-2618 (comment 2026-12-07); parity
+  `944_brand_check_before_the_field_is_defined.ts` with its ledger entry.
 
 ## I-577 — A static copy's write of a value a narrower redeclared static excludes is refused
 
@@ -11369,3 +11392,87 @@ said:
 - Owner: PRF-001 (the constructor's type): with the type written, the
   refusal is gone; until then the program has an error either way, and
   the refusal names a type the repair of the error removes.
+
+## I-641 — Upstream note: a private static read before its initializer throws `ReferenceError`
+
+- Program (INT-130's behavior review, round 1, 2026-12-07): `class Counted
+  { static first: string = attempt(() => Counted.peek()); static #s = 1;
+  static peek(): number { return Counted.#s; } }` and `class Stored {
+  static first: string = attempt(() => Stored.s); static accessor s = 1;
+  }`, where `attempt` names the error class it catches.
+- TypeScript: accepted (TS2729 reports a direct read only). JavaScript:
+  `TypeError` for both (no such private name on the class yet).
+- The back end at `4df3e80e`: `ReferenceError: Cannot access 'Counted'
+  before initialization`, the guard of the static's global (O-164's
+  throw, decided for a public static, where JavaScript reads `undefined`).
+  The tree is the program's (a `GlobalRef` of the static's global).
+- Proposed fix (a runtime change): the guard of a private static's global
+  throws `TypeError` with JavaScript's message.
+- Upstream issue SUB-2659 (filed 2026-12-07); row
+  `private-static-early-read` (runtime); parity
+  `940_private_static_read_before_its_initializer.ts` with its ledger
+  entry.
+- The brand check (INT-130's behavior review, round 2, 2026-12-07):
+  `class A { static early: boolean = A.probe(); static #s = 1; static
+  late: boolean = A.probe(); static probe(): boolean { return #s in this;
+  } }`. JavaScript: `false true`; ours `true true`: the contract's test
+  (`o === C`, or the constant D-746 folds `#s in this` of a known class
+  to) has no state of a private static not yet defined, the same gap.
+  The fix extends to it: the static's state decides the brand check (a
+  `TypedAst` form or an operand that reads it). SUB-2659 (comment
+  2026-12-07); parity
+  `943_private_static_brand_check_before_its_initializer.ts` with its
+  ledger entry.
+
+## I-642 — A private name read on a union one of whose members is an intersection is refused
+
+- Program (INT-130's behavior review, round 1, 2026-12-07): `class A { #x
+  = 1; static g(o: (A & { k: number }) | A): number { return o.#x; } }`.
+- TypeScript: accepted; JavaScript `1`.
+- Ours: STC0025 "a `PropertyAccessExpression`": the private route views a
+  union whose every member is an instance of the declaring class (the
+  dispatch's class view) and an intersection by its instance part (a
+  checked cast), not a union holding an intersection. The public `o.x` of
+  the same receiver lowers.
+- Owner: INT-131 (the members a value reaches in two ways): the union's
+  view with each intersection member viewed by its instance part.
+
+## I-643 — A read narrowed by a brand check in a static member of a generic class is refused
+
+- Program (INT-130's behavior review, round 1, 2026-12-07): `class Box<T> {
+  #v: T; constructor(v: T) { this.#v = v; } static peek(o: object):
+  unknown { return #v in o ? o.#v : "none"; } }`.
+- TypeScript: accepted; JavaScript `q none` of `Box.peek(new Box("q"))`
+  and `Box.peek({})`.
+- Ours: STC0025 "the type `Box<T>`" (D-748): the pin narrows `o` to the
+  class's declared type, whose `T` no static member has; the tree cannot
+  name it there (before D-748 an internal failure, "a type names a type
+  parameter outside its scope"). The bare test (`if (#v in o)`) lowers.
+- Owner: INT-098 (the refusal "the type `…`", as the typed-AST stage's
+  `owners.tsv` has it; behavior review round 2 moved it from PRF-008,
+  whose rows are §2 divergences): the narrowed read at the class's
+  instance whose own type parameters are each its constraint, as a static
+  member sees any instance.
+
+## I-644 — A package class whose only private member is an auto-accessor's storage renders `#private;`
+
+- Program (INT-130's behavior review, round 2, 2026-12-07): a package's
+  `export class P { accessor x = 1; }`, and a consumer's `const p: P = {
+  x: 2 };`.
+- TypeScript: its declaration emit is `accessor x: number;` with no
+  `#private`, and the consumer's literal is accepted with no error (tsc
+  6.0.3 against that declaration). In `submilli` mode O-30
+  (`nominal-classes`) rejects the consumer's program anyway: the
+  diagnostic differs, not the outcome.
+- Ours: the rendered surface (`global_scope/render.rs`, upstream's
+  `TypeKind::has_private_names`) counts the storage field
+  `#x_accessor_storage`, so it writes `#private;` and the checker reports
+  TS2741 naming `#private` (where TypeScript accepts).
+- Why not fixed in INT-130: the declaration has no mark of a storage (a
+  field of a private name the class did not write); its name alone
+  (`#x_accessor_storage`) is also one a class may declare beside a
+  getter `x`, which TypeScript renders `#private` for.
+- Owner: INT-128 (the package forms left of INT-007): render `#private;`
+  only for the private names the source declares, by the class's
+  declaration where the package's source is at hand, or a storage mark
+  proposed for `FieldSig` (a contract row).

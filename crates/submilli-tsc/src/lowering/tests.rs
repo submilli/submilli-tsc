@@ -17825,12 +17825,12 @@ const CLASS_VALUE: &str = "class C {}\nfunction main(): number {\n  const m: unk
 
 #[test]
 fn a_class_value_is_a_class_of_the_global_scope_the_lowering_read() {
-    // `ClassValue` (SUB-2590, D-730): a class of the prelude the lowering
-    // read as a value (`class_values`), an `unknown`. Valid as lowered; a
-    // defect: of a class of the tree, of a class of the prelude the
-    // lowering did not read so, of a caller's package, of another type.
-    const NOT_READ: &str =
-        "a class read as a value that is no class of the global scope the lowering read";
+    // `ClassValue` (SUB-2590, D-730): a class of the prelude, or of the
+    // tree (D-746), the lowering read as a value (`class_values`), an
+    // `unknown`. Valid as lowered; a defect: of a class of the tree or of
+    // the prelude the lowering did not read so, of a caller's package, of
+    // another type.
+    const NOT_READ: &str = "a class read as a value that is no class of the global scope or of the tree the lowering read";
     let value =
         |t: &TypedAst| expression_ids(t, |e| matches!(e.kind, TypedExprKind::ClassValue { .. }))[0];
     let set_class = |t: &mut TypedAst, to: MangledName| {
@@ -17851,13 +17851,16 @@ fn a_class_value_is_a_class_of_the_global_scope_the_lowering_read() {
         )),
         NOT_READ
     );
-    // (A class of the tree or of a package the externals list all the
-    // same: the prelude's alone are read so.)
+    // A class of the tree the lowering read so (the brand check of its
+    // private static, `#s in o`, `private_names`) is valid; one it did not
+    // read so is not; a package's class the externals list all the same is
+    // neither the prelude's nor the tree's.
     let (mut typed_ast, mut externals) = lowered_tree(CLASS_VALUE);
-    let own = name("main#C");
-    externals.class_values.insert(own.clone());
-    set_class(&mut typed_ast, own);
+    let own = name("C");
+    set_class(&mut typed_ast, own.clone());
     assert_eq!(defect_with(&typed_ast, &externals), NOT_READ);
+    externals.class_values.insert(own);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
     let other = submilli_front_end::mangle::package_symbol("@acme/x", "Base");
     externals.class_values.insert(other.clone());
     set_class(&mut typed_ast, other);
@@ -17906,14 +17909,15 @@ fn an_infer_constraint_may_name_its_clauses_infer_names() {
 }
 
 #[test]
-fn a_private_name_or_a_private_abstract_member_is_a_defect_the_lowering_does_not_write() {
-    // The re-pin's private names (SUB-2503, CD-028) are INT-130's: a class
-    // that declares one, and a field read, a field write, a method call or
-    // a generic method call by a private name, are defects of a tree the
-    // lowering wrote. An abstract member (SUB-2507, CD-030) is valid, but
-    // a private one (the pin's TS1243, which the lowering refuses).
+fn a_private_name_or_a_private_abstract_member_is_valid_only_as_the_contract_says() {
+    // A private name (CD-028, INT-130) is named with its `#`, `Private`,
+    // beside no member named by its string, and reached through its own
+    // flag on an instance of its declaring class or of a subclass. An
+    // abstract member (SUB-2507, CD-030) is valid, but a private one (the
+    // pin's TS1243, which the lowering refuses).
     use submilli_front_end::typed_ast::TypedClassAccessor;
-    const PRIVATE: &str = "a private name, which the lowering does not write";
+    const UNNAMED: &str = "a private name is not named with its `#`";
+    const UNDECLARED: &str = "a private name its class does not declare";
     const ABSTRACT: &str = "an abstract method or accessor that is private";
     const VALID: &str = "valid";
     let accessor =
@@ -17940,24 +17944,37 @@ fn a_private_name_or_a_private_abstract_member_is_a_defect_the_lowering_does_not
                 }
             }
         };
+    let hide_field = |t: &mut TypedAst| {
+        let field = &mut class_of(t).fields[0];
+        field.private_name = true;
+        field.visibility = submilli_front_end::Visibility::Private;
+    };
     let declared: Vec<(&str, Box<dyn Fn(&mut TypedAst)>)> = vec![
+        // A member named by a string flagged private: no `#` (a static
+        // field, read through its global), and no property a read by name
+        // finds or method a call by name reaches.
         (
-            PRIVATE,
-            Box::new(|t| class_of(t).fields[0].private_name = true),
+            "a field read names no property of its receiver's class",
+            Box::new(hide_field),
         ),
         (
-            PRIVATE,
+            UNNAMED,
             Box::new(|t| {
                 if let Some(field) = class_of(t).static_fields.values_mut().next() {
                     field.private_name = true;
+                    field.visibility = submilli_front_end::Visibility::Private;
                 }
             }),
         ),
         (
-            PRIVATE,
-            Box::new(|t| class_of(t).methods[0].private_name = true),
+            "a private method called with no class's flag",
+            Box::new(|t| {
+                let method = &mut class_of(t).methods[0];
+                method.private_name = true;
+                method.visibility = submilli_front_end::Visibility::Private;
+            }),
         ),
-        (PRIVATE, Box::new(|t| accessor(t, true, false))),
+        (UNNAMED, Box::new(|t| accessor(t, true, true))),
         (
             VALID,
             Box::new(|t| class_of(t).methods[0].abstract_member = true),
@@ -17988,9 +18005,16 @@ fn a_private_name_or_a_private_abstract_member_is_a_defect_the_lowering_does_not
         ),
         (ABSTRACT, Box::new(|t| accessor(t, false, true))),
     ];
-    for (index, (expected, mutate)) in declared.iter().enumerate() {
-        assert_eq!(defect_after(A_CLASS, mutate), *expected, "{index}");
-    }
+    let wrong: Vec<String> = declared
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (expected, mutate))| {
+            let found = defect_after(A_CLASS, mutate);
+            (found != *expected).then(|| format!("{index}: {found}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // An access flagged with a class that declares no private name of it.
     let private = || Some(name("P"));
     assert_eq!(
         defect_after(A_CLASS, |t| {
@@ -18002,7 +18026,7 @@ fn a_private_name_or_a_private_abstract_member_is_a_defect_the_lowering_does_not
                 *private_name = private();
             }
         }),
-        PRIVATE
+        UNDECLARED
     );
     assert_eq!(
         defect_after(A_CLASS, |t| {
@@ -18013,7 +18037,7 @@ fn a_private_name_or_a_private_abstract_member_is_a_defect_the_lowering_does_not
                 *private_name = private();
             }
         }),
-        PRIVATE
+        UNDECLARED
     );
     assert_eq!(
         defect_after(A_CLASS, |t| {
@@ -18024,8 +18048,9 @@ fn a_private_name_or_a_private_abstract_member_is_a_defect_the_lowering_does_not
                 *private_name = private();
             }
         }),
-        PRIVATE
+        UNDECLARED
     );
+    // (`P` is no class of the generic tree.)
     assert_eq!(
         defect_after(A_GENERIC_CLASS, |t| {
             let call = expression_ids(t, |e| {
@@ -18037,6 +18062,207 @@ fn a_private_name_or_a_private_abstract_member_is_a_defect_the_lowering_does_not
                 *private_name = private();
             }
         }),
-        PRIVATE
+        "a private name of no class of the tree"
+    );
+}
+
+/// A class of private names (INT-130): a field, a method and an accessor
+/// read, written and called on `this` and on another instance.
+const A_PRIVATE_CLASS: &str = "class P {\n  #x: number = 1;\n  y = 2;\n  #m(k: number): number { return this.#x + k; }\n  get #g(): number { return this.#x; }\n  set #g(v: number) { this.#x = v; }\n  run(o: P): number { this.#g = 3; return this.#m(o.#x) + this.#g + this.y; }\n}\nclass Q { z = 1; }\nfunction main(): number {\n  const q = new Q();\n  return new P().run(new P()) + q.z;\n}\n";
+
+const A_PRIVATE_GENERIC: &str = "class G {\n  #id<T>(t: T): T { return t; }\n  run(): number { return this.#id<number>(2); }\n}\nfunction main(): number {\n  return new G().run();\n}\n";
+
+#[test]
+fn a_private_method_call_is_valid_only_by_its_name_and_with_its_flag() {
+    // A private method's flag on a call through a call or a construct
+    // signature, of a plain call and of a generic one; and a generic
+    // private method's call with no flag.
+    let to_signature = |member: &mut Member, construct: bool| {
+        *member = if construct {
+            Member::ConstructSignature(span())
+        } else {
+            Member::CallSignature(span())
+        };
+    };
+    for construct in [false, true] {
+        assert_eq!(
+            defect_after(A_PRIVATE_CLASS, |t| {
+                let call = expression_ids(t, |e| {
+                    matches!(
+                        e.kind,
+                        TypedExprKind::MethodCall {
+                            private_name: Some(_),
+                            ..
+                        }
+                    )
+                })[0];
+                if let TypedExprKind::MethodCall { member, .. } =
+                    &mut t.try_expr_mut(call).unwrap().kind
+                {
+                    to_signature(member, construct);
+                }
+            }),
+            "a call or construct signature is no private name"
+        );
+    }
+    assert_eq!(defect_after(A_PRIVATE_GENERIC, |_| {}), "valid");
+    let generic = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(
+                e.kind,
+                TypedExprKind::GenericMethodCall {
+                    private_name: Some(_),
+                    ..
+                }
+            )
+        })[0]
+    };
+    for construct in [false, true] {
+        assert_eq!(
+            defect_after(A_PRIVATE_GENERIC, |t| {
+                let call = generic(t);
+                if let TypedExprKind::GenericMethodCall { member, .. } =
+                    &mut t.try_expr_mut(call).unwrap().kind
+                {
+                    to_signature(member, construct);
+                }
+            }),
+            "a call or construct signature is no private name"
+        );
+    }
+    assert_eq!(
+        defect_after(A_PRIVATE_GENERIC, |t| {
+            let call = generic(t);
+            if let TypedExprKind::GenericMethodCall { private_name, .. } =
+                &mut t.try_expr_mut(call).unwrap().kind
+            {
+                *private_name = None;
+            }
+        }),
+        "a private method called with no class's flag"
+    );
+}
+
+#[test]
+fn a_tree_of_private_names_is_valid_and_each_defect_found() {
+    assert_eq!(defect_after(A_PRIVATE_CLASS, |_| {}), "valid");
+    let private_field = |t: &mut TypedAst| {
+        class_of(t)
+            .fields
+            .iter()
+            .position(|field| field.private_name)
+            .unwrap()
+    };
+    assert_eq!(
+        defect_after(A_PRIVATE_CLASS, |t| {
+            let index = private_field(t);
+            class_of(t).fields[index].visibility = submilli_front_end::Visibility::Public;
+        }),
+        "a private name that is not `Private`"
+    );
+    // A member named by the private name's string beside it.
+    assert_eq!(
+        defect_after(A_PRIVATE_CLASS, |t| {
+            let class = class_of(t);
+            let y = class
+                .fields
+                .iter()
+                .position(|field| field.name.name == "y")
+                .unwrap();
+            class.fields[y].name.name = "#x".to_string();
+        }),
+        "a class declares a private name and a member named by its string"
+    );
+    // A read of `#x` on a receiver that is no instance, or an instance of
+    // a class that does not extend `P`.
+    let retype = |t: &mut TypedAst, ty: Type| {
+        let read = expression_ids(t, |e| {
+            matches!(
+                e.kind,
+                TypedExprKind::FieldAccess {
+                    private_name: Some(_),
+                    ..
+                }
+            )
+        })[0];
+        if let TypedExprKind::FieldAccess { receiver, .. } = t.try_expr(read).unwrap().kind {
+            t.try_expr_mut(receiver).unwrap().ty = ty;
+        }
+    };
+    assert_eq!(
+        defect_after(A_PRIVATE_CLASS, |t| retype(t, Type::Number)),
+        "a private name read on a value that is no class's instance"
+    );
+    assert_eq!(
+        defect_after(A_PRIVATE_CLASS, |t| {
+            let q = expression_ids(
+                t,
+                |e| matches!(&e.ty, Type::ClassRef { name, .. } if name.ends_with('Q')),
+            )[0];
+            let ty = t.try_expr(q).unwrap().ty.clone();
+            retype(t, ty);
+        }),
+        "a private name read on an instance of no class that declares it"
+    );
+    // A private method's call with no flag is no call of a method the
+    // class declares by its name.
+    assert_ne!(
+        defect_after(A_PRIVATE_CLASS, |t| {
+            let call = expression_ids(t, |e| {
+                matches!(
+                    e.kind,
+                    TypedExprKind::MethodCall {
+                        private_name: Some(_),
+                        ..
+                    }
+                )
+            })[0];
+            if let TypedExprKind::MethodCall { private_name, .. } =
+                &mut t.try_expr_mut(call).unwrap().kind
+            {
+                *private_name = None;
+            }
+        }),
+        "valid"
+    );
+    // A private field's read or write with no flag is no access of a field
+    // the class declares by its name.
+    assert_ne!(
+        defect_after(A_PRIVATE_CLASS, |t| {
+            let read = expression_ids(t, |e| {
+                matches!(
+                    e.kind,
+                    TypedExprKind::FieldAccess {
+                        private_name: Some(_),
+                        ..
+                    }
+                )
+            })[0];
+            if let TypedExprKind::FieldAccess { private_name, .. } =
+                &mut t.try_expr_mut(read).unwrap().kind
+            {
+                *private_name = None;
+            }
+        }),
+        "valid"
+    );
+    assert_ne!(
+        defect_after(A_PRIVATE_CLASS, |t| {
+            let write = statement_ids(t, |s| {
+                matches!(
+                    s,
+                    TypedStmtKind::AssignField {
+                        private_name: Some(_),
+                        ..
+                    }
+                )
+            })[0];
+            if let TypedStmtKind::AssignField { private_name, .. } =
+                &mut t.try_stmt_mut(write).unwrap().kind
+            {
+                *private_name = None;
+            }
+        }),
+        "valid"
     );
 }

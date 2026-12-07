@@ -377,6 +377,11 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse_import_meta(meta));
         }
         self.refuse_circular_receiver(left)?;
+        // A private name (`o.#x`), its declaring class's member
+        // (`private_names`).
+        if name.kind(ast) == SyntaxKind::PrivateIdentifier {
+            return self.lower_private_read(node);
+        }
         // A member of an own module's namespace import is the name it
         // names (`m.base`, INT-007).
         if self.is_own_namespace_member(node) {

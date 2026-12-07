@@ -80,6 +80,9 @@ pub(super) enum Written {
     Field {
         receiver: ExprId,
         name: Ident,
+        /// The class that declares the private name `name` (`o.#x`,
+        /// `private_names`); `None` for a member named by a string.
+        private_name: Option<MangledName>,
     },
     Index {
         receiver: ExprId,
@@ -95,10 +98,7 @@ pub(super) enum Written {
     /// A base's accessor's property written through `super`: its owner's
     /// setter called with the instance (`inheritance`'s `super_accessor`,
     /// CD-021's `SuperSet`).
-    SuperSetter {
-        owner: MangledName,
-        name: Ident,
-    },
+    SuperSetter { owner: MangledName, name: Ident },
 }
 
 impl Written {
@@ -106,8 +106,12 @@ impl Written {
     /// (`None` for a static, which `member_writes` writes).
     pub(super) fn statement(self, value: ExprId) -> Option<TypedStmtKind> {
         Some(match self {
-            Written::Field { receiver, name } => TypedStmtKind::AssignField {
-                private_name: None,
+            Written::Field {
+                receiver,
+                name,
+                private_name,
+            } => TypedStmtKind::AssignField {
+                private_name,
                 receiver,
                 name,
                 value,
@@ -1132,6 +1136,11 @@ impl<'l> Lowerer<'l, '_> {
     /// value whose bound reads no element by index, which `element_read`
     /// takes before, has no such key: its values read elements by name).
     pub(super) fn lower_written_member(&mut self, node: Node) -> Step<WriteRoute<'l>> {
+        // A private name (`o.#x`), its declaring class's member
+        // (`private_names`).
+        if super::private_names::is_private_access(self.ast, node) {
+            return self.lower_private_written(node);
+        }
         // A base's accessor's property through `super` (`inheritance`).
         if let Some(accessor) = self.super_accessor(node) {
             return self.super_written(node, accessor).map(WriteRoute::Store);
@@ -1162,7 +1171,7 @@ impl<'l> Lowerer<'l, '_> {
     /// The store of [`Self::lower_written_member`] of a target that needs
     /// one, or the stores the kind of its receiver's value chooses
     /// (`keyed`'s `lower_written_element_by_value`).
-    fn lower_written_store(&mut self, node: Node) -> Step<WriteRoute<'l>> {
+    pub(super) fn lower_written_store(&mut self, node: Node) -> Step<WriteRoute<'l>> {
         let ast = self.ast;
         // A static named through its class that is no global named by its
         // name (`classes`).
@@ -1216,7 +1225,11 @@ impl<'l> Lowerer<'l, '_> {
                         .insert((receiver_ty.clone(), name.name.clone()));
                 }
                 self.note_interface_field(&receiver_ty, &name);
-                Ok(Written::Field { receiver, name })
+                Ok(Written::Field {
+                    receiver,
+                    name,
+                    private_name: None,
+                })
             }
             SyntaxKind::ElementAccessExpression => {
                 let left = node.expression(ast);
@@ -1263,7 +1276,11 @@ impl<'l> Lowerer<'l, '_> {
                 let target = self.element_target(node, &receiver_ty)?;
                 self.refuse_held_twice(node, held, target.is_some())?;
                 match target {
-                    Some(Target::Field(name)) => Ok(Written::Field { receiver, name }),
+                    Some(Target::Field(name)) => Ok(Written::Field {
+                        receiver,
+                        name,
+                        private_name: None,
+                    }),
                     Some(Target::Element(index)) => {
                         let elem_ty = self.written_type(node)?;
                         Ok(Written::Index {
@@ -1305,7 +1322,11 @@ impl<'l> Lowerer<'l, '_> {
                             // interface's property, a method too, is its
                             // field: INT-039.)
                             self.note_interface_field(&receiver_ty, &name);
-                            Ok(Written::Field { receiver, name })
+                            Ok(Written::Field {
+                                receiver,
+                                name,
+                                private_name: None,
+                            })
                         }
                         // A key an index signature reads by name (no
                         // property declares it: `x["v"] = 1` of a
@@ -1320,7 +1341,11 @@ impl<'l> Lowerer<'l, '_> {
                                     .written
                                     .insert((receiver_ty.clone(), name.name.clone()));
                             }
-                            Ok(Written::Field { receiver, name })
+                            Ok(Written::Field {
+                                receiver,
+                                name,
+                                private_name: None,
+                            })
                         }
                         _ => Err(self.refuse_written(node)),
                     },

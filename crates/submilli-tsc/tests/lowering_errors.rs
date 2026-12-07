@@ -930,6 +930,49 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "function f(x: string | { at?: (i: number) => string }, y: number | { toFixed?: (n: number) => string }): string {\n  if (x.at) {\n    return y.toFixed!(missing);\n  }\n  return \"\";\n}\nfunction main(): number {\n  const p = parseInt;\n  const l = console.log;\n  const j = JSON.parse;\n  const t = typeof \"a\".charAt;\n  const n: string = p(\"1\");\n  return nope;\n}\n",
         &["missing", "p(\"1\")", "nope"],
     ),
+    // Private names and auto-accessors (INT-130).
+    (
+        "private_name_undeclared",
+        "class C {\n  #x = 1;\n  m(): number {\n    return this.#y;\n  }\n}\nfunction main(): number {\n  return new C().m();\n}\n",
+        &["this.#y"],
+    ),
+    (
+        "private_name_outside_its_class",
+        "class C {\n  #x = 1;\n}\nfunction main(): number {\n  const c = new C();\n  return c.#x;\n}\n",
+        &[],
+    ),
+    (
+        "private_name_written_a_wrong_value",
+        "class C {\n  #x = 1;\n  m(): number {\n    this.#x = \"a\";\n    return this.#x;\n  }\n}\nfunction main(): number {\n  return new C().m();\n}\n",
+        &["\"a\""],
+    ),
+    (
+        "private_method_called_with_a_wrong_argument",
+        "class C {\n  #m(n: number): number {\n    return n;\n  }\n  run(): number {\n    return this.#m(\"a\");\n  }\n}\nfunction main(): number {\n  return new C().run();\n}\n",
+        &["this.#m(\"a\")"],
+    ),
+    (
+        "private_brand_check_of_an_undeclared_name",
+        "class C {\n  #x = 1;\n  has(o: object): boolean {\n    return #y in o;\n  }\n}\nfunction main(): number {\n  return new C().has({}) ? 1 : 0;\n}\n",
+        &["#y in o"],
+    ),
+    (
+        "auto_accessor_of_a_wrong_initializer",
+        "class C {\n  accessor x: number = \"a\";\n}\nfunction main(): number {\n  const c = new C();\n  c.x = 2;\n  return c.x;\n}\n",
+        &[],
+    ),
+    // `accessor` on a method (TS1275 at the keyword).
+    (
+        "accessor_modifier_of_a_method",
+        "class A {\n  accessor m(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  return new A().m();\n}\n",
+        &[],
+    ),
+    // (As a field's of the same initializer.)
+    (
+        "field_of_a_wrong_initializer",
+        "class C {\n  x: number = \"a\";\n}\nfunction main(): number {\n  const c = new C();\n  c.x = 2;\n  return c.x;\n}\n",
+        &[],
+    ),
 ];
 
 /// The cases with a construct the lowering does not take, whose error
