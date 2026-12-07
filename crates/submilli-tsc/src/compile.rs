@@ -43,10 +43,12 @@ use submilli_front_end::source::{SourceError, is_relative_specifier};
 use submilli_front_end::{
     CheckedPackage, CheckedScript, Diagnostic, FileId, FrontEnd, InternalModuleExports, ModulePath,
     PackageDeclaration, PackageModule, PackageRequest, PackageTest, ParsedScript, ScriptRequest,
-    Severity, Span,
+    Severity, Sources, Span,
 };
 
 use crate::front_end::has_errors;
+use crate::package_config;
+use crate::sources::Edit;
 use crate::syntax_tree::SyntaxTree;
 use crate::typechecker::infer::{
     TestModule, TestModules, check_declaration_types, infer_modules, infer_script,
@@ -265,8 +267,23 @@ fn check_package(request: &PackageRequest<'_>) -> Result<CheckedPackage, Compile
 /// engine's front end checks a package's dependencies and transitive
 /// declarations so, "before cloning them into the inference registries").
 fn check_package_here(request: &PackageRequest<'_>) -> Result<CheckedPackage, CompileError> {
+    // The install-time overrides of a package of no `config` module name no
+    // parameter (`package_config`, as upstream's front end checks them
+    // first).
+    if let Some(config) = request.config
+        && !request
+            .modules
+            .iter()
+            .any(|module| module.path.as_str() == package_config::CONFIG_MODULE)
+    {
+        package_config::check_without_module(config, FileId(0))?;
+    }
     let mut diagnostics = Vec::new();
     let mut trees = Vec::with_capacity(request.modules.len());
+    // The texts of the `config` module with the overrides substituted, and
+    // the edits that made them.
+    let mut substituted: BTreeMap<FileId, String> = BTreeMap::new();
+    let mut edits: BTreeMap<FileId, Vec<Edit>> = BTreeMap::new();
     for module in request.modules {
         let source = request.sources.get(module.file).ok_or_else(|| {
             CompileError::from(
@@ -275,7 +292,18 @@ fn check_package_here(request: &PackageRequest<'_>) -> Result<CheckedPackage, Co
             )
             .with_prior_diagnostics(&diagnostics)
         })?;
-        let (tree, mut parsed) = crate::front_end::parse(source.text(), module.file)
+        let mut text = source.text();
+        if let Some(config) = request.config
+            && module.path.as_str() == package_config::CONFIG_MODULE
+        {
+            let (written, made_by) = package_config::substituted(text, module.file, config)
+                .map_err(|error| error.with_prior_diagnostics(&diagnostics))?;
+            edits.insert(module.file, made_by);
+            text = substituted.entry(module.file).or_insert(written).as_str();
+        }
+        // (Each diagnostic of a substituted text at the author's place.)
+        let made_by = edits.get(&module.file).map_or(&[][..], Vec::as_slice);
+        let (tree, mut parsed) = crate::front_end::parse_edited(text, module.file, made_by)
             .map_err(|error| error.with_prior_diagnostics(&diagnostics))?;
         diagnostics.append(&mut parsed);
         trees.push((module, tree));
@@ -332,35 +360,16 @@ fn check_package_here(request: &PackageRequest<'_>) -> Result<CheckedPackage, Co
         .iter()
         .map(|(PackageModule { path, file }, tree)| ((*path).clone(), *file, tree))
         .collect();
-    // The install-time overrides of a `config` module wait for INT-134;
-    // the package is checked beside the refusal (INT-026). With none, the
-    // module is the package's as written, as upstream's substitution of no
-    // override leaves it.
-    if let Some(config) = request.config
-        && !config.is_empty()
-    {
-        // At the `config` module, or of a package of none at its root
-        // module.
-        let module = request
-            .modules
-            .iter()
-            .rfind(|module| module.path.as_str() == "config")
-            .or_else(|| {
-                request
-                    .modules
-                    .iter()
-                    .rfind(|module| module.path == request.root_module)
-            });
-        diagnostics.push(config_not_lowered(
-            request.name,
-            module.map_or(FileId(0), |module| module.file),
-        ));
-    }
+    // The sources the package is checked from: the request's, with the
+    // `config` module's text substituted.
+    let rebuilt = with_texts(request.sources, &substituted)
+        .map_err(|error| error.with_prior_diagnostics(&diagnostics))?;
+    let sources = rebuilt.as_ref().unwrap_or(request.sources);
     let (typed_ast, declaration, mut checked) = infer_modules(
         request.name,
         request.root_module,
         modules,
-        request.sources,
+        (sources, &edits),
         &importable,
         &transitive,
     )
@@ -387,7 +396,7 @@ fn check_package_here(request: &PackageRequest<'_>) -> Result<CheckedPackage, Co
 /// file `file`: upstream's names of a module's declarations
 /// (`mod:<package>#<module>#<name>`) would let two declarations share a
 /// name (CD-040 proposed a form that cannot; the operator rejected it for
-/// now, D-727, until upstream decides SUB-2639).
+/// now, D-727, until upstream decides SUB-2639; owner INT-137).
 fn module_path_not_lowered(path: &str, file: FileId) -> Diagnostic {
     Diagnostic {
         severity: Severity::Error,
@@ -396,29 +405,40 @@ fn module_path_not_lowered(path: &str, file: FileId) -> Diagnostic {
             "this compiler cannot lower the module `{path}`, whose path holds `#`, to the runtime's typed AST yet"
         ),
         help: vec![
-            "a package's mangled names separate the module's path from its names by `#`, so a declaration of a module whose path holds one could take another's name (CD-040, which proposed a form that cannot, is rejected for now, D-727): rename the module's file without `#`"
+            "a package's mangled names separate the module's path from its names by `#`, so a declaration of a module whose path holds one could take another's name (CD-040, which proposed a form that cannot, is rejected for now, D-727; owner INT-137): rename the module's file without `#`"
                 .to_string(),
         ],
         notes: Vec::new(),
     }
 }
 
-/// The STC0025 error of the install-time overrides of the package
-/// `package_name`'s `config` module, at the start of the module's file
-/// `file` (the root module's for a package of none, `FileId(0)` for a
-/// package of neither): upstream's front end
-/// substitutes them (`package_config`), which INT-134 ports.
-fn config_not_lowered(package_name: &str, file: FileId) -> Diagnostic {
-    Diagnostic {
-        severity: Severity::Error,
-        span: Span::at(file),
-        message: format!(
-            "this compiler cannot lower the install-time overrides of the `config` module of the package `{package_name}` to the runtime's typed AST yet"
-        ),
-        help: vec![
-            "a package cannot be compiled with overrides of its `config` module until the compiler substitutes them (owner INT-134): compile it with none"
-                .to_string(),
-        ],
-        notes: Vec::new(),
+/// `sources` with the text of each file of `texts` replaced, under the
+/// same ids; `None` for none.
+///
+/// # Errors
+///
+/// A source error of the new texts (a file past the limits).
+fn with_texts(
+    sources: &Sources,
+    texts: &BTreeMap<FileId, String>,
+) -> Result<Option<Sources>, CompileError> {
+    if texts.is_empty() {
+        return Ok(None);
     }
+    let mut rebuilt = Sources::new();
+    for (file, source) in sources.iter() {
+        let text = texts.get(&file).map_or(source.text(), String::as_str);
+        let added = rebuilt.add(source.path.clone(), text).map_err(|error| {
+            CompileError::from(error.into_compiler_failure(CompilerStage::Parse))
+        })?;
+        // (Ids are given in order, so each is the request's.)
+        if added != file {
+            return Err(CompileError::from(CompilerFailure::Internal {
+                stage: CompilerStage::Parse,
+                span: Some(Span::at(file)),
+                message: "the sources of a package are not numbered in order".to_string(),
+            }));
+        }
+    }
+    Ok(Some(rebuilt))
 }

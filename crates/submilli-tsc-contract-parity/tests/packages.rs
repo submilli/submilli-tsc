@@ -4,11 +4,16 @@
 //! (`crates/interpreter/tests/fixtures.rs` at the pin, `run_packages_fixture`):
 //!
 //! - a case is a directory with a `packages.manifest`, one package a line,
-//!   `<name> <dir> <deps|-> [root]`: the package `<name>` of the `.ts`
-//!   files of `<dir>`, each a module by its path in the directory without
-//!   its extension (the root module `lib`), which depends on `<deps>`
-//!   (comma-separated); the entry marked `root` is the script, one file,
-//!   that depends on every package;
+//!   `<name> <dir> <deps|-> [root] [test=<package>] [config:<key>=<value>]…`:
+//!   the package `<name>` of the `.ts` files of `<dir>`, each a module by
+//!   its path in the directory without its extension (the root module
+//!   `lib`), which depends on `<deps>` (comma-separated), compiled with
+//!   each `config:` override of its `config` module (`PackageRequest::config`,
+//!   none where the line gives none); the entry marked `root` is the
+//!   script, one file, that depends on every package, and with `test=` a
+//!   test of that package at its path in `<dir>` (`tests/geo.test`), which
+//!   imports the package's non-entry modules by relative path, the package
+//!   compiled for its tests (`PackageSurface::WithTestModules`);
 //! - each package compiles through our front end and the engine
 //!   (`compile_package_request` with `TscFrontEnd`), in the order of its
 //!   dependencies, against the declarations of its dependencies and,
@@ -38,8 +43,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use common::back_end::{
-    Run, Runtime, check_package_with, compile_ours, compile_package_ours, run_compiled_linked,
-    stdlib,
+    PackageOptions, Run, Runtime, check_package_with_options, compile_ours,
+    compile_package_ours_with, compile_test_ours, run_compiled_linked, stdlib,
 };
 use common::ledger::{Ledger, NO_RESULT};
 use common::on_big_stack;
@@ -153,6 +158,10 @@ struct Entry {
     dir: String,
     deps: Vec<String>,
     is_root: bool,
+    /// Of the root, the package it is a test of.
+    test_of: Option<String>,
+    /// The overrides of the package's `config` module, where it has any.
+    config: Option<BTreeMap<String, String>>,
 }
 
 /// The entries of the manifest at `path`.
@@ -168,9 +177,28 @@ fn manifest(path: &Path) -> Result<Vec<Entry>, String> {
         let fields: Vec<&str> = line.split_whitespace().collect();
         let [name, dir, deps, rest @ ..] = fields.as_slice() else {
             return Err(format!(
-                "a manifest line is `<name> <dir> <deps|-> [root]`: {line}"
+                "a manifest line is `<name> <dir> <deps|-> [root] [test=<package>] [config:<key>=<value>]…`: {line}"
             ));
         };
+        let mut is_root = false;
+        let mut test_of = None;
+        let mut config: Option<BTreeMap<String, String>> = None;
+        for field in rest {
+            if *field == "root" {
+                is_root = true;
+            } else if let Some(package) = field.strip_prefix("test=") {
+                test_of = Some(package.to_string());
+            } else if let Some((key, value)) = field
+                .strip_prefix("config:")
+                .and_then(|pair| pair.split_once('='))
+            {
+                config
+                    .get_or_insert_with(BTreeMap::new)
+                    .insert(key.to_string(), value.to_string());
+            } else {
+                return Err(format!("a manifest field is unknown: {field}"));
+            }
+        }
         entries.push(Entry {
             name: (*name).to_string(),
             dir: (*dir).to_string(),
@@ -179,7 +207,9 @@ fn manifest(path: &Path) -> Result<Vec<Entry>, String> {
             } else {
                 deps.split(',').map(str::to_string).collect()
             },
-            is_root: rest.first() == Some(&"root"),
+            is_root,
+            test_of,
+            config,
         });
     }
     Ok(entries)
@@ -274,7 +304,7 @@ fn run_case(
         .find(|entry| entry.is_root)
         .ok_or("the manifest has no `root` entry")?;
     let scripts = modules_of(&path.join(&root.dir))?;
-    let [(_, source)] = scripts.as_slice() else {
+    let [(script_path, source)] = scripts.as_slice() else {
         return Err("the root entry is one script".to_string());
     };
     let mut compiled: BTreeMap<String, up::CompiledPackage> = BTreeMap::new();
@@ -295,14 +325,24 @@ fn run_case(
             .iter()
             .filter_map(|dep| compiled.get(dep).map(|package| &package.declaration))
             .collect();
+        let options = PackageOptions {
+            config: entry.config.clone(),
+            for_tests: root.test_of.as_ref() == Some(&entry.name),
+        };
         differences.extend(declaration_differences(
             &entry.name,
             &modules,
             stdlib,
-            &dependencies,
-            &transitive,
+            (&dependencies, &transitive),
+            &options,
         ));
-        match compile_package_ours(&entry.name, &modules, stdlib, &dependencies, &transitive) {
+        match compile_package_ours_with(
+            &entry.name,
+            &modules,
+            stdlib,
+            (&dependencies, &transitive),
+            &options,
+        ) {
             Ok(package) => {
                 compiled.insert(entry.name.clone(), package);
                 order.push(entry.name.clone());
@@ -318,11 +358,16 @@ fn run_case(
         .collect();
     let packages: Vec<&up::CompiledPackage> =
         order.iter().filter_map(|name| compiled.get(name)).collect();
-    let run = run_compiled_linked(
-        compile_ours(source, "main.ts", stdlib, &declarations),
-        &packages,
-        runtime,
-    )?;
+    let compiled_script = match &root.test_of {
+        Some(owner) => {
+            let owner = compiled
+                .get(owner)
+                .ok_or("the package a test is of is no package of the manifest")?;
+            compile_test_ours(source, script_path, stdlib, owner, &declarations)
+        }
+        None => compile_ours(source, "main.ts", stdlib, &declarations),
+    };
+    let run = run_compiled_linked(compiled_script, &packages, runtime)?;
     Ok((run, source.clone()))
 }
 
@@ -463,16 +508,16 @@ fn declaration_differences(
     name: &str,
     modules: &[(ModulePath, &str)],
     stdlib: &[PackageDeclaration],
-    dependencies: &[&PackageDeclaration],
-    transitive: &[&PackageDeclaration],
+    declarations: (&[&PackageDeclaration], &[&PackageDeclaration]),
+    options: &PackageOptions,
 ) -> Vec<String> {
-    let upstream = check_package_with(
+    let upstream = check_package_with_options(
         &up::EngineFrontEnd,
         name,
         modules,
         stdlib,
-        dependencies,
-        transitive,
+        declarations,
+        options,
     );
     let Ok(upstream) = upstream else {
         return Vec::new();
@@ -484,16 +529,16 @@ fn declaration_differences(
     {
         return Vec::new();
     }
-    let ours = match check_package_with(
+    let ours = match check_package_with_options(
         &TscFrontEnd,
         name,
         modules,
         stdlib,
-        dependencies,
-        transitive,
+        declarations,
+        options,
     ) {
         Ok(ours) => ours,
-        // The case's run reports it, through `compile_package_ours`.
+        // The case's run reports it, through `compile_package_ours_with`.
         Err(_) => return Vec::new(),
     };
     // A check with an error publishes nothing to compare: the case's run
@@ -565,6 +610,8 @@ fn declaration_differences(
     };
     compare("exports", entries(&ours, true), entries(&upstream, false));
     // Each module's surface (`InternalModuleExports` is not serializable).
+    // Of a package with overrides, the `config` module's spans are the
+    // author's text, as upstream's (D-754 (6)).
     let internal = |checked: &CheckedPackage, ours: bool| {
         let modules: Vec<_> = checked
             .typed_ast

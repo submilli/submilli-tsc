@@ -170,6 +170,21 @@ impl<'l> Library<'l> {
         self.listed_declarations
     }
 
+    /// Whether the rendered file of index `index` (`library_file`) declares
+    /// a package's names, not the prelude's globals.
+    pub(super) fn is_package_file(&self, index: usize) -> bool {
+        self.scope.is_package_file(index)
+    }
+
+    /// The package under test whose module `file`, a source file of the
+    /// program, is: of a package test, one of its owner's modules the
+    /// global scope rendered (`GlobalScope::test_module_owner`).
+    pub(super) fn test_module_owner(&self, file: Node) -> Option<&'l str> {
+        let index = *self.files.get(&file)?;
+        let rendered = self.scope.files().get(index)?;
+        self.scope.test_module_owner(&rendered.name)
+    }
+
     /// Whether `name` is a package of the compile.
     pub(super) fn is_package(&self, name: &str) -> bool {
         self.scope.submilli_scope().packages.contains(name)

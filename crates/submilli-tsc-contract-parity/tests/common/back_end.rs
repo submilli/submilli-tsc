@@ -268,6 +268,52 @@ pub fn compile_ours(
     }
 }
 
+/// [`compile_ours`] of a package's test: the script `source` at the
+/// path `importer` (its path in the package without its extension), which
+/// sees the non-entry modules of its `owner` (compiled for its tests) and
+/// imports the owner by name, as `submilli build test` compiles one.
+pub fn compile_test_ours(
+    source: &str,
+    importer: &ModulePath,
+    stdlib: &[PackageDeclaration],
+    owner: &up::CompiledPackage,
+    dependencies: &[&PackageDeclaration],
+) -> Result<(Vec<u8>, up::TypeInfoTable), Run> {
+    let Some(surface) = &owner.test_surface else {
+        return Err(Run::Rejected(
+            "the package under test was not compiled for its tests".to_string(),
+        ));
+    };
+    let refused = Arc::new(Mutex::new(None));
+    let parsed = Box::new(Watched {
+        parsed: TscFrontEnd.parse_script(source.to_string(), FileId(0)),
+        refused: Arc::clone(&refused),
+    });
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let request = ScriptRequest {
+        owner: submilli_front_end::ScriptOwner::Test(submilli_front_end::PackageTest {
+            owner: &owner.declaration,
+            surface,
+            importer,
+        }),
+        dependencies,
+        ..up::script_request(&stdlib)
+    };
+    let filename = format!("{}.ts", importer.as_str());
+    let compiled = up::compile::compile_parsed_script(parsed, &filename, &request);
+    if let Some(ours) = refused.lock().expect("the note").take() {
+        return Err(Run::Refused(ours));
+    }
+    match compiled {
+        Ok(compiled) if compiled.warnings.is_empty() => Ok((compiled.wasm, compiled.type_info)),
+        Ok(compiled) => Err(Run::Rejected(format!(
+            "the engine's warnings: {}",
+            messages(&compiled.warnings)
+        ))),
+        Err(error) => Err(Run::Rejected(format!("{error:?}"))),
+    }
+}
+
 /// The engine's compile of `source` through our front end against the
 /// runtime's declarations and `stdlib`, and its run. An `Err` is the
 /// harness's own failure.
@@ -340,38 +386,64 @@ pub fn run_ours_with(
     )
 }
 
+/// What a package's request holds beyond its modules and declarations:
+/// its `config` module's overrides and the surface it is compiled for.
+#[derive(Default)]
+pub struct PackageOptions {
+    pub config: Option<std::collections::BTreeMap<String, String>>,
+    /// Compiled for its tests (`PackageSurface::WithTestModules`).
+    pub for_tests: bool,
+}
+
+impl PackageOptions {
+    fn surface(&self) -> PackageSurface {
+        if self.for_tests {
+            PackageSurface::WithTestModules
+        } else {
+            PackageSurface::Public
+        }
+    }
+}
+
 /// The engine's compile of the package `name` of `modules` (each a module
 /// path and its source; the root module `lib`) through our front end
 /// (`compile_package_request` with `TscFrontEnd`: our check, then the
 /// engine's Submilli rules, `capture`, `desugar` and codegen), against the
 /// runtime's declarations, `stdlib`, its `dependencies` and the
-/// `transitive` declarations they name: the compiled package, or how far
-/// the compile got. The engine's warnings stop nothing.
-pub fn compile_package_ours(
+/// `transitive` declarations they name, with `options`: the compiled
+/// package, or how far the compile got. The engine's warnings stop nothing.
+pub fn compile_package_ours_with(
     name: &str,
     modules: &[(ModulePath, &str)],
     stdlib: &[PackageDeclaration],
-    dependencies: &[&PackageDeclaration],
-    transitive: &[&PackageDeclaration],
+    (dependencies, transitive): (&[&PackageDeclaration], &[&PackageDeclaration]),
+    options: &PackageOptions,
 ) -> Result<up::CompiledPackage, Run> {
-    with_package_request(name, modules, stdlib, dependencies, transitive, |request| {
-        // Our check alone first: a refusal of ours is told apart from the
-        // engine's failure on our tree.
-        match TscFrontEnd.check_package(request) {
-            Ok(checked) if checked.diagnostics.is_empty() => {}
-            Ok(checked) => return Err(Run::Refused(messages(&checked.diagnostics))),
-            Err(error) => {
-                return Err(Run::Refused(messages(&error.into_diagnostics(FileId(0)))));
+    with_package_request(
+        name,
+        modules,
+        stdlib,
+        (dependencies, transitive),
+        options,
+        |request| {
+            // Our check alone first: a refusal of ours is told apart from the
+            // engine's failure on our tree.
+            match TscFrontEnd.check_package(request) {
+                Ok(checked) if checked.diagnostics.is_empty() => {}
+                Ok(checked) => return Err(Run::Refused(messages(&checked.diagnostics))),
+                Err(error) => {
+                    return Err(Run::Refused(messages(&error.into_diagnostics(FileId(0)))));
+                }
             }
-        }
-        // The engine's warnings of a package (its rules of doc comments on
-        // exports) stop nothing, as upstream's fixture runner keeps them.
-        up::compile::compile_package_request(&TscFrontEnd, request)
-            .map_err(|error| Run::Rejected(format!("{error:?}")))
-    })
+            // The engine's warnings of a package (its rules of doc comments on
+            // exports) stop nothing, as upstream's fixture runner keeps them.
+            up::compile::compile_package_request(&TscFrontEnd, request)
+                .map_err(|error| Run::Rejected(format!("{error:?}")))
+        },
+    )
 }
 
-/// The check of the package `name` of `modules` ([`compile_package_ours`]'s
+/// The check of the package `name` of `modules` ([`compile_package_ours_with`]'s
 /// request) by `front_end` alone: what its `check_package` gives.
 pub fn check_package_with(
     front_end: &dyn FrontEnd,
@@ -381,11 +453,37 @@ pub fn check_package_with(
     dependencies: &[&PackageDeclaration],
     transitive: &[&PackageDeclaration],
 ) -> Result<CheckedPackage, Run> {
-    with_package_request(name, modules, stdlib, dependencies, transitive, |request| {
-        front_end
-            .check_package(request)
-            .map_err(|error| Run::Refused(messages(&error.into_diagnostics(FileId(0)))))
-    })
+    check_package_with_options(
+        front_end,
+        name,
+        modules,
+        stdlib,
+        (dependencies, transitive),
+        &PackageOptions::default(),
+    )
+}
+
+/// [`check_package_with`] with `options`.
+pub fn check_package_with_options(
+    front_end: &dyn FrontEnd,
+    name: &str,
+    modules: &[(ModulePath, &str)],
+    stdlib: &[PackageDeclaration],
+    (dependencies, transitive): (&[&PackageDeclaration], &[&PackageDeclaration]),
+    options: &PackageOptions,
+) -> Result<CheckedPackage, Run> {
+    with_package_request(
+        name,
+        modules,
+        stdlib,
+        (dependencies, transitive),
+        options,
+        |request| {
+            front_end
+                .check_package(request)
+                .map_err(|error| Run::Refused(messages(&error.into_diagnostics(FileId(0)))))
+        },
+    )
 }
 
 /// Runs `then` with the engine's request of the package `name` of
@@ -396,8 +494,8 @@ fn with_package_request<T>(
     name: &str,
     modules: &[(ModulePath, &str)],
     stdlib: &[PackageDeclaration],
-    dependencies: &[&PackageDeclaration],
-    transitive: &[&PackageDeclaration],
+    (dependencies, transitive): (&[&PackageDeclaration], &[&PackageDeclaration]),
+    options: &PackageOptions,
     then: impl FnOnce(&PackageRequest<'_>) -> Result<T, Run>,
 ) -> Result<T, Run> {
     let modules: Vec<up::compile::PackageSourceModule<'_>> = modules
@@ -423,8 +521,8 @@ fn with_package_request<T>(
         stdlib: &stdlib,
         dependencies,
         transitive,
-        config: None,
-        surface: PackageSurface::Public,
+        config: options.config.as_ref(),
+        surface: options.surface(),
     };
     then(&request)
 }

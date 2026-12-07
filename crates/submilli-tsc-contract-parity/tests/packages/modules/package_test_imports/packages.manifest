@@ -1,0 +1,7 @@
+# A package's test imports the package's non-entry modules by relative
+# path (INT-134): a function, a `let` it writes through a function and
+# reads live, a type, through a named and a namespace import, beside the
+# package's own export by its name.
+# name     dir    deps     root
+@t/geo     geo    -
+main       test   @t/geo   root test=@t/geo

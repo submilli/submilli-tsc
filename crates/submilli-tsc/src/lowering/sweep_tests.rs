@@ -289,6 +289,7 @@ fn with_lowerer<T: Send>(
         path: "/script.ts",
         file: FileId(0),
         text: source,
+        edits: &[],
     }];
     let runtime = crate::global_scope::RuntimeDeclarations::read().unwrap();
     let mut packages = runtime.packages();

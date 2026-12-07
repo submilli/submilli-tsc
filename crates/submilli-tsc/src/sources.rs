@@ -46,12 +46,45 @@ use submilli_tsc_core::byte_text::text_bytes;
 pub use submilli_tsc_core::literal_text::literal_text;
 
 /// One source of a compile: the path the program gives it, the caller's
-/// file id and its text.
+/// file id and its text, with the edits that made the text of the
+/// caller's (none but for a `config` module with overrides,
+/// `package_config`).
 #[derive(Clone, Copy, Debug)]
 pub struct SourceModule<'a> {
     pub path: &'a str,
     pub file: FileId,
     pub text: &'a str,
+    pub edits: &'a [Edit],
+}
+
+/// A region of a source's text that stands for a region of the caller's
+/// (`package_config`'s substitution of a `config` module): byte ranges,
+/// in order and apart from one another. An offset in the region is the
+/// caller's region's start plus as far as it is into it, up to the
+/// caller's region's end; an offset after it is moved by the difference
+/// of their lengths; so every span of the text is one of the caller's
+/// text, which the caller reads it in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Edit {
+    /// The region in the source's text.
+    pub text: (usize, usize),
+    /// The region of the caller's text it stands for.
+    pub caller: (usize, usize),
+}
+
+/// The caller's offset of the offset `at` of a text made by `edits` (see
+/// [`Edit`]).
+pub(crate) fn before_edits(edits: &[Edit], at: usize) -> usize {
+    let after = edits.partition_point(|edit| edit.text.0 <= at);
+    let Some(edit) = after.checked_sub(1).and_then(|index| edits.get(index)) else {
+        return at;
+    };
+    if at < edit.text.1 {
+        let into = at.saturating_sub(edit.text.0);
+        edit.caller.0.saturating_add(into).min(edit.caller.1)
+    } else {
+        edit.caller.1.saturating_add(at.saturating_sub(edit.text.1))
+    }
 }
 
 /// `text` in the port form (`byte_text::UNIT_MARKER`) as a string: the Go
@@ -76,6 +109,8 @@ struct Source {
     root: Node,
     /// The caller's file id.
     file: FileId,
+    /// The edits that made the source's text of the caller's.
+    edits: Vec<Edit>,
     /// The program's offset of each U+FDD0 of the caller's text, which the
     /// program's text writes twice (`byte_text::UNIT_MARKER`), in order.
     units: Vec<usize>,
@@ -86,7 +121,7 @@ const UNIT_BYTES: usize = 3;
 const PORT_UNIT_BYTES: usize = 6;
 
 impl Source {
-    pub fn new(root: Node, file: FileId, port_text: &str) -> Self {
+    pub fn new(root: Node, file: FileId, port_text: &str, edits: &[Edit]) -> Self {
         // In the port form of valid UTF-8 each U+FDD0 is two markers in a row.
         let mut units = Vec::new();
         let mut markers = port_text.match_indices('\u{FDD0}').map(|(at, _)| at);
@@ -94,7 +129,12 @@ impl Source {
             units.push(first);
             markers.next();
         }
-        Self { root, file, units }
+        Self {
+            root,
+            file,
+            edits: edits.to_vec(),
+            units,
+        }
     }
 
     /// The caller's byte offset of the program's offset `pos`: what
@@ -116,7 +156,7 @@ impl Source {
                 .saturating_add(at.saturating_sub(start).min(UNIT_BYTES)),
             _ => at.saturating_sub(shift),
         };
-        i32::try_from(offset).unwrap_or(i32::MAX)
+        i32::try_from(before_edits(&self.edits, offset)).unwrap_or(i32::MAX)
     }
 }
 
@@ -151,6 +191,7 @@ impl<'p> Files<'p> {
                 root,
                 module.file,
                 &FileLike::Source(root).text(ast),
+                module.edits,
             ));
         }
         let by_root = sources
@@ -296,6 +337,39 @@ mod tests {
     use submilli_tsc_core::byte_text::{port_form_from_utf8, text_byte_offset};
 
     #[test]
+    fn an_offset_of_an_edited_text_is_the_callers() {
+        // The caller's `a = 100; b;` made `a = 7  ; b = 12345;`: a
+        // literal over a longer one, padded, and one inserted after `b`.
+        let edits = [
+            Edit {
+                text: (4, 7),
+                caller: (4, 7),
+            },
+            Edit {
+                text: (10, 18),
+                caller: (10, 10),
+            },
+        ];
+        let caller: Vec<usize> = (0..=19).map(|at| before_edits(&edits, at)).collect();
+        assert_eq!(
+            caller,
+            [
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 10, 10, 10, 10, 10, 10, 10, 11
+            ]
+        );
+        // A literal longer than its place: its offsets stop at the place's
+        // end, and what follows moves back by the difference.
+        let longer = [Edit {
+            text: (2, 8),
+            caller: (2, 4),
+        }];
+        let caller: Vec<usize> = (0..=10).map(|at| before_edits(&longer, at)).collect();
+        assert_eq!(caller, [0, 1, 2, 3, 4, 4, 4, 4, 4, 5, 6]);
+        // No edit: the offset itself.
+        assert_eq!(before_edits(&[], 7), 7);
+    }
+
+    #[test]
     fn the_offset_table_gives_what_the_scan_gives() {
         for text in [
             "",
@@ -305,7 +379,7 @@ mod tests {
             "\u{FDD0}é\u{FDD0}\nline\u{FDD0}",
         ] {
             let port = port_form_from_utf8(text.to_string());
-            let source = Source::new(Node::default(), FileId(0), &port);
+            let source = Source::new(Node::default(), FileId(0), &port, &[]);
             let end = i32::try_from(port.len()).unwrap();
             for pos in -2..=end + 3 {
                 assert_eq!(

@@ -1,0 +1,7 @@
+# A package's `config` module with install-time overrides (INT-134): a
+# default kept, a default overridden (one of no annotation), and a
+# required parameter given its value, substituted as upstream's front end
+# substitutes them.
+# name      dir    deps      root
+@t/conf     conf   -         config:target=world config:times=2 config:loud=true
+main        app    @t/conf   root

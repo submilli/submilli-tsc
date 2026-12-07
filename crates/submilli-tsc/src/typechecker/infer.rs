@@ -51,6 +51,7 @@ use submilli_front_end::{
 use crate::front_end::{self, SCRIPT_PATH, SourceModule};
 use crate::global_scope::{GlobalScope, check_well_formed};
 use crate::modules::{ModuleTable, Modules, TestModuleTable};
+use crate::sources::Edit;
 use crate::syntax_tree::SyntaxTree;
 
 pub use submilli_front_end::narrowing;
@@ -195,6 +196,7 @@ pub(crate) fn infer_script(
             path: &path,
             file,
             text: ast.source(),
+            edits: &[],
         }],
         None,
         &scope,
@@ -246,7 +248,7 @@ pub fn infer_package_checked<'a>(
             package_name,
             &root_module,
             modules,
-            sources,
+            (sources, &BTreeMap::new()),
             &external_packages,
             &transitive_packages,
         )
@@ -254,12 +256,14 @@ pub fn infer_package_checked<'a>(
     .unwrap_or_else(|failure| Err(failure.into()))
 }
 
-/// `infer_package_checked` on the calling thread.
+/// `infer_package_checked` on the calling thread, of the modules' texts
+/// `sources`, each made of the caller's by its file's `edits` (a `config`
+/// module's substitution, `package_config`; none for any other).
 pub(crate) fn infer_modules(
     package_name: &str,
     root_module: &ModulePath,
     modules: Vec<(ModulePath, FileId, &SyntaxTree)>,
-    sources: &Sources,
+    (sources, edits): (&Sources, &BTreeMap<FileId, Vec<Edit>>),
     external_packages: &BTreeMap<String, PackageDeclaration>,
     transitive_packages: &BTreeMap<String, PackageDeclaration>,
 ) -> Result<(TypedAst, PackageDeclaration, Vec<Diagnostic>), CompileError> {
@@ -318,6 +322,7 @@ pub(crate) fn infer_modules(
             path,
             file: *file,
             text: source.text(),
+            edits: edits.get(file).map_or(&[], Vec::as_slice),
         });
     }
     let packages: Vec<&PackageDeclaration> = external_packages.values().collect();

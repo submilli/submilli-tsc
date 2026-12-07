@@ -578,32 +578,6 @@ fn an_exported_type_parameters_default_is_in_the_declaration_and_a_consumers() {
 }
 
 #[test]
-fn what_the_runtime_calls_itself_is_a_planned_refusal() {
-    assert_eq!(
-        messages_of(
-            "@acme/p",
-            &[("lib", "export function finalizer(value: number): void {}\n")]
-        ),
-        [not_lowered("a package's `finalizer` export")]
-    );
-    assert_eq!(
-        messages_of(
-            "@functions/hello",
-            &[(
-                "lib",
-                "export function run(name: string): string { return name; }\n"
-            )]
-        ),
-        [not_lowered("the `run` export of a `@functions/` package")]
-    );
-    // A `run` of any other package is an ordinary export.
-    lowered(&[(
-        "lib",
-        "export function run(name: string): string { return name; }\n",
-    )]);
-}
-
-#[test]
 fn re_exports_a_package_cannot_express_yet_are_planned_refusals() {
     assert_eq!(
         messages_of(
@@ -617,72 +591,17 @@ fn re_exports_a_package_cannot_express_yet_are_planned_refusals() {
             "a re-export of a module's namespace (`export * as ns from …`) from a package"
         )]
     );
-    let messages = messages_of(
-        "@acme/p",
-        &[("lib", "export { readText } from \"submilli:fs\";\n")],
-    );
-    assert!(
-        messages.contains(&not_lowered(
-            "a re-export of another package's names from a package"
-        )),
-        "{messages:?}"
-    );
-}
-
-#[test]
-fn config_overrides_are_a_planned_refusal_and_none_leave_the_module_as_written() {
-    let modules = [
-        (
-            "lib",
-            "import { size } from \"./config\";\nexport const twice: number = size * 2;\n",
+    // Another package's function: its re-export would name a symbol
+    // outside the tree (CD-041; `lowering_package_modules.rs`).
+    assert_eq!(
+        messages_of(
+            "@acme/p",
+            &[("lib", "export { readText } from \"submilli:fs\";\n")]
         ),
-        ("config", "export const size: number = 2;\n"),
-    ];
-    let empty = BTreeMap::new();
-    assert_eq!(
-        check_with("@acme/p", &modules, Some(&empty))
-            .unwrap()
-            .diagnostics,
-        []
+        [not_lowered(
+            "the export of `readText`, a function of another package, from a package"
+        )]
     );
-    let overrides = BTreeMap::from([("size".to_string(), "3".to_string())]);
-    let checked = check_with("@acme/p", &modules, Some(&overrides)).unwrap();
-    // Its help says what it waits for, whatever else the check reports.
-    assert_eq!(
-        checked.diagnostics.first().map(|diagnostic| diagnostic.help.clone()),
-        Some(vec![
-            "a package cannot be compiled with overrides of its `config` module until the compiler substitutes them (owner INT-134): compile it with none"
-                .to_string()
-        ])
-    );
-    let messages: Vec<&str> = checked
-        .diagnostics
-        .iter()
-        .map(|diagnostic| diagnostic.message.as_str())
-        .collect();
-    assert_eq!(
-        messages,
-        [
-            not_lowered(
-                "the install-time overrides of the `config` module of the package `@acme/p`"
-            )
-            .as_str()
-        ]
-    );
-    // At the `config` module's file (the second); of a package of none, at
-    // the root module's (here the second too, after another module).
-    assert_eq!(checked.diagnostics[0].span.file, FileId(1));
-    let checked = check_with(
-        "@acme/p",
-        &[
-            ("other", "export const n: number = 1;\n"),
-            ("lib", "export const m: number = 2;\n"),
-        ],
-        Some(&overrides),
-    )
-    .unwrap();
-    assert_eq!(checked.diagnostics.len(), 1, "{:?}", checked.diagnostics);
-    assert_eq!(checked.diagnostics[0].span.file, FileId(1));
 }
 
 #[test]
@@ -2083,10 +2002,12 @@ fn a_deep_chain_of_interfaces_inherits_its_docs_in_bounded_time() {
 }
 
 #[test]
-fn an_export_of_another_packages_name_is_a_planned_refusal_each_its_own() {
+fn an_export_of_another_packages_function_is_a_planned_refusal_each_its_own() {
+    // (CD-041, owner INT-136; `lowering_package_modules.rs` has the rest
+    // of the forms.)
     let note = |name: &str| {
         not_lowered(&format!(
-            "the export of `{name}`, a name of another package, from a package"
+            "the export of `{name}`, a function of another package, from a package"
         ))
     };
     let messages = messages_of(

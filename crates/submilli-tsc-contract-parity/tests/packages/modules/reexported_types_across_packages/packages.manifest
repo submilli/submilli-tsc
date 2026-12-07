@@ -1,0 +1,8 @@
+# A package re-exports another package's types (I-055, INT-134): an
+# interface by name, an enum (whose members the script reads), an alias by
+# a `type` export, through a star in one of its modules. The script
+# imports them from the re-exporting package alone.
+# name      dir    deps      root
+@t/base     base   -
+@t/mid      mid    @t/base
+main        app    @t/mid    root

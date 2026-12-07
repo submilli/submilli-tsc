@@ -767,6 +767,25 @@ fixes an entry removes it in the same change. IDs are never reused.
   is STC0028 since INT-003 (D-136). Test:
   `crates/submilli-tsc/tests/lowering_packages.rs`
   (`re_exports_a_package_cannot_express_yet_are_planned_refusals`).
+- **Types closed by INT-134 (2026-12-07, D-754):** a package's re-export
+  of another package's interface, alias or enum (by name, renamed,
+  through an import, by a star, `type` or not) is the package's own: its
+  declaration holds the type as that package declares it, under that
+  package's name, declared at the export. Another package's class,
+  function or variable stays a planned refusal under CD-041 (`Proposed`,
+  owner INT-136): an export entry naming it would name no symbol of the
+  package's tree (the contract's `ExportEntry` maps a public name "onto
+  the internal symbol it refers to"), upstream's back end assumes as
+  much in three places (I-652's two causes, I-653), and a function
+  re-exported under the package's own name would be another function to
+  a consumer than the one its package declares (INT-134's behavior
+  review, round 2). Tests: `tests/lowering_package_modules.rs`
+  (`a_packages_re_export_of_another_packages_types_holds_them_as_it_declares_them`,
+  `a_packages_re_export_of_another_packages_values_is_a_planned_refusal`,
+  `a_packages_re_export_of_another_packages_class_is_a_planned_refusal`),
+  `tests/lowering_packages.rs`
+  (`an_export_of_another_packages_function_is_a_planned_refusal_each_its_own`);
+  parity `packages/modules/reexported_types_across_packages`.
 
 ## I-050 — Triple-slash directives are resolved as files
 
@@ -6305,6 +6324,15 @@ INT-030.
   initialization). A package's own modules follow the pin's criterion
   since INT-007's review, round 2 (D-725): `module_set`'s
   `evaluates_its_module`, which `Load` can take for a package's import.
+- **Closed by INT-134 (2026-12-07, D-754):** an import or a re-export of
+  a package loads it where TypeScript's emit keeps the statement
+  (`exports::load_of`, `module_set`'s `evaluates_its_module`), one
+  criterion for a package's own modules and another package, a script's
+  and a package test's imports too. Tests: `tests/lowering_global_scope.rs`
+  (the imports' loads), `typechecker/infer/tests.rs`,
+  `tests/lowering_package_modules.rs`
+  (`a_packages_import_loads_its_package_where_typescripts_emit_keeps_it`,
+  `a_tests_import_of_its_owners_module_loads_the_package_where_typescripts_emit_keeps_it`).
 
 ## I-386 — A bodyless optional method over a base's optional method is refused
 
@@ -10951,7 +10979,8 @@ said:
   validator's "two globals or two functions share a mangled name").
 - Owner: none to build: CD-040 `Rejected` for now (D-727), the refusal
   stays until upstream decides SUB-2639; its note names the decision
-  (INT-128). Test:
+  (INT-128). Since INT-134 (D-754) INT-137 owns the refusal: it lowers
+  such a path once SUB-2639 is decided. Test:
   `crates/submilli-tsc/tests/lowering_packages.rs`
   (`a_module_whose_path_holds_the_names_separator_is_a_planned_refusal`).
 
@@ -11639,11 +11668,22 @@ said:
   the malformed-declaration failure instead of binding both calls to one
   function; the package's own compile still writes it.
 - Upstream: the same cause as I-619 (`mangle` joins names with `#`
-  unescaped; SUB-2639); an export name is a second path to it (to add to
-  SUB-2639: to file).
+  unescaped; SUB-2639); an export name is a second path to it (added to
+  SUB-2639 as a comment, 2026-12-07).
 - Owner: INT-134 (a package's modules and entries): refuse an export name
   that holds `#` as D-725 refuses such a module path (STC0025, planned
   until SUB-2639 decides an escape), or escape it if CD-040 is revived.
+- **Closed by INT-134 (2026-12-07, D-754) as a planned refusal:** an
+  export name holding `#` of a script or of a package's root module (whose
+  names are mangled `<package>#<name>`) is `not-lowered` (STC0025 "the
+  export name `C#static#m`, which holds `#`", each name its own), until
+  upstream decides an escape (SUB-2639, to which this second path was
+  added as a comment; owner INT-137, which lifts it then); a non-entry
+  module's export names are its surface's keys and lower. Tests: `tests/lowering_package_modules.rs`
+  (`an_export_name_of_the_packages_that_holds_the_separator_is_a_planned_refusal`,
+  `a_modules_export_name_that_holds_the_separator_is_its_own_surfaces`),
+  `tests/lowering_modules.rs`
+  (`a_class_exported_under_several_names_has_each_entry_once`).
 
 ## I-651 — Upstream note: the type-limit preflight does not measure index keys
 
@@ -11667,3 +11707,127 @@ said:
   (`twins_whose_index_keys_are_beyond_the_type_limits_meet_the_limit_on_a_small_stack`).
 - Owner: none to build here; the upstream fix makes `check_measured`
   redundant (remove it at the re-pin that brings it).
+
+## I-652 — Upstream note: a package's re-export of another package's value fails codegen
+
+- Program (found by INT-134, 2026-12-07): `@t/base` exports `function
+  double(n: number): number { return n * 2; }` and `let counter = 0`;
+  `@t/mid` is `export { double, counter } from "@t/base";`; a script
+  `import { double, counter } from "@t/mid"; function main(): number {
+  return double(4) + counter; }`.
+- TypeScript and JavaScript: accepted; `8` (the re-exported names are
+  `@t/base`'s bindings).
+- Upstream (at `19268bf9`): its own front end drops the re-export (I-055,
+  SUB-1167). This compiler writes it: `@t/mid`'s `exports` holds
+  `@t/mid#double` targeting `@t/base#double` (and `@t/mid#counter`
+  targeting `@t/base#counter`), and its declaration the values as
+  `@t/base` declares them. Codegen imports a dependency's function or
+  global only where `DependencyUsage` notes a use in an expression or a
+  statement; an export entry is none, so the compile of `@t/mid` fails
+  with "checked package export function target exists" (and its global
+  analogue). Proposed fix: note each export entry's target as a use of
+  its dependency (`DependencyUsage` over `ta.exports`), so the import is
+  emitted and the export re-exports it.
+- A second cause (found by INT-134's behavior review, round 1): where
+  `@t/mid` also calls the function it re-exports (`import { double } from
+  "@t/base"; export { double }; export function quad(n: number): number
+  { return double(double(n)); }`, a script printing `` `${double(4)}
+  ${quad(1)}` ``, JavaScript `8 4`), `@t/mid` compiles, and the consumer's
+  link fails with "imported function signature mismatch": `@t/mid`'s
+  `runtime_functions` (codegen's `runtime_values::signatures`) list only
+  its own functions, so the consumer imports `@t/mid#double` under
+  another function type than the one `@t/mid` exports (`@t/base`'s).
+  Proposed fix, beside the first: give a re-exported function's entry the
+  signature its target declares in `runtime_values::signatures`. Parity
+  case `packages/modules/reexport_used_across_packages` (`8 4`, removed
+  with the refusal; INT-136 restores it), added to SUB-2672 as a
+  comment, 2026-12-07.
+- Ours: such a re-export is a planned refusal (STC0025 "the export of
+  `double`, a function of another package, from a package"): INT-134's
+  first build wrote the entry `@t/mid#double -> @t/base#double`, which
+  its behavior review (round 2) found a contract divergence (the
+  contract's entry names an internal symbol, so this fix alone is not
+  upstream's; CD-041 proposes the form, a consumer reading
+  `@t/base#double` itself, imported from the package its name names).
+  The fixes below are part of what CD-041's build needs (INT-136).
+- Linear: SUB-2672.
+- Owner: INT-136 (builds CD-041 once approved, with the parity cases
+  `reexports_across_packages`, `8 1 2 base 2 3 6`, and
+  `reexport_used_across_packages`, `8 4`).
+
+## I-653 — Upstream note: a package test's surface drops the values a module re-exports from another package
+
+- Program (found by INT-134's behavior review, round 1, 2026-12-07): `@t/base`
+  exports `function double(n: number): number { return n * 2; }` and
+  `const three: number = 3`; `@t/geo`'s module `more` is `export {
+  double, three } from "@t/base"; export function own(): number { return
+  1; }`; a test of `@t/geo`, `import { double, three, own } from
+  "../src/more"; function main(): string { return \`${double(4)} ${three}
+  ${own()} ...\`; }`.
+- TypeScript and JavaScript: accepted; `8 3 1 4` (with the package's
+  `start()`, 4).
+- Upstream (at `19268bf9`): `compile.rs` `own_test_surface` keeps of each
+  module's surface only the values of the package's own tree
+  (`ta.functions`, `ta.globals`), so `more`'s `double` and `three`, which
+  name `@t/base`'s declarations, are missing from the test surface; the
+  test then fails with TS2305 ("Module '"../src/more"' has no exported
+  member 'double'"). Its own front end writes no such surface (I-055).
+  Proposed fix: keep a module's re-exported values in the test surface
+  as the module's surface holds them (the test imports them from the
+  dependency, which the test links). Linear: SUB-2673.
+- Ours: `more`'s re-export of `@t/base`'s values is a planned refusal
+  under CD-041 (D-754 (4), since INT-134's behavior review, round 2),
+  so no test reaches it; with CD-041 the test reads `@t/base#double`
+  itself, and the surface needs it.
+- Owner: INT-136 (builds CD-041 once approved, with the parity case
+  `package_test_reexports`, `8 3 1 4`).
+
+## I-654 — `imported_packages` holds what JavaScript evaluates, not every package whose code the Wasm imports
+
+- Program (found by INT-134's behavior review, round 1, 2026-12-07):
+  `@t/base` is `console.log("loaded"); export class C { v: number = 1;
+  }`; a script `import { C } from "@t/base"; function main(u: unknown):
+  string { const c = u as C; return \`${c.v}\`; }`.
+- TypeScript: `C` is read only as a type, so the emit elides the import
+  and JavaScript does not evaluate `@t/base` (no `loaded`).
+- Ours since INT-134 (D-754 (1)): `imported_packages` is `{}` (the load
+  is where TypeScript's emit keeps the statement), yet the script's Wasm,
+  as upstream's codegen writes it, imports `@t/base#C#vtable`,
+  `#constructor`, `#constructor_init` and `#get` from `@t/base` (the cast
+  tests the class). At the base `import type { C }` already gave the same.
+  The contract documents the field as what "embedders use … to install
+  only the package modules the typed program imports"; at the pin only
+  `check_discipline` reads it, and the parity crate links every package of
+  the manifest, so nothing fails.
+- Decision: the field keeps JavaScript's evaluation (a package whose code
+  only a cast or a type test reaches is linked by its embedder from the
+  dependency set, not evaluated); if an embedder installs packages from
+  `imported_packages` alone, the field's meaning needs a contract row
+  (what the Wasm links beside what JavaScript evaluates).
+- Owner: INT-009 (the runtime integration proof runs upstream's
+  embedders with this compiler): picked up if an embedder installs from
+  `imported_packages` and fails to link.
+
+## I-655 — A package's export of a name the checker does not resolve, its error hidden by a directive, is dropped
+
+- Program (found by INT-134's rust review, round 3, 2026-12-07): a
+  package `@acme/p` whose root `lib` is
+  `// @ts-ignore\nexport { zz } from "./a";\nexport const n: number = 1;`
+  with `a` = `export const y: number = 1;`; likewise `// @ts-ignore` over
+  `export { finalizer } from "./nope";`, `import { x } from "./nope";
+  export { x };`, `export * from "./nope";` and `export { zz };`.
+- TypeScript: each is an error (TS2305, TS2307 or TS2304) that the
+  directive hides; JavaScript fails at link or load time (the module or
+  the name does not exist).
+- Ours (the base too, `exports.rs` `own_export_target`'s early return on
+  `unknown_symbol`, and `star_exports` with no module): the package lowers
+  with no diagnostic and the name is missing from its declaration. Since
+  INT-134 a name that resolves to a symbol of no declaration
+  (`export { undefined }`) is a planned refusal ("… a name no module
+  declares, …"); a name the checker resolves to `unknown_symbol`, and a
+  star of no module, are not.
+- Owner: PRF-002 (row `suppression-directives`: a suppressed error stays
+  reported in Submilli mode, the operator's O-10), which reports the
+  hidden error; picked up with it. Until then the drop gives a consumer
+  TypeScript's own error for the missing name.
+

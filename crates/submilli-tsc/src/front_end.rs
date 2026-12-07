@@ -56,7 +56,7 @@ use crate::modules::{Modules, Resolution};
 use crate::prelude::{CompilerOptions, Node, SyntaxKind, Tristate};
 use crate::program::{self, CheckerPool, Program};
 pub use crate::sources::SourceModule;
-use crate::sources::{Files, literal_text};
+use crate::sources::{Edit, Files, before_edits, literal_text};
 use crate::syntax_tree::SyntaxTree;
 use submilli_tsc_core::byte_text::{port_form_from_utf8, text_byte_offset};
 use submilli_tsc_core::options::{Profile, SubmilliScope};
@@ -71,10 +71,25 @@ pub const SCRIPT_PATH: &str = "/script.ts";
 ///
 /// The program's one failure.
 pub fn parse(source: &str, file: FileId) -> Result<(SyntaxTree, Vec<Diagnostic>), CompileError> {
+    parse_edited(source, file, &[])
+}
+
+/// [`parse`] of `source`, a text the caller's made by `edits`: each span
+/// of its diagnostics is the caller's text's (`sources::Edit`).
+///
+/// # Errors
+///
+/// As [`parse`].
+pub(crate) fn parse_edited(
+    source: &str,
+    file: FileId,
+    edits: &[Edit],
+) -> Result<(SyntaxTree, Vec<Diagnostic>), CompileError> {
     let module = SourceModule {
         path: SCRIPT_PATH,
         file,
         text: source,
+        edits,
     };
     let modules = [module];
     let options = program_options(&modules, Library::None, &Rc::default())?;
@@ -85,6 +100,39 @@ pub fn parse(source: &str, file: FileId) -> Result<(SyntaxTree, Vec<Diagnostic>)
     .map_err(|failure| located(failure, &modules))?;
     let (imports, diagnostics) = read.map_err(CompileError::from)?;
     Ok((SyntaxTree::new(file, source, imports), diagnostics))
+}
+
+/// Parses `source` alone as the file `file` and reads its tree with
+/// `read` (the program's syntax trees, the file's node and its sources,
+/// which locate a node in the caller's text): what `read` gives, with the
+/// parse's syntactic diagnostics (`read` reads a tree with errors too; the
+/// caller orders the two).
+///
+/// # Errors
+///
+/// The program's one failure, or `read`'s.
+pub(crate) fn read_parsed<T>(
+    source: &str,
+    file: FileId,
+    read: impl FnOnce(&Ast, Node, &Files<'_>) -> Result<T, CompilerFailure>,
+) -> Result<(T, Vec<Diagnostic>), CompileError> {
+    let module = SourceModule {
+        path: SCRIPT_PATH,
+        file,
+        text: source,
+        edits: &[],
+    };
+    let modules = [module];
+    let options = program_options(&modules, Library::None, &Rc::default())?;
+    let program = boundary::load_program(options).map_err(|failure| located(failure, &modules))?;
+    let read = boundary::read_program(&program, CompilerStage::Parse, |program| {
+        let files = Files::of(program, &modules, CompilerStage::Parse)?;
+        let root = files.only()?;
+        let diagnostics = files.project_all(&program::get_syntactic_diagnostics(program, root))?;
+        read(program.ast(), root, &files).map(|read| (read, diagnostics))
+    })
+    .map_err(|failure| located(failure, &modules))?;
+    read.map_err(CompileError::from)
 }
 
 /// The import specifiers and the projected syntactic diagnostics of the
@@ -382,9 +430,12 @@ pub(crate) fn located(failure: ProgramFailure, modules: &[SourceModule<'_>]) -> 
         let module = modules
             .iter()
             .find(|module| module.path == location.file_name)?;
-        let start = byte_offset(module.text, location.start)?;
-        let end = byte_offset(module.text, location.end)?;
-        Span::new(module.file, start, end).ok()
+        // (Of a text made by edits, the caller's offset.)
+        let caller = |offset: u32| {
+            let at = usize::try_from(byte_offset(module.text, offset)?).ok()?;
+            u32::try_from(before_edits(module.edits, at)).ok()
+        };
+        Span::new(module.file, caller(location.start)?, caller(location.end)?).ok()
     });
     CompileError::from(match failure {
         CompilerFailure::Limit {
@@ -429,11 +480,48 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_in_a_text_made_by_edits_is_located_in_the_callers() {
+        // `export const a = "much longer";` made of the caller's
+        // `export const a = "x";`: a failure at the `;` after the edit is
+        // at the caller's `;`.
+        let edits = [crate::sources::Edit {
+            text: (17, 30),
+            caller: (17, 20),
+        }];
+        let module = SourceModule {
+            path: "/config.ts",
+            file: FileId(2),
+            text: "export const a = \"much longer\";",
+            edits: &edits,
+        };
+        let failure = ProgramFailure {
+            failure: CompilerFailure::Limit {
+                stage: CompilerStage::Infer,
+                span: None,
+                message: String::new(),
+                help: Vec::new(),
+            },
+            location: Some(boundary::FailureLocation {
+                file_name: "/config.ts".to_string(),
+                start: 30,
+                end: 31,
+                line: 0,
+                column: 30,
+            }),
+        };
+        let Some(CompilerFailure::Limit { span, .. }) = located(failure, &[module]).fatal else {
+            panic!("a limit");
+        };
+        assert_eq!(span, Span::new(FileId(2), 20, 21).ok());
+    }
+
+    #[test]
     fn a_module_the_program_has_no_file_of_is_an_internal_failure() {
         let module = SourceModule {
             path: "/lib.ts",
             file: FileId(0),
             text: "export {};",
+            edits: &[],
         };
         let modules = [module];
         let program = boundary::load_program(
@@ -445,6 +533,7 @@ mod tests {
             path: "/missing.ts",
             file: FileId(3),
             text: "",
+            edits: &[],
         };
         let failure = Files::of(&program, &[module, missing], CompilerStage::Infer).err();
         assert!(

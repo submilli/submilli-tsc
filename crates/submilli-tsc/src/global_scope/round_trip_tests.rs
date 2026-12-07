@@ -1692,6 +1692,7 @@ fn round_trip_with(
         path: crate::front_end::SCRIPT_PATH,
         file: submilli_front_end::FileId(0),
         text: "export {};",
+        edits: &[],
     };
     let resolution = crate::modules::Resolution::new(crate::modules::Modules::default(), &scope);
     let options = program_options(&[script], Library::Declarations(&scope), &resolution).unwrap();
@@ -2746,6 +2747,7 @@ fn program_diagnostics(
         path: crate::front_end::SCRIPT_PATH,
         file: submilli_front_end::FileId(0),
         text,
+        edits: &[],
     };
     let options = crate::front_end::program_options_with(
         &[script],

@@ -448,7 +448,7 @@ fn evaluated_specifiers(ast: &Ast, checker: &mut Checker<'_>, root: Node) -> Vec
 /// are kept; an export list is kept where one of its specifiers is a value
 /// alias ([`is_value_alias_declaration`]). (An empty list, `import {}` or
 /// `export {} from`, is dropped as one left empty.)
-fn evaluates_its_module(ast: &Ast, checker: &mut Checker<'_>, statement: Node) -> bool {
+pub(super) fn evaluates_its_module(ast: &Ast, checker: &mut Checker<'_>, statement: Node) -> bool {
     match statement.kind(ast) {
         SyntaxKind::ImportDeclaration => {
             let clause = statement.import_clause(ast);

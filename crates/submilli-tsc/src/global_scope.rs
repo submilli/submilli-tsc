@@ -131,6 +131,11 @@ pub(crate) struct GlobalScope<'d> {
     /// A package test's modules, by path under `src/`, with their files'
     /// program paths (in the port form).
     test_module_files: BTreeMap<ModulePath, String>,
+    /// The names of the files of a package test's modules
+    /// ([`Self::test_module_files`]), with the package under test, whose
+    /// declarations they are.
+    test_module_names: BTreeSet<String>,
+    test_owner: Option<&'d str>,
     /// The placeholders of the types no supplied package declares, each
     /// with the mangled name of the type it stands for.
     unsupplied: BTreeMap<String, String>,
@@ -244,6 +249,7 @@ impl<'d> GlobalScope<'d> {
             module_files.push(DeclarationFile { name, text });
         }
         let mut test_module_files = BTreeMap::new();
+        let mut test_module_names = BTreeSet::new();
         for (index, (path, plan)) in test_plans.iter().enumerate() {
             let text = renderer.render_test_module(plan)?;
             renderer.charge_file(&text)?;
@@ -254,6 +260,7 @@ impl<'d> GlobalScope<'d> {
                     "{LIBRARY_DIRECTORY}/{name}"
                 )),
             );
+            test_module_names.insert(name.clone());
             module_files.push(DeclarationFile { name, text });
         }
         let mut internal = internal::render(&mut renderer, INTERNAL_INDEX, prelude)?;
@@ -297,6 +304,12 @@ impl<'d> GlobalScope<'d> {
                 .collect(),
             submilli_scope,
             test_module_files,
+            test_module_names,
+            // A test's modules are declarations named after the package
+            // under test (`compile`'s `test_module`).
+            test_owner: test_modules
+                .first()
+                .map(|(_, declaration)| declaration.package_name.as_str()),
             unsupplied,
             circular,
             runtime_generics: by_name
@@ -319,6 +332,23 @@ impl<'d> GlobalScope<'d> {
     /// (`modules`).
     pub(crate) fn test_module_files(&self) -> &BTreeMap<ModulePath, String> {
         &self.test_module_files
+    }
+
+    /// Whether the rendered file of index `index` declares a package's
+    /// names (an ambient module of a package, or a package test's module),
+    /// not the prelude's globals ([`GLOBALS_FILE`], [`INTERNAL_FILE`]).
+    pub(crate) fn is_package_file(&self, index: usize) -> bool {
+        self.files
+            .get(index)
+            .is_some_and(|file| file.name != GLOBALS_FILE && file.name != INTERNAL_FILE)
+    }
+
+    /// The package under test whose module the rendered file `name` is,
+    /// of a package test's modules ([`Self::for_owner`]); `None` for any
+    /// other file.
+    pub(crate) fn test_module_owner(&self, name: &str) -> Option<&'d str> {
+        self.test_owner
+            .filter(|_| self.test_module_names.contains(name))
     }
 
     /// What the checker's profile hooks know of the scope: every package

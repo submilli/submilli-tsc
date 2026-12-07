@@ -73,6 +73,7 @@ mod modules;
 mod namespace_rules;
 #[cfg(any(test, feature = "test-support"))]
 pub mod oracle;
+mod package_config;
 mod pattern_rules;
 pub mod prelude;
 mod sources;

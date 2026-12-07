@@ -98,6 +98,7 @@ fn at_nodes<R>(
         path: "/script.ts",
         file: FileId(0),
         text: source,
+        edits: &[],
     }];
     // The product's global scope, as the API checks a script.
     let runtime = crate::global_scope::RuntimeDeclarations::read().unwrap();
@@ -144,6 +145,7 @@ fn resolved_type_arguments(source: &str, text: &str) -> Option<usize> {
         path: "/script.ts",
         file: FileId(0),
         text: source,
+        edits: &[],
     }];
     let runtime = crate::global_scope::RuntimeDeclarations::read().unwrap();
     let packages = runtime.packages();
@@ -476,6 +478,7 @@ fn the_audit_is_told_what_a_check_got_from_its_operands() {
         path: "/script.ts",
         file: FileId(0),
         text: source,
+        edits: &[],
     }];
     let runtime = crate::global_scope::RuntimeDeclarations::read().unwrap();
     let packages = runtime.packages();
@@ -543,6 +546,7 @@ fn no_check_of_an_expression_is_left_in_progress() {
         path: "/script.ts",
         file: FileId(0),
         text: source,
+        edits: &[],
     }];
     let runtime = crate::global_scope::RuntimeDeclarations::read().unwrap();
     let packages = runtime.packages();
@@ -628,6 +632,7 @@ pub(super) fn lowered_asking(
         path: "/script.ts",
         file: FileId(0),
         text: source,
+        edits: &[],
     }];
     let runtime = crate::global_scope::RuntimeDeclarations::read().unwrap();
     let mut packages = runtime.packages();

@@ -145,6 +145,7 @@ mod patterns;
 mod private_names;
 mod receivers;
 mod refused;
+mod runtime_entries;
 mod runtime_tests;
 mod script;
 mod spreads;

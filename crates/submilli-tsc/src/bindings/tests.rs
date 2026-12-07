@@ -58,6 +58,7 @@ fn both_modes(
             path,
             file: FileId(u32::try_from(index).unwrap()),
             text,
+            edits: &[],
         })
         .collect();
     let check = |profile: Profile| {

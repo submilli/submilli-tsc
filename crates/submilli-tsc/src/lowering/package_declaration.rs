@@ -253,6 +253,8 @@ impl Lowerer<'_, '_> {
         for name in exported {
             match name.namespace {
                 Namespace::Value => {
+                    // (Another package's value was refused where it was
+                    // exported, CD-041.)
                     let Some(mut value) = self.value_of(name.symbol, values) else {
                         continue;
                     };
@@ -264,10 +266,16 @@ impl Lowerer<'_, '_> {
                     surface.values.insert(name.public.clone(), (true, value));
                 }
                 Namespace::Type => {
-                    let Some(declared) = self.script_type(name.symbol) else {
+                    // Another package's type keeps its own name (I-055): a
+                    // type is never rebranded.
+                    let Some(mut declared) = self.script_type(name.symbol).cloned().or_else(|| {
+                        self.global_type(name.symbol).map(|mut declared| {
+                            declared.declaration_span = name.at;
+                            declared
+                        })
+                    }) else {
                         continue;
                     };
-                    let mut declared = declared.clone();
                     declared.name.clone_from(&name.public);
                     // A class or an enum a `type` export names gives a
                     // consumer its type alone (CD-039): TypeScript reports a
@@ -288,7 +296,7 @@ impl Lowerer<'_, '_> {
 
     /// The value symbol of the declaration `symbol`: of the function or
     /// global the tree binds it to.
-    fn value_of(
+    pub(super) fn value_of(
         &self,
         symbol: crate::prelude::SymbolId,
         values: &BTreeMap<MangledName, ValueSymbol>,
@@ -332,12 +340,15 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let mut refused: Vec<(Node, String, String)> = Vec::new();
         for name in exported {
+            // (Another package's interface was checked where it was
+            // written: a declaration holds none over a hidden member.)
             if name.namespace != Namespace::Type
                 || !self
                     .checker
                     .sym(name.symbol)
                     .flags
                     .intersects(crate::prelude::SymbolFlags::INTERFACE)
+                || self.export_origin(name.symbol) != super::exports::Origin::Own
                 || !self.surface_interfaces.insert(name.symbol)
             {
                 continue;
@@ -465,51 +476,6 @@ impl Lowerer<'_, '_> {
                      statics): export `{base}` from the package too, or declare the static on `{class}`"
                 ),
             );
-            if let super::script::Stop::Failed(failure) = stop {
-                return Err(super::script::Stop::Failed(failure));
-            }
-        }
-        Ok(())
-    }
-
-    /// The STC0025 error of each export of the package's root module that
-    /// the runtime calls itself: a `finalizer`, whose argument's check the
-    /// tree's `finalizer_argument` records, and the `run` of a
-    /// `@functions/<name>` package, whose host invocation `function_invoke`
-    /// plans (upstream's `record_finalizer_argument` and
-    /// `record_function_invoke`). A planned refusal (INT-134).
-    pub(super) fn refuse_runtime_exports(&mut self, exported: &[Exported]) -> Step<()> {
-        let functions = self.package_name().starts_with(FUNCTIONS_PACKAGE_PREFIX);
-        let mut refused: Vec<(Node, String)> = Vec::new();
-        for name in exported {
-            let called = name.namespace == Namespace::Value
-                && (name.public == "finalizer" || (functions && name.public == "run"));
-            if !called {
-                continue;
-            }
-            if let Some(declaration) = self.checker.sym(name.symbol).declarations.first() {
-                refused.push((*declaration, name.public.clone()));
-            }
-        }
-        for (declaration, public) in refused {
-            let (construct, note) = if public == "finalizer" {
-                (
-                    "a package's `finalizer` export".to_string(),
-                    "the runtime calls a package's `finalizer` with the value it stored, which the \
-                     tree checks by its `finalizer_argument`; the lowering writes that check from \
-                     INT-134 on"
-                        .to_string(),
-                )
-            } else {
-                (
-                    "the `run` export of a `@functions/` package".to_string(),
-                    "the host invokes a `@functions/` package's `run` with JSON arguments, which \
-                     the tree checks by its `function_invoke` plan; the lowering writes that plan \
-                     from INT-134 on"
-                        .to_string(),
-                )
-            };
-            let stop = self.refuse_with_note(declaration, &construct, note);
             if let super::script::Stop::Failed(failure) = stop {
                 return Err(super::script::Stop::Failed(failure));
             }
@@ -1008,11 +974,6 @@ fn widen_optional_parameters(symbol: &mut TypeSymbol) {
         _ => {}
     }
 }
-
-/// The prefix of a package the host invokes by its `run` (upstream's
-/// `functions::FUNCTIONS_MODULE_PREFIX`, the interpreter's, which the
-/// contract crate does not export).
-const FUNCTIONS_PACKAGE_PREFIX: &str = "@functions/";
 
 /// The tree's type declarations and functions by mangled name, each its
 /// index ([`Lowerer::documented_types`]).

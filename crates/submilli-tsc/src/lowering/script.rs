@@ -2092,37 +2092,18 @@ impl Lowerer<'_, '_> {
     }
 
     /// An import of a package of the compile (`import { f } from "pkg"`,
-    /// `import * as p from "pkg"`, `import p from "pkg"`, and the two that
-    /// bind nothing, `import {} from "pkg"` and `import "pkg"`): no
-    /// statement, and the package among the tree's `imported_packages`.
+    /// `import * as p from "pkg"`, `import p from "pkg"`, `import "pkg"`):
+    /// no statement, and the package among the tree's `imported_packages`
+    /// where TypeScript's emit keeps the import (`load_of`: one whose names
+    /// no value reads, or `import {} from "pkg"`, loads nothing, I-385).
     /// Its names are read through their declarations (`declared`). An
     /// import of prelude namespaces from a specifier that names nothing
     /// binds the globals (row `prelude-import-noop`) and imports no
     /// package. An import of a relative module is a package test's
     /// (INT-007).
     fn lower_import(&mut self, statement: Node) -> Step<()> {
-        let ast = self.ast;
-        // `import type …`, or an import of `type` specifiers alone (of
-        // none, `import {} from`, too: TypeScript's import elision drops a
-        // list left empty), which TypeScript erases, loads no module (as
-        // `exports`' type-only re-export).
-        let erased = present(statement.import_clause(ast)).is_some_and(|clause| {
-            clause.is_type_only(ast)
-                || (clause.name(ast).is_nil()
-                    && present(clause.named_bindings(ast)).is_some_and(|named| {
-                        named.kind(ast) == SyntaxKind::NamedImports
-                            && named
-                                .elements(ast)
-                                .iter()
-                                .all(|element| element.is_type_only(ast))
-                    }))
-        });
-        let load = if erased {
-            super::exports::Load::Erased
-        } else {
-            super::exports::Load::Loads
-        };
-        let specifier = statement.module_specifier(ast);
+        let load = self.load_of(statement);
+        let specifier = statement.module_specifier(self.ast);
         self.note_dependency(statement, specifier, load)
     }
 

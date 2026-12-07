@@ -33,7 +33,9 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::typed_ast::{ExportEntry, ExportKind};
-use submilli_front_end::{MangledName, Span, TypeKind, TypeSymbol, Visibility, mangle};
+use submilli_front_end::{
+    MangledName, Span, TypeKind, TypeSymbol, ValueKind, ValueSymbol, Visibility, mangle,
+};
 
 use super::module_set::ModuleSet;
 use super::script::{Binding, Lowerer, Step, Stop, present};
@@ -119,28 +121,19 @@ impl Lowerer<'_, '_> {
             return Ok(());
         }
         if self.modules.root_module().is_some() {
-            self.refuse_package_re_export(statement, specifier)?;
+            self.refuse_package_re_export(statement)?;
         }
-        let load = if self.is_type_only_export(statement) {
-            Load::Erased
-        } else {
-            Load::Loads
-        };
+        let load = self.load_of(statement);
         self.note_dependency(statement, specifier, load)
     }
 
-    /// The refusal of a package's re-export `statement` of `specifier`
-    /// that its declaration has no form for: of another package's names
-    /// (`export { x } from "pkg"`, `export * from "pkg"`, planned, INT-134),
-    /// which a package's declaration would have to hold as its own; and of
-    /// a module's namespace (`export * as ns from …`), a module namespace
-    /// object (EXT-001, D-411).
-    fn refuse_package_re_export(&mut self, statement: Node, specifier: Node) -> Step<()> {
+    /// The refusal of a package's re-export `statement` that its
+    /// declaration has no form for: of a module's namespace (`export * as
+    /// ns from …`), a module namespace object (EXT-001, D-411). (Another
+    /// package's names are the package's own in its declaration, I-055:
+    /// each but a class's and a namespace's, `refuse_global_export`.)
+    fn refuse_package_re_export(&mut self, statement: Node) -> Step<()> {
         let ast = self.ast;
-        let relative = specifier.kind(ast) == SyntaxKind::StringLiteral
-            && submilli_front_end::source::is_relative_specifier(&literal_text(
-                specifier.text(ast),
-            ));
         if let Some(clause) = present(statement.export_clause(ast))
             && clause.kind(ast) == SyntaxKind::NamespaceExport
         {
@@ -153,36 +146,22 @@ impl Lowerer<'_, '_> {
                     .to_string(),
             ));
         }
-        if !relative {
-            return Err(self.refuse_with_note(
-                statement,
-                "a re-export of another package's names from a package",
-                "a package exports the declarations of its own modules; the export of another \
-                 package's names has no form in its declaration yet (owner INT-134): import \
-                 them from that package where they are used"
-                    .to_string(),
-            ));
-        }
         Ok(())
     }
 
-    /// Whether the export statement `statement` exports types only (`export
-    /// type { … } from`, `export type * from`, or a list of `type`
-    /// specifiers alone, `export {} from` too), which TypeScript erases
-    /// (its import elision drops a list left empty): it loads no module.
-    fn is_type_only_export(&self, statement: Node) -> bool {
-        let ast = self.ast;
-        if statement.is_type_only(ast) {
-            return true;
+    /// Whether the import or re-export `statement` loads its module:
+    /// where TypeScript's emit keeps it (`module_set`'s
+    /// `evaluates_its_module`: neither its type eraser nor its import
+    /// elision drops it), as JavaScript then evaluates the module; one it
+    /// drops (`import type`, an `export type`, a list of `type` specifiers
+    /// or of names no value reads, `export { I } from` of an interface)
+    /// loads nothing (I-385).
+    pub(super) fn load_of(&mut self, statement: Node) -> Load {
+        if super::module_set::evaluates_its_module(self.ast, self.checker, statement) {
+            Load::Loads
+        } else {
+            Load::Erased
         }
-        present(statement.export_clause(ast)).is_some_and(|clause| {
-            clause.kind(ast) == SyntaxKind::NamedExports && {
-                clause
-                    .elements(ast)
-                    .iter()
-                    .all(|element| element.is_type_only(ast))
-            }
-        })
     }
 
     /// Whether the export statement `statement` exports a name `default`
@@ -224,12 +203,37 @@ impl Lowerer<'_, '_> {
         let package = literal_text(specifier.text(ast));
         if submilli_front_end::source::is_relative_specifier(&package) {
             // A package's module is one of the tree's, evaluated in its
-            // order (`module_set`); a script's is a test's owner's
-            // (INT-134).
+            // order (`module_set`).
             if self.modules.root_module().is_some() {
                 return Ok(());
             }
-            return Err(self.refuse_syntax(statement, "an import of a relative module"));
+            // A test's is one of its owner's modules: its names are read
+            // through their declarations, as a package's are, and the
+            // package under test is loaded with the test (upstream's
+            // `populate_test_module_import`) where the import loads it.
+            if let Some(owner) = self.test_module_owner_of(specifier) {
+                if load == Load::Loads {
+                    self.typed_ast.imported_packages.insert(owner);
+                }
+                return Ok(());
+            }
+            // Any other is no module of the compile: the pin's TS2307 at
+            // the specifier covers the refusal, planned until PRF-002
+            // reports that error where a suppression directive hides it,
+            // as of a package of no name below.
+            let construct = match statement.kind(ast) {
+                SyntaxKind::ExportDeclaration => {
+                    format!("a re-export of the relative module `{package}`")
+                }
+                _ => format!("an import of the relative module `{package}`"),
+            };
+            return Err(self.refuse_with_note(
+                specifier,
+                &construct,
+                format!(
+                    "no module of the compile is `{package}`: TypeScript reports it (TS2307), and a suppression directive hides that error, which Submilli reports once PRF-002 builds row `suppression-directives` (the operator's O-10)"
+                ),
+            ));
         }
         if load == Load::Loads {
             // A module no package of the compile is: the pin's TS2307, at
@@ -253,6 +257,22 @@ impl Lowerer<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// The package under test whose module the module specifier
+    /// `specifier` of a package test names (the module the checker
+    /// resolved it to: one of the owner's modules the global scope
+    /// rendered); `None` for any other.
+    fn test_module_owner_of(&mut self, specifier: Node) -> Option<String> {
+        let module = self.checker.get_symbol_at_location(specifier, true);
+        if module.is_nil() {
+            return None;
+        }
+        let file = self.checker.sym(module).value_declaration;
+        if file.is_nil() || file.kind(self.ast) != SyntaxKind::SourceFile {
+            return None;
+        }
+        self.library.test_module_owner(file).map(str::to_string)
     }
 
     /// The tree's `exports`: the entries of the names the script, or a
@@ -280,6 +300,9 @@ impl Lowerer<'_, '_> {
             if entry {
                 self.typed_ast.exports = self.entries_of(&exported);
             }
+            if entry && package {
+                self.record_runtime_entries(&exported, &values)?;
+            }
             if package {
                 let surface = self.surface_of(root, &exported, &values, &statics);
                 self.surfaces.push(surface);
@@ -296,6 +319,13 @@ impl Lowerer<'_, '_> {
     /// are reported here, each its own (the walk goes on).
     fn exported_names(&mut self, root: Node, package: bool) -> Step<Vec<Exported>> {
         let ast = self.ast;
+        // The script, or the package's root module: its names are the
+        // package's (`<package>#<name>`).
+        let entry = !package
+            || self
+                .modules
+                .of_root(root)
+                .is_some_and(super::module_set::Module::is_package_root);
         let mut names: Vec<Exported> = Vec::new();
         let mut seen: FxHashSet<(Namespace, String)> = FxHashSet::default();
         let statements: Vec<Node> = root.statements(ast).iter().collect();
@@ -316,6 +346,7 @@ impl Lowerer<'_, '_> {
                         public: name,
                         namespace,
                         at,
+                        node: *statement,
                         what: Exports::TypeAndValue,
                     });
                 }
@@ -328,16 +359,10 @@ impl Lowerer<'_, '_> {
                 continue;
             }
             let specifier = statement.module_specifier(ast);
-            let relative = present(specifier).is_some_and(|specifier| {
-                specifier.kind(ast) == SyntaxKind::StringLiteral
-                    && submilli_front_end::source::is_relative_specifier(&literal_text(
-                        specifier.text(ast),
-                    ))
-            });
             // A script's re-export of a package gives no entry (the module
-            // documentation); a package's is refused where it is lowered
-            // (`lower_export_declaration`).
-            if specifier.is_some() && !(package && relative) {
+            // documentation); a package's gives its names, its own modules'
+            // and another package's (I-055).
+            if specifier.is_some() && !package {
                 continue;
             }
             match present(statement.export_clause(ast)) {
@@ -349,6 +374,10 @@ impl Lowerer<'_, '_> {
                             .unwrap_or_else(|| element.name(ast));
                         let at = self.span(named)?;
                         let public = export_name(ast, element.name(ast));
+                        if entry && public.contains(mangle::SEP) {
+                            go_on(self.refuse_separated_export_name(element, &public))?;
+                            continue;
+                        }
                         let alias = self.checker.get_symbol_of_declaration(element);
                         let Some(symbol) = self.own_export_target(element, alias)? else {
                             continue;
@@ -372,20 +401,36 @@ impl Lowerer<'_, '_> {
                         } else {
                             Exports::TypeAndValue
                         };
-                        self.push_exported(&mut names, &mut seen, (symbol, public), at, what);
+                        self.push_exported(
+                            &mut names,
+                            &mut seen,
+                            (symbol, public),
+                            (at, element),
+                            what,
+                        );
                     }
                 }
                 // `export * as ns from` is refused where it is lowered.
                 Some(_) => {}
-                None if package && relative => {
+                None if package => {
                     let at = self.span(*statement)?;
                     let what = if statement.is_type_only(ast) {
                         Exports::TypeOnly
                     } else {
                         Exports::TypeAndValue
                     };
-                    for (public, symbol) in self.star_exports(root, *statement, &mut own_exports) {
-                        self.push_exported(&mut names, &mut seen, (symbol, public), at, what);
+                    for (public, symbol) in self.star_exports(root, *statement, &mut own_exports)? {
+                        if entry && public.contains(mangle::SEP) {
+                            go_on(self.refuse_separated_export_name(*statement, &public))?;
+                            continue;
+                        }
+                        self.push_exported(
+                            &mut names,
+                            &mut seen,
+                            (symbol, public),
+                            (at, *statement),
+                            what,
+                        );
                     }
                 }
                 None => {}
@@ -397,16 +442,32 @@ impl Lowerer<'_, '_> {
         // the root's (D-725).
         if package {
             self.refuse_exported_class_bases(root, &names)?;
-            if self
-                .modules
-                .of_root(root)
-                .is_some_and(super::module_set::Module::is_package_root)
-            {
-                self.refuse_runtime_exports(&names)?;
+            if entry {
                 self.refuse_exported_hidden_statics(&names)?;
             }
         }
         Ok(names)
+    }
+
+    /// The refusal at `node` (an export specifier, or a star export that
+    /// gives the name) of the name `public` that the script or a
+    /// package's root module exports and that holds the mangled names'
+    /// separator: its name (`<package>#<public>`) could be another
+    /// declaration's, a class's static (`<class>#static#<name>`) or a
+    /// closure cache (`<function>#<closure>`), as a module path holding
+    /// one could (D-725). A planned refusal until upstream decides an
+    /// escape (I-650, SUB-2639; CD-040 rejected for now, D-727; owner
+    /// INT-137).
+    fn refuse_separated_export_name(&mut self, node: Node, public: &str) -> Stop {
+        self.refuse_with_note(
+            node,
+            &format!("the export name `{public}`, which holds `#`,"),
+            "a package's mangled names join its names by `#` (`<package>#<name>`, a class's \
+             static `<class>#static#<name>`), so an exported name that holds one could take \
+             another declaration's name (I-650, as a module path's, D-725; CD-040, an escape, \
+             is rejected for now, D-727; owner INT-137): export the name without `#`"
+                .to_string(),
+        )
     }
 
     /// The refusal at the export specifier `element` of a package's export
@@ -426,13 +487,14 @@ impl Lowerer<'_, '_> {
     }
 
     /// Adds to `names` each namespace of the name `public` exporting
-    /// `symbol` that `seen` lacks: a `type` export's type alone.
+    /// `symbol` (at `at`, of the export `node`) that `seen` lacks: a
+    /// `type` export's type alone.
     fn push_exported(
         &self,
         names: &mut Vec<Exported>,
         seen: &mut FxHashSet<(Namespace, String)>,
         (symbol, public): (SymbolId, String),
-        at: Span,
+        (at, node): (Span, Node),
         what: Exports,
     ) {
         for namespace in self.namespaces_of(symbol) {
@@ -445,6 +507,7 @@ impl Lowerer<'_, '_> {
                     public: public.clone(),
                     namespace,
                     at,
+                    node,
                     what,
                 });
             }
@@ -466,36 +529,112 @@ impl Lowerer<'_, '_> {
         if target.is_nil() || target == self.checker.unknown_symbol {
             return Ok(None);
         }
+        match self.export_origin(target) {
+            Origin::Own => Ok(Some(target)),
+            // A script's re-export gives no entry.
+            Origin::Global if self.modules.root_module().is_none() => Ok(None),
+            Origin::Global => {
+                let public = export_name(self.ast, element.name(self.ast));
+                match self.refuse_global_export(element, &public, target) {
+                    None => Ok(Some(target)),
+                    // Refused, and the walk goes on to the next name (each
+                    // its own).
+                    Some(stop) => go_on(stop).map(|()| None),
+                }
+            }
+            // A global of the prelude, of no package, or a name no
+            // module declares (`undefined`): TypeScript's TS2661 ("only
+            // local declarations can be exported from a module") covers
+            // the refusal; a suppression directive that hides it leaves it
+            // planned until PRF-002.
+            origin @ (Origin::Prelude | Origin::Unknown)
+                if self.modules.root_module().is_some() =>
+            {
+                let public = export_name(self.ast, element.name(self.ast));
+                let what = if origin == Origin::Prelude {
+                    "a global of the prelude"
+                } else {
+                    "a name no module declares"
+                };
+                let stop = self.refuse_with_note(
+                    element,
+                    &format!("the export of `{public}`, {what}, from a package"),
+                    "a package exports its own modules' declarations and other packages' \
+                     types; a global of the prelude, or a name no module declares, is no \
+                     module's: TypeScript reports it (TS2661), and \
+                     a suppression directive hides that error, which Submilli reports once \
+                     PRF-002 builds row `suppression-directives` (the operator's O-10)"
+                        .to_string(),
+                );
+                go_on(stop).map(|()| None)
+            }
+            Origin::Prelude | Origin::Unknown => Ok(None),
+        }
+    }
+
+    /// Where the declaration `target` an export names is: one of the
+    /// lowering's modules, the global scope (another package's, I-055),
+    /// or neither (a name the pin reports).
+    pub(super) fn export_origin(&self, target: SymbolId) -> Origin {
         let ast = self.ast;
-        let own = self
-            .checker
-            .sym(target)
-            .declarations
-            .iter()
-            .any(|declaration| {
-                self.modules
-                    .is_root(crate::ast::get_source_file_of_node(ast, *declaration))
-            });
-        if own {
-            return Ok(Some(target));
+        let declarations = &self.checker.sym(target).declarations;
+        if declarations.iter().any(|declaration| {
+            self.modules
+                .is_root(crate::ast::get_source_file_of_node(ast, *declaration))
+        }) {
+            Origin::Own
+        } else if let Some(file) = declarations
+            .first()
+            .and_then(|declaration| self.library_file(*declaration))
+        {
+            // A package's declarations are of its own rendered file; the
+            // prelude's globals of the scope's global files.
+            if self.library.is_package_file(file) {
+                Origin::Global
+            } else {
+                Origin::Prelude
+            }
+        } else {
+            Origin::Unknown
         }
-        if self.modules.root_module().is_none() {
-            return Ok(None);
+    }
+
+    /// The refusal at `node` of the export, as `public`, of `target`,
+    /// another package's declaration, where the package's declaration
+    /// would hold a symbol of that package's code (CD-041, proposed; owner
+    /// INT-136): a class, whose code upstream's codegen imports from the
+    /// package whose declaration holds it, and a function or a variable,
+    /// which an export entry would name outside the package's tree (the
+    /// contract's entry names "the internal symbol it refers to"), under a
+    /// name that is not the function's own (a consumer's two reads of one
+    /// function would be two functions). A type export of a class too,
+    /// whose declaration holds it as well (CD-039's `type_only`). Another
+    /// package's namespace import (`import * as ns from "@t/base"; export
+    /// { ns }`) as a module's is (EXT-001). `None` for an interface, an
+    /// alias or an enum, which the declaration holds as its own
+    /// (`surface_of`).
+    fn refuse_global_export(&mut self, node: Node, public: &str, target: SymbolId) -> Option<Stop> {
+        let flags = self.checker.sym(target).flags;
+        if flags.intersects(SymbolFlags::VALUE_MODULE) {
+            return Some(self.refuse_namespace_import_export(node, public));
         }
-        let name = export_name(ast, element.name(ast));
-        // Refused, and the walk goes on to the next name (each its own).
-        let stop = self.refuse_with_note(
-            element,
-            &format!("the export of `{name}`, a name of another package, from a package"),
-            "a package exports the declarations of its own modules; the export of another \
-             package's name has no form in its declaration yet (I-055, owner INT-134): import \
-             it from that package where it is used"
-                .to_string(),
-        );
-        match stop {
-            Stop::Failed(failure) => Err(Stop::Failed(failure)),
-            Stop::Refused | Stop::Covered => Ok(None),
-        }
+        let what = if flags.intersects(SymbolFlags::CLASS) {
+            "a class"
+        } else {
+            match self.global_value(target)?.kind {
+                ValueKind::Function { .. } => "a function",
+                ValueKind::Let { .. } | ValueKind::Const { .. } => "a variable",
+            }
+        };
+        let construct =
+            format!("the export of `{public}`, {what} of another package, from a package");
+        let note = "a package's declaration that held another package's class, function or \
+                    variable would give a consumer its code from the package that exports it, \
+                    not the one that declares it, and an export entry naming it would name no \
+                    symbol of the package's own tree (CD-041, proposed; owner INT-136): import \
+                    it from the package that declares it"
+            .to_string();
+        Some(self.refuse_with_note(node, &construct, note))
     }
 
     /// The names the star re-export `statement` (`export * from "./m"`) of
@@ -511,14 +650,14 @@ impl Lowerer<'_, '_> {
         root: Node,
         statement: Node,
         own: &mut Option<FxHashMap<String, SymbolId>>,
-    ) -> Vec<(String, SymbolId)> {
+    ) -> Step<Vec<(String, SymbolId)>> {
         let ast = self.ast;
         let module = self.checker.get_symbol_of_declaration(root);
         let source = present(statement.module_specifier(ast))
             .map(|specifier| self.symbol_at(specifier))
             .unwrap_or(SymbolId::NIL);
         if module.is_nil() || source.is_nil() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let own = match own {
             Some(own) => own,
@@ -542,21 +681,20 @@ impl Lowerer<'_, '_> {
                 continue;
             }
             let target = self.resolved_alias(symbol);
-            let is_own = !target.is_nil()
-                && self
-                    .checker
-                    .sym(target)
-                    .declarations
-                    .iter()
-                    .any(|declaration| {
-                        self.modules
-                            .is_root(crate::ast::get_source_file_of_node(ast, *declaration))
-                    });
-            if is_own {
-                exported.push((name, target));
+            if target.is_nil() {
+                continue;
+            }
+            match self.export_origin(target) {
+                Origin::Own => exported.push((name, target)),
+                Origin::Global => match self.refuse_global_export(statement, &name, target) {
+                    None => exported.push((name, target)),
+                    Some(Stop::Failed(failure)) => return Err(Stop::Failed(failure)),
+                    Some(Stop::Refused | Stop::Covered) => {}
+                },
+                Origin::Prelude | Origin::Unknown => {}
             }
         }
-        exported
+        Ok(exported)
     }
 
     /// The `exports` entries of the names `exported` of the script, or of
@@ -582,6 +720,27 @@ impl Lowerer<'_, '_> {
                 && public.insert((entry.kind == ExportKind::Type, entry.public_name.clone()))
         });
         entries
+    }
+
+    /// The value of another package's declaration `symbol` (I-055), as its
+    /// package declares it.
+    pub(super) fn global_value(&mut self, symbol: SymbolId) -> Option<ValueSymbol> {
+        if self.export_origin(symbol) != Origin::Global {
+            return None;
+        }
+        self.declared_value(symbol).cloned()
+    }
+
+    /// The type of another package's declaration `symbol` (I-055), as its
+    /// package declares it.
+    pub(super) fn global_type(&mut self, symbol: SymbolId) -> Option<TypeSymbol> {
+        if self.export_origin(symbol) != Origin::Global {
+            return None;
+        }
+        match self.type_declaration(symbol) {
+            super::declared::TypeDeclaration::Declared(entry, _) => Some(entry.clone()),
+            _ => None,
+        }
     }
 
     /// The span of the `export` keyword of the declaration `statement`.
@@ -695,6 +854,8 @@ impl Lowerer<'_, '_> {
                 let (target, kind) = match self.binding(name.symbol) {
                     Some(Binding::Function(mangled)) => (mangled.clone(), ExportKind::Function),
                     Some(Binding::Global(mangled, _)) => (mangled.clone(), ExportKind::Global),
+                    // (Another package's value was refused where it was
+                    // exported, CD-041.)
                     Some(Binding::Local(..)) | None => return,
                 };
                 entries.push(ExportEntry {
@@ -744,11 +905,28 @@ pub(super) struct Exported {
     pub(super) public: String,
     pub(super) namespace: Namespace,
     pub(super) at: Span,
+    /// The export: the declaration's statement, the specifier, or the star
+    /// export that gives the name.
+    pub(super) node: Node,
     pub(super) what: Exports,
 }
 
-/// Whether an import or a re-export loads its module (TypeScript erases
-/// one of types only).
+/// Where the declaration an export names is ([`Lowerer::export_origin`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Origin {
+    /// A module of the lowering.
+    Own,
+    /// The global scope: another package's (I-055).
+    Global,
+    /// The global scope's prelude: a global of no package.
+    Prelude,
+    /// Neither: a name of no declaration, which the pin reports.
+    Unknown,
+}
+
+/// Whether an import or a re-export loads its module (TypeScript's emit
+/// drops one its type eraser or its import elision leaves nothing of,
+/// [`Lowerer::load_of`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Load {
     Loads,

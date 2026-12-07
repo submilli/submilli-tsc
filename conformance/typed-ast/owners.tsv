@@ -54,7 +54,7 @@ an `ImportDeclaration`	INT-129	an import a script cannot load: a case that is a 
 an `ImportEqualsDeclaration`	PRF-001	row `import-equals`
 an `ImportKeyword`	PRF-001	row `dynamic-import`
 an `InterfaceDeclaration`	INT-098	an interface where the lowering does not lift it
-an import of a relative module	INT-129	a script imports no relative module; a case that is a module is checked as a package of its file by INT-129
+an import of the relative module `…`	INT-129	a script's relative import, refused at its specifier, where the pin's TS2307 covers it (since INT-134; before, at the statement); a case that is a module is checked as a package of its file by INT-129
 an index signature of the class `…`	PRF-008	row `class-forms`
 an instantiation expression of a value of type `…`	INT-101	instantiation expressions
 an interface merged with the class `…`	PRF-008	row `interface-merging`

@@ -164,6 +164,7 @@ pub(crate) fn with_script_program<T>(
         path: SCRIPT_PATH,
         file,
         text: tree.source(),
+        edits: &[],
     }];
     let resolution = Resolution::new(Modules::Script, &scope);
     let options = program_options_with(

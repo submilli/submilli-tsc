@@ -532,55 +532,7 @@ impl Lowerer<'_, '_> {
             Ok(span) => span,
             Err(stop) => return stop,
         };
-        let (help, note) = match untested {
-            Untested::Erased(part) => (
-                "Submilli tests a cast at run time (the operator's O-40), and no run-time \
-                 test tells a value of a type computed from type parameters or of a \
-                 utility type (row `cast-erased`)"
-                    .to_string(),
-                format!(
-                    "`{part}` has no run-time test: cast to the type the value has at run \
-                     time (its object, array or primitive type), or test the value with \
-                     `typeof`, `in` or a type guard"
-                ),
-            ),
-            Untested::Callable(part) => (
-                "Submilli tests a cast at run time (the operator's O-40), and the run time \
-                 tests a function only by how many arguments it takes and a method only by \
-                 its name (row `cast-targets`)"
-                    .to_string(),
-                format!(
-                    "`{part}` is tested only in part: cast to a type of data (an object of \
-                     fields, an array, a primitive), and keep functions in values whose type \
-                     the program gives them where it makes them"
-                ),
-            ),
-            Untested::Class(part) => (
-                "Submilli tests a cast at run time (the operator's O-40), and the run time \
-                 tests a class by its `instanceof` and, at type arguments, by the fields \
-                 that name its type parameters: beside a primitive it tests the primitive \
-                 alone, and a type argument no field names is not tested (row \
-                 `cast-targets`)"
-                    .to_string(),
-                format!(
-                    "`{part}` is tested only in part: cast to the class alone, at type \
-                     arguments its fields name, or test the value with `instanceof` and its \
-                     fields with `typeof` or a type guard"
-                ),
-            ),
-            Untested::Instance(reference) => (
-                "Submilli tests a cast at run time (the operator's O-40), and the run-time \
-                 test of an interface's instance at type parameters is one for every \
-                 instantiation (I-116)"
-                    .to_string(),
-                format!(
-                    "the test of `{reference}` admits no primitive, collection or host value \
-                     that satisfies an instance: cast to the instance the call passes (with \
-                     the type arguments written), or test the value with `typeof` or a type \
-                     guard"
-                ),
-            ),
-        };
+        let (help, note) = untested_texts(&untested);
         self.refuse_rejected(node, &construct, help, (note_at, note))
     }
 
@@ -1164,6 +1116,62 @@ fn named_type_parameters(ty: &Type, named: &mut BTreeSet<String>) {
 fn is_prelude_collection(mangled: &MangledName) -> bool {
     *mangled == submilli_front_end::mangle::prelude("Map")
         || *mangled == submilli_front_end::mangle::prelude("Set")
+}
+
+/// The help of the row that refuses a checked cast whose part `untested`
+/// the back end cannot test (O-40), and a note of the repairs: of a cast,
+/// and of the casts the runtime makes itself (a package's `finalizer`
+/// argument, a `run` argument of a `@functions/` package, INT-134).
+pub(super) fn untested_texts(untested: &Untested) -> (String, String) {
+    match untested {
+        Untested::Erased(part) => (
+            "Submilli tests a cast at run time (the operator's O-40), and no run-time \
+             test tells a value of a type computed from type parameters or of a \
+             utility type (row `cast-erased`)"
+                .to_string(),
+            format!(
+                "`{part}` has no run-time test: cast to the type the value has at run \
+                 time (its object, array or primitive type), or test the value with \
+                 `typeof`, `in` or a type guard"
+            ),
+        ),
+        Untested::Callable(part) => (
+            "Submilli tests a cast at run time (the operator's O-40), and the run time \
+             tests a function only by how many arguments it takes and a method only by \
+             its name (row `cast-targets`)"
+                .to_string(),
+            format!(
+                "`{part}` is tested only in part: cast to a type of data (an object of \
+                 fields, an array, a primitive), and keep functions in values whose type \
+                 the program gives them where it makes them"
+            ),
+        ),
+        Untested::Class(part) => (
+            "Submilli tests a cast at run time (the operator's O-40), and the run time \
+             tests a class by its `instanceof` and, at type arguments, by the fields \
+             that name its type parameters: beside a primitive it tests the primitive \
+             alone, and a type argument no field names is not tested (row \
+             `cast-targets`)"
+                .to_string(),
+            format!(
+                "`{part}` is tested only in part: cast to the class alone, at type \
+                 arguments its fields name, or test the value with `instanceof` and its \
+                 fields with `typeof` or a type guard"
+            ),
+        ),
+        Untested::Instance(reference) => (
+            "Submilli tests a cast at run time (the operator's O-40), and the run-time \
+             test of an interface's instance at type parameters is one for every \
+             instantiation (I-116)"
+                .to_string(),
+            format!(
+                "the test of `{reference}` admits no primitive, collection or host value \
+                 that satisfies an instance: cast to the instance the call passes (with \
+                 the type arguments written), or test the value with `typeof` or a type \
+                 guard"
+            ),
+        ),
+    }
 }
 
 /// What of a checked cast's target the back end cannot test, by the row

@@ -234,11 +234,11 @@ fn a_tests_default_import_of_its_owners_module_is_typescripts_error() {
 }
 
 #[test]
-fn a_tests_import_of_its_owners_module_waits_for_the_packages_lowering() {
-    // INT-014 lowers a script's imports of packages; an import of a
-    // relative module, the owner's, is refused once (a package's lowering,
-    // INT-007, lowers its own modules; a test's import of them is INT-134's),
-    // and the reads of its names are no new error.
+fn a_tests_import_of_its_owners_module_is_read_through_its_declarations() {
+    // A test's import of its owner's module (INT-134) reads the module's
+    // names through their declarations, as an import of a package does,
+    // and loads the package under test (upstream's
+    // `populate_test_module_import`).
     let source = "import { origin } from \"../src/geo\";\nimport * as S from \"../src/util/strings\";\nconst p = origin();\nconst s = S.pad();\nconsole.log(s);\n";
     let file = FileId(4);
     let (tree, parse) = SyntaxTree::parse(source, file).unwrap();
@@ -264,44 +264,11 @@ fn a_tests_import_of_its_owners_module_waits_for_the_packages_lowering() {
         Some(test),
     )
     .unwrap();
-    // The statement that reads a name of the refused import is a
-    // placeholder in the whole tree (INT-026); `S.pad()` reads the
-    // owner's function through its declaration, and the statements after
-    // it lower.
+    assert_eq!(diagnostics, []);
     assert_eq!(typed_ast.top_level_statements.len(), 3);
-    let first = typed_ast.top_level_statements[0];
-    let submilli_front_end::typed_ast::TypedStmtKind::Expr(value) =
-        typed_ast.try_stmt(first).unwrap().kind
-    else {
-        panic!("a placeholder statement");
-    };
-    let value = typed_ast.try_expr(value).unwrap();
     assert_eq!(
-        (&value.kind, &value.ty),
-        (
-            &submilli_front_end::typed_ast::TypedExprKind::Null,
-            &submilli_front_end::Type::Error
-        )
-    );
-    let found: Vec<(&str, &str)> = diagnostics
-        .iter()
-        .map(|diagnostic| {
-            (
-                diagnostic.message.as_str(),
-                source
-                    .get(diagnostic.span.start as usize..diagnostic.span.end as usize)
-                    .unwrap_or(""),
-            )
-        })
-        .collect();
-    let message =
-        "this compiler cannot lower an import of a relative module to the runtime's typed AST yet";
-    assert_eq!(
-        found,
-        [
-            (message, "import { origin } from \"../src/geo\";"),
-            (message, "import * as S from \"../src/util/strings\";"),
-        ]
+        typed_ast.imported_packages.iter().collect::<Vec<_>>(),
+        [OWNER]
     );
 }
 

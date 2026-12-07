@@ -610,7 +610,7 @@ fn an_import_of_a_module_no_package_is_is_refused() {
             "an import of the module `nope` of no package",
         ),
         (
-            "import { zz } from \"nope\";",
+            "import { zz } from \"nope\";\nconsole.log(zz);",
             "an import of the module `nope` of no package",
         ),
     ] {
@@ -630,10 +630,13 @@ fn an_import_of_a_module_no_package_is_is_refused() {
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
         assert_eq!(found[0].0, "\"nope\"", "{found:#?}");
     }
-    // A type-only import of it is erased, and loads nothing; an import of a
-    // prelude namespace from it is forgiven (row `prelude-import-noop`).
+    // A type-only import of it, and one whose names no value reads, are
+    // erased (TypeScript's import elision, I-385), and load nothing; an
+    // import of a prelude namespace from it is forgiven (row
+    // `prelude-import-noop`).
     for statement in [
         "// @ts-ignore\nimport type { Zz } from \"nope\";",
+        "// @ts-ignore\nimport { zz } from \"nope\";",
         "import { Temporal } from \"temporal\";",
     ] {
         let source = format!("{statement}\nfunction main(): number {{\n  return 1;\n}}\n");

@@ -1383,11 +1383,37 @@ fn an_import_of_a_package_is_among_the_trees_imported_packages() {
         typed_ast.imported_packages.into_iter().collect()
     };
     let main = "function main(): number {\n  return 0;\n}\n";
+    let imports = "import { v4 } from \"submilli:uuid\";\nimport * as url from \"submilli:url\";\nimport fs from \"submilli:fs\";\nimport type { URL } from \"submilli:url\";\n";
     assert_eq!(
         imported(&format!(
-            "import {{ v4 }} from \"submilli:uuid\";\nimport * as url from \"submilli:url\";\nimport fs from \"submilli:fs\";\nimport type {{ URL }} from \"submilli:url\";\n{main}"
+            "{imports}function main(): number {{\n  const id: string = v4();\n  const query = url.decodeQuery(\"a=1\");\n  const text: string = fs.readText(\"a\");\n  return id.length + text.length + Object.keys(query).length;\n}}\n"
         )),
         ["submilli:fs", "submilli:url", "submilli:uuid"]
+    );
+    // TypeScript's import elision drops an import whose names no value
+    // reads, and one of none: JavaScript loads nothing (I-385). An import
+    // of no clause loads its package.
+    assert_eq!(
+        imported(&format!(
+            "{imports}import {{}} from \"submilli:crypto\";\nfunction main(): number {{\n  const u: URL | undefined = undefined;\n  return u === undefined ? 0 : 1;\n}}\n"
+        )),
+        [] as [String; 0]
+    );
+    assert_eq!(
+        imported(&format!("import \"submilli:uuid\";\n{main}")),
+        ["submilli:uuid"]
+    );
+    // A name read in types alone, written with no `type` keyword, and a
+    // re-export of a type: dropped too. A re-export of a value loads.
+    assert_eq!(
+        imported(
+            "import { URL } from \"submilli:url\";\nexport { URL as U } from \"submilli:url\";\nfunction main(): number {\n  const u: URL | undefined = undefined;\n  return u === undefined ? 0 : 1;\n}\n"
+        ),
+        [] as [String; 0]
+    );
+    assert_eq!(
+        imported(&format!("export {{ v4 }} from \"submilli:uuid\";\n{main}")),
+        ["submilli:uuid"]
     );
     // A forgiven import of a prelude namespace names no package (row
     // `prelude-import-noop`), and its name is the global.

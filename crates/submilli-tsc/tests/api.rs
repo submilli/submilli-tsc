@@ -1110,14 +1110,11 @@ fn a_package_test_through_the_front_end_imports_its_owners_modules() {
         .iter()
         .map(|diagnostic| diagnostic.message.as_str())
         .collect();
-    // The import of the owner's module waits for INT-007: its error is
-    // beside the check's (INT-026).
+    // The import of the owner's module is read through its declarations
+    // (INT-134): the check's error alone.
     assert_eq!(
         messages,
-        [
-            "Type 'string' is not assignable to type 'number'.",
-            "this compiler cannot lower an import of a relative module to the runtime's typed AST yet"
-        ]
+        ["Type 'string' is not assignable to type 'number'."]
     );
     // Without the test's owner the module is no module of the script's.
     let plain = submilli_front_end::ScriptRequest {

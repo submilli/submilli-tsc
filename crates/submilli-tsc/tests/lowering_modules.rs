@@ -253,9 +253,14 @@ fn a_re_export_of_a_relative_module_is_refused_as_its_import_is() {
         let source =
             format!("// @ts-ignore\n{statement}\nfunction main(): number {{\n  return 1;\n}}\n");
         let diagnostics = refused(&source);
+        let construct = if statement.starts_with("export") {
+            "a re-export of the relative module `./other`"
+        } else {
+            "an import of the relative module `./other`"
+        };
         assert_eq!(
             messages(&diagnostics),
-            [not_lowered("an import of a relative module").as_str()],
+            [not_lowered(construct).as_str()],
             "{statement}"
         );
     }
@@ -674,14 +679,13 @@ fn a_class_exported_under_several_names_has_each_entry_once() {
         let source = format!("{exports}function main(): number {{\n  return C.m() + C.f;\n}}\n");
         assert_eq!(entries(&lowered(&source)), statics, "{source}");
     }
-    // A function exported under a name of a static's key: the first entry
-    // of each public name.
+    // A function exported under a name of a static's key would take the
+    // static's entry: a name that holds `#` is a planned refusal (I-650).
     let source = "export class C {\n  static m(): number {\n    return 2;\n  }\n}\nfunction f(): number {\n  return 1;\n}\nexport { f as \"C#static#m\" };\nfunction main(): number {\n  return C.m() + f();\n}\n";
     assert_eq!(
-        entries(&lowered(source)),
+        messages(&refused(source)),
         [
-            own("C#static#m", ExportKind::Function),
-            own("C", ExportKind::Type)
+            "this compiler cannot lower the export name `C#static#m`, which holds `#`, to the runtime's typed AST yet"
         ]
     );
     // An interface exported by each of its parts: one entry.
