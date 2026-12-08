@@ -416,6 +416,13 @@ impl<'l> Lowerer<'l, '_> {
         // met again is a cycle, which no declaration the checker accepted
         // has.
         let mut seen: rustc_hash::FxHashSet<TypeEntry<'l>> = rustc_hash::FxHashSet::default();
+        // The names the classes below this one declare (fields, accessors
+        // among them): the instance's member of such a name is the lowest
+        // declaration's, so this class's field of the name has its own
+        // declared type, as upstream reads it (`record_runtime_class_fields`:
+        // the field's declaration with the chain's bindings), never the
+        // narrower one a subclass redeclares it at (INT-009).
+        let mut redeclared_below: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
         loop {
             if !seen.insert(TypeEntry(class)) {
                 return Err(internal("incomplete runtime class metadata").into());
@@ -451,7 +458,12 @@ impl<'l> Lowerer<'l, '_> {
                 let Some(field) = declared.get(name) else {
                     return Err(internal("missing guarded-field signature").into());
                 };
-                let ty = self.class_field_type(instance, name, field, &bindings)?;
+                let at = if redeclared_below.contains(name.as_str()) {
+                    None
+                } else {
+                    instance
+                };
+                let ty = self.class_field_type(at, name, field, &bindings)?;
                 let target = ObjectField::widen_optional(field.optional, ty);
                 guards.push(InstantiatedFieldGuard {
                     field: name.clone(),
@@ -481,6 +493,10 @@ impl<'l> Lowerer<'l, '_> {
                     },
                 );
             }
+            // An accessor is a field key too (its getter's or setter's
+            // type), in this lowering's classes and in upstream's
+            // declarations alike.
+            redeclared_below.extend(declared.keys().cloned());
             let Some(extends) = extends else {
                 break;
             };

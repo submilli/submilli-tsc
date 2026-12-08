@@ -302,6 +302,94 @@ fn a_generic_base_is_seen_at_the_subclass_s_instance() {
     assert_eq!(check_of(&typed_ast, "Same", "item"), None);
 }
 
+/// The targets of the guards the tree holds for the instances of the
+/// class `name`: each one's field, the class its check names and the type
+/// it tests.
+fn guard_targets(typed_ast: &TypedAst, name: &str) -> Vec<(MangledName, Type)> {
+    let key = Type::ClassRef {
+        mangled: main_of(name),
+        package: submilli_front_end::Package::user(),
+        name: name.to_string(),
+        args: Vec::new(),
+    };
+    typed_ast
+        .runtime_field_guards
+        .get(&key)
+        .unwrap_or_else(|| panic!("no guards of {name}"))
+        .iter()
+        .filter_map(|guard| {
+            let declaration = guard.check.declaration.clone()?;
+            Some((declaration, guard.target.clone()))
+        })
+        .collect()
+}
+
+/// `T | null` as the tree writes it, for a class `T` of the program.
+fn user_class_or_null(name: &str) -> Type {
+    Type::Union(vec![
+        Type::Null,
+        Type::ClassRef {
+            mangled: main_of(name),
+            package: submilli_front_end::Package::user(),
+            name: name.to_string(),
+            args: Vec::new(),
+        },
+    ])
+}
+
+#[test]
+fn an_ancestor_s_guard_tests_the_type_it_declares_the_field_at() {
+    // A field redeclared at a narrower type down a chain: the instance's
+    // member is the lowest declaration's, so each ancestor's guard tests
+    // the type that ancestor declares (upstream's
+    // `record_runtime_class_fields`; INT-009, parity `964`).
+    let typed_ast = lowered(
+        "class Animal {}\nclass Dog extends Animal {\n  bark(): void {}\n}\nclass Root {\n  value: unknown = null;\n}\nclass Middle extends Root {\n  value: Animal | null = null;\n}\nclass Child extends Middle {\n  value: Dog | null = null;\n}\nfunction main(): boolean {\n  return new Child().value === null;\n}\n",
+    );
+    let targets = guard_targets(&typed_ast, "Child");
+    assert!(
+        targets.contains(&(main_of("Child"), user_class_or_null("Dog"))),
+        "{targets:#?}"
+    );
+    assert!(
+        targets.contains(&(main_of("Middle"), user_class_or_null("Animal"))),
+        "{targets:#?}"
+    );
+    // A generic ancestor's field no class below redeclares is read at the
+    // instance, and one a class below redeclares at the chain's bindings:
+    // both are `string | null`, never the redeclared `"a" | null`.
+    let typed_ast = lowered(
+        "class Base {\n  v: unknown = null;\n  w: unknown = null;\n}\nclass Mid<T> extends Base {\n  v: T | null = null;\n  w: T | null = null;\n}\nclass Leaf extends Mid<string> {\n  v: \"a\" | null = null;\n}\nfunction main(): boolean {\n  return new Leaf().v === null && new Leaf().w === null;\n}\n",
+    );
+    let leaf = typed_ast
+        .runtime_field_guards
+        .get(&Type::ClassRef {
+            mangled: main_of("Leaf"),
+            package: submilli_front_end::Package::user(),
+            name: "Leaf".to_string(),
+            args: Vec::new(),
+        })
+        .expect("Leaf's guards");
+    for field in ["v", "w"] {
+        let mid = leaf
+            .iter()
+            .find(|guard| guard.field == field && guard.check.declaration == Some(main_of("Mid")))
+            .unwrap_or_else(|| panic!("Mid's guard of {field}: {leaf:#?}"));
+        // The members, in the order each way writes them (the declared
+        // union's with the bindings, or the checker's at the instance).
+        let Type::Union(members) = &mid.target else {
+            panic!("{field}: {:?}", mid.target);
+        };
+        assert_eq!(members.len(), 2, "{field}: {members:?}");
+        assert!(
+            [Type::Null, Type::String]
+                .iter()
+                .all(|member| members.contains(member)),
+            "{field}: {members:?}"
+        );
+    }
+}
+
 /// The source of a class `D` whose static initializer calls `readT`, a
 /// function outside its body that reads `D.t` (`use`), with `members`
 /// besides.

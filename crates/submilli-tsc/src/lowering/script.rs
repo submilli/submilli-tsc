@@ -859,7 +859,7 @@ impl Lowerer<'_, '_> {
                 .typed_ast
                 .functions
                 .iter()
-                .any(|function| function.name.name == "main")
+                .any(|function| function.name.name == super::runtime_entries::MAIN)
         {
             self.typed_ast.unparsed_main = true;
         }
@@ -867,6 +867,9 @@ impl Lowerer<'_, '_> {
         // (row `missing-value`), before the runtime tests of the types it
         // writes `T | undefined`.
         self.decide_missing_reads()?;
+        // A generic `main`'s entry type arguments, tested as a generic
+        // call's (`runtime_entries`).
+        self.go_on(Lowerer::record_entry_type_arguments)?;
         // The runtime tests of the tree's types, built now that every type
         // of the script is lowered, then the aliases synthesized for the
         // applications met inside themselves. A script with errors has its
@@ -2616,7 +2619,7 @@ impl Lowerer<'_, '_> {
         let span = self.node_span(declaration)?;
         self.unread.push(span);
         let name = declaration.name(ast);
-        if name.is_some() && text_of(name.text(ast)) == "main" {
+        if name.is_some() && text_of(name.text(ast)) == super::runtime_entries::MAIN {
             self.left_out_main = true;
         }
         Ok(())

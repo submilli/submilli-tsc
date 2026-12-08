@@ -46,6 +46,8 @@ mod callable_arity;
 mod capability_consistency;
 #[path = "rules/check_discipline.rs"]
 mod check_discipline;
+#[path = "rules/curated.rs"]
+mod curated;
 #[path = "rules/doc_consistency.rs"]
 mod doc_consistency;
 #[path = "rules/exhaustive_switch.rs"]

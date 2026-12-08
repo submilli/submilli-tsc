@@ -412,9 +412,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   member access on such a type fails `Internal` ("invalid diagnostic
   metadata: interface definition is absent", "incomplete runtime class
   metadata"), a defect of upstream's, not a language rule.
-- Owner: upstream (a note for the runtime team); INT-009's integration
-  proof records it if upstream's suites reach it. Here the declaration's
-  type stands.
+- Owner: upstream (a note for the runtime team). INT-009's integration
+  proof ran upstream's suites through this compiler and none reaches it
+  (no "interface definition is absent" or "incomplete runtime class
+  metadata" in any run, `docs/integration-proof.md`): closed there. Here
+  the declaration's type stands.
 
 ## I-035 — `instanceof Map` narrows to `Map<any, any>`
 
@@ -871,7 +873,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   T[]`, `flat<A, D extends number>` by `FlatArray`, `assign<T, U>(t: T, u: U): T & U` where the
   run time computes it), so the global scope types them as TypeScript does;
   a `PackageDeclaration` that cannot express one (a conditional type) is a
-  contract row to propose. INT-009 lists it with the integration.
+  contract row to propose. INT-009 lists it with the integration: its
+  adoption list (`docs/integration-proof.md`), where upstream's fixtures
+  reach it (class `prelude-signatures`).
 
 ## I-071 — A pin-resolver test overflows the stack in a debug build
 
@@ -3185,9 +3189,10 @@ INT-030.
   dispatch has no implementation in the harness, so no failing program is
   known. (The same rule for a generic call's result did fail to load, and
   INT-036 moved it to the pin's rule, `result_is_erased`.)
-- Owner: INT-009 (the runtime's suites through this compiler), which
-  moves `needs_box` to the pin's rule with a program that decides it, or
-  closes this as harmless.
+- Closed as harmless by INT-009 (the runtime's suites through this
+  compiler): no failure of upstream's workspace, conformance or packages
+  suites is a boxed union's (`docs/integration-proof.md`), so no program
+  decides the rule; `needs_box` stays.
 
 ## I-207 — An element by a literal index of an interface whose base is a tuple is refused
 
@@ -3635,7 +3640,10 @@ INT-030.
   `Cast` of no check) throws `… expected { index: number }, got array`
   too (round 2). Parity `553_casts_of_values_at_object_types.ts`, in the ledger under
   SUB-2433 (to be confirmed as the same root when the issue is worked;
-  otherwise a new issue).
+  otherwise a new issue). INT-009 found the cast case's first failure ours
+  (I-673): the engine's own front end tests an object type by an
+  interface test with carriers, and the same script passes its string,
+  array and `RegExp` checks there.
 - The same test across packages (INT-007, D-722): a package's generic
   function bounded by an object type with `length` (`export function
   longest<T extends { length: number }>(a: T, b: T): T`) called by a
@@ -5443,11 +5451,14 @@ INT-030.
   match-array carrier, which would add nothing.)
 - Proposed fix (a runtime change): test a match-array carrier by the
   match's own fields, not by the tested interface's members.
-- Upstream issue: SUB-2466 (filed 2026-11-24, the Submilli team's `interpreter` project). Records: row `match-array-carrier` (§12); the
-  parity script waits for the issue's id (D-219):
-  `tests/lowering/<n>_cast_of_a_match_to_an_interface.ts` with the
-  program above (`// result: 4`) and its ledger entry `<issue>	codegen
-  regex array declares groups`.
+- Upstream issue: SUB-2466 (filed 2026-11-24, the Submilli team's `interpreter` project; Done upstream on 2026-12-08, after the contract pin `19268bf9`). Records: row `match-array-carrier` (§12); the
+  parity scripts `962_cast_of_a_match_to_an_interface.ts` (the program
+  above, `// result: 4`) and `961_match_array_held_at_an_interface.ts`
+  (INT-009: upstream's curated package `@submilli/google-sheets` fails
+  codegen on our tree by this cause, for `interface SheetPropertiesPatch`,
+  all of whose members are optional, one `index?: number`, in a package
+  that calls `RegExp#exec`), each listed in the ledger under SUB-2466; the
+  re-pin that brings the fix removes them.
 
 ## I-308 — A cast of a value that holds a generic and a plain function is refused
 
@@ -11892,9 +11903,10 @@ said:
   dependency set, not evaluated); if an embedder installs packages from
   `imported_packages` alone, the field's meaning needs a contract row
   (what the Wasm links beside what JavaScript evaluates).
-- Owner: INT-009 (the runtime integration proof runs upstream's
-  embedders with this compiler): picked up if an embedder installs from
-  `imported_packages` and fails to link.
+- Closed by INT-009 (the runtime integration proof ran upstream's
+  embedders, its server, CLI and builder suites, with this compiler): no
+  run fails to link. Reopened if an embedder installs from
+  `imported_packages` alone and fails to link.
 
 ## I-655 — A package's export of a name the checker does not resolve, its error hidden by a directive, is dropped
 
@@ -12068,9 +12080,9 @@ said:
 - Proposed fix (upstream): `accessor_for_type` resolves an `AliasRef`
   through the declarations before it tests the receiver, as the
   analysis's other type walks do. Linear: SUB-2679 (filed 2026-12-08).
-- Owner: INT-009 (the integration proof lists what upstream would need to
-  adopt). The parity test states the difference under the cause
-  `ALIAS_REFERENCE` and fails once a re-pin brings the fix.
+- Listed on INT-009's adoption list (`docs/integration-proof.md`); owner
+  upstream (SUB-2679). The parity test states the difference under the
+  cause `ALIAS_REFERENCE` and fails once a re-pin brings the fix.
 
 ## I-663 — A `let` of no type or initializer in unreachable code is typed `unknown`
 
@@ -12102,7 +12114,8 @@ said:
   (google-slides, fathom) by the reviewer's sweep.
 - Proposed fix (upstream): the analysis treats an element read of a
   structural object as it treats a property read. Linear: SUB-2679 (filed 2026-12-08).
-- Owner: INT-009 (the comparison over upstream's curated packages, D-763).
+- Listed on INT-009's adoption list (`docs/integration-proof.md`); the
+  curated comparison records each line (cause `I-664`). Owner: upstream.
 
 ## I-665 — The engine's authority analysis gives an interface read no accessor effect outside a chain
 
@@ -12118,7 +12131,21 @@ said:
   `HELD_CHAIN` names it.
 - Proposed fix (upstream): `accessor_for_type` gives an interface
   receiver the effect it gives the chain part. Linear: SUB-2679 (filed 2026-12-08).
-- Owner: INT-009.
+- The mirror case (INT-009, upstream's curated packages `slack-bot`,
+  `slack-user`, `x`, `xai`, `linear`): `metadata?.next_cursor` of
+  `metadata: Metadata | undefined`, `Metadata` an interface of no method
+  (our tree's structural object). Our held parts read a structural object
+  and get "structural property may invoke an accessor"; the engine's
+  chain part `Field` tests its receiver type `Metadata | undefined`,
+  which `strip_null` leaves a union with `undefined`, so no effect. Here
+  the map on the engine's own tree is the less conservative one.
+  Proposed fix (upstream, the same issue): the chain part's receiver
+  drops `undefined` too (`strip_nullish`), as a chain reads it only
+  where it is present.
+- Listed on INT-009's adoption list (`docs/integration-proof.md`); owner
+  upstream. The curated comparison records them
+  (`tests/rules/curated-outcomes.tsv`, cause `I-665`), and the fix's
+  re-pin moves those lines.
 
 ## I-666 — A template of a value is named `String` on our tree, `toString` on the engine's
 
@@ -12130,8 +12157,9 @@ said:
   the template's ToString as JavaScript runs it, and "`input` has
   `toString` called on it" on its own front end's. Only the wording
   differs; no ported test states it.
-- Owner: INT-009 (the curated-package comparison lists it with the other
-  classes of D-763).
+- Listed on INT-009's adoption list (`docs/integration-proof.md`); owner
+  upstream. Upstream's curated packages reach no such template (the
+  curated comparison has no line of it).
 
 ## I-667 — An object literal at a class's type traps at run time
 
@@ -12177,3 +12205,289 @@ said:
 - Owner: INT-141 (with D-768's places TypeScript narrows by flow): a read
   TypeScript narrowed to `never` by a check of the same reference takes
   the missing path of its own check.
+
+## I-670 — The engine's authority analysis notes a built-in's construction as an unresolved call on its own tree
+
+- Program (INT-009, upstream's curated packages `fathom` and
+  `salesforce`): `export function noteContent(body: string): string {
+  return new TextEncoder().encode(body).toBase64(); }`.
+- The engine's front end's tree calls the class constructor by its
+  mangled name, which the analysis's `direct_call` finds neither among
+  the package's callables nor its known functions, so `noteContent` and
+  its callers get the unresolved effect "unresolved direct call target".
+  Ours constructs the built-in through the constructor interface the
+  prelude declares (D-763's cause "a built-in constructed through its
+  constructor interface"), a call of a runtime's value the analysis
+  resolves, so no such effect.
+- Neither map misses an authority: a `TextEncoder` has none. The
+  engine's own tree is the more conservative one, spuriously.
+- Proposed fix (upstream): the analysis's known functions hold the
+  prelude's class constructors. An item of INT-009's adoption list
+  (`docs/integration-proof.md`); no upstream issue is needed for the
+  switch to this compiler, which does not give the effect.
+- Owner: upstream, by INT-009's adoption list (`docs/integration-proof.md`
+  § "The engine's analyses"); the curated comparison lists the lines
+  (cause `I-670`).
+
+## I-671 — Upstream's curated packages use forms TypeScript rejects
+
+- Programs (INT-009, the curated comparison):
+  - a reserved word bound by an import, `import { get, delete } from
+    "submilli:http";` (`github`, `gmail`, `google-calendar`,
+    `google-drive`; TS1003 "Identifier expected." and, at the call
+    `delete(…)`, TS1109 "Expression expected.");
+  - `in` of a value typed `unknown` (`"type" in value` with `value:
+    unknown`, `notion`'s `discovery.ts` and `views.ts`; TS18046 "'value'
+    is of type 'unknown'.").
+- TypeScript rejects both: a reserved word is no binding name (import it
+  renamed, `import { delete as del }`, or read it off a namespace import,
+  `http.delete(…)`), and `in`'s right operand must be an object type
+  (`typeof value === "object" && value !== null && "type" in value`).
+  Upstream's own parser and checker accept them (its dialect).
+- Ours: TypeScript's errors (D-173), so the four packages and `notion`
+  do not compile through this compiler. The other curated packages that
+  TypeScript rejects use forms of the planned Submilli rows of PRF-009
+  (`catch-binding-error`: `posthog`, `browserbase-stagehand`;
+  `typed-multi-catch`: `browserbase-stagehand`; `named-iterator-protocol`:
+  `google-docs`'s `for … of map.values()`), which those rows accept once
+  built.
+- Owner: upstream (rule 3 does not apply: no back end is involved; the
+  packages are upstream's sources): an item of INT-009's adoption list,
+  the packages rewritten in TypeScript before the switch to this
+  compiler. The curated comparison records each error (cause `I-671`).
+
+## I-672 — A generic `main`'s entry type arguments had no runtime test
+
+- Program (INT-009, upstream's fixture `generic_main_bound.ts`):
+  `function main<Y extends { tags: Set<{ tagName: string }> }>(): number
+  { return 0; }`, or a bound that is a recursive alias (`type Tree = {
+  label: string, kids: Tree[] }`, `main<W extends Tree>`).
+- JavaScript: runs (`0`).
+- Was: the engine's codegen failed with an internal failure ("per-name
+  string global recorded for cast-target field", "recursive runtime
+  validator pre-allocated during discovery"): its entry call passes each
+  type parameter of a script's `main` its bound (or `unknown`,
+  `entry_type_arguments`) and builds the argument's descriptor from the
+  bound's runtime test, which upstream's front end records where it adds
+  `main` (`infer/mod.rs`, `add_typed_function`) and the lowering did not.
+- Fixed in INT-009: `record_entry_type_arguments` (`lowering/
+  runtime_entries.rs`) records them, a package's `main` excepted, as
+  upstream's. Tests: `lowering_runtime_tests.rs`
+  (`the_type_arguments_the_entry_passes_a_generic_main_are_tested`,
+  `only_mains_type_parameters_are_the_entrys`), `lowering_packages.rs`
+  (`a_packages_main_is_no_entry_whose_type_arguments_are_tested`),
+  `a_large_generic_main_bound_is_decided_within_the_type_limits`, parity
+  script `963_generic_main_bounds_the_program_names_nowhere_else.ts`.
+
+## I-673 — An object type's runtime test admits no primitive and no collection
+
+- Program (INT-009, upstream's fixture `builtin_object_slots.ts`; the
+  cast case of I-229): `const t: unknown = "abc"; (t as { length: number
+  }).length`, and an array or a `RegExp` cast so.
+- JavaScript: `3`; TypeScript relates `string` to `{ length: number }`,
+  and the checked cast passes what TypeScript's assignability admits
+  (O-40).
+- Ours: `TypeError: type mismatch: expected { length: number }, got
+  string`. Upstream's front end records an object type's runtime test as
+  an `InterfaceNarrowingTest` of its fields whose carriers are the
+  primitives and collections assignable to it (`interface_narrowing_test`'s
+  `Type::Object` branch, `infer/classes.rs`); the lowering's
+  `interface_test` has no such branch and records the type's `Shape`,
+  which the back end tests as an object alone. Through the engine's own
+  front end the same program runs (`3`); its function case (`(f as {
+  length: number }).length` of a closure) fails there too ("got
+  function"): upstream's object branch adds no function carrier.
+- I-229 named SUB-2433 as the cast case's root: the first failure is
+  ours. The ledger's entry of `553_casts_of_values_at_object_types.ts`
+  stays under SUB-2433 until INT-142 builds the branch, which then
+  re-reads what the script's remaining failure is.
+- Owner: INT-142 (the object branch: members, index signatures, the
+  carriers by TypeScript's assignability over the object type's
+  instance, as `interfaces`' families do for an interface).
+
+## I-674 — A property name holding a lone surrogate is lowered as U+FFFD
+
+- Program (INT-009, upstream's test `stdlib::cost::tests::
+  a_bad_report_is_a_catchable_type_error`): `const o: { [k: string]:
+  number } = { "\ud800": 1 }; Object.keys(o)[0].charCodeAt(0)`.
+- JavaScript: `55296`. Ours: `65533`: a string literal's value is
+  written in upstream's literal encoding (`literal_text`), but a property
+  name is the checker's name read by `text_of`, which decodes the port
+  form lossily. Through the engine's own front end: `55296`.
+- Owner: INT-142 (every name the lowering writes of a property, key or
+  member read through `literal_text`'s encoding, with a run test per
+  route).
+
+## I-675 — A wrapper interface's test requires a member every object has
+
+- Program (INT-009, a variant of upstream's fixture
+  `wrapper_interface_methods.ts`): a class `CustomBool` with `valueOf` and
+  `toString` but no `toJson`, written through a `Holder.val: Boolean |
+  { flag: boolean }` that `BoolHolder` narrows to `Boolean`.
+- TypeScript accepts the write: the prelude's `Object` declares `toJson`,
+  which every object type has. JavaScript: runs.
+- Ours: the field's guard throws: `Boolean`'s test lists `toJson` among
+  the members a structural value must hold. (Upstream's own checker
+  rejects the write, its relation not counting `Object`'s members.)
+- Owner: INT-142 (a member of the prelude's `Object` is no required
+  member of an interface's structural test, as `has_member` already
+  reads it for carriers).
+
+## I-676 — A generic function type's own type parameters are renamed in a declaration
+
+- Program (INT-009, upstream's tests `docs_view::tests::selected_docs_
+  preserve_generic_function_types_in_predicates` and `packages::tests::
+  editor_predicates_preserve_enum_members_and_callable_binders`):
+  `export function isIdentity(value: unknown): value is <T>(item: T) =>
+  T`.
+- Upstream renders `value is <T>(arg0: T) => T`; ours, `<T_1>(arg0: T_1)
+  => T_1`: the lowering names a generic function type's type parameters
+  afresh (`own_type_parameter_name`, INT-049), so that no name binds one
+  in scope; in a declaration, which a model reads, the source's name is
+  the clearer.
+- Owner: INT-142 (keep the source's name where no type parameter of
+  that name is bound around the type).
+
+## I-677 — A checked host call that upstream's gate refuses fails in codegen
+
+- Programs (INT-009, upstream's tests `stdlib::optional_tests::
+  an_unknown_type_argument_is_refused_in_agents_words` and
+  `finalizers::a_finalizer_value_type_the_runtime_cannot_check_does_not_
+  compile`): `agents.run<unknown>(…)`; a `finalizer(key: string, value:
+  Map<string, number>)`.
+- Upstream's front end refuses them (`checked_call_gate`: a written
+  `<unknown>` "would not verify anything"; the finalizer's "value type
+  … cannot be verified at runtime"). TypeScript accepts both.
+- Ours: the first lowers, and the engine's codegen fails with an
+  internal failure ("a type the schema gate admitted has a descriptor
+  schema"); the second compiles (the back end tests a `Map` by its
+  carriers).
+- Owner: PRF-009, row `host-generics` (O-98: a host function that
+  deserializes needs a checkable type argument; `agents.run<unknown>`,
+  `agents.run("r", "go")` with none, `llm.call<unknown>` and
+  `llm.call("m", "p")`), as an error of the layer after the check. Until
+  then such a program publishes nothing. The finalizer's value type is
+  not a host generic: TypeScript accepts it, ours compiles and runs it,
+  and upstream's refusal is its `finalizers` rule (row `finalizers`, not
+  in this compiler, D-125).
+
+## I-678 — Two runtime tests of a class's fields read the wrong type
+
+- Programs (INT-009, upstream's fixtures `classes/field_narrowing_guard_
+  ancestor_view.ts` and `wrapper_interface_methods.ts`): a field
+  redeclared at a narrower type down a chain (`Root.value: unknown`,
+  `Middle.value: Animal | null`, `Child.value: Dog | null`), and a
+  `Boolean` field holding a class instance with `Boolean`'s members.
+- JavaScript: `child.read() instanceof Animal` is `true`; the instance's
+  `toString()` runs.
+- Was: each guard threw `TypeError: field … holds a value its declaration
+  does not admit`: an ancestor's guard read its field's type from the
+  most-derived instance (`Dog | null`), and `Boolean`'s test admitted no
+  structural value (upstream's `is_wrapper_interface` sets
+  `shape_allowed`).
+- Fixed in INT-009 (`runtime_tests.rs`: a field a subclass redeclares
+  is read from its declaration; `interfaces.rs`: a prelude wrapper's test
+  allows a shape). Tests: `lowering_field_checks.rs`
+  (`an_ancestor_s_guard_tests_the_type_it_declares_the_field_at`),
+  `lowering_runtime_tests.rs` (`a_prelude_wrapper_s_test_admits_a_shape`),
+  parity scripts `964_an_ancestors_field_guard_at_its_own_type.ts`,
+  `965_a_wrapper_interface_holds_a_class_instance.ts` and
+  `966_a_generic_ancestors_field_guard_at_its_bindings.ts`.
+
+## I-679 — An interface whose members a function has admits no function
+
+- Program (INT-009's behavior review, round 1; upstream's fixture
+  `interface_primitive_truthiness.ts`): `interface Sized { length?:
+  number; label?: string }`, `const f: unknown = (n: number): number =>
+  n; const s = f as Sized; `${s.label} ${s.length}``; the same with
+  `interface Len { length: number }`.
+- JavaScript: `undefined 1` and `1`. TypeScript relates a function type
+  to both (a function has `length`; the global `Function` interface's
+  members), and the checked cast passes what TypeScript's assignability
+  admits (O-40).
+- Ours: `TypeError: type mismatch: expected Sized, got function`. The
+  lowering's interface test holds a function carrier only for an
+  interface with a call signature (`interfaces::function_satisfies`,
+  I-131); an interface without one, whose members a function value has,
+  gets none. Upstream's front end passes the fixture. The base gives the
+  same.
+- Owner: INT-142 (beside I-673: the carriers by TypeScript's
+  assignability, here a function's).
+
+## I-680 — A narrowed element read keyed by a narrowed module-level binding is an internal failure
+
+- Program (INT-009's behavior review, round 1; upstream's fixture
+  `narrowing/dropped_index_path_hint.ts`):
+  `class Leaf { z: number | null = 3; } const key: string | null = "k";
+  function main(): number { const leaves: Record<string, Leaf> = { k: new
+  Leaf() }; if (key !== null && leaves[key] !== undefined &&
+  leaves[key].z !== null) { const n: number = leaves[key].z; return n; }
+  return 0; }`.
+- TypeScript: accepted; JavaScript gives `3`.
+- Ours: an internal failure "the typed AST is invalid: a narrowed read's
+  path is not the reference its source reads", so nothing is published.
+  I-668 gives the same message for a program with errors (TS2493); this
+  one has none. The base gives the same.
+- Owner: INT-142 (the narrowed read's path for an element read whose key
+  is a narrowed module-level binding, as the validator reads it).
+
+## I-681 — The pin reports a destructuring hole past its default's length as an implicit `any`
+
+- Program (INT-009's behavior review, round 1; upstream's fixture
+  `parameter_pattern_default_padding.ts`): `function skipped([a, , c = 5]
+  = [1]): number { return a + c; }`.
+- TypeScript at the pin (and ours, its port): TS7031 "Binding element
+  '(Missing)' implicitly has an 'any' type" at the hole. TypeScript 5
+  reports nothing there: its `padTupleType` skips an omitted element. The
+  pin's `padTupleType` (`checker/checker.go:17278`, `:17283`) tests
+  `ast.IsOmittedExpression`, but the pin parses a hole in a binding
+  pattern as a BindingElement with no name, so the hole is reported.
+- A defect of TypeScript at the pin. The pin is the target (D-173), so
+  the diagnostic stays; row `binding-hole-implicit-any`
+  (`docs/divergences.md` §4). Never reported to microsoft/TypeScript or
+  typescript-go (the operator, 2026-11-15).
+- Owner: none while the pin has it; a re-pin onto a TypeScript that fixes
+  it brings the fix.
+
+## I-682 — Upstream's `expect-error` fixtures that TypeScript accepts, not yet attributed to a row
+
+- Found by INT-009 (behavior review, rounds 1 and 2): 123 of upstream's
+  fixtures and 1 workspace test expect an error that TypeScript at the
+  pin does not give (class `upstream-rejects`, rows of
+  `docs/integration-proof-failures.tsv`). 49 others and 2 tests are
+  attributed to a `Planned` row of ours whose PRF row builds the error
+  (class `planned:<row>`, `docs/integration-proof.md`).
+- TypeScript is the target (D-173): none of these is a rule here without
+  an operator-approved row. Each is either upstream's dialect, or the
+  rule of a row of ours the attribution has not matched.
+- Owner: PRF-010 (its row lists the runtime suite's by-design rejections
+  for the operator): match each fixture to a row of
+  `docs/divergences.md` or list it for the operator.
+
+## I-683 — Type lines of upstream's TypeScript conformance that no rule attributes
+
+- Found by INT-009: 194 distinct type lines of upstream's TypeScript
+  conformance through our front end (`typescript` rows of class I-683 in
+  `docs/integration-proof-failures.tsv`; 31 of them upstream's front end
+  gives too; 18 of them where the `typescript-narrowed` pass still
+  differs) fall under none of the rules of `docs/integration-proof.md`
+  § "The TypeScript conformance".
+- What they hold, by the samples read:
+  - the runner pairing a text with a same-span node of our tree: a
+    template's conversion (`asOperator3`, `` `${123 + 456 as number}` ``
+    paired with the `string`), a `case` comparison
+    (`templateStringInSwitchAndCase`), a spread's key (`objectSpread`,
+    `a` paired with `"a"`);
+  - the contract's `Type`, which keeps no alias and writes a key set by
+    its keys (`Record<K, V>` printed as its mapped type,
+    `T[keyof S2]` as `T["a" | "b"]`);
+  - differences of the baselines' `tsc` 5.9.3 or options;
+  - possibly a lowering type that differs from the pin's:
+    `function genericSpread<T, U>(t: T, u: U, v: T | U, w: T | { s:
+    string }, obj: { x: number }): void { let x16 = { ...t, ...w }; }`
+    lowers `x16` at `T`, where the pin types it `T | (T & { s: string;
+    })` (`objectSpread(target=es2015).types`). The two are mutually
+    assignable, but the tree's type is not the checker's.
+- Owner: INT-142. Attribute each line against the pin's `.types` and the
+  `typed` stage (INT-028); fix a lowering type that differs from the pin's,
+  or record it.

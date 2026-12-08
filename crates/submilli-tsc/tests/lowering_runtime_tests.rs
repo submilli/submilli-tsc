@@ -2463,3 +2463,189 @@ fn a_package_class_extends_its_parent_at_its_parameter_as_the_checker_reads_it()
         "{diagnostics:#?}"
     );
 }
+
+/// The bounds of the script's `main` in `typed_ast`, by type parameter.
+fn main_bounds(typed_ast: &TypedAst) -> BTreeMap<String, Type> {
+    let main = typed_ast
+        .functions
+        .iter()
+        .find(|function| function.name.name == "main")
+        .expect("a main");
+    main.generics
+        .constraints
+        .iter()
+        .map(|(name, bound)| (name.clone(), bound.clone()))
+        .collect()
+}
+
+#[test]
+fn the_type_arguments_the_entry_passes_a_generic_main_are_tested() {
+    // The entry call passes each type parameter of a script's `main` its
+    // bound, or `unknown` where it has none or the bound names a type
+    // parameter that no function type within it declares (upstream's
+    // `entry_type_arguments`): each has its runtime test, as a generic
+    // call's type argument has (INT-009). The bounds name members nothing
+    // else of the program names.
+    for (source, tested, untested) in [
+        (
+            "function main<T extends { entryOnly: string }>(): number {\n  return 0;\n}\n",
+            &["T"][..],
+            &[][..],
+        ),
+        // A function type's own type parameters, at any depth of function
+        // types, are its own.
+        (
+            "function main<T extends { f: <U>(u: U) => U }>(): number {\n  return 0;\n}\n",
+            &["T"],
+            &[],
+        ),
+        (
+            "function main<T extends { f: <U>(g: <V>(v: V) => U) => U }>(): number {\n  return 0;\n}\n",
+            &["T"],
+            &[],
+        ),
+        // Another type parameter, wherever the bound holds it.
+        (
+            "function main<A, T extends { f: (a: A) => A }>(): number {\n  return 0;\n}\n",
+            &[],
+            &["T"],
+        ),
+        (
+            "function main<A, T extends { f: <U>(g: (v: A) => U) => U }>(): number {\n  return 0;\n}\n",
+            &[],
+            &["T"],
+        ),
+        (
+            "function main<A, B extends A[], C extends [string, A], D extends { held: A } | null, E extends Set<A>, F extends { [key: string]: A }>(): number {\n  return 0;\n}\n",
+            &[],
+            &["B", "C", "D", "E", "F"],
+        ),
+        // A generic interface's or alias's arguments, an object type with
+        // both kinds of index signature, a readonly array: a parameter
+        // they hold is free, a closed type is not.
+        (
+            "interface Held<X> { heldOnly: X }\ntype Boxed<X> = { boxedOnly: X };\nfunction main<A, T extends Held<A>, U extends Boxed<A>, V extends { [key: string]: A; [index: number]: A }, W extends readonly A[]>(): number {\n  return 0;\n}\n",
+            &[],
+            &["T", "U", "V", "W"],
+        ),
+        (
+            "interface Held<X> { heldOnly: X }\ntype Boxed<X> = { boxedOnly: X };\nfunction main<T extends Held<string>, U extends Boxed<number>, V extends { [key: string]: boolean; [index: number]: boolean }, W extends readonly string[]>(): number {\n  return 0;\n}\n",
+            &["T", "U", "V", "W"],
+            &[],
+        ),
+        // A function type's names are its own only within it: a sibling
+        // part names the outer parameter, in either order of the parts.
+        (
+            "function main<U, T extends { a: <U>(u: U) => U; b: (u: U) => U }>(): number {\n  return 0;\n}\n",
+            &[],
+            &["T"],
+        ),
+        (
+            "function main<U, T extends { a: (u: U) => U; b: <U>(u: U) => U }>(): number {\n  return 0;\n}\n",
+            &[],
+            &["T"],
+        ),
+        (
+            "function main<U, T extends { f: (g: <U>(u: U) => U, h: U) => void }>(): number {\n  return 0;\n}\n",
+            &[],
+            &["T"],
+        ),
+    ] {
+        let typed_ast = lowered(source);
+        let bounds = main_bounds(&typed_ast);
+        for name in tested {
+            assert!(
+                typed_ast
+                    .runtime_type_tests
+                    .contains_key(bounds[*name].peel()),
+                "{source}: {name}'s bound is tested"
+            );
+        }
+        for name in untested {
+            assert!(
+                !typed_ast
+                    .runtime_type_tests
+                    .contains_key(bounds[*name].peel()),
+                "{source}: {name}'s bound is no type argument of the entry's"
+            );
+        }
+        if !untested.is_empty() {
+            assert!(
+                typed_ast.runtime_type_tests.contains_key(&Type::Unknown),
+                "{source}: `unknown` is passed in its place"
+            );
+        }
+    }
+    // A type parameter with no bound is passed `unknown`.
+    let typed_ast = lowered("function main<T>(): number {\n  return 0;\n}\n");
+    assert!(typed_ast.runtime_type_tests.contains_key(&Type::Unknown));
+    let typed_ast = lowered("function main(): number {\n  return 0;\n}\n");
+    assert!(!typed_ast.runtime_type_tests.contains_key(&Type::Unknown));
+}
+
+#[test]
+fn only_mains_type_parameters_are_the_entrys() {
+    // Another generic function's bound is passed by its callers alone.
+    let typed_ast = lowered(
+        "function other<T extends { otherOnly: string }>(): number {\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+    );
+    let other = typed_ast
+        .functions
+        .iter()
+        .find(|function| function.name.name == "other")
+        .expect("other");
+    let bound = other.generics.constraints.get("T").expect("a bound");
+    assert!(!typed_ast.runtime_type_tests.contains_key(bound.peel()));
+}
+
+#[test]
+fn a_large_generic_main_bound_is_decided_within_the_type_limits() {
+    // A large bound within the type limits (which cap the nesting at 512
+    // levels): many sibling and nested generic function types, the deepest
+    // naming the outer parameter, is decided as a small one is (INT-009).
+    let depth = 200;
+    let width = 2_000;
+    let mut nested = String::from("A");
+    for level in (0..depth).rev() {
+        nested = format!("<N{level}>(x: N{level}, y: {nested}) => N{level}");
+    }
+    let mut fields: Vec<String> = (0..width)
+        .map(|index| format!("f{index}: <W{index}>(w: W{index}) => W{index}"))
+        .collect();
+    fields.push(format!("deep: {nested}"));
+    let source = format!(
+        "function main<A, T extends {{ {} }}>(): number {{\n  return 0;\n}}\n",
+        fields.join("; ")
+    );
+    let started = std::time::Instant::now();
+    let typed_ast = lowered(&source);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    let bounds = main_bounds(&typed_ast);
+    assert!(
+        !typed_ast
+            .runtime_type_tests
+            .contains_key(bounds["T"].peel())
+    );
+    assert!(typed_ast.runtime_type_tests.contains_key(&Type::Unknown));
+}
+
+#[test]
+fn a_prelude_wrapper_s_test_admits_a_shape() {
+    // A value of a prelude wrapper of a primitive is the primitive or an
+    // object with the wrapper's members, a class instance among them, so
+    // the wrapper's test allows a shape (upstream's `is_wrapper_interface`;
+    // INT-009, parity `965`). An interface whose only carriers are host
+    // values keeps a test that allows none (`lowering_global_scope.rs`,
+    // `FileWriter`).
+    let typed_ast = lowered(
+        "function f(b: Boolean, n: Number, s: String, g: BigInt): void {\n  b;\n  n;\n  s;\n  g;\n}\n",
+    );
+    for name in ["Boolean", "Number", "String", "BigInt"] {
+        let test = interface_test(&typed_ast, &prelude_interface(name, Vec::new()));
+        assert!(test.shape_allowed, "{name}");
+    }
+}

@@ -104,7 +104,7 @@ thread_local! {
 
 /// A part of what the engine gives on a tree, which the comparison holds
 /// each to the other front end's (D-763).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Part {
     /// The engine's rules' diagnostics.
     Rules,
@@ -239,6 +239,9 @@ fn settle(differences: Vec<(Part, String)>) {
 /// chain by its held parts, D-403), the engine's front end its own.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Seen {
+    /// The file of its span: a curated package's module; a script's one
+    /// file is 0.
+    file: u32,
     line: usize,
     severity: String,
     message: String,
@@ -262,6 +265,7 @@ fn seen(diagnostics: &[Diagnostic], texts: &[&str]) -> Vec<Seen> {
     let mut seen: Vec<Seen> = diagnostics
         .iter()
         .map(|diagnostic| Seen {
+            file: diagnostic.span.file.0,
             line: line_of(&diagnostic.span, texts),
             severity: format!("{:?}", diagnostic.severity),
             message: diagnostic.message.clone(),
@@ -556,6 +560,8 @@ struct PackageInput {
     stdlib: Vec<PackageDeclaration>,
     dependencies: Vec<PackageDeclaration>,
     transitive: Vec<PackageDeclaration>,
+    /// The overrides of the package's `config` module.
+    config: BTreeMap<String, String>,
 }
 
 fn package_through(front_end: &(dyn FrontEnd + Sync), input: PackageInput) -> PackageRun {
@@ -574,7 +580,6 @@ fn package_through(front_end: &(dyn FrontEnd + Sync), input: PackageInput) -> Pa
         let stdlib: Vec<&PackageDeclaration> = input.stdlib.iter().collect();
         let dependencies: Vec<&PackageDeclaration> = input.dependencies.iter().collect();
         let transitive: Vec<&PackageDeclaration> = input.transitive.iter().collect();
-        let no_config = BTreeMap::new();
         let request = PackageRequest {
             name: &input.name,
             root_module: &input.root,
@@ -585,7 +590,7 @@ fn package_through(front_end: &(dyn FrontEnd + Sync), input: PackageInput) -> Pa
             stdlib: &stdlib,
             dependencies: &dependencies,
             transitive: &transitive,
-            config: Some(&no_config),
+            config: Some(&input.config),
             surface: PackageSurface::Public,
         };
         let checked = front_end.check_package(&request);
@@ -604,6 +609,308 @@ fn package_through(front_end: &(dyn FrontEnd + Sync), input: PackageInput) -> Pa
             compiled,
         }
     })
+}
+
+/// What the comparison of one of upstream's curated packages finds
+/// (INT-009, D-773): our check's errors, and each difference of what the
+/// engine gives on the two trees, item by item: a diagnostic of its rules
+/// on one tree alone, a required capability of one alone, a callable whose
+/// entry differs (by its kind and name, with the fields that differ), an
+/// edge or route of one alone, or whether the package compiles.
+pub struct Compared {
+    pub our_errors: Vec<String>,
+    pub items: BTreeSet<(Part, String)>,
+}
+
+/// The name of a callable's field `field` where `ours` and `engines` hold
+/// it differently.
+fn field_differs<T: PartialEq>(ours: &T, engines: &T, field: &str, out: &mut Vec<String>) {
+    if ours != engines {
+        out.push(field.to_string());
+    }
+}
+
+/// The items in which `ours` and `engines` differ, each named by `name`
+/// with which side holds it.
+fn one_side_items<T: Ord>(
+    ours: &BTreeSet<T>,
+    engines: &BTreeSet<T>,
+    name: impl Fn(&T) -> String,
+) -> Vec<String> {
+    ours.difference(engines)
+        .map(|item| format!("ours alone: {}", name(item)))
+        .chain(
+            engines
+                .difference(ours)
+                .map(|item| format!("the engine's alone: {}", name(item))),
+        )
+        .collect()
+}
+
+/// The items of a multiset comparison: each element `ours` holds more
+/// times than `engines`, or `engines` more than `ours`, named by `name`
+/// with how many more when it is more than one.
+fn one_side_counted<T: Ord>(
+    ours: Vec<T>,
+    engines: Vec<T>,
+    name: impl Fn(&T) -> String,
+) -> Vec<String> {
+    let mut counts: BTreeMap<T, (usize, usize)> = BTreeMap::new();
+    for item in ours {
+        let count = counts.entry(item).or_default();
+        count.0 = count.0.saturating_add(1);
+    }
+    for item in engines {
+        let count = counts.entry(item).or_default();
+        count.1 = count.1.saturating_add(1);
+    }
+    let more = |side: &str, item: &T, by: usize| {
+        if by > 1 {
+            format!("{side} alone: {} (x{by})", name(item))
+        } else {
+            format!("{side} alone: {}", name(item))
+        }
+    };
+    let mut items = Vec::new();
+    for (item, (on_ours, on_engines)) in &counts {
+        if on_ours > on_engines {
+            items.push(more("ours", item, on_ours.saturating_sub(*on_engines)));
+        } else if on_engines > on_ours {
+            items.push(more(
+                "the engine's",
+                item,
+                on_engines.saturating_sub(*on_ours),
+            ));
+        }
+    }
+    items
+}
+
+/// A diagnostic as an item names it: its module (by `modules`, the
+/// package's in file order) and line, its message, and its severity, help
+/// and notes where it has them, so that two that differ in any of them
+/// read differently.
+fn seen_name(seen: &Seen, modules: &[&str]) -> String {
+    let module = usize::try_from(seen.file)
+        .ok()
+        .and_then(|file| modules.get(file))
+        .copied()
+        .unwrap_or("?");
+    let mut name = format!("{module}:{}: ", seen.line);
+    if seen.severity != "Error" {
+        name.push_str(&format!("{} ", seen.severity));
+    }
+    name.push_str(&seen.message);
+    for help in &seen.help {
+        name.push_str(&format!(" (help: {help})"));
+    }
+    for (line, note) in &seen.notes {
+        name.push_str(&format!(" (note at line {line}: {note})"));
+    }
+    name
+}
+
+/// An effect as an item names it: its capability or reason, whether it
+/// is unresolved, and its known bindings, so that two effects that
+/// differ in any of them read differently.
+fn effect_name(effect: &EffectSeen) -> String {
+    let what = effect
+        .capability
+        .clone()
+        .or_else(|| effect.reason.clone())
+        .unwrap_or_default();
+    let mut name = if effect.unresolved {
+        format!("unresolved {what}")
+    } else {
+        what
+    };
+    if !effect.known_bindings.is_empty() {
+        let bindings: Vec<String> = effect
+            .known_bindings
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
+        name.push_str(&format!(" [{}]", bindings.join(", ")));
+    }
+    name
+}
+
+/// The callables of `seen` by their kind and name.
+fn callables_by_name(seen: &AuthoritySeen) -> BTreeMap<String, Vec<&CallableSeen>> {
+    let mut by_name: BTreeMap<String, Vec<&CallableSeen>> = BTreeMap::new();
+    for callable in &seen.callables {
+        by_name
+            .entry(format!("{} {}", callable.kind, callable.name))
+            .or_default()
+            .push(callable);
+    }
+    by_name
+}
+
+fn authority_items(ours: &AuthoritySeen, engines: &AuthoritySeen) -> Vec<String> {
+    let (of_ours, of_engines) = (callables_by_name(ours), callables_by_name(engines));
+    let mut items = Vec::new();
+    let names: BTreeSet<&String> = of_ours.keys().chain(of_engines.keys()).collect();
+    for name in names {
+        match (of_ours.get(name), of_engines.get(name)) {
+            (Some(a), Some(b)) if a == b => {}
+            (Some(a), Some(b)) if a.len() == 1 && b.len() == 1 => {
+                let (a, b) = (a[0], b[0]);
+                let mut fields = Vec::new();
+                field_differs(&a.exposure, &b.exposure, "exposure", &mut fields);
+                field_differs(&a.checks, &b.checks, "checks", &mut fields);
+                let effects = |label: &str, x: &BTreeSet<EffectSeen>, y: &BTreeSet<EffectSeen>| {
+                    one_side_items(x, y, effect_name)
+                        .into_iter()
+                        .map(move |item| format!("{label} {item}"))
+                        .collect::<Vec<_>>()
+                };
+                fields.extend(effects("direct", &a.direct_effects, &b.direct_effects));
+                fields.extend(effects(
+                    "transitive",
+                    &a.transitive_effects,
+                    &b.transitive_effects,
+                ));
+                items.push(format!("callable {name}: {}", fields.join("; ")));
+            }
+            (Some(_), Some(_)) => items.push(format!("callable {name}: its entries differ")),
+            (Some(_), None) => items.push(format!("callable {name}: ours alone")),
+            (None, Some(_)) => items.push(format!("callable {name}: the engine's alone")),
+            (None, None) => {}
+        }
+    }
+    items.extend(
+        one_side_items(
+            &ours.edges,
+            &engines.edges,
+            |(caller, target, unresolved, reason)| {
+                format!(
+                    "edge {caller} -> {} {}{}",
+                    target.as_deref().unwrap_or("?"),
+                    if *unresolved { "unresolved " } else { "" },
+                    reason.as_deref().unwrap_or("")
+                )
+            },
+        )
+        .into_iter()
+        .map(|item| format!("edge {item}")),
+    );
+    let routes = |seen: &AuthoritySeen| -> BTreeSet<(String, String)> {
+        seen.routes
+            .iter()
+            .flat_map(|(callable, effects)| {
+                effects
+                    .iter()
+                    .map(move |effect| (callable.clone(), effect_name(effect)))
+            })
+            .collect()
+    };
+    items.extend(
+        one_side_items(&routes(ours), &routes(engines), |(callable, effect)| {
+            format!("{callable}: {effect}")
+        })
+        .into_iter()
+        .map(|item| format!("route {item}")),
+    );
+    items
+}
+
+/// One of upstream's curated packages through both front ends, compared
+/// item by item ([`Compared`]); the engine's front end's declaration is
+/// kept for the packages that depend on it, as [`package`] keeps it.
+pub fn compare_curated(
+    name: &str,
+    modules: Vec<(ModulePath, String)>,
+    dependencies: Vec<PackageDeclaration>,
+    config: BTreeMap<String, String>,
+) -> (Compared, Option<PackageDeclaration>) {
+    let input = PackageInput {
+        name: name.to_string(),
+        root: ModulePath::from("lib"),
+        modules,
+        stdlib: core_stdlib(),
+        dependencies,
+        transitive: Vec::new(),
+        config,
+    };
+    let dependencies: Vec<&PackageDeclaration> = input.dependencies.iter().collect();
+    let engines_input = PackageInput {
+        dependencies: engines_side(&dependencies),
+        ..input.clone()
+    };
+    let ours = package_through(&TscFrontEnd, input.clone());
+    let engines = package_through(&up::EngineFrontEnd, engines_input);
+    let texts: Vec<&str> = input
+        .modules
+        .iter()
+        .map(|(_, source)| source.as_str())
+        .collect();
+    let mut items = BTreeSet::new();
+    let (on_ours, on_engines) = (seen(&ours.engines, &texts), seen(&engines.engines, &texts));
+    let module_names: Vec<&str> = input
+        .modules
+        .iter()
+        .map(|(path, _)| path.as_str())
+        .collect();
+    for item in one_side_counted(on_ours, on_engines, |seen| seen_name(seen, &module_names)) {
+        items.insert((Part::Rules, item));
+    }
+    match (&ours.compiled, &engines.compiled) {
+        (Ok(a), Ok(b)) => {
+            for item in one_side_items(
+                &capabilities_seen(&a.required_capabilities),
+                &capabilities_seen(&b.required_capabilities),
+                Clone::clone,
+            ) {
+                items.insert((Part::Capabilities, item));
+            }
+            let adapters = adapters_of(&a.authority_map);
+            for item in authority_items(
+                &authority_seen(&a.authority_map, &adapters),
+                &authority_seen(&b.authority_map, &adapters),
+            ) {
+                items.insert((Part::Authority, item));
+            }
+        }
+        (Err(_), Err(_)) => {}
+        (a, _) => {
+            items.insert((
+                Part::Compiles,
+                format!(
+                    "{} compiles",
+                    if a.is_ok() {
+                        "ours alone"
+                    } else {
+                        "the engine's alone"
+                    }
+                ),
+            ));
+        }
+    }
+    let errors: Vec<Diagnostic> = match &ours.checked {
+        Ok(checked) => checked.diagnostics.clone(),
+        Err(error) => error.clone().into_diagnostics(FileId(0)),
+    };
+    let our_errors = errors
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+        .map(|diagnostic| {
+            let module = input
+                .modules
+                .get(diagnostic.span.file.0 as usize)
+                .map_or("?", |(path, _)| path.as_str());
+            format!(
+                "{module}:{}: {}",
+                line_of(&diagnostic.span, &texts),
+                diagnostic.message
+            )
+        })
+        .collect();
+    if let Ok(checked) = &engines.checked {
+        note_engines(checked.declaration.clone());
+    }
+    let declaration = ours.checked.ok().map(|checked| checked.declaration);
+    (Compared { our_errors, items }, declaration)
 }
 
 /// A package through both front ends, the engine's rules, capability
@@ -720,6 +1027,7 @@ pub fn run_package(
         stdlib: up::runtime::stdlib_package_declarations(),
         dependencies: dependencies.to_vec(),
         transitive: Vec::new(),
+        config: BTreeMap::new(),
     });
     match ran.checked {
         Ok(checked) => {
@@ -756,6 +1064,7 @@ pub fn compile_package_with_transitive(
         stdlib: core_stdlib(),
         dependencies: dependencies.iter().map(|d| (*d).clone()).collect(),
         transitive: transitive.iter().map(|d| (*d).clone()).collect(),
+        config: BTreeMap::new(),
     });
     ran.compiled
         .map_err(|error| error.into_diagnostics(FileId(0)))
@@ -777,6 +1086,7 @@ pub fn fixture_package(modules: &[(String, String)]) -> Vec<Diagnostic> {
         stdlib: up::runtime::stdlib_package_declarations(),
         dependencies: Vec::new(),
         transitive: Vec::new(),
+        config: BTreeMap::new(),
     });
     let mut diagnostics = match ran.checked {
         Ok(checked) => checked.diagnostics,
@@ -803,10 +1113,78 @@ pub fn compile_package_ours(name: &str, modules: &[(&str, &str)]) -> up::Compile
             stdlib: core_stdlib(),
             dependencies: Vec::new(),
             transitive: Vec::new(),
+            config: BTreeMap::new(),
         },
     );
     match ran.compiled {
         Ok(compiled) => compiled,
         Err(error) => panic!("the package {name} does not compile: {error:#?}"),
     }
+}
+
+/// The curated comparison's items (INT-009): a diagnostic one side gives
+/// twice and the other once is a difference, and two diagnostics or
+/// effects that differ only in their help or known bindings read apart.
+#[test]
+fn a_curated_comparison_counts_duplicates_and_names_every_field() {
+    let diagnostic = |help: &[&str]| Seen {
+        file: 0,
+        line: 3,
+        severity: "Error".to_string(),
+        message: "m".to_string(),
+        help: help.iter().map(|help| help.to_string()).collect(),
+        notes: Vec::new(),
+    };
+    let name = |seen: &Seen| seen_name(seen, &["lib", "other"]);
+    assert_eq!(
+        one_side_counted(
+            vec![diagnostic(&[]), diagnostic(&[])],
+            vec![diagnostic(&[])],
+            name
+        ),
+        vec!["ours alone: lib:3: m".to_string()]
+    );
+    assert_eq!(
+        one_side_counted(vec![diagnostic(&[])], Vec::new(), name),
+        vec!["ours alone: lib:3: m".to_string()]
+    );
+    assert_eq!(
+        one_side_counted(
+            Vec::new(),
+            vec![diagnostic(&[]), diagnostic(&[]), diagnostic(&[])],
+            name
+        ),
+        vec!["the engine's alone: lib:3: m (x3)".to_string()]
+    );
+    assert!(one_side_counted(vec![diagnostic(&["h"])], vec![diagnostic(&["h"])], name).is_empty());
+    assert_eq!(
+        one_side_counted(vec![diagnostic(&["h"])], vec![diagnostic(&[])], name),
+        vec![
+            "the engine's alone: lib:3: m".to_string(),
+            "ours alone: lib:3: m (help: h)".to_string()
+        ]
+    );
+    // The same diagnostic at the same line of two modules is two.
+    let in_other = Seen {
+        file: 1,
+        ..diagnostic(&[])
+    };
+    assert_eq!(
+        one_side_counted(vec![diagnostic(&[])], vec![in_other], name),
+        vec![
+            "ours alone: lib:3: m".to_string(),
+            "the engine's alone: other:3: m".to_string()
+        ]
+    );
+    let effect = |bindings: &[(&str, &str)]| EffectSeen {
+        capability: Some("c".to_string()),
+        known_bindings: bindings
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect(),
+        unresolved: false,
+        reason: None,
+    };
+    assert_eq!(effect_name(&effect(&[])), "c");
+    assert_eq!(effect_name(&effect(&[("k", "v")])), "c [k=v]");
 }

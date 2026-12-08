@@ -317,6 +317,29 @@ fn generic_functions_and_their_public_names_are_runtime_generics() {
 }
 
 #[test]
+fn a_packages_main_is_no_entry_whose_type_arguments_are_tested() {
+    // Only a script's `main` is run by the entry call (INT-009); a
+    // package's is a function as any other, so its bound has no test.
+    let checked = lowered(&[(
+        "lib",
+        "/** One. */\nexport const one = 1;\nfunction main<T extends { packageOnly: string }>(): number { return one; }\n",
+    )]);
+    let main = checked
+        .typed_ast
+        .functions
+        .iter()
+        .find(|function| function.name.name.ends_with("main"))
+        .expect("a main");
+    let bound = main.generics.constraints.get("T").expect("a bound");
+    assert!(
+        !checked
+            .typed_ast
+            .runtime_type_tests
+            .contains_key(bound.peel())
+    );
+}
+
+#[test]
 fn a_local_type_an_export_names_is_a_runtime_type() {
     // TypeScript lets an exported signature name a type declared in a
     // block; a consumer finds its type by its lifted name (D-716).

@@ -340,8 +340,11 @@ impl<'l> Lowerer<'l, '_> {
             members,
             methods: methods.keys().cloned().collect(),
             call,
+            // A prelude wrapper of a primitive holds the primitive or a
+            // structural object (upstream's `is_wrapper_interface`).
             shape_allowed: *dispatch == Dispatch::VTable
-                || non_shape_carriers.contains(&InterfaceCarrier::ObjectShape),
+                || non_shape_carriers.contains(&InterfaceCarrier::ObjectShape)
+                || is_wrapper_interface(mangled),
             non_shape_carriers,
             nullable,
             undefined,
@@ -1754,4 +1757,12 @@ fn direct_interface_carriers(
     };
     carriers.extend(by_package);
     carriers
+}
+
+/// Whether `mangled` names a prelude wrapper of a primitive (`Number`,
+/// `Boolean`, `String`, `BigInt`; upstream's `wrapper_interface_name`).
+fn is_wrapper_interface(mangled: &MangledName) -> bool {
+    ["Number", "Boolean", "String", "BigInt"]
+        .into_iter()
+        .any(|name| *mangled == mangle::prelude(name))
 }

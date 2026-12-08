@@ -18,6 +18,14 @@
 //! another form (a `const` of a function type, a generic function, another
 //! signature) gets no record, as upstream's, and upstream's back end runs
 //! its `finalizers` rule on the tree (row `finalizers`, D-125).
+//!
+//! A script's generic `main` is an entry too: the runtime's entry call
+//! passes it a type argument for each type parameter, its bound, or
+//! `unknown` where it has none or the bound names a type parameter
+//! (upstream's `entry_type_arguments`, `codegen/runtime_descriptors.rs`).
+//! Each is tested as a generic call's type argument is, so its runtime
+//! test is recorded, as upstream's `add_typed_function` records it
+//! (`infer/mod.rs`; INT-009).
 
 #![deny(
     clippy::unwrap_used,
@@ -40,8 +48,8 @@
 use std::collections::BTreeMap;
 
 use submilli_front_end::{
-    FinalizerArgumentCheck, FunctionArgumentCheck, FunctionInvokePlan, MangledName, Span, Type,
-    ValueKind, ValueSymbol,
+    FinalizerArgumentCheck, FunctionArgumentCheck, FunctionInvokePlan, GenericParameters,
+    MangledName, Span, Type, ValueKind, ValueSymbol,
 };
 
 use super::casts::untested_texts;
@@ -59,7 +67,41 @@ const RUN: &str = "run";
 /// contract crate does not export).
 const FUNCTIONS_PACKAGE_PREFIX: &str = "@functions/";
 
+/// The name of the function the runtime's entry call runs.
+pub(super) const MAIN: &str = "main";
+
 impl Lowerer<'_, '_> {
+    /// Records the runtime tests of the type arguments the entry call
+    /// passes a script's generic `main` (see the module documentation):
+    /// the tree's first function of the name, as the back end finds it. A
+    /// package's `main` is no entry.
+    pub(super) fn record_entry_type_arguments(&mut self) -> Step<()> {
+        if self.modules.root_module().is_some() {
+            return Ok(());
+        }
+        let Some(main) = self
+            .typed_ast
+            .functions
+            .iter()
+            .find(|function| function.name.name == MAIN)
+        else {
+            return Ok(());
+        };
+        let span = main.name.span;
+        let arguments: Vec<Type> = main
+            .generics
+            .iter()
+            .map(|name| match main.generics.constraints.get(name) {
+                Some(bound) if !names_free_type_parameter(bound) => bound.clone(),
+                _ => Type::Unknown,
+            })
+            .collect();
+        for argument in &arguments {
+            self.record_runtime_type_test(argument, span)?;
+        }
+        Ok(())
+    }
+
     /// Records the runtime's entries among `exported`, the names the
     /// package's root module exports, from `values`, the tree's functions
     /// and globals as the declaration holds them (see the module
@@ -190,4 +232,76 @@ fn finalizer_value_type(kind: &ValueKind) -> Option<&Type> {
         .all(|param| !param.optional && !param.rest && param.default.is_none());
     (generics.is_empty() && key.ty == Type::String && plain && *ret == Type::Void)
         .then_some(&value.ty)
+}
+
+/// Whether `ty` names a type parameter that no function type within it
+/// declares (upstream's `runtime_descriptors::parameters` is not empty):
+/// through aliases, refinements and `readonly`, into arrays, tuples,
+/// unions, the arguments of references, objects' fields and index
+/// signatures, and functions' parameters and results. Iterative and
+/// linear: a type is as deep as the type limits allow, and the names the
+/// function types around a part declare are counted as the walk enters
+/// and leaves them.
+fn names_free_type_parameter(ty: &Type) -> bool {
+    enum Walk<'t> {
+        Visit(&'t Type),
+        Leave(&'t GenericParameters),
+    }
+    // How many of the function types around the visited part declare
+    // each name.
+    let mut declared: rustc_hash::FxHashMap<&str, usize> = rustc_hash::FxHashMap::default();
+    let mut pending: Vec<Walk<'_>> = vec![Walk::Visit(ty)];
+    while let Some(step) = pending.pop() {
+        let ty = match step {
+            Walk::Visit(ty) => ty,
+            Walk::Leave(generics) => {
+                for name in generics.iter() {
+                    if let Some(count) = declared.get_mut(name.as_str()) {
+                        *count = count.saturating_sub(1);
+                    }
+                }
+                continue;
+            }
+        };
+        match ty.peel() {
+            Type::TypeVar(name) | Type::GenericParam { name, .. } => {
+                if declared.get(name.as_str()).is_none_or(|count| *count == 0) {
+                    return true;
+                }
+            }
+            Type::Array(element) => pending.push(Walk::Visit(element)),
+            Type::Tuple(tuple) => pending.extend(tuple.all_types().map(Walk::Visit)),
+            Type::Union(members) => pending.extend(members.iter().map(Walk::Visit)),
+            Type::ClassRef { args, .. }
+            | Type::InterfaceRef { args, .. }
+            | Type::AliasRef { args, .. } => pending.extend(args.iter().map(Walk::Visit)),
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
+                pending.extend(
+                    submilli_front_end::stored_index_signatures(index, more_indexes)
+                        .map(|index| Walk::Visit(index.value.as_ref())),
+                );
+                pending.extend(fields.values().map(|field| Walk::Visit(&field.ty)));
+            }
+            Type::Function {
+                generics,
+                params,
+                ret,
+                ..
+            } => {
+                for name in generics.iter() {
+                    let count = declared.entry(name.as_str()).or_default();
+                    *count = count.saturating_add(1);
+                }
+                pending.push(Walk::Leave(generics));
+                pending.extend(params.iter().map(Walk::Visit));
+                pending.push(Walk::Visit(ret));
+            }
+            _ => {}
+        }
+    }
+    false
 }

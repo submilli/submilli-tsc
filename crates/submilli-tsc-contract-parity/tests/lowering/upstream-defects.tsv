@@ -66,6 +66,9 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 498_function_length_of_optional_parameters.ts	SUB-1829	result	1	1\n2\n3\n
 500_built_in_function_length.ts	SUB-1829	result	1	1\n2\n5\n
 509_for_in_key_order.ts	SUB-2168	result	1	1\n2\n
+# 553: its first failure is the lowering's (I-673, owner INT-142), which the
+# entry keeps under SUB-2433 until INT-142 builds the object branch and
+# re-reads the script's remaining failure (D-774).
 553_casts_of_values_at_object_types.ts	SUB-2433	throws	TypeError: type mismatch: expected { length: number }, got string	(nothing)
 628_class_method_read_unbound.ts	SUB-2495	result	11	(nothing)
 660_super_to_string_own.ts	SUB-2504	result	own|own|own	(nothing)
@@ -93,3 +96,5 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 packages/modules/generic_bound_given_an_array	SUB-2433	throws	TypeError: type mismatch: expected T & { length: number }, got array	(nothing)
 packages/modules/synthesized_alias_export	SUB-2640	codegen	uses private type `Partial`
 packages/modules/static_setter_writes_its_field	SUB-2676	load	type mismatch: expected (ref null $type), found f64
+961_match_array_held_at_an_interface.ts	SUB-2466	codegen	regex array declares groups
+962_cast_of_a_match_to_an_interface.ts	SUB-2466	codegen	regex array declares groups
