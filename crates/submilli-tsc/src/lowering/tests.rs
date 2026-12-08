@@ -18621,3 +18621,179 @@ fn an_assignments_held_value_that_holds_a_read_is_read_at_its_written_type() {
         "a temporary is read at another type than its own"
     );
 }
+
+#[test]
+fn a_chains_missing_value_is_valid_and_each_defect_found() {
+    // INT-140 (D-775): `xs[i]?.x` of a `number` chain whose `?.` tests a
+    // read that may find no value gives `Sequence { const #missing_n:
+    // number | undefined = undefined } #missing_n` where it finds none, a
+    // held local (`widened_bindings`, `maybe_missing_locals`) read at
+    // `number`; at a check the pass widens the read and the chain.
+    let source =
+        "interface P { x: number }\nfunction f(xs: P[], i: number): number { return xs[i]?.x; }";
+    let checked = "interface P { x: number }\nfunction f(xs: P[], i: number): boolean { return xs[i]?.x === undefined; }";
+    assert_eq!(defect_after(checked, |_| {}), "valid");
+    let missing_const = |t: &TypedAst| {
+        statement_ids(t, |kind| {
+            matches!(kind, TypedStmtKind::Const { name, .. }
+                if of_role(&name.name, super::chains::MISSING_TEMPORARY))
+        })[0]
+    };
+    let missing_read = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(&e.kind, TypedExprKind::LocalRef { ident, .. }
+                if of_role(&ident.name, super::chains::MISSING_TEMPORARY))
+        })[0]
+    };
+    let absent = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(&e.kind, TypedExprKind::Sequence { stmts, .. }
+                if stmts.len() == 1 && matches!(&t.try_stmt(stmts[0]).unwrap().kind,
+                    TypedStmtKind::Const { name, .. }
+                        if of_role(&name.name, super::chains::MISSING_TEMPORARY)))
+        })[0]
+    };
+    let not_tested = "an optional chain's held value is not tested";
+    let cases: Vec<(&str, Box<dyn FnOnce(&mut TypedAst)>)> = vec![
+        ("valid", Box::new(|_| {})),
+        // A temporary of another role.
+        (
+            "role",
+            Box::new(move |t| {
+                let id = missing_const(t);
+                let read = missing_read(t);
+                if let TypedStmtKind::Const { name, .. } = &mut t.try_stmt_mut(id).unwrap().kind {
+                    name.name = "#absent_99".to_string();
+                }
+                if let TypedExprKind::LocalRef { ident, .. } =
+                    &mut t.try_expr_mut(read).unwrap().kind
+                {
+                    ident.name = "#absent_99".to_string();
+                }
+            }),
+        ),
+        (
+            "not stored widened",
+            Box::new(|t| t.widened_bindings.clear()),
+        ),
+        (
+            "holding no read",
+            Box::new(|t| t.maybe_missing_locals.clear()),
+        ),
+        // Declared without `undefined`.
+        (
+            "declared",
+            Box::new(move |t| {
+                let id = missing_const(t);
+                if let TypedStmtKind::Const { ty, .. } = &mut t.try_stmt_mut(id).unwrap().kind {
+                    *ty = Type::Number;
+                }
+            }),
+        ),
+        // The missing value of another type than the chain's.
+        (
+            "its type",
+            Box::new(move |t| {
+                let id = absent(t);
+                t.try_expr_mut(id).unwrap().ty = Type::String;
+            }),
+        ),
+        // Read at its storage while the chain is not widened.
+        (
+            "its read's type",
+            Box::new(move |t| {
+                let id = missing_read(t);
+                t.try_expr_mut(id).unwrap().ty = Type::union(vec![Type::Number, Type::Undefined]);
+            }),
+        ),
+        // Holding a value.
+        (
+            "its value",
+            Box::new(move |t| {
+                let id = missing_const(t);
+                let one = expr(t, TypedExprKind::Number(1.0), Type::Number);
+                if let TypedStmtKind::Const { value, .. } = &mut t.try_stmt_mut(id).unwrap().kind {
+                    *value = one;
+                }
+            }),
+        ),
+        // Its result reads no temporary of its own.
+        (
+            "its result",
+            Box::new(move |t| {
+                let id = absent(t);
+                let one = expr(t, TypedExprKind::Number(1.0), Type::Number);
+                if let TypedExprKind::Sequence { result, .. } =
+                    &mut t.try_expr_mut(id).unwrap().kind
+                {
+                    *result = one;
+                }
+            }),
+        ),
+        // No declaration.
+        (
+            "its declaration",
+            Box::new(move |t| {
+                let id = absent(t);
+                if let TypedExprKind::Sequence { stmts, .. } = &mut t.try_expr_mut(id).unwrap().kind
+                {
+                    stmts.clear();
+                }
+            }),
+        ),
+        // A second statement beside its declaration.
+        (
+            "a second statement",
+            Box::new(move |t| {
+                let id = absent(t);
+                let declaration = missing_const(t);
+                let kind = t.try_stmt(declaration).unwrap().kind.clone();
+                let extra = stmt(t, kind);
+                if let TypedExprKind::Sequence { stmts, .. } = &mut t.try_expr_mut(id).unwrap().kind
+                {
+                    stmts.push(extra);
+                }
+            }),
+        ),
+        // Declared by a `let`.
+        (
+            "a let",
+            Box::new(move |t| {
+                let id = missing_const(t);
+                let statement = t.try_stmt_mut(id).unwrap();
+                if let TypedStmtKind::Const {
+                    name,
+                    ty,
+                    value,
+                    doc,
+                } = statement.kind.clone()
+                {
+                    statement.kind = TypedStmtKind::Let {
+                        name,
+                        ty,
+                        value,
+                        boxed: false,
+                        doc,
+                    };
+                }
+            }),
+        ),
+        // Its result reads another local.
+        (
+            "another local",
+            Box::new(move |t| {
+                let read = missing_read(t);
+                if let TypedExprKind::LocalRef { ident, .. } =
+                    &mut t.try_expr_mut(read).unwrap().kind
+                {
+                    ident.name = "#chain_0".to_string();
+                }
+            }),
+        ),
+    ];
+    // Each mutation breaks one condition of `is_missing_absent`.
+    for (name, mutate) in cases {
+        let expected = if name == "valid" { "valid" } else { not_tested };
+        assert_eq!(defect_after(source, mutate), expected, "{name}");
+    }
+}

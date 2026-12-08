@@ -263,9 +263,7 @@ impl Lowerer<'_, '_> {
         // say.
         let may_miss = (may_take_right == TypeFacts::EQ_UNDEFINED_OR_NULL
             || may_take_right == TypeFacts::FALSY)
-            && (self.may_find_no_value(left)
-                || self.union_read_may_miss(left)
-                || self.may_hold_missing_read(left));
+            && self.may_hold_missing_read(left);
         (!may_miss).then_some(left)
     }
 

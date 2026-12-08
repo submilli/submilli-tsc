@@ -205,12 +205,17 @@ const NAMED: &[(&str, &[&str])] = &[
     // to `boolean`, `number`, leaves `T & false`'s and `T & number`'s
     // falsy values out of its type (the pin types it `string`, `boolean`);
     // each converts it with `String(…)`, which reads the value: they run
-    // as JavaScript since the back end's fix at `fe70ef28`, SUB-2363.)
+    // as JavaScript since the back end's fix at `fe70ef28`, SUB-2363.
+    // INT-140's script of each check and place: `if (M && M > 0)` of a
+    // chain `M` of a `number`, whose `NaN` the pin's falsy part leaves
+    // out, in a test, where only its truth is read: it runs as
+    // JavaScript.)
     (
         "and-falsy-operand",
         &[
             "289_and_of_a_narrowed_type_parameter.ts",
             "299_and_of_a_number_narrowed_type_parameter.ts",
+            "967_a_chain_on_a_read_that_may_find_no_value_at_each_check_and_place.ts",
         ],
     ),
 ];

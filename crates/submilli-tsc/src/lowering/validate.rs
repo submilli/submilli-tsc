@@ -6094,6 +6094,10 @@ impl<'t> Validator<'t> {
             TypedExprKind::NonNullAssert { value } => {
                 absent.ty == *ty && self.is_asserted_absent(*value, ty)?
             }
+            // A chain whose `?.` tests a read that may find no value, of a
+            // type with no room for `undefined`: its held missing value
+            // (`chains`' `missing_absent`, INT-140).
+            TypedExprKind::Sequence { .. } => self.is_missing_absent(*then_, ty)?,
             _ => false,
         };
         let tested = self.chain_test(*cond)?;
@@ -6306,6 +6310,45 @@ impl<'t> Validator<'t> {
         Ok(is_role(&name.name, super::chains::ABSENT_TEMPORARY)
             && *declared_ty == held_ty
             && held.ty == held_ty
+            && matches!(undefined.kind, TypedExprKind::Undefined)
+            && matches!(&read.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == name.name))
+    }
+
+    /// Whether `value` is the missing value a chain of type `ty` gives where
+    /// a `?.` that tests a read that may find no value finds none
+    /// (`chains`' `missing_absent`): `Sequence { const #missing_n: T |
+    /// undefined = undefined } #missing_n`, a held local (stored with
+    /// `undefined`, `widened_bindings`, and holding a read,
+    /// `maybe_missing_locals`) read at the chain's type, its written type
+    /// `T` or, where the missing-reads pass widened the chain, its storage
+    /// (a temporary's read, checked as any): a use of it at `T` throws the
+    /// read's `MissingValueError`, the widened one takes `undefined`.
+    fn is_missing_absent(&self, value: ExprId, ty: &Type) -> Result<bool, CompilerFailure> {
+        let held = self.typed_ast.try_expr(value).map_err(arena)?;
+        let TypedExprKind::Sequence { stmts, result } = &held.kind else {
+            return Ok(false);
+        };
+        let [declared] = stmts.as_slice() else {
+            return Ok(false);
+        };
+        let TypedStmtKind::Const {
+            name,
+            ty: declared_ty,
+            value: undefined,
+            ..
+        } = &self.typed_ast.try_stmt(*declared).map_err(arena)?.kind
+        else {
+            return Ok(false);
+        };
+        let written = self.typed_ast.written_binding_type(name.span, declared_ty);
+        let undefined = self.typed_ast.try_expr(*undefined).map_err(arena)?;
+        let read = self.typed_ast.try_expr(*result).map_err(arena)?;
+        Ok(is_role(&name.name, super::chains::MISSING_TEMPORARY)
+            && self.typed_ast.widened_bindings.contains(&name.span)
+            && self.typed_ast.maybe_missing_locals.contains_key(&name.span)
+            && *declared_ty == Type::union(vec![written, Type::Undefined])
+            && held.ty == *ty
+            && read.ty == *ty
             && matches!(undefined.kind, TypedExprKind::Undefined)
             && matches!(&read.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == name.name))
     }
@@ -8076,6 +8119,7 @@ fn is_temporary(name: &str) -> bool {
         super::narrowing::NARROWED_TEMPORARY,
         super::chains::CHAIN_TEMPORARY,
         super::chains::ABSENT_TEMPORARY,
+        super::chains::MISSING_TEMPORARY,
         super::chains::CALLED_TEMPORARY,
         super::static_copies::REDECLARED_TEMPORARY,
         super::narrowed_this::OWN_TEMPORARY,

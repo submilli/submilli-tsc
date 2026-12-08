@@ -5545,6 +5545,19 @@ INT-030.
 - Moved to INT-140 (D-766, the split of INT-010): the chain's held form
   is chosen where the lowering builds the chain, before INT-010's
   post-pass runs.
+- Done by INT-140 (D-775): a `?.` of a value TypeScript types as never
+  nullish tests it where the value is a read that may find no value
+  (row `missing-value`'s criterion) and the chain's type has room for
+  `undefined` (no member a type parameter, not `never`): the held value
+  is typed `T | undefined`, and where the chain's type has no
+  `undefined`, its missing value is a local the post-pass holds, read at
+  the chain's type, so a check or a place whose type names `undefined`
+  sees `undefined` and every other read throws the read's
+  `MissingValueError` ("`xs[3]` on line 3 found no value"). Parity
+  `967_*.ts` to `970_*.ts`. A chain whose type has a type parameter
+  member stays the plain access (I-684, owner INT-143 once the operator
+  approves CD-047); a read TypeScript narrows to `never` stays I-669's
+  (INT-141).
 
 ## I-312 — A member read through a generic intersection `T & {}` fails internally
 
@@ -5617,6 +5630,9 @@ INT-030.
   and the interface's and the class's forms run (`true`, `false`); parity
   `955_*.ts`. The chain forms (`o[k]?.toString()`, `i[k]?.()`,
   `p[k]?.()`) are INT-140's (D-766).
+- Done by INT-140 (D-775) for the chain forms: `o[k]?.toString()`,
+  `i[k]?.()` and `p[k]?.()` give `undefined` where the key is missing
+  (parity `970_*.ts`).
 
 ## I-315 — A method of a value of `Parameters<F>` gives a module that does not load
 
@@ -7095,6 +7111,8 @@ INT-030.
   run with the back end's `MissingValueError`, as a string's element of a
   dispatch does: the retyping of such reads is row `missing-value`'s, owner
   INT-010; the `?.` form is INT-140's (D-766).
+- Done by INT-140 (D-775) for the `?.` form: `u[0]?.toString()` of an
+  empty array gives `undefined` (parity `970_*.ts`).
 
 ## I-468 — Upstream note: `Object`'s `toString` skips a class's getter of the name
 
@@ -7877,6 +7895,8 @@ said:
   string index signature, so no program reaches it; a tuple's element by a
   key TypeScript reads through its index signature is a read that may miss
   (parity `956_*.ts`).
+- Done by INT-140 (D-775) for `i[k]?.m()`: `undefined` of an `i`
+  without `o` (parity `970_*.ts`).
 
 ## I-512 — An element of a union of a class's instance and a tuple by a numeric name is refused
 
@@ -12205,6 +12225,10 @@ said:
 - Owner: INT-141 (with D-768's places TypeScript narrows by flow): a read
   TypeScript narrowed to `never` by a check of the same reference takes
   the missing path of its own check.
+- INT-140 (2026-12-08): the chain form, `v?.x === undefined && (v?.x ??
+  7) === 7` of a `const v = xs[i]` with `i` out of range, throws alike: TypeScript narrows `v` to `never`
+  in the right operand, so that chain's type is `never` and it stays the
+  plain access (a lowering test holds the form). Same owner.
 
 ## I-670 — The engine's authority analysis notes a built-in's construction as an unresolved call on its own tree
 
@@ -12491,3 +12515,119 @@ said:
 - Owner: INT-142. Attribute each line against the pin's `.types` and the
   `typed` stage (INT-028); fix a lowering type that differs from the pin's,
   or record it.
+
+## I-684 — A `?.` of a read that may find no value, of a type parameter's type, throws at a check
+
+- Program (INT-140, 2026-12-08): `function f<T>(vs: { v: T }[], i:
+  number): T | undefined { return vs[i]?.v; }` with `f<number>([], 0)`;
+  likewise `vs[i]?.v === undefined` and `vs[i]?.v ?? d` of a `T extends
+  number`.
+- TypeScript: accepted (`vs[i]` is `{ v: T }`, so the `?.` tests nothing
+  in its eyes). JavaScript: `undefined`, `true`, `d`.
+- Ours: `MissingValueError: index 0 is out of range for \`vs\``: the
+  chain's type has a type parameter member, so INT-140 keeps the plain
+  access (D-775). INT-140's form would hold its missing value in a local
+  typed `T | undefined` with a present flag (`has_present_flag`), which
+  upstream's codegen marks present for an `undefined` initializer not
+  listed in `widened_missing_reads`; a read of it at `T` (`function g<T
+  extends number>(vs: { v: T }[]): T { return vs[3]?.v; }`) then gives
+  `undefined` instead of throwing. Listing the initializer runs every
+  form (the probe of INT-140: checks, places and the throw at `T`), a
+  content divergence of the table: CD-047, `Proposed` (D-776).
+- Owner: INT-143, once the operator approves CD-047. Parity `969`'s
+  check "a type parameter's chain" states the throw until then; INT-143
+  restates it.
+
+## I-685 — A missing read's message names a conditional's first branch
+
+- Program (INT-140's behavior review, round 1; the base has it for a
+  local): `const v = c ? xs[i] : ys[i]; return v + 1;` with `c` false
+  and `ys` empty, and the chain form `(c ? xs[i] : ys[i])?.x + 1`.
+- JavaScript: no throw (`NaN`, `undefined + 1`); row `missing-value`
+  throws `MissingValueError` naming the read that found no value.
+- Ours (base): "`v` is missing: `xs[i]` on line 2 found no value", the
+  first branch's read, though `ys[i]` missed (`origin_of` took the first
+  part with an origin).
+- Done by INT-140: a conditional whose branches may be missing by
+  different reads is named whole ("`c ? xs[i] : ys[i]` on line 2"); one
+  whose one branch may, by that branch's read
+  (`the_messages_of_a_held_read_name_where_it_came_from`, parity `969`).
+
+## I-686 — A read that is a `??`'s right operand under another `??` throws
+
+- Program (INT-140's behavior review, round 1; the base has it):
+  `ys[i] ?? ys[i + 1] ?? 8` of an empty `ys: number[]`, and the chain form
+  `xs[i]?.x ?? xs[i + 1]?.x ?? 8`.
+- JavaScript: `8`.
+- Ours (base): `MissingValueError` at `ys[i + 1]`: the lowering dropped
+  the outer `??`'s right operand (TypeScript types `ys[i] ?? ys[i + 1]`
+  `number`, and `value_sources` did not follow a `??`'s right operand),
+  and the post-pass took no `??` as a carrier of its right operand's
+  missing value; `a ?? (b ?? 8)` and `||` ran.
+- Done by INT-140 (D-777, superseding D-767's `??` clause): a `??`
+  carries its right operand as a conditional its branches (`note_carrier`, `widen_parts`, `origin_of`; `value_sources`
+  follows it), so `8` (`a_nullish_coalescings_right_operand_reaches_the_check_it_reaches`,
+  parity `969`). A `??` whose value is stored into a local holding reads
+  (`n = a ?? xs[5]`) now holds its right operand as `n = xs[5]` does
+  (INT-010's test restated: JavaScript `1`).
+
+## I-687 — A reference after many calls costs the checker a walk through each
+
+- Program (INT-140's rust review, round 1; the base has it): a function
+  with `const v0 = xs[0];` and a chain of 8,000 locals `const v{i} =
+  v{i-1};`, then 8,000 statements `g(v7999 ?? "");`.
+- The pin's checker: each reference's flow walk (`getTypeAtFlowCall` →
+  `getEffectsSignature`) passes each earlier call's flow node, so the
+  check grows about quadratically (2,000 locals 43–74 ms, 8,000 about
+  385 ms, 16,000 about 1.37 s; the base and INT-140 alike). It is the
+  pin's algorithm, not the lowering's.
+- `lowering_missing_reads`' `a_chain_of_locals_is_decided_once_for_all_its_uses`
+  timed that shape and flaked (2 of 5 runs past its bound); INT-140 put
+  its uses in one array literal, which measures the lowering's
+  once-per-local decision without the checker's cost (0.12 s, stable).
+- Owner: HRD-005 (doubling-ratio scaling of the check), which judges the
+  pin's own growth on such shapes.
+
+## I-688 — Conditionals nested in `??` left operands grow about cubically in the check
+
+- Program (INT-140's rust review, round 2; the base has it, with `.` as
+  with `?.`): a `??` nested 200, 400 and 600 levels deep in the shape
+  `((c ? E : xs[i]) ?? xs[i].p)`, each level's `E` the level below.
+- Measured: 0.12, 0.86 and 3.07 s; the same with plain reads, so not
+  the lowering's chain or missing-read work. It looks like the pin's flow
+  walk (compare I-006, I-024). Round 3 of the review profiled it at 500
+  levels: the time is the pin's checker (`check_expression_ex`,
+  `get_type_at_flow_node`, `get_type_at_flow_condition`, `narrow_type`),
+  the lowering's frames only callers; 300 levels 2.44 s with `.x` and
+  2.43 s with `?.x`.
+- Owner: HRD-005 (doubling-ratio scaling of the check and the lowering),
+  which attributes it to the checker or the lowering and bounds it.
+
+## I-689 — A check of an annotated local written only by an assignment throws through `?.` and `??`
+
+- Program (INT-140's rust review, round 3; the `??` form is the base's):
+  `interface P { x: number } function f(xs: P[]): string { let a: P; a =
+  xs[5]; return String(a?.x === undefined); }` with `f([])`; likewise
+  `(a ?? d).x`.
+- JavaScript: `"true"`.
+- Ours: "MissingValueError: `a` is missing: a read assigned to it found
+  no value". The post-pass holds `a` (the assigned read), but the
+  lowering's walk (`declaration_values`) takes a local's assigned values
+  only where its written type names `undefined`, so the `?.` is the plain
+  access and the `??` drops its right operand. `a === undefined` runs.
+- Owner: INT-141 (stores of missing reads into places): the walk's
+  criterion of a local's values made the pass's.
+
+## I-690 — A widening cast of a read that may miss throws before a check
+
+- Program (INT-140's rust review, round 3; the base has it): `interface P
+  { x: number } interface Q extends P { y: number }` with `(xs[3] as P)
+  === undefined` and `(xs[3] as P)?.x === undefined` of an empty `xs:
+  Q[]`.
+- JavaScript: `true`.
+- Ours: "index 3 is out of range for `xs`": the cast's operand is read
+  at its type before the cast, which carries no missing read (only a cast
+  whose target names `undefined` absorbs it, D-767). Identity casts,
+  `satisfies` and `<P>` of the read's own type work.
+- Owner: INT-141: a cast to a supertype carries its operand's missing
+  value to the check, as a conditional does.

@@ -100,6 +100,36 @@ pub(super) struct MissingFacts {
     /// Whether each local, by its declaration, may hold a read that may
     /// find no value (`declaration_holds`).
     holds: FxHashMap<Node, bool>,
+    /// Whether each expression, without its parentheses, is or names a
+    /// value that may be such a read (`may_hold_missing_read`): known for
+    /// the expressions a walk that found none went through, and for those
+    /// on the way to the one it found.
+    values: FxHashMap<Node, bool>,
+}
+
+/// The read a value may be missing by ([`Pass::origin`]).
+#[derive(Clone, Copy)]
+enum Origin {
+    /// None: the value is no read that may miss.
+    None,
+    /// The read at this span.
+    Read(Span),
+    /// Reads that differ by the part that ran.
+    Mixed,
+}
+
+/// What a walk of the values of some expressions found
+/// (`value_sources`).
+struct ValueSources {
+    /// The expression the walk went through to a read that may find no
+    /// value, or to a value known to be or name one, where it found one.
+    found: Option<Node>,
+    /// The declarations of the locals the expressions may be the value
+    /// of, each with the name the walk read it by.
+    declarations: Vec<(Node, Node)>,
+    /// The expressions the walk went through, each with the one it came
+    /// from (none for a root).
+    from: FxHashMap<Node, Option<Node>>,
 }
 
 /// Decides the reads of `typed_ast` that may find no value, and gives the
@@ -134,6 +164,7 @@ fn decide(
         written: Vec::new(),
         retyped: FxHashSet::default(),
         in_test: FxHashMap::default(),
+        chain_reads: FxHashMap::default(),
     };
     for root in &roots {
         pass.root(root)?;
@@ -285,6 +316,9 @@ struct Pass<'t, 'f> {
     /// Whether each node decided in a test took a missing value
     /// (`absorb_in_test`).
     in_test: FxHashMap<ExprId, bool>,
+    /// The read the value each chain's held value (`#chain_n`, by its
+    /// name's span) may be missing by, where it took one.
+    chain_reads: FxHashMap<Span, Span>,
 }
 
 /// The slack past the lowering's height a walk allows (a node of the tree
@@ -742,6 +776,9 @@ impl Pass<'_, '_> {
                 let (lhs, rhs) = (*lhs, *rhs);
                 self.absorb(lhs)?;
                 self.forward(id, rhs)?;
+                // Its value may be its right operand's: a missing read of
+                // it reaches a check where the `??` does (`a ?? b ?? 8`).
+                self.note_carrier(id, &[rhs])?;
             }
             TypedExprKind::Ternary { cond, then_, else_ } => {
                 let (cond, then_, else_) = (*cond, *then_, *else_);
@@ -858,9 +895,9 @@ impl Pass<'_, '_> {
         Ok(())
     }
 
-    /// A conditional, a comma or an `EffectThen` whose value is one of
-    /// `parts`: a missing read where a part may be one and its type has no
-    /// room for `undefined`.
+    /// A conditional, a comma, an `EffectThen` or a `??` whose value is one
+    /// of `parts`: a missing read where a part may be one and its type has
+    /// no room for `undefined`.
     fn note_carrier(&mut self, id: ExprId, parts: &[ExprId]) -> Result<(), CompilerFailure> {
         let ty = &self.ast.try_expr(id).map_err(arena)?.ty;
         if Self::decided_type(ty) && parts.iter().any(|part| self.may_be_missing(*part)) {
@@ -929,36 +966,55 @@ impl Pass<'_, '_> {
         self.missable.contains(&id) || self.uses.contains_key(&id)
     }
 
-    /// The span of the read the value `id` may be missing by.
+    /// The span of the read the value `id` may be missing by; `id`'s own
+    /// where its parts may be missing by different reads (a conditional's
+    /// branches, a chain's missing value and its later step), which names
+    /// the whole value that ran.
     fn origin(&mut self, id: ExprId) -> Result<Option<Span>, CompilerFailure> {
+        Ok(match self.origin_part(id)? {
+            Origin::None => None,
+            Origin::Read(span) => Some(span),
+            Origin::Mixed => Some(self.ast.try_expr(id).map_err(arena)?.span),
+        })
+    }
+
+    fn origin_part(&mut self, id: ExprId) -> Result<Origin, CompilerFailure> {
         self.enter()?;
         let found = self.origin_of(id);
         self.leave();
         found
     }
 
-    fn origin_of(&mut self, id: ExprId) -> Result<Option<Span>, CompilerFailure> {
+    fn origin_of(&mut self, id: ExprId) -> Result<Origin, CompilerFailure> {
         if let Some(index) = self.uses.get(&id) {
-            return Ok(self.bindings.get(*index).and_then(|local| local.holds));
+            return Ok(self
+                .bindings
+                .get(*index)
+                .and_then(|local| local.holds)
+                .map_or(Origin::None, Origin::Read));
         }
         if !self.missable.contains(&id) {
-            return Ok(None);
+            return Ok(Origin::None);
         }
         let expr = self.ast.try_expr(id).map_err(arena)?;
-        let span = expr.span;
         let parts: Vec<ExprId> = match &expr.kind {
             TypedExprKind::Ternary { then_, else_, .. } => vec![*then_, *else_],
+            TypedExprKind::NullishCoalesce { rhs, .. } => vec![*rhs],
             TypedExprKind::Sequence { result, .. } | TypedExprKind::EffectThen { result, .. } => {
                 vec![*result]
             }
-            _ => return Ok(Some(span)),
+            _ => return Ok(Origin::Read(expr.span)),
         };
+        let mut found = Origin::None;
         for part in parts {
-            if let Some(origin) = self.origin(part)? {
-                return Ok(Some(origin));
-            }
+            found = match (found, self.origin_part(part)?) {
+                (found, Origin::None) => found,
+                (Origin::None, part) => part,
+                (Origin::Read(first), Origin::Read(other)) if first == other => found,
+                _ => Origin::Mixed,
+            };
         }
-        Ok(None)
+        Ok(found)
     }
 
     // ----- Decisions -----
@@ -1108,6 +1164,7 @@ impl Pass<'_, '_> {
     fn widen_parts(&mut self, id: ExprId) -> Result<(), CompilerFailure> {
         let parts: Vec<ExprId> = match &self.ast.try_expr(id).map_err(arena)?.kind {
             TypedExprKind::Ternary { then_, else_, .. } => vec![*then_, *else_],
+            TypedExprKind::NullishCoalesce { rhs, .. } => vec![*rhs],
             TypedExprKind::Sequence { result, .. } | TypedExprKind::EffectThen { result, .. } => {
                 vec![*result]
             }
@@ -1405,6 +1462,24 @@ impl Pass<'_, '_> {
             }
             return Ok(());
         }
+        // The missing value of a chain whose `?.` tests a read that may
+        // find no value (`chains`' `missing_absent`, INT-140): a local
+        // holding the read the chain's held value may be missing by,
+        // stored as its type with `undefined` and read at its type, so
+        // each use decides it.
+        // Its declaration is spanned by the value the chain's `?.` tests,
+        // whose `#chain_n` names it too.
+        if is_role(&name, super::chains::MISSING_TEMPORARY) {
+            let tested = self.ast.try_stmt(id).map_err(arena)?.span;
+            let read = self.chain_reads.get(&tested).copied().unwrap_or(tested);
+            let message = self.message_for(&name, span, read);
+            self.ast.widened_bindings.insert(span);
+            if let Some(local) = self.bindings.get_mut(index) {
+                local.widened_storage = true;
+            }
+            self.hold_at(index, read, message);
+            return Ok(());
+        }
         // An assignment's value held as its result, or a dispatched call's
         // argument held for its branches: it holds the read as an
         // unannotated local does, each use deciding it (the store by the
@@ -1427,6 +1502,14 @@ impl Pass<'_, '_> {
             if absorbed && self.can_hold(index) {
                 let message = self.message(&name, span, value)?;
                 self.hold(index, value, message)?;
+            }
+            // (The read a chain's held value may be missing by, which its
+            // missing value names: `missing_absent`.)
+            if absorbed
+                && is_role(&name, super::chains::CHAIN_TEMPORARY)
+                && let Some(read) = self.origin(value)?
+            {
+                self.chain_reads.insert(span, read);
             }
             return Ok(());
         }
@@ -2220,6 +2303,7 @@ impl Lowerer<'_, '_> {
                 | TypedExprKind::Ternary { .. }
                 | TypedExprKind::Sequence { .. }
                 | TypedExprKind::EffectThen { .. }
+                | TypedExprKind::NullishCoalesce { .. }
         );
         if may_carry && !expr.ty.holds_undefined() && self.goes_into_undefined_place(node) {
             self.missing_facts.places.insert(id);
@@ -2517,6 +2601,54 @@ impl Lowerer<'_, '_> {
             .unwrap_or_default()
     }
 
+    /// Whether the element or property read `node` (in parentheses or
+    /// not) may find no value, as row `missing-value` reads it: TypeScript
+    /// resolved it to no one property ([`Self::may_find_no_value`]) and
+    /// its key names no member every value declares
+    /// ([`Self::reads_declared_members`]), or it is a union's read through
+    /// an index signature ([`Self::union_read_may_miss`]).
+    pub(super) fn read_may_miss(&mut self, node: Node) -> bool {
+        (self.may_find_no_value(node) && !self.reads_declared_members(node))
+            || self.union_read_may_miss(node)
+    }
+
+    /// Whether the element read `node` (in parentheses or not) is by a key
+    /// whose values are names (a union of them, or a type parameter's
+    /// bound to one, `keyed`' [`Self::key_names`]) that each member of the
+    /// receiver's type declares as a property (`c[k]` of a `k: K`, `K
+    /// extends "m"`, of a `c: A | B` whose classes both declare `m`): it
+    /// finds a value, though TypeScript resolves it to no one property. As
+    /// many lookups as the key's names times the receiver's members.
+    fn reads_declared_members(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        let node = super::expressions::skip_parentheses(ast, node);
+        if node.kind(ast) != SyntaxKind::ElementAccessExpression {
+            return false;
+        }
+        let key = super::expressions::skip_parentheses(ast, node.argument_expression(ast));
+        let Some(names) = self.key_names(key) else {
+            return false;
+        };
+        if !names.elements.is_empty() {
+            return false;
+        }
+        let Some(receiver) = self
+            .expression_facts(node.expression(ast))
+            .map(|facts| facts.ty)
+        else {
+            return false;
+        };
+        self.union_members(receiver).into_iter().all(|member| {
+            let apparent = self.checker.get_apparent_type_exported(member);
+            names.members.iter().all(|(name, _)| {
+                !self
+                    .checker
+                    .get_type_of_property_of_type_exported(apparent, name)
+                    .is_nil()
+            })
+        })
+    }
+
     /// Whether the member read `node` (in parentheses or not) of a value
     /// of a union reads its name through an index signature in a member
     /// of the union that declares no such property (I-379): the
@@ -2566,59 +2698,140 @@ impl Lowerer<'_, '_> {
     /// casts, commas and assignments. Where it is, a `??` or `||` on it
     /// takes its right operand, whatever its type says. Each local is
     /// decided once (`declaration_holds`).
+    ///
+    /// Each answer is kept for the expressions it decides: where none is
+    /// found, every expression the walk went through (whose values are
+    /// among the root's), and where one is, those on the way to it. A
+    /// walk stops at an expression already decided, so chains nested
+    /// through their bases are walked about once in all.
     pub(super) fn may_hold_missing_read(&mut self, node: Node) -> bool {
-        let (direct, declarations) = self.value_sources(vec![node]);
-        direct
-            || declarations
-                .into_iter()
-                .any(|declaration| self.declaration_holds(declaration))
+        let sources = self.value_sources(vec![node]);
+        let mut found = sources.found;
+        if found.is_none() {
+            for (declaration, name) in &sources.declarations {
+                if self.declaration_holds(*declaration) {
+                    found = Some(*name);
+                    break;
+                }
+            }
+        }
+        match found {
+            Some(mut at) => {
+                // Up the way to the root (within the walk: each step once).
+                loop {
+                    self.missing_facts.values.insert(at, true);
+                    match sources.from.get(&at) {
+                        Some(Some(previous)) => at = *previous,
+                        _ => break,
+                    }
+                }
+                true
+            }
+            None => {
+                self.missing_facts
+                    .values
+                    .extend(sources.from.keys().map(|node| (*node, false)));
+                false
+            }
+        }
     }
 
     /// Whether the values of the expressions `roots` may be a read that
     /// may find no value by themselves (one, or a local a pattern binds),
     /// and the declarations of the other locals they may be the value of.
-    fn value_sources(&mut self, roots: Vec<Node>) -> (bool, Vec<Node>) {
+    /// A value already decided (`MissingFacts::values`) is not walked
+    /// again.
+    fn value_sources(&mut self, roots: Vec<Node>) -> ValueSources {
         let ast = self.ast;
-        let mut pending = roots;
-        let mut seen = FxHashSet::default();
-        let mut declarations = Vec::new();
-        while let Some(node) = pending.pop() {
+        let mut pending: Vec<(Node, Option<Node>)> =
+            roots.into_iter().map(|root| (root, None)).collect();
+        let mut sources = ValueSources {
+            found: None,
+            declarations: Vec::new(),
+            from: FxHashMap::default(),
+        };
+        while let Some((node, previous)) = pending.pop() {
             let node = super::expressions::skip_parentheses(ast, node);
-            if !seen.insert(node) {
+            if sources.from.contains_key(&node) {
                 continue;
+            }
+            sources.from.insert(node, previous);
+            match self.missing_facts.values.get(&node) {
+                Some(true) => {
+                    sources.found = Some(node);
+                    return sources;
+                }
+                Some(false) => continue,
+                None => {}
+            }
+            let from = Some(node);
+            // An optional chain whose `?.` tests a value that may be a read
+            // that may find no value is itself one where it finds none
+            // (`chains`' `tests_missing_read`, INT-140): the values its
+            // `?.`s test, a step of its own read here, any other value as
+            // a value. Down the chain's steps, each once.
+            if crate::ast::is_optional_chain(ast, node) {
+                let mut step = node;
+                loop {
+                    let next = step.expression(ast);
+                    let inside = crate::ast::is_optional_chain(ast, next);
+                    if step.question_dot_token(ast).is_some() {
+                        if !inside {
+                            pending.push((next, from));
+                        } else if matches!(
+                            next.kind(ast),
+                            SyntaxKind::ElementAccessExpression
+                                | SyntaxKind::PropertyAccessExpression
+                        ) && self.read_may_miss(next)
+                        {
+                            sources.found = Some(node);
+                            return sources;
+                        }
+                    }
+                    if !inside {
+                        break;
+                    }
+                    step = next;
+                }
             }
             match node.kind(ast) {
                 SyntaxKind::ConditionalExpression => {
-                    pending.push(node.when_true(ast));
-                    pending.push(node.when_false(ast));
+                    pending.push((node.when_true(ast), from));
+                    pending.push((node.when_false(ast), from));
                     continue;
                 }
                 // A cast's operand, a comma's last, an assignment's value
-                // (a logical one's target too) is the value.
+                // (a logical one's target too), a `??`'s right operand is
+                // the value.
                 SyntaxKind::AsExpression
                 | SyntaxKind::TypeAssertionExpression
                 | SyntaxKind::SatisfiesExpression => {
-                    pending.push(node.expression(ast));
+                    pending.push((node.expression(ast), from));
                     continue;
                 }
                 SyntaxKind::BinaryExpression => {
                     match node.operator_token(ast).kind(ast) {
-                        SyntaxKind::CommaToken | SyntaxKind::EqualsToken => {
-                            pending.push(node.right(ast));
+                        // (A `??`'s value is its right operand's where it
+                        // is not its left's, which `??` takes as absent.)
+                        SyntaxKind::CommaToken
+                        | SyntaxKind::EqualsToken
+                        | SyntaxKind::QuestionQuestionToken => {
+                            pending.push((node.right(ast), from));
                         }
                         SyntaxKind::QuestionQuestionEqualsToken
                         | SyntaxKind::BarBarEqualsToken
                         | SyntaxKind::AmpersandAmpersandEqualsToken => {
-                            pending.push(node.left(ast));
-                            pending.push(node.right(ast));
+                            pending.push((node.left(ast), from));
+                            pending.push((node.right(ast), from));
                         }
                         _ => {}
                     }
                     continue;
                 }
                 SyntaxKind::ElementAccessExpression | SyntaxKind::PropertyAccessExpression => {
-                    if self.may_find_no_value(node) || self.union_read_may_miss(node) {
-                        return (true, declarations);
+                    if self.read_may_miss(node) {
+                        sources.found = Some(node);
+                        return sources;
                     }
                     continue;
                 }
@@ -2636,12 +2849,15 @@ impl Lowerer<'_, '_> {
             }
             let declaration = self.checker.sym(symbol).value_declaration;
             match declaration.kind(ast) {
-                SyntaxKind::BindingElement => return (true, declarations),
-                SyntaxKind::VariableDeclaration => declarations.push(declaration),
+                SyntaxKind::BindingElement => {
+                    sources.found = Some(node);
+                    return sources;
+                }
+                SyntaxKind::VariableDeclaration => sources.declarations.push((declaration, node)),
                 _ => {}
             }
         }
-        (false, declarations)
+        sources
     }
 
     /// The values a local's declaration `declaration` may take: its
@@ -2759,8 +2975,13 @@ impl Lowerer<'_, '_> {
         walk.on_stack.insert(declaration, index);
         walk.stack.push(declaration);
         let (destructured, values) = self.declaration_values(declaration);
-        let (holds, next) = self.value_sources(values);
-        let holds = holds || destructured;
+        let sources = self.value_sources(values);
+        let holds = sources.found.is_some() || destructured;
+        let next = sources
+            .declarations
+            .into_iter()
+            .map(|(declaration, _)| declaration)
+            .collect();
         walk.frames.push(HoldsFrame {
             declaration,
             index,

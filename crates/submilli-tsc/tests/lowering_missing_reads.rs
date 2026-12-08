@@ -313,6 +313,31 @@ fn the_messages_of_a_held_read_name_where_it_came_from() {
             // A reassigned local's message names no one read (upstream's).
             "`v` is missing: a read assigned to it found no value",
         ),
+        (
+            // A conditional whose branches may each miss is named whole;
+            // one whose one branch may, by that branch's read.
+            "function f(xs: number[], ys: number[], c: boolean): number {\n  const v = c ? xs[0] : ys[0];\n  return v;\n}",
+            "`v` is missing: `c ? xs[0] : ys[0]` on line 2 found no value",
+        ),
+        (
+            "function f(xs: number[], c: boolean): number {\n  const v = c ? xs[0] : 1;\n  return v;\n}",
+            "`v` is missing: `xs[0]` on line 2 found no value",
+        ),
+        (
+            "function f(xs: number[], c: boolean): number {\n  const v = c ? xs[0] : xs[0];\n  return v;\n}",
+            "`v` is missing: `c ? xs[0] : xs[0]` on line 2 found no value",
+        ),
+        (
+            // Branches missing by the one read a local holds: that read.
+            "function f(xs: number[], c: boolean): number {\n  const v = xs[0];\n  const w = c ? v : v;\n  return w;\n}",
+            "`w` is missing: `xs[0]` on line 2 found no value",
+        ),
+        (
+            // A chain whose missing value and later step may each miss:
+            // the chain, not the tested value that was found.
+            "function f(ns: number[][]): number {\n  const d = ns[1]?.[2];\n  return d;\n}",
+            "`d` is missing: `ns[1]?.[2]` on line 2 found no value",
+        ),
     ] {
         let typed_ast = lowered(source);
         let found = held(&typed_ast, source);
@@ -681,22 +706,25 @@ fn many_assignments_in_a_file_are_walked_once() {
 }
 
 /// A chain of locals each the value of the one before, used many times at
-/// its end: each local is decided once.
+/// its end: each local is decided once. (The uses are one array literal's
+/// elements: a call per use would be a flow node per use, which the pin's
+/// checker walks back through at each reference, a cost of its own, I-687.)
 #[test]
 fn a_chain_of_locals_is_decided_once_for_all_its_uses() {
     grows_linearly(
         |count| {
             let mut source = String::from(
-                "function g(s: string): void {}\nfunction f(xs: string[]): void {\n  const v0 = xs[0];\n",
+                "function g(s: string[]): void {}\nfunction f(xs: string[]): void {\n  const v0 = xs[0];\n",
             );
             for index in 1..count {
                 writeln!(source, "  const v{index} = v{};", index - 1).unwrap();
             }
             let last = count - 1;
+            source.push_str("  g([\n");
             for _ in 0..count {
-                writeln!(source, "  g(v{last} ?? \"\");").unwrap();
+                writeln!(source, "    v{last} ?? \"\",").unwrap();
             }
-            source.push_str("}\n");
+            source.push_str("  ]);\n}\n");
             source
         },
         |typed_ast, count| assert_eq!(typed_ast.maybe_missing_locals.len(), count),
@@ -946,19 +974,21 @@ fn a_logical_assignment_of_a_local_takes_the_read_as_its_store() {
             "function f(xs: number[]): number { let v = xs[0]; v ||= xs[5]; return v === undefined ? 1 : 2; }",
             vec!["v", "v", "xs[0]", "xs[5]"],
         ),
+        // A `??` that is the stored value, not the assignment's operator:
+        // its right operand is stored as a plain `n = xs[5]` is (INT-140;
+        // JavaScript gives `1` where both are absent).
+        (
+            "function f(xs: number[], a: number | undefined): number { let n: number | undefined = 0; n = a ?? xs[5]; return n === undefined ? 1 : 2; }",
+            vec!["a ?? xs[5]", "n", "xs[5]"],
+        ),
         // Not where the local's type has no room for `undefined` and it
-        // holds nothing, nor for a global, nor where the operator is not
-        // the assignment's own.
+        // holds nothing, nor for a global.
         (
             "function f(xs: number[]): number { let n: number = 0; n ||= xs[5]; return n; }",
             vec![],
         ),
         (
             "let G: number | undefined = 0;\nfunction f(xs: number[]): void { G ||= xs[5]; }",
-            vec![],
-        ),
-        (
-            "function f(xs: number[], a: number | undefined): number { let n: number | undefined = 0; n = a ?? xs[5]; return n === undefined ? 1 : 2; }",
             vec![],
         ),
     ] {
@@ -1200,4 +1230,651 @@ fn a_value_narrowed_to_never_is_neither_held_nor_widened() {
             "{source}"
         );
     }
+}
+
+// ----- A `?.` of a read that may find no value (INT-140, D-775) -----
+
+/// The temporaries of `typed_ast` whose names start with `prefix`, each
+/// with its declared type.
+fn temporaries(typed_ast: &TypedAst, prefix: &str) -> Vec<String> {
+    (0..typed_ast.stmts_len())
+        .filter_map(|index| {
+            match &typed_ast
+                .try_stmt(StmtId(u32::try_from(index).unwrap()))
+                .unwrap()
+                .kind
+            {
+                TypedStmtKind::Const { name, ty, .. } if name.name.starts_with(prefix) => {
+                    Some(ty.to_string())
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Whether the chain whose text is `chain` was widened at a check or a
+/// place, with its written type `number` (a cast to its widened type
+/// dissolved: its node in the cast's place).
+fn chain_widened(source: &str, chain: &str) -> bool {
+    widened(&lowered(source), source)
+        .iter()
+        .any(|(text, written, ty)| {
+            text.starts_with(chain) && written == "number" && ty == "number | undefined"
+        })
+}
+
+const P: &str = "interface P { x: number; z?: number }\n";
+
+#[test]
+fn a_chains_read_that_may_miss_is_held_with_undefined_and_its_missing_value_at_its_type() {
+    // `xs[i]?.x` returned as a `number`: the `?.` tests the element, held
+    // as `P | undefined` (the read widened into it), and gives the missing
+    // value `#missing_n`, held as a read and read at `number`, which throws
+    // the read's `MissingValueError` here.
+    let source = format!("{P}function f(xs: P[], i: number): number {{ return xs[i]?.x; }}");
+    let typed_ast = lowered(&source);
+    assert_eq!(temporaries(&typed_ast, "#chain_"), ["P | undefined"]);
+    assert_eq!(temporaries(&typed_ast, "#missing_"), ["number | undefined"]);
+    assert_eq!(
+        held(&typed_ast, &source),
+        [(
+            "?.".to_string(),
+            "`xs[i]` on line 2 found no value".to_string(),
+            false
+        )]
+    );
+    assert_eq!(typed_ast.widened_bindings.len(), 1);
+    // The element, held; the chain is not widened.
+    assert_eq!(
+        widened(&typed_ast, &source),
+        [(
+            "xs[i]".to_string(),
+            "P".to_string(),
+            "P | undefined".to_string()
+        )]
+    );
+    let chain = kinds(&typed_ast, &source)
+        .into_iter()
+        .filter(|(text, _)| text == "xs[i]?.x")
+        .map(|(_, kind)| kind)
+        .collect::<Vec<_>>();
+    // (The held form, and the rest's field read of the held value.)
+    assert_eq!(chain, ["FieldAccess", "Sequence"]);
+}
+
+#[test]
+fn a_chain_whose_read_may_miss_is_widened_at_each_check_and_place_and_nowhere_else() {
+    let chain = "xs[i]?.x";
+    for (body, expected) in [
+        ("return xs[i]?.x === undefined;", true),
+        ("return undefined !== xs[i]?.x;", true),
+        ("return (xs[i]?.x ?? 0) > 1;", true),
+        ("return (xs[i]?.x || 0) > 1;", true),
+        ("return !xs[i]?.x;", true),
+        ("return typeof xs[i]?.x === \"number\";", true),
+        ("if (xs[i]?.x) { return true; } return false;", true),
+        ("while (xs[i]?.x) { return true; } return false;", true),
+        ("for (; xs[i]?.x; ) { return true; } return false;", true),
+        ("return xs[i]?.x ? true : false;", true),
+        ("return xs[i]?.x && xs[0].x ? true : false;", true),
+        (
+            "switch (xs[i]?.x) { case 1: return true; } return false;",
+            true,
+        ),
+        ("return g(xs[i]?.x);", true),
+        (
+            "const o: { v?: number } = { v: xs[i]?.x }; return o.v === 1;",
+            true,
+        ),
+        (
+            "const v: number | undefined = xs[i]?.x; return v === 1;",
+            true,
+        ),
+        (
+            "let v: number | undefined = 0; v = xs[i]?.x; return v === 1;",
+            true,
+        ),
+        ("return (xs[i]?.x as number | undefined) === 1;", true),
+        // Elsewhere: a `number`, an operand, `&&` outside a test.
+        ("const n: number = xs[i]?.x; return n > 1;", false),
+        ("return xs[i]?.x + 1 > 2;", false),
+        ("return h(xs[i]?.x);", false),
+        ("return (xs[i]?.x && 1) === 1;", false),
+    ] {
+        let source = format!(
+            "{P}function g(n?: number): boolean {{ return n === undefined; }}\n\
+             function h(n: number): boolean {{ return n > 0; }}\n\
+             function f(xs: P[], i: number): boolean {{ {body} }}"
+        );
+        assert_eq!(chain_widened(&source, chain), expected, "{body}");
+    }
+    // A written result naming `undefined`, and one that does not.
+    let result =
+        format!("{P}function f(xs: P[], i: number): number | undefined {{ return xs[i]?.x; }}");
+    assert!(chain_widened(&result, chain));
+    let plain = format!("{P}function f(xs: P[], i: number): number {{ return xs[i]?.x; }}");
+    assert!(!chain_widened(&plain, chain));
+}
+
+#[test]
+fn a_local_holds_a_chain_whose_read_may_miss_unless_a_closure_captures_it() {
+    let held_source = format!(
+        "{P}function f(xs: P[], i: number): boolean {{ const t = xs[i]?.x; return t === undefined; }}"
+    );
+    let typed_ast = lowered(&held_source);
+    let mut locals = held(&typed_ast, &held_source);
+    locals.sort();
+    assert_eq!(
+        locals,
+        [
+            (
+                "?.".to_string(),
+                "`xs[i]` on line 2 found no value".to_string(),
+                false
+            ),
+            (
+                "t".to_string(),
+                "`t` is missing: `xs[i]` on line 2 found no value".to_string(),
+                false
+            ),
+        ]
+    );
+    assert_eq!(declared(&typed_ast, "t"), ["number | undefined"]);
+    // A local a closure captures holds none: the chain is left at its type,
+    // which throws at the store.
+    let captured = format!(
+        "{P}function f(xs: P[], i: number): () => number {{ const t = xs[i]?.x; return () => t; }}"
+    );
+    let typed_ast = lowered(&captured);
+    assert_eq!(held_names(&captured), ["?."]);
+    assert_eq!(declared(&typed_ast, "t"), ["number"]);
+    assert!(!chain_widened(&captured, "xs[i]?.x"));
+    // A held local as the base: the missing value names its read.
+    let base = format!(
+        "{P}function f(xs: P[], i: number): number {{ const v = xs[i];\n const n: number = v?.x; return n; }}"
+    );
+    let mut locals = held(&lowered(&base), &base);
+    locals.sort();
+    assert_eq!(
+        locals,
+        [
+            (
+                "?.".to_string(),
+                "`xs[i]` on line 2 found no value".to_string(),
+                false
+            ),
+            (
+                "v".to_string(),
+                "`v` is missing: `xs[i]` on line 2 found no value".to_string(),
+                false
+            ),
+        ]
+    );
+    // A base that holds no read (a local a closure captures, whose store
+    // throws): the missing value names the base, which the `?.` tests
+    // though it is never missing there.
+    let captured_base = format!(
+        "{P}function f(xs: P[], i: number): number {{ const v = xs[i]; const g = (): P => v;\n const n: number = v?.x; return n + g().x; }}"
+    );
+    assert_eq!(
+        held(&lowered(&captured_base), &captured_base),
+        [(
+            "?.".to_string(),
+            "`v` on line 3 found no value".to_string(),
+            false
+        )]
+    );
+    // A base a pattern binds, which the lowering's walk takes as a read
+    // that may miss and the pass holds none of: named by the base too.
+    let pattern_base = format!(
+        "{P}function f(o: {{ p: P }}): number {{\n  const {{ p }} = o;\n  const n: number = p?.x;\n  return n;\n}}"
+    );
+    assert_eq!(
+        held(&lowered(&pattern_base), &pattern_base),
+        [(
+            "?.".to_string(),
+            "`p` on line 4 found no value".to_string(),
+            false
+        )]
+    );
+}
+
+#[test]
+fn a_chain_whose_read_may_miss_with_an_error_in_it_is_covered_by_the_error() {
+    // TS2339 at the member: the pin's error alone, no internal failure.
+    let source = format!("{P}function f(xs: P[], i: number): number {{ return xs[i]?.nope; }}");
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["Property 'nope' does not exist on type 'P'."],
+        "{source}"
+    );
+}
+
+#[test]
+fn a_chain_tests_a_read_only_where_it_may_miss_and_its_type_can_hold_the_missing_value() {
+    // A `?.` of a value that is no read that may miss tests nothing: the
+    // plain access.
+    for source in [
+        format!("{P}function f(o: {{ p: P }}): number | undefined {{ return o.p?.x; }}"),
+        format!("{P}function f(p: P): number | undefined {{ return p?.x; }}"),
+        // A chain of a type parameter's type: the back end tells a missing
+        // value from a present `undefined` of it only for a read.
+        "function f<T>(vs: { v: T }[]): T | undefined { return vs[3]?.v; }".to_string(),
+        // A chain TypeScript types `never` (it narrows `v` so in `&&`'s
+        // right operand, I-669).
+        format!(
+            "{P}function f(xs: P[], i: number): number {{ const v = xs[i]; if (v?.x === undefined && (v?.x ?? 7) === 7) {{ return 1; }} return 0; }}"
+        ),
+    ] {
+        let typed_ast = lowered(&source);
+        // (The first chain of the last, `v?.x === undefined`, tests `v`.)
+        let expected = usize::from(source.contains("v?.x === undefined"));
+        assert_eq!(
+            temporaries(&typed_ast, "#chain_").len(),
+            expected,
+            "{source}"
+        );
+        assert_eq!(
+            temporaries(&typed_ast, "#missing_").len(),
+            expected,
+            "{source}"
+        );
+    }
+    // A chain whose type holds `undefined` (an optional member, `unknown`,
+    // `void`) gives `undefined` itself: no missing value is held.
+    for source in [
+        format!("{P}function f(xs: P[], i: number): number | undefined {{ return xs[i]?.z; }}"),
+        "function f(xs: { u: unknown }[], i: number): unknown { return xs[i]?.u; }".to_string(),
+        "function f(xs: { log(): void }[], i: number): void { xs[i]?.log(); }".to_string(),
+    ] {
+        let typed_ast = lowered(&source);
+        assert_eq!(temporaries(&typed_ast, "#chain_").len(), 1, "{source}");
+        assert!(temporaries(&typed_ast, "#missing_").is_empty(), "{source}");
+    }
+    // A `delete` gives `true`, an asserted chain's `!` throws `TypeError`.
+    for source in [
+        "function f(ds: { a?: number }[], i: number): boolean { return delete ds[i]?.a; }",
+        "function f(fs: { g(n: number): number }[], i: number): number { return (fs[i]?.g!)(1); }",
+    ] {
+        let typed_ast = lowered(source);
+        assert_eq!(temporaries(&typed_ast, "#chain_").len(), 1, "{source}");
+        assert!(temporaries(&typed_ast, "#missing_").is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn a_check_keeps_its_right_operand_on_a_chain_whose_read_may_miss() {
+    let nullish = |body: &str| {
+        let source = format!(
+            "interface In {{ w: number }}\ninterface Q {{ ys: number[]; inner: In; g(n: number): In }}\n\
+             function f(q: Q, i: number): number {{ {body} }}"
+        );
+        kinds(&lowered(&source), &source)
+            .iter()
+            .any(|(_, kind)| kind == "NullishCoalesce")
+    };
+    // Its base, an inner step, or a local holding one may miss.
+    assert!(nullish("return q.ys[i]?.toFixed(0).length ?? 0;"));
+    assert!(nullish("return q?.ys[i]?.toFixed(0).length ?? 0;"));
+    assert!(nullish(
+        "const v = q.ys[i]; return v?.toFixed(0).length ?? 0;"
+    ));
+    // No `?.` of it tests a read that may miss: TypeScript's facts drop it
+    // (an inner step of a declared member, or a call).
+    assert!(!nullish("return q?.inner?.w ?? 0;"));
+    assert!(!nullish("return q?.g(1)?.w ?? 0;"));
+}
+
+#[test]
+fn many_chains_whose_reads_may_miss_are_decided_in_linear_time() {
+    grows_linearly(
+        |functions| {
+            let mut source = String::from(P);
+            for function in 0..functions {
+                write!(
+                    source,
+                    "function f{function}(xs: P[], i: number): number {{\n  let n = 0;\n"
+                )
+                .unwrap();
+                for index in 0..20 {
+                    writeln!(source, "  const t{index} = xs[i + {index}]?.x;\n  n += t{index} ?? xs[{index}]?.x ?? 0;").unwrap();
+                }
+                source.push_str("  return n;\n}\n");
+            }
+            source
+        },
+        |typed_ast, functions| {
+            // Each `t`, and each chain's missing value.
+            assert_eq!(typed_ast.maybe_missing_locals.len(), functions * 20 * 3);
+        },
+        100,
+    );
+}
+
+#[test]
+fn a_long_chain_of_reads_that_may_miss_is_walked_once() {
+    // The `??`'s question of its chain walks the chain's steps once.
+    grows_linearly(
+        |steps| {
+            let mut chain = String::from("n");
+            for _ in 0..steps {
+                chain.push_str(".n[0]?");
+            }
+            format!(
+                "interface N {{ n: N[]; v: number }}\nfunction f(n: N): number {{ return {chain}.v ?? 0; }}"
+            )
+        },
+        |typed_ast, steps| {
+            assert_eq!(typed_ast.maybe_missing_locals.len(), 1, "{steps}");
+        },
+        100,
+    );
+}
+
+#[test]
+fn a_chain_decides_once_and_each_step_by_its_own_read() {
+    // A later step whose `?.` tests a read that may miss, of a chain whose
+    // type has a type parameter: the chain's answer, taken once, keeps it
+    // the plain access.
+    let source = "function f<T>(vs: { w: { v: T }[] }[]): T { return vs[3]?.w[0]?.v; }";
+    let typed_ast = lowered(source);
+    assert!(temporaries(&typed_ast, "#chain_").is_empty(), "{source}");
+    assert!(temporaries(&typed_ast, "#missing_").is_empty(), "{source}");
+    // A later step that is a union's element an array's index signature
+    // reads: tested, its missing value held, and a `??` on the chain keeps
+    // its right operand though the chain's type is `string`.
+    for (body, coalesces) in [
+        ("return o?.u[0]?.toString();", false),
+        ("return o?.u[0]?.toString() ?? \"-\";", true),
+    ] {
+        let source = format!(
+            "class A {{ 0 = \"a0\"; x = 1; }}\nfunction f(o: {{ u: A | number[] }}): string {{ {body} }}"
+        );
+        let typed_ast = lowered(&source);
+        assert_eq!(temporaries(&typed_ast, "#missing_").len(), 1, "{source}");
+        let messages: Vec<&str> = typed_ast
+            .maybe_missing_locals
+            .values()
+            .map(|local| local.message.as_str())
+            .collect();
+        assert_eq!(messages, ["`o?.u[0]` on line 2 found no value"], "{source}");
+        assert_eq!(
+            kinds(&typed_ast, &source)
+                .iter()
+                .any(|(_, kind)| kind == "NullishCoalesce"),
+            coalesces,
+            "{source}"
+        );
+    }
+    // A key whose names every value of the receiver declares finds a
+    // value, though TypeScript resolves the read to no one property: the
+    // plain access (a call by the key's names). Where an index signature
+    // reads a name of it (a `Record`, a union's member), it may miss.
+    for (source, tests) in [
+        (
+            "class A { m(): number { return 1; } n(): number { return 2; } }\n\
+             class B { m(): number { return 3; } n(): number { return 4; } }\n\
+             function f(u: A | B, k: \"m\" | \"n\"): number { return u[k]?.() ?? -1; }",
+            false,
+        ),
+        (
+            "class A { m(): number { return 1; } }\n\
+             function f<K extends \"m\">(c: A, k: K): number { return c[k]?.() ?? 0; }",
+            false,
+        ),
+        (
+            "function f<K extends \"a\">(r: Record<string, { x: number }>, k: K): number { return r[k]?.x ?? 0; }",
+            true,
+        ),
+        (
+            "function f<K extends \"a\">(u: { a: { x: number } } | Record<string, { x: number }>, k: K): number { return u[k]?.x ?? 0; }",
+            true,
+        ),
+    ] {
+        let typed_ast = lowered(source);
+        assert_eq!(
+            !temporaries(&typed_ast, "#chain_").is_empty(),
+            tests,
+            "{source}"
+        );
+    }
+    // A missing step inside an asserted member's chain gives the `!`'s
+    // `TypeError`: tested, no missing value held.
+    let source = "function f(hs: { h: string }[], i: number): number | undefined { return (hs[i]?.h.at!)?.(0)?.length; }";
+    let typed_ast = lowered(source);
+    assert!(!temporaries(&typed_ast, "#chain_").is_empty(), "{source}");
+    assert!(temporaries(&typed_ast, "#missing_").is_empty(), "{source}");
+}
+
+#[test]
+fn a_nullish_coalescings_right_operand_reaches_the_check_it_reaches() {
+    // `a ?? b ?? 8` is `(a ?? b) ?? 8`: where `b` may miss, the outer `??`
+    // keeps its right operand, and `b` is widened with the inner `??`.
+    for (body, widened) in [
+        (
+            "return ys[i] ?? ys[i + 1] ?? 8;",
+            vec!["ys[i]", "ys[i + 1]", "ys[i] ?? ys[i + 1]"],
+        ),
+        (
+            "return xs[i]?.x ?? xs[i + 1]?.x ?? 8;",
+            vec!["xs[i]?.x", "xs[i + 1]?.x", "xs[i]?.x ?? xs[i + 1]?.x"],
+        ),
+        // At `number`, the right operand is no check: it throws.
+        (
+            "const n: number = ys[i] ?? ys[i + 1]; return n;",
+            vec!["ys[i]"],
+        ),
+    ] {
+        let source = format!(
+            "function f(xs: {{ x: number }}[], ys: number[], i: number): number {{ {body} }}"
+        );
+        let typed_ast = lowered(&source);
+        let mut found: Vec<String> = widened_texts(&source)
+            .into_iter()
+            .filter(|text| widened.iter().any(|w| text.starts_with(w)) && !text.ends_with('8'))
+            .collect();
+        found.sort();
+        found.dedup();
+        let mut expected: Vec<String> = widened.iter().map(|w| (*w).to_string()).collect();
+        expected.sort();
+        assert_eq!(found, expected, "{source}");
+        let coalescings = kinds(&typed_ast, &source)
+            .iter()
+            .filter(|(_, kind)| kind == "NullishCoalesce")
+            .count();
+        assert_eq!(coalescings, body.matches("??").count(), "{source}");
+    }
+}
+
+#[test]
+fn a_nullish_coalescing_into_a_place_whose_type_names_undefined_takes_its_right_operand() {
+    // An optional parameter, a written result, a contextual literal's
+    // member: the `??`'s right operand is `undefined` there, as a
+    // conditional's branch is (D-777).
+    for (body, read) in [
+        ("g(a ?? ys[i]); return undefined;", "ys[i]"),
+        ("return a ?? ys[i];", "ys[i]"),
+        (
+            "const o: { v?: number } = { v: a ?? ys[i] }; return o.v;",
+            "ys[i]",
+        ),
+        ("g(a ?? xs[i]?.x); return undefined;", "xs[i]?.x"),
+    ] {
+        let source = format!(
+            "function g(n?: number): void {{}}\nfunction f(xs: {{ x: number }}[], ys: number[], i: number, a: number | undefined): number | undefined {{ {body} }}"
+        );
+        let texts = widened_texts(&source);
+        assert!(
+            texts.iter().any(|text| text.starts_with(read)),
+            "{source}\n{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.starts_with("a ?? ")),
+            "{source}\n{texts:?}"
+        );
+    }
+    // At `number`, no place: the right operand is not widened.
+    let source = "function g(n: number): void {}\nfunction f(ys: number[], i: number, a: number | undefined): void { g(a ?? ys[i]); }";
+    assert!(widened_texts(source).is_empty(), "{source}");
+}
+
+#[test]
+fn a_chain_of_an_error_type_is_the_plain_access() {
+    // The chain's type is the checker's error type (`Missing` is not
+    // declared): the pin's TS2304 alone, no missing value written for it.
+    let source = "function f(xs: { x: Missing }[], i: number): Missing { return xs[i]?.x; }";
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let codes: Vec<String> = diagnostics.iter().map(|d| d.message.clone()).collect();
+    assert_eq!(
+        codes,
+        ["Cannot find name 'Missing'.", "Cannot find name 'Missing'."],
+        "{source}"
+    );
+    assert!(temporaries(&typed_ast, "#chain_").is_empty(), "{source}");
+    assert!(temporaries(&typed_ast, "#missing_").is_empty(), "{source}");
+}
+
+#[test]
+fn chains_nested_through_their_bases_walk_the_base_once() {
+    // Each level's `?.` asks whether its base, the chain below it, may be
+    // a read that may miss; the answer of a wide base is kept, not walked
+    // again at each level.
+    grows_linearly(
+        |levels| {
+            fn base(leaves: usize) -> String {
+                if leaves <= 1 {
+                    "p".to_string()
+                } else {
+                    let half = leaves / 2;
+                    format!("(c ? {} : {})", base(half), base(leaves - half))
+                }
+            }
+            let mut chain = base(levels * 100);
+            for _ in 0..levels {
+                chain = format!("({chain}?.p)");
+            }
+            format!(
+                "interface P {{ p: P; x: number }}\nfunction f(c: boolean, p: P): number {{ return {chain}.x; }}"
+            )
+        },
+        |typed_ast, levels| {
+            assert!(typed_ast.maybe_missing_locals.is_empty(), "{levels}");
+        },
+        100,
+    );
+}
+
+#[test]
+fn chains_nested_past_the_depth_limit_are_a_limit_failure() {
+    // Each level tests the chain below it, which may miss, and holds its
+    // own missing value; past the lowering's depth the program is a limit
+    // failure, never an internal one.
+    let nested = |levels: usize| {
+        let mut chain = String::from("xs[0]");
+        for _ in 0..levels {
+            chain = format!("({chain}?.p)");
+        }
+        format!(
+            "interface P {{ p: P; x: number }}\nfunction f(xs: P[]): number {{ return {chain}.x; }}"
+        )
+    };
+    assert_eq!(temporaries(&lowered(&nested(300)), "#missing_").len(), 300);
+    match typecheck_checked(&nested(700), FILE).map_err(|error| error.fatal) {
+        Err(Some(CompilerFailure::Limit { .. })) => {}
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_key_that_names_an_element_may_miss_though_a_member_is_declared() {
+    // `k: 0 | "length"` of an array: `length` is declared, but `0` names
+    // an element, which may be missing: the `?.` tests it and the `??`
+    // keeps its right operand.
+    for body in [
+        "return xs[k]?.toString() ?? \"none\";",
+        "return String(xs[k]?.toString() === undefined);",
+    ] {
+        let source = format!(
+            "interface P {{ x: number }}\nfunction f(xs: P[], k: 0 | \"length\"): string {{ {body} }}"
+        );
+        let typed_ast = lowered(&source);
+        assert!(!temporaries(&typed_ast, "#chain_").is_empty(), "{source}");
+        assert_eq!(
+            kinds(&typed_ast, &source)
+                .iter()
+                .any(|(_, kind)| kind == "NullishCoalesce"),
+            body.contains("??"),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_check_on_a_read_of_declared_members_is_decided_alike_in_each_form() {
+    // A read whose key names members every value declares finds a value:
+    // the `??`'s right operand is TypeScript's to drop, whether the read
+    // is the operand itself, cast, a conditional's branch or a local's
+    // value; by a `Record`'s key it may miss, and the `??` keeps it.
+    for (receiver, keeps) in [("A | B", false), ("Record<string, number>", true)] {
+        for body in [
+            "return u[k] ?? -1;",
+            "return (u[k] as number) ?? -1;",
+            "return (c ? u[k] : 1) ?? -1;",
+            "const v = u[k]; return v ?? -1;",
+        ] {
+            let source = format!(
+                "class A {{ m = 1; n = 2; }}\nclass B {{ m = 3; n = 4; }}\n\
+                 function f<K extends \"m\" | \"n\">(u: {receiver}, k: K, c: boolean): number {{ {body} }}"
+            );
+            let typed_ast = lowered(&source);
+            assert_eq!(
+                kinds(&typed_ast, &source)
+                    .iter()
+                    .any(|(_, kind)| kind == "NullishCoalesce"),
+                keeps,
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn chains_nested_through_a_base_that_may_miss_walk_it_once() {
+    // The read that may miss is the base's leaf the walk reaches last:
+    // each level's answer is kept on the way to it, so the levels above
+    // the first do not walk the base again.
+    grows_linearly(
+        |levels| {
+            fn base(leaves: usize, first: bool) -> String {
+                if leaves <= 1 {
+                    if first { "xs[0]" } else { "p" }.to_string()
+                } else {
+                    let half = leaves / 2;
+                    format!(
+                        "(c ? {} : {})",
+                        base(half, first),
+                        base(leaves - half, false)
+                    )
+                }
+            }
+            let mut chain = base(levels * 100, true);
+            for _ in 0..levels {
+                chain = format!("({chain}?.p)");
+            }
+            format!(
+                "interface P {{ p: P; x: number }}\nfunction f(c: boolean, p: P, xs: P[]): number {{ return {chain}.x; }}"
+            )
+        },
+        |typed_ast, levels| {
+            assert_eq!(
+                temporaries(typed_ast, "#missing_").len(),
+                levels,
+                "{levels}"
+            );
+        },
+        100,
+    );
 }

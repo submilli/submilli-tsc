@@ -112,9 +112,9 @@ function main(): number {
   check(throwsMissing(() => { heldOrUsed([0]); }), "a local holding a ||= read used at its type");
   check(heldOrUsed([0, 0, 0, 0, 0, 5]) === 6, "a local holding a present ||= read");
   check(localAnd([]) === 1, "&&= of an annotated local");
-  // `??`'s right operand outside a check is no carrier (D-767), as `||`'s
-  // and `&&`'s.
-  check(throwsMissing(() => { nullishRight([], undefined); }), "?? as an assignment's value");
+  // `??`'s value carries its right operand's missing value, as a
+  // conditional's (D-777; `||`'s and `&&`'s outside a test do not, D-767).
+  check(nullishRight([], undefined) === 1, "?? as an assignment's value");
   check(nullishRight([], 5) === 2, "?? as an assignment's value, left present");
   // A destructuring assignment into a local whose type names `undefined`
   // writes it a read's value: a `??` on it keeps its fallback.

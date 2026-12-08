@@ -361,7 +361,6 @@ fn a_write_by_a_type_parameters_key_of_one_name_is_its_members_write() {
         "xs[k]--;",
         "--xs[k];",
         "xs[k] &&= 1;",
-        "xs[k] ??= 1;",
     ] {
         let source = format!(
             "function f<K extends \"length\">(xs: number[], k: K): number {{\n  {body}\n  return xs.length;\n}}\n"
@@ -383,6 +382,20 @@ fn a_write_by_a_type_parameters_key_of_one_name_is_its_members_write() {
             "{source}"
         );
     }
+    // `??=` of a member every array declares, which is never nullish
+    // (INT-140: the key names a declared member, no read that may miss):
+    // the target's read alone, as TypeScript's facts say it writes nothing.
+    let source = "function f<K extends \"length\">(xs: number[], k: K): number {\n  xs[k] ??= 1;\n  return xs.length;\n}\n";
+    let typed_ast = lowered(source);
+    assert!(
+        !stmts(&typed_ast).iter().any(|stmt| matches!(
+            &stmt.kind,
+            TypedStmtKind::If { .. }
+                | TypedStmtKind::AssignIndex { .. }
+                | TypedStmtKind::AssignField { .. }
+        )),
+        "{source}"
+    );
     // (Round 2.) Only where it writes a member the store writes
     // (`keyed`' `writes_at_constraint`): a read-only one (a `Uint8Array`'s
     // `length`, a getter) keeps the store's route and its refusal.
