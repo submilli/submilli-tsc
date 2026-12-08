@@ -11785,7 +11785,7 @@ said:
   test's index values, not their keys, so a key past the type limits
   passes the preflight and reaches walks that assume the limits.
   Proposed fix: visit `index.key` beside `index.value` in
-  `type_symbol_types` and `narrowing_check_types`. Linear: to file.
+  `type_symbol_types` and `narrowing_check_types`. Linear: SUB-2678 (filed 2026-12-08).
 - Ours: the renderer stops at its depth (`Limit`, "a declaration nests
   deeper than 1024 levels"); since INT-133 two declarations of one name
   are compared only after their keys are measured
@@ -11837,7 +11837,8 @@ said:
   upstream's; CD-041 proposes the form, a consumer reading
   `@t/base#double` itself, imported from the package its name names).
   The fixes below are part of what CD-041's build needs (INT-136).
-- Linear: SUB-2672.
+- Linear: SUB-2672; CD-041's form is SUB-2675 (filed 2026-12-08), which
+  replaces SUB-2672's proposed fix (commented there).
 - Owner: INT-136 (builds CD-041 once approved, with the parity cases
   `reexports_across_packages`, `8 1 2 base 2 3 6`, and
   `reexport_used_across_packages`, `8 4`).
@@ -12066,7 +12067,7 @@ said:
   our tree's form.
 - Proposed fix (upstream): `accessor_for_type` resolves an `AliasRef`
   through the declarations before it tests the receiver, as the
-  analysis's other type walks do. Linear: to file.
+  analysis's other type walks do. Linear: SUB-2679 (filed 2026-12-08).
 - Owner: INT-009 (the integration proof lists what upstream would need to
   adopt). The parity test states the difference under the cause
   `ALIAS_REFERENCE` and fails once a re-pin brings the fix.
@@ -12100,7 +12101,7 @@ said:
   tree is less conservative. Seen in upstream's curated packages
   (google-slides, fathom) by the reviewer's sweep.
 - Proposed fix (upstream): the analysis treats an element read of a
-  structural object as it treats a property read. Linear: to file.
+  structural object as it treats a property read. Linear: SUB-2679 (filed 2026-12-08).
 - Owner: INT-009 (the comparison over upstream's curated packages, D-763).
 
 ## I-665 — The engine's authority analysis gives an interface read no accessor effect outside a chain
@@ -12116,7 +12117,7 @@ said:
   our tree the map is less conservative. The harness's cause
   `HELD_CHAIN` names it.
 - Proposed fix (upstream): `accessor_for_type` gives an interface
-  receiver the effect it gives the chain part. Linear: to file.
+  receiver the effect it gives the chain part. Linear: SUB-2679 (filed 2026-12-08).
 - Owner: INT-009.
 
 ## I-666 — A template of a value is named `String` on our tree, `toString` on the engine's
