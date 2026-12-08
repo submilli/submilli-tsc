@@ -15,21 +15,37 @@ use std::fmt::Write as _;
 
 use common::typecheck_to_typed_ast;
 use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind};
-use submilli_front_end::{BindingKind, ExprId, FileId, StmtId, TypedAst, TypedSwitchValue};
+use submilli_front_end::{
+    BindingKind, ExprId, FileId, Severity, StmtId, TypedAst, TypedSwitchValue,
+};
 
 const FILE: FileId = FileId(4);
 
+/// TypeScript's error at a clause that runs into the next: submilli mode
+/// sets `noFallthroughCasesInSwitch` (INT-008, row `no-fallthrough`).
+const FALLTHROUGH: &str = "Fallthrough case in switch.";
+
+/// The tree of `source`, whose only errors are [`FALLTHROUGH`]: a program
+/// with errors keeps its whole tree (INT-026), the one a program that
+/// suppresses the error runs (`a_clause_that_runs_on_is_typescripts_error_and_keeps_its_tree`).
 fn lowered(source: &str) -> TypedAst {
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.message == FALLTHROUGH),
+        "{source}\n{diagnostics:#?}"
+    );
     typed_ast
 }
 
-/// The diagnostics of `source`, each with the text it is at.
+/// The diagnostics of `source` but [`FALLTHROUGH`], each with the text it
+/// is at.
 fn located(source: &str) -> Vec<(String, String)> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
     diagnostics
         .iter()
+        .filter(|diagnostic| diagnostic.message != FALLTHROUGH)
         .map(|diagnostic| {
             let (start, end) = (
                 usize::try_from(diagnostic.span.start).unwrap(),
@@ -321,8 +337,10 @@ fn switches_of(source: &str, name: &str) -> (String, usize) {
 #[test]
 fn a_switch_is_its_discriminant_its_cases_and_its_default() {
     // Each kind of literal label, labels that share a body, a `default`
-    // among the cases (taken where none matches, so after them).
-    let source = "enum E { A, B = 5 }\nenum S { X = \"x\" }\nfunction f(k: number, b: boolean | null | undefined, e: E, s: S | string): number {\n  let t = 0;\n  switch (k) {\n    case 0: t = 1; break;\n    case -1:\n    case 2: { t = 2; break; }\n    default: t = 3; break;\n    case 1.5: return 9;\n  }\n  switch (b) { case true: return 1; case false: return 2; case null: return 3; case undefined: return 4; }\n  switch (e) { case E.A: return 5; case E.B: return 6; }\n  switch (s) { case S.X: return 7; case `t`: return 8; default: return 0; }\n}\nfunction main(): number { return f(1, true, E.A, \"t\"); }\n";
+    // among the cases (taken where none matches, so after them). The
+    // statements after an exhaustive `switch` are unreachable code
+    // (TS7027, INT-008), suppressed: they lower all the same.
+    let source = "enum E { A, B = 5 }\nenum S { X = \"x\" }\nfunction f(k: number, b: boolean | null | undefined, e: E, s: S | string): number {\n  let t = 0;\n  switch (k) {\n    case 0: t = 1; break;\n    case -1:\n    case 2: { t = 2; break; }\n    default: t = 3; break;\n    case 1.5: return 9;\n  }\n  switch (b) { case true: return 1; case false: return 2; case null: return 3; case undefined: return 4; }\n  // @ts-ignore\n  switch (e) { case E.A: return 5; case E.B: return 6; }\n  switch (s) { case S.X: return 7; case `t`: return 8; default: return 0; }\n}\nfunction main(): number { return f(1, true, E.A, \"t\"); }\n";
     let (body, exhaustive) = switches_of(source, "f");
     assert_eq!(
         body,
@@ -377,6 +395,52 @@ fn a_clause_that_runs_into_the_next_is_dispatched_by_its_place() {
 }
 
 #[test]
+fn a_clause_that_runs_on_is_typescripts_error_and_keeps_its_tree() {
+    // Row `no-fallthrough` (INT-008): submilli mode sets
+    // `noFallthroughCasesInSwitch`, so a clause of statements that runs
+    // into the next is the pin's TS7029, an error at its label; labels
+    // that share a body, a clause that ends in a jump and the last clause
+    // are not. The program keeps its whole tree (INT-026): the one the
+    // program that suppresses the error lowers, and runs (parity
+    // `515_switch_fallthrough.ts`).
+    let body = "  let t = 0;\n  switch (k) {\n    case 1: t++;\n    case 2:\n    case 3: t += 2; break;\n    case 4: return t;\n    default: t--;\n  }\n  return t;\n}\nfunction main(): number { return f(1); }\n";
+    let source = format!("function f(k: number): number {{\n{body}");
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    let found: Vec<(&str, &str, Severity)> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let span = usize::try_from(diagnostic.span.start).unwrap()
+                ..usize::try_from(diagnostic.span.end).unwrap();
+            (
+                &source[span],
+                diagnostic.message.as_str(),
+                diagnostic.severity,
+            )
+        })
+        .collect();
+    assert_eq!(found, [("case 1:", FALLTHROUGH, Severity::Error)]);
+    let suppressed = format!(
+        "function f(k: number): number {{\n{}",
+        body.replace("    case 1:", "    // @ts-ignore\n    case 1:")
+    );
+    let (fixed, diagnostics) = typecheck_to_typed_ast(&suppressed, FILE);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    assert_eq!(body_of(&typed_ast, "f"), body_of(&fixed, "f"));
+    assert!(body_of(&typed_ast, "f").contains("#case_0"));
+    // A `switch` of no clause that runs on is no error.
+    lowered_cleanly(
+        "function f(k: number): number {\n  switch (k) {\n    case 1:\n    case 2: return 1;\n    case 3: { break; }\n    default: k++;\n  }\n  return k;\n}\nfunction main(): number { return f(1); }\n",
+    );
+}
+
+/// [`lowered`] of a program of no error at all.
+fn lowered_cleanly(source: &str) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+    typed_ast
+}
+
+#[test]
 fn break_ends_a_switch_and_continue_passes_it_to_its_loop() {
     let source = "function f(xs: number[]): number {\n  let t = 0;\n  for (const x of xs) {\n    switch (x) {\n      case 0: continue;\n      case 1: while (true) { break; } t++; break;\n    }\n    t += 10;\n  }\n  switch (t) { case 0: break; }\n  return t;\n}\nfunction main(): number { return f([0, 1]); }\n";
     let (body, _) = switches_of(source, "f");
@@ -412,10 +476,12 @@ fn break_ends_a_switch_and_continue_passes_it_to_its_loop() {
 }
 
 /// The `unmatched` of the one `switch` of `f`, of the parameters
-/// `parameters` and the statement `statement`.
+/// `parameters` and the statement `statement` (the `return` after it
+/// unreachable code where the `switch`'s clauses all return, TS7027,
+/// INT-008, suppressed).
 fn unmatched_of(parameters: &str, statement: &str) -> String {
     let source = format!(
-        "type Shape = {{ kind: \"a\"; a: number }} | {{ kind: \"b\"; b: string }} | {{ kind: \"c\" }};\nfunction make(): Shape {{ return {{ kind: \"c\" }}; }}\nfunction f{parameters}: number {{\n  {statement}\n  return 0;\n}}\nfunction main(): number {{ return 0; }}\n"
+        "type Shape = {{ kind: \"a\"; a: number }} | {{ kind: \"b\"; b: string }} | {{ kind: \"c\" }};\nfunction make(): Shape {{ return {{ kind: \"c\" }}; }}\nfunction f{parameters}: number {{\n  {statement}\n  // @ts-ignore\n  return 0;\n}}\nfunction main(): number {{ return 0; }}\n"
     );
     let typed_ast = lowered(&source);
     let body = body_of(&typed_ast, "f");
@@ -689,7 +755,11 @@ fn height_threshold(parameters: &str, statement: &str) -> usize {
             "}".repeat(count)
         );
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-        let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        let messages: Vec<&str> = diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .filter(|message| *message != FALLTHROUGH)
+            .collect();
         if messages.iter().any(|message| message.contains(height)) {
             first.get_or_insert(count);
         } else {
@@ -758,7 +828,10 @@ fn each_refused_part_of_a_switch_is_its_own_error() {
         let source = format!(
             "function f(k: number): number {{\n  {statement}\n  return 0;\n}}\nfunction main(): number {{ return f(1); }}\n"
         );
-        let found = located(&source);
+        // (The `return` after a `switch` whose clauses all return is
+        // TypeScript's unreachable code, TS7027, INT-008: not counted.)
+        let mut found = located(&source);
+        found.retain(|(_, message)| message != "Unreachable code detected.");
         assert!(!found.is_empty(), "{statement}");
         assert!(
             found

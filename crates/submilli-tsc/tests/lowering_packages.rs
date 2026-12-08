@@ -748,6 +748,82 @@ fn script_diagnostics_against(
     }
 }
 
+/// The tree of the script `source` checked against the declaration of the
+/// package `@acme/p` of `modules`, which must lower.
+fn script_tree(modules: &[(&str, &str)], source: &str) -> submilli_front_end::TypedAst {
+    let package = lowered(modules).declaration;
+    let [prelude, host, stdlib] = runtime_groups();
+    let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
+    let host: Vec<&PackageDeclaration> = host.iter().collect();
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let dependencies = [&package];
+    let request = ScriptRequest {
+        stdlib: &stdlib,
+        dependencies: &dependencies,
+        ..ScriptRequest::new(&prelude, &host)
+    };
+    let checked = TscFrontEnd
+        .parse_script(source.to_string(), FileId(0))
+        .check(&request)
+        .unwrap();
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+    checked.typed_ast
+}
+
+#[test]
+fn a_packages_let_and_writable_statics_are_rebindable_globals_of_a_consumer() {
+    // What another package's code may rebind, by the name the program
+    // shows it (upstream's `bind_named_import`, `note_rebindable_static`),
+    // which the engine's rules read (INT-008, D-765): a `let`, read by name
+    // or through the namespace, and a static field not `readonly`, read or
+    // written. A `const` and a `readonly` static are not.
+    let package = [(
+        "lib",
+        "export let counter = 0;
+export const fixed = 1;
+export function bump(): void { counter++; }
+export class Box {
+  static count: number = 0;
+  static readonly limit: number = 9;
+}
+",
+    )];
+    let shown = |source: &str| -> Vec<String> {
+        script_tree(&package, source)
+            .rebindable_globals
+            .into_values()
+            .collect()
+    };
+    assert_eq!(
+        shown(
+            "import { counter, fixed } from \"@acme/p\";\nfunction main(): number { return counter + fixed; }\n"
+        ),
+        ["counter"]
+    );
+    assert_eq!(
+        shown(
+            "import * as p from \"@acme/p\";\nfunction main(): number { return p.counter + p.fixed; }\n"
+        ),
+        ["counter"]
+    );
+    assert_eq!(
+        shown(
+            "import { Box } from \"@acme/p\";\nfunction main(): number { return Box.count + Box.limit; }\n"
+        ),
+        ["Box.count"]
+    );
+    assert_eq!(
+        shown("import { Box } from \"@acme/p\";\nfunction main(): void { Box.count = 2; }\n"),
+        ["Box.count"]
+    );
+    assert_eq!(
+        shown(
+            "import { Box, fixed } from \"@acme/p\";\nfunction main(): number { return Box.limit + fixed; }\n"
+        ),
+        Vec::<String>::new()
+    );
+}
+
 const STATICS: [(&str, &str); 3] = [
     (
         "lib",

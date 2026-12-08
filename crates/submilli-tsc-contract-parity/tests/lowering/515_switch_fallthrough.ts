@@ -1,4 +1,7 @@
 // result: 0
+// A clause that runs into the next is TypeScript's TS7029 in submilli mode
+// (INT-008, `noFallthroughCasesInSwitch`); `// @ts-ignore` above each one
+// suppresses it, so the program runs as JavaScript runs it.
 // A `case` that runs into the next (INT-055, D-367, TypeScript's meaning):
 // the clauses run on from the one that matches until a `break`, a
 // `return` or the end; a `default` in the middle runs on into the clauses
@@ -18,8 +21,10 @@ function check(ok: boolean, id: number): void {
 function chain(n: number): string {
   let out = "";
   switch (n) {
+    // @ts-ignore
     case 1:
       out += "a";
+    // @ts-ignore
     case 2:
       out += "b";
     case 3:
@@ -33,8 +38,10 @@ function chain(n: number): string {
 function middle(n: number): string {
   let out = "";
   switch (n) {
+    // @ts-ignore
     case 1:
       out += "one";
+    // @ts-ignore
     default:
       out += "-default";
     case 2:
@@ -61,6 +68,7 @@ function shared(n: number): string {
 function ends(n: number, b: boolean): string {
   let out = "";
   switch (n) {
+    // @ts-ignore
     case 1:
       if (b) {
         return "early";
@@ -75,8 +83,10 @@ function ends(n: number, b: boolean): string {
 function nested(a: number, b: number): string {
   let out = "";
   switch (a) {
+    // @ts-ignore
     case 1:
       switch (b) {
+        // @ts-ignore
         case 1:
           out += "11";
         case 2:
@@ -95,11 +105,13 @@ function looped(): string {
   let out = "";
   for (let i = 0; i < 5; i++) {
     switch (i) {
+      // @ts-ignore
       case 0:
         out += "z";
       case 1:
         out += "o";
         continue;
+      // @ts-ignore
       case 3:
         out += "t";
       default:

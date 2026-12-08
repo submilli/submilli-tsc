@@ -2459,8 +2459,14 @@ fn a_let_that_is_a_statements_body_is_no_local() {
         "function main(): number { const f = (): number => { while (true) const late = 2; return late; }; return f(); }",
         "function main(): number { while (true) const f = (): number => 1; return f(); }",
     ] {
+        // A statement after a loop that never ends is TypeScript's
+        // unreachable code too (TS7027, INT-008), not counted here.
         let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
-        let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        let found: Vec<&str> = diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .filter(|message| *message != "Unreachable code detected.")
+            .collect();
         assert_eq!(
             found,
             ["'const' declarations can only be declared inside a block."],
@@ -2834,23 +2840,28 @@ fn a_closures_read_before_a_statement_body_declaration_is_that_errors() {
         // The `else` alone (a refused `x` would end the walk before `y`).
         "function main(): number {\n  const g = (): number => y;\n  if (true) if (true) const x = 1; else const y = 2;\n  return g();\n}",
     ] {
+        // A statement of a loop that never runs, or after one that never
+        // ends, is TypeScript's unreachable code too (TS7027, INT-008).
         let found = messages(source);
         assert!(
-            found
-                .iter()
-                .all(|message| message
-                    == "'const' declarations can only be declared inside a block."),
+            found.iter().all(|message| message
+                == "'const' declarations can only be declared inside a block."
+                || message == "Unreachable code detected."),
             "{source}\n{found:#?}"
         );
         assert!(!found.is_empty(), "{source}");
     }
     // The body of each statement that has one and is no scope of its
     // own, whatever the lowering makes of the statement itself.
+    // The `return` after a loop that never ends is TypeScript's
+    // unreachable code (TS7027, INT-008), not counted here.
     let read_before = |statement: &str| {
         let source = format!(
             "function main(): number {{\n  const g = (): number => x;\n  {statement}\n  return g();\n}}"
         );
-        messages(&source)
+        let mut found = messages(&source);
+        found.retain(|message| message != "Unreachable code detected.");
+        found
     };
     for statement in [
         "do const x = 1; while (false);",

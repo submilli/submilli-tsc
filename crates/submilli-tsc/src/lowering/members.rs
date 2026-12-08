@@ -114,7 +114,10 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The `GlobalRef` of the value `value` of the global scope, named by
-    /// `name`, with its type `ty`.
+    /// `name`, with its type `ty`. A package's `let` is one its own
+    /// functions can rebind, which the engine's rules read under the name
+    /// the package exports it by (`rebindable_globals`, INT-008; upstream's
+    /// `bind_named_import`).
     pub(super) fn global_reference(
         &mut self,
         value: &ValueSymbol,
@@ -122,6 +125,12 @@ impl<'l> Lowerer<'l, '_> {
         ty: Type,
     ) -> Step<(TypedExprKind, Type)> {
         self.externals.values.insert(value.mangled_name.clone());
+        if matches!(value.kind, submilli_front_end::ValueKind::Let { .. }) {
+            self.typed_ast
+                .rebindable_globals
+                .entry(value.mangled_name.clone())
+                .or_insert_with(|| value.name.clone());
+        }
         Ok((
             TypedExprKind::GlobalRef {
                 mangled: value.mangled_name.clone(),

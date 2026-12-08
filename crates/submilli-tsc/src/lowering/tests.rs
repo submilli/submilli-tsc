@@ -1204,19 +1204,20 @@ fn each_defect_is_found() {
         vec![stmt(t, TypedStmtKind::Expr(sum))]
     });
     assert_eq!(defect(&typed_ast), "a node has two parents");
-    // A kind the lowering does not produce (an MCP tool's call).
+    // A kind the lowering does not produce (an optional chain, which is
+    // held forms in our tree, D-403).
     assert_eq!(
         defect(&tree(|t| {
-            let call = expr(
+            let base = expr(t, TypedExprKind::Null, Type::Null);
+            let chain = expr(
                 t,
-                TypedExprKind::VirtualCall {
-                    target: submilli_front_end::VirtualDispatch::Tools,
-                    tool: "t".to_string(),
-                    args: Vec::new(),
+                TypedExprKind::OptionalChain {
+                    base,
+                    parts: Vec::new(),
                 },
-                Type::Unknown,
+                Type::Undefined,
             );
-            vec![stmt(t, TypedStmtKind::Expr(call))]
+            vec![stmt(t, TypedStmtKind::Expr(chain))]
         })),
         "an expression of a kind the lowering does not produce"
     );
@@ -11760,8 +11761,9 @@ fn the_switches_are_valid_and_each_defect_found() {
     use submilli_front_end::{EnumVariantPayload, TypedSwitchValue};
     // Each form the lowering builds (INT-055) is valid: literal labels, an
     // expression label of the held discriminant, an enum's member, a
-    // `default`, the form that runs on, `break` and `continue` in a case.
-    let source = "enum E { A, B }\nconst one = 1;\nfunction f(k: number, e: E, xs: number[]): number {\n  let t = 0;\n  switch (k) { case one: t = 1; break; case 2: t = 2; break; default: t = 3; }\n  switch (e) { case E.A: return 1; case E.B: return 2; }\n}\nfunction g(k: \"a\" | \"b\" | \"c\", xs: number[]): number {\n  let t = 0;\n  for (const x of xs) { switch (k) { case \"a\": t++; case \"b\": continue; } t += x; }\n  return t;\n}\n";
+    // `default`, the form that runs on (TypeScript's TS7029 in submilli
+    // mode, INT-008, suppressed), `break` and `continue` in a case.
+    let source = "enum E { A, B }\nconst one = 1;\nfunction f(k: number, e: E, xs: number[]): number {\n  let t = 0;\n  switch (k) { case one: t = 1; break; case 2: t = 2; break; default: t = 3; }\n  switch (e) { case E.A: return 1; case E.B: return 2; }\n}\nfunction g(k: \"a\" | \"b\" | \"c\", xs: number[]): number {\n  let t = 0;\n  for (const x of xs) { switch (k) {\n    // @ts-ignore\n    case \"a\": t++; case \"b\": continue; } t += x; }\n  return t;\n}\n";
     let switches = |t: &TypedAst| switch_ids(t);
     // The type a `switch` states is its discriminant's.
     assert_eq!(
@@ -18362,4 +18364,129 @@ fn a_refinement_to_a_type_named_by_another_kind_is_refused_without_the_check() {
     );
     let (lowered, _) = lowered_with_externals(source, &[declaration]);
     assert!(matches!(lowered, Ok(Ok(_))), "{lowered:?}");
+}
+
+// ----------------------------------------------------------------------
+// The calls of a virtual package's functions (INT-008, D-764)
+// ----------------------------------------------------------------------
+
+/// A tree of one statement `tools.t(…args)` of `ty`, the call in a cast
+/// `wrap` builds where it is set.
+fn virtual_call_tree(
+    args: usize,
+    ty: Type,
+    wrap: Option<fn(&mut TypedAst, ExprId) -> ExprId>,
+) -> TypedAst {
+    tree(|t| {
+        let args = (0..args)
+            .map(|_| expr(t, TypedExprKind::String("a".to_string()), Type::String))
+            .collect();
+        let mut call = expr(
+            t,
+            TypedExprKind::VirtualCall {
+                target: submilli_front_end::VirtualDispatch::Tools,
+                tool: "t".to_string(),
+                args,
+            },
+            ty,
+        );
+        if let Some(wrap) = wrap {
+            call = wrap(t, call);
+        }
+        vec![stmt(t, TypedStmtKind::Expr(call))]
+    })
+}
+
+/// The externals of [`virtual_call_tree`]: `@tools`' `t(title)`.
+fn virtual_externals() -> Externals {
+    let mut externals = Externals::default();
+    externals.virtual_functions.insert(
+        ("@tools".to_string(), "t".to_string()),
+        [super::validate::Arity {
+            params: 1,
+            packs_rest: false,
+            type_arguments: 0,
+            predicate: false,
+            defaults_to_array: false,
+        }]
+        .into(),
+    );
+    externals
+}
+
+#[test]
+fn a_virtual_call_names_a_called_function_at_its_arity_and_is_checked_at_its_result() {
+    let externals = virtual_externals();
+    assert_eq!(
+        defect_with(&virtual_call_tree(1, Type::Unknown, None), &externals),
+        "valid"
+    );
+    assert_eq!(
+        defect(&virtual_call_tree(1, Type::Unknown, None)),
+        "a virtual call names no function of a virtual package"
+    );
+    assert_eq!(
+        defect_with(&virtual_call_tree(1, Type::Number, None), &externals),
+        "a virtual call not of `unknown`"
+    );
+    assert_eq!(
+        defect_with(&virtual_call_tree(2, Type::Unknown, None), &externals),
+        "a call's arguments do not match its parameters"
+    );
+    // A known result: a checked cast to the expression's type.
+    let checked: fn(&mut TypedAst, ExprId) -> ExprId = |t, call| {
+        expr(
+            t,
+            TypedExprKind::Cast {
+                value: call,
+                target_ty: Type::Number,
+                check: Some(Box::new(Type::Number)),
+            },
+            Type::Number,
+        )
+    };
+    assert_eq!(
+        defect_with(
+            &virtual_call_tree(1, Type::Unknown, Some(checked)),
+            &externals
+        ),
+        "valid"
+    );
+    let unchecked: fn(&mut TypedAst, ExprId) -> ExprId = |t, call| {
+        expr(
+            t,
+            TypedExprKind::Cast {
+                value: call,
+                target_ty: Type::Number,
+                check: None,
+            },
+            Type::Number,
+        )
+    };
+    assert_eq!(
+        defect_with(
+            &virtual_call_tree(1, Type::Unknown, Some(unchecked)),
+            &externals
+        ),
+        "a virtual call's result not checked at its type"
+    );
+    // Checked at its target, which is not the cast's own type.
+    let mistyped: fn(&mut TypedAst, ExprId) -> ExprId = |t, call| {
+        expr(
+            t,
+            TypedExprKind::Cast {
+                value: call,
+                target_ty: Type::Number,
+                check: Some(Box::new(Type::Number)),
+            },
+            Type::String,
+        )
+    };
+    assert_eq!(
+        defect_with(
+            &virtual_call_tree(1, Type::Unknown, Some(mistyped)),
+            &externals
+        ),
+        "a virtual call's result not checked at its type"
+    );
 }

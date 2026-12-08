@@ -1206,9 +1206,10 @@ fn the_detectors_walk_the_flow_of_a_switch() {
     // A `switch` clause's flow node keeps its clause range where another
     // keeps its antecedents (INT-055's review, round 1): the walk of the
     // flow before a narrowed read passes it by its one antecedent, and
-    // the detectors run.
+    // the detectors run. The clause that runs on is TypeScript's TS7029 in
+    // submilli mode (INT-008), suppressed so the program type checks.
     let sources = [
-        "let log = \"\";\nfunction k(n: number): number { return n; }\nfunction f(x: number): string {\n  switch (x) {\n    default:\n      for (let j = 0; j < 2; j++) {}\n      break;\n    case 4:\n      switch (x) {\n        case -(-2):\n        default:\n        case k(3):\n        case -(-1):\n          if (x > 2) {}\n        case k(4):\n          switch (k(x)) {}\n      }\n  }\n  return log;\n}\nfunction main(): string { return f(4); }\n",
+        "let log = \"\";\nfunction k(n: number): number { return n; }\nfunction f(x: number): string {\n  switch (x) {\n    default:\n      for (let j = 0; j < 2; j++) {}\n      break;\n    case 4:\n      switch (x) {\n        case -(-2):\n        default:\n        case k(3):\n        // @ts-ignore\n        case -(-1):\n          if (x > 2) {}\n        case k(4):\n          switch (k(x)) {}\n      }\n  }\n  return log;\n}\nfunction main(): string { return f(4); }\n",
         "function f(x: number | string, xs: number[]): number {\n  let t = 0;\n  for (const v of xs) {\n    switch (v) {\n      case 1:\n      case 2:\n        t++;\n        break;\n      default:\n        if (typeof x === \"number\") t += x;\n    }\n  }\n  return t;\n}\nfunction main(): number { return f(1, [1, 3]); }\n",
     ];
     for found in detected(sources.map(str::to_string).to_vec()) {

@@ -4683,7 +4683,11 @@ impl<'l> Lowerer<'l, '_> {
                     ));
                 }
                 // Of a package's class, a global of the global scope: the
-                // package exports it under its own name (INT-007).
+                // package exports it under its own name (INT-007). One that
+                // is not `readonly` is one the caller's code can rebind,
+                // which the engine's rules read named by the class that
+                // declares it (`rebindable_globals`, INT-008; upstream's
+                // `note_rebindable_static`).
                 if self
                     .library
                     .script()
@@ -4691,6 +4695,12 @@ impl<'l> Lowerer<'l, '_> {
                     .is_none()
                 {
                     self.externals.values.insert(mangled.clone());
+                    if !sig.readonly {
+                        self.typed_ast
+                            .rebindable_globals
+                            .entry(mangled.clone())
+                            .or_insert_with(|| format!("{}.{field}", member.owner.name));
+                    }
                 }
                 let ident = submilli_front_end::Ident {
                     name: format!("{class}.{field}"),
@@ -7044,6 +7054,14 @@ impl Lowerer<'_, '_> {
         }
         let mangled = submilli_front_end::mangle::static_member(&member.owner.mangled_name, field);
         self.externals.values.insert(mangled.clone());
+        // (One the caller's code can rebind, as a read of it records,
+        // INT-008.)
+        if !sig.readonly {
+            self.typed_ast
+                .rebindable_globals
+                .entry(mangled.clone())
+                .or_insert_with(|| format!("{}.{field}", member.owner.name));
+        }
         Some((
             mangled,
             submilli_front_end::ObjectField::widen_optional(sig.optional, sig.ty.clone()),

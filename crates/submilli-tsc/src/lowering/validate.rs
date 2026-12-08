@@ -105,6 +105,10 @@ impl From<MemberKey<'_>> for MethodKey {
 pub(super) struct Externals {
     pub(super) values: BTreeSet<MangledName>,
     pub(super) functions: BTreeMap<MangledName, BTreeSet<Arity>>,
+    /// The functions of the virtual packages called (`VirtualCall`, by
+    /// the package's name and the function's), with the arities they
+    /// were called at, as `functions`.
+    pub(super) virtual_functions: BTreeMap<(String, String), BTreeSet<Arity>>,
     /// The functions of the global scope read as values (`FunctionRef`,
     /// INT-052): a package's function, a namespace's, and a method of an
     /// interface of static dispatch (`<iface>#<name>`, upstream's
@@ -2443,6 +2447,27 @@ impl<'t> Validator<'t> {
                     }
                 }
             }
+            // A call of a virtual package's function (`calls`'
+            // `virtual_call`): of one the lowering called, at an arity it
+            // called it at, of `unknown`, what the host hands back.
+            TypedExprKind::VirtualCall { target, tool, args } => {
+                if expression.ty != Type::Unknown {
+                    return Err(invalid("a virtual call not of `unknown`"));
+                }
+                let arities = self
+                    .externals
+                    .virtual_functions
+                    .get(&(target.package_name(), tool.clone()))
+                    .ok_or_else(|| {
+                        invalid("a virtual call names no function of a virtual package")
+                    })?;
+                let passed = Passed {
+                    type_arguments: 0,
+                    predicate: false,
+                    generic_defaults: &[],
+                };
+                self.external_arguments(id, arities, passed, args.iter().copied())?;
+            }
             TypedExprKind::GenericCall {
                 mangled,
                 type_args,
@@ -2890,7 +2915,14 @@ impl<'t> Validator<'t> {
                 // check none (TypeScript's assignability proved it) or the
                 // cast's type, and no cast to the value's own type, which
                 // is the value.
-                if self.externals.cast_calls.contains(value) {
+                if matches!(viewed.kind, TypedExprKind::VirtualCall { .. }) {
+                    // The test of what a virtual package's function handed
+                    // back (`calls`' `virtual_call`): checked at the cast's
+                    // type, of the call's `unknown`.
+                    if check.as_deref() != Some(target_ty) || *target_ty != expression.ty {
+                        return Err(invalid("a virtual call's result not checked at its type"));
+                    }
+                } else if self.externals.cast_calls.contains(value) {
                     // The result of a member's call through a written cast
                     // to a type the member's is assignable to, viewed as the
                     // cast's result, which that assignability proves: with
@@ -3797,7 +3829,8 @@ impl<'t> Validator<'t> {
             | TypedExprKind::MethodCall { args, .. }
             | TypedExprKind::IntrinsicCall { args, .. }
             | TypedExprKind::SuperCtorCall { args, .. }
-            | TypedExprKind::SuperMethodCall { args, .. } => match args.as_slice() {
+            | TypedExprKind::SuperMethodCall { args, .. }
+            | TypedExprKind::VirtualCall { args, .. } => match args.as_slice() {
                 [only] => Some(*only),
                 _ => None,
             },
@@ -3821,7 +3854,8 @@ impl<'t> Validator<'t> {
             | TypedExprKind::MethodCall { args, .. }
             | TypedExprKind::IntrinsicCall { args, .. }
             | TypedExprKind::SuperCtorCall { args, .. }
-            | TypedExprKind::SuperMethodCall { args, .. } => args.contains(&argument),
+            | TypedExprKind::SuperMethodCall { args, .. }
+            | TypedExprKind::VirtualCall { args, .. } => args.contains(&argument),
             TypedExprKind::GenericCall { args, .. }
             | TypedExprKind::GenericMethodCall { args, .. } => {
                 args.iter().any(|arg| arg.expr == argument)
@@ -7335,8 +7369,19 @@ fn initializes_in_prologue(param: &TypedParam) -> bool {
 /// `undefined` (or `unknown`); a default only `undefined`'s, of an
 /// optional parameter, which its function's prologue replaces.
 fn parameters(params: &[TypedParam]) -> Result<(), CompilerFailure> {
+    if writes_parameters(params) {
+        Ok(())
+    } else {
+        Err(invalid("a parameter the lowering does not write"))
+    }
+}
+
+/// Whether the parameters `params` are of the form [`parameters`] holds
+/// a function to (the lowering's adapters ask it before writing one,
+/// `function_values`' `virtual_value`).
+pub(super) fn writes_parameters(params: &[TypedParam]) -> bool {
     let last = params.len().saturating_sub(1);
-    for (index, param) in params.iter().enumerate() {
+    params.iter().enumerate().all(|(index, param)| {
         // (An optional or defaulted rest parameter holds no `undefined`
         // in its array: the checks below find it.)
         let rest_fits = !param.rest
@@ -7361,11 +7406,8 @@ fn parameters(params: &[TypedParam]) -> Result<(), CompilerFailure> {
                 param.optional && *default == submilli_front_end::DefaultValue::Undefined
             }
         };
-        if param.boxed || !rest_fits || !holds_undefined || !default_fits {
-            return Err(invalid("a parameter the lowering does not write"));
-        }
-    }
-    Ok(())
+        !param.boxed && rest_fits && holds_undefined && default_fits
+    })
 }
 
 /// How many of the fixed parameters `params` a call may leave out: the

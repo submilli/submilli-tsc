@@ -329,8 +329,12 @@ fields:
   StringEnum, Alias}>`, `shapes: Vec<Shape>`, `exports: Vec<ExportEntry{
   public_name, target, kind: Function|Global|Type, span}>`,
   `imported_packages: BTreeSet<String>`, `class_declaration_points`,
-  `rebindable_globals`, `unparsed_main: bool` (mirrors `Ast::unparsed_main`,
-  a `main` that did not parse).
+  `rebindable_globals` (a script's or package's own module `let`s and
+  static fields not `readonly`, and since INT-008, D-765, another
+  package's `let` and a
+  dependency class's static field not `readonly` that the tree reads or
+  writes), `unparsed_main: bool` (mirrors `Ast::unparsed_main`, a `main`
+  that did not parse).
 - Package fields: `internal_modules: BTreeMap<ModulePath,
   InternalModuleExports{values, types, unexported}>` (non-entry modules'
   exports; filled by package inference and taken by
@@ -433,7 +437,10 @@ fields:
   - `VirtualCall{target: VirtualDispatch, tool: String, args}`
     (`typed_ast.rs:96-100`): `@mcp/<server>` and `@tools` calls, through the
     package's single host fn (`submilli:mcp.call` or `submilli:tools.call`).
-    The typechecker wraps a known-return call in an ordinary `Cast`.
+    The typechecker wraps a known-return call in an ordinary `Cast`. This
+    compiler writes it since INT-008 (D-764), and a function of such a
+    package read as a value as upstream's adapter function
+    (`tool:value:<mangled>`, named `<package>.<tool>`).
   - `GenericCall{mangled, type_args, args: Vec<GenericArgument{expr,
     is_generic}>, return_cast, type_predicate}`. Since 57029ce4 `is_generic`
     is `Type::lowers_to_erased_slot` of the parameter (was a bare `TypeVar`)

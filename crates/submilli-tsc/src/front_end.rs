@@ -331,8 +331,16 @@ pub(crate) fn submilli_options() -> CompilerOptions {
     // caller's sources (`skipDefaultLibCheck`, D-104).
     // The profile hooks know the global scope's packages and prelude
     // namespaces once a library is loaded (`program_options_with`).
+    // TypeScript's rules of §13 of `docs/divergences.md` are this checker's
+    // (D-125, D-225): the four options below make the pin report a missing
+    // return, unreachable code, a clause that falls through and a property
+    // never assigned as errors (INT-008).
     CompilerOptions {
         strict: Tristate::True,
+        no_implicit_returns: Tristate::True,
+        allow_unreachable_code: Tristate::False,
+        no_fallthrough_cases_in_switch: Tristate::True,
+        strict_property_initialization: Tristate::True,
         module_detection: ModuleDetectionKind::FORCE,
         skip_default_lib_check: Tristate::True,
         profile: Profile::Submilli(SubmilliScope::default()),

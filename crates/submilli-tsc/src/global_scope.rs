@@ -76,7 +76,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_front_end::mangle::PRELUDE_PACKAGE;
-use submilli_front_end::{MangledName, ModulePath, PackageDeclaration};
+use submilli_front_end::{MangledName, ModulePath, PackageDeclaration, ValueKind, VirtualDispatch};
 use submilli_tsc_core::options::SubmilliScope;
 
 pub(crate) use entries::{Entries, Entry, Key, Meaning, Symbol, path_of};
@@ -146,6 +146,12 @@ pub(crate) struct GlobalScope<'d> {
     /// (`PackageDeclaration::runtime_generics`), whose calls pass their
     /// type arguments.
     runtime_generics: BTreeSet<&'d MangledName>,
+    /// The functions of the virtual packages (`@mcp/<server>`, `@tools`:
+    /// a declaration with a `virtual_dispatch`), by mangled name, each
+    /// with its package's dispatch and its own name: a call of one is the
+    /// package's host dispatch (`VirtualCall`), as no Wasm function is
+    /// its own (upstream's `static_call_expr`).
+    virtual_functions: BTreeMap<&'d MangledName, (&'d VirtualDispatch, &'d str)>,
 }
 
 impl<'d> GlobalScope<'d> {
@@ -318,7 +324,33 @@ impl<'d> GlobalScope<'d> {
                 .chain(type_only.values())
                 .flat_map(|declaration| &declaration.runtime_generics)
                 .collect(),
+            virtual_functions: by_name
+                .values()
+                .filter_map(|declaration| {
+                    declaration
+                        .virtual_dispatch
+                        .as_ref()
+                        .map(|dispatch| (*declaration, dispatch))
+                })
+                .flat_map(|(declaration, dispatch)| {
+                    declaration
+                        .values
+                        .iter()
+                        .filter(|(_, value)| matches!(value.kind, ValueKind::Function { .. }))
+                        .map(move |(name, value)| (&value.mangled_name, (dispatch, name.as_str())))
+                })
+                .collect(),
         })
+    }
+
+    /// The dispatch of the virtual package whose function `symbol` is, and
+    /// the function's name as the dispatch calls it, if `symbol` is one
+    /// ([`Self::virtual_functions`]).
+    pub(crate) fn virtual_function(
+        &self,
+        symbol: &MangledName,
+    ) -> Option<(&'d VirtualDispatch, &'d str)> {
+        self.virtual_functions.get(symbol).copied()
     }
 
     /// Whether a package lists the function or method `symbol` as generic

@@ -1431,6 +1431,14 @@ impl<'l> Lowerer<'l, '_> {
             }
         };
         let facts = self.parameter_facts(params);
+        if let Some((dispatch, tool)) = self.library.virtual_function(&value.mangled_name) {
+            if !generics.names.is_empty() {
+                return Err(
+                    self.refuse(node, "the call of a generic function of a virtual package")
+                );
+            }
+            return self.virtual_call(node, (dispatch, tool), params, ret, &facts);
+        }
         let callee = Callable {
             mangled: value.mangled_name.clone(),
             generics: &generics.names,
@@ -1440,6 +1448,61 @@ impl<'l> Lowerer<'l, '_> {
             rest_slots: RestSlots::Resolved,
         };
         self.function_call(node, &callee, &facts)
+    }
+
+    /// The call `node` of the function `tool` of a virtual package
+    /// (`@mcp/<server>`, `@tools`), of the parameters `params` and the
+    /// declared result `ret`: the package's host dispatch, `VirtualCall`,
+    /// as no Wasm function is the function's own (upstream's
+    /// `static_call_expr`). Its arguments are bound as a package
+    /// function's are. The host hands back what the tool returned, so a
+    /// result declared as anything but `unknown` is the `Cast` that tests
+    /// it is one (upstream's `checked_cast_around`), and a call whose
+    /// result the back end cannot test is refused as such a cast is
+    /// (`casts`).
+    fn virtual_call(
+        &mut self,
+        node: Node,
+        (dispatch, tool): (&submilli_front_end::VirtualDispatch, &str),
+        params: &'l [Param],
+        ret: &'l Type,
+        facts: &ParameterFacts,
+    ) -> Step<(TypedExprKind, Type)> {
+        // (Type arguments of a function of none, the pin's TS2558 under a
+        // directive, as a package function's call refuses them.)
+        self.refuse_type_arguments(node)?;
+        let args = self.bind_arguments(node, params, facts, None, GenericDefaults::Refused)?;
+        self.externals
+            .virtual_functions
+            .entry((dispatch.package_name(), tool.to_string()))
+            .or_default()
+            .insert(facts.arity(params, 0, false));
+        let call = TypedExprKind::VirtualCall {
+            target: dispatch.clone(),
+            tool: tool.to_string(),
+            args,
+        };
+        if matches!(ret.peel(), Type::Unknown) {
+            return Ok((call, Type::Unknown));
+        }
+        let ty = self.recorded_type(node)?;
+        let ty = self.value_type(node, ret, ty)?;
+        // (The program writes no cast: the check is of the declaration's
+        // result, which the back end tests in part only, row `cast-targets`.)
+        if self.untested_part(&ty).is_some() {
+            return Err(self.refuse(
+                node,
+                "the call of a function of a virtual package whose result the back end cannot test",
+            ));
+        }
+        let span = self.span(node)?;
+        let value = self.push_expr(call, span, Type::Unknown)?;
+        let cast = TypedExprKind::Cast {
+            value,
+            target_ty: ty.clone(),
+            check: Some(Box::new(ty.clone())),
+        };
+        Ok((cast, ty))
     }
 
     /// The position of the declaration among a package function's (its

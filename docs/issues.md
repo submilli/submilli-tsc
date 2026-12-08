@@ -12017,3 +12017,88 @@ said:
   through a class that does not declare it, or refuse that read; then
   list them (D-761 (7)).
 
+## I-662 — The engine's authority analysis reads a member of an `AliasRef` as no structural property
+
+- Program (INT-008, D-763; upstream's authority test
+  `typed_call_and_text_record_the_same_llm_call_capability_effect`):
+  `import llm from "submilli:llm"; export function untyped(): boolean {
+  return llm.text("m", "p").ok; }`.
+- Ours: `llm.text`'s result is the `AliasRef` of the prelude's
+  `Completion`, as the declaration names it. The engine's `accessor_for_type`
+  (`authority.rs`) tests `is_structural_object()`, which is false for an
+  `AliasRef` (it does not resolve the alias). So the route of `untyped`
+  lacks the unresolved effect "structural property may invoke an
+  accessor" that the engine gives on its own front end's tree, where the
+  type is the alias with its body (`Alias`). The map on our tree is less
+  conservative than on upstream's.
+- Upstream's own front end writes `AliasRef` too (`infer/lookup.rs`, for
+  recursive and generic aliases), so the gap is upstream's analysis, not
+  our tree's form.
+- Proposed fix (upstream): `accessor_for_type` resolves an `AliasRef`
+  through the declarations before it tests the receiver, as the
+  analysis's other type walks do. Linear: to file.
+- Owner: INT-009 (the integration proof lists what upstream would need to
+  adopt). The parity test states the difference under the cause
+  `ALIAS_REFERENCE` and fails once a re-pin brings the fix.
+
+## I-663 — A `let` of no type or initializer in unreachable code is typed `unknown`
+
+- Program (the pin's `compiler/exhaustiveSwitchImplicitReturn.ts`, found
+  by INT-008's `typed` stage): `function foo2(bar: "a"): number {
+  switch (bar) { case "a": return 1; } let unusedVariable; }`.
+- TypeScript: `unusedVariable` is `any` in the `.types` baseline (an
+  evolving `let` whose declaration no flow reaches).
+- Ours: `unknown` in the tree. The divergence was in the case's
+  `.divergences` file and no triage rule or issue named it. Since INT-008,
+  submilli mode reports the statement as TS7027 (`allowUnreachableCode:
+  false`), so the `typed` stage no longer compares it: this entry keeps it
+  recorded.
+- Owner: INT-127 (the `TypedAst` types the conformance finds differing
+  from TypeScript's): type such a declaration as the checker does, or
+  record why the tree's `unknown` means the same.
+
+## I-664 — The engine's authority analysis gives an element read no accessor effect
+
+- Program (INT-008's behavior review, round 1): `/** F. @param r R.
+  @returns V. */ export function f(r: Record<string, unknown>): unknown {
+  return r["x"]; }` (and `{ [k: string]: unknown }`).
+- Upstream's tree: a `FieldAccess` or chain part, to which `authority.rs`
+  gives the unresolved effect "structural property may invoke an
+  accessor". Ours: the element read TypeScript means (an index read),
+  which the analysis passes by (`_ => {}`), so route `f` has no effect.
+  A record object may hold a getter in TypeScript, so the map on our
+  tree is less conservative. Seen in upstream's curated packages
+  (google-slides, fathom) by the reviewer's sweep.
+- Proposed fix (upstream): the analysis treats an element read of a
+  structural object as it treats a property read. Linear: to file.
+- Owner: INT-009 (the comparison over upstream's curated packages, D-763).
+
+## I-665 — The engine's authority analysis gives an interface read no accessor effect outside a chain
+
+- Program (INT-008's behavior review, round 1): `export interface
+  Options { unfurl: boolean; notify: string[] } /** S. @param options O.
+  @returns N. */ export function send(options: Options | null): number {
+  return options?.notify.length ?? 0; }`.
+- Upstream's tree: an `OptionalChain` whose `InterfaceProperty` part gets
+  "interface property may invoke an accessor". Ours: held parts (D-403),
+  a plain `InterfacePropertyAccess`, which `accessor_for_type` passes by
+  for an interface receiver. The analysis treats one read two ways; on
+  our tree the map is less conservative. The harness's cause
+  `HELD_CHAIN` names it.
+- Proposed fix (upstream): `accessor_for_type` gives an interface
+  receiver the effect it gives the chain part. Linear: to file.
+- Owner: INT-009.
+
+## I-666 — A template of a value is named `String` on our tree, `toString` on the engine's
+
+- Program (INT-008's behavior review, round 1): in a package that calls
+  `check()`, `` post("a", `b${input}`) `` of `input: Input` (an
+  interface) after `check("x/send", { reached: input.text })`.
+- The engine's `check_discipline` finds the escape on both trees, worded
+  "caller-supplied `input` is passed to `String`" on ours, which writes
+  the template's ToString as JavaScript runs it, and "`input` has
+  `toString` called on it" on its own front end's. Only the wording
+  differs; no ported test states it.
+- Owner: INT-009 (the curated-package comparison lists it with the other
+  classes of D-763).
+

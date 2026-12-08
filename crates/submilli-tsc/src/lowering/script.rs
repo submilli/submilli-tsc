@@ -145,6 +145,10 @@ enum Kept {
     /// (`function_values`, INT-052), the latest in `intrinsic_values`:
     /// a placeholder's walk reads none.
     IntrinsicValue,
+    /// The function of the tree of a virtual package's function read as
+    /// a value (`function_values`, INT-008), the latest in
+    /// `virtual_values`.
+    VirtualValue,
     /// The discriminant of a `switch` that leaves nothing unmatched
     /// (`exhaustive_switches`, `switches`, INT-055).
     ExhaustiveSwitch(ExprId),
@@ -228,6 +232,12 @@ pub(super) struct Lowerer<'l, 'a> {
     /// The intrinsics read as values so far, each the function of the
     /// tree that calls it (`function_values`, INT-052).
     pub(super) intrinsic_values: Vec<super::function_values::IntrinsicValue>,
+    /// The virtual packages' functions read as values so far, each the
+    /// function of the tree that calls it (`function_values`, INT-008).
+    pub(super) virtual_values: Vec<super::function_values::VirtualValue<'l>>,
+    /// The adapters' names of `virtual_values`, by which a read finds its
+    /// adapter in one lookup.
+    pub(super) virtual_value_names: BTreeSet<MangledName>,
     /// The mangled names of the tree's globals and functions so far, which
     /// share one namespace: a declaration the pin reports as a
     /// redeclaration (TS2451, TS2393, TS2300) is not a second of its name
@@ -836,6 +846,7 @@ impl Lowerer<'_, '_> {
         // The functions of the intrinsics read as values, after the
         // script's own, and before the runtime tests of their types.
         self.go_on(Lowerer::declare_intrinsic_values)?;
+        self.go_on(Lowerer::declare_virtual_values)?;
         // The entries of what the script exports, once every declaration
         // is lowered (`exports`).
         self.note_inherited_statics();
@@ -1028,6 +1039,15 @@ impl Lowerer<'_, '_> {
 }
 
 impl<'l, 'a> Lowerer<'l, 'a> {
+    /// The function of the tree of a virtual package's function read as a
+    /// value, `value`, kept until a placeholder takes back the walk that
+    /// reads it.
+    pub(super) fn keep_virtual_value(&mut self, value: super::function_values::VirtualValue<'l>) {
+        self.virtual_value_names.insert(value.mangled.clone());
+        self.virtual_values.push(value);
+        self.kept.push(Kept::VirtualValue);
+    }
+
     /// The walk of the modules `modules`, at its start.
     pub(super) fn new(
         ast: &'a Ast,
@@ -1063,6 +1083,8 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             generic_valued_functions: FxHashMap::default(),
             externals: Externals::default(),
             intrinsic_values: Vec::new(),
+            virtual_values: Vec::new(),
+            virtual_value_names: BTreeSet::new(),
             declared_values: FxHashMap::default(),
             left_out_main: false,
             kept: Vec::new(),
@@ -2698,6 +2720,11 @@ impl Lowerer<'_, '_> {
                 }
                 Kept::IntrinsicValue => {
                     self.intrinsic_values.pop();
+                }
+                Kept::VirtualValue => {
+                    if let Some(value) = self.virtual_values.pop() {
+                        self.virtual_value_names.remove(&value.mangled);
+                    }
                 }
                 Kept::ExhaustiveSwitch(discriminant) => {
                     self.typed_ast.exhaustive_switches.remove(&discriminant);

@@ -1,4 +1,7 @@
 // result: 3,tdz|3,-2|7,-1|3,tdz|1,tdz|4,tdz1|1,tdz|0,5|2,tdz|0,1|4,tdz|2,tdz|tdz,0|tdz,cb
+// A clause that runs into the next is TypeScript's TS7029 in submilli mode
+// (INT-008, `noFallthroughCasesInSwitch`); `// @ts-ignore` above each one
+// suppresses it, so the program runs as JavaScript runs it.
 // The names of a `switch`'s clauses used outside their clause (INT-072,
 // D-453): JavaScript's case block is one scope, so the case block's names
 // are declared around the `switch`, each set where its declaration runs,
@@ -14,6 +17,7 @@ function lets(x: number): string {
 function fallthrough(x: number): number {
   let r = 0;
   switch (x) {
+    // @ts-ignore
     case 0: let y: number | undefined = 3;
     case 1: try { r = y ?? -1; } catch (e) { r = -2; } break;
   }
@@ -65,6 +69,7 @@ function hoisted(x: number): number {
 }
 function mergedEnum(x: number): string {
   switch (x) {
+    // @ts-ignore
     case 0: enum E { A = 1 }
     case 1: enum E { B = 2 } return String(E.B);
     case 2: try { return String(E.A); } catch (e) { return e instanceof ReferenceError ? "tdz" : "other"; }
@@ -89,6 +94,7 @@ function shorthand(x: number): string {
 function mergedLater(x: number): string {
   try {
     switch (x) {
+      // @ts-ignore
       case 0: enum E { A = 1 }
       case 1: enum E { B = 2 } return String(E.B);
     }
@@ -102,6 +108,7 @@ function values(x: number): string {
   let r = "";
   try {
     switch (x) {
+      // @ts-ignore
       case 0: r += run(() => String(n = 5) + String(--n) + String([n] = [7]));
       case 1: let n: number = 0; r += String(n); break;
     }
@@ -115,6 +122,7 @@ function callee(x: number): string {
   let r = "";
   try {
     switch (x) {
+      // @ts-ignore
       case 0: r += run(() => cb());
       case 1: const cb = (): string => "cb"; r += cb(); break;
     }

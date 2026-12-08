@@ -1,4 +1,7 @@
 // result: 0
+// A clause that runs into the next is TypeScript's TS7029 in submilli mode
+// (INT-008, `noFallthroughCasesInSwitch`); `// @ts-ignore` above each one
+// suppresses it, so the program runs as JavaScript runs it.
 // Labels at the top level, in closures, in nested and generic functions
 // and in `switch`es (INT-058): a top-level labeled loop and block, whose
 // flags are in a block of the top level; a closure with labels of its
@@ -73,8 +76,10 @@ function clauses(k: number): string {
   let out = "";
   loop: for (let i = 0; i < 3; i++) {
     switch (k + i) {
+      // @ts-ignore
       case 1:
         out += "a";
+      // @ts-ignore
       case 2:
         block: {
           if (i === 1) break block;
@@ -96,6 +101,7 @@ function clauses(k: number): string {
 function brokenSwitch(k: number): string {
   let out = "";
   sw: switch (k) {
+    // @ts-ignore
     case 0:
       for (const x of [1, 2, 3]) {
         if (x === 2) break sw;

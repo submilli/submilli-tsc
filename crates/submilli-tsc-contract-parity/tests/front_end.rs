@@ -157,12 +157,15 @@ fn the_engines_exhaustive_switch_rule_reads_our_unmatched_cases() {
     // value is its error, with the values, and for a discriminant of a
     // union its key; one that covers every value, one with a `default`,
     // one of a type no cases can list and one on a `typeof` value are not.
+    // The clause of `runsOn` that runs into the next is TypeScript's error
+    // (TS7029, row `no-fallthrough`, INT-008), reported beside them.
     let source = "type Shape = { kind: \"a\" } | { kind: \"b\" };\nfunction plain(x: \"a\" | \"b\" | \"c\"): number {\n  switch (x) { case \"a\": return 1; }\n  return 0;\n}\nfunction tagged(s: Shape): number {\n  switch (s.kind) { case \"a\": return 1; }\n  return 0;\n}\nfunction runsOn(x: 1 | 2 | 3): number {\n  let t = 0;\n  switch (x) { case 1: t++; case 2: t++; }\n  return t;\n}\nfunction main(): number { return plain(\"a\") + tagged({ kind: \"a\" }) + runsOn(1); }\n";
     let failed = compile(source).unwrap_err();
     assert_eq!(failed.fatal, None);
     assert_eq!(
         messages(&failed.diagnostics),
         [
+            "Fallthrough case in switch.",
             "non-exhaustive `switch`: missing case(s) \"b\", \"c\"",
             "non-exhaustive `switch`: missing case(s) \"b\" for discriminant `.kind`",
             "non-exhaustive `switch`: missing case(s) 3",

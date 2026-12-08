@@ -1939,10 +1939,7 @@ const FLOWS: &[(&str, &str)] = &[
     ("or", "const w: B0 = a || b; return 0;"),
     ("and", "const w: B0 = c && a || b; return 0;"),
     ("nonnull", "const w: B0 = a!; return 0;"),
-    (
-        "throw",
-        "try { throw a; } catch (e) { return 1; } return 0;",
-    ),
+    ("throw", "try { throw a; } catch (e) { return 1; }"),
     ("cast_as", "const w = a as B0; return 0;"),
     ("cast_angle", "const w = <B0>a; return 0;"),
     ("satisfies", "const w: B0 = a satisfies A0; return 0;"),

@@ -1,4 +1,7 @@
 // result: 0
+// A clause that runs into the next is TypeScript's TS7029 in submilli mode
+// (INT-008, `noFallthroughCasesInSwitch`); `// @ts-ignore` above each one
+// suppresses it, so the program runs as JavaScript runs it.
 // The narrowing in a `case` (INT-055): a discriminated union by its tag,
 // by an element of a tuple, `typeof`, `switch (true)`, a clause that runs
 // on with the union of what reaches it, the values a `switch` without
@@ -59,6 +62,7 @@ function pair(p: Pair): string {
 function runsOn(s: Shape): number {
   let n = 0;
   switch (s.kind) {
+    // @ts-ignore
     case "square":
       n += s.side;
     case "rect":

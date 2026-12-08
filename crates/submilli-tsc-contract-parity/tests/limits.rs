@@ -904,10 +904,11 @@ fn nested_in_for(k: usize) -> String {
     )
 }
 
-/// The same in the body of a `do`…`while`.
+/// The same in the body of a `do`…`while`, whose end no path reaches (a
+/// statement after it is TypeScript's unreachable code, TS7027, INT-008).
 fn nested_in_do(k: usize) -> String {
     format!(
-        "// result: 7\nfunction f(): number {{\n  do {{\n    return {}7{};\n  }} while (false);\n  return 0;\n}}\nfunction main(): number {{\n  return f();\n}}\n",
+        "// result: 7\nfunction f(): number {{\n  do {{\n    return {}7{};\n  }} while (false);\n}}\nfunction main(): number {{\n  return f();\n}}\n",
         "0 + (".repeat(k),
         ")".repeat(k)
     )
@@ -1887,10 +1888,11 @@ fn nested_in_held_switch(k: usize) -> String {
 }
 
 /// The same in a clause of a `switch` that runs on: the block, the frame,
-/// its `default`'s block, the `if` and its block.
+/// its `default`'s block, the `if` and its block. The clause is TypeScript's
+/// TS7029 in submilli mode (INT-008), suppressed so the program runs.
 fn nested_in_switch_that_runs_on(k: usize) -> String {
     format!(
-        "// result: 7\nfunction f(n: number): number {{\n  let t = 0;\n  switch (n) {{\n    case 1:\n      t = 1;\n    case 2:\n      return {}7{};\n  }}\n  return t;\n}}\nfunction main(): number {{\n  return f(1);\n}}\n",
+        "// result: 7\nfunction f(n: number): number {{\n  let t = 0;\n  switch (n) {{\n    // @ts-ignore\n    case 1:\n      t = 1;\n    case 2:\n      return {}7{};\n  }}\n  return t;\n}}\nfunction main(): number {{\n  return f(1);\n}}\n",
         "0 + (".repeat(k),
         ")".repeat(k)
     )

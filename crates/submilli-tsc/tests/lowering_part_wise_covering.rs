@@ -150,13 +150,15 @@ fn an_evolving_variables_part_of_its_own_keeps_its_reads_refused() {
 #[test]
 fn a_values_part_of_its_own_keeps_what_reads_it_refused() {
     // A closure's result beside a parameter the error typed, a branch of a
-    // conditional, an array literal's element, a function's other return.
+    // conditional, an array literal's element, a function's other return
+    // (of a condition that is not `true`, under which the other return is
+    // unreachable code, TS7027, INT-008).
     for program in [
         "const v = (y = f(1)) => 1 as unknown as symbol;\nconst o = { v };",
         "const c = (y = f(1)) => {\n  return 1 as unknown as symbol;\n};\nconst o = [c];",
         "const c = true;\nconst x = c ? f(1) : 1 as unknown as symbol;\nconst o = [x];",
         "const o = [f(1), 1 as unknown as symbol];",
-        "function g() {\n  if (true) {\n    return f(1);\n  }\n  return 1 as unknown as symbol;\n}\nconst o = [g];",
+        "let c = true;\nfunction g() {\n  if (c) {\n    return f(1);\n  }\n  return 1 as unknown as symbol;\n}\nconst o = [g];",
         "const x = f(1) || (1 as unknown as symbol);\nconst o = [x];",
     ] {
         through_implicit_any(program);
@@ -171,7 +173,7 @@ fn a_part_the_error_made_alone_is_covered() {
         "let v;\nv = (y = f(1)) => 1;\nconst o = { v };",
         "const c = true;\nconst x = c ? f(1) : null;\nconst o = [x];",
         "const o = [f(1), 2];",
-        "function g() {\n  if (true) {\n    return f(1);\n  }\n  return 2;\n}\nconst o = [g];",
+        "let c = true;\nfunction g() {\n  if (c) {\n    return f(1);\n  }\n  return 2;\n}\nconst o = [g];",
     ] {
         let source = format!("const f = (x) => x;\n{program}\nfunction main(): void {{}}\n");
         let found = located(&source);

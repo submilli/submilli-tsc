@@ -1,5 +1,1 @@
-types: 20 of 44 tsc entries compared, 1 differ
-
-line 14: unusedVariable
-  tsc:  any
-  ours: unknown
+types: 19 of 44 tsc entries compared, 0 differ

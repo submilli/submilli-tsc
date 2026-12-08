@@ -82,6 +82,24 @@ pub(super) struct IntrinsicValue {
     span: Span,
 }
 
+/// A function of a virtual package (`@mcp/<server>`, `@tools`) read as a
+/// value: the function of the tree that calls it through the package's
+/// host dispatch, as no Wasm function is its own, declared once the
+/// script's own functions are ([`Lowerer::declare_virtual_values`];
+/// upstream's `virtual_function_value`).
+pub(super) struct VirtualValue<'l> {
+    /// The function's parameters and result, as declared.
+    params: &'l [submilli_front_end::Param],
+    ret: &'l Type,
+    dispatch: &'l submilli_front_end::VirtualDispatch,
+    /// The function's name as the dispatch calls it.
+    tool: &'l str,
+    /// The function of the tree's name.
+    pub(super) mangled: MangledName,
+    /// The first read's span, which the function's nodes take.
+    span: Span,
+}
+
 /// The name of the function of the tree that calls `intrinsic`: one no
 /// declaration of the script spells (an identifier has no `#` or `.`).
 fn intrinsic_function_name(intrinsic: Intrinsic) -> Option<&'static str> {
@@ -178,13 +196,16 @@ impl<'l> Lowerer<'l, '_> {
         if !matches!(value.kind, ValueKind::Function { .. }) {
             return Err(self.refuse_kind(node));
         }
-        self.externals
-            .function_values
-            .insert(value.mangled_name.clone());
-        let reference = TypedExprKind::FunctionRef {
-            mangled: value.mangled_name.clone(),
-            name,
+        let mangled = match self.library.virtual_function(&value.mangled_name) {
+            Some(virtual_function) => self.virtual_value(node, &name, value, virtual_function)?,
+            None => {
+                self.externals
+                    .function_values
+                    .insert(value.mangled_name.clone());
+                value.mangled_name.clone()
+            }
         };
+        let reference = TypedExprKind::FunctionRef { mangled, name };
         match declared {
             // An enclosing narrowable access narrows the read (an element
             // by a literal key, `Math["abs"]`: `lower_narrowable_access`).
@@ -590,6 +611,169 @@ impl<'l> Lowerer<'l, '_> {
         })
     }
 
+    /// The name of the function of the tree that stands for `value`, the
+    /// function `tool` of a virtual package of the dispatch `dispatch`,
+    /// read at `node` as `name` ([`VirtualValue`]): one name per function,
+    /// which no declaration of the script spells (an identifier has no
+    /// `:`), as upstream names it. A function of type parameters or of
+    /// several declarations is refused, and so is one with a defaulted
+    /// parameter, one of parameters no function of the tree takes, and
+    /// one whose result the back end cannot test (a call's `Cast`,
+    /// `calls`' `virtual_call`).
+    fn virtual_value(
+        &mut self,
+        node: Node,
+        name: &Ident,
+        value: &'l ValueSymbol,
+        (dispatch, tool): (&'l submilli_front_end::VirtualDispatch, &'l str),
+    ) -> Step<MangledName> {
+        let ValueKind::Function {
+            generics,
+            params,
+            ret,
+            overloads,
+            ..
+        } = &value.kind
+        else {
+            // A defence: the caller passes a function.
+            return Err(self.refuse_kind(node));
+        };
+        if !generics.names.is_empty() || !overloads.is_empty() {
+            return Err(self.refuse(
+                node,
+                "a generic or overloaded function of a virtual package read as a value",
+            ));
+        }
+        // A call of the adapter that leaves an argument out passes it
+        // `undefined`, where a direct call fills the declared default in
+        // (the catalog's `args = {}`, `default_argument`): the adapter
+        // would have to fill it in itself.
+        if params
+            .iter()
+            .any(|param| !param.rest && param.is_omittable() && !omitted_is_undefined(param))
+        {
+            return Err(self.refuse(
+                node,
+                "a function of a virtual package with a defaulted parameter read as a value",
+            ));
+        }
+        // The adapter writes the declared parameters as its own, which a
+        // function of the tree holds to the validator's form (a rest
+        // parameter last, of an array or a tuple, neither optional nor
+        // defaulted): a declaration of another form (a caller's,
+        // INT-133) has no adapter.
+        if !super::validate::writes_parameters(&adapter_parameters(params, name.span)) {
+            return Err(self.refuse(
+                node,
+                "a function of a virtual package whose parameters an adapter cannot take, read as a value",
+            ));
+        }
+        if !matches!(ret.peel(), Type::Unknown) && self.untested_part(ret).is_some() {
+            return Err(self.refuse(
+                node,
+                "a function of a virtual package whose result the back end cannot test, read as a value",
+            ));
+        }
+        let mangled = mangle::package_symbol(
+            self.package_name(),
+            &format!("tool:value:{}", value.mangled_name),
+        );
+        if !self.virtual_value_names.contains(&mangled) {
+            self.keep_virtual_value(VirtualValue {
+                params,
+                ret,
+                dispatch,
+                tool,
+                mangled: mangled.clone(),
+                span: name.span,
+            });
+        }
+        Ok(mangled)
+    }
+
+    /// The functions of the virtual packages' functions read as values:
+    /// each takes the function's parameters and returns its
+    /// `VirtualCall` with them, checked at its declared result as a
+    /// call's is (`calls`' `virtual_call`).
+    pub(super) fn declare_virtual_values(&mut self) -> Step<()> {
+        let values = std::mem::take(&mut self.virtual_values);
+        let declared = values.iter().try_for_each(|value| {
+            let function = self.virtual_function_of(value)?;
+            self.typed_ast.functions.push(function);
+            Ok(())
+        });
+        self.virtual_values = values;
+        declared
+    }
+
+    /// The function of the tree that calls the function of `value`.
+    fn virtual_function_of(&mut self, value: &VirtualValue<'l>) -> Step<TypedFunction> {
+        let span = value.span;
+        let (params, ret) = (value.params, value.ret);
+        let typed_params = adapter_parameters(params, span);
+        let mut args = Vec::with_capacity(typed_params.len());
+        for param in &typed_params {
+            args.push(self.push_expr(
+                TypedExprKind::LocalRef {
+                    ident: param.name.clone(),
+                    boxed: false,
+                },
+                span,
+                param.ty.clone(),
+            )?);
+        }
+        let facts = self.parameter_facts(params);
+        // The rest parameter is passed on as the array it holds, which a
+        // call packs its rest arguments into (upstream's adapter,
+        // `virtual_values.rs`): no array literal of its own.
+        let arity = super::validate::Arity {
+            packs_rest: false,
+            ..facts.arity(params, 0, false)
+        };
+        self.externals
+            .virtual_functions
+            .entry((value.dispatch.package_name(), value.tool.to_string()))
+            .or_default()
+            .insert(arity);
+        let call = TypedExprKind::VirtualCall {
+            target: value.dispatch.clone(),
+            tool: value.tool.to_string(),
+            args,
+        };
+        let call = self.push_expr(call, span, Type::Unknown)?;
+        let result = if matches!(ret.peel(), Type::Unknown) {
+            call
+        } else {
+            self.push_expr(
+                TypedExprKind::Cast {
+                    value: call,
+                    target_ty: ret.clone(),
+                    check: Some(Box::new(ret.clone())),
+                },
+                span,
+                ret.clone(),
+            )?
+        };
+        let statement = self.push_stmt(TypedStmtKind::Return(Some(result)), span)?;
+        let body = self.push_stmt(TypedStmtKind::Block(vec![statement]), span)?;
+        Ok(TypedFunction {
+            // Named as the program spells the function, as upstream names
+            // it: no declaration's name has a `.`.
+            name: Ident {
+                name: format!("{}.{}", value.dispatch.package_name(), value.tool),
+                span,
+            },
+            mangled_name: value.mangled.clone(),
+            generics: GenericParameters::default(),
+            params: typed_params,
+            return_type: ret.clone(),
+            type_predicate: None,
+            body,
+            doc: None,
+            span,
+        })
+    }
+
     /// The internal failure of an intrinsic whose type is not the
     /// function of its parameters the internal file declares.
     fn fail_intrinsic_value(&self) -> Stop {
@@ -977,4 +1161,41 @@ impl<'l> Lowerer<'l, '_> {
         })?;
         self.push_stmt(TypedStmtKind::Block(vec![throw]), span)
     }
+}
+
+/// The parameters of the adapter of a function of `params`, at `span`:
+/// the declared ones, an omittable one optional, as upstream's adapter
+/// writes them (`virtual_values.rs`).
+fn adapter_parameters(params: &[submilli_front_end::Param], span: Span) -> Vec<TypedParam> {
+    params
+        .iter()
+        .map(|param| TypedParam {
+            name: Ident {
+                name: param.name.clone(),
+                span,
+            },
+            optional: param.is_omittable(),
+            ty: param.ty.clone(),
+            boxed: false,
+            rest: param.rest,
+            default: None,
+        })
+        .collect()
+}
+
+/// Whether an argument left out of a call of `param` is `undefined` as
+/// the declaration means it: a parameter of no default, or of the default
+/// `undefined`, whose type holds `undefined` (as the validator's
+/// `parameters` asks of an optional slot).
+fn omitted_is_undefined(param: &submilli_front_end::Param) -> bool {
+    let default_is_undefined = param
+        .default
+        .as_ref()
+        .is_none_or(|default| *default == submilli_front_end::DefaultValue::Undefined);
+    let holds_undefined = match param.ty.peel() {
+        Type::Undefined | Type::Unknown | Type::Error => true,
+        Type::Union(members) => members.contains(&Type::Undefined),
+        _ => false,
+    };
+    default_is_undefined && holds_undefined
 }

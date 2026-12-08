@@ -2485,9 +2485,10 @@ fn a_second_declaration_of_a_name_that_does_not_merge_has_an_entry_of_its_own() 
 fn the_types_of_branches_and_of_closures_are_found_in_source_order() {
     // The tree's types are in the order of their declarations: the
     // `if`'s before the `else`'s, and a statement's first closure's
-    // before its second's.
+    // before its second's. (The condition is a parameter: under `if
+    // (true)` the `else` is unreachable code, TS7027, INT-008.)
     let typed_ast = lowered(
-        "function main(): number { if (true) { interface A { a: number } const x: A = { a: 1 }; return x.a; } else { interface B { b: number } const y: B = { b: 2 }; return y.b; } }",
+        "function f(c: boolean): number { if (c) { interface A { a: number } const x: A = { a: 1 }; return x.a; } else { interface B { b: number } const y: B = { b: 2 }; return y.b; } }\nfunction main(): number { return f(true); }",
     );
     let names: Vec<&str> = typed_ast.types.iter().map(declaration_name).collect();
     assert_eq!(names.len(), 2);

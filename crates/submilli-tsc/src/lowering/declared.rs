@@ -97,6 +97,15 @@ impl<'l> Library<'l> {
         self.scope.is_runtime_generic(symbol)
     }
 
+    /// The dispatch and the name of the function `symbol` of a virtual
+    /// package (`GlobalScope::virtual_function`).
+    pub(super) fn virtual_function(
+        &self,
+        symbol: &MangledName,
+    ) -> Option<(&'l submilli_front_end::VirtualDispatch, &'l str)> {
+        self.scope.virtual_function(symbol)
+    }
+
     /// The rendered files of `scope` as `program` loaded them.
     pub(super) fn new(program: &Program, scope: &'l GlobalScope<'l>) -> Self {
         let files = scope

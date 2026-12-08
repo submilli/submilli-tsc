@@ -1,4 +1,7 @@
 // result: 0
+// A clause that runs into the next is TypeScript's TS7029 in submilli mode
+// (INT-008, `noFallthroughCasesInSwitch`); `// @ts-ignore` above each one
+// suppresses it, so the program runs as JavaScript runs it.
 // Labels the contract's own jumps express (INT-058): a label no jump
 // names; a `break` or `continue` with the label of its own innermost loop;
 // a `break` of a labeled block, a labeled `if`, a labeled `switch` and a
@@ -65,6 +68,7 @@ function blocks(k: number): string {
     case 1:
       out += "1";
       break chosen;
+    // @ts-ignore
     case 2:
       out += "2";
     default:

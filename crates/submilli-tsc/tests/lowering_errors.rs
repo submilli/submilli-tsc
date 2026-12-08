@@ -1481,10 +1481,15 @@ const ROUND_1: &[(&str, &[&str])] = &[
     ),
     // A missing node (`throw` then a line break) starts at its position:
     // no memo of a start gives it the next token's (the corpus sweep). The
-    // `throw` lowers since INT-056, its missing value a placeholder.
+    // `throw` lowers since INT-056, its missing value a placeholder; the
+    // statement after it is unreachable code (TS7027, INT-008).
     (
         "throw\na;\nfunction main(): number {\n  return 0;\n}\n",
-        &["Line break not permitted here.", "Cannot find name 'a'."],
+        &[
+            "Line break not permitted here.",
+            "Cannot find name 'a'.",
+            "Unreachable code detected.",
+        ],
     ),
     // Review round 3: an operator decides by the checker's type of a
     // placeholder operand, so a refusal the error did not make is
