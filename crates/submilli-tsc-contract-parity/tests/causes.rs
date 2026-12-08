@@ -52,6 +52,11 @@ const NAMED: &[(&str, &[&str])] = &[
             "185_narrowing_across_calls.ts",
             "187_narrowing_undone_by_a_call.ts",
             "508_let_without_initializer.ts",
+            // (The module-level `G`, narrowed by each of `global`'s and
+            // `globalOr`'s stores and assigned by the other function; no
+            // call between the store and the read, so the script runs as
+            // JavaScript, D-768, INT-010.)
+            "958_missing_reads_into_places_typescript_narrows.ts",
         ],
     ),
     (

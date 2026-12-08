@@ -30,8 +30,17 @@ use crate::sources::literal_text;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 impl Lowerer<'_, '_> {
-    /// The expression `node` with its type.
+    /// The expression `node` with its type, with what the tree cannot
+    /// tell of a read in it that may find no value noted
+    /// (`missing_reads`).
     pub(super) fn lower_expression(&mut self, node: Node) -> Step<(ExprId, Type)> {
+        let lowered = self.lower_expression_unnoted(node)?;
+        self.note_missing_facts(node, lowered.0)?;
+        Ok(lowered)
+    }
+
+    /// [`Self::lower_expression`] with nothing noted.
+    fn lower_expression_unnoted(&mut self, node: Node) -> Step<(ExprId, Type)> {
         // The contract has no parenthesized expression: the expression
         // inside is the node, with its own span and type (the pin's type of
         // the parentheses).

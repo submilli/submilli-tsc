@@ -2348,7 +2348,8 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Upstream issue: SUB-2343. Records: row `uint8array-write-out-of-range`
   (§12); parity script `tests/lowering/241_uint8array_write_out_of_range.ts`,
   in the ledger. (A missing `Uint8Array` element read is row
-  `missing-value`'s, INT-010, whose row names it since INT-030.)
+  `missing-value`'s, INT-010, whose row names it since INT-030; lowered
+  by INT-010, parity `956_missing_reads_of_each_element_kind.ts`.)
 
 
 ## I-158 — Codegen rejects `||` of `&&` on a type parameter narrowed to `boolean`
@@ -5248,6 +5249,8 @@ INT-030.
 - Owner: PRF-007 (indexing, records and arrays, §9), which builds row
   `missing-value`'s rules; an upstream note if the back end's `??` is
   the cause.
+- Done by INT-010 (D-767): the read under `??` is widened and takes its
+  missing path; parity `955_*.ts`.
 
 ## I-297 — The prelude's `Object` declares only `toString`
 
@@ -5316,6 +5319,8 @@ INT-030.
   its own type, which the pattern's default does not widen.
 - Owner: INT-010 (row `missing-value`: the reads a check reaches, listed in
   `widened_missing_reads`).
+- Done by INT-010 (D-767): the pattern's default is a check of its
+  element read; parity `955_*.ts`.
 
 ## I-302 — A held key's canonical index is counted a level deeper than it sits
 
@@ -5526,6 +5531,9 @@ INT-030.
 - Owner: INT-010, which lowers the missing reads and their side tables:
   a `?.` whose value is a read that may find no value tests it as a
   testing `?.` does.
+- Moved to INT-140 (D-766, the split of INT-010): the chain's held form
+  is chosen where the lowering builds the chain, before INT-010's
+  post-pass runs.
 
 ## I-312 — A member read through a generic intersection `T & {}` fails internally
 
@@ -5593,6 +5601,11 @@ INT-030.
   `K extends "m" | "n"` at `"n"`: JavaScript `undefined`, `false`; ours
   `MissingValueError: key "n" is missing` (a bodyless optional method has
   no slot until written). Same owner.
+- Done by INT-010 (D-767) for the reads with no `?.`: the generic read
+  whose base constraint holds `undefined` is in `missing_reads_undefined`,
+  and the interface's and the class's forms run (`true`, `false`); parity
+  `955_*.ts`. The chain forms (`o[k]?.toString()`, `i[k]?.()`,
+  `p[k]?.()`) are INT-140's (D-766).
 
 ## I-315 — A method of a value of `Parameters<F>` gives a module that does not load
 
@@ -6296,6 +6309,9 @@ INT-030.
   (which reads the `??`) does not reach it.
 - Owner: INT-010 (row `missing-value`): the dispatch's branch read as the
   plain read is under `??`.
+- Done by INT-010 (D-767): a union's read that a member reads through
+  an index signature keeps the `??`'s right operand, and the dispatch's
+  branches carry the read to it; parity `955_*.ts`.
 
 ## I-381 — A dispatch by class over a wide union writes the union's type at every branch's read
 
@@ -7067,7 +7083,7 @@ INT-030.
   (`u[0]?.toString()` of an empty array; JavaScript `undefined`) stops the
   run with the back end's `MissingValueError`, as a string's element of a
   dispatch does: the retyping of such reads is row `missing-value`'s, owner
-  INT-010.
+  INT-010; the `?.` form is INT-140's (D-766).
 
 ## I-468 — Upstream note: `Object`'s `toString` skips a class's getter of the name
 
@@ -7639,6 +7655,11 @@ said:
 - Owner: INT-010 (missing-value lowering, D-574): the read of a logical
   assignment's target by the missing path, or an upstream note if the
   tree is right.
+- Done by INT-010 (D-767): `??=` and `||=` read the missing key as
+  `undefined` and assign (parity `955_*.ts`). `&&=`'s read is no check of
+  row `missing-value` (its value is the read where it is falsy, as `xs[0]
+  && 1` outside a test), so a missing key throws `MissingValueError`, the
+  row's result.
 
 ## I-502 — The uncalled-function check of a condition is cubic on a deep member chain
 
@@ -7836,6 +7857,15 @@ said:
   undefined` where it reaches a check or a place whose type names
   `undefined` (its base constraint's `undefined`), as INT-010's row says of
   every read that may miss.
+- Done by INT-010 (D-767): such a read, whatever route lowers it, is
+  decided by TypeScript's base constraint of it (`missing_reads_undefined`
+  here); `o[k] ?? 3`, the held `r ?? 3`, `o[k] ? 1 : 2`, `o[k] ??= 3` and
+  `o[k] ||= 3` give JavaScript's results (parity `955_*.ts`). `i[k]?.m()`
+  is INT-140's (D-766). The cast form: `u[1.5]` of an `A | [number,
+  string]` is TypeScript's TS7053 for an interface `A` and for an `A` of a
+  string index signature, so no program reaches it; a tuple's element by a
+  key TypeScript reads through its index signature is a read that may miss
+  (parity `956_*.ts`).
 
 ## I-512 — An element of a union of a class's instance and a tuple by a numeric name is refused
 
@@ -12102,3 +12132,47 @@ said:
 - Owner: INT-009 (the curated-package comparison lists it with the other
   classes of D-763).
 
+## I-667 — An object literal at a class's type traps at run time
+
+- Program (found by INT-010's guard audit, 2026-12-08; the base gives
+  the same, no missing read involved): `class K { a?: number; } function
+  f(): K { return { a: 1 }; }` and `String(f().a)` in `main`.
+- TypeScript: accepted (a class's instance type is structural).
+  JavaScript: `"1"`.
+- Ours: the back end traps `cast failure`: the literal is no instance of
+  the class the tree's type names.
+- Owner: INT-098 (the audit that closes the full lowering): lower such a
+  literal as TypeScript's value means it, or refuse it as a planned
+  `not-lowered` with its owner.
+
+## I-668 — A narrowed read of a tuple past its length is an internal failure
+
+- Program (INT-010's rust review, round 3; the base gives the same):
+  `function f(t: [number, number]): unknown { do { } while (!t[2]);
+  return t[2] ?? 1; }`.
+- TypeScript: TS2493 ("Tuple type '[number, number]' of length '2' has
+  no element at index '2'") at both reads; the program has errors, which
+  the lowering still lowers (D-235).
+- Ours: besides the diagnostics, an internal failure "a narrowed read's
+  path is not the reference its source reads", so nothing is published.
+  INT-010 reaches it in one more form, where a `??` now keeps its right
+  operand on a read that may miss (`u8[9] ?? t[2]` after the loop), whose
+  right operand the base dropped unlowered.
+- Owner: INT-098 (the audit that closes the full lowering): the narrowed
+  read of an element TypeScript rejects is lowered as its own read, or
+  covered by the error's root.
+
+## I-669 — A read TypeScript narrows to `never` at a check throws
+
+- Program (INT-010's rust review, round 3): `function main(): number {
+  const xs: number[] = []; return xs[0] ?? (xs[0] ?? 1); }`; likewise
+  `if (xs[0] === undefined && xs[0] === undefined) return 1;`.
+- TypeScript: accepted; the inner `xs[0]` (a reference it narrows) is
+  `never` there. JavaScript: `1`.
+- Ours: `MissingValueError: index 0 is out of range for \`xs\``: a read
+  typed `never` is no read row `missing-value` decides
+  (`decided_type`), so its check keeps no missing path, while
+  `sole_left_operand` keeps both operands of a `never` left side (D-665).
+- Owner: INT-141 (with D-768's places TypeScript narrows by flow): a read
+  TypeScript narrowed to `never` by a check of the same reference takes
+  the missing path of its own check.

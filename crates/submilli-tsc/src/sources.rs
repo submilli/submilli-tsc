@@ -98,13 +98,15 @@ pub fn text_of(text: &str) -> String {
 pub struct Files<'p> {
     ast: &'p Ast,
     /// The caller's sources, in the caller's order.
-    sources: Vec<Source>,
+    sources: Vec<Source<'p>>,
     /// The index in `sources` of each source's file.
     by_root: BTreeMap<Node, usize>,
+    /// The index in `sources` of the first source of each file id.
+    by_file: BTreeMap<FileId, usize>,
 }
 
 /// One of the caller's sources in a program.
-struct Source {
+struct Source<'t> {
     /// Its file (the SourceFile node).
     root: Node,
     /// The caller's file id.
@@ -114,14 +116,24 @@ struct Source {
     /// The program's offset of each U+FDD0 of the caller's text, which the
     /// program's text writes twice (`byte_text::UNIT_MARKER`), in order.
     units: Vec<usize>,
+    /// The caller's text, which the contract's spans index: none for a
+    /// source made of the caller's by edits, whose text is not the
+    /// caller's (a message quoting the caller's code leaves it out).
+    caller_text: Option<&'t str>,
 }
 
 /// The bytes of one U+FDD0 in the caller's text, and in the program's.
 const UNIT_BYTES: usize = 3;
 const PORT_UNIT_BYTES: usize = 6;
 
-impl Source {
-    pub fn new(root: Node, file: FileId, port_text: &str, edits: &[Edit]) -> Self {
+impl<'t> Source<'t> {
+    pub fn new(
+        root: Node,
+        file: FileId,
+        port_text: &str,
+        caller_text: &'t str,
+        edits: &[Edit],
+    ) -> Self {
         // In the port form of valid UTF-8 each U+FDD0 is two markers in a row.
         let mut units = Vec::new();
         let mut markers = port_text.match_indices('\u{FDD0}').map(|(at, _)| at);
@@ -134,6 +146,7 @@ impl Source {
             file,
             edits: edits.to_vec(),
             units,
+            caller_text: edits.is_empty().then_some(caller_text),
         }
     }
 
@@ -170,7 +183,7 @@ impl<'p> Files<'p> {
     /// module: nothing of it would be checked or lowered.
     pub fn of(
         program: &'p Program,
-        modules: &[SourceModule<'_>],
+        modules: &[SourceModule<'p>],
         stage: CompilerStage,
     ) -> Result<Self, CompilerFailure> {
         let ast = program.ast();
@@ -191,6 +204,7 @@ impl<'p> Files<'p> {
                 root,
                 module.file,
                 &FileLike::Source(root).text(ast),
+                module.text,
                 module.edits,
             ));
         }
@@ -199,10 +213,15 @@ impl<'p> Files<'p> {
             .enumerate()
             .map(|(index, source)| (source.root, index))
             .collect();
+        let mut by_file = BTreeMap::new();
+        for (index, source) in sources.iter().enumerate() {
+            by_file.entry(source.file).or_insert(index);
+        }
         Ok(Self {
             ast,
             sources,
             by_root,
+            by_file,
         })
     }
 
@@ -235,6 +254,13 @@ impl<'p> Files<'p> {
     pub fn file_of(&self, root: Node) -> Option<FileId> {
         let index = self.by_root.get(&root)?;
         Some(self.sources.get(*index)?.file)
+    }
+
+    /// The caller's text of the file `file`, if it is one of the caller's
+    /// and its source is that text (no edits made it).
+    pub fn caller_text(&self, file: FileId) -> Option<&'p str> {
+        let index = self.by_file.get(&file)?;
+        self.sources.get(*index)?.caller_text
     }
 
     /// Whether `file` is one of the caller's files.
@@ -379,7 +405,7 @@ mod tests {
             "\u{FDD0}é\u{FDD0}\nline\u{FDD0}",
         ] {
             let port = port_form_from_utf8(text.to_string());
-            let source = Source::new(Node::default(), FileId(0), &port, &[]);
+            let source = Source::new(Node::default(), FileId(0), &port, "", &[]);
             let end = i32::try_from(port.len()).unwrap();
             for pos in -2..=end + 3 {
                 assert_eq!(

@@ -249,21 +249,24 @@ impl Lowerer<'_, '_> {
             _ => return None,
         };
         let left = node.left(ast);
-        // A missing value is nullish and falsy: a `??` or `||` takes its
-        // right operand then (row `missing-value`).
-        if (may_take_right == TypeFacts::EQ_UNDEFINED_OR_NULL || may_take_right == TypeFacts::FALSY)
-            && self.may_find_no_value(left)
-        {
-            return None;
-        }
         let left_ty = self.expression_facts(left).map(|facts| facts.ty)?;
         // A left operand of `never` has no facts, and may hold any value
         // at run time (a `never[]` a `number[]` parameter filled): both
         // operands are kept, as JavaScript evaluates them (D-665).
-        if self.checker.ty(left_ty).flags.intersects(TypeFlags::NEVER) {
+        if self.checker.ty(left_ty).flags.intersects(TypeFlags::NEVER)
+            || self.checker.has_type_facts(left_ty, may_take_right)
+        {
             return None;
         }
-        (!self.checker.has_type_facts(left_ty, may_take_right)).then_some(left)
+        // A missing value is nullish and falsy: a `??` or `||` takes its
+        // right operand then (row `missing-value`), whatever the facts
+        // say.
+        let may_miss = (may_take_right == TypeFacts::EQ_UNDEFINED_OR_NULL
+            || may_take_right == TypeFacts::FALSY)
+            && (self.may_find_no_value(left)
+                || self.union_read_may_miss(left)
+                || self.may_hold_missing_read(left));
+        (!may_miss).then_some(left)
     }
 
     /// Whether the read `node` (in parentheses or not) may find no value:
@@ -272,7 +275,7 @@ impl Lowerer<'_, '_> {
     /// `noUncheckedIndexedAccess` adds `undefined` to a read,
     /// `getPropertyTypeForIndexType`): an element of an array, a string,
     /// a tuple at a key that names no element, or a key of a `Record`.
-    fn may_find_no_value(&self, node: Node) -> bool {
+    pub(super) fn may_find_no_value(&self, node: Node) -> bool {
         let node = super::expressions::skip_parentheses(self.ast, node);
         matches!(
             node.kind(self.ast),

@@ -531,7 +531,7 @@ fn a_key_that_may_name_a_member_reads_by_its_value() {
     let typed_ast = lowered(source);
     let body = body_of(&typed_ast, "f");
     for expected in [
-        "const v: number | string = ((#pattern_1 Eq \"length\") ? #pattern_0.length : #pattern_0[",
+        "const v: number | string | undefined = ((#pattern_1 Eq \"length\") ? #pattern_0.length : #pattern_0[",
         "((#pattern_4 Eq \"length\") ? #pattern_3.length : ((ToString(#pattern_4) In #pattern_3) ? #pattern_3[",
     ] {
         assert!(body.contains(expected), "{expected}\n{body}");

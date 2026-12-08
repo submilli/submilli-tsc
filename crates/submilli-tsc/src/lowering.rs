@@ -131,6 +131,7 @@ mod literals;
 mod loops;
 mod member_writes;
 mod members;
+mod missing_reads;
 mod module_set;
 mod named;
 mod narrowed_this;

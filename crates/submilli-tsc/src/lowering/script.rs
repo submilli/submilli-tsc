@@ -169,7 +169,7 @@ enum Kept {
 pub(super) struct Lowerer<'l, 'a> {
     pub(super) ast: &'a Ast,
     pub(super) checker: &'l mut Checker<'a>,
-    files: &'l Files<'l>,
+    pub(super) files: &'l Files<'l>,
     /// The global scope's rendered files (`declared`).
     pub(super) library: Library<'l>,
     /// The modules it lowers: the script's one, or a package's
@@ -521,6 +521,9 @@ pub(super) struct Lowerer<'l, 'a> {
     /// The errors the copies' bodies reported (`static_copies`), reported
     /// once at each place by `sorted_refusals`.
     copy_refusals: Vec<Diagnostic>,
+    /// What the tree cannot tell of the reads that may find no value
+    /// (`missing_reads`, row `missing-value`).
+    pub(super) missing_facts: super::missing_reads::MissingFacts,
     /// The statics read or called through a subclass that inherits them
     /// (`D.s`, `D.m()` of a static of `B`), by the span of the read or of
     /// the call and the static's mangled name, with the subclass: the
@@ -860,6 +863,10 @@ impl Lowerer<'_, '_> {
         {
             self.typed_ast.unparsed_main = true;
         }
+        // The reads that may find no value, decided over the whole tree
+        // (row `missing-value`), before the runtime tests of the types it
+        // writes `T | undefined`.
+        self.decide_missing_reads()?;
         // The runtime tests of the tree's types, built now that every type
         // of the script is lowered, then the aliases synthesized for the
         // applications met inside themselves. A script with errors has its
@@ -1166,6 +1173,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             auto_accessor_storages: FxHashMap::default(),
             private_declarations: FxHashMap::default(),
             copy_refusals: Vec::new(),
+            missing_facts: super::missing_reads::MissingFacts::default(),
             early_reads: FxHashMap::default(),
             pattern_targets: FxHashMap::default(),
             static_receivers: FxHashMap::default(),

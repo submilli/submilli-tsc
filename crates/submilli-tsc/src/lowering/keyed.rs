@@ -799,6 +799,7 @@ impl<'l> Lowerer<'l, '_> {
         let index = self.lower_property_key(node.argument_expression(ast))?;
         let ty = self.access_type(node, ty)?;
         self.refuse_unread_generic_receiver(node, &receiver_ty, &ty)?;
+        self.note_generic_read(node)?;
         Ok((TypedExprKind::IndexAccess { receiver, index }, ty))
     }
 

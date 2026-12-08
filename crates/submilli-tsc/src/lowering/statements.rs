@@ -318,6 +318,11 @@ impl Lowerer<'_, '_> {
         let (name, symbol, ty, value) = self.lower_declarator(declaration)?;
         let span = self.span(declaration)?;
         let doc = self.binding_doc(declaration)?;
+        // A local with a written type takes a read that may find no value
+        // by its type (`missing_reads`).
+        if declaration.type_(self.ast).is_some() {
+            self.missing_facts.annotated.insert(name.span);
+        }
         let local = match kind {
             GlobalKind::Let => TypedStmtKind::Let {
                 name,

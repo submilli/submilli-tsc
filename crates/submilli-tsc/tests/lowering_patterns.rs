@@ -343,7 +343,7 @@ fn a_declarations_pattern_takes_its_value_apart_in_order() {
          const #pattern_1: { c: string; d?: boolean } = #pattern_0.b; const c: string = #pattern_1.c; \
          const #pattern_2: boolean | undefined = #pattern_1.d; \
          const d: boolean = ((#pattern_2 Eq undefined) ? true : (#pattern_2 viewed boolean)); \
-         const #pattern_3: number[] = xs; const x: number = #pattern_3[0]; \
+         const #pattern_3: number[] = xs; const x: number | undefined = #pattern_3[0]; \
          const #pattern_4: number | undefined = ((2 Lt #pattern_3.length) ? #pattern_3[2] : undefined); \
          const y: number = ((#pattern_4 Eq undefined) ? 5 : (#pattern_4 viewed number)); \
          const zs: number[] = #pattern_3.slice(3, inf); \
@@ -384,7 +384,7 @@ fn a_declarations_pattern_takes_its_value_apart_in_order() {
     assert_eq!(
         body_of(&lowered(source), "iter"),
         "{ const #pattern_0: Set<number> = s; const #pattern_1: number[] = Array.from(#pattern_0, undefined); \
-         const first: number = #pattern_1[0]; const rest: number[] = #pattern_1.slice(1, inf); \
+         const first: number | undefined = #pattern_1[0]; const rest: number[] = #pattern_1.slice(1, inf); \
          return (first Add rest.length) }"
     );
     // A key that names an array index of an array or a tuple is its
@@ -418,7 +418,7 @@ fn a_key_an_index_signature_reads_with_a_default_is_tested_first() {
     let source = "function r(o: Record<string, number>, d: { p: number; [k: string]: number }): number {\n  const { p, q = 5 } = o;\n  const { p: dp = 1, z = 2 } = d;\n  return p + q + dp + z;\n}\nfunction main(): number { return r({}, { p: 1 }); }\n";
     assert_eq!(
         body_of(&lowered(source), "r"),
-        "{ const #pattern_0: { [key: string]: number } = o; const p: number = #pattern_0.p; \
+        "{ const #pattern_0: { [key: string]: number } = o; const p: number | undefined = #pattern_0.p; \
          const #pattern_1: number | undefined = ((\"q\" In #pattern_0) ? #pattern_0.q : undefined); \
          const q: number = ((#pattern_1 Eq undefined) ? 5 : (#pattern_1 viewed number)); \
          const #pattern_2: { p: number; [key: string]: number } = d; const #pattern_3: number = #pattern_2.p; \
@@ -703,7 +703,7 @@ fn a_key_naming_an_index_of_a_string_is_its_element() {
     let source = "function f(s: string): string {\n  const { 0: c, length } = s;\n  return c + length;\n}\nfunction main(): number { return f(\"ab\").length; }\n";
     assert_eq!(
         body_of(&lowered(source), "f"),
-        "{ const #pattern_0: string = s; const c: string = #pattern_0[0]; const length: number = #pattern_0.length; return (c Add <IntrinsicCall>) }"
+        "{ const #pattern_0: string = s; const c: string | undefined = #pattern_0[0]; const length: number = #pattern_0.length; return (c Add <IntrinsicCall>) }"
     );
 }
 

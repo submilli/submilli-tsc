@@ -18490,3 +18490,134 @@ fn a_virtual_call_names_a_called_function_at_its_arity_and_is_checked_at_its_res
         "a virtual call's result not checked at its type"
     );
 }
+
+#[test]
+fn a_switch_on_a_read_that_may_miss_states_its_unmatched_cases_as_written() {
+    // Row `missing-value` (INT-010): the `switch` states its discriminant
+    // widened with `undefined`, its unmatched cases the type as written
+    // (the read's entry in `widened_missing_reads`), as upstream's
+    // `UnmatchedCases::discriminant_ty` says.
+    let source =
+        "function f(xs: string[]): number { switch (xs[1]) { case \"a\": return 1; } return 2; }";
+    let (typed_ast, _) = lowered_tree(source);
+    let id = switch_ids(&typed_ast)[0];
+    match &typed_ast.try_stmt(id).unwrap().kind {
+        TypedStmtKind::Switch {
+            discriminant_ty,
+            unmatched: Some(unmatched),
+            ..
+        } => {
+            assert_eq!(discriminant_ty.to_string(), "string | undefined");
+            assert_eq!(unmatched.discriminant_ty, Type::String);
+        }
+        other => panic!("no switch with unmatched cases: {other:?}"),
+    }
+    // Neither type is another one's.
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = switch_ids(t)[0];
+            if let Some(unmatched) = switch_parts(t, id).4 {
+                unmatched.discriminant_ty = Type::Number;
+            }
+        }),
+        "a `switch`'s unmatched cases state another discriminant type"
+    );
+    // Without the read's entry, the unmatched cases state the `switch`'s.
+    assert_eq!(
+        defect_after(source, |t| t.widened_missing_reads.clear()),
+        "a `switch`'s unmatched cases state another discriminant type"
+    );
+    // The entry and the unmatched cases both of another type: the read is
+    // not typed as its entry with `undefined`.
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = switch_ids(t)[0];
+            if let Some(unmatched) = switch_parts(t, id).4 {
+                unmatched.discriminant_ty = Type::Number;
+            }
+            for written in t.widened_missing_reads.values_mut() {
+                *written = Type::Number;
+            }
+        }),
+        "a widened read is not typed as its written type with `undefined`"
+    );
+}
+
+#[test]
+fn a_widened_read_is_typed_as_its_written_type_with_undefined() {
+    // Row `missing-value` (INT-010): each `widened_missing_reads` entry's
+    // node is typed as the entry with `undefined`.
+    let source = "function f(xs: number[]): number { return xs[5] ?? 1; }";
+    assert_eq!(defect_after(source, |_| {}), "valid");
+    assert_eq!(
+        defect_after(source, |t| {
+            let ids: Vec<ExprId> = t.widened_missing_reads.keys().copied().collect();
+            for id in ids {
+                t.try_expr_mut(id).unwrap().ty = Type::Number;
+            }
+        }),
+        "a widened read is not typed as its written type with `undefined`"
+    );
+    // An entry of no node of the tree.
+    assert_eq!(
+        defect_after(source, |t| {
+            t.widened_missing_reads
+                .insert(ExprId(u32::MAX), Type::Number);
+        }),
+        "a widened read is no node of the tree"
+    );
+}
+
+#[test]
+fn an_assignments_held_value_that_holds_a_read_is_read_at_its_written_type() {
+    // Row `missing-value` (INT-010, D-767): `n = (o.a = xs[5])` holds the
+    // assigned value in a temporary stored as `T | undefined`
+    // (`widened_bindings`); its result is read at `T`, which the back end
+    // tests, as a holding local's use.
+    let source = "function f(xs: number[]): number { const o: { a?: number } = {}; const n: number = (o.a = xs[5]); return n; }";
+    let (typed_ast, _) = lowered_tree(source);
+    let held: Vec<&String> = typed_ast
+        .maybe_missing_locals
+        .values()
+        .map(|local| &local.message)
+        .collect();
+    assert_eq!(held, ["`xs[5]` on line 1 found no value"]);
+    // Without its `widened_bindings` entry the temporary is read at
+    // another type than its own.
+    assert_eq!(
+        defect_after(source, |t| t.widened_bindings.clear()),
+        "a temporary is read at another type than its own"
+    );
+    // Nor without the message that names its read
+    // (`maybe_missing_locals`): the back end tests a held value only by it.
+    assert_eq!(
+        defect_after(source, |t| t.maybe_missing_locals.clear()),
+        "a temporary is read at another type than its own"
+    );
+    // With its entry, a read of it at a third type (`o`'s, which has its
+    // runtime test) is neither.
+    assert_eq!(
+        defect_after(source, |t| {
+            let mut third = None;
+            for index in 0..t.exprs_len() {
+                let id = ExprId(u32::try_from(index).unwrap());
+                let expr = t.try_expr(id).unwrap();
+                if matches!(&expr.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == "o")
+                {
+                    third = Some(expr.ty.clone());
+                }
+            }
+            let third = third.unwrap();
+            for index in 0..t.exprs_len() {
+                let id = ExprId(u32::try_from(index).unwrap());
+                let expr = t.try_expr_mut(id).unwrap();
+                if matches!(&expr.kind, TypedExprKind::LocalRef { ident, .. }
+                    if ident.name.starts_with("#assigned_"))
+                {
+                    expr.ty = third.clone();
+                }
+            }
+        }),
+        "a temporary is read at another type than its own"
+    );
+}

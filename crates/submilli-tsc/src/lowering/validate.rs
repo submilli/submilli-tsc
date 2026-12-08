@@ -333,6 +333,7 @@ pub(super) fn validate(
     }
     exports_are_held(typed_ast, modules, &globals, &functions)?;
     interfaces_extend_no_cycle(typed_ast, modules)?;
+    widened_reads_are_written_with_undefined(typed_ast)?;
     let generic_rest = typed_ast
         .functions
         .iter()
@@ -437,6 +438,7 @@ pub(super) fn validate(
         ahead: BTreeMap::new(),
         closures: 0,
         temporaries: BTreeMap::new(),
+        held_temporaries: BTreeMap::new(),
         held_list_calls: Vec::new(),
         held_operands: BTreeMap::new(),
         proven_tags: Vec::new(),
@@ -628,6 +630,28 @@ fn names_static_of(public: &str, types: &BTreeSet<&str>) -> bool {
     public
         .match_indices(SEGMENT)
         .any(|(at, _)| public.get(..at).is_some_and(|class| types.contains(class)))
+}
+
+/// `Ok` where each read the tree widened (row `missing-value`,
+/// `widened_missing_reads`) is typed as its written type with `undefined`
+/// (the written type itself where it holds `undefined` already).
+fn widened_reads_are_written_with_undefined(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
+    for (id, written) in &typed_ast.widened_missing_reads {
+        let expr = typed_ast
+            .try_expr(*id)
+            .map_err(|_| invalid("a widened read is no node of the tree"))?;
+        let widened = if written.holds_undefined() {
+            written.clone()
+        } else {
+            Type::union(vec![written.clone(), Type::Undefined])
+        };
+        if expr.ty != widened {
+            return Err(invalid(
+                "a widened read is not typed as its written type with `undefined`",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Whether each entry of the tree's `exports` (`exports`) names what the
@@ -1341,6 +1365,11 @@ struct Validator<'t> {
     /// The type each dispatch's temporary is declared at (`held_values`;
     /// a temporary's name is the script's alone): its reads are at it.
     temporaries: BTreeMap<&'t str, &'t Type>,
+    /// The written type of each temporary that holds a read that may
+    /// find no value (row `missing-value`: an assignment's held value),
+    /// stored as `T | undefined`: a read of it at `T` is tested by the
+    /// back end, as a holding local's is.
+    held_temporaries: BTreeMap<&'t str, Type>,
     /// The calls of the function being walked under whose span a held
     /// call's authored list is kept ([`Self::held_list_in_scope`]),
     /// checked once the function's temporaries are all declared.
@@ -2382,6 +2411,7 @@ impl<'t> Validator<'t> {
                 self.local(&ident.name)?;
                 if let Some(declared) = self.temporaries.get(ident.name.as_str())
                     && **declared != expression.ty
+                    && self.held_temporaries.get(ident.name.as_str()) != Some(&expression.ty)
                 {
                     return Err(invalid("a temporary is read at another type than its own"));
                 }
@@ -4913,7 +4943,14 @@ impl<'t> Validator<'t> {
             }
             (None, Some(unmatched)) => {
                 self.type_parameters_in_scope(&unmatched.values)?;
-                if unmatched.discriminant_ty != *discriminant_ty {
+                // (Where the discriminant is a read that may find no
+                // value, the `switch` states it widened with `undefined`
+                // and its unmatched cases as written, row `missing-value`;
+                // a read cast to its widened type keeps the cast's.)
+                let written = self.typed_ast.widened_missing_reads.get(&discriminant);
+                if unmatched.discriminant_ty != *discriminant_ty
+                    && written != Some(&unmatched.discriminant_ty)
+                {
                     return Err(invalid(
                         "a `switch`'s unmatched cases state another discriminant type",
                     ));
@@ -5321,6 +5358,7 @@ impl<'t> Validator<'t> {
                 self.in_scope.clear();
                 self.ahead.clear();
                 self.temporaries.clear();
+                self.held_temporaries.clear();
                 self.held_operands.clear();
                 self.scopes.push(Vec::new());
                 self.expression(initializer, None)?;
@@ -5667,6 +5705,7 @@ impl<'t> Validator<'t> {
         self.in_scope.clear();
         self.ahead.clear();
         self.temporaries.clear();
+        self.held_temporaries.clear();
         self.held_operands.clear();
         self.scopes.push(Vec::new());
         for param in params {
@@ -6496,6 +6535,15 @@ impl<'t> Validator<'t> {
             }
             if self.temporaries.insert(&name.name, ty).is_some() {
                 return Err(invalid("a temporary is declared twice"));
+            }
+            // A held value that holds a read (row `missing-value`,
+            // D-767): stored widened, and read at its written type, which
+            // the back end tests by the read's message.
+            if self.typed_ast.widened_bindings.contains(&name.span)
+                && self.typed_ast.maybe_missing_locals.contains_key(&name.span)
+            {
+                let written = self.typed_ast.written_binding_type(name.span, ty);
+                self.held_temporaries.insert(&name.name, written);
             }
             after_receiver = is_held_receiver(&name.name);
             if is_role(&name.name, super::assignments::ASSIGNED_TEMPORARY) {

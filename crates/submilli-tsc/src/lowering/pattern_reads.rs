@@ -286,6 +286,12 @@ impl<'l> Lowerer<'l, '_> {
         // by the key's name on the value as it is (`keyed`'s generic
         // element, tsc's `T[K]`).
         let generic = self.is_generic_element_type(held.checked);
+        if generic {
+            // (Row `missing-value`: its missing key is decided by
+            // TypeScript's base constraint of the read, as the plain
+            // read's is; the read is at the element the key names.)
+            self.note_generic_read_of(at.parent(self.ast), checked)?;
+        }
         let indexing = if generic {
             // (Refused below where the tree reads no element of the value, as
             // `keyed`'s generic receiver is.)

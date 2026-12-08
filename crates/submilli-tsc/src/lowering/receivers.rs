@@ -1803,7 +1803,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The name the member access `access` reads: its name, or its key's
     /// (a literal's, or the name of one literal type, `member_key`).
-    fn accessed_name(&mut self, access: Node) -> Option<String> {
+    pub(super) fn accessed_name(&mut self, access: Node) -> Option<String> {
         let ast = self.ast;
         match access.kind(ast) {
             SyntaxKind::PropertyAccessExpression

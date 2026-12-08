@@ -378,10 +378,10 @@ fn a_computed_key_of_another_type_reads_the_element_it_names() {
     let source = "function f(r: Record<string, number>, k: string, n: number, xs: number[], t: `${number}`): number {\n  const { [k]: a, [n]: b = 2 } = r;\n  const { [n]: c, [t]: d, [n + 1]: e = 3 } = xs;\n  return a + b + c + d + e;\n}\nfunction main(): number { return 0; }\n";
     let body = body_of(&lowered(source), "f");
     for expected in [
-        "const #pattern_1: string = k; const a: number = #pattern_0[#pattern_1];",
+        "const #pattern_1: string = k; const a: number | undefined = #pattern_0[#pattern_1];",
         "const #pattern_2: number = n; const #pattern_3: number | undefined = ((ToString(#pattern_2) In #pattern_0) ? #pattern_0[ToString(#pattern_2)] : undefined);",
-        "const #pattern_5: number = n; const c: number = #pattern_4[#pattern_5];",
-        "const #pattern_6: `${number}` = t; const d: number = #pattern_4[{ const #key_7: string = #pattern_6 }",
+        "const #pattern_5: number = n; const c: number | undefined = #pattern_4[#pattern_5];",
+        "const #pattern_6: `${number}` = t; const d: number | undefined = #pattern_4[{ const #key_7: string = #pattern_6 }",
         "((ToString(#pattern_8) In #pattern_4) ? #pattern_4[#pattern_8] : undefined)",
     ] {
         assert!(body.contains(expected), "{expected}\n{body}");
@@ -396,9 +396,9 @@ fn a_computed_key_of_a_generic_or_a_union_value_reads_as_its_element_access_does
     let source = "function f<T extends Record<string, number>>(t: T, k: string, u: string | string[], i: number): number {\n  const { [k]: b } = t;\n  let c = 0;\n  ({ [k]: c } = t);\n  const { [i]: s } = u;\n  return b + c + s.length;\n}\nfunction main(): number { return 0; }\n";
     let body = body_of(&lowered(source), "f");
     for expected in [
-        "const #pattern_1: string = k; const b: number = #pattern_0[#pattern_1];",
+        "const #pattern_1: string = k; const b: number | undefined = #pattern_0[#pattern_1];",
         "const #pattern_3: string = k; c = #pattern_2[#pattern_3]",
-        "const s: string = { const #member_6: string | string[] = #pattern_4 } ((typeof #member_6 is String) ? (#member_6 as string)[#pattern_5] : (#member_6 as string[])[#pattern_5]);",
+        "const s: string | undefined = { const #member_6: string | string[] = #pattern_4 } ((typeof #member_6 is String) ? (#member_6 as string)[#pattern_5] : (#member_6 as string[])[#pattern_5]);",
     ] {
         assert!(body.contains(expected), "{expected}\n{body}");
     }
@@ -449,7 +449,7 @@ fn a_numeric_name_that_is_no_array_index_reads_no_element() {
     let source = "function f(xs: number[], t: [number, number]): number {\n  const { \"-1\": m = 5, \"1.5\": h } = xs;\n  const { \"-1\": q = 8 } = t;\n  let z = 0;\n  ({ \"-1\": z = 3 } = xs);\n  return m + h + q + z;\n}\nfunction main(): number { return 0; }\n";
     let body = body_of(&lowered(source), "f");
     for expected in [
-        "const m: number = 5; const h: number = #pattern_0[1.5];",
+        "const m: number = 5; const h: number | undefined = #pattern_0[1.5];",
         "const q: number = 8;",
         "z = 3",
     ] {
@@ -632,8 +632,8 @@ fn a_numeric_name_of_a_value_read_by_index_is_its_element_access() {
     let source = "function f(s: string, w: string | string[]): string {\n  const { \"-1\": a = \"q\", \"1.5\": b } = s;\n  const { \"1\": c } = w;\n  let d = \"\";\n  ({ \"0\": d } = w);\n  return a + b + c + d;\n}\nfunction main(): number { return 0; }\n";
     let body = body_of(&lowered(source), "f");
     for expected in [
-        "const a: string = \"q\"; const b: string = #pattern_0[1.5];",
-        "const c: string = { const #member_2: string | string[] = #pattern_1 } ((typeof #member_2 is String) ? (#member_2 as string)[1] : (#member_2 as string[])[1]);",
+        "const a: string = \"q\"; const b: string | undefined = #pattern_0[1.5];",
+        "const c: string | undefined = { const #member_2: string | string[] = #pattern_1 } ((typeof #member_2 is String) ? (#member_2 as string)[1] : (#member_2 as string[])[1]);",
         "d = { const #member_4: string | string[] = #pattern_3 } ((typeof #member_4 is String) ? (#member_4 as string)[0] : (#member_4 as string[])[0])",
     ] {
         assert!(body.contains(expected), "{expected}\n{body}");
@@ -642,7 +642,7 @@ fn a_numeric_name_of_a_value_read_by_index_is_its_element_access() {
     let body = body_of(&lowered(source), "f");
     for expected in [
         "const c: string = \"d\";",
-        "const v: number = { const #member_3: T = #pattern_1 } (#member_3 as T & number[])[#pattern_2];",
+        "const v: number | undefined = { const #member_3: T = #pattern_1 } (#member_3 as T & number[])[#pattern_2];",
     ] {
         assert!(body.contains(expected), "{expected}\n{body}");
     }
@@ -745,7 +745,7 @@ fn a_literals_spread_or_an_inherited_name_by_any_key_is_refused_for_its_row() {
     let source = "type Id = string & { readonly __brand?: \"id\" };\nfunction f(l: \"a\" | \"b\", r: Record<string, number>, k: Id): number {\n  const { [l]: w = 0 } = { a: 1 };\n  const { [k]: v } = r;\n  return w + v;\n}\nfunction main(): number { return 0; }\n";
     let body = body_of(&lowered(source), "f");
     assert!(
-        body.contains("const v: number = #pattern_3[#pattern_4];"),
+        body.contains("const v: number | undefined = #pattern_3[#pattern_4];"),
         "{body}"
     );
 }
@@ -802,7 +802,7 @@ fn a_union_key_and_a_rejected_key_beside_a_rest() {
     let source = "function f(r: Record<string, number>, k: string | number, xs: number[], j: 0 | \"1\" | number): number {\n  const { [k]: w } = r;\n  const { [j]: z } = xs;\n  return w + z;\n}\nfunction main(): number { return 0; }\n";
     let body = body_of(&lowered(source), "f");
     assert!(
-        body.contains("const w: number = #pattern_0[ToString(#pattern_1)];"),
+        body.contains("const w: number | undefined = #pattern_0[ToString(#pattern_1)];"),
         "{body}"
     );
     let source = "function f(r: { a: number; b: number }, o: object): number {\n  const { [o]: q, ...rest } = r;\n  return 0;\n}\nfunction main(): number { return 0; }\n";

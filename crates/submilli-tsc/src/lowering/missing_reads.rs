@@ -1,0 +1,2772 @@
+//! Row `missing-value` (D-098, D-126, INT-010, D-766): a read that may
+//! find no value, decided over the lowered tree.
+//!
+//! TypeScript types an element of an array, a string or a `Uint8Array`, an
+//! element of a tuple past its required ones, a key read through an index
+//! signature and a capture group of a match as the element's type `T`,
+//! though JavaScript gives `undefined` where nothing is there. The row
+//! keeps `T` and decides each such read where it is used, as upstream's
+//! back end runs it (`widened_missing_reads`, `maybe_missing_locals`,
+//! `missing_reads_undefined`, `widened_bindings`; the contract's notes on
+//! them):
+//!
+//! - at a check (`??` and `||` left, `!`, `typeof`, both sides of `===` and
+//!   `!==`, a condition of `if`, `while`, `do`, `for` and `?:`, `&&` and
+//!   `||` in one, a `switch`'s discriminant unless it is exhaustive with no
+//!   `default`) a missing value is `undefined`: the read is typed
+//!   `T | undefined` and its written type recorded;
+//! - so it is where the value goes straight into a place whose declared
+//!   type names `undefined` (an optional or `| undefined` parameter as
+//!   instantiated, a written `| undefined` result, an object literal's
+//!   property, an array literal's element, a class field's initializer, a
+//!   target TypeScript does not narrow by the assignment, a cast);
+//! - not so where TypeScript narrows the place by the store to `T` and
+//!   nothing would test a later read of it (a global, a parameter, its
+//!   default, a local a closure captures, a property or element target
+//!   TypeScript narrows): there the read throws, until row
+//!   `missing-read-storage` (INT-141) keeps `undefined` in such a place
+//!   and makes the narrowed read an error (D-768);
+//! - a function's own `let` or `const` without an annotation, captured by
+//!   no closure, holds such a read as it is: stored as `T | undefined`, it
+//!   is a check where a check uses it and throws `MissingValueError` with
+//!   its message where anything else does; a local whose type names
+//!   `undefined` holds it too, as TypeScript narrows it to `T`;
+//! - anywhere else the read throws `MissingValueError` where it finds no
+//!   value, which the back end does for a read typed `T`.
+//!
+//! The pass runs once the lowering built the whole tree, over each root
+//! (the top level, each function, each class member's body and field
+//! initializer), in the evaluation order TypeScript's checker infers in:
+//! first a walk that finds the locals a closure captures, then the walk
+//! that decides. Each node is visited once a walk; the recursion is as
+//! deep as the tree, which the lowering bounds (`MAX_TYPED_HEIGHT`).
+//!
+//! The lowering records what the tree cannot tell ([`MissingFacts`]): the
+//! reads TypeScript resolved through an index signature, the values that
+//! go into a parameter, a written result, an object literal's property or
+//! an array literal's element whose type names `undefined`, the locals
+//! with an annotation and the generic reads whose missing key reads
+//! `undefined`.
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_front_end::typed_ast::{
+    ClosureBody, PostfixTarget, TypedArrayElement, TypedChainPart, TypedClassAccessor,
+    TypedExprKind, TypedObjectFieldSource, TypedObjectMember, TypedParam, TypedStmtKind,
+    TypedSwitchValue, TypedTypeDecl,
+};
+use submilli_front_end::{
+    BinOp, ExprId, FileId, MaybeMissingLocal, Span, StmtId, Type, TypedAst, UnOp,
+};
+
+use super::script::{Lowerer, MAX_TYPED_HEIGHT, Step, Stop};
+use crate::prelude::{Node, SyntaxKind, TypeData, TypeFlags, TypeId};
+use crate::sources::Files;
+
+/// What the lowering records for the pass that the tree cannot tell.
+#[derive(Default)]
+pub(super) struct MissingFacts {
+    /// The spans of the element and property reads TypeScript resolved to
+    /// no property: through an index signature (`may_find_no_value`).
+    pub(super) unresolved: FxHashSet<Span>,
+    /// The values that go straight into a place whose type names
+    /// `undefined` that the tree does not type (an argument's parameter, a
+    /// written result, an object literal's property, an array literal's
+    /// element, an assignment's target property or element TypeScript does
+    /// not narrow by it, a static field's initializer).
+    pub(super) places: FxHashSet<ExprId>,
+    /// The name spans of the `let`s and `const`s with a written type.
+    pub(super) annotated: FxHashSet<Span>,
+    /// The right operands of the logical assignments (`??=`, `||=`,
+    /// `&&=`) of a name: the operator of a local's is its stored value.
+    pub(super) logical_rights: FxHashSet<ExprId>,
+    /// The spans of the generic element reads (`o[k]` of a type
+    /// parameter's value), each with whether its missing key reads
+    /// `undefined`: TypeScript's base constraint of the read holds it.
+    pub(super) generic_reads: FxHashMap<Span, bool>,
+    /// The values assigned by `=`, `??=`, `||=` or `&&=` to each local,
+    /// by its declaration, of the files in `walked`
+    /// (`may_hold_missing_read`).
+    assigned: FxHashMap<Node, Vec<Node>>,
+    /// The source files whose assignments `assigned` holds.
+    walked: FxHashSet<Node>,
+    /// The locals, by their declarations, a destructuring assignment of
+    /// the files in `walked` writes an element or a property to.
+    destructured: FxHashSet<Node>,
+    /// Whether each object or array literal's value is held at the type
+    /// its members' contextual types come from
+    /// (`literal_held_as_contextual`).
+    literal_holders: FxHashMap<Node, bool>,
+    /// Whether each local, by its declaration, may hold a read that may
+    /// find no value (`declaration_holds`).
+    holds: FxHashMap<Node, bool>,
+}
+
+/// Decides the reads of `typed_ast` that may find no value, and gives the
+/// types it wrote, each with the span of a node or a declaration of it.
+///
+/// # Errors
+///
+/// An internal failure where a node is missing from the tree or the tree
+/// is taller than the lowering allows.
+fn decide(
+    typed_ast: &mut TypedAst,
+    facts: &MissingFacts,
+    files: &Files<'_>,
+) -> Result<Vec<(Type, Span)>, CompilerFailure> {
+    let roots = roots(typed_ast);
+    let mut pass = Pass {
+        ast: typed_ast,
+        facts,
+        files,
+        texts: FxHashMap::default(),
+        mode: Mode::Captures,
+        bindings: Vec::new(),
+        by_span: FxHashMap::default(),
+        visible: FxHashMap::default(),
+        scopes: Vec::new(),
+        captured: FxHashSet::default(),
+        free_names: FxHashSet::default(),
+        closures: 0,
+        depth: 0,
+        missable: FxHashSet::default(),
+        uses: FxHashMap::default(),
+        written: Vec::new(),
+        retyped: FxHashSet::default(),
+        in_test: FxHashMap::default(),
+    };
+    for root in &roots {
+        pass.root(root)?;
+    }
+    pass.mode = Mode::Decide;
+    for root in &roots {
+        pass.root(root)?;
+    }
+    Ok(pass.written)
+}
+
+/// A root of the tree the pass walks.
+enum Root {
+    /// A list of statements (the top level, a function's or a class
+    /// member's body block), with the parameters it binds.
+    Statements(Vec<StmtId>, Vec<(String, Span)>),
+    /// A class field's initializer, with whether its field's type names
+    /// `undefined` (or the field is optional).
+    Initializer(ExprId, bool),
+}
+
+/// The names and spans of `params`.
+fn parameters(params: &[TypedParam]) -> Vec<(String, Span)> {
+    params
+        .iter()
+        .map(|param| (param.name.name.clone(), param.name.span))
+        .collect()
+}
+
+/// The roots of `typed_ast`: the top level, each function's body, each
+/// class member's body and each class field's initializer.
+fn roots(typed_ast: &TypedAst) -> Vec<Root> {
+    let mut roots = vec![Root::Statements(
+        typed_ast.top_level_statements.clone(),
+        Vec::new(),
+    )];
+    roots.extend(
+        typed_ast
+            .functions
+            .iter()
+            .map(|function| Root::Statements(vec![function.body], parameters(&function.params))),
+    );
+    for decl in &typed_ast.types {
+        let TypedTypeDecl::Class(class) = decl else {
+            continue;
+        };
+        if let Some(constructor) = &class.constructor {
+            roots.push(Root::Statements(
+                vec![constructor.body],
+                parameters(&constructor.params),
+            ));
+        }
+        for method in &class.methods {
+            roots.push(Root::Statements(
+                vec![method.body],
+                parameters(&method.params),
+            ));
+        }
+        for accessor in &class.accessors {
+            let params = match accessor {
+                TypedClassAccessor::Getter { .. } => Vec::new(),
+                TypedClassAccessor::Setter { param, .. } => parameters(std::slice::from_ref(param)),
+            };
+            roots.push(Root::Statements(vec![accessor.body()], params));
+        }
+        for field in &class.fields {
+            if let Some(initializer) = field.initializer {
+                roots.push(Root::Initializer(
+                    initializer,
+                    field.optional || field.ty.names_undefined(),
+                ));
+            }
+        }
+    }
+    roots
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// The first walk: the locals a closure captures, and the names a root
+    /// uses of no binding of its own.
+    Captures,
+    /// The second walk: the decisions.
+    Decide,
+}
+
+/// A binding of the root being walked.
+struct Local {
+    name: String,
+    /// Its declaration's name span (`maybe_missing_locals`' key).
+    span: Span,
+    /// How many closures the walk was in where it is declared.
+    closures: u32,
+    /// Whether a `let` or a `const` statement declares it (no parameter,
+    /// no loop or catch variable).
+    statement: bool,
+    is_const: bool,
+    /// Its declared type, once its declaration was walked.
+    ty: Option<Type>,
+    /// The read it holds, once it holds one.
+    holds: Option<Span>,
+    /// Whether it is stored as `T | undefined` though declared `T`: an
+    /// unannotated local holding a read.
+    widened_storage: bool,
+    /// The type its reads take where the pass wrote its declaration's
+    /// type `T | undefined`: a temporary holding `typeof`'s operand.
+    retyped: Option<Type>,
+    /// A held value ([`is_held_value`]) whose value goes into a place
+    /// whose type names `undefined` (the assignment's target, the
+    /// dispatched call's parameter): its uses there take a missing value
+    /// as `undefined`.
+    assigned_place: bool,
+}
+
+struct Pass<'t, 'f> {
+    ast: &'t mut TypedAst,
+    facts: &'t MissingFacts,
+    files: &'t Files<'f>,
+    /// The caller's text of each file asked for.
+    texts: FxHashMap<FileId, Option<CallerText<'t>>>,
+    mode: Mode,
+    bindings: Vec<Local>,
+    /// The binding each declaration's name span declares, in the root.
+    by_span: FxHashMap<Span, usize>,
+    /// The bindings in scope by name, innermost last.
+    visible: FxHashMap<String, Vec<usize>>,
+    /// The bindings each enclosing scope declares, innermost last.
+    scopes: Vec<Vec<usize>>,
+    /// The declarations (by name span) a closure uses from outside it.
+    captured: FxHashSet<Span>,
+    /// The names some root uses of no binding of its own (a class member's
+    /// use of a local around its class): a local of such a name is taken
+    /// as captured.
+    free_names: FxHashSet<String>,
+    closures: u32,
+    depth: u32,
+    /// The reads that may find no value, and the nodes whose value is one
+    /// (a conditional's branch, a comma's result).
+    missable: FxHashSet<ExprId>,
+    /// The uses of a local holding a read (a `LocalRef`, or a `Narrowed`
+    /// read of one), with the local.
+    uses: FxHashMap<ExprId, usize>,
+    /// The types the pass wrote, each with the span of its node or
+    /// declaration: their runtime tests and shapes are the tree's.
+    written: Vec<(Type, Span)>,
+    /// The nodes whose type the pass wrote: a literal holding one takes
+    /// its type.
+    retyped: FxHashSet<ExprId>,
+    /// Whether each node decided in a test took a missing value
+    /// (`absorb_in_test`).
+    in_test: FxHashMap<ExprId, bool>,
+}
+
+/// The slack past the lowering's height a walk allows (a node of the tree
+/// is one level of it, and a widening walks back down a branch).
+const SLACK: u32 = 2;
+
+/// `Ok` where the type `ty` the pass wrote at `span` keeps to the
+/// contract's limits on a type's size and depth (`type_size`), as each
+/// type the lowering builds must; the limit's failure otherwise.
+fn within_limits(ty: &Type, span: Span) -> Result<(), CompilerFailure> {
+    submilli_front_end::type_size::check(ty)
+        .map_err(|exceeded| super::types::TypeLimit::from(exceeded).into_failure(Some(span)))
+}
+
+fn internal(message: &str) -> CompilerFailure {
+    CompilerFailure::Internal {
+        stage: CompilerStage::Infer,
+        span: None,
+        message: format!("lowering: missing reads: {message}"),
+    }
+}
+
+fn arena(error: submilli_front_end::arena::ArenaError) -> CompilerFailure {
+    error.into_compiler_failure(CompilerStage::Infer)
+}
+
+impl Pass<'_, '_> {
+    fn enter(&mut self) -> Result<(), CompilerFailure> {
+        if self.depth > MAX_TYPED_HEIGHT.saturating_mul(SLACK) {
+            return Err(internal("the tree is taller than the lowering allows"));
+        }
+        self.depth = self.depth.saturating_add(1);
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    fn deciding(&self) -> bool {
+        self.mode == Mode::Decide
+    }
+
+    fn root(&mut self, root: &Root) -> Result<(), CompilerFailure> {
+        self.bindings.clear();
+        self.by_span.clear();
+        self.visible.clear();
+        self.scopes.clear();
+        self.missable.clear();
+        self.uses.clear();
+        self.closures = 0;
+        self.depth = 0;
+        match root {
+            Root::Statements(statements, params) => {
+                self.push_scope();
+                for (name, span) in params {
+                    self.declare(name, *span, false, false);
+                }
+                self.declare_ahead(statements)?;
+                let walked = statements
+                    .iter()
+                    .try_for_each(|statement| self.stmt(*statement));
+                self.pop_scope();
+                walked
+            }
+            Root::Initializer(value, names_undefined) => {
+                self.expr(*value)?;
+                if self.deciding() && *names_undefined {
+                    self.absorb(*value)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    // ----- Scopes -----
+
+    fn push_scope(&mut self) {
+        self.scopes.push(Vec::new());
+    }
+
+    fn pop_scope(&mut self) {
+        for index in self.scopes.pop().unwrap_or_default() {
+            if let Some(name) = self.bindings.get(index).map(|local| local.name.clone())
+                && let Some(stack) = self.visible.get_mut(&name)
+            {
+                stack.pop();
+            }
+        }
+    }
+
+    /// Declares a binding in the innermost scope.
+    fn declare(&mut self, name: &str, span: Span, statement: bool, is_const: bool) -> usize {
+        let index = self.bindings.len();
+        self.bindings.push(Local {
+            name: name.to_string(),
+            span,
+            closures: self.closures,
+            statement,
+            is_const,
+            ty: None,
+            holds: None,
+            widened_storage: false,
+            retyped: None,
+            assigned_place: false,
+        });
+        self.by_span.insert(span, index);
+        self.visible
+            .entry(name.to_string())
+            .or_default()
+            .push(index);
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.push(index);
+        }
+        index
+    }
+
+    /// Declares the `let`s and `const`s of `statements` in the innermost
+    /// scope: a closure before one may use it.
+    fn declare_ahead(&mut self, statements: &[StmtId]) -> Result<(), CompilerFailure> {
+        for statement in statements {
+            let declared = match &self.ast.try_stmt(*statement).map_err(arena)?.kind {
+                TypedStmtKind::Let { name, .. } => Some((name.name.clone(), name.span, false)),
+                TypedStmtKind::Const { name, .. } => Some((name.name.clone(), name.span, true)),
+                _ => None,
+            };
+            if let Some((name, span, is_const)) = declared {
+                let initialization = self.ast.parameter_initializations.contains(statement);
+                self.declare(&name, span, !initialization, is_const);
+            }
+        }
+        Ok(())
+    }
+
+    /// The binding `name` names where the walk is.
+    fn resolve(&self, name: &str) -> Option<usize> {
+        self.visible
+            .get(name)
+            .and_then(|stack| stack.last().copied())
+    }
+
+    /// A use or a write of the local `name`: in the first walk, a capture
+    /// where a closure uses a binding from outside it, and a free name
+    /// where the root binds none.
+    fn reference(&mut self, name: &str) {
+        if self.deciding() {
+            return;
+        }
+        match self
+            .resolve(name)
+            .and_then(|index| self.bindings.get(index))
+        {
+            Some(local) if local.closures < self.closures => {
+                self.captured.insert(local.span);
+            }
+            Some(_) => {}
+            None => {
+                self.free_names.insert(name.to_string());
+            }
+        }
+    }
+
+    /// Whether the binding `index` may hold a read: a `let` or `const`
+    /// statement's local, not a lowering's temporary but a held value
+    /// ([`is_held_value`]), that no closure captures.
+    fn can_hold(&self, index: usize) -> bool {
+        self.bindings.get(index).is_some_and(|local| {
+            local.statement
+                && (!local.name.starts_with('#') || is_held_value(&local.name))
+                && !self.captured.contains(&local.span)
+                && !self.free_names.contains(&local.name)
+        })
+    }
+
+    // ----- The walk -----
+
+    fn stmt(&mut self, id: StmtId) -> Result<(), CompilerFailure> {
+        self.enter()?;
+        let walked = self.stmt_kind(id);
+        self.leave();
+        walked
+    }
+
+    fn stmt_kind(&mut self, id: StmtId) -> Result<(), CompilerFailure> {
+        let kind = shallow(&self.ast.try_stmt(id).map_err(arena)?.kind);
+        match kind {
+            Shallow::Block(statements) => {
+                self.push_scope();
+                let walked = self
+                    .declare_ahead(&statements)
+                    .and_then(|()| statements.iter().try_for_each(|child| self.stmt(*child)));
+                self.pop_scope();
+                walked?;
+            }
+            Shallow::Local { value } => {
+                self.expr(value)?;
+                self.local(id)?;
+            }
+            Shallow::Rebox { name } => self.reference(&name),
+            Shallow::If {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                self.expr(condition)?;
+                if self.deciding() {
+                    self.absorb_in_test(condition)?;
+                }
+                self.stmt(then_block)?;
+                if let Some(else_block) = else_block {
+                    self.stmt(else_block)?;
+                }
+            }
+            Shallow::While { condition, body } => {
+                self.expr(condition)?;
+                if self.deciding() {
+                    self.absorb_in_test(condition)?;
+                }
+                self.stmt(body)?;
+            }
+            Shallow::DoWhile { body, condition } => {
+                self.stmt(body)?;
+                self.expr(condition)?;
+                if self.deciding() {
+                    self.absorb_in_test(condition)?;
+                }
+            }
+            Shallow::For {
+                init,
+                condition,
+                update,
+                body,
+            } => {
+                self.push_scope();
+                let walked = self.for_parts(&init, condition, update, body);
+                self.pop_scope();
+                walked?;
+            }
+            Shallow::ForOf {
+                name,
+                span,
+                iter,
+                body,
+            } => {
+                self.expr(iter)?;
+                self.push_scope();
+                self.declare(&name, span, false, false);
+                let walked = self.stmt(body);
+                self.pop_scope();
+                walked?;
+            }
+            Shallow::Switch {
+                discriminant,
+                labels,
+                bodies,
+            } => {
+                self.expr(discriminant)?;
+                if self.deciding()
+                    && !self.ast.exhaustive_switches.contains(&discriminant)
+                    && self.absorb(discriminant)?
+                {
+                    self.widen_discriminant(id)?;
+                }
+                for label in labels {
+                    self.expr(label)?;
+                }
+                for body in bodies {
+                    self.stmt(body)?;
+                }
+            }
+            Shallow::Return(value) => {
+                if let Some(value) = value {
+                    self.expr(value)?;
+                    self.place(value)?;
+                }
+            }
+            Shallow::Expr(value) => self.expr(value)?,
+            Shallow::Discarded(value) => {
+                self.expr(value)?;
+                if self.deciding() {
+                    self.discard(value)?;
+                }
+            }
+            Shallow::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                self.stmt(body)?;
+                for (name, span, body) in catches {
+                    self.push_scope();
+                    self.declare(&name, span, false, false);
+                    let walked = self.stmt(body);
+                    self.pop_scope();
+                    walked?;
+                }
+                if let Some(finally) = finally {
+                    self.stmt(finally)?;
+                }
+            }
+            Shallow::AssignLocal { name, value } => {
+                self.expr(value)?;
+                self.reference(&name);
+                self.assign_local(id)?;
+            }
+            Shallow::Assign { parts, value } => {
+                for part in parts {
+                    self.expr(part)?;
+                }
+                self.expr(value)?;
+                self.place(value)?;
+            }
+            Shallow::NarrowRegion { source, body } => {
+                self.expr(source)?;
+                self.stmt(body)?;
+            }
+            Shallow::None => {}
+        }
+        Ok(())
+    }
+
+    fn for_parts(
+        &mut self,
+        init: &[StmtId],
+        condition: Option<ExprId>,
+        update: Option<StmtId>,
+        body: StmtId,
+    ) -> Result<(), CompilerFailure> {
+        self.declare_ahead(init)?;
+        for statement in init {
+            self.stmt(*statement)?;
+        }
+        if let Some(condition) = condition {
+            self.expr(condition)?;
+            if self.deciding() {
+                self.absorb_in_test(condition)?;
+            }
+        }
+        self.stmt(body)?;
+        if let Some(update) = update {
+            self.stmt(update)?;
+        }
+        Ok(())
+    }
+
+    fn expr(&mut self, id: ExprId) -> Result<(), CompilerFailure> {
+        self.enter()?;
+        let walked = self.expr_kind(id);
+        self.leave();
+        walked
+    }
+
+    fn expr_kind(&mut self, id: ExprId) -> Result<(), CompilerFailure> {
+        let expr = self.ast.try_expr(id).map_err(arena)?;
+        match &expr.kind {
+            TypedExprKind::LocalRef { ident, .. } => {
+                let name = ident.name.clone();
+                self.reference(&name);
+                if self.deciding() {
+                    self.local_use(id, &name)?;
+                }
+                return Ok(());
+            }
+            TypedExprKind::Sequence { stmts, result } => {
+                let (stmts, result) = (stmts.clone(), *result);
+                self.push_scope();
+                let walked = self.declare_ahead(&stmts).and_then(|()| {
+                    stmts
+                        .iter()
+                        .try_for_each(|statement| self.stmt(*statement))
+                        .and_then(|()| self.expr(result))
+                });
+                self.pop_scope();
+                walked?;
+                if self.deciding() {
+                    self.forward(id, result)?;
+                    self.note_carrier(id, &[result])?;
+                }
+                return Ok(());
+            }
+            TypedExprKind::Closure {
+                params,
+                body,
+                captured,
+                ..
+            } => {
+                let params = parameters(params);
+                let captured: Vec<String> =
+                    captured.iter().map(|var| var.name.name.clone()).collect();
+                let body = match body {
+                    ClosureBody::Expr(value) => Err(*value),
+                    ClosureBody::Block(block) => Ok(*block),
+                };
+                for name in &captured {
+                    if !self.deciding()
+                        && let Some(local) = self.resolve(name).and_then(|i| self.bindings.get(i))
+                    {
+                        self.captured.insert(local.span);
+                    }
+                }
+                self.closures = self.closures.saturating_add(1);
+                self.push_scope();
+                for (name, span) in &params {
+                    self.declare(name, *span, false, false);
+                }
+                let walked = match body {
+                    Err(value) => self.expr(value).and_then(|()| self.place(value)),
+                    Ok(block) => self.stmt(block),
+                };
+                self.pop_scope();
+                self.closures = self.closures.saturating_sub(1);
+                return walked;
+            }
+            _ => {}
+        }
+        let children = children(&expr.kind);
+        for child in &children.walked {
+            self.expr(*child)?;
+        }
+        if let Some(name) = &children.local {
+            self.reference(name);
+        }
+        if !self.deciding() {
+            return Ok(());
+        }
+        let kind = &self.ast.try_expr(id).map_err(arena)?.kind;
+        match kind {
+            TypedExprKind::Binary { op, lhs, rhs } => {
+                let (op, lhs, rhs) = (*op, *lhs, *rhs);
+                match op {
+                    BinOp::Eq | BinOp::NotEq => {
+                        self.absorb(lhs)?;
+                        self.absorb(rhs)?;
+                    }
+                    BinOp::Or => {
+                        self.absorb_in_test(lhs)?;
+                        self.forward(id, rhs)?;
+                    }
+                    BinOp::And => self.forward(id, rhs)?,
+                    _ => {}
+                }
+            }
+            TypedExprKind::Unary {
+                op: UnOp::Not,
+                operand,
+            } => {
+                let operand = *operand;
+                self.absorb_in_test(operand)?;
+            }
+            TypedExprKind::TypeofTag { value, .. } => {
+                let value = *value;
+                self.absorb(value)?;
+            }
+            TypedExprKind::NullishCoalesce { lhs, rhs } => {
+                let (lhs, rhs) = (*lhs, *rhs);
+                self.absorb(lhs)?;
+                self.forward(id, rhs)?;
+            }
+            TypedExprKind::Ternary { cond, then_, else_ } => {
+                let (cond, then_, else_) = (*cond, *then_, *else_);
+                self.absorb_in_test(cond)?;
+                self.forward(id, then_)?;
+                self.forward(id, else_)?;
+                self.note_carrier(id, &[then_, else_])?;
+            }
+            TypedExprKind::EffectThen { result, .. } => {
+                let result = *result;
+                self.forward(id, result)?;
+                self.note_carrier(id, &[result])?;
+            }
+            TypedExprKind::Cast {
+                value, target_ty, ..
+            } => {
+                let value = *value;
+                if target_ty.names_undefined() && self.absorb(value)? {
+                    self.dissolve_identity_cast(id, value)?;
+                }
+            }
+            TypedExprKind::Narrowed { source, .. } => {
+                let source = *source;
+                self.narrowed_use(id, source)?;
+            }
+            TypedExprKind::IndexAccess { receiver, index } => {
+                let (receiver, index) = (*receiver, *index);
+                self.index_read(id, receiver, index)?;
+            }
+            TypedExprKind::FieldAccess { receiver, name, .. } => {
+                let (receiver, name) = (*receiver, name.name.clone());
+                self.field_read(id, receiver, &name)?;
+            }
+            TypedExprKind::ObjectLiteral { .. } => self.object_literal(id)?,
+            TypedExprKind::ArrayLiteral { .. } => self.array_literal(id)?,
+            TypedExprKind::TupleLiteral { .. } => self.tuple_literal(id)?,
+            _ => {}
+        }
+        for value in children.places {
+            self.place(value)?;
+        }
+        Ok(())
+    }
+
+    // ----- Reads -----
+
+    /// Whether a read typed `ty` is one the row decides: of a type with no
+    /// room for `undefined`, and no error.
+    fn decided_type(ty: &Type) -> bool {
+        !ty.holds_undefined() && !matches!(ty.peel(), Type::Error | Type::Never)
+    }
+
+    fn index_read(
+        &mut self,
+        id: ExprId,
+        receiver: ExprId,
+        index: ExprId,
+    ) -> Result<(), CompilerFailure> {
+        let expr = self.ast.try_expr(id).map_err(arena)?;
+        // A call's spread slot reads `undefined` where it is absent
+        // (`call_spread_index_reads`): no read of the program's. (A
+        // parameter's input, `parameter_inputs`, is a `LocalRef`, which
+        // the validator holds it to, never an element read.)
+        if !Self::decided_type(&expr.ty) || self.ast.call_spread_index_reads.contains(&id) {
+            return Ok(());
+        }
+        let span = expr.span;
+        if let Some(gives_undefined) = self.facts.generic_reads.get(&span) {
+            if *gives_undefined {
+                self.ast.missing_reads_undefined.insert(id);
+            } else {
+                self.missable.insert(id);
+            }
+            return Ok(());
+        }
+        let receiver_ty = self.ast.source_type(receiver).map_err(arena)?;
+        let index_expr = self.ast.try_expr(index).map_err(arena)?;
+        let may_miss = match element_read_may_miss(receiver_ty, &index_expr.kind) {
+            Some(may_miss) => may_miss,
+            None => match object_read_may_miss(receiver_ty, &index_expr.ty) {
+                Some(may_miss) => may_miss,
+                None => self.facts.unresolved.contains(&span),
+            },
+        };
+        if may_miss {
+            self.missable.insert(id);
+        }
+        Ok(())
+    }
+
+    fn field_read(
+        &mut self,
+        id: ExprId,
+        receiver: ExprId,
+        name: &str,
+    ) -> Result<(), CompilerFailure> {
+        let expr = self.ast.try_expr(id).map_err(arena)?;
+        if !Self::decided_type(&expr.ty) {
+            return Ok(());
+        }
+        let span = expr.span;
+        let receiver_ty = self.ast.source_type(receiver).map_err(arena)?;
+        let may_miss = match receiver_ty.peel() {
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => !fields.contains_key(name) && (index.is_some() || !more_indexes.is_empty()),
+            _ => self.facts.unresolved.contains(&span),
+        };
+        if may_miss {
+            self.missable.insert(id);
+        }
+        Ok(())
+    }
+
+    /// A conditional, a comma or an `EffectThen` whose value is one of
+    /// `parts`: a missing read where a part may be one and its type has no
+    /// room for `undefined`.
+    fn note_carrier(&mut self, id: ExprId, parts: &[ExprId]) -> Result<(), CompilerFailure> {
+        let ty = &self.ast.try_expr(id).map_err(arena)?.ty;
+        if Self::decided_type(ty) && parts.iter().any(|part| self.may_be_missing(*part)) {
+            self.missable.insert(id);
+        }
+        Ok(())
+    }
+
+    /// A `LocalRef` of `name`: a use of a local holding a read, which
+    /// takes it as `undefined` where its own type names `undefined`.
+    fn local_use(&mut self, id: ExprId, name: &str) -> Result<(), CompilerFailure> {
+        let Some(index) = self.resolve(name) else {
+            return Ok(());
+        };
+        if let Some(retyped) = self
+            .bindings
+            .get(index)
+            .and_then(|local| local.retyped.clone())
+        {
+            let expr = self.ast.try_expr_mut(id).map_err(arena)?;
+            if expr.ty != retyped {
+                expr.ty = retyped.clone();
+                self.written.push((retyped, expr.span));
+                self.retyped.insert(id);
+            }
+            return Ok(());
+        }
+        if self
+            .bindings
+            .get(index)
+            .is_none_or(|local| local.holds.is_none())
+        {
+            return Ok(());
+        }
+        self.uses.insert(id, index);
+        if use_names_undefined(&self.ast.try_expr(id).map_err(arena)?.ty) {
+            self.widen(id)?;
+        }
+        Ok(())
+    }
+
+    /// A `Narrowed` read whose source reads a local holding a read: a use
+    /// of it, read as the local's plain read at the narrowed type (as
+    /// upstream's checker reads it: a narrowing never proves the value
+    /// present, and the back end tests such a read where its type has no
+    /// room for `undefined`), which takes it as `undefined` where the
+    /// narrowed type names `undefined`.
+    fn narrowed_use(&mut self, id: ExprId, source: ExprId) -> Result<(), CompilerFailure> {
+        let Some(index) = self.uses.get(&source).copied() else {
+            return Ok(());
+        };
+        let inner = match &self.ast.try_expr(id).map_err(arena)?.kind {
+            TypedExprKind::Narrowed { inner, .. } => *inner,
+            _ => return Ok(()),
+        };
+        self.read_plainly(id, source, inner)?;
+        self.uses.remove(&source);
+        self.uses.insert(id, index);
+        if use_names_undefined(&self.ast.try_expr(id).map_err(arena)?.ty) {
+            self.widen(id)?;
+        }
+        Ok(())
+    }
+
+    fn may_be_missing(&self, id: ExprId) -> bool {
+        self.missable.contains(&id) || self.uses.contains_key(&id)
+    }
+
+    /// The span of the read the value `id` may be missing by.
+    fn origin(&mut self, id: ExprId) -> Result<Option<Span>, CompilerFailure> {
+        self.enter()?;
+        let found = self.origin_of(id);
+        self.leave();
+        found
+    }
+
+    fn origin_of(&mut self, id: ExprId) -> Result<Option<Span>, CompilerFailure> {
+        if let Some(index) = self.uses.get(&id) {
+            return Ok(self.bindings.get(*index).and_then(|local| local.holds));
+        }
+        if !self.missable.contains(&id) {
+            return Ok(None);
+        }
+        let expr = self.ast.try_expr(id).map_err(arena)?;
+        let span = expr.span;
+        let parts: Vec<ExprId> = match &expr.kind {
+            TypedExprKind::Ternary { then_, else_, .. } => vec![*then_, *else_],
+            TypedExprKind::Sequence { result, .. } | TypedExprKind::EffectThen { result, .. } => {
+                vec![*result]
+            }
+            _ => return Ok(Some(span)),
+        };
+        for part in parts {
+            if let Some(origin) = self.origin(part)? {
+                return Ok(Some(origin));
+            }
+        }
+        Ok(None)
+    }
+
+    // ----- Decisions -----
+
+    /// Takes a missing value of `id` as `undefined`, if it may be one.
+    fn absorb(&mut self, id: ExprId) -> Result<bool, CompilerFailure> {
+        if !self.may_be_missing(id) {
+            return Ok(false);
+        }
+        self.widen(id)?;
+        Ok(true)
+    }
+
+    /// [`Self::absorb`] in a test: through `&&`, `||` and `!`.
+    /// Each node is decided in a test once (`in_test`): a `!` or `||`
+    /// over a chain of them would otherwise walk the chain again at each.
+    fn absorb_in_test(&mut self, id: ExprId) -> Result<bool, CompilerFailure> {
+        if let Some(absorbed) = self.in_test.get(&id) {
+            return Ok(*absorbed);
+        }
+        self.enter()?;
+        let absorbed = self.absorb_in_test_of(id);
+        self.leave();
+        let absorbed = absorbed?;
+        self.in_test.insert(id, absorbed);
+        Ok(absorbed)
+    }
+
+    fn absorb_in_test_of(&mut self, id: ExprId) -> Result<bool, CompilerFailure> {
+        match self.ast.try_expr(id).map_err(arena)?.kind {
+            TypedExprKind::Binary {
+                op: BinOp::And | BinOp::Or,
+                lhs,
+                rhs,
+            } => {
+                let left = self.absorb_in_test(lhs)?;
+                let right = self.absorb_in_test(rhs)?;
+                if left || right {
+                    self.widen(id)?;
+                }
+                Ok(left || right)
+            }
+            TypedExprKind::Unary {
+                op: UnOp::Not,
+                operand,
+            } => self.absorb_in_test(operand),
+            _ => self.absorb(id),
+        }
+    }
+
+    /// `part`, the value of `id`, goes where `id`'s does: into a place
+    /// that takes `undefined` where `id`'s type names it.
+    fn forward(&mut self, id: ExprId, part: ExprId) -> Result<(), CompilerFailure> {
+        if self.ast.try_expr(id).map_err(arena)?.ty.names_undefined() {
+            self.absorb(part)?;
+        }
+        Ok(())
+    }
+
+    /// `id` goes into a place the lowering recorded as naming `undefined`
+    /// (or is the use of an assignment's held value that does).
+    fn place(&mut self, id: ExprId) -> Result<(), CompilerFailure> {
+        let assigned_place = self
+            .uses
+            .get(&id)
+            .and_then(|index| self.bindings.get(*index))
+            .is_some_and(|local| local.assigned_place);
+        if self.deciding() && (self.facts.places.contains(&id) || assigned_place) {
+            self.absorb(id)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `id` reads an assignment's held value (`#assigned_<n>`).
+    fn is_assigned_use(&self, id: ExprId) -> bool {
+        self.uses
+            .get(&id)
+            .and_then(|index| self.bindings.get(*index))
+            .is_some_and(|local| is_role(&local.name, super::assignments::ASSIGNED_TEMPORARY))
+    }
+
+    /// The value `id` of an expression statement, which goes nowhere: an
+    /// assignment's held value it ends in (`o.a ??= xs[5];`), through a conditional's branches, a
+    /// comma's result, or the right operand of `??`, `||` or `&&` (where
+    /// a logical assignment's held value is), reads as `undefined`, and
+    /// the parts on the way to it are typed with `undefined` too.
+    fn discard(&mut self, id: ExprId) -> Result<bool, CompilerFailure> {
+        self.enter()?;
+        let discarded = self.discard_of(id);
+        self.leave();
+        discarded
+    }
+
+    fn discard_of(&mut self, id: ExprId) -> Result<bool, CompilerFailure> {
+        let parts: Vec<ExprId> = match &self.ast.try_expr(id).map_err(arena)?.kind {
+            TypedExprKind::NullishCoalesce { rhs, .. }
+            | TypedExprKind::Binary {
+                op: BinOp::Or | BinOp::And,
+                rhs,
+                ..
+            } => vec![*rhs],
+            TypedExprKind::Sequence { result, .. } | TypedExprKind::EffectThen { result, .. } => {
+                vec![*result]
+            }
+            TypedExprKind::Ternary { then_, else_, .. } => vec![*then_, *else_],
+            // (A read of the program's own is no check here: the row
+            // throws at it, `xs[5];` included.)
+            _ if self.is_assigned_use(id) => return self.absorb(id),
+            _ => return Ok(false),
+        };
+        let mut widened = false;
+        for part in parts {
+            widened |= self.discard(part)?;
+        }
+        if widened {
+            let expr = self.ast.try_expr_mut(id).map_err(arena)?;
+            if !expr.ty.holds_undefined() {
+                expr.ty = Type::union(vec![expr.ty.clone(), Type::Undefined]);
+                self.written.push((expr.ty.clone(), expr.span));
+                self.retyped.insert(id);
+            }
+        }
+        Ok(widened)
+    }
+
+    /// Types `id` `T | undefined`, recording its written type, and a
+    /// conditional's or a comma's parts that may be missing too.
+    fn widen(&mut self, id: ExprId) -> Result<(), CompilerFailure> {
+        if self.ast.widened_missing_reads.contains_key(&id) {
+            return Ok(());
+        }
+        self.enter()?;
+        let widened = self.widen_parts(id);
+        self.leave();
+        widened?;
+        let expr = self.ast.try_expr_mut(id).map_err(arena)?;
+        let written = expr.ty.clone();
+        if !written.holds_undefined() {
+            expr.ty = Type::union(vec![written.clone(), Type::Undefined]);
+            self.written.push((expr.ty.clone(), expr.span));
+            self.retyped.insert(id);
+        }
+        self.ast.widened_missing_reads.insert(id, written);
+        Ok(())
+    }
+
+    fn widen_parts(&mut self, id: ExprId) -> Result<(), CompilerFailure> {
+        let parts: Vec<ExprId> = match &self.ast.try_expr(id).map_err(arena)?.kind {
+            TypedExprKind::Ternary { then_, else_, .. } => vec![*then_, *else_],
+            TypedExprKind::Sequence { result, .. } | TypedExprKind::EffectThen { result, .. } => {
+                vec![*result]
+            }
+            _ => return Ok(()),
+        };
+        for part in parts {
+            if self.may_be_missing(part) {
+                self.widen(part)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The narrowed use `id` of a local holding a read, as the plain read
+    /// `source` of the local at `id`'s type: its source and inner read
+    /// are left out of the tree.
+    fn read_plainly(
+        &mut self,
+        id: ExprId,
+        source: ExprId,
+        inner: ExprId,
+    ) -> Result<(), CompilerFailure> {
+        let source_expr = self.ast.try_expr(source).map_err(arena)?;
+        let TypedExprKind::LocalRef { ident, boxed } = &source_expr.kind else {
+            return Err(internal("a narrowed use reads no local"));
+        };
+        let kind = TypedExprKind::LocalRef {
+            ident: ident.clone(),
+            boxed: *boxed,
+        };
+        self.ast.try_expr_mut(id).map_err(arena)?.kind = kind;
+        for orphan in [source, inner] {
+            let expr = self.ast.try_expr_mut(orphan).map_err(arena)?;
+            expr.kind = TypedExprKind::Undefined;
+            expr.ty = Type::Undefined;
+            self.ast.widened_missing_reads.remove(&orphan);
+            self.retyped.remove(&orphan);
+        }
+        Ok(())
+    }
+
+    /// The cast `id` of the value `value`, which the pass widened to the
+    /// cast's own type (`xs[i] as number | undefined`): the value in the
+    /// cast's place, as the lowering steps through a cast to its operand's
+    /// own type (`casts`), and the value's node left out of the tree.
+    fn dissolve_identity_cast(&mut self, id: ExprId, value: ExprId) -> Result<(), CompilerFailure> {
+        let cast = self.ast.try_expr(id).map_err(arena)?;
+        let TypedExprKind::Cast { target_ty, .. } = &cast.kind else {
+            return Ok(());
+        };
+        let target = target_ty.clone();
+        let inner = self.ast.try_expr(value).map_err(arena)?;
+        if inner.ty != target {
+            return Ok(());
+        }
+        let (kind, ty) = (inner.kind.clone(), inner.ty.clone());
+        let orphan = self.ast.try_expr_mut(value).map_err(arena)?;
+        orphan.kind = TypedExprKind::Undefined;
+        orphan.ty = Type::Undefined;
+        let cast = self.ast.try_expr_mut(id).map_err(arena)?;
+        cast.kind = kind;
+        cast.ty = ty;
+        if let Some(written) = self.ast.widened_missing_reads.remove(&value) {
+            self.ast.widened_missing_reads.insert(id, written);
+        }
+        // (Taken as `undefined` there, the value is no missing read.)
+        self.missable.remove(&value);
+        self.uses.remove(&value);
+        Ok(())
+    }
+
+    // ----- Literals -----
+
+    /// An object literal, its members walked: a property's value the
+    /// lowering recorded as going into a property whose contextual type
+    /// names `undefined` takes a missing value so, and the literal's field
+    /// takes the type the pass wrote of its value (a nested literal's
+    /// too).
+    fn object_literal(&mut self, id: ExprId) -> Result<(), CompilerFailure> {
+        let expr = self.ast.try_expr(id).map_err(arena)?;
+        let TypedExprKind::ObjectLiteral { members, .. } = &expr.kind else {
+            return Ok(());
+        };
+        if !matches!(expr.ty, Type::Object { .. }) {
+            return Ok(());
+        }
+        let values: Vec<ExprId> = members
+            .iter()
+            .filter_map(|member| match member {
+                TypedObjectMember::Value(value) | TypedObjectMember::Computed { value, .. } => {
+                    Some(*value)
+                }
+                TypedObjectMember::Spread { .. } => None,
+            })
+            .collect();
+        for value in &values {
+            self.place(*value)?;
+        }
+        if !values.iter().any(|value| self.retyped.contains(value)) {
+            return Ok(());
+        }
+        let mut updates = Vec::new();
+        let expr = self.ast.try_expr(id).map_err(arena)?;
+        if let TypedExprKind::ObjectLiteral { fields, .. } = &expr.kind {
+            for (at, field) in fields.iter().enumerate() {
+                if let TypedObjectFieldSource::Literal(value) = &field.source
+                    && self.retyped.contains(value)
+                {
+                    let ty = self.ast.try_expr(*value).map_err(arena)?.ty.clone();
+                    updates.push((at, field.name.name.clone(), ty));
+                }
+            }
+        }
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let expr = self.ast.try_expr_mut(id).map_err(arena)?;
+        if let TypedExprKind::ObjectLiteral { fields, .. } = &mut expr.kind {
+            for (at, _, ty) in &updates {
+                if let Some(field) = fields.get_mut(*at) {
+                    field.ty = ty.clone();
+                }
+            }
+        }
+        if let Type::Object { fields, .. } = &mut expr.ty {
+            for (_, name, ty) in &updates {
+                if let Some(field) = fields.get_mut(name) {
+                    field.ty = ty.clone();
+                }
+            }
+        }
+        let span = expr.span;
+        let ty = expr.ty.clone();
+        if let TypedExprKind::ObjectLiteral { fields, .. } = &expr.kind {
+            let layout = submilli_front_end::typed_ast::object_literal_layout(&ty, fields);
+            self.written.push((layout, span));
+        }
+        self.written.push((ty, span));
+        self.retyped.insert(id);
+        Ok(())
+    }
+
+    /// An array literal, its elements walked: an element the lowering
+    /// recorded as going into an element whose contextual type names
+    /// `undefined` takes a missing value so, and the literal's element
+    /// type takes the types the pass wrote of its elements.
+    fn array_literal(&mut self, id: ExprId) -> Result<(), CompilerFailure> {
+        let expr = self.ast.try_expr(id).map_err(arena)?;
+        let TypedExprKind::ArrayLiteral { elements, .. } = &expr.kind else {
+            return Ok(());
+        };
+        if !matches!(expr.ty, Type::Array(_)) {
+            return Ok(());
+        }
+        let values: Vec<ExprId> = elements
+            .iter()
+            .filter_map(|element| match element {
+                TypedArrayElement::Value(value) => Some(*value),
+                TypedArrayElement::Spread(_) => None,
+            })
+            .collect();
+        for value in &values {
+            self.place(*value)?;
+        }
+        let mut members = Vec::new();
+        for value in values.iter().filter(|value| self.retyped.contains(value)) {
+            members.push(self.ast.try_expr(*value).map_err(arena)?.ty.clone());
+        }
+        if members.is_empty() {
+            return Ok(());
+        }
+        let expr = self.ast.try_expr_mut(id).map_err(arena)?;
+        let TypedExprKind::ArrayLiteral { element_ty, .. } = &mut expr.kind else {
+            return Ok(());
+        };
+        let element = Type::union(std::iter::once(element_ty.clone()).chain(members).collect());
+        *element_ty = element.clone();
+        expr.ty = Type::Array(Box::new(element));
+        self.written.push((expr.ty.clone(), expr.span));
+        self.retyped.insert(id);
+        Ok(())
+    }
+
+    /// A tuple literal, its elements walked: an element whose type in the
+    /// literal names `undefined`, or that the lowering recorded as going
+    /// into such a place, takes a missing value so, and the literal's
+    /// element types take the types the pass wrote of its elements.
+    fn tuple_literal(&mut self, id: ExprId) -> Result<(), CompilerFailure> {
+        let expr = self.ast.try_expr(id).map_err(arena)?;
+        let TypedExprKind::TupleLiteral {
+            elements,
+            element_types,
+        } = &expr.kind
+        else {
+            return Ok(());
+        };
+        let pairs: Vec<(ExprId, bool)> = elements
+            .iter()
+            .zip(element_types)
+            .map(|(element, ty)| (*element, ty.names_undefined()))
+            .collect();
+        for (element, names_undefined) in &pairs {
+            if *names_undefined {
+                self.absorb(*element)?;
+            } else {
+                self.place(*element)?;
+            }
+        }
+        let mut updates = Vec::new();
+        for (at, (element, _)) in pairs.iter().enumerate() {
+            if self.retyped.contains(element) {
+                updates.push((at, self.ast.try_expr(*element).map_err(arena)?.ty.clone()));
+            }
+        }
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let expr = self.ast.try_expr_mut(id).map_err(arena)?;
+        let TypedExprKind::TupleLiteral { element_types, .. } = &mut expr.kind else {
+            return Ok(());
+        };
+        for (at, ty) in &updates {
+            if let Some(slot) = element_types.get_mut(*at) {
+                *slot = Type::union(vec![slot.clone(), ty.clone()]);
+            }
+        }
+        let written = element_types.clone();
+        if let Type::Tuple(tuple) = &mut expr.ty {
+            tuple.elements = written;
+        }
+        self.written.push((expr.ty.clone(), expr.span));
+        self.retyped.insert(id);
+        Ok(())
+    }
+
+    fn widen_discriminant(&mut self, id: StmtId) -> Result<(), CompilerFailure> {
+        let span = self.ast.try_stmt(id).map_err(arena)?.span;
+        if let TypedStmtKind::Switch {
+            discriminant_ty, ..
+        } = &mut self.ast.try_stmt_mut(id).map_err(arena)?.kind
+            && !discriminant_ty.holds_undefined()
+        {
+            *discriminant_ty = Type::union(vec![discriminant_ty.clone(), Type::Undefined]);
+            self.written.push((discriminant_ty.clone(), span));
+        }
+        Ok(())
+    }
+
+    // ----- Locals -----
+
+    /// A `let` or `const` statement, its value walked.
+    fn local(&mut self, id: StmtId) -> Result<(), CompilerFailure> {
+        let statement = self.ast.try_stmt(id).map_err(arena)?;
+        let (name, span, ty, value, is_const) = match &statement.kind {
+            TypedStmtKind::Let {
+                name, ty, value, ..
+            } => (name.name.clone(), name.span, ty.clone(), *value, false),
+            TypedStmtKind::Const {
+                name, ty, value, ..
+            } => (name.name.clone(), name.span, ty.clone(), *value, true),
+            _ => return Ok(()),
+        };
+        let initialization = self.ast.parameter_initializations.contains(&id);
+        let index = match self.by_span.get(&span) {
+            Some(index) if self.resolve(&name) == Some(*index) => *index,
+            _ => self.declare(&name, span, !initialization, is_const),
+        };
+        if let Some(local) = self.bindings.get_mut(index) {
+            local.ty = Some(ty.clone());
+        }
+        if !self.deciding() {
+            return Ok(());
+        }
+        // A parameter's default is no place: TypeScript takes `undefined`
+        // out of the parameter's type where its default's type has none
+        // (`removeOptionalityFromDeclaredType`), as a read's `T` has none,
+        // so the read throws (D-768); nor is a parameter a local that
+        // holds a read.
+        if initialization {
+            return Ok(());
+        }
+        // `typeof`'s operand held in a temporary (`conditions`): a check.
+        if is_role(&name, super::conditions::TYPEOF_TEMPORARY) {
+            if self.absorb(value)? && !ty.holds_undefined() {
+                let retyped = Type::union(vec![ty, Type::Undefined]);
+                if let TypedStmtKind::Let { ty, .. } | TypedStmtKind::Const { ty, .. } =
+                    &mut self.ast.try_stmt_mut(id).map_err(arena)?.kind
+                {
+                    *ty = retyped.clone();
+                }
+                self.written.push((retyped.clone(), span));
+                if let Some(local) = self.bindings.get_mut(index) {
+                    local.retyped = Some(retyped);
+                }
+            }
+            return Ok(());
+        }
+        // An assignment's value held as its result, or a dispatched call's
+        // argument held for its branches: it holds the read as an
+        // unannotated local does, each use deciding it (the store by the
+        // target's type, each branch's argument by the parameter's).
+        let assigned = is_held_value(&name);
+        if assigned {
+            let in_place = self.facts.places.contains(&value);
+            if let Some(local) = self.bindings.get_mut(index) {
+                local.assigned_place = in_place;
+            }
+        }
+        // A local that holds no read (one a closure captures) takes none:
+        // TypeScript narrows it to `T` by its initializer, where nothing
+        // would test it (D-768); a lowering's temporary has no reads
+        // TypeScript narrows.
+        if !assigned && (self.facts.annotated.contains(&span) || name.starts_with('#')) {
+            let absorbed = ty.names_undefined()
+                && (name.starts_with('#') || self.can_hold(index))
+                && self.absorb(value)?;
+            if absorbed && self.can_hold(index) {
+                let message = self.message(&name, span, value)?;
+                self.hold(index, value, message)?;
+            }
+            return Ok(());
+        }
+        // A value TypeScript narrowed to `never` (or an error) is no read
+        // the row decides (`decided_type`): nothing to hold or widen.
+        if !self.can_hold(index) || !Self::decided_type(&ty) {
+            return Ok(());
+        }
+        let Some(read) = self.origin(value)? else {
+            return Ok(());
+        };
+        let message = self.message_for(&name, span, read);
+        self.widen(value)?;
+        let storage = if ty.holds_undefined() {
+            ty
+        } else {
+            Type::union(vec![ty, Type::Undefined])
+        };
+        if let TypedStmtKind::Let { ty, .. } | TypedStmtKind::Const { ty, .. } =
+            &mut self.ast.try_stmt_mut(id).map_err(arena)?.kind
+        {
+            *ty = storage.clone();
+        }
+        self.written.push((storage.clone(), span));
+        if let Some(local) = self.bindings.get_mut(index) {
+            local.widened_storage = true;
+            local.ty = Some(storage);
+        }
+        self.ast.widened_bindings.insert(span);
+        self.hold_at(index, read, message);
+        Ok(())
+    }
+
+    /// An `AssignLocal`, its value walked.
+    fn assign_local(&mut self, id: StmtId) -> Result<(), CompilerFailure> {
+        if !self.deciding() {
+            return Ok(());
+        }
+        let statement = self.ast.try_stmt(id).map_err(arena)?;
+        let TypedStmtKind::AssignLocal {
+            ident,
+            target_ty,
+            value,
+            ..
+        } = &statement.kind
+        else {
+            return Ok(());
+        };
+        let (name, span, target_ty, value) =
+            (ident.name.clone(), ident.span, target_ty.clone(), *value);
+        if self.ast.parameter_initializations.contains(&id) {
+            return Ok(());
+        }
+        let Some(index) = self.resolve(&name) else {
+            return Ok(());
+        };
+        let (widened_storage, is_const) = match self.bindings.get(index) {
+            Some(local) => (local.widened_storage, local.is_const),
+            None => return Ok(()),
+        };
+        if widened_storage {
+            if let Some(part) = self.absorb_store(value)? {
+                self.hold(index, part, assigned_message(&name))?;
+            }
+            if !target_ty.holds_undefined()
+                && let TypedStmtKind::AssignLocal { target_ty, .. } =
+                    &mut self.ast.try_stmt_mut(id).map_err(arena)?.kind
+            {
+                *target_ty = Type::union(vec![target_ty.clone(), Type::Undefined]);
+                self.written.push((target_ty.clone(), span));
+            }
+            self.ast.widened_bindings.insert(span);
+            return Ok(());
+        }
+        // A binding that holds no read (a parameter, one a closure
+        // captures) takes none: TypeScript narrows it to `T` by the
+        // assignment, where nothing would test it (D-768).
+        if is_const || !target_ty.names_undefined() || !self.can_hold(index) {
+            return Ok(());
+        }
+        if let Some(part) = self.absorb_store(value)? {
+            self.hold(index, part, assigned_message(&name))?;
+        }
+        Ok(())
+    }
+
+    /// Takes a missing value of the value `value` an assignment stores as
+    /// `undefined`, giving the part it may be missing by: the value, or
+    /// the right operand of a logical assignment's `??`, `||` or `&&`
+    /// (`n ||= xs[5]`, whose store takes it, D-767), the operator then
+    /// typed with `undefined`.
+    fn absorb_store(&mut self, value: ExprId) -> Result<Option<ExprId>, CompilerFailure> {
+        let logical = match &self.ast.try_expr(value).map_err(arena)?.kind {
+            TypedExprKind::NullishCoalesce { rhs, .. }
+            | TypedExprKind::Binary {
+                op: BinOp::Or | BinOp::And,
+                rhs,
+                ..
+            } if self.facts.logical_rights.contains(rhs) => Some(*rhs),
+            _ => None,
+        };
+        let Some(rhs) = logical else {
+            return Ok(self.absorb(value)?.then_some(value));
+        };
+        if !self.absorb(rhs)? {
+            return Ok(None);
+        }
+        let expr = self.ast.try_expr_mut(value).map_err(arena)?;
+        if !expr.ty.holds_undefined() {
+            expr.ty = Type::union(vec![expr.ty.clone(), Type::Undefined]);
+            self.written.push((expr.ty.clone(), expr.span));
+            self.retyped.insert(value);
+        }
+        Ok(Some(rhs))
+    }
+
+    /// The local `index` holds the read `value` may be missing by.
+    fn hold(
+        &mut self,
+        index: usize,
+        value: ExprId,
+        message: String,
+    ) -> Result<(), CompilerFailure> {
+        if let Some(read) = self.origin(value)? {
+            self.hold_at(index, read, message);
+        }
+        Ok(())
+    }
+
+    fn hold_at(&mut self, index: usize, read: Span, message: String) {
+        let Some(local) = self.bindings.get_mut(index) else {
+            return;
+        };
+        local.holds = Some(read);
+        let has_present_flag = local
+            .ty
+            .as_ref()
+            .is_some_and(Type::has_type_parameter_member);
+        self.ast.maybe_missing_locals.insert(
+            local.span,
+            MaybeMissingLocal {
+                message,
+                has_present_flag,
+            },
+        );
+    }
+
+    fn message(
+        &mut self,
+        name: &str,
+        binding: Span,
+        value: ExprId,
+    ) -> Result<String, CompilerFailure> {
+        Ok(match self.origin(value)? {
+            Some(read) => self.message_for(name, binding, read),
+            None => format!("`{name}` is missing: the read it holds found no value"),
+        })
+    }
+
+    /// The message of `MissingValueError` a use of the local `name`
+    /// (bound at `binding`) throws where the read at `read` found no value
+    /// (upstream's `missing_local_message`). A pattern's read is written
+    /// as the element that binds the name: its destructured element.
+    fn message_for(&mut self, name: &str, binding: Span, read: Span) -> String {
+        let destructured =
+            read.file == binding.file && read.start <= binding.start && binding.end <= read.end;
+        let files = self.files;
+        let caller = self
+            .texts
+            .entry(read.file)
+            .or_insert_with(|| files.caller_text(read.file).map(CallerText::new))
+            .as_ref();
+        let start = usize::try_from(read.start).ok();
+        let end = usize::try_from(read.end).ok();
+        let quoted = caller
+            .zip(start.zip(end))
+            .and_then(|(caller, (start, end))| caller.text.get(start..end))
+            .filter(|quoted| {
+                // (At most 64 characters are at most 256 bytes: a longer
+                // read is not scanned.)
+                quoted.len() <= 256 && quoted.chars().count() <= 64 && !quoted.contains('\n')
+            });
+        let line = caller
+            .zip(start)
+            .and_then(|(caller, start)| caller.line(start));
+        // A temporary has no name a reader wrote (upstream's hidden
+        // binding's form).
+        if name.starts_with('#') {
+            return match (quoted, line) {
+                (Some(quoted), Some(line)) => format!("`{quoted}` on line {line} found no value"),
+                (_, Some(line)) => format!("the read on line {line} found no value"),
+                _ => "the read found no value".to_string(),
+            };
+        }
+        match (quoted, line) {
+            (Some(_), Some(line)) if destructured => {
+                format!(
+                    "`{name}` is missing: its destructured element on line {line} found no value"
+                )
+            }
+            (Some(quoted), Some(line)) => {
+                format!("`{name}` is missing: `{quoted}` on line {line} found no value")
+            }
+            (None, Some(line)) => {
+                format!("`{name}` is missing: the read on line {line} found no value")
+            }
+            // (No line: the source has no caller's text, so nothing is
+            // quoted either; a quote always has its line.)
+            (_, None) => format!("`{name}` is missing: the read it holds found no value"),
+        }
+    }
+}
+
+/// The walk of [`Lowerer::declaration_holds`] over the locals whose
+/// values name each other (Tarjan's strongly connected parts).
+#[derive(Default)]
+struct HoldsWalk {
+    /// Each local entered, by its declaration, with its number.
+    on_stack: FxHashMap<Node, usize>,
+    /// The locals entered whose part is not decided yet.
+    stack: Vec<Node>,
+    /// The locals being walked, innermost last.
+    frames: Vec<HoldsFrame>,
+}
+
+struct HoldsFrame {
+    declaration: Node,
+    index: usize,
+    /// The lowest number of a local on the stack it reaches.
+    low: usize,
+    /// Whether it, or a local it reaches, may hold a read.
+    holds: bool,
+    /// The locals its values name, not walked yet.
+    next: Vec<Node>,
+}
+
+/// A caller's text with where each of its lines starts, built once per
+/// file: a message's line is a search, not a count from the start.
+struct CallerText<'t> {
+    text: &'t str,
+    /// The offset of each line's first byte, ascending, the first `0`.
+    line_starts: Vec<usize>,
+}
+
+impl<'t> CallerText<'t> {
+    fn new(text: &'t str) -> Self {
+        let line_starts = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(at, _)| at.saturating_add(1)))
+            .collect();
+        CallerText { text, line_starts }
+    }
+
+    /// The 1-based line of the offset `at`, if it is in the text.
+    fn line(&self, at: usize) -> Option<usize> {
+        // (The first line starts at `0`, so the count is at least 1.)
+        self.text
+            .is_char_boundary(at)
+            .then(|| self.line_starts.partition_point(|start| *start <= at))
+    }
+}
+
+/// Whether `name` is a temporary that holds a value of the program's for
+/// the places it goes to: an assignment's value held as its result
+/// (`#assigned_<n>`), or a dispatched call's argument held for each of
+/// its branches (`#argument_<n>`).
+fn is_held_value(name: &str) -> bool {
+    is_role(name, super::assignments::ASSIGNED_TEMPORARY)
+        || is_role(name, super::dispatch::ARGUMENT_TEMPORARY)
+}
+
+/// Whether `name` is a lowering's temporary of the role `role`
+/// (`#<role>_<n>`).
+fn is_role(name: &str, role: &str) -> bool {
+    name.strip_prefix('#')
+        .and_then(|rest| rest.strip_prefix(role))
+        .is_some_and(|rest| rest.starts_with('_'))
+}
+
+fn assigned_message(name: &str) -> String {
+    format!("`{name}` is missing: a read assigned to it found no value")
+}
+
+/// Whether a use typed `ty` takes `undefined` (upstream's
+/// `missing_local_use_names_undefined`).
+fn use_names_undefined(ty: &Type) -> bool {
+    match ty {
+        Type::Refined { original, .. } => use_names_undefined(original),
+        Type::Alias { ty, .. } | Type::Readonly(ty) => use_names_undefined(ty),
+        Type::Union(members) => members.iter().any(use_names_undefined),
+        Type::Undefined | Type::Void => true,
+        _ => false,
+    }
+}
+
+/// Whether a read of an element of a value of `receiver` at the index
+/// `index` may find none (upstream's `index_read_may_miss`, and a tuple's
+/// at a key past its required elements, which TypeScript reads through its
+/// number index signature): `None` for a receiver read by name.
+fn element_read_may_miss(receiver: &Type, index: &TypedExprKind) -> Option<bool> {
+    let literal = match index {
+        TypedExprKind::Number(n) => Some(*n),
+        _ => None,
+    };
+    let receiver = receiver.peel();
+    match receiver {
+        // A union's read may miss where a member's may; it is decided
+        // here where every member is read by index (a member read by name
+        // is the other criteria's).
+        Type::Union(members) => {
+            let mut every_by_index = true;
+            for member in members {
+                match element_member_may_miss(member.peel(), literal) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => every_by_index = false,
+                }
+            }
+            every_by_index.then_some(false)
+        }
+        other => element_member_may_miss(other, literal),
+    }
+}
+
+/// [`element_read_may_miss`] of a receiver of no union type.
+fn element_member_may_miss(receiver: &Type, literal: Option<f64>) -> Option<bool> {
+    if receiver.is_regexp_match_array() {
+        return Some(literal != Some(0.0));
+    }
+    Some(match receiver {
+        Type::Array(_) | Type::Uint8Array => true,
+        Type::Tuple(tuple) => {
+            let prefix = tuple.required_prefix_len();
+            !literal.is_some_and(|n| {
+                n.is_finite()
+                    && n.fract() == 0.0
+                    && n >= 0.0
+                    && u32::try_from(prefix).is_ok_and(|prefix| n < f64::from(prefix))
+            })
+        }
+        other if other.is_string_shaped() => true,
+        _ => return None,
+    })
+}
+
+/// Whether a read of a value of the object type `receiver` by a key of
+/// type `key` may find no value: a key no field of it is, read through its
+/// index signature. `None` for a receiver of no object type.
+fn object_read_may_miss(receiver: &Type, key: &Type) -> Option<bool> {
+    let Type::Object {
+        fields,
+        index,
+        more_indexes,
+    } = receiver.peel()
+    else {
+        return None;
+    };
+    if index.is_none() && more_indexes.is_empty() {
+        return Some(false);
+    }
+    Some(match finite_keys(key) {
+        Some(keys) => keys.iter().any(|key| !fields.contains_key(key)),
+        None => true,
+    })
+}
+
+/// The property names a key of type `key` may be, if it is a finite union
+/// of literals.
+fn finite_keys(key: &Type) -> Option<Vec<String>> {
+    match key.peel() {
+        Type::StringLiteral(name) => Some(vec![name.clone()]),
+        Type::NumberLiteral(n) => Some(vec![submilli_front_end::number_format::format_number_js(
+            n.0,
+        )]),
+        Type::Union(members) => {
+            let mut keys = Vec::new();
+            for member in members {
+                keys.extend(finite_keys(member)?);
+            }
+            Some(keys)
+        }
+        _ => None,
+    }
+}
+
+/// A statement's parts the walk needs, out of the tree's borrow.
+enum Shallow {
+    Block(Vec<StmtId>),
+    Local {
+        value: ExprId,
+    },
+    Rebox {
+        name: String,
+    },
+    If {
+        condition: ExprId,
+        then_block: StmtId,
+        else_block: Option<StmtId>,
+    },
+    While {
+        condition: ExprId,
+        body: StmtId,
+    },
+    DoWhile {
+        body: StmtId,
+        condition: ExprId,
+    },
+    For {
+        init: Vec<StmtId>,
+        condition: Option<ExprId>,
+        update: Option<StmtId>,
+        body: StmtId,
+    },
+    ForOf {
+        name: String,
+        span: Span,
+        iter: ExprId,
+        body: StmtId,
+    },
+    Switch {
+        discriminant: ExprId,
+        labels: Vec<ExprId>,
+        bodies: Vec<StmtId>,
+    },
+    Return(Option<ExprId>),
+    Expr(ExprId),
+    /// An expression statement's value, which goes nowhere.
+    Discarded(ExprId),
+    Try {
+        body: StmtId,
+        catches: Vec<(String, Span, StmtId)>,
+        finally: Option<StmtId>,
+    },
+    AssignLocal {
+        name: String,
+        value: ExprId,
+    },
+    /// A write of a global, a field, a `super` property or an element: its
+    /// receiver and key, and its value, which takes a missing value where
+    /// the lowering recorded it as going into a place (a static field's
+    /// initializer; never a module-level binding, which TypeScript
+    /// narrows by the store, D-768).
+    Assign {
+        parts: Vec<ExprId>,
+        value: ExprId,
+    },
+    NarrowRegion {
+        source: ExprId,
+        body: StmtId,
+    },
+    None,
+}
+
+/// The kind of the statement `kind`, its children's ids only.
+fn shallow(kind: &TypedStmtKind) -> Shallow {
+    match kind {
+        TypedStmtKind::Block(statements) => Shallow::Block(statements.clone()),
+        TypedStmtKind::Let { value, .. } | TypedStmtKind::Const { value, .. } => {
+            Shallow::Local { value: *value }
+        }
+        TypedStmtKind::ReboxLocal { ident, .. } => Shallow::Rebox {
+            name: ident.name.clone(),
+        },
+        TypedStmtKind::If {
+            condition,
+            then_block,
+            else_block,
+        } => Shallow::If {
+            condition: *condition,
+            then_block: *then_block,
+            else_block: *else_block,
+        },
+        TypedStmtKind::While { condition, body } => Shallow::While {
+            condition: *condition,
+            body: *body,
+        },
+        TypedStmtKind::DoWhile { body, condition } => Shallow::DoWhile {
+            body: *body,
+            condition: *condition,
+        },
+        TypedStmtKind::For {
+            init,
+            condition,
+            update,
+            body,
+        } => Shallow::For {
+            init: init.clone(),
+            condition: *condition,
+            update: *update,
+            body: *body,
+        },
+        TypedStmtKind::ForOf {
+            name, iter, body, ..
+        } => Shallow::ForOf {
+            name: name.name.clone(),
+            span: name.span,
+            iter: *iter,
+            body: *body,
+        },
+        TypedStmtKind::Switch {
+            discriminant,
+            cases,
+            default,
+            ..
+        } => {
+            let mut labels = Vec::new();
+            for case in cases {
+                for value in &case.values {
+                    if let TypedSwitchValue::Expr {
+                        label, comparison, ..
+                    } = value
+                    {
+                        labels.push(*label);
+                        labels.push(*comparison);
+                    }
+                }
+            }
+            let bodies = cases.iter().map(|case| case.body).chain(*default).collect();
+            Shallow::Switch {
+                discriminant: *discriminant,
+                labels,
+                bodies,
+            }
+        }
+        TypedStmtKind::Break | TypedStmtKind::Continue => Shallow::None,
+        TypedStmtKind::Return(value) => Shallow::Return(*value),
+        TypedStmtKind::Throw { value } => Shallow::Expr(*value),
+        TypedStmtKind::Expr(value) => Shallow::Discarded(*value),
+        TypedStmtKind::Try {
+            body,
+            catches,
+            finally,
+        } => Shallow::Try {
+            body: *body,
+            catches: catches
+                .iter()
+                .map(|catch| (catch.binding.name.clone(), catch.binding.span, catch.body))
+                .collect(),
+            finally: *finally,
+        },
+        TypedStmtKind::AssignLocal { ident, value, .. } => Shallow::AssignLocal {
+            name: ident.name.clone(),
+            value: *value,
+        },
+        TypedStmtKind::AssignGlobal { value, .. } => Shallow::Assign {
+            parts: Vec::new(),
+            value: *value,
+        },
+        TypedStmtKind::AssignField {
+            receiver, value, ..
+        } => Shallow::Assign {
+            parts: vec![*receiver],
+            value: *value,
+        },
+        TypedStmtKind::SuperSet { value, .. } => Shallow::Assign {
+            parts: Vec::new(),
+            value: *value,
+        },
+        TypedStmtKind::AssignIndex {
+            receiver,
+            index,
+            value,
+            ..
+        } => Shallow::Assign {
+            parts: vec![*receiver, *index],
+            value: *value,
+        },
+        TypedStmtKind::NarrowRegion { source, body, .. } => Shallow::NarrowRegion {
+            source: *source,
+            body: *body,
+        },
+    }
+}
+
+/// An expression's children the walk visits, in evaluation order, the
+/// local it writes, and those of its children that go into a place the
+/// lowering may have recorded (`MissingFacts::places`).
+struct Children {
+    walked: Vec<ExprId>,
+    local: Option<String>,
+    places: Vec<ExprId>,
+}
+
+/// The children of an expression other than a `LocalRef`, a `Sequence`
+/// and a `Closure` (which the walk takes itself).
+fn children(kind: &TypedExprKind) -> Children {
+    let mut walked = Vec::new();
+    let mut local = None;
+    let mut places = Vec::new();
+    match kind {
+        TypedExprKind::Number(_)
+        | TypedExprKind::BigInt(_)
+        | TypedExprKind::String(_)
+        | TypedExprKind::Boolean(_)
+        | TypedExprKind::Null
+        | TypedExprKind::Undefined
+        | TypedExprKind::This
+        | TypedExprKind::Regex { .. }
+        | TypedExprKind::TemplateObject { .. }
+        | TypedExprKind::LocalRef { .. }
+        | TypedExprKind::LocalNarrowRef { .. }
+        | TypedExprKind::GlobalRef { .. }
+        | TypedExprKind::FunctionRef { .. }
+        | TypedExprKind::ClassValue { .. }
+        | TypedExprKind::SuperGet { .. }
+        | TypedExprKind::NumberEnumMember { .. }
+        | TypedExprKind::StringEnumMember { .. }
+        | TypedExprKind::Sequence { .. }
+        | TypedExprKind::Closure { .. } => {}
+        TypedExprKind::EffectThen { effect, result } => walked.extend([*effect, *result]),
+        TypedExprKind::Binary { lhs, rhs, .. } | TypedExprKind::NullishCoalesce { lhs, rhs } => {
+            walked.extend([*lhs, *rhs])
+        }
+        TypedExprKind::Unary { operand, .. } => walked.push(*operand),
+        TypedExprKind::Call { args, .. }
+        | TypedExprKind::VirtualCall { args, .. }
+        | TypedExprKind::IntrinsicCall { args, .. }
+        | TypedExprKind::SuperCtorCall { args, .. }
+        | TypedExprKind::SuperMethodCall { args, .. } => {
+            walked.extend(args.iter().copied());
+            places.extend(args.iter().copied());
+        }
+        TypedExprKind::CallClosure {
+            callee,
+            receiver,
+            args,
+            ..
+        } => {
+            walked.push(*callee);
+            walked.extend(*receiver);
+            walked.extend(args.iter().copied());
+            places.extend(args.iter().copied());
+        }
+        TypedExprKind::GenericCall { args, .. } => {
+            walked.extend(args.iter().map(|arg| arg.expr));
+            places.extend(args.iter().map(|arg| arg.expr));
+        }
+        TypedExprKind::MethodCall { receiver, args, .. } => {
+            walked.push(*receiver);
+            walked.extend(args.iter().copied());
+            places.extend(args.iter().copied());
+        }
+        TypedExprKind::GenericMethodCall { receiver, args, .. } => {
+            walked.push(*receiver);
+            walked.extend(args.iter().map(|arg| arg.expr));
+            places.extend(args.iter().map(|arg| arg.expr));
+        }
+        TypedExprKind::ObjectLiteral { members, .. } => {
+            for member in members {
+                match member {
+                    TypedObjectMember::Computed { key, value } => walked.extend([*key, *value]),
+                    TypedObjectMember::Value(value) => walked.push(*value),
+                    TypedObjectMember::Spread { source, .. } => walked.push(*source),
+                }
+            }
+        }
+        TypedExprKind::ArrayLiteral { elements, .. } => {
+            walked.extend(elements.iter().map(TypedArrayElement::expr_id));
+        }
+        TypedExprKind::TupleLiteral { elements, .. } => walked.extend(elements.iter().copied()),
+        TypedExprKind::FieldAccess { receiver, .. }
+        | TypedExprKind::DeleteField { receiver, .. }
+        | TypedExprKind::InterfacePropertyAccess { receiver, .. } => walked.push(*receiver),
+        TypedExprKind::IndexAccess { receiver, index } => walked.extend([*receiver, *index]),
+        TypedExprKind::InstantiateFunction { value, .. }
+        | TypedExprKind::TypeofTag { value, .. }
+        | TypedExprKind::NonNullAssert { value }
+        | TypedExprKind::Cast { value, .. }
+        | TypedExprKind::InstanceOf { value, .. } => walked.push(*value),
+        TypedExprKind::Narrowed { source, inner, .. } => walked.extend([*source, *inner]),
+        TypedExprKind::Ternary { cond, then_, else_ } => walked.extend([*cond, *then_, *else_]),
+        TypedExprKind::OptionalChain { base, parts } => {
+            walked.push(*base);
+            for part in parts {
+                match part {
+                    TypedChainPart::Index { idx, .. } => {
+                        walked.push(*idx);
+                    }
+                    TypedChainPart::Call { args, .. } | TypedChainPart::MethodCall { args, .. } => {
+                        walked.extend(args.iter().copied());
+                    }
+                    TypedChainPart::Constraint { .. }
+                    | TypedChainPart::Field { .. }
+                    | TypedChainPart::InterfaceProperty { .. }
+                    | TypedChainPart::NonNull { .. } => {}
+                }
+            }
+        }
+        TypedExprKind::PostfixUnary { target, .. } => match target {
+            PostfixTarget::Local { ident, .. } => local = Some(ident.name.clone()),
+            PostfixTarget::Global { .. } => {}
+            PostfixTarget::Field { receiver, .. } => walked.push(*receiver),
+            PostfixTarget::Index {
+                receiver, index, ..
+            } => walked.extend([*receiver, *index]),
+        },
+    }
+    Children {
+        walked,
+        local,
+        places,
+    }
+}
+
+impl Lowerer<'_, '_> {
+    /// Decides the reads of the tree that may find no value
+    /// ([`decide`]), and records the runtime tests and shapes of the types
+    /// that writes.
+    pub(super) fn decide_missing_reads(&mut self) -> Result<(), CompilerFailure> {
+        let written = decide(&mut self.typed_ast, &self.missing_facts, self.files)?;
+        for (ty, span) in written {
+            within_limits(&ty, span)?;
+            if let Err(stop) = self.record_runtime_type_test(&ty, span) {
+                return Err(match stop {
+                    Stop::Failed(failure) => failure,
+                    Stop::Refused | Stop::Covered => {
+                        internal("a written type's runtime test was refused")
+                    }
+                });
+            }
+            self.collect_shapes(&ty);
+        }
+        Ok(())
+    }
+
+    /// Notes what the tree cannot tell of the expression `node` (in
+    /// parentheses or not), lowered as `id`: a read TypeScript resolved
+    /// through an index signature (or a union's read that some member
+    /// reads through one), a generic element read's base constraint, and
+    /// a value that goes straight into a place whose type names
+    /// `undefined`.
+    pub(super) fn note_missing_facts(&mut self, node: Node, id: ExprId) -> Step<()> {
+        let ast = self.ast;
+        let inner = super::expressions::skip_parentheses(ast, node);
+        if matches!(
+            inner.kind(ast),
+            SyntaxKind::ElementAccessExpression | SyntaxKind::PropertyAccessExpression
+        ) && (self.may_find_no_value(inner) || self.union_read_may_miss(inner))
+        {
+            let span = self.span(inner)?;
+            self.missing_facts.unresolved.insert(span);
+        }
+        // The right operand of a name's logical assignment, whose store the
+        // operator is (`absorb_store`).
+        let parent = node.parent(ast);
+        if parent.kind(ast) == SyntaxKind::BinaryExpression
+            && parent.right(ast) == node
+            && matches!(
+                parent.operator_token(ast).kind(ast),
+                SyntaxKind::QuestionQuestionEqualsToken
+                    | SyntaxKind::BarBarEqualsToken
+                    | SyntaxKind::AmpersandAmpersandEqualsToken
+            )
+            && super::expressions::skip_parentheses(ast, parent.left(ast)).kind(ast)
+                == SyntaxKind::Identifier
+        {
+            self.missing_facts.logical_rights.insert(id);
+        }
+        let expr = self
+            .typed_ast
+            .try_expr(id)
+            .map_err(|error| Stop::Failed(arena(error)))?;
+        // An element read typed as a generic indexed access (`o[k]` of an
+        // `o: { a?: number }` by a `k: Q`, I-511), which a route other
+        // than the generic receiver's lowered: decided by TypeScript's
+        // base constraint of it, as that route's read is.
+        let read = match &expr.kind {
+            TypedExprKind::Narrowed { source, .. } => *source,
+            _ => id,
+        };
+        let generic_read = inner.kind(ast) == SyntaxKind::ElementAccessExpression
+            && self.typed_ast.try_expr(read).is_ok_and(|read| {
+                matches!(read.kind, TypedExprKind::IndexAccess { .. })
+                    && matches!(read.ty.peel(), Type::IndexedAccess { .. })
+            });
+        if generic_read {
+            let span = self.span(inner)?;
+            if !self.missing_facts.generic_reads.contains_key(&span) {
+                self.note_generic_read(inner)?;
+            }
+        }
+        let expr = self
+            .typed_ast
+            .try_expr(id)
+            .map_err(|error| Stop::Failed(arena(error)))?;
+        let may_carry = matches!(
+            expr.kind,
+            TypedExprKind::IndexAccess { .. }
+                | TypedExprKind::FieldAccess { .. }
+                | TypedExprKind::LocalRef { .. }
+                | TypedExprKind::Narrowed { .. }
+                | TypedExprKind::Ternary { .. }
+                | TypedExprKind::Sequence { .. }
+                | TypedExprKind::EffectThen { .. }
+        );
+        if may_carry && !expr.ty.holds_undefined() && self.goes_into_undefined_place(node) {
+            self.missing_facts.places.insert(id);
+        }
+        Ok(())
+    }
+
+    /// Whether the value of the expression `node` goes straight into a
+    /// place the tree does not type whose type names `undefined`: an
+    /// argument's parameter as instantiated, the written result of the
+    /// function it is returned from, an object literal's property or an
+    /// array literal's element of such a contextual type, the property or
+    /// element an assignment writes that TypeScript does not narrow by it,
+    /// a static field's initializer.
+    fn goes_into_undefined_place(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut child = node;
+        let mut parent = node.parent(ast);
+        while parent.kind(ast) == SyntaxKind::ParenthesizedExpression {
+            child = parent;
+            parent = parent.parent(ast);
+        }
+        let wanted = match parent.kind(ast) {
+            // (An expression of a call that is not its callee is an
+            // argument: no scan of the arguments, which a call of many
+            // would repeat for each.)
+            SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
+                parent.expression(ast) != child
+            }
+            SyntaxKind::ReturnStatement => {
+                let function = crate::ast::get_containing_function(ast, parent);
+                function.is_some() && function.type_(ast).is_some()
+            }
+            SyntaxKind::ArrowFunction => parent.body(ast) == child && parent.type_(ast).is_some(),
+            // A literal's member, where the literal's value is held at
+            // the type the member's contextual type comes from.
+            SyntaxKind::PropertyAssignment => {
+                parent.initializer(ast) == child
+                    && self.literal_held_as_contextual(parent.parent(ast))
+            }
+            SyntaxKind::ShorthandPropertyAssignment => {
+                self.literal_held_as_contextual(parent.parent(ast))
+            }
+            SyntaxKind::ArrayLiteralExpression => self.literal_held_as_contextual(parent),
+            // A static field's initializer (an instance field's is a root
+            // of its own): TypeScript narrows no read of the field by it.
+            SyntaxKind::PropertyDeclaration => parent.initializer(ast) == child,
+            SyntaxKind::BinaryExpression => {
+                parent.right(ast) == child
+                    && matches!(
+                        parent.operator_token(ast).kind(ast),
+                        SyntaxKind::EqualsToken
+                            | SyntaxKind::QuestionQuestionEqualsToken
+                            | SyntaxKind::BarBarEqualsToken
+                            | SyntaxKind::AmpersandAmpersandEqualsToken
+                    )
+                    && {
+                        // A target TypeScript narrows by the assignment
+                        // (its `isNarrowableReference`) takes no missing
+                        // value: a later read of it at `T` would read
+                        // `undefined` untested (D-768, INT-141).
+                        let target = super::expressions::skip_parentheses(ast, parent.left(ast));
+                        matches!(
+                            target.kind(ast),
+                            SyntaxKind::PropertyAccessExpression
+                                | SyntaxKind::ElementAccessExpression
+                        ) && !crate::prelude::is_narrowable_reference(ast, target)
+                    }
+            }
+            _ => false,
+        };
+        if !wanted {
+            return false;
+        }
+        self.checker.begin_query();
+        let inner = super::expressions::skip_parentheses(ast, node);
+        crate::generic_conversions::slot_type(self.checker, ast, inner)
+            .is_some_and(|slot| self.checker_names_undefined(slot))
+    }
+
+    /// Whether the value of the object or array literal `literal` is held
+    /// at the type its members' contextual types come from, so a member
+    /// whose contextual type names `undefined` keeps it there (D-769):
+    /// the outermost of the literals it is a member of goes into a call's
+    /// argument, a written result, a local annotated with a name, a
+    /// field's initializer, a cast, or an assignment to no pattern; and
+    /// the type each of those literals is held at is no union but for
+    /// `undefined` and `null`, since TypeScript decides a union's member
+    /// by the literal's own type (a store's narrowing, `in`, a
+    /// discriminant), and a member it picks may hold the read at `T`.
+    /// Not under `satisfies` or a spread, as a conditional's branch, nor
+    /// as a destructuring's value, where the literal is held at
+    /// TypeScript's own type of it. Decided once per literal
+    /// (`MissingFacts::literal_holders`).
+    fn literal_held_as_contextual(&mut self, literal: Node) -> bool {
+        let ast = self.ast;
+        let mut chain = Vec::new();
+        let mut outer = literal;
+        let answer = loop {
+            if let Some(held) = self.missing_facts.literal_holders.get(&outer) {
+                break *held;
+            }
+            chain.push(outer);
+            let mut child = outer;
+            let mut parent = outer.parent(ast);
+            while parent.kind(ast) == SyntaxKind::ParenthesizedExpression {
+                child = parent;
+                parent = parent.parent(ast);
+            }
+            match parent.kind(ast) {
+                SyntaxKind::PropertyAssignment if parent.initializer(ast) == child => {
+                    outer = parent.parent(ast);
+                }
+                SyntaxKind::ArrayLiteralExpression => outer = parent,
+                _ => break self.outer_literal_held_as_contextual(child, parent),
+            }
+        };
+        // Each literal of the chain, from the outermost in, is held as
+        // the one around it is and at no union of its own.
+        let mut held = answer;
+        for literal in chain.into_iter().rev() {
+            held = held && self.held_at_no_union(literal);
+            self.missing_facts.literal_holders.insert(literal, held);
+        }
+        held
+    }
+
+    /// Whether the literal `literal`'s contextual type is known and no
+    /// union but for `undefined` and `null` ([`Self::literal_held_as_contextual`]).
+    fn held_at_no_union(&mut self, literal: Node) -> bool {
+        self.checker.begin_query();
+        let Some(slot) = crate::generic_conversions::slot_type(self.checker, self.ast, literal)
+        else {
+            return false;
+        };
+        self.union_members(slot)
+            .into_iter()
+            .filter(|member| {
+                !self
+                    .checker
+                    .ty(*member)
+                    .flags
+                    .intersects(TypeFlags::UNDEFINED | TypeFlags::NULL)
+            })
+            .count()
+            <= 1
+    }
+
+    /// [`Self::literal_held_as_contextual`]'s place of the outermost
+    /// literal, `child` of `parent` (through parentheses).
+    fn outer_literal_held_as_contextual(&self, child: Node, parent: Node) -> bool {
+        let ast = self.ast;
+        match parent.kind(ast) {
+            SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
+                parent.expression(ast) != child
+            }
+            SyntaxKind::ReturnStatement => {
+                let function = crate::ast::get_containing_function(ast, parent);
+                function.is_some() && function.type_(ast).is_some()
+            }
+            SyntaxKind::ArrowFunction => parent.body(ast) == child && parent.type_(ast).is_some(),
+            SyntaxKind::PropertyDeclaration => parent.initializer(ast) == child,
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression => true,
+            // A pattern's names are narrowed by the literal's own type
+            // (a binding element's initial type is its initializer's).
+            SyntaxKind::VariableDeclaration => {
+                parent.initializer(ast) == child
+                    && parent.type_(ast).is_some()
+                    && parent.name(ast).kind(ast) == SyntaxKind::Identifier
+            }
+            SyntaxKind::BinaryExpression => {
+                parent.right(ast) == child
+                    && parent.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+                    && !matches!(
+                        super::expressions::skip_parentheses(ast, parent.left(ast)).kind(ast),
+                        SyntaxKind::ArrayLiteralExpression | SyntaxKind::ObjectLiteralExpression
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the checker's type `ty` names `undefined` (a member is
+    /// `undefined` or `void`) and holds no `unknown` or `any`, as the
+    /// contract's `Type::names_undefined`.
+    fn checker_names_undefined(&self, ty: TypeId) -> bool {
+        let members = self.union_members(ty);
+        let has = |flags: TypeFlags| {
+            members
+                .iter()
+                .any(|member| self.checker.ty(*member).flags.intersects(flags))
+        };
+        has(TypeFlags::UNDEFINED | TypeFlags::VOID) && !has(TypeFlags::UNKNOWN | TypeFlags::ANY)
+    }
+
+    /// The members of the checker's union `ty`, or `ty` alone.
+    fn union_members(&self, ty: TypeId) -> Vec<TypeId> {
+        match &self.checker.ty(ty).data {
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            _ => vec![ty],
+        }
+    }
+
+    /// Notes the generic element read `node` (`o[k]` of a type parameter's
+    /// value): its missing key reads `undefined` where TypeScript's base
+    /// constraint of the read holds `undefined` (or there is none, an
+    /// unbounded `T[K]`), and is decided as a missing read otherwise.
+    pub(super) fn note_generic_read(&mut self, node: Node) -> Step<()> {
+        let Some(read) = self.expression_facts(node).map(|facts| facts.ty) else {
+            return Ok(());
+        };
+        self.note_generic_read_of(node, read)
+    }
+
+    /// Notes the generic element read at `at`, of TypeScript's type `read`
+    /// ([`Self::note_generic_read`]; also a pattern's element by a computed
+    /// key of a type parameter's value, whose read is at the key).
+    pub(super) fn note_generic_read_of(&mut self, at: Node, read: TypeId) -> Step<()> {
+        let span = self.span(at)?;
+        // A read TypeScript resolved through the receiver's constraint
+        // (`r[k]` of an `R extends Record<string, number>` is `number`)
+        // is its own bound; only a type variable's may have none.
+        let instantiable = self
+            .checker
+            .ty(read)
+            .flags
+            .intersects(TypeFlags::INSTANTIABLE);
+        let constraint = if instantiable {
+            self.checker.begin_query();
+            self.checker.get_base_constraint_of_type(read)
+        } else {
+            read
+        };
+        let gives_undefined = constraint.is_nil() || {
+            let members = self.union_members(constraint);
+            members.iter().any(|member| {
+                self.checker.ty(*member).flags.intersects(
+                    TypeFlags::UNDEFINED | TypeFlags::VOID | TypeFlags::UNKNOWN | TypeFlags::ANY,
+                )
+            })
+        };
+        self.missing_facts
+            .generic_reads
+            .insert(span, gives_undefined);
+        Ok(())
+    }
+
+    /// The values assigned by `=`, `??=`, `||=` or `&&=` to the local
+    /// `declaration` declares, anywhere in its file: the file's
+    /// assignments are collected once, on its first such question.
+    fn values_assigned_to(&mut self, declaration: Node) -> Vec<Node> {
+        let ast = self.ast;
+        let mut file = declaration;
+        while file.parent(ast).is_some() {
+            file = file.parent(ast);
+        }
+        if self.missing_facts.walked.insert(file) {
+            let mut pending = vec![file];
+            while let Some(node) = pending.pop() {
+                if node.kind(ast) == SyntaxKind::BinaryExpression
+                    && matches!(
+                        node.operator_token(ast).kind(ast),
+                        SyntaxKind::EqualsToken
+                            | SyntaxKind::QuestionQuestionEqualsToken
+                            | SyntaxKind::BarBarEqualsToken
+                            | SyntaxKind::AmpersandAmpersandEqualsToken
+                    )
+                {
+                    let target = super::expressions::skip_parentheses(ast, node.left(ast));
+                    if target.kind(ast) == SyntaxKind::Identifier {
+                        if let Some(declared) = self.declaration_of(target) {
+                            self.missing_facts
+                                .assigned
+                                .entry(declared)
+                                .or_default()
+                                .push(node.right(ast));
+                        }
+                    } else if matches!(
+                        target.kind(ast),
+                        SyntaxKind::ArrayLiteralExpression | SyntaxKind::ObjectLiteralExpression
+                    ) {
+                        self.note_destructured(target);
+                    }
+                }
+                node.for_each_child(ast, |child| {
+                    pending.push(child);
+                    false
+                });
+            }
+        }
+        self.missing_facts
+            .assigned
+            .get(&declaration)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Whether the member read `node` (in parentheses or not) of a value
+    /// of a union reads its name through an index signature in a member
+    /// of the union that declares no such property (I-379): the
+    /// dispatch's branch for that member is the plain read of it, which
+    /// may find no value, though the checker resolved the read to the
+    /// union's property.
+    pub(super) fn union_read_may_miss(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        let node = super::expressions::skip_parentheses(ast, node);
+        if !matches!(
+            node.kind(ast),
+            SyntaxKind::ElementAccessExpression | SyntaxKind::PropertyAccessExpression
+        ) {
+            return false;
+        }
+        let Some(receiver) = self
+            .expression_facts(node.expression(ast))
+            .map(|facts| facts.ty)
+        else {
+            return false;
+        };
+        let members = self.union_members(receiver);
+        if members.len() < 2 {
+            return false;
+        }
+        let Some(name) = self.accessed_name(node) else {
+            return false;
+        };
+        members.into_iter().any(|member| {
+            let apparent = self.checker.get_apparent_type_exported(member);
+            self.checker
+                .get_type_of_property_of_type_exported(apparent, &name)
+                .is_nil()
+                && !self
+                    .checker
+                    .get_applicable_index_info_for_name(apparent, &name)
+                    .is_nil()
+        })
+    }
+
+    /// Whether the expression `node` (in parentheses or not) is or names
+    /// a value that may be a read that may find no value
+    /// (`missing_reads`): such a read, a function's own `let` or `const`
+    /// a pattern binds, or one whose initializer, or (where its written
+    /// type names `undefined`, as it takes such a read as it is) one of
+    /// whose assigned values, is such a value; through conditionals,
+    /// casts, commas and assignments. Where it is, a `??` or `||` on it
+    /// takes its right operand, whatever its type says. Each local is
+    /// decided once (`declaration_holds`).
+    pub(super) fn may_hold_missing_read(&mut self, node: Node) -> bool {
+        let (direct, declarations) = self.value_sources(vec![node]);
+        direct
+            || declarations
+                .into_iter()
+                .any(|declaration| self.declaration_holds(declaration))
+    }
+
+    /// Whether the values of the expressions `roots` may be a read that
+    /// may find no value by themselves (one, or a local a pattern binds),
+    /// and the declarations of the other locals they may be the value of.
+    fn value_sources(&mut self, roots: Vec<Node>) -> (bool, Vec<Node>) {
+        let ast = self.ast;
+        let mut pending = roots;
+        let mut seen = FxHashSet::default();
+        let mut declarations = Vec::new();
+        while let Some(node) = pending.pop() {
+            let node = super::expressions::skip_parentheses(ast, node);
+            if !seen.insert(node) {
+                continue;
+            }
+            match node.kind(ast) {
+                SyntaxKind::ConditionalExpression => {
+                    pending.push(node.when_true(ast));
+                    pending.push(node.when_false(ast));
+                    continue;
+                }
+                // A cast's operand, a comma's last, an assignment's value
+                // (a logical one's target too) is the value.
+                SyntaxKind::AsExpression
+                | SyntaxKind::TypeAssertionExpression
+                | SyntaxKind::SatisfiesExpression => {
+                    pending.push(node.expression(ast));
+                    continue;
+                }
+                SyntaxKind::BinaryExpression => {
+                    match node.operator_token(ast).kind(ast) {
+                        SyntaxKind::CommaToken | SyntaxKind::EqualsToken => {
+                            pending.push(node.right(ast));
+                        }
+                        SyntaxKind::QuestionQuestionEqualsToken
+                        | SyntaxKind::BarBarEqualsToken
+                        | SyntaxKind::AmpersandAmpersandEqualsToken => {
+                            pending.push(node.left(ast));
+                            pending.push(node.right(ast));
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                SyntaxKind::ElementAccessExpression | SyntaxKind::PropertyAccessExpression => {
+                    if self.may_find_no_value(node) || self.union_read_may_miss(node) {
+                        return (true, declarations);
+                    }
+                    continue;
+                }
+                SyntaxKind::Identifier => {}
+                _ => continue,
+            }
+            let Some(symbol) = self.expression_facts(node).and_then(|facts| facts.symbol) else {
+                continue;
+            };
+            if !matches!(
+                self.binding(symbol),
+                Some(super::script::Binding::Local(..))
+            ) {
+                continue;
+            }
+            let declaration = self.checker.sym(symbol).value_declaration;
+            match declaration.kind(ast) {
+                SyntaxKind::BindingElement => return (true, declarations),
+                SyntaxKind::VariableDeclaration => declarations.push(declaration),
+                _ => {}
+            }
+        }
+        (false, declarations)
+    }
+
+    /// The values a local's declaration `declaration` may take: its
+    /// initializer, and where its written type names `undefined`, the
+    /// values assigned to it and whether a destructuring assignment writes
+    /// it an element or a property, which may find no value (then a `??`
+    /// on it keeps its right operand even where it may not miss).
+    fn declaration_values(&mut self, declaration: Node) -> (bool, Vec<Node>) {
+        let ast = self.ast;
+        let mut values = Vec::new();
+        let mut destructured = false;
+        if declaration.type_(ast).is_some() {
+            let symbol = self.checker.get_symbol_of_declaration(declaration);
+            let declared = self.checker.get_type_of_symbol(symbol);
+            if self.checker_names_undefined(declared) {
+                values = self.values_assigned_to(declaration);
+                destructured = self.missing_facts.destructured.contains(&declaration);
+            }
+        }
+        let initializer = declaration.initializer(ast);
+        if initializer.is_some() {
+            values.push(initializer);
+        }
+        (destructured, values)
+    }
+
+    /// The declaration of the name `name` refers to, if any.
+    fn declaration_of(&mut self, name: Node) -> Option<Node> {
+        let symbol = self.checker.get_symbol_at_location(name, true);
+        (!symbol.is_nil()).then(|| self.checker.sym(symbol).value_declaration)
+    }
+
+    /// Notes the names the destructuring assignment's target `pattern`
+    /// writes an element or a property of the value to, with no default
+    /// and no rest (`[v] = xs`, `({ a: v } = r)`), nested patterns too.
+    fn note_destructured(&mut self, pattern: Node) {
+        let ast = self.ast;
+        let mut patterns = vec![pattern];
+        while let Some(pattern) = patterns.pop() {
+            for element in super::patterns::pattern_elements(ast, pattern)
+                .into_iter()
+                .flatten()
+            {
+                if element.rest || element.default.is_some() {
+                    continue;
+                }
+                let target = super::expressions::skip_parentheses(ast, element.target);
+                match target.kind(ast) {
+                    SyntaxKind::Identifier => {
+                        if let Some(declared) = self.declaration_of(target) {
+                            self.missing_facts.destructured.insert(declared);
+                        }
+                    }
+                    SyntaxKind::ArrayLiteralExpression | SyntaxKind::ObjectLiteralExpression => {
+                        patterns.push(target);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Whether the local `root` declares may hold a read that may find no
+    /// value ([`Self::may_hold_missing_read`]), decided once per local
+    /// and kept (`MissingFacts::holds`): the locals whose values name
+    /// each other are a graph, walked without recursion, each strongly
+    /// connected part of it (locals that are each other's values) taking
+    /// one answer when its walk ends.
+    fn declaration_holds(&mut self, root: Node) -> bool {
+        if let Some(holds) = self.missing_facts.holds.get(&root) {
+            return *holds;
+        }
+        let mut walk = HoldsWalk::default();
+        self.enter_holds_walk(&mut walk, root);
+        let mut answer = false;
+        while let Some(frame) = walk.frames.last_mut() {
+            if let Some(next) = frame.next.pop() {
+                if let Some(holds) = self.missing_facts.holds.get(&next) {
+                    frame.holds |= *holds;
+                } else if let Some(index) = walk.on_stack.get(&next) {
+                    frame.low = frame.low.min(*index);
+                } else {
+                    self.enter_holds_walk(&mut walk, next);
+                }
+                continue;
+            }
+            let Some(done) = walk.frames.pop() else {
+                break;
+            };
+            // The first local of a strongly connected part: the part's
+            // locals, above it on the stack, take its answer.
+            if done.low == done.index {
+                while let Some(member) = walk.stack.pop() {
+                    self.missing_facts.holds.insert(member, done.holds);
+                    if member == done.declaration {
+                        break;
+                    }
+                }
+            }
+            match walk.frames.last_mut() {
+                Some(parent) => {
+                    parent.low = parent.low.min(done.low);
+                    parent.holds |= done.holds;
+                }
+                None => answer = done.holds,
+            }
+        }
+        answer
+    }
+
+    /// Enters the local `declaration` declares in `walk`: numbered,
+    /// stacked, its values' sources read.
+    fn enter_holds_walk(&mut self, walk: &mut HoldsWalk, declaration: Node) {
+        let index = walk.on_stack.len();
+        walk.on_stack.insert(declaration, index);
+        walk.stack.push(declaration);
+        let (destructured, values) = self.declaration_values(declaration);
+        let (holds, next) = self.value_sources(values);
+        let holds = holds || destructured;
+        walk.frames.push(HoldsFrame {
+            declaration,
+            index,
+            low: index,
+            holds,
+            next,
+        });
+    }
+}
