@@ -1,0 +1,5 @@
+# A package's class whose static setter writes a static field of the class,
+# read by a script (I-656): upstream's back end loads no module of the
+# script (its `main` is typed as the wrong result).
+@test/lib   lib   -
+main        app   @test/lib   root

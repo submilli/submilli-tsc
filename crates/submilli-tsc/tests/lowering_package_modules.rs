@@ -30,6 +30,17 @@ fn check_package(
     dependencies: &[&PackageDeclaration],
     config: Option<&BTreeMap<String, String>>,
 ) -> Result<CheckedPackage, CompileError> {
+    check_package_for(name, modules, dependencies, config, PackageSurface::Public)
+}
+
+/// [`check_package`] for the build `surface`.
+fn check_package_for(
+    name: &str,
+    modules: &[(&str, &str)],
+    dependencies: &[&PackageDeclaration],
+    config: Option<&BTreeMap<String, String>>,
+    surface: PackageSurface,
+) -> Result<CheckedPackage, CompileError> {
     let mut sources = Sources::new();
     let paths: Vec<ModulePath> = modules
         .iter()
@@ -59,7 +70,7 @@ fn check_package(
         dependencies,
         transitive: &[],
         config,
-        surface: PackageSurface::Public,
+        surface,
     })
 }
 
@@ -255,7 +266,18 @@ const OWNER: [(&str, &str); 2] = [
 /// The check of the test `source` of the package `@acme/p` of [`OWNER`],
 /// at `tests/geo.test`, which sees the package's non-entry modules.
 fn check_test(source: &str) -> Result<submilli_front_end::CheckedScript, CompileError> {
-    let owner = lowered(&OWNER);
+    check_test_of(&OWNER, PackageSurface::Public, source)
+}
+
+/// [`check_test`] of the package `@acme/p` of `modules`, built for
+/// `surface`.
+fn check_test_of(
+    modules: &[(&str, &str)],
+    surface: PackageSurface,
+    source: &str,
+) -> Result<submilli_front_end::CheckedScript, CompileError> {
+    let owner = check_package_for("@acme/p", modules, &[], None, surface).unwrap();
+    assert_eq!(owner.diagnostics, []);
     let surface = submilli_front_end::PackageTestSurface {
         modules: owner.typed_ast.internal_modules.clone(),
     };
@@ -1409,5 +1431,62 @@ fn the_forms_lower_in_a_package_with_errors_too() {
     assert_eq!(
         messages,
         ["Type 'number' is not assignable to type 'string'."]
+    );
+}
+
+#[test]
+fn a_test_reads_the_statics_of_its_owners_modules_classes() {
+    // A class of a module's surface alone: its own statics (which the
+    // owner's `runtime_types` clears, I-657) and those it inherits
+    // (INT-135, D-756), which a build for the tests exports. Of a public
+    // build, the inherited method another function holds is not listed:
+    // its call through `Other` is the chain's refusal.
+    let owner = [
+        ("lib", "export function start(): number { return 0; }\n"),
+        (
+            "geo",
+            "export class Base {\n  static count: number = 1;\n  static label(): string { return \"b\"; }\n}\nexport class Other extends Base {}\n",
+        ),
+    ];
+    let source = "import { Base, Other } from \"../src/geo\";\nfunction main(): number {\n  Other.count = 2;\n  return Base.count + Other.count + Other.label().length;\n}\n";
+    let checked = check_test_of(&owner, PackageSurface::WithTestModules, source).unwrap();
+    assert_eq!(checked.diagnostics, []);
+    assert_eq!(
+        called(&checked.typed_ast),
+        [
+            "mod:@acme/p#geo#Other#static#count#<own>#<get>",
+            "mod:@acme/p#geo#Other#static#count#<own>#<set>",
+            "mod:@acme/p#geo#Other#static#label"
+        ]
+    );
+    // A module's class the root's surface hides while it shows its
+    // subclass (`runtime_types` holds `Base`, statics cleared): the test
+    // reads `Base`'s statics through its full declaration (I-657).
+    let shared = [
+        ("lib", "export { Sub } from \"./geo\";\n"),
+        (
+            "geo",
+            "export class Base {\n  static count: number = 1;\n}\nexport class Sub extends Base {}\n",
+        ),
+    ];
+    let checked = check_test_of(
+        &shared,
+        PackageSurface::WithTestModules,
+        "import { Base, Sub } from \"../src/geo\";\nfunction main(): number {\n  return Base.count + Sub.count;\n}\n",
+    )
+    .unwrap();
+    assert_eq!(checked.diagnostics, []);
+    let messages: Vec<String> = match check_test_of(&owner, PackageSurface::Public, source) {
+        Ok(checked) => checked.diagnostics,
+        Err(error) => error.diagnostics,
+    }
+    .into_iter()
+    .map(|diagnostic| diagnostic.message)
+    .collect();
+    assert_eq!(
+        messages,
+        [
+            "this compiler cannot lower the static `Base.label` through `Other`, a package's class that inherits it to the runtime's typed AST yet"
+        ]
     );
 }

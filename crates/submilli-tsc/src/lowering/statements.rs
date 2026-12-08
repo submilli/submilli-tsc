@@ -685,8 +685,9 @@ impl Lowerer<'_, '_> {
             // A field's or an element's write (INT-019, INT-034): its
             // receiver and key.
             TargetForm::Member => {
-                // (A static's class is named, with no value: `classes`.)
-                if !self.names_class(target.expression(ast)) {
+                // (A static's class is named, with no value, by an import
+                // too: `classes`.)
+                if !self.names_class_searched(target.expression(ast)) {
                     self.report_unlowered_under(target.expression(ast))?;
                 }
                 if target.kind(ast) == SyntaxKind::ElementAccessExpression {

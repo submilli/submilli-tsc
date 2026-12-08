@@ -1,0 +1,8 @@
+# A package's class that inherits a static accessor over a base's field,
+# and that a base's static member gives its own property through `super`
+# (INT-135, D-756, `ShadowOver::Accessor`): a consumer reads the
+# accessor through the subclass until the `super` write defines the
+# property, and the subclass's own value after it, as JavaScript does;
+# the base's setter runs for a write through the base alone.
+@test/lib    lib   -
+main         app   @test/lib   root

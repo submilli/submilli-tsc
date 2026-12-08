@@ -348,12 +348,12 @@ fn an_auto_accessor_is_a_private_storage_and_two_halves() {
         .map(|field| (field.name.name.as_str(), field.private_name))
         .collect();
     // In the order of the declarations: each storage where its member is,
-    // named apart from a private name the class has.
+    // of a name no private name the class declares has (D-758).
     assert_eq!(
         names,
         [
-            ("#x_accessor_storage_", true),
-            ("#p_accessor_storage", true),
+            ("#x accessor storage", true),
+            ("#p accessor storage", true),
             ("#x_accessor_storage", true),
         ]
     );
@@ -388,7 +388,7 @@ fn a_static_auto_accessor_s_copy_for_a_subclass_throws() {
         "class A {\n  static accessor s = 1;\n}\nclass B extends A {}\nfunction main(): number {\n  A.s = A.s + 1;\n  return A.s + B.s;\n}\n",
     );
     let a = class(&typed_ast, "A");
-    assert!(a.static_fields["#s_accessor_storage"].private_name);
+    assert!(a.static_fields["#s accessor storage"].private_name);
     let strings: Vec<&str> = exprs(&typed_ast)
         .iter()
         .filter_map(|expr| match &expr.kind {
@@ -397,10 +397,10 @@ fn a_static_auto_accessor_s_copy_for_a_subclass_throws() {
         })
         .collect();
     assert!(strings.contains(
-        &"Cannot read private member #s_accessor_storage from an object whose class did not declare it"
+        &"Cannot read private member #s accessor storage from an object whose class did not declare it"
     ));
     assert!(strings.contains(
-        &"Cannot write private member #s_accessor_storage to an object whose class did not declare it"
+        &"Cannot write private member #s accessor storage to an object whose class did not declare it"
     ));
     // `A`'s halves and `B`'s copies of them.
     let halves = typed_ast

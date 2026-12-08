@@ -5688,6 +5688,10 @@ INT-030.
   public. INT-135 proposes CD-005's class base if the form needs it. Test:
   `crates/submilli-tsc/tests/lowering_packages.rs`
   (`an_exported_interface_over_a_class_s_non_public_member_is_a_planned_refusal`).
+- **Re-owned by INT-135 (2026-12-08, D-755) to INT-139:** the class base
+  needs a contract form CD-005's approval excludes; CD-044 (`Proposed`)
+  proposes a `ClassRef` in an interface's `extends`. The refusal's note
+  names CD-044 and INT-139.
 
 ## I-323 — An instance field read before its initializer has run
 
@@ -6198,6 +6202,19 @@ INT-030.
   class itself lowers (parity case
   `packages/modules/script_subclass_statics`). Tests:
   `crates/submilli-tsc/tests/lowering_packages.rs`.
+- **Closed by INT-135 (2026-12-08, D-756) within a package; the crossing
+  forms re-owned to INT-138 (D-755):** a package's declaration lists each
+  static a class inherits from a class of its package as the class's own
+  (its copy where the static reads `this`, the declaring class's function
+  or global otherwise, an own property over each writable field), so a
+  consumer reads `Sub.describe()` as `I am sub`, writes `Sub.count`
+  without touching `Base.count`, and finds a static inherited from a
+  class the root does not export (parity `package_subclass_listed_statics`,
+  `test_module_listed_statics`). What crosses a package (a dependency's
+  static run on a class of the tree, read as a value, or through another
+  package's subclass) needs the declaration to say whether the static
+  reads `this` (CD-042, `Proposed`): its refusals name CD-042 and
+  INT-138.
 
 ## I-359 — A static accessor read after a write is narrowed to the written value
 
@@ -10960,6 +10977,12 @@ said:
   declaration of such an interface.
 - Owner: INT-135 (D-750; the package forms left of INT-007): a key read through a
   dependency's interface's index signature, read and written.
+- **Closed by INT-135 (2026-12-08, D-757):** a package's interface is
+  read by name as a script's is (`is_object_interface`, `is_own_field`),
+  so `v.count` and `v["count"]` lower, read and written, and so does a
+  declared member or a field the interface inherits from a class read by
+  its key (parity `dependency_index_signatures`, `11 5 1 3 7 x|1 9 7 o
+  8`).
 
 ## I-619 — Upstream: a module path holding `#` gives two declarations one mangled name
 
@@ -11058,6 +11081,9 @@ said:
   upstream's.
 - Owner: INT-135 (D-750; the package forms left of INT-007), when a package case
   of one of these forms is added.
+- **Closed by INT-135 (2026-12-08, D-757):** the parity comparison
+  normalizes the three pairs, and `packages/modules/declaration_spellings`
+  runs them (`17 -1 3 9`).
 
 ## I-623 — Upstream note: `JSON.stringify` of a subclass of a host class leaves out its fields
 
@@ -11450,6 +11476,20 @@ said:
 - Owner: INT-135 (D-750; the package forms left of INT-007): propose the
   contract's flag (a `Proposed` row) or derive the modifier, with the
   consumer's TS2511 as its test.
+- **Re-owned by INT-135 (2026-12-08, D-755) to INT-139:** no entry tells
+  the class from a concrete one, so the flag is proposed (CD-043,
+  `Proposed`); until it is decided the consumer accepts the `new`, which
+  JavaScript runs.
+- **Recorded by INT-135's review, round 1 (D-760):** the relaxation is
+  row `package-abstract-class` of `docs/divergences.md` (`relax`, owner
+  INT-139), test
+  `a_packages_abstract_class_of_no_abstract_member_is_constructible_until_cd_043`.
+- **INT-135's review, round 2:** a class that inherits an abstract member
+  it does not implement (`export abstract class Mid extends Base { name():
+  string { return "m"; } }` over an abstract `Base.area()`; a consumer's
+  `new Mid()`, TS2511 in TypeScript, `m.area()` a `TypeError` in ours)
+  needs no row: the renderer marks it `abstract` from the chain since
+  INT-135 (D-761 (8), `render.rs` `find_unimplemented_abstract`), so its `new` is TS2511.
 
 ## I-640 — The refusal of the type `typeof C` stands beside the checker's error of the flow
 
@@ -11553,6 +11593,11 @@ said:
   only for the private names the source declares, by the class's
   declaration where the package's source is at hand, or a storage mark
   proposed for `FieldSig` (a contract row).
+- **Closed by INT-135 (2026-12-08, D-758):** the storage is named
+  `#x accessor storage` (a name no identifier holds), and the renderer
+  writes `#private;` only for a private name other than such a storage
+  (`has_declared_private_names`; test
+  `the_class_forms_of_the_repin_render_as_typescript_declares_them`).
 
 ## I-645 — A package's class named by its import, written in error, is reported as a reference
 
@@ -11587,6 +11632,11 @@ said:
 - Owner: INT-135 (a dependency's classes read by a consumer): a value use
   of a `type_only` class or enum is the planned refusal of the use, as a
   hidden class's is. Condition: with INT-135's static forms.
+- **Closed by INT-135 (2026-12-08, D-759) as a planned refusal:** each
+  value use of a type-only name under a directive is refused at the name
+  ("the value of `C`, which a type-only import or export names,", owner
+  PRF-002), its place's one error (test
+  `a_type_only_values_use_under_a_directive_is_a_planned_refusal`).
 
 ## I-647 — A consumer's use of a package class's private static under `@ts-ignore` compiles
 
@@ -11605,6 +11655,13 @@ said:
 - Owner: INT-135: refuse the use as a planned refusal (the function is
   not on the package's surface), or export what a use may reach.
   Condition: with INT-135's static forms.
+- **Closed by INT-135 (2026-12-08, D-759) as a planned refusal, owner
+  INT-138 (CD-045):** each access of another package's `private` static is
+  refused ("the private static `Box.pm` of another package's class"), with
+  the element accesses TypeScript accepts (I-658); exporting the package's
+  entries alone does not link, as a consumer's codegen imports no private
+  static (test
+  `a_private_static_of_another_packages_class_is_a_planned_refusal`).
 
 ## I-648 — A predicate whose type intersects its own class is refused in the class's method
 
@@ -11830,4 +11887,133 @@ said:
   reported in Submilli mode, the operator's O-10), which reports the
   hidden error; picked up with it. Until then the drop gives a consumer
   TypeScript's own error for the missing name.
+
+
+## I-656 — A script reading a package class's static field does not load when the class's static setter writes the field (upstream)
+
+- Program (found by INT-135, 2026-12-07): package `@test/lib` with
+  `export class Settings { static level: number = 1; static set named(v: string) { Settings.level = v.length; } }`;
+  a script ``import { Settings } from "@test/lib"; function main(): string { const before = Settings.level; Settings.named = "abc"; return `${before} ${Settings.level}`; }``.
+- JavaScript (`tsc`, then node): `1 3`.
+- Back end at the contract pin `19268bf9`: the script's module does not
+  load, `type mismatch: expected (ref null $type), found f64` in `main`.
+  The script's tree is a plain `GlobalRef` of
+  `@test/lib#Settings#static#level` at `number`; codegen gives `main` the
+  result type `(ref null 2)`. With an empty setter the script loads and
+  runs. The package's declaration is the same from upstream's own front
+  end and from this compiler's, and the defect is there without INT-135's
+  listing (checked with the listing off).
+- A second symptom (INT-135's behavior review, round 2): of a `string`
+  field (`export class Base { static t: string = "bt"; static set
+  shown(v: string) { Base.t = v; } }`, a script reading `Base.t`), the
+  script does not link: "imported global type mismatch"; an empty setter
+  makes it run. The same cause: the setter's write retypes the field's
+  global for a consumer.
+- Proposed fix (runtime): codegen types a script's functions by their own
+  `return_type` whatever a dependency's static setter writes, and imports
+  the field's global at its declared type.
+- Upstream issue SUB-2676; runtime row `static-setter-field-load`
+  (`docs/divergences.md` §12); parity case
+  `packages/modules/static_setter_writes_its_field` with its ledger entry
+  (stage `load`). Picked up at the re-pin that brings the fix.
+
+## I-657 — A package test's view of a module's class has no statics
+
+- Program (found by INT-135, 2026-12-07; the base has it): a package
+  whose module `geo` (not the root) exports `export class Base { static
+  count: number = 1; }`, and a test of the package
+  (`PackageSurface::WithTestModules`) that imports `Base` from
+  `../src/geo` and reads `Base.count`.
+- TypeScript: accepts it; JavaScript reads the static.
+- Ours (base): the test's global scope renders the module's class at the
+  hidden place it shares with the owner's `runtime_types` entry (its
+  layout, statics cleared, as upstream's), so the test's checker finds
+  no static `count`.
+- **Closed by INT-135 (2026-12-08, D-756):** a hidden place the test's
+  module shares is re-hidden from the full declaration
+  (`global_scope/render.rs` `rehide`); test
+  `a_test_reads_the_statics_of_its_owners_modules_classes`
+  (`lowering_package_modules.rs`), parity `test_module_listed_statics`.
+
+## I-658 — A consumer's element access of a package class's `private` static would not link
+
+- Program (found by INT-135, 2026-12-08): a package's `export class Box {
+  private static pm(): number { return 1; } private static pf: number =
+  2; }`; a consumer's `Box["pm"]()`, `Box["pf"] = 5`, `Sub["pf"]` of a
+  `class Sub extends Box` of the package, `this["pm"]()` in a static of a
+  `class Mine extends Box`.
+- TypeScript: accepted with no error (an element access of a `private`
+  member is no TS2341); JavaScript reads, writes and calls each.
+- Ours (base): lowered, and the program does not link (codegen: `Call
+  references unknown top-level fn @test/lib#Box#static#pm`): a package
+  exports no `private` static (upstream's `static_export_entries`) and a
+  consumer's codegen imports none (`imported_classes.rs`
+  `public_statics`). INT-135 built the package's entries and ran the case
+  through upstream's back end: the consumer's import is still missing.
+- **Closed by INT-135 (2026-12-08, D-759) as a planned refusal, owner
+  INT-138:** each access is refused ("the private static `Box["pm"]` of
+  another package's class"), its one error; CD-045 (`Proposed`) proposes
+  that a package export its `private` statics and a consumer's codegen
+  import them. Test
+  `a_private_static_of_another_packages_class_is_a_planned_refusal`.
+
+## I-659 — A package's declaration lists every static a class's chain declares
+
+- Program (INT-135's rust review, round 1, 2026-12-08): a package of a
+  chain of `n` exported classes, each declaring `static s<i>: number`
+  (`class C1 extends C0 { static s1 … }`, …), or of `n` exported
+  subclasses of a class of `n` writable static fields.
+- TypeScript: the declaration emit writes each static once, on its
+  declaring class.
+- Ours: each class lists every static it inherits as its own (D-756), a
+  writable field as two own-property functions of the class
+  (`static_shadows`): `n²` listed statics, and as many functions in the
+  tree (`deep` of 400 classes: 159,600 functions, a 28 MB declaration,
+  2.2 GB at peak; 800: 15 s, 8.5 GB). It ends, so it is D-204's work
+  that grows faster than the source. Since D-760 a class no module
+  exports gets no such own property (300 hidden subclasses of 300
+  fields: none).
+- Owner: HRD-002 (bounded work and memory): an own property made on the
+  first write through a class (the back end's), or a listing the
+  declaration resolves up the chain (CD-046's mark), would make it
+  linear; until then a budget on the listing's size, measured, is the
+  bound.
+
+## I-660 — An element access of another package's `private` static by a key of several literals is not refused
+
+- Program (INT-135's behavior review, round 2, 2026-12-08; the base has
+  it): a package's `export class Box { private static pm: number = 1;
+  static pub: number = 2; }`; a consumer's `function pick(k: "pm" |
+  "pub"): number { return Box[k]; }`, `main` returning `pick("pm")`.
+- TypeScript: accepted (an element access is no TS2341); JavaScript
+  gives `1`.
+- Ours: lowered, and upstream's codegen fails (Internal "top-level
+  let/const recorded during codegen"): the package exports no `private`
+  static (CD-045). D-759's refusal finds an access of a `private` static
+  by the checker's symbol, which an element access by a key of several
+  literals has none of. With `pm` public the program runs.
+- Owner: INT-138 (CD-045): once a package exports its `private` statics
+  the access lowers; until then the refusal should find each literal of
+  the key's type along the receiver's class (`class_keys`), picked up
+  with INT-138 or earlier if a consumer meets it.
+
+## I-661 — A class's own `name` and `length` are read as a base's static of the name
+
+- Program (INT-135's behavior review, round 2, 2026-12-08; the base has
+  it in a script): `class Base { static name: string = "b"; static
+  tag(): string { return this.name; } } class Sub extends Base {}`, and
+  `` `${Base.name} ${Sub.name} ${Sub.tag()} ${Base.tag()}` ``.
+- TypeScript: accepted (`static name` under `useDefineForClassFields`);
+  JavaScript gives `b Sub Sub b`: each class has its own `name` (and
+  `length`, its constructor's parameter count), which a base's static of
+  the name does not reach through the subclass.
+- Ours: `b b b b` in a script and in a package's own code (the lowering
+  reads `Sub.name` as `Base`'s global). Since D-761 a package does not
+  list an inherited `name` or `length`, and a consumer's use through a
+  package's subclass is a planned refusal naming this issue.
+- Owner: INT-098 (the audit that closes the full lowering): model a
+  class's own `name` and `length` (the class's name and its
+  constructor's parameter count) where a static of the name is read
+  through a class that does not declare it, or refuse that read; then
+  list them (D-761 (7)).
 

@@ -615,6 +615,17 @@ pub(super) fn validate(
     Ok(())
 }
 
+/// Whether `public` names a static of a class of `types`: it is the
+/// class's mangled name, the static segment and a name
+/// (`mangle::static_member`), at any of its static segments (a class's
+/// own name holds none, but a static's may).
+fn names_static_of(public: &str, types: &BTreeSet<&str>) -> bool {
+    const SEGMENT: &str = "#static#";
+    public
+        .match_indices(SEGMENT)
+        .any(|(at, _)| public.get(..at).is_some_and(|class| types.contains(class)))
+}
+
 /// Whether each entry of the tree's `exports` (`exports`) names what the
 /// tree holds: a function's entry a function of the tree, a global's a
 /// global, each under a public name of the tree's package (codegen exports
@@ -637,6 +648,7 @@ fn exports_are_held(
         .iter()
         .map(|declaration| declared_name(modules, declaration))
         .collect();
+    let type_names: BTreeSet<&str> = types.iter().map(MangledName::as_str).collect();
     let prefix = format!("{package}#");
     // A function's and a global's entries share the module's export names.
     let mut public: BTreeSet<(bool, &MangledName)> = BTreeSet::new();
@@ -645,9 +657,13 @@ fn exports_are_held(
             return Err(invalid("two exports share a public name"));
         }
         // A value's public name is the package's, or, of a class's static
-        // (`<class>#static#<name>`), its own name of the class's module.
+        // (`<class>#static#<name>`), its own name of the class's module,
+        // or one the class lists of a static it inherits, which another
+        // function or global holds (`inherited_statics`).
         let value_public = entry.public_name.as_str().starts_with(&prefix)
-            || (entry.public_name == entry.target && modules.is_own(entry.public_name.as_str()));
+            || (modules.is_own(entry.public_name.as_str())
+                && (entry.public_name == entry.target
+                    || names_static_of(entry.public_name.as_str(), &type_names)));
         let (held, public) = match entry.kind {
             ExportKind::Function => (functions.contains_key(&entry.target), value_public),
             ExportKind::Global => (globals.contains(&entry.target), value_public),
@@ -8054,4 +8070,25 @@ fn object_kind(ty: &Type) -> Option<ObjectKind> {
 fn is_kind_view(ty: &Type) -> bool {
     matches!(ty, Type::Uint8Array)
         || matches!(ty, Type::Array(element) if **element == Type::Unknown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names_static_of;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn a_static_is_named_by_a_class_of_the_tree_before_a_static_segment() {
+        let types: BTreeSet<&str> = ["mod:@acme/p#a#C", "@acme/p#D"].into_iter().collect();
+        // A class's static, at its first or a later static segment (a
+        // static's own name may hold one).
+        assert!(names_static_of("mod:@acme/p#a#C#static#m", &types));
+        assert!(names_static_of("@acme/p#D#static#x#<own>#<get>", &types));
+        assert!(names_static_of("@acme/p#D#static#a#static#b", &types));
+        // No class of the tree before it, or no static segment.
+        assert!(!names_static_of("mod:@acme/p#a#Z#static#m", &types));
+        assert!(!names_static_of("mod:@acme/p#a#g", &types));
+        assert!(!names_static_of("mod:@acme/p#a#C", &types));
+        assert!(!names_static_of("@acme/p#Dx#static#m", &types));
+    }
 }

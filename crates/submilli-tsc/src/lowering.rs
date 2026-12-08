@@ -118,8 +118,10 @@ mod generic_classes;
 mod generic_values;
 mod guarded;
 mod held_generics;
+mod hidden_uses;
 mod higher_order;
 mod inheritance;
+mod inherited_statics;
 mod interfaces;
 mod key_names;
 mod keyed;
@@ -172,6 +174,7 @@ use crate::prelude::Node;
 use crate::program::CheckerPool;
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
+pub(crate) use auto_accessors::is_auto_accessor_storage;
 use rustc_hash::FxHashMap;
 pub(crate) use script::LoweringFailure;
 
@@ -184,6 +187,9 @@ pub(crate) enum Unit<'u> {
     Package {
         table: &'u crate::modules::ModuleTable,
         root: &'u ModulePath,
+        /// What its build exports (its modules' statics too, compiled for
+        /// its tests).
+        surface: submilli_front_end::PackageSurface,
     },
 }
 
@@ -235,9 +241,18 @@ pub(crate) fn lower(
             };
             module_set::ModuleSet::script(package_name, root, file)
         }
-        Unit::Package { table, root } => {
-            module_set::ModuleSet::package(files, pool.checker(), table, package_name, root)
-        }
+        Unit::Package {
+            table,
+            root,
+            surface,
+        } => module_set::ModuleSet::package(
+            files,
+            pool.checker(),
+            table,
+            package_name,
+            root,
+            surface,
+        ),
     };
     let ast = pool.program().ast();
     let library = declared::Library::new(pool.program(), scope);

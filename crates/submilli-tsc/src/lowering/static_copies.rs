@@ -438,6 +438,17 @@ impl<'l> Lowerer<'l, '_> {
                     ClassMemberKind::StaticAccessor(name, accessor),
                 ));
             }
+        } else if let Some((name, accessor)) = self
+            .library
+            .script()
+            .and_then(|script| script.declared_static_accessor(&class.mangled_name, name))
+        {
+            // A package's class's (CD-038), an own property it lists over
+            // an inherited field too (`inherited_statics`).
+            return Some(ClassMember::new(
+                class,
+                ClassMemberKind::StaticAccessor(name, accessor),
+            ));
         }
         let TypeKind::Class {
             statics,

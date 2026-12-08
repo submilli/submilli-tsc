@@ -50,7 +50,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::source::is_relative_specifier;
-use submilli_front_end::{FileId, MangledName, ModulePath, mangle};
+use submilli_front_end::{FileId, MangledName, ModulePath, PackageSurface, mangle};
 
 use crate::ast::Ast;
 use crate::frontend::diagnosticwriter::FileLike;
@@ -72,6 +72,10 @@ pub(crate) struct ModuleSet {
     /// modules binds by name, by the import's alias symbol
     /// ([`Self::bind_imports`]).
     aliases: FxHashMap<SymbolId, SymbolId>,
+    /// What the build exports: of a package compiled for its tests
+    /// (`PackageSurface::WithTestModules`), its modules' statics too
+    /// (upstream's `test_exports`); a script's is `Public`.
+    surface: PackageSurface,
 }
 
 /// One module of a lowering.
@@ -116,12 +120,14 @@ impl ModuleSet {
             by_file,
             root_module: None,
             aliases: FxHashMap::default(),
+            surface: PackageSurface::Public,
         }
     }
 
     /// The modules of the package `package` whose files are `files` and
     /// whose program paths `table` gives, `root_module` its root, in their
-    /// evaluation order (see the module documentation). A file of no
+    /// evaluation order (see the module documentation), built for
+    /// `surface`. A file of no
     /// module of the table is none of the package's.
     pub(crate) fn package(
         files: &Files<'_>,
@@ -129,6 +135,7 @@ impl ModuleSet {
         table: &ModuleTable,
         package: &str,
         root_module: &ModulePath,
+        surface: PackageSurface,
     ) -> Self {
         let ast = files.ast();
         // Each file's module, by path; a later file of a path replaces an
@@ -222,6 +229,7 @@ impl ModuleSet {
             by_file,
             root_module: Some(root_module.clone()),
             aliases: FxHashMap::default(),
+            surface,
         }
     }
 
@@ -329,6 +337,12 @@ impl ModuleSet {
     /// The lowering's package.
     pub(crate) fn package_name(&self) -> &str {
         &self.package
+    }
+
+    /// Whether the package is compiled for its tests, whose build exports
+    /// its modules' statics too (upstream's `test_exports`).
+    pub(crate) fn is_test_build(&self) -> bool {
+        self.surface == PackageSurface::WithTestModules
     }
 
     /// Of a package, the path of its root module; `None` for a script.

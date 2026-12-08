@@ -299,8 +299,15 @@ pub(super) struct Renderer<'d> {
     module_namespaces: Vec<(&'d str, String, &'d NamespaceSymbol)>,
     /// The declarations the internal file declares as globals of reserved
     /// names: package, declaration, name; and the name of each mangled one.
+    /// (Of each mangled name, its first: with its index in `hidden`.)
     hidden: Vec<(&'d str, &'d TypeSymbol, String)>,
-    hidden_names: BTreeMap<&'d str, (&'d TypeSymbol, String)>,
+    hidden_names: BTreeMap<&'d str, (&'d TypeSymbol, String, usize)>,
+    /// Each class declaration given a place (kept or not), and each one
+    /// [`Renderer::rehide`] makes a place's: the declarations rendered.
+    classes: Vec<&'d TypeSymbol>,
+    /// Of each of `classes`, by identity, whether it inherits an abstract
+    /// member it does not implement ([`Renderer::find_unimplemented_abstract`]).
+    unimplemented_abstract: BTreeMap<*const TypeSymbol, bool>,
     /// The global `var` of a reserved name that holds each parent class, by
     /// its mangled name (a class is block-scoped, so `globalThis.<path>` is
     /// no value, and `extends` takes one), and their declarations, which
@@ -404,6 +411,8 @@ impl<'d> Renderer<'d> {
             module_namespaces: Vec::new(),
             hidden: Vec::new(),
             hidden_names: BTreeMap::new(),
+            classes: Vec::new(),
+            unimplemented_abstract: BTreeMap::new(),
             parents: BTreeMap::new(),
             bases: BTreeMap::new(),
             parent_declarations: String::new(),
@@ -544,6 +553,7 @@ impl<'d> Renderer<'d> {
     ) -> Result<(), CompilerFailure> {
         let place = Place::new(None, path, target);
         self.charge(place.cost())?;
+        self.note_class(target);
         let places = self.places.entry(target.mangled_name.as_str()).or_default();
         if places.global.is_none() {
             places.global = Some(place);
@@ -561,6 +571,7 @@ impl<'d> Renderer<'d> {
     ) -> Result<(), CompilerFailure> {
         let mut place = Place::new(Some((package, file)), path, target);
         self.charge(place.cost())?;
+        self.note_class(target);
         if let Some(key) = place.path.first() {
             let next = self.name_ids.len();
             let id = *self.name_ids.entry(key.clone()).or_insert(next);
@@ -583,22 +594,134 @@ impl<'d> Renderer<'d> {
     ) -> Result<String, CompilerFailure> {
         // The same declaration, by identity: comparing two declarations'
         // contents would recurse through types no limit has measured.
-        if let Some((first, name)) = self.hidden_names.get(symbol.mangled_name.as_str())
+        if let Some((first, name, _)) = self.hidden_names.get(symbol.mangled_name.as_str())
             && std::ptr::eq(*first, symbol)
         {
             return Ok(name.clone());
         }
+        let index = self.hidden.len();
         let name = format!(
-            "{HIDDEN_PREFIX}{}_{}",
-            self.hidden.len(),
+            "{HIDDEN_PREFIX}{index}_{}",
             names::declarable(local_name(&symbol.name))
         );
         self.add_global(symbol, vec![HIDDEN_NAMESPACE.to_string(), name.clone()])?;
         self.hidden.push((package, symbol, name.clone()));
         self.hidden_names
             .entry(symbol.mangled_name.as_str())
-            .or_insert((symbol, name.clone()));
+            .or_insert((symbol, name.clone(), index));
         Ok(name)
+    }
+
+    /// Makes `symbol`, a type of a module of a package that a test imports,
+    /// the declaration its hidden one is written from, where the package's
+    /// `runtime_types` placed it (`place_runtime_types`): the same type, a
+    /// class with its statics, which `runtime_types` clears and the test
+    /// reads (I-657).
+    fn rehide(&mut self, symbol: &'d TypeSymbol) {
+        self.note_class(symbol);
+        let mangled = symbol.mangled_name.as_str();
+        if let Some((first, _, index)) = self.hidden_names.get_mut(mangled) {
+            *first = symbol;
+            if let Some((_, hidden, _)) = self.hidden.get_mut(*index) {
+                *hidden = symbol;
+            }
+        }
+        if let Some(place) = self
+            .places
+            .get_mut(mangled)
+            .and_then(|places| places.global.as_mut())
+        {
+            place.target = symbol;
+        }
+    }
+
+    /// Notes `symbol`, given a place, if it is a class.
+    fn note_class(&mut self, symbol: &'d TypeSymbol) {
+        if matches!(symbol.kind, TypeKind::Class { .. }) {
+            self.classes.push(symbol);
+        }
+    }
+
+    /// Whether the class `symbol` inherits an abstract member (a field, a
+    /// method, an accessor) that neither it nor a class between declares
+    /// concretely ([`Self::find_unimplemented_abstract`], which every
+    /// rendered class is given to).
+    fn inherits_unimplemented_abstract(&self, symbol: &TypeSymbol) -> bool {
+        self.unimplemented_abstract
+            .get(&std::ptr::from_ref(symbol))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Decides [`Self::inherits_unimplemented_abstract`] for every placed
+    /// class, once every declaration is placed: one walk down the forest of
+    /// the placed classes (a class's parent is the declaration its `extends`
+    /// names where every file can name it), which holds, for each member
+    /// name, whether each declaration of it from the root down to the class
+    /// at hand is abstract, and how many names are open (their nearest
+    /// declaration abstract). A class inherits one unimplemented where more
+    /// names are open at its parent than it declares concretely. Work and
+    /// memory are linear in the members (a set of open names per class
+    /// would be quadratic in a chain that implements them one by one). A
+    /// circle of parents, which TypeScript rejects (TS2506), is entered at
+    /// the class where a walk up first meets itself, as a root.
+    pub(super) fn find_unimplemented_abstract(&mut self) {
+        let shared = |mangled: &str| {
+            self.places
+                .get(mangled)
+                .and_then(Places::shared)
+                .map(|place| place.target)
+                .filter(|target| matches!(target.kind, TypeKind::Class { .. }))
+        };
+        let parent = |class: &TypeSymbol| match &class.kind {
+            TypeKind::Class {
+                extends: Some(extends),
+                ..
+            } => shared(extends.parent.as_str()),
+            _ => None,
+        };
+        // Below each placed class, by its mangled name, the classes it is
+        // the parent of; and the classes of no placed parent.
+        let mut children: BTreeMap<&'d str, Vec<&'d TypeSymbol>> = BTreeMap::new();
+        let mut roots: Vec<&'d TypeSymbol> = Vec::new();
+        for &class in &self.classes {
+            match parent(class) {
+                Some(above) => children
+                    .entry(above.mangled_name.as_str())
+                    .or_default()
+                    .push(class),
+                None => roots.push(class),
+            }
+        }
+        let mut walk = OpenWalk::default();
+        let mut answers = BTreeMap::new();
+        walk.run(roots, &children, &mut answers, &shared);
+        // A class no root reaches is below a circle of placed parents: the
+        // one where a walk up from its parent first meets itself is a root,
+        // and its walk reaches the class. Each walk enters what it meets,
+        // so the walks up are linear together.
+        for &class in &self.classes {
+            if answers.contains_key(&std::ptr::from_ref(class)) {
+                continue;
+            }
+            let mut seen: BTreeSet<&'d str> = BTreeSet::new();
+            let mut at = parent(class);
+            let mut circle = None;
+            while let Some(here) = at {
+                if !seen.insert(here.mangled_name.as_str()) {
+                    circle = Some(here);
+                    break;
+                }
+                at = parent(here);
+            }
+            walk.run(
+                circle.into_iter().collect(),
+                &children,
+                &mut answers,
+                &shared,
+            );
+        }
+        self.unimplemented_abstract = answers;
     }
 
     /// The place `file` names the declaration of `mangled` by: its own
@@ -935,13 +1058,19 @@ impl<'d> Renderer<'d> {
         let package = declaration.package_name.as_str();
         let mut types = Vec::new();
         for (key, symbol) in module_types(declaration) {
-            let placed = self
+            let hidden = match self
                 .places
                 .get(symbol.mangled_name.as_str())
                 .and_then(Places::shared)
-                .is_some();
-            if !placed {
-                self.hide(package, symbol)?;
+            {
+                None => {
+                    self.hide(package, symbol)?;
+                    false
+                }
+                Some(place) => place.path.first().map(String::as_str) == Some(HIDDEN_NAMESPACE),
+            };
+            if hidden {
+                self.rehide(symbol);
             }
             types.push((
                 key.as_str(),
@@ -1398,10 +1527,13 @@ impl<'d> Renderer<'d> {
             } => {
                 out.push_str(scope.value_prefix());
                 // A class of an abstract member is abstract (the pin's
-                // TS1253 otherwise, CD-023, CD-030): no `new` constructs it.
+                // TS1253 otherwise, CD-023, CD-030): no `new` constructs it;
+                // so is one that inherits an abstract member it does not
+                // implement (the pin's TS2515 otherwise, I-639).
                 if fields.values().any(|sig| sig.abstract_property)
                     || methods.values().any(|sig| sig.abstract_member)
                     || accessors.iter().any(AccessorSig::abstract_member)
+                    || self.inherits_unimplemented_abstract(symbol)
                 {
                     out.push_str("abstract ");
                 }
@@ -1414,8 +1546,11 @@ impl<'d> Renderer<'d> {
                 out.push_str(" {\n");
                 // A class's private names (`#x`) are no part of its
                 // TypeScript surface; TypeScript's declaration emit writes
-                // the one `#private;` that keeps the class nominal (SUB-2503).
-                if symbol.kind.has_private_names() {
+                // the one `#private;` that keeps the class nominal (SUB-2503),
+                // of a private name the class declares: not of an
+                // auto-accessor's storage, which its emit leaves out
+                // (I-644).
+                if has_declared_private_names(&symbol.kind) {
                     out.push_str("#private;\n");
                 }
                 visibility(out, *constructor_visibility);
@@ -4052,4 +4187,165 @@ pub(super) fn deeper(depth: usize) -> Result<usize, CompilerFailure> {
             help: vec!["flatten the declaration's types".to_string()],
         }),
     }
+}
+
+/// Whether the class `kind` has a member of a private name its source
+/// declares ([`TypeKind::has_private_names`]), not counting the storage of
+/// an auto-accessor, whose name no source writes (D-758): TypeScript's
+/// declaration emit writes `#private;` for the one and not the other
+/// (I-644).
+fn has_declared_private_names(kind: &TypeKind) -> bool {
+    let TypeKind::Class {
+        fields,
+        methods,
+        statics,
+        static_fields,
+        accessors,
+        static_accessors,
+        ..
+    } = kind
+    else {
+        return false;
+    };
+    let declared = |name: &str| !crate::lowering::is_auto_accessor_storage(name);
+    fields
+        .iter()
+        .chain(static_fields.iter())
+        .any(|(name, field)| field.private_name && declared(name))
+        || methods
+            .values()
+            .chain(statics.values())
+            .any(|method| method.private_name)
+        || accessors
+            .iter()
+            .chain(static_accessors.iter().map(|entry| &entry.accessor))
+            .any(AccessorSig::private_name)
+}
+
+/// The state of [`Renderer::find_unimplemented_abstract`]'s walk down the
+/// placed classes: of each member name, whether each declaration of it on
+/// the path from the root is abstract; how many names are open; and the
+/// placed classes entered (each once, a circle's included).
+#[derive(Default)]
+struct OpenWalk<'d> {
+    declared: BTreeMap<&'d str, Vec<bool>>,
+    open: usize,
+    entered: BTreeSet<&'d str>,
+}
+
+/// A step of [`OpenWalk::run`]: a class to decide (and enter, where it is
+/// the placed one of its name), or the names a class declared, to leave.
+enum OpenStep<'d> {
+    Decide(&'d TypeSymbol),
+    Leave(Vec<&'d str>),
+}
+
+impl<'d> OpenWalk<'d> {
+    /// Decides `roots` and every class below them, each at the state of its
+    /// parent, into `answers`; enters (declares the members of, and walks
+    /// below) each placed class (`shared` of its name is itself) once.
+    fn run(
+        &mut self,
+        roots: Vec<&'d TypeSymbol>,
+        children: &BTreeMap<&'d str, Vec<&'d TypeSymbol>>,
+        answers: &mut BTreeMap<*const TypeSymbol, bool>,
+        shared: &dyn Fn(&str) -> Option<&'d TypeSymbol>,
+    ) {
+        let mut steps: Vec<OpenStep<'d>> = roots.into_iter().map(OpenStep::Decide).collect();
+        while let Some(step) = steps.pop() {
+            match step {
+                OpenStep::Decide(class) => {
+                    answers
+                        .entry(std::ptr::from_ref(class))
+                        .or_insert_with(|| self.leaves_open(class));
+                    let mangled = class.mangled_name.as_str();
+                    let placed = shared(mangled).is_some_and(|target| std::ptr::eq(target, class));
+                    if placed && self.entered.insert(mangled) {
+                        steps.push(OpenStep::Leave(self.declare(class)));
+                        if let Some(below) = children.get(mangled) {
+                            steps.extend(below.iter().copied().map(OpenStep::Decide));
+                        }
+                    }
+                }
+                OpenStep::Leave(names) => {
+                    for name in names {
+                        let before = self.is_open(name);
+                        if let Some(declarations) = self.declared.get_mut(name) {
+                            declarations.pop();
+                        }
+                        self.count(before, self.is_open(name));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether the name `name` is open: its nearest declaration abstract.
+    fn is_open(&self, name: &str) -> bool {
+        self.declared
+            .get(name)
+            .and_then(|declarations| declarations.last())
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Counts a name that was open `before` and is open `after`.
+    fn count(&mut self, before: bool, after: bool) {
+        match (before, after) {
+            (false, true) => self.open = self.open.saturating_add(1),
+            (true, false) => self.open = self.open.saturating_sub(1),
+            _ => {}
+        }
+    }
+
+    /// Whether `class`, at its parent's state, leaves an open name open:
+    /// more are open than it declares concretely.
+    fn leaves_open(&self, class: &TypeSymbol) -> bool {
+        let concrete: BTreeSet<&str> = class_members(&class.kind)
+            .filter(|&(name, is_abstract)| !is_abstract && self.is_open(name))
+            .map(|(name, _)| name)
+            .collect();
+        self.open > concrete.len()
+    }
+
+    /// Declares the members of `class` (of a name declared twice, its last
+    /// declaration), returning the names to leave.
+    fn declare(&mut self, class: &'d TypeSymbol) -> Vec<&'d str> {
+        let own: BTreeMap<&'d str, bool> = class_members(&class.kind).collect();
+        let mut names = Vec::with_capacity(own.len());
+        for (name, is_abstract) in own {
+            let before = self.is_open(name);
+            self.declared.entry(name).or_default().push(is_abstract);
+            self.count(before, is_abstract);
+            names.push(name);
+        }
+        names
+    }
+}
+
+/// The instance members of the class `class` (its fields, methods and
+/// accessors), each name with whether it is abstract.
+fn class_members(class: &TypeKind) -> impl Iterator<Item = (&str, bool)> {
+    let (fields, methods, accessors) = match class {
+        TypeKind::Class {
+            fields,
+            methods,
+            accessors,
+            ..
+        } => (Some(fields), Some(methods), Some(accessors)),
+        _ => (None, None, None),
+    };
+    let fields = fields
+        .into_iter()
+        .flatten()
+        .map(|(name, sig)| (name.as_str(), sig.abstract_property));
+    let methods = methods
+        .into_iter()
+        .flatten()
+        .map(|(name, sig)| (name.as_str(), sig.abstract_member));
+    let accessors = accessors
+        .into_iter()
+        .flatten()
+        .map(|accessor| (accessor.name(), accessor.abstract_member()));
+    fields.chain(methods).chain(accessors)
 }

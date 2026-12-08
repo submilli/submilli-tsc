@@ -4218,7 +4218,8 @@ impl<'l> Lowerer<'l, '_> {
     /// run at `node` on `running`, a class of the tree below it (`Mine.m()`,
     /// `this.m()` or `super.m()` in a static of `Mine`): its body may read
     /// `this`, which JavaScript makes the class it runs on, and the
-    /// declaration has no body to copy (I-357's dependents, INT-135).
+    /// declaration has no body to copy nor says whether it reads `this`
+    /// (CD-042, owner INT-138).
     /// `None` for any other static.
     pub(super) fn refuse_dependency_static_run(
         &mut self,
@@ -4241,17 +4242,23 @@ impl<'l> Lowerer<'l, '_> {
             running.name
         );
         let note = format!(
-            "JavaScript runs an inherited static with `this` the class it is called through, and a package's declaration does not say whether its static reads `this`, which the lowering supports from INT-135 on (I-357): call it through `{}`",
+            "JavaScript runs an inherited static with `this` the class it is called through, and a package's declaration does not say whether its static reads `this`, which the lowering supports once the declaration says it (CD-042, INT-138): call it through `{}`",
             member.owner.name
         );
         Some(self.refuse_with_note(node, &construct, note))
     }
 
     /// The refusal at `node` of the static `member` named through
-    /// `subclass`, a package's class that inherits it, read or written:
-    /// the declaration tells neither whether the static reads `this` nor
-    /// whether the subclass has an own property over a static field, which
-    /// decide what JavaScript runs (I-357's dependents, INT-135).
+    /// `subclass`, a package's class that inherits it and does not list it
+    /// as its own (D-756), read or written, with the note of why it is not
+    /// listed: of another package's class, whether the static reads `this`
+    /// is not in the declaration (CD-042, owner INT-138); a `protected`
+    /// one, an accessor with a half that is not public, or an optional
+    /// field, which the subclass listing it would declare unlike its
+    /// declaring class for TypeScript's checks (CD-046, owner INT-138); a
+    /// `name` or a `length`, which JavaScript gives each class as its own
+    /// (I-661, owner INT-098); or one whose listed name holds `#` and is
+    /// another's (owner INT-137).
     pub(super) fn refuse_through_package_subclass(
         &mut self,
         node: Node,
@@ -4264,11 +4271,65 @@ impl<'l> Lowerer<'l, '_> {
             member.name(),
             subclass.name
         );
-        let note = format!(
-            "a package's declaration does not say what its static runs on a subclass, which the lowering writes from INT-135 on (I-357): name the static through `{}`, where the subclass declares nothing of its own",
-            member.owner.name
-        );
+        let owner = &member.owner.name;
+        let package_of = |lowerer: &mut Self, class: &TypeSymbol| {
+            lowerer
+                .library
+                .type_by_mangled(&class.mangled_name)
+                .map(|(_, package)| package)
+        };
+        let own_package = package_of(self, member.owner);
+        let note = if own_package.is_none() || own_package != package_of(self, subclass) {
+            format!(
+                "a package lists as its class's own only the statics the class inherits from the package's own classes, and the declaration does not say whether another package's static reads `this`, which the lowering supports once it says it (CD-042, INT-138): name the static through `{owner}`"
+            )
+        } else if super::inherited_statics::is_own_of_every_class(member.name()) {
+            format!(
+                "JavaScript gives each class its own `name` and `length`, so the subclass's is not `{owner}`'s static, which the lowering does not model yet (I-661, INT-098): read the static through `{owner}`"
+            )
+        } else if self.is_unlisted_by_declaration(node, member) {
+            format!(
+                "a package does not list as the own of a class that inherits it a `protected` static, an accessor with a half that is not public, or an optional field: listed, the subclass would declare it for TypeScript's checks, which then tell it apart from `{owner}`'s (the visibility of the subclass, of one half, or no optional property); the lowering supports it once the declaration marks a static its class inherits (CD-046, INT-138): name the static through `{owner}`"
+            )
+        } else {
+            format!(
+                "the static's name holds `#`, and the name the package would list it under is another function's or global's of the package, which the lowering supports once upstream decides how a mangled name holds `#` (SUB-2639, INT-137): name the static through `{owner}`, or give it a name without `#`"
+            )
+        };
         self.refuse_with_note(node, &construct, note)
+    }
+
+    /// Whether the static `member` reached at `node` is one a package does
+    /// not list on a class that inherits it for what its declaration says
+    /// (D-760, D-761): a declaration of it `protected` or `private` (a
+    /// `protected` static, an accessor's half), or an optional field.
+    fn is_unlisted_by_declaration(&mut self, node: Node, member: ClassMember<'_>) -> bool {
+        if matches!(member.kind, ClassMemberKind::StaticField(_, field) if field.optional) {
+            return true;
+        }
+        let Some(symbol) = self.expression_facts(node).and_then(|facts| facts.symbol) else {
+            return false;
+        };
+        self.checker
+            .sym(symbol)
+            .declarations
+            .iter()
+            .any(|declaration| {
+                declaration
+                    .modifier_flags(self.ast)
+                    .intersects(ModifierFlags::PROTECTED | ModifierFlags::PRIVATE)
+            })
+    }
+
+    /// Whether `node` reads, and does not write, the `readonly` static
+    /// field `member`: through a package's class that inherits it and does
+    /// not list it, the read of the declaring class's global, as no
+    /// TypeScript code gives the subclass an own property over it (one
+    /// written in an initializer or a static block of the declaring class
+    /// is its own, D-760).
+    pub(super) fn is_readonly_static_read(&self, node: Node, member: ClassMember<'_>) -> bool {
+        matches!(member.kind, ClassMemberKind::StaticField(_, field) if field.readonly)
+            && !crate::ast::is_assignment_target(self.ast, node)
     }
 
     /// The refusal of the write target `node` (`Sub.s`, `Sub["s"]`), a
@@ -4726,13 +4787,13 @@ impl<'l> Lowerer<'l, '_> {
                     return Err(self.refuse(node, &construct));
                 }
                 // Of a package's class, whose declaration does not say
-                // whether the method reads `this` (I-357's dependents).
+                // whether the method reads `this` (CD-042, INT-138).
                 if self.is_dependency_class(member.owner) {
                     let construct = format!(
                         "the static method `{class}.{method}` of a package's class, read as a value"
                     );
                     let note = format!(
-                        "JavaScript calls a static method read as a value with `this` `undefined`, and a package's declaration does not say whether its static reads `this`, which the lowering supports from INT-135 on (I-357): call it through `{class}`"
+                        "JavaScript calls a static method read as a value with `this` `undefined`, and a package's declaration does not say whether its static reads `this`, which the lowering supports once the declaration says it (CD-042, INT-138): call it through `{class}`"
                     );
                     return Err(self.refuse_with_note(node, &construct, note));
                 }
@@ -5239,10 +5300,15 @@ impl<'l> Lowerer<'l, '_> {
                     // (`static_copies`).
                     // Through a class of the tree below a dependency's
                     // subclass that inherits it (`Mine.s` of a `Mine
-                    // extends Sub`): the subclass may have an own
-                    // property over it, which the declaration does not
-                    // say (I-357's dependents).
-                    if let Some(subclass) = self.package_class_between(named, member.owner) {
+                    // extends Sub`) of another package: the subclass's
+                    // package does not list it (D-756), and whether it
+                    // reads `this` is not said (CD-042, INT-138).
+                    // (A `readonly` field read is the declaring class's
+                    // global, which no TypeScript code gives a subclass an
+                    // own property over, D-760.)
+                    if let Some(subclass) = self.package_class_between(named, member.owner)
+                        && !self.is_readonly_static_read(node, member)
+                    {
                         return Err(self.refuse_through_package_subclass(node, member, subclass));
                     }
                     let member = self.resolved_static(member, named);
@@ -5267,6 +5333,11 @@ impl<'l> Lowerer<'l, '_> {
                     // `inheritance`): its refusal is the root.
                     Err(self.refused_receiver_stop(node, left, true))
                 } else if let Some(subclass) = self.package_subclass_named(left, member.owner) {
+                    // A `readonly` field read through it: the declaring
+                    // class's global (D-760).
+                    if self.is_readonly_static_read(node, member) {
+                        return Ok(Some(member));
+                    }
                     Err(self.refuse_through_package_subclass(node, member, subclass))
                 } else {
                     let text = self.source_text(left);

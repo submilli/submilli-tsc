@@ -372,6 +372,7 @@ fn check_package_here(request: &PackageRequest<'_>) -> Result<CheckedPackage, Co
         (sources, &edits),
         &importable,
         &transitive,
+        request.surface,
     )
     .map_err(|error| error.with_prior_diagnostics(&diagnostics))?;
     diagnostics.append(&mut checked);

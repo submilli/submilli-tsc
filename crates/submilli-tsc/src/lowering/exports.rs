@@ -290,6 +290,12 @@ impl Lowerer<'_, '_> {
             std::collections::BTreeMap::new()
         };
         let statics = super::package_declaration::statics_by_class(&values);
+        // Of a build for the package's tests, the entries of the statics
+        // its other modules' classes list (`inherited_statics`) that
+        // another function or global holds: upstream's `test_exports`
+        // exports each static of a module's surface under its own name,
+        // which holds none of them.
+        let mut test_entries: Vec<ExportEntry> = Vec::new();
         for root in roots {
             let exported = self.exported_names(root, package)?;
             let entry = !package
@@ -299,6 +305,19 @@ impl Lowerer<'_, '_> {
                     .is_some_and(super::module_set::Module::is_package_root);
             if entry {
                 self.typed_ast.exports = self.entries_of(&exported);
+            } else if self.modules.is_test_build() {
+                for name in &exported {
+                    if name.namespace == Namespace::Type
+                        && name.what == Exports::TypeAndValue
+                        && let Some(class) = self.script_type(name.symbol)
+                    {
+                        test_entries.extend(
+                            self.inherited_static_entries(&class.mangled_name, name.at)
+                                .into_iter()
+                                .filter(|entry| entry.public_name != entry.target),
+                        );
+                    }
+                }
             }
             if entry && package {
                 self.record_runtime_entries(&exported, &values)?;
@@ -308,6 +327,14 @@ impl Lowerer<'_, '_> {
                 self.surfaces.push(surface);
             }
         }
+        let mut public: FxHashSet<MangledName> = self
+            .typed_ast
+            .exports
+            .iter()
+            .map(|entry| entry.public_name.clone())
+            .collect();
+        test_entries.retain(|entry| public.insert(entry.public_name.clone()));
+        self.typed_ast.exports.extend(test_entries);
         Ok(())
     }
 
@@ -442,9 +469,6 @@ impl Lowerer<'_, '_> {
         // the root's (D-725).
         if package {
             self.refuse_exported_class_bases(root, &names)?;
-            if entry {
-                self.refuse_exported_hidden_statics(&names)?;
-            }
         }
         Ok(names)
     }
@@ -875,6 +899,7 @@ impl Lowerer<'_, '_> {
                 // specifier, which exports no value).
                 if name.what == Exports::TypeAndValue && exported.statics.insert(name.symbol) {
                     entries.extend(static_entries(entry, name.at));
+                    entries.extend(self.inherited_static_entries(&entry.mangled_name, name.at));
                 }
                 if exported.types.insert(name.symbol) {
                     entries.push(ExportEntry {

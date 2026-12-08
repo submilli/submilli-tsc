@@ -41,7 +41,7 @@ use std::rc::Rc;
 
 use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
 use submilli_front_end::{
-    Diagnostic, FileId, ModulePath, PackageDeclaration, Severity, Span, TypedAst,
+    Diagnostic, FileId, ModulePath, PackageDeclaration, PackageSurface, Severity, Span, TypedAst,
 };
 
 use crate::ast::{Ast, source_file_info};
@@ -151,7 +151,9 @@ fn parsed_facts(
 /// Checks `modules` as one program and lowers it for `package_name`, with
 /// `importable` what their relative specifiers name (`modules`: a
 /// package's modules by their program paths, none for a script, a test's
-/// owner's modules) and, of a package, `root_module` its root: the
+/// owner's modules) and, of a package, `root_module` its root and
+/// `surface` the build it is checked for (one for its tests exports its
+/// modules' statics too, `exports`): the
 /// diagnostics of the check (not the syntactic ones, which are the
 /// parse's), then the STC0027 errors, the import checks (`modules`) and
 /// the Submilli rules of imports and scripts (`bindings`), then the
@@ -171,6 +173,7 @@ pub fn check(
     root_module: Option<&ModulePath>,
     scope: &GlobalScope<'_>,
     importable: Modules,
+    surface: PackageSurface,
 ) -> Result<Checked, CompileError> {
     let resolution = Resolution::new(importable, scope);
     // A package's modules lower together, a script, or a package's test
@@ -178,7 +181,11 @@ pub fn check(
     // were they, a program of several would be an internal failure, not a
     // partial tree.
     let unit = match (resolution.table(), root_module) {
-        (Some(table), Some(root)) => crate::lowering::Unit::Package { table, root },
+        (Some(table), Some(root)) => crate::lowering::Unit::Package {
+            table,
+            root,
+            surface,
+        },
         _ => crate::lowering::Unit::Script,
     };
     let options = program_options(modules, Library::Declarations(scope), &resolution)?;

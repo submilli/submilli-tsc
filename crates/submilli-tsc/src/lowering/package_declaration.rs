@@ -327,7 +327,8 @@ impl Lowerer<'_, '_> {
     /// holds an interface's members and no class base (CD-005), so a
     /// consumer would read the member as a public property, which
     /// TypeScript rejects outside the class, and lose the nominal check a
-    /// non-public member gives. A planned refusal (INT-135); a base of
+    /// non-public member gives. A planned refusal until the declaration
+    /// holds a class base (CD-044, owner INT-139); a base of
     /// public members alone is its members, as TypeScript reads them.
     /// Each interface is read once for the whole package
     /// (`surface_interfaces`), however many of its modules export it.
@@ -380,101 +381,10 @@ impl Lowerer<'_, '_> {
                 &format!(
                     "the interface `{interface}`, which {exporter} exports, over a class's non-public member `{member}`"
                 ),
-                "a package's declaration holds an interface's members and no class base yet (CD-005; \
-                 owner INT-135), so a consumer would read the member as a public one: export an \
+                "a package's declaration holds an interface's members and no class base yet (CD-044; \
+                 owner INT-139), so a consumer would read the member as a public one: export an \
                  interface of public members, or the class itself"
                     .to_string(),
-            );
-            if let super::script::Stop::Failed(failure) = stop {
-                return Err(super::script::Stop::Failed(failure));
-            }
-        }
-        Ok(())
-    }
-
-    /// The STC0025 error of each class the package's root module exports
-    /// (`exported`) that inherits a static from a class of the package the
-    /// root does not export (`class D extends C`, `C` of another module):
-    /// the declaration holds `C` in `runtime_types`, its layout without its
-    /// statics (upstream's), so a consumer would not find `D.s`, which
-    /// TypeScript reads. A planned refusal (INT-135, with I-357's
-    /// statics); at the class's name, the first such static, a static
-    /// accessor's too (its halves are the hidden class's, CD-038).
-    pub(super) fn refuse_exported_hidden_statics(&mut self, exported: &[Exported]) -> Step<()> {
-        let ast = self.ast;
-        let shown: BTreeSet<crate::prelude::SymbolId> = exported
-            .iter()
-            .filter(|name| name.namespace == Namespace::Type)
-            .map(|name| name.symbol)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|symbol| self.resolved_alias(symbol))
-            .collect();
-        let mut refused: Vec<(Node, String, String, String)> = Vec::new();
-        let mut seen: BTreeSet<crate::prelude::SymbolId> = BTreeSet::new();
-        for name in exported {
-            let class = self.resolved_alias(name.symbol);
-            if name.namespace != Namespace::Type
-                || !self
-                    .checker
-                    .sym(class)
-                    .flags
-                    .intersects(crate::prelude::SymbolFlags::CLASS)
-                || !seen.insert(class)
-            {
-                continue;
-            }
-            let constructor = self.checker.get_type_of_symbol(class);
-            let properties = self.checker.get_properties_of_type(constructor);
-            let mut hidden: Option<(crate::prelude::SymbolId, String)> = None;
-            for property in properties {
-                let Some(declaration) = self.checker.sym(property).declarations.first().copied()
-                else {
-                    continue;
-                };
-                let holder = declaration.parent(ast);
-                if !matches!(
-                    holder.kind(ast),
-                    SyntaxKind::ClassDeclaration | SyntaxKind::ClassExpression
-                ) || !self
-                    .modules
-                    .is_root(crate::ast::get_source_file_of_node(ast, holder))
-                {
-                    continue;
-                }
-                let owner = self.checker.get_symbol_of_declaration(holder);
-                if owner != class && !shown.contains(&owner) {
-                    let name = text_of(ast.names.text(&self.checker.sym(property).name));
-                    hidden = Some((owner, name));
-                    break;
-                }
-            }
-            let Some((owner, property)) = hidden else {
-                continue;
-            };
-            let Some(at) = self
-                .checker
-                .sym(class)
-                .declarations
-                .first()
-                .map(|declaration| present(declaration.name(ast)).unwrap_or(*declaration))
-            else {
-                continue;
-            };
-            let base = text_of(ast.names.text(&self.checker.sym(owner).name));
-            refused.push((at, name.public.clone(), base, property));
-        }
-        for (at, class, base, property) in refused {
-            let stop = self.refuse_with_note(
-                at,
-                &format!(
-                    "the static `{base}.{property}` that `{class}`, a class a package exports, inherits from a class it does not export"
-                ),
-                format!(
-                    "a package's declaration holds a class it does not export without its statics, \
-                     so a consumer would not find `{class}.{property}` (owner INT-135, with I-357's \
-                     statics): export `{base}` from the package too, or declare the static on `{class}`"
-                ),
             );
             if let super::script::Stop::Failed(failure) = stop {
                 return Err(super::script::Stop::Failed(failure));
@@ -499,10 +409,42 @@ impl Lowerer<'_, '_> {
         let mut declaration = PackageDeclaration::with_package(self.package_name());
         let mut surfaces = std::mem::take(&mut self.surfaces);
         let documented = self.documented_types();
+        // The owners of the statics a class lists as its own, documented
+        // (`inherited_statics`).
+        let mut owners: BTreeMap<MangledName, TypeSymbol> = BTreeMap::new();
+        for owner in self.listed_owners() {
+            let script_type = self
+                .library
+                .script()
+                .and_then(|script| script.of_mangled(&owner))
+                .and_then(super::declarations::ScriptType::built);
+            let symbol = match script_type {
+                Some(built) => {
+                    let mut symbol = built.clone();
+                    self.document(&mut symbol, &documented);
+                    widen_optional_parameters(&mut symbol);
+                    symbol
+                }
+                None => match self.library.type_by_mangled(&owner) {
+                    Some((symbol, _)) => symbol.clone(),
+                    None => continue,
+                },
+            };
+            owners.insert(owner, symbol);
+        }
+        // (The names the tree's exports give, by which a listed static
+        // that another function or global holds is reached.)
+        let exported: BTreeSet<MangledName> = self
+            .typed_ast
+            .exports
+            .iter()
+            .map(|entry| entry.public_name.clone())
+            .collect();
         for surface in &mut surfaces {
             for (_, symbol) in surface.types.values_mut() {
                 self.document(symbol, &documented);
                 widen_optional_parameters(symbol);
+                self.list_inherited_statics(symbol, &owners, &exported);
             }
         }
         for surface in &surfaces {

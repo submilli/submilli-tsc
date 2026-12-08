@@ -917,10 +917,12 @@ impl<'l> Lowerer<'l, '_> {
         };
         // Of a dependency's class through a dependency's subclass below it
         // (`super.s` in a static of `Mine extends Sub`, `Sub extends Base`
-        // of a package): the subclass may have an own property over it,
-        // which the declaration does not say (I-357's dependents).
+        // of another package's `Base`): the subclass's package does not
+        // list it (D-756), nor whether it reads `this` (CD-042, INT-138).
+        // (A `readonly` field read is the declaring class's global, D-760.)
         if let Some(running) = self.running_class()
             && let Some(subclass) = self.package_class_between(running, member.owner)
+            && !self.is_readonly_static_read(node, member)
         {
             return Err(self.refuse_through_package_subclass(node, member, subclass));
         }
@@ -946,7 +948,8 @@ impl<'l> Lowerer<'l, '_> {
             };
             let member = member.reached_through(running);
             // A dependency's getter, run on a class of the tree: its body
-            // may read `this` (I-357's dependents).
+            // may read `this`, which the declaration does not say (CD-042,
+            // INT-138).
             if let Some(stop) = self.refuse_dependency_static_run(node, member, running) {
                 return Err(stop);
             }

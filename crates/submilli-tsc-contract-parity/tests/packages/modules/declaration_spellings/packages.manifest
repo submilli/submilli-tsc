@@ -1,0 +1,8 @@
+# Three forms whose declaration this compiler spells unlike upstream's front
+# end, each pair one TypeScript type (INT-135, I-622): an interface's
+# optional method, a template literal alias, and a utility's label. The
+# harness reads each pair as one (D-717); a consumer calls, implements and
+# reads them.
+# name        dir   deps        root
+@test/lib     lib   -
+main          app   @test/lib   root

@@ -2527,7 +2527,9 @@ impl Lowerer<'_, '_> {
             let span = self.span(at)?;
             return Ok((Assigned::Global(mangled, ty), Ident { name, span }));
         }
-        // Through a package's subclass that inherits it: refused (I-357).
+        // Through a package's subclass that inherits it and does not list
+        // it: refused, its note by its cause (`classes`'
+        // `refuse_through_package_subclass`).
         if let Some(stop) = self.refuse_package_subclass_write(node) {
             return Err(stop);
         }

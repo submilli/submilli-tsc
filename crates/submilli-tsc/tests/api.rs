@@ -677,7 +677,7 @@ fn check_package(
 #[test]
 fn lowering_errors_follow_the_callers_module_order() {
     // Each module's planned refusal (an exported interface over a
-    // class's non-public member, INT-135), in the caller's order.
+    // class's non-public member, INT-139), in the caller's order.
     let (parsed, diagnostics) = check_package(&[
         (
             "lib",

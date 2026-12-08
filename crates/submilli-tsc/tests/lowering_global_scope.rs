@@ -4210,30 +4210,27 @@ fn a_declaration_is_read_as_the_global_scope_declares_it() {
         _ => None,
     });
     assert_eq!((iface, name), (&kit_name("Factory"), "new"));
-    // A member the check read through an index signature is no member of
-    // a declaration.
-    let source = format!("{IMPORT}const o = kit.indexed.other;\n");
-    let (_, diagnostics) = with_kit(&source);
-    assert_eq!(
-        diagnostics,
-        [not_lowered(
-            &source,
-            "kit.indexed.other",
-            "a `PropertyAccessExpression`"
-        )]
-    );
-    // An element of it, as an element access reads it: an interface of
-    // the global scope is read by no element (INT-030).
-    let source = format!("{IMPORT}const o = kit.indexed[\"other\"];\n");
-    let (_, diagnostics) = with_kit(&source);
-    assert_eq!(
-        diagnostics,
-        [not_lowered(
-            &source,
-            "kit.indexed[\"other\"]",
-            "an `ElementAccessExpression`"
-        )]
-    );
+    // A key read through a caller's interface's index signature, as of a
+    // script's interface (INT-135, I-618; refused before): a property
+    // access is the field read by its name, an element access the key's
+    // read.
+    for (read, by_name) in [
+        ("kit.indexed.other", true),
+        ("kit.indexed.kind", true),
+        ("kit.indexed[\"other\"]", false),
+    ] {
+        let source = format!("{IMPORT}const o: string = {read};\n");
+        let (typed_ast, diagnostics) = with_kit(&source);
+        assert_eq!(diagnostics, [], "{read}");
+        let found = expressions(&typed_ast).iter().any(|expr| {
+            if by_name {
+                matches!(&expr.kind, TypedExprKind::FieldAccess { .. })
+            } else {
+                matches!(&expr.kind, TypedExprKind::IndexAccess { .. })
+            }
+        });
+        assert!(found, "{read}");
+    }
     // A declared type in a form the rendered declaration does not keep
     // (a refinement, `-0`, a read-only view of a primitive) is read as
     // the type the checker reads from the declaration, TypeScript's: the

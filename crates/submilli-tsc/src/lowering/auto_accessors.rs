@@ -4,9 +4,11 @@
 //!
 //! The class's entry has the property (`x`, of the declared type, an
 //! accessor's: its getter and setter halves), and a private field of its
-//! own, the storage (`#x_accessor_storage`, a name no other member of the
-//! class has), which the declaration's initializer initializes in the
-//! place of the declaration among the fields. Each half's body is the one
+//! own, the storage (`#x accessor storage`, a name no source writes, as a
+//! private name is an identifier: no member of the class has it, and the
+//! `.d.ts` rendering of a package's class tells it from a private name
+//! the class declares, I-644), which the declaration's initializer
+//! initializes in the place of the declaration among the fields. Each half's body is the one
 //! JavaScript gives it: the getter reads the storage of `this`, the setter
 //! writes it. A static one is a static accessor (its halves functions of
 //! the tree, `classes`' `static_accessor_function`) over a private static
@@ -39,15 +41,26 @@ pub(super) fn is_auto_accessor(ast: &crate::ast::Ast, member: Node) -> bool {
             .intersects(ModifierFlags::ACCESSOR)
 }
 
+/// The end of an auto-accessor's storage's name, after the accessor's
+/// (`#x accessor storage`): its spaces make a name no private name a
+/// source writes holds, an identifier's (D-758).
+const STORAGE_SUFFIX: &str = " accessor storage";
+
+/// Whether `name`, of a class's private-name member, is an auto-accessor's
+/// storage's: one of a space, which no identifier holds (D-758).
+pub(crate) fn is_auto_accessor_storage(name: &str) -> bool {
+    name.contains(' ')
+}
+
 /// The name of the setter's parameter of an auto-accessor.
 pub(super) const VALUE: &str = "value";
 
 impl Lowerer<'_, '_> {
     /// The private name of the storage of the auto-accessor `member`:
-    /// `#<name>_accessor_storage` (its name without a `#`), with `_` after
-    /// it while another member of its class, or the storage of an
-    /// auto-accessor before it, has that name. Each class's names are
-    /// decided once, in the order of its members.
+    /// `#<name> accessor storage` (its name without a `#`; see
+    /// [`STORAGE_SUFFIX`]), with `_` after it while another member of its
+    /// class, or the storage of an auto-accessor before it, has that name.
+    /// Each class's names are decided once, in the order of its members.
     pub(super) fn auto_accessor_storage(&mut self, member: Node) -> Option<String> {
         if let Some(storage) = self.auto_accessor_storages.get(&member) {
             return Some(storage.clone());
@@ -89,7 +102,7 @@ impl Lowerer<'_, '_> {
             }
             // (Each `_` makes a name `taken` does not hold yet, or one more
             // of its names: at most as many as it holds.)
-            let mut storage = format!("#{}_accessor_storage", name.trim_start_matches('#'));
+            let mut storage = format!("#{}{STORAGE_SUFFIX}", name.trim_start_matches('#'));
             while !taken.insert(storage.clone()) {
                 storage.push('_');
             }

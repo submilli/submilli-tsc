@@ -55,7 +55,7 @@ use submilli_front_end::{
 use super::classes::{ClassMember, ClassMemberKind};
 use super::declarations::{ScriptType, ShadowOver, StaticAccessor, StaticShadow};
 use super::script::{Lowerer, Step, Stop};
-use crate::prelude::{ModifierFlags, Node, SyntaxKind};
+use crate::prelude::{ModifierFlags, Node, SymbolId, SyntaxKind};
 
 /// The mark of a shadow's halves' keys among the class's statics, before a
 /// static accessor's own suffix (`#<get>`, `#<set>`), by which the
@@ -437,6 +437,29 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
         }
+        // Of a package, each exported class's own property over every
+        // writable static field it inherits, which a consumer may write
+        // through it: the class lists the property as its own
+        // (`inherited_statics`, D-756). (A class no module exports is
+        // none a consumer names; its own code's writes are noted above.)
+        if self.modules.root_module().is_some() {
+            let exported = self.exported_symbols();
+            for script_type in script.classes() {
+                if !exported.contains(&script_type.symbol) {
+                    continue;
+                }
+                let Some(entry) = script_type.built() else {
+                    continue;
+                };
+                for (name, ty) in self.inherited_writable_fields(entry) {
+                    written
+                        .entry(entry.mangled_name.clone())
+                        .or_default()
+                        .entry(name)
+                        .or_insert((ty, Under::Field));
+                }
+            }
+        }
         // The redeclared static fields its class's code may read before
         // their initializers have run (I-354).
         for script_type in script.classes() {
@@ -461,6 +484,77 @@ impl<'l> Lowerer<'l, '_> {
             script_type.note_static_shadows(shadows);
         }
         self.note_static_copies(&plan);
+    }
+
+    /// The symbols the modules of the package export, each alias resolved:
+    /// the classes among them are those a consumer may name.
+    pub(super) fn exported_symbols(&mut self) -> rustc_hash::FxHashSet<SymbolId> {
+        let roots: Vec<Node> = self.modules.roots().collect();
+        let mut exported = rustc_hash::FxHashSet::default();
+        for root in roots {
+            let module = self.checker.get_symbol_of_declaration(root);
+            if module.is_nil() {
+                continue;
+            }
+            let exports = self.checker.get_exports_of_module(module);
+            for (_, symbol) in self.checker.symbols.entries(exports) {
+                let target = self.resolved_alias(symbol);
+                if target.is_some() {
+                    exported.insert(target);
+                }
+            }
+        }
+        exported
+    }
+
+    /// The writable static fields the class `entry` inherits and does not
+    /// redeclare, each the nearest of its name up the chain, with its
+    /// type: of a class of the tree or of a dependency's, public, not
+    /// optional, not a `name` or a `length` and not of the runtime's
+    /// packages (those the class lists as its own, `inherited_statics`).
+    fn inherited_writable_fields(&mut self, entry: &'l TypeSymbol) -> Vec<(String, Type)> {
+        let Some(parent) = self.parent_class(entry) else {
+            return Vec::new();
+        };
+        // One walk up the chain: each name decided at the nearest class
+        // that declares it (`declared_static_along`'s, for every name at
+        // once), kept where that is a writable field.
+        let mut decided: rustc_hash::FxHashSet<&'l str> = rustc_hash::FxHashSet::default();
+        let mut fields: BTreeMap<String, Type> = BTreeMap::new();
+        let mut next = Some(parent);
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some(class) = next.take() {
+            if !seen.insert(&class.mangled_name) {
+                break;
+            }
+            for name in super::inherited_statics::static_names(class) {
+                if decided.contains(name) {
+                    continue;
+                }
+                let Some(nearest) = self.own_static(class, name) else {
+                    continue;
+                };
+                decided.insert(name);
+                let ClassMemberKind::StaticField(_, sig) = nearest.kind else {
+                    continue;
+                };
+                // (One the class does not list, `protected` or optional,
+                // gets none: `inherited_statics`, D-761.)
+                if sig.readonly
+                    || sig.private_name
+                    || sig.optional
+                    || sig.visibility != submilli_front_end::Visibility::Public
+                    || submilli_front_end::mangle::is_builtin(&nearest.owner.mangled_name)
+                    || super::inherited_statics::is_own_of_every_class(name)
+                    || self.declares_own_static(entry, name)
+                {
+                    continue;
+                }
+                fields.insert(name.to_string(), sig.ty.clone());
+            }
+            next = self.parent_class(class);
+        }
+        fields.into_iter().collect()
     }
 
     /// The static fields the class `entry` declares, each with its type,

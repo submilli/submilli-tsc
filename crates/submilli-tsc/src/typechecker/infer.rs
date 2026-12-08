@@ -45,7 +45,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
 use submilli_front_end::type_size::TypeTooLarge;
 use submilli_front_end::{
-    Diagnostic, FileId, ModulePath, PackageDeclaration, Severity, Sources, Span, TypedAst,
+    Diagnostic, FileId, ModulePath, PackageDeclaration, PackageSurface, Severity, Sources, Span,
+    TypedAst,
 };
 
 use crate::front_end::{self, SCRIPT_PATH, SourceModule};
@@ -201,6 +202,7 @@ pub(crate) fn infer_script(
         None,
         &scope,
         importable,
+        PackageSurface::Public,
     )?;
     Ok((typed_ast, diagnostics))
 }
@@ -251,6 +253,7 @@ pub fn infer_package_checked<'a>(
             (sources, &BTreeMap::new()),
             &external_packages,
             &transitive_packages,
+            PackageSurface::Public,
         )
     })
     .unwrap_or_else(|failure| Err(failure.into()))
@@ -258,7 +261,8 @@ pub fn infer_package_checked<'a>(
 
 /// `infer_package_checked` on the calling thread, of the modules' texts
 /// `sources`, each made of the caller's by its file's `edits` (a `config`
-/// module's substitution, `package_config`; none for any other).
+/// module's substitution, `package_config`; none for any other), for the
+/// build `surface`.
 pub(crate) fn infer_modules(
     package_name: &str,
     root_module: &ModulePath,
@@ -266,6 +270,7 @@ pub(crate) fn infer_modules(
     (sources, edits): (&Sources, &BTreeMap<FileId, Vec<Edit>>),
     external_packages: &BTreeMap<String, PackageDeclaration>,
     transitive_packages: &BTreeMap<String, PackageDeclaration>,
+    surface: PackageSurface,
 ) -> Result<(TypedAst, PackageDeclaration, Vec<Diagnostic>), CompileError> {
     check_declaration_types(
         external_packages
@@ -335,6 +340,7 @@ pub(crate) fn infer_modules(
         Some(root_module),
         &scope,
         Modules::Package(table),
+        surface,
     )?;
     Ok((
         typed_ast,

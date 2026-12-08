@@ -182,6 +182,13 @@ pub(super) struct Lowerer<'l, 'a> {
     /// member (`package_declaration`'s `refuse_exported_class_bases`),
     /// each once for the whole package however many modules export it.
     pub(super) surface_interfaces: FxHashSet<SymbolId>,
+    /// Of a package, the statics each class lists as its own for a
+    /// consumer (`inherited_statics`), noted before the exports.
+    pub(super) inherited_statics: super::inherited_statics::Listings,
+    /// The places of the uses whose error a directive hides that no build
+    /// links (`hidden_uses`), and their refusals.
+    pub(super) hidden_uses: Vec<Span>,
+    pub(super) hidden_refusals: Vec<Diagnostic>,
     refusals: Vec<Diagnostic>,
     /// Whether a static setter alone a rule rejects is the class's (its
     /// declaration) of the name (`is_rejected_static_setter`), each
@@ -744,6 +751,7 @@ impl Lowerer<'_, '_> {
         self.settle_mixed(true)?;
         self.note_class_this_types();
         self.note_static_shadows();
+        self.refuse_hidden_uses()?;
         self.declare_functions()?;
         self.note_pending_globals()?;
         let roots: Vec<Node> = self.modules.roots().collect();
@@ -830,6 +838,7 @@ impl Lowerer<'_, '_> {
         self.go_on(Lowerer::declare_intrinsic_values)?;
         // The entries of what the script exports, once every declaration
         // is lowered (`exports`).
+        self.note_inherited_statics();
         self.go_on(Lowerer::collect_exports)?;
         if self.left_out_main
             && !self
@@ -987,6 +996,11 @@ impl Lowerer<'_, '_> {
         }
     }
 
+    /// The lowering's last error so far.
+    pub(super) fn last_refusal(&self) -> Option<&Diagnostic> {
+        self.refusals.last()
+    }
+
     /// The lowering's errors so far, by their spans.
     fn sorted_refusals(&mut self) -> Vec<Diagnostic> {
         let mut refusals = std::mem::take(&mut self.refusals);
@@ -998,6 +1012,9 @@ impl Lowerer<'_, '_> {
                 refusals.push(refusal);
             }
         }
+        // Each in a use whose error a directive hides, which is its one
+        // error (`hidden_uses`), a copy's too.
+        let mut refusals = self.without_refusals_in_hidden_uses(refusals);
         // (By file first: a package's modules' places are apart.)
         refusals.sort_by_key(|diagnostic| span_key(diagnostic.span));
         // Each once at its place: a walk past a stop (a body after its
@@ -1032,6 +1049,9 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             typed_ast: TypedAst::with_package(package),
             surfaces: Vec::new(),
             surface_interfaces: FxHashSet::default(),
+            inherited_statics: super::inherited_statics::Listings::default(),
+            hidden_uses: Vec::new(),
+            hidden_refusals: Vec::new(),
             refusals: Vec::new(),
             rejected_static_setters: FxHashMap::default(),
             bindings: FxHashMap::default(),

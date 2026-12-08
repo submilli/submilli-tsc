@@ -1,0 +1,9 @@
+# A package's test reads the statics a class of a non-entry module inherits
+# (INT-135, D-756): `Sub`, which the root re-exports, and `Other`, of the
+# module's surface alone, list them as their own; a build for the tests
+# exports the entries of those another function holds (`Other.label`), as
+# the root's exports hold `Sub`'s. The test's view of a module's class has
+# its statics, which the package's `runtime_types` clears (I-657).
+# name     dir    deps     root
+@t/geo     geo    -
+main       test   @t/geo   root test=@t/geo

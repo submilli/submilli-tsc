@@ -4312,6 +4312,72 @@ fn class_forms() -> PackageDeclaration {
             Vec::new(),
         ),
     );
+    // A class of one private-name member of each other kind: a method, a
+    // static field, a static method, an accessor and a static accessor;
+    // each is declared, so `#private;` (I-644's other arms).
+    let only_private = |name: &str| {
+        let mut entry = class(name, Vec::new(), Vec::new(), Vec::new());
+        if let TypeKind::Class {
+            methods,
+            static_fields,
+            statics,
+            accessors,
+            static_accessors,
+            ..
+        } = &mut entry.kind
+        {
+            let private_method = MethodSig {
+                private_name: true,
+                ..method(Type::Number)
+            };
+            match name {
+                "PrivateMethod" => {
+                    methods.insert("#m".to_string(), private_method);
+                }
+                "PrivateStaticField" => {
+                    static_fields.insert("#s".to_string(), private(Type::Number));
+                }
+                "PrivateStaticMethod" => {
+                    statics.insert("#t".to_string(), private_method);
+                }
+                "PrivateAccessor" => accessors.push(getter("#g", Type::Number, true, false)),
+                _ => static_accessors.push(submilli_front_end::StaticAccessorSig {
+                    accessor: getter("#sa", Type::Number, true, false),
+                    function: submilli_front_end::mangle::static_member(
+                        &mangled(name),
+                        "#sa#<get>",
+                    ),
+                    visibility: Visibility::Private,
+                    doc: None,
+                }),
+            }
+        }
+        entry
+    };
+    for name in [
+        "PrivateMethod",
+        "PrivateStaticField",
+        "PrivateStaticMethod",
+        "PrivateAccessor",
+        "PrivateStaticAccessor",
+    ] {
+        declaration
+            .types
+            .insert(name.to_string(), only_private(name));
+    }
+    // A class whose private names are its auto-accessors' storages alone
+    // (D-758): TypeScript's declaration emit writes no `#private;` for them
+    // (I-644).
+    let mut stored = class(
+        "Stored",
+        vec![("#v accessor storage", private(Type::Number))],
+        Vec::new(),
+        vec![getter("v", Type::Number, false, false)],
+    );
+    if let TypeKind::Class { static_fields, .. } = &mut stored.kind {
+        static_fields.insert("#w accessor storage".to_string(), private(Type::Number));
+    }
+    declaration.types.insert("Stored".to_string(), stored);
     // A class abstract by an abstract method alone, and one by an abstract
     // accessor alone: each arm of the abstract-class decision.
     declaration.types.insert(
@@ -4437,6 +4503,12 @@ fn the_class_forms_of_the_repin_render_as_typescript_declares_them() {
         "export abstract class OnlyMethod {\n",
         "export abstract class OnlyGetter {\n",
         "export class Plain {\n#private;\n",
+        "export class Stored {\nconstructor",
+        "export class PrivateMethod {\n#private;\n",
+        "export class PrivateStaticField {\n#private;\n",
+        "export class PrivateStaticMethod {\n#private;\n",
+        "export class PrivateAccessor {\n#private;\n",
+        "export class PrivateStaticAccessor {\n#private;\n",
         "export interface W extends globalThis.",
         "f?(): number;\nget g(): string;\nrun(): number;\n}",
     ] {
@@ -4448,7 +4520,9 @@ fn the_class_forms_of_the_repin_render_as_typescript_declares_them() {
         .nth(1)
         .and_then(|rest| rest.split("\n}\n").next())
         .unwrap();
-    for name in ["#x", "#p", "#g", "#s", "#t", "#sa", "#pm", "#pg"] {
+    for name in [
+        "#x", "#p", "#g", "#s", "#t", "#sa", "#pm", "#pg", "#v", "#w",
+    ] {
         assert!(!module.contains(name), "{name} in\n{module}");
     }
     // What a script reads of them, as TypeScript reads such declarations.
@@ -4571,4 +4645,142 @@ fn a_class_beside_a_value_is_an_interface_only_where_the_value_is_rendered() {
             && !transitive.contains("interface W extends"),
         "{transitive}"
     );
+}
+
+/// A caller's package `@acme/chain` of the classes `classes`: each its key,
+/// the key of its parent and its methods (name, abstract). Each class's
+/// mangled name is its key's, or `twin`'s where it names one.
+fn chain_package(classes: Vec<(String, Option<&str>, Vec<(String, bool)>)>) -> PackageDeclaration {
+    use submilli_front_end::{FileId, Span, TypeSymbol};
+    const CHAIN: &str = "@acme/chain";
+    let mangled = |name: &str| {
+        let name = name.strip_suffix("_twin").unwrap_or(name);
+        submilli_front_end::mangle::package_symbol(CHAIN, name)
+    };
+    let method = |abstract_member: bool| MethodSig {
+        abstract_member,
+        private_name: false,
+        overloads: Vec::new(),
+        optional: false,
+        generics: GenericParameters::default(),
+        params: Vec::new(),
+        ret: Type::Number,
+        predicate: None,
+        doc: None,
+    };
+    let mut declaration = PackageDeclaration::with_package(CHAIN);
+    for (name, parent, methods) in classes {
+        let symbol = TypeSymbol {
+            name: name.clone(),
+            mangled_name: mangled(&name),
+            declaration_span: Span::at(FileId(0)),
+            kind: TypeKind::Class {
+                generics: GenericParameters::default(),
+                fields: BTreeMap::new(),
+                narrowing_checks: BTreeMap::new(),
+                methods: methods
+                    .into_iter()
+                    .map(|(name, is_abstract)| (name, method(is_abstract)))
+                    .collect(),
+                method_visibility: BTreeMap::new(),
+                accessors: Vec::new(),
+                constructor: Vec::new(),
+                constructor_visibility: Visibility::Public,
+                statics: BTreeMap::new(),
+                static_visibility: BTreeMap::new(),
+                static_fields: BTreeMap::new(),
+                extends: parent.map(|parent| ClassExtends::plain(mangled(parent))),
+                implements: Vec::new(),
+                doc: None,
+                static_accessors: Vec::new(),
+            },
+            type_only: false,
+        };
+        declaration.types.insert(name, symbol);
+    }
+    declaration
+}
+
+/// The files `GlobalScope` renders of the runtime's packages and `extra`.
+fn rendered_with(extra: &PackageDeclaration) -> String {
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let mut packages: Vec<&PackageDeclaration> = runtime.packages();
+    packages.push(extra);
+    let scope = GlobalScope::new(&packages, &[]).unwrap();
+    scope
+        .files()
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn a_chain_implementing_abstract_members_one_by_one_is_decided_in_linear_memory() {
+    // `A` of 20,000 abstract methods, and a chain below it whose `B<i>`
+    // implements the method `m<i - 1>`: each class but the last inherits
+    // one it does not implement, so is `abstract` (I-639). Decided in one
+    // walk that holds each name's declarations on the path (D-761), not a
+    // set of open names per class, which held 200 million names (3.1 GB
+    // at 12,000; this test peaks at 320 MB, the runtime's declarations
+    // most of it).
+    const N: usize = 20_000;
+    let abstract_methods = (0..N).map(|index| (format!("m{index}"), true)).collect();
+    let mut classes = vec![("A".to_string(), None, abstract_methods)];
+    let names: Vec<String> = (0..=N)
+        .map(|index| {
+            if index == 0 {
+                "A".to_string()
+            } else {
+                format!("B{index}")
+            }
+        })
+        .collect();
+    for (index, pair) in names.windows(2).enumerate() {
+        if let [parent, name] = pair {
+            classes.push((
+                name.clone(),
+                Some(parent.as_str()),
+                vec![(format!("m{index}"), false)],
+            ));
+        }
+    }
+    let package = chain_package(classes);
+    let started = std::time::Instant::now();
+    let text = rendered_with(&package);
+    let elapsed = started.elapsed();
+    for expected in [
+        "export abstract class B1 extends ",
+        "export abstract class B19999 extends ",
+        "export class B20000 extends ",
+    ] {
+        assert!(text.contains(expected), "no `{expected}`");
+    }
+    assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+}
+
+#[test]
+fn a_circle_of_parents_and_a_twin_declaration_are_decided() {
+    // A circle of parents (`X` and `Y`, TypeScript's TS2506) is entered at
+    // `X`, where a walk up from `E` first meets itself: `E` below `X`
+    // leaves `X`'s abstract `m` open; `Y` implements it. Two declarations
+    // of one mangled name under two keys are each decided at their parent:
+    // `T` implements `P`'s `m`, its twin does not.
+    let package = chain_package(vec![
+        ("E".to_string(), Some("X"), Vec::new()),
+        ("X".to_string(), Some("Y"), vec![("m".to_string(), true)]),
+        ("Y".to_string(), Some("X"), vec![("m".to_string(), false)]),
+        ("P".to_string(), None, vec![("m".to_string(), true)]),
+        ("T".to_string(), Some("P"), vec![("m".to_string(), false)]),
+        ("T_twin".to_string(), Some("P"), Vec::new()),
+    ]);
+    let text = rendered_with(&package);
+    for expected in [
+        "export abstract class E extends ",
+        "export class Y extends ",
+        "export class T extends ",
+        "export abstract class T_twin extends ",
+    ] {
+        assert!(text.contains(expected), "no `{expected}` in\n{text}");
+    }
 }

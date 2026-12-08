@@ -514,7 +514,7 @@ impl<'l> Lowerer<'l, '_> {
             // index signature but a match array's (above), `String`'s and
             // `Uint8Array`'s, which the tree holds as their kinds; a host's
             // value is read by its members, not by a key.
-            Type::InterfaceRef { .. } if !self.is_script_interface(&lowered) => return Ok(None),
+            Type::InterfaceRef { .. } if !self.is_object_interface(&lowered) => return Ok(None),
             Type::Object { .. } | Type::InterfaceRef { .. } => ElementKind::Named,
             _ if lowered.is_string_shaped() => ElementKind::String,
             _ => return Ok(None),

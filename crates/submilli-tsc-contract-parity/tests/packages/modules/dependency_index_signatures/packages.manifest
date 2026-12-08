@@ -1,0 +1,10 @@
+# A key read and written through the index signature of a dependency's
+# interface (INT-135, I-618): its values are a package's objects, read by
+# name as a script's interface's are; by a literal key, by a computed one,
+# and beside a declared member; a declared member and a field the
+# interface inherits from a class, read and written by their keys; in a
+# dependent package and in a script.
+# name        dir   deps                 root
+@test/lib     lib   -
+@test/mid     mid   @test/lib
+main          app   @test/lib,@test/mid  root

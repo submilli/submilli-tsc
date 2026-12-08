@@ -442,8 +442,12 @@ fn check_case(
 
 #[test]
 fn our_packages_compile_link_and_run_as_their_scripts_state() {
-    let paths = cases();
+    let mut paths = cases();
     assert!(paths.len() >= CASES_AT_LEAST, "the package cases");
+    // `PACKAGES_CASE=<substring>` runs the cases whose path holds it.
+    if let Ok(filter) = std::env::var("PACKAGES_CASE") {
+        paths.retain(|path| path.to_string_lossy().contains(&filter));
+    }
     let failures = on_big_stack(move || {
         let runtime = Runtime::new();
         let stdlib = stdlib();
@@ -550,6 +554,13 @@ fn declaration_differences(
     {
         return Vec::new();
     }
+    // Upstream's front end lists no static a class inherits as its own
+    // (INT-135, D-756: a consumer reads a package's subclass's copies, own
+    // properties and inherited statics through them): ours is compared
+    // without them, and tested on its own (`tests/lowering_packages.rs`,
+    // the cases under `packages/modules/`).
+    let mut ours = ours;
+    without_listed_statics(&mut ours);
     let mut differences = Vec::new();
     let mut compare = |part: &str, ours: String, theirs: String| {
         if ours != theirs {
@@ -641,6 +652,60 @@ fn declaration_differences(
     differences
 }
 
+/// Our check `checked` without the statics its classes list as their own
+/// though they inherit them (D-756): each export entry that names a
+/// class's static by another function or global (an inherited static's,
+/// a copy's), or a copy's or an own property's function (`#<copy>`,
+/// `#<own>`), and the class's static it is the entry of.
+fn without_listed_statics(checked: &mut CheckedPackage) {
+    fn is_listed(public: &str, target: &str) -> bool {
+        (public != target && public.contains("#static#"))
+            || target.contains("#<copy>")
+            || target.contains("#<own>")
+    }
+    let listed: std::collections::BTreeSet<String> = checked
+        .typed_ast
+        .exports
+        .iter()
+        .filter(|entry| is_listed(entry.public_name.as_str(), entry.target.as_str()))
+        .map(|entry| entry.public_name.as_str().to_string())
+        .collect();
+    checked
+        .typed_ast
+        .exports
+        .retain(|entry| !listed.contains(entry.public_name.as_str()));
+    let strip = |symbol: &mut submilli_front_end::TypeSymbol| {
+        let class = symbol.mangled_name.as_str().to_string();
+        let submilli_front_end::TypeKind::Class {
+            statics,
+            static_visibility,
+            static_fields,
+            static_accessors,
+            ..
+        } = &mut symbol.kind
+        else {
+            return;
+        };
+        let named = |name: &str| listed.contains(&format!("{class}#static#{name}"));
+        statics.retain(|name, _| !named(name));
+        static_visibility.retain(|name, _| !named(name));
+        static_fields.retain(|name, _| !named(name));
+        static_accessors.retain(|half| {
+            !listed.contains(half.function.as_str())
+                && !half.function.as_str().contains("#<copy>")
+                && !half.function.as_str().contains("#<own>")
+        });
+    };
+    for symbol in checked.declaration.types.values_mut() {
+        strip(symbol);
+    }
+    for module in checked.typed_ast.internal_modules.values_mut() {
+        for symbol in module.types.values_mut() {
+            strip(symbol);
+        }
+    }
+}
+
 /// The declaration `declaration` [`normalized`] without its `shapes`, and
 /// the shapes, each [`normalized`].
 fn without_shapes(
@@ -665,7 +730,13 @@ fn without_shapes(
 /// refers to an alias of a recursive cycle by name where the lowering
 /// writes the label once, D-492's walk; the body is the alias's entry in
 /// `runtime_types` either way); of `ours`, a type parameter renamed apart
-/// (`T_1`, the lowering's, D-712) by its written name.
+/// (`T_1`, the lowering's, D-712) by its written name. And three pairs of
+/// one TypeScript type each (I-622, D-757): an interface's optional method
+/// (ours, of no type parameter) as the optional property of its function
+/// type (upstream's); a label of a built-in alias (`Pick<P, "a">`,
+/// upstream's) as its body (ours); and a label of an alias of the
+/// package, of no type argument, whose body is a template literal type
+/// (upstream's) as that body (ours).
 fn normalized(value: &impl serde::Serialize, package: &str, ours: bool) -> String {
     fn of_package(mangled: &str, package: &str) -> bool {
         let own = |rest: &str| {
@@ -686,11 +757,121 @@ fn normalized(value: &impl serde::Serialize, package: &str, ours: bool) -> Strin
             _ => name.to_string(),
         }
     }
-    fn unlabel(value: &mut serde_json::Value, package: &str, ours: bool) {
+    /// The bodies of the aliases of no type parameter in `value` whose
+    /// body is a template literal type, by mangled name.
+    fn template_aliases(
+        value: &serde_json::Value,
+        found: &mut std::collections::BTreeMap<String, serde_json::Value>,
+    ) {
+        match value {
+            serde_json::Value::Object(map) => {
+                if let (Some(serde_json::Value::String(mangled)), Some(kind)) =
+                    (map.get("mangled_name"), map.get("kind"))
+                    && let Some(alias) = kind.get("Alias")
+                    && alias
+                        .get("generics")
+                        .and_then(|generics| generics.get("names"))
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(Vec::is_empty)
+                    && let Some(body) = alias.get("ty")
+                    && body.get("TemplateLiteral").is_some()
+                {
+                    found.insert(mangled.clone(), body.clone());
+                }
+                for field in map.values() {
+                    template_aliases(field, found);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    template_aliases(item, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    /// Of ours, an interface's optional methods of no type parameter, each
+    /// moved to the interface's properties as an optional property of its
+    /// function type, as upstream's front end writes one.
+    fn optional_methods_as_properties(interface: &mut serde_json::Map<String, serde_json::Value>) {
+        let Some(serde_json::Value::Object(methods)) = interface.get_mut("methods") else {
+            return;
+        };
+        let optional: Vec<String> = methods
+            .iter()
+            .filter(|(_, method)| {
+                method.get("optional") == Some(&serde_json::Value::Bool(true))
+                    && method
+                        .get("generics")
+                        .and_then(|generics| generics.get("names"))
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(Vec::is_empty)
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        let mut moved = Vec::new();
+        for name in optional {
+            let Some(method) = methods.remove(&name) else {
+                continue;
+            };
+            let params: Vec<serde_json::Value> = method
+                .get("params")
+                .and_then(serde_json::Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let flag = |param: &serde_json::Value, key: &str| {
+                param.get(key) == Some(&serde_json::Value::Bool(true))
+            };
+            let omitted = params
+                .iter()
+                .filter(|param| {
+                    flag(param, "optional")
+                        || param
+                            .get("default")
+                            .is_some_and(|default| !default.is_null())
+                })
+                .count();
+            let function = serde_json::json!({
+                "Function": {
+                    "has_rest": params.iter().any(|param| flag(param, "rest")),
+                    "optional": omitted,
+                    "params": params
+                        .iter()
+                        .map(|param| param.get("ty").cloned().unwrap_or(serde_json::Value::Null))
+                        .collect::<Vec<_>>(),
+                    "predicate": method.get("predicate").cloned().unwrap_or(serde_json::Value::Null),
+                    "ret": method.get("ret").cloned().unwrap_or(serde_json::Value::Null),
+                }
+            });
+            moved.push((
+                name,
+                serde_json::json!({
+                    "doc": method.get("doc").cloned().unwrap_or(serde_json::Value::Null),
+                    "intrinsic": false,
+                    "optional": true,
+                    "readonly": false,
+                    "ty": function,
+                }),
+            ));
+        }
+        if let Some(serde_json::Value::Object(properties)) = interface.get_mut("properties") {
+            properties.extend(moved);
+        }
+    }
+    fn unlabel(
+        value: &mut serde_json::Value,
+        package: &str,
+        ours: bool,
+        aliases: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) {
         match value {
             serde_json::Value::Object(map) => {
                 for field in map.values_mut() {
-                    unlabel(field, package, ours);
+                    unlabel(field, package, ours, aliases);
+                }
+                if ours && let Some(serde_json::Value::Object(interface)) = map.get_mut("Interface")
+                {
+                    optional_methods_as_properties(interface);
                 }
                 if ours {
                     if let Some(serde_json::Value::String(name)) = map.get_mut("TypeVar") {
@@ -710,6 +891,19 @@ fn normalized(value: &impl serde::Serialize, package: &str, ours: bool) -> Strin
                     if let Some(primitive @ serde_json::Value::String(_)) = alias.get("ty") {
                         *value = primitive.clone();
                     } else if let Some(serde_json::Value::String(mangled)) = alias.get("mangled")
+                        && mangled.starts_with("submilli:")
+                        && let Some(body) = alias.get("ty")
+                    {
+                        *value = body.clone();
+                    } else if let Some(serde_json::Value::String(mangled)) = alias.get("mangled")
+                        && let Some(body) = aliases.get(mangled)
+                        && alias
+                            .get("args")
+                            .and_then(serde_json::Value::as_array)
+                            .is_some_and(Vec::is_empty)
+                    {
+                        *value = body.clone();
+                    } else if let Some(serde_json::Value::String(mangled)) = alias.get("mangled")
                         && of_package(mangled, package)
                     {
                         let mut reference = alias.clone();
@@ -723,13 +917,15 @@ fn normalized(value: &impl serde::Serialize, package: &str, ours: bool) -> Strin
             }
             serde_json::Value::Array(items) => {
                 for item in items.iter_mut() {
-                    unlabel(item, package, ours);
+                    unlabel(item, package, ours, aliases);
                 }
             }
             _ => {}
         }
     }
     let mut json = serde_json::to_value(value).unwrap_or(serde_json::Value::Null);
-    unlabel(&mut json, package, ours);
+    let mut aliases = std::collections::BTreeMap::new();
+    template_aliases(&json, &mut aliases);
+    unlabel(&mut json, package, ours, &aliases);
     serde_json::to_string_pretty(&json).unwrap_or_default()
 }

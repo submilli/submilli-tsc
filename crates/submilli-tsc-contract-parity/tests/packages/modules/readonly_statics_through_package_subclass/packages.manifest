@@ -1,0 +1,9 @@
+# A `readonly` static field of a package's class, read through a dependent
+# package's subclass that inherits it (which lists none of another
+# package's statics, D-756): by the subclass's name, by a key, and through
+# a consumer's class below it by its name, `super` and `this`, each the
+# declaring class's value, as no TypeScript code gives a subclass an own
+# property over a `readonly` field (INT-135, D-760).
+@test/base   base   -
+@test/mid    mid    @test/base
+main         app    @test/mid   root

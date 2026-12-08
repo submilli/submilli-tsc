@@ -229,6 +229,7 @@ impl<'d> GlobalScope<'d> {
             test_plans.push((*path, renderer.place_test_module(file, declaration)?));
         }
         renderer.find_circular_aliases()?;
+        renderer.find_unimplemented_abstract();
         let globals = renderer.render_globals(GLOBALS_INDEX, prelude, &host)?;
         renderer.charge_file(&globals)?;
         let mut module_files = Vec::with_capacity(plans.len());

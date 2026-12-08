@@ -1,5 +1,6 @@
 # A static member that reads `this`, of a class of one module, run on its
 # subclasses of other modules of the package (its copies, D-492): called
-# within the package, and through its own class by the script.
+# within the package, through its own class by the script, and through the
+# package's subclass, which lists its copy as its own (D-756).
 @test/statics   lib   -
 main            app   @test/statics   root

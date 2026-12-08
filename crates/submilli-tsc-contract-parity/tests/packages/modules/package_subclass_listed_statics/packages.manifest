@@ -1,0 +1,10 @@
+# A package's class that inherits statics from a class of its own package
+# (INT-135, D-756): a consumer reads, calls and writes them through the
+# subclass as JavaScript does. A static method or accessor that reads
+# `this` runs on the subclass (its copy), one that does not is the base's,
+# a write through the subclass defines its own property (the base keeps
+# its value), a `readonly` field reads the base's, and a static inherited
+# from a class the package does not export is found through the subclass.
+@test/lib    lib   -
+@test/mid    mid   @test/lib
+main         app   @test/lib,@test/mid   root

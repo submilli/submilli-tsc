@@ -886,7 +886,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         if matches!(receiver_ty.peel(), Type::InterfaceRef { .. })
             && !receiver_ty.is_regexp_match_array()
-            && !self.is_script_interface(receiver_ty)
+            && !self.is_object_interface(receiver_ty)
         {
             return Ok(true);
         }
@@ -1073,8 +1073,9 @@ impl<'l> Lowerer<'l, '_> {
     /// Whether the property `member`, named `name`, that the checker
     /// resolved an access of a value of `ty` to is one the receiver's own
     /// type declares: a field of its object type, or a property of an
-    /// interface the script declares (or a base of one it declares). A
-    /// member every value has (`Object`'s `toString`) is none.
+    /// interface the script or a package declares (or a base of one it
+    /// declares; not of the global scope's, I-618). A member every value
+    /// has (`Object`'s `toString`) is none.
     fn is_own_field(&mut self, ty: &Type, member: SymbolId, name: &str) -> bool {
         match ty.peel() {
             Type::Object { fields, .. } => fields.contains_key(name),
@@ -1082,7 +1083,7 @@ impl<'l> Lowerer<'l, '_> {
                 Some(InterfaceMember {
                     owner,
                     kind: MemberKind::Property(_),
-                }) => self.is_script_owner(owner),
+                }) => !submilli_front_end::mangle::is_builtin(&owner.mangled_name),
                 Some(_) => false,
                 // A class's field or accessor that the script's interface
                 // inherits (`interface I extends C`, `interface M extends
@@ -1090,7 +1091,7 @@ impl<'l> Lowerer<'l, '_> {
                 // access reads it (`lower_field_read`, INT-123); a method
                 // it inherits is the member a call of it names.
                 None => {
-                    self.is_script_interface(ty)
+                    self.is_object_interface(ty)
                         && matches!(
                             self.class_member(member),
                             Some(super::classes::ClassMember {
@@ -1399,13 +1400,6 @@ impl<'l> Lowerer<'l, '_> {
             .is_some_and(|(name, _)| array_index(&name.name).is_none()))
     }
 
-    /// Whether the interface entry `owner` is one the script or the
-    /// package declares (its mangled name is of the package being lowered,
-    /// a module's `mod:` name too).
-    fn is_script_owner(&self, owner: &submilli_front_end::TypeSymbol) -> bool {
-        self.modules.is_own(owner.mangled_name.as_str())
-    }
-
     /// Whether a value of `ty` holds its properties by name, each read as
     /// a field (`FieldAccess`): a value of an object type or of the
     /// script's interface, or of an intersection of no primitive with such
@@ -1415,7 +1409,7 @@ impl<'l> Lowerer<'l, '_> {
     pub(super) fn reads_by_name(&self, ty: &Type) -> bool {
         let own = |part: &Type| match part.peel() {
             Type::Object { .. } => true,
-            Type::InterfaceRef { .. } => self.is_script_interface(part),
+            Type::InterfaceRef { .. } => self.is_object_interface(part),
             _ => false,
         };
         // A type parameter's value viewed through its bound is its bound's
@@ -1457,7 +1451,7 @@ impl<'l> Lowerer<'l, '_> {
     /// signature, or the script's interface.
     pub(super) fn declares_field(&self, ty: &Type, name: &str) -> bool {
         match ty.peel() {
-            Type::InterfaceRef { .. } => self.is_script_interface(ty),
+            Type::InterfaceRef { .. } => self.is_object_interface(ty),
             _ => object_declares(ty, name),
         }
     }
@@ -1498,10 +1492,14 @@ impl<'l> Lowerer<'l, '_> {
         matches!(ty.peel(), Type::ClassRef { package, .. } if package.0 == self.package_name())
     }
 
-    /// Whether `ty` is an interface the script declares, whose values are
-    /// the script's objects.
-    pub(super) fn is_script_interface(&self, ty: &Type) -> bool {
-        matches!(ty.peel(), Type::InterfaceRef { package, .. } if package.0 == self.package_name())
+    /// Whether `ty` is an interface the script or a package declares,
+    /// whose values are a program's objects: not one of the global scope
+    /// (the prelude's, a `submilli:` module's), whose values the host
+    /// makes and reads by their members. A dependency's interface's
+    /// values are objects as the script's are, read by name (I-618).
+    pub(super) fn is_object_interface(&self, ty: &Type) -> bool {
+        matches!(ty.peel(), Type::InterfaceRef { package, .. }
+            if !submilli_front_end::mangle::is_builtin_name(package.0.as_str()))
     }
 
     /// The STC0025 error of the write of `node`, a member or an element
