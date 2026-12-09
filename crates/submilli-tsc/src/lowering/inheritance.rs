@@ -770,7 +770,7 @@ impl<'l> Lowerer<'l, '_> {
     /// Whether `symbol` is the `toString` of the global scope's `Object`.
     fn is_object_to_string(&mut self, symbol: crate::prelude::SymbolId) -> bool {
         let name = self.checker.sym(symbol).name;
-        crate::sources::text_of(self.ast.names.text(&name)) == "toString"
+        crate::sources::literal_text(self.ast.names.text(&name)) == "toString"
             && self.is_object_symbol(symbol)
     }
 
@@ -784,7 +784,7 @@ impl<'l> Lowerer<'l, '_> {
         let parent_name = self.checker.sym(parent).name;
         // (Declared by the global scope: a declaration of a file of the
         // library.)
-        crate::sources::text_of(self.ast.names.text(&parent_name)) == "Object"
+        crate::sources::literal_text(self.ast.names.text(&parent_name)) == "Object"
             && self
                 .checker
                 .sym(symbol)
@@ -1228,7 +1228,7 @@ impl Lowerer<'_, '_> {
             None if self.is_object_symbol(symbol) => {
                 let name = self.checker.sym(symbol).name;
                 (
-                    crate::sources::text_of(self.ast.names.text(&name)),
+                    crate::sources::literal_text(self.ast.names.text(&name)),
                     true,
                     true,
                 )
@@ -1502,7 +1502,7 @@ impl<'l> Lowerer<'l, '_> {
                         if name.kind(ast) != SyntaxKind::Identifier {
                             continue;
                         }
-                        let name = crate::sources::text_of(name.text(ast));
+                        let name = crate::sources::literal_text(name.text(ast));
                         self.refuse_redeclared_kind(
                             &class,
                             base,
@@ -1573,7 +1573,7 @@ impl<'l> Lowerer<'l, '_> {
                             .intersects(ModifierFlags::PARAMETER_PROPERTY_MODIFIER)
                             && name.kind(ast) == SyntaxKind::Identifier
                         {
-                            implemented.insert(crate::sources::text_of(name.text(ast)));
+                            implemented.insert(crate::sources::literal_text(name.text(ast)));
                         }
                     }
                     continue;

@@ -36,7 +36,7 @@ use crate::prelude::{
     TypeId, is_declaration,
 };
 use crate::scanner_util::{get_token_pos_of_node, is_white_space_like};
-use crate::sources::{Files, text_of};
+use crate::sources::{Files, literal_text};
 
 /// The most levels a typed tree has: the bound of the lowering's own
 /// recursion over the syntax tree and of the validator's over the typed
@@ -1255,7 +1255,7 @@ impl Lowerer<'_, '_> {
                 {
                     let name = declaration.name(ast);
                     if name.kind(ast) == SyntaxKind::Identifier {
-                        variables.insert(text_of(name.text(ast)));
+                        variables.insert(literal_text(name.text(ast)));
                     }
                 }
             }
@@ -1284,7 +1284,7 @@ impl Lowerer<'_, '_> {
                 continue;
             }
             let symbol = self.checker.get_symbol_of_declaration(statement);
-            let text = text_of(name.text(ast));
+            let text = literal_text(name.text(ast));
             let mangled = self.modules.top_symbol(root, &text);
             self.bindings.insert(symbol, Binding::Function(mangled));
             // A function whose name a variable or a function of another
@@ -2642,7 +2642,7 @@ impl Lowerer<'_, '_> {
         let span = self.node_span(declaration)?;
         self.unread.push(span);
         let name = declaration.name(ast);
-        if name.is_some() && text_of(name.text(ast)) == super::runtime_entries::MAIN {
+        if name.is_some() && literal_text(name.text(ast)) == super::runtime_entries::MAIN {
             self.left_out_main = true;
         }
         Ok(())
@@ -3069,7 +3069,7 @@ impl Lowerer<'_, '_> {
     /// The identifier `node` as the contract's `Ident`.
     pub(super) fn ident(&self, node: Node) -> Step<Ident> {
         Ok(Ident {
-            name: text_of(node.text(self.ast)),
+            name: literal_text(node.text(self.ast)),
             span: self.span(node)?,
         })
     }
@@ -3368,7 +3368,7 @@ impl Lowerer<'_, '_> {
         if let Some(stop) = self.covered_stop(name) {
             return stop;
         }
-        let text = text_of(name.text(self.ast));
+        let text = literal_text(name.text(self.ast));
         self.refuse_syntax(name, &format!("a second declaration of `{text}`"))
     }
 
@@ -4452,7 +4452,7 @@ impl Lowerer<'_, '_> {
         if let Some(stop) = self.covered_stop(node) {
             return Some(stop);
         }
-        let name = text_of(self.ast.names.text(&self.checker.sym(placeholder).name));
+        let name = literal_text(self.ast.names.text(&self.checker.sym(placeholder).name));
         let (own, package) = self
             .library
             .circular(&name)
@@ -4484,7 +4484,7 @@ impl Lowerer<'_, '_> {
         if let Some(names) = self.unsupplied_names.get(&placeholder) {
             return names.clone();
         }
-        let name = text_of(self.ast.names.text(&self.checker.sym(placeholder).name));
+        let name = literal_text(self.ast.names.text(&self.checker.sym(placeholder).name));
         let names = self
             .library
             .unsupplied(&name)

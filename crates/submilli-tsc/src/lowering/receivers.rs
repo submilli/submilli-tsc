@@ -630,9 +630,10 @@ impl<'l> Lowerer<'l, '_> {
             let checked = self.checker.typed_facts().expression(node)?.ty;
             let mut typed = Vec::with_capacity(names.len());
             for name in &names {
-                let ty = self
-                    .checker
-                    .get_type_of_property_of_type_exported(checked, name);
+                let ty = self.checker.get_type_of_property_of_type_exported(
+                    checked,
+                    &crate::sources::port_text(name),
+                );
                 if ty.is_nil() {
                     return None;
                 }
@@ -660,7 +661,10 @@ impl<'l> Lowerer<'l, '_> {
                 let first = candidates.iter().copied().find(|part| {
                     !self
                         .checker
-                        .get_property_of_type_exported(part.checker, name)
+                        .get_property_of_type_exported(
+                            part.checker,
+                            &crate::sources::port_text(name),
+                        )
                         .is_nil()
                 })?;
                 if (first.at_constraints || !self.has_at_type(first.checker, name, *ty))
@@ -772,9 +776,10 @@ impl<'l> Lowerer<'l, '_> {
                 .copied()
                 .filter(|part| !part.at_constraints)
                 .find_map(|part| {
-                    let property = self
-                        .checker
-                        .get_property_of_type_exported(part.checker, name);
+                    let property = self.checker.get_property_of_type_exported(
+                        part.checker,
+                        &crate::sources::port_text(name),
+                    );
                     (!property.is_nil()
                         && self
                             .checker
@@ -855,7 +860,7 @@ impl<'l> Lowerer<'l, '_> {
         let found = candidates.iter().find_map(|part| {
             let property = self
                 .checker
-                .get_property_of_type_exported(part.checker, name);
+                .get_property_of_type_exported(part.checker, &crate::sources::port_text(name));
             if property.is_nil() {
                 return None;
             }
@@ -910,7 +915,7 @@ impl<'l> Lowerer<'l, '_> {
             .find_map(|part| {
                 let property = self
                     .checker
-                    .get_property_of_type_exported(part.checker, name);
+                    .get_property_of_type_exported(part.checker, &crate::sources::port_text(name));
                 if property.is_nil() {
                     return None;
                 }
@@ -980,7 +985,9 @@ impl<'l> Lowerer<'l, '_> {
         let Some(name) = self.accessed_name(access) else {
             return false;
         };
-        let property = self.checker.get_property_of_type_exported(instance, &name);
+        let property = self
+            .checker
+            .get_property_of_type_exported(instance, &crate::sources::port_text(&name));
         if property.is_nil() {
             return false;
         }
@@ -1033,9 +1040,10 @@ impl<'l> Lowerer<'l, '_> {
             .find_map(|part| {
                 let mut members = Vec::with_capacity(names.len());
                 for name in names {
-                    let property = self
-                        .checker
-                        .get_property_of_type_exported(part.checker, name);
+                    let property = self.checker.get_property_of_type_exported(
+                        part.checker,
+                        &crate::sources::port_text(name),
+                    );
                     if property.is_nil() {
                         return None;
                     }
@@ -1408,12 +1416,16 @@ impl<'l> Lowerer<'l, '_> {
         };
         let members = intersection.union_or_intersection.types.to_vec();
         // (TypeScript's type of the read, the intersection of the parts'.)
-        let read = self.checker.get_type_of_property_of_type_exported(ty, name);
+        let read = self
+            .checker
+            .get_type_of_property_of_type_exported(ty, &crate::sources::port_text(name));
         let mut method = None;
         let mut first = None;
         for member in members {
             let apparent = self.checker.get_apparent_type_exported(member);
-            let property = self.checker.get_property_of_type_exported(apparent, name);
+            let property = self
+                .checker
+                .get_property_of_type_exported(apparent, &crate::sources::port_text(name));
             if property.is_nil() {
                 continue;
             }
@@ -1436,7 +1448,7 @@ impl<'l> Lowerer<'l, '_> {
             }
             let own = self
                 .checker
-                .get_type_of_property_of_type_exported(apparent, name);
+                .get_type_of_property_of_type_exported(apparent, &crate::sources::port_text(name));
             if !read.is_nil()
                 && (own == read || self.checker.is_type_assignable_to_exported(own, read))
             {
@@ -1459,7 +1471,9 @@ impl<'l> Lowerer<'l, '_> {
         name: &str,
         written: Option<crate::prelude::TypeId>,
     ) -> Option<(crate::prelude::SymbolId, crate::prelude::TypeId)> {
-        let property = self.checker.get_property_of_type_exported(part, name);
+        let property = self
+            .checker
+            .get_property_of_type_exported(part, &crate::sources::port_text(name));
         if property.is_nil() || self.checker.is_readonly_symbol_exported(property) {
             return None;
         }
@@ -1689,14 +1703,14 @@ impl<'l> Lowerer<'l, '_> {
     ) -> bool {
         if self
             .checker
-            .get_property_of_type_exported(part, name)
+            .get_property_of_type_exported(part, &crate::sources::port_text(name))
             .is_nil()
         {
             return false;
         }
         let own = self
             .checker
-            .get_type_of_property_of_type_exported(part, name);
+            .get_type_of_property_of_type_exported(part, &crate::sources::port_text(name));
         own == ty || self.checker.is_type_identical_to(own, ty)
     }
 
@@ -1809,7 +1823,7 @@ impl<'l> Lowerer<'l, '_> {
             SyntaxKind::PropertyAccessExpression
                 if access.name(ast).kind(ast) == SyntaxKind::Identifier =>
             {
-                Some(crate::sources::text_of(access.name(ast).text(ast)))
+                Some(crate::sources::literal_text(access.name(ast).text(ast)))
             }
             SyntaxKind::ElementAccessExpression => self
                 .member_key(access)
@@ -1843,7 +1857,10 @@ impl<'l> Lowerer<'l, '_> {
                         part.at_constraints
                             && !self
                                 .checker
-                                .get_property_of_type_exported(part.checker, &name)
+                                .get_property_of_type_exported(
+                                    part.checker,
+                                    &crate::sources::port_text(&name),
+                                )
                                 .is_nil()
                     })
                 })
@@ -2244,7 +2261,7 @@ impl<'l> Lowerer<'l, '_> {
             ) {
                 return None;
             }
-            let text = crate::sources::text_of(name.text(ast));
+            let text = crate::sources::literal_text(name.text(ast));
             if !names.contains(&text) {
                 names.push(text);
             }
@@ -2416,7 +2433,7 @@ impl<'l> Lowerer<'l, '_> {
         }
         if context.in_static {
             let name = context.declaration.name(ast);
-            return Some(Err(crate::sources::text_of(name.text(ast))));
+            return Some(Err(crate::sources::literal_text(name.text(ast))));
         }
         Some(Ok(context.instance.clone()))
     }
@@ -2507,7 +2524,7 @@ impl<'l> Lowerer<'l, '_> {
         // key's literal type (`this[k]` of a `k: "s" | "t"`).
         let names: Vec<String> = match access.kind(ast) {
             SyntaxKind::PropertyAccessExpression if access.expression(ast) == receiver => {
-                vec![crate::sources::text_of(access.name(ast).text(ast))]
+                vec![crate::sources::literal_text(access.name(ast).text(ast))]
             }
             SyntaxKind::ElementAccessExpression if access.expression(ast) == receiver => match self
                 .member_key(access)

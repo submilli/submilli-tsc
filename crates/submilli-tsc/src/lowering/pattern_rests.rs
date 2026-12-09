@@ -589,9 +589,9 @@ impl<'l> Lowerer<'l, '_> {
                         .intersects(TypeFlags::STRING_LITERAL | TypeFlags::NUMBER_LITERAL);
                 // A key of one literal type leaves out its name.
                 if single {
-                    omitted
-                        .names
-                        .insert(self.checker.get_property_name_from_type(key_type));
+                    omitted.names.insert(crate::sources::literal_text(
+                        &self.checker.get_property_name_from_type(key_type),
+                    ));
                     continue;
                 }
                 // (A key whose read is refused is refused where it is.)
@@ -633,7 +633,8 @@ impl<'l> Lowerer<'l, '_> {
                 if !flags.intersects(TypeFlags::NUMBER_LITERAL | TypeFlags::STRING_LITERAL) {
                     return None;
                 }
-                let name = self.checker.get_property_name_from_type(member);
+                let name =
+                    crate::sources::literal_text(&self.checker.get_property_name_from_type(member));
                 Some(if flags.intersects(TypeFlags::NUMBER_LITERAL) {
                     let number = submilli_tsc_core::jsnum::from_string(&name).0;
                     KeyLiteral {

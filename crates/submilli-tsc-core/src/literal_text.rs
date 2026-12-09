@@ -23,7 +23,7 @@
     clippy::cast_precision_loss
 )]
 
-use crate::byte_text::decode_js_string_rune_with_byte_len;
+use crate::byte_text::{decode_js_string_rune_with_byte_len, push_js_string_rune};
 
 /// Upstream's escape of a lone surrogate in literal text (its
 /// `literal_units`): the marker, then the code point naming the surrogate.
@@ -56,6 +56,40 @@ pub fn literal_text(port: &str) -> String {
                 &mut out,
                 char::from_u32(rune).unwrap_or(char::REPLACEMENT_CHARACTER),
             );
+        }
+    }
+    out
+}
+
+/// The port form of upstream's literal text `literal`, the inverse of
+/// [`literal_text`] (INT-142): each [`LITERAL_MARKER`] with the code point
+/// naming a surrogate becomes that lone surrogate unit, a doubled marker one
+/// genuine marker, and each other char itself in the port form. The lowering
+/// writes names in upstream's encoding and asks the checker by the port
+/// form. A pair of halves that [`literal_text`] joined stays one char: a
+/// string value the checker computes has that form (`byte_text::
+/// value_form`), but a property name it joins from two lone halves (a
+/// computed key `` `${"\ud83d"}${"\ude00"}` ``) holds the halves apart, and
+/// the joined char's port form finds no such name (I-709).
+pub fn port_text(literal: &str) -> String {
+    let mut out = String::with_capacity(literal.len());
+    let mut chars = literal.chars();
+    while let Some(c) = chars.next() {
+        if c != LITERAL_MARKER {
+            push_js_string_rune(&mut out, u32::from(c));
+            continue;
+        }
+        match chars.next() {
+            Some(LITERAL_MARKER) => push_js_string_rune(&mut out, u32::from(LITERAL_MARKER)),
+            Some(named) => match named_surrogate(named) {
+                Some(unit) => push_js_string_rune(&mut out, u32::from(unit)),
+                // Not upstream's encoding: keep both chars as they are.
+                None => {
+                    push_js_string_rune(&mut out, u32::from(LITERAL_MARKER));
+                    push_js_string_rune(&mut out, u32::from(named));
+                }
+            },
+            None => push_js_string_rune(&mut out, u32::from(LITERAL_MARKER)),
         }
     }
     out
@@ -139,5 +173,27 @@ mod tests {
         );
         assert_eq!(literal_text("submilli:fs"), "submilli:fs");
         assert_eq!(literal_text(""), "");
+    }
+
+    #[test]
+    fn port_text_inverts_literal_text() {
+        let lone = format!("{}x", crate::byte_text::encode_js_string_rune(0xD800));
+        let low = crate::byte_text::encode_js_string_rune(0xDFFF);
+        let marker = port_form_from_utf8("a\u{FDD0}b".to_string());
+        for port in [
+            lone.as_str(),
+            low.as_str(),
+            "a\u{10FFFE}",
+            marker.as_str(),
+            "submilli:fs",
+            "",
+            "\u{1F600}",
+        ] {
+            assert_eq!(port_text(&literal_text(port)), port);
+        }
+        // Not upstream's encoding: a marker before a char that names no
+        // surrogate, and a marker at the end, are kept.
+        assert_eq!(port_text("\u{10FFFE}a"), "\u{10FFFE}a");
+        assert_eq!(port_text("a\u{10FFFE}"), "a\u{10FFFE}");
     }
 }

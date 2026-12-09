@@ -43,7 +43,7 @@ use crate::frontend::diagnosticwriter::FileLike;
 use crate::prelude::Node;
 use crate::program::{self, Program};
 use submilli_tsc_core::byte_text::text_bytes;
-pub use submilli_tsc_core::literal_text::literal_text;
+pub use submilli_tsc_core::literal_text::{literal_text, port_text};
 
 /// One source of a compile: the path the program gives it, the caller's
 /// file id and its text, with the edits that made the text of the

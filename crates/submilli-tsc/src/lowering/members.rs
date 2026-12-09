@@ -37,7 +37,7 @@ use crate::prelude::{
     Node, SignatureKind, SymbolFlags, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId,
     is_entity_name_expression,
 };
-use crate::sources::text_of;
+use crate::sources::{literal_text, text_of};
 
 /// Why a member read from a receiver is not one interface's own member
 /// for every value of the receiver
@@ -149,7 +149,7 @@ impl<'l> Lowerer<'l, '_> {
         {
             return self.refuse_namespace_object(node);
         }
-        let name = text_of(node.text(self.ast));
+        let name = literal_text(node.text(self.ast));
         self.refuse(node, &format!("the reference to `{name}`"))
     }
 
@@ -267,12 +267,12 @@ impl<'l> Lowerer<'l, '_> {
         loop {
             match at.kind(ast) {
                 SyntaxKind::Identifier => {
-                    names.push(text_of(at.text(ast)));
+                    names.push(literal_text(at.text(ast)));
                     names.reverse();
                     return Some(names.join("."));
                 }
                 SyntaxKind::PropertyAccessExpression => {
-                    names.push(text_of(at.name(ast).text(ast)));
+                    names.push(literal_text(at.name(ast).text(ast)));
                     at = at.expression(ast);
                 }
                 // A nested namespace by a literal key (`Temporal["Now"]`).
@@ -325,7 +325,9 @@ impl<'l> Lowerer<'l, '_> {
                 })
         };
         while !at.is_nil() && is_namespace(at) {
-            names.push(text_of(self.ast.names.text(&self.checker.sym(at).name)));
+            names.push(literal_text(
+                self.ast.names.text(&self.checker.sym(at).name),
+            ));
             at = self.checker.sym(at).parent;
         }
         if names.is_empty() {
@@ -416,7 +418,7 @@ impl<'l> Lowerer<'l, '_> {
         // that the class does not declare, decided by the value's class
         // (`narrowed_this`, INT-065).
         if name.kind(ast) == SyntaxKind::Identifier {
-            let text = crate::sources::text_of(name.text(ast));
+            let text = crate::sources::literal_text(name.text(ast));
             if let Some(groups) =
                 self.narrowed_this_groups(node, left, &text, super::narrowed_this::ThisUse::Read)?
             {
@@ -827,7 +829,7 @@ impl<'l> Lowerer<'l, '_> {
         let receiver_ty = self.expression_facts(receiver).map(|facts| facts.ty)?;
         let apparent = self.checker.get_apparent_type_exported(receiver_ty);
         let owner = self.interface_entry_of(apparent)?;
-        let name = text_of(self.ast.names.text(&self.checker.sym(member).name));
+        let name = literal_text(self.ast.names.text(&self.checker.sym(member).name));
         let TypeKind::Interface {
             methods,
             properties,
@@ -891,11 +893,13 @@ impl<'l> Lowerer<'l, '_> {
             });
         };
         let constituents: Vec<TypeId> = union.union_or_intersection.types.to_vec();
-        let name = text_of(self.ast.names.text(&self.checker.sym(member).name));
+        let name = literal_text(self.ast.names.text(&self.checker.sym(member).name));
         let mut owner: Option<&'l TypeSymbol> = None;
         for constituent in constituents {
             let apparent = self.checker.get_apparent_type_exported(constituent);
-            let property = self.checker.get_property_of_type_exported(apparent, &name);
+            let property = self
+                .checker
+                .get_property_of_type_exported(apparent, &crate::sources::port_text(&name));
             // A defence: a member that a type of the union lacks
             // (`undefined`'s) passes the check only under an optional
             // chain, which is refused before this (and a nil symbol must
@@ -1075,11 +1079,11 @@ impl<'l> Lowerer<'l, '_> {
         let Some(member) = self.expression_facts(node).and_then(|facts| facts.symbol) else {
             return true;
         };
-        let name = text_of(self.ast.names.text(&self.checker.sym(member).name));
+        let name = literal_text(self.ast.names.text(&self.checker.sym(member).name));
         primitives.into_iter().all(|primitive| {
             let apparent = self.checker.get_apparent_type_exported(primitive);
             self.checker
-                .get_property_of_type_exported(apparent, &name)
+                .get_property_of_type_exported(apparent, &crate::sources::port_text(&name))
                 .is_nil()
         })
     }
@@ -1216,7 +1220,7 @@ fn function_label(ast: &crate::ast::Ast, function: Node) -> String {
     if name.is_nil() {
         return "constructor".to_string();
     }
-    crate::sources::text_of(name.text(ast))
+    crate::sources::literal_text(name.text(ast))
 }
 
 /// The type of a read of the property `name` of the interface `owner` of

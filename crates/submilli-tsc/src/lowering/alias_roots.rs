@@ -1042,7 +1042,7 @@ impl Lowerer<'_, '_> {
                     let arguments: Vec<Node> = written.type_arguments(ast).iter().collect();
                     let array = name.kind(ast) == SyntaxKind::Identifier
                         && matches!(
-                            crate::sources::text_of(name.text(ast)).as_str(),
+                            crate::sources::literal_text(name.text(ast)).as_str(),
                             "Array" | "ReadonlyArray"
                         );
                     match arguments.as_slice() {

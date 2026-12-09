@@ -661,10 +661,12 @@ fn an_interfaces_test_is_the_same_whatever_names_it_first() {
             },
         ),
     ]);
+    // (A function has a `length: number` too, I-679.)
     let expected = BTreeSet::from([
         InterfaceCarrier::String,
         InterfaceCarrier::Uint8Array,
         InterfaceCarrier::ArrayAny,
+        InterfaceCarrier::FunctionAny,
     ]);
     for statements in [
         "const s = kit.sized;\n",

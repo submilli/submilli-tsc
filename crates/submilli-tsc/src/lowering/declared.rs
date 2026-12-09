@@ -1470,7 +1470,7 @@ impl<'l> Lowerer<'l, '_> {
         }
         let collection = match crate::global_scope::viewed_collection(name.text(ast)) {
             Some(collection) => collection,
-            None if text_of(name.text(ast)) == ARRAY => ARRAY,
+            None if literal_text(name.text(ast)) == ARRAY => ARRAY,
             None => return None,
         };
         self.library.prelude_type(collection)
@@ -1482,7 +1482,8 @@ impl<'l> Lowerer<'l, '_> {
     /// SUB-2202); `None` otherwise.
     fn function_interface(&mut self, holder: Node) -> Option<&'l TypeSymbol> {
         let name = holder.name(self.ast);
-        if name.kind(self.ast) != SyntaxKind::Identifier || text_of(name.text(self.ast)) != FUNCTION
+        if name.kind(self.ast) != SyntaxKind::Identifier
+            || literal_text(name.text(self.ast)) != FUNCTION
         {
             return None;
         }
@@ -1588,7 +1589,7 @@ impl<'l> Lowerer<'l, '_> {
 fn member_name(ast: &crate::ast::Ast, declaration: Node) -> Option<String> {
     let name = declaration.name(ast);
     match name.kind(ast) {
-        SyntaxKind::Identifier => Some(text_of(name.text(ast))),
+        SyntaxKind::Identifier => Some(literal_text(name.text(ast))),
         SyntaxKind::StringLiteral => Some(literal_text(name.text(ast))),
         _ => None,
     }

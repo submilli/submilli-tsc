@@ -79,7 +79,7 @@ in the table above.
 |---|---|---|---|
 | `wording`: the expected message is upstream's wording, ours is TypeScript's (and upstream's hints) | 40 | 703 | CD-002 (Approved): ported checks keep TypeScript's text. Adoption: upstream's tests and fixtures match codes or TypeScript's text; DIA-001 to DIA-003 add the hints |
 | `diagnostic-count`: an `expect-error` fixture's count differs (TypeScript reports its own set of errors) | — | 44 | CD-002; adoption as above |
-| `upstream-rejects`: an `expect-error` fixture TypeScript accepts | 1 | 123 | D-173: TypeScript is the target. I-682 (PRF-010): each restated or listed for the operator. Adoption: upstream's fixtures restated in TypeScript's terms |
+| `upstream-rejects`: an `expect-error` fixture TypeScript accepts | 1 | 124 | D-173: TypeScript is the target. I-682 (PRF-010): each restated or listed for the operator. Adoption: upstream's fixtures restated in TypeScript's terms |
 | `planned:<row>`: a test or `expect-error` fixture whose rule is a `Planned` row of ours, which TypeScript's check lacks until its PRF row builds it | 2 | 49 | rows `user-predicates` (11), `narrowing-across-calls` (8), `setter-only-read` (6), `regex-features` (6), `host-generics` (2 tests, 2 fixtures; O-98, I-677), `tuple-mutators` (3), `generic-limits`, `cast-targets` (2 each), `update-write-soundness`, `unary-numeric`, `throw-error-only`, `static-field-init`, `rest-and-overrides`, `relational-same-type`, `method-parameter-variance`, `catch-binding-error`, `cast-erased` (1 each) |
 | `prf009-catch`: typed `catch` bindings, `e` used as `Error` | 165 | 231 | rows `typed-multi-catch`, `catch-binding-error` (PRF-009) |
 | `prf009-iterator`: `for … of` over the named iterator protocol | 24 | 51 | row `named-iterator-protocol` (PRF-009) |
@@ -96,19 +96,21 @@ in the table above.
 | `runner-narrowed`: the runner's test reads a per-read `Narrowed`'s slot load | 2 | — | D-305; adoption (§ "The TypeScript conformance") |
 | `type-only-class`, `I-665` | 3 | — | D-763's `TYPE_ONLY_EXPORT` (TypeScript exports no value of an `export type` class; adoption: upstream's tests expect none); I-665 |
 | `finalizers`: a finalizer's value type upstream's rule refuses, which TypeScript accepts | 1 | — | row `finalizers` (not in this compiler, D-125); adoption: the rule runs on the `TypedAst` |
-| `generic-type-parameter-names` | 2 | — | I-676 (INT-142) |
 | `to-string-shape` | 1 | — | row `to-string-shape` |
 | `hang`: a test waits forever on a script that does not compile (`catch (e: Error)`) | 3 | — | PRF-009; adoption: upstream's harness fails on a compile error |
 | runs: `json-stringify-undefined` | — | 6 | O-126 (D-198) |
-| runs: `and-falsy-operand`, `checked-as` | — | 2 | rows `and-falsy-operand` (PRF-003, Planned), `checked-as` (O-40: the test admits what TypeScript's assignability admits) |
+| runs: `and-falsy-operand`, `checked-as` | — | 3 | rows `and-falsy-operand` (PRF-003, Planned), `checked-as` (O-40: the test admits what TypeScript's assignability admits; `interface_primitive_truthiness.ts`'s cast of a function to a weak type, TS2559, D-785) |
 | runs: `plus-object-operand`, `fixed-function-at-rest-type` | — | 3 | I-188 (SUB-2376), SUB-1828: back-end defects, in the parity ledger |
 | runs: `I-311`, `I-559` | — | 4 | INT-140, INT-098 |
-| runs: `object-type-test`, `I-674` | 1 | 1 | I-673, I-674 (INT-142) |
-| runs and checks found by the review: `I-030`, `I-679`, `I-680`, `I-681` | — | 4 | I-030; I-679 and I-680 (INT-142); I-681 (the pin's TS7031, row `binding-hole-implicit-any`) |
+| runs and checks found by the review: `I-030`, `I-681` | — | 2 | I-030; I-681 (the pin's TS7031, row `binding-hole-implicit-any`) |
 | runs: `js-declared-field`, `js-static-field`, `js-spread-of-cast`, `js-narrowed-guard`: our run gives JavaScript's result, the fixture asserts upstream's own | — | 8 | adoption: upstream's runtime keeps a declared field (`useDefineForClassFields`), a subclass's own static, a spread of the value the cast holds, and a guard of the declared type only |
 
 Workspace: 345 (334 with a result, the 8 failures and 3 hangs of the two
-stopped binaries). Fixtures: 1,371.
+stopped binaries). Fixtures: 1,371. Since INT-142 (D-784 to D-787), 342
+and 1,370: the three tests of I-674 and I-676 and the fixture of I-673
+pass; I-679's fixture is `checked-as` (D-785) and I-680's
+`upstream-rejects` (it compiles and returns 3, as TypeScript accepts it,
+where upstream's rule refused the guard).
 
 ## The TypeScript conformance
 
@@ -130,16 +132,18 @@ gives too.
 | Class | Lines (shared) | Record |
 |---|---|---|
 | `runner-narrowed`: the runner keeps the first reference at a span; in a per-read `Narrowed` (D-305) that is the slot load, of the declared type. `typescript-narrowed` gives the narrowed type at each | 961 types (37) | D-305; adoption: the runner skips a `Narrowed`'s same-span `source`, as it skips a parameter's input |
-| `type-rendering`: the same type, printed from the contract's `Type` (no parameter names, renamed type parameters, quoted numeric keys) | 113 types (64; 13 of them where `typescript-narrowed` still differs) | D-167; adoption: the runner compares the types, not their text |
-| `any-unknown`: `tsc` writes `any`, our tree `unknown` | 60 types (35) | rows `no-evolving-any` (O-05), `any-ban` (PRF-002) |
-| `runner-held-chain`: a part of an optional chain, whose held parts (D-403) share the receiver's text with a part of another type | 52 types | D-403; adoption: the runner pairs a chain by its parts |
-| `error-line`: our type is `<error>` where an error of ours in the case (a refusal, a name the prelude lacks) poisons the value | 44 types (17) | the error lines' classes |
-| `case-options`: the case sets `noUncheckedIndexedAccess` or `exactOptionalPropertyTypes`, which the baselines read and `submilli` mode's fixed options do not | 33 types, 25 errors (56) | D-002 (`submilli` mode's options are fixed); adoption: baselines with `submilli` mode's options |
-| `baseline-version`: the pin gives our type or error where `tsc` 5.9.3 does not (`Map<string, number>` in `for-of39`, TS2300 on both duplicates) | 5 types, 3 errors | adoption: baselines from the pin |
-| I-683: type lines no rule above attributes (18 of them where `typescript-narrowed` still differs) | 194 types (31) | I-683 (INT-142) |
+| `type-rendering`: the same type, printed from the contract's `Type` (no parameter names, renamed type parameters, quoted numeric keys; and, of I-683's lines, INT-142: an alias by its body (`Record`, `NonNullable`, `NoInfer`, a union alias), `keyof` and a computed key by the keys they stand for, `typeof E` by the enum object's members, `this` by the class it stands for, which the contract has no type of, an intersection with a union distributed, and a union member another member holds dropped by the contract's `Type::union`, `T \| (T & { s: string })` as `T`; and a property access's receiver the pin's `.types` prints at its type parameter's constraint, which the tree keeps at the type parameter, as `keyofAndIndexedAccess2`'s `param`, the same value) | 178 types (79; 13 of them where `typescript-narrowed` still differs: the slot load's text is the declared type, and the narrowed type the narrowed pass gives prints otherwise than the pin's, as `discriminatedUnionTypes4`'s `animal` at `{ meow: string; type: "cat" }`, `unknownControlFlow` lines 102, 108 and 270 and `controlFlowGenericTypes` line 23, so the rule above classes them by that type) | D-167; adoption: the runner compares the types, not their text |
+| `any-unknown`: `tsc` writes `any`, our tree `unknown` | 62 types (35) | rows `no-evolving-any` (O-05), `any-ban` (PRF-002) |
+| `runner-held-chain`: a part of an optional chain, whose held parts (D-403) share the receiver's text with a part of another type | 68 types | D-403; adoption: the runner pairs a chain by its parts |
+| `error-line`: our type is `<error>` where an error of ours in the case (a refusal, a name the prelude lacks) poisons the value | 53 types (18) | the error lines' classes |
+| `case-options`: the case sets `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` or `noImplicitAny: false`, which the baselines read and `submilli` mode's fixed options do not | 47 types, 25 errors (62) | D-002 (`submilli` mode's options are fixed); adoption: baselines with `submilli` mode's options |
+| `baseline-version`: the pin gives our type or error where `tsc` 5.9.3 does not (`Map<string, number>` in `for-of39`, TS2300 on both duplicates) | 7 types, 3 errors | adoption: baselines from the pin |
+| `runner-same-span` (INT-142): the runner pairs the text with another node of our tree at its span: a template's or a `+`'s string conversion, a `case` comparison, a spread's or a literal's key, the `undefined` an optional field starts as, a pattern's source, a view of a read | 46 types (3) | adoption: the runner pairs a text with the node of the expression it names, skipping the lowering's same-span conversions, comparisons, keys and views, as it skips a parameter's input |
+| `uninitialized-slot` (INT-142): the slot of a `let` with no initializer holds `undefined` until written, so the tree types it `T \| undefined` where `tsc` types the binding `T` | 4 types (4) | D-360 (upstream's own `insert_uninitialized`); the `typed` stage views it as TypeScript's type (INT-028); adoption: the runner does the same |
+| `I-614` (INT-142): a parameter's default in a function with an error (TS17009 of `this` before `super`, a parameter property's default): the slot's `T \| undefined` | 4 types | I-614 (INT-127) |
 | `not-lowered`: STC0025 | 435 errors | row `not-lowered`; each refusal names its owner row |
 | `runner-support`: both reject the line with TypeScript's own message (TS6188, TS17006, TS1121, …), which the runner counts as a syntax gap because upstream's parser gives the same text | 266 errors (133 lines each side) | adoption: the runner judges support by the diagnostic, not by upstream's parser |
-| `global-scope`: a name or member the prelude lacks or declares otherwise (`Intl`, `SharedArrayBuffer`, `window`, `Object.values`, `JSON.parse`, `Array.from`, `IArguments`, `Symbol()`) | 102 errors (4) | rows `absent-globals`, `curated-prelude` (D-025, O-113); I-070 |
+| `global-scope`: a name or member the prelude lacks or declares otherwise (`Intl`, `SharedArrayBuffer`, `window`, `Object.values`, `JSON.parse`, `Array.from`, `IArguments`, `Symbol()`); of I-683's lines, INT-142: the types that follow (`Object.values` and `Object.entries` of `unknown[]`, a `RegExp` group of `string \| undefined`, an `Intl` call's argument of no contextual type) | 32 types (2), 102 errors (4) | rows `absent-globals`, `curated-prelude` (D-025, O-113); I-070 |
 | `unreachable-code`, `missing-return`, `no-fallthrough` | 58 errors | rows `unreachable-code`, `missing-return`, `no-fallthrough` |
 | `exhaustive-switch`, `super-call-value` | 9 errors (3) | rows `exhaustive-switch` (the engine's rule on our tree, D-763), `super-call-value` (O-152) |
 | `syntax-stops`: `tsc` reports a semantic error in a case with a syntax error | 19 errors | D-235: a script with a syntax error has no tree; adoption: no semantic expectation in a case with a syntax error |
@@ -272,6 +276,7 @@ conformance notes:
 - I-125 (`@call`): done by INT-029 (D-240).
 
 The entries INT-009 found: I-670 to I-683 (I-672 and I-678 fixed here;
-I-673 to I-676, I-679, I-680 and I-683 owned by INT-142; I-677 by
+I-673 to I-676, I-679, I-680 and I-683 owned by INT-142, which fixed them
+or, I-679's weak type and I-683, attributed them (D-784 to D-788); I-677 by
 PRF-009 (row `host-generics`); I-682 by PRF-010; I-681 the pin's own, row
 `binding-hole-implicit-any`).

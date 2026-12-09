@@ -62,7 +62,7 @@ use submilli_front_end::{
 use super::exports::{Exported, Exports, Namespace};
 use super::script::{Binding, Lowerer, Step, present};
 use crate::prelude::{ModifierFlags, Node, SyntaxKind};
-use crate::sources::text_of;
+use crate::sources::literal_text;
 
 /// What a module of a package declares and exports, as upstream's
 /// `ModuleSymbols`: each value and type by its name in the module, and
@@ -366,7 +366,7 @@ impl Lowerer<'_, '_> {
                             .intersects(ModifierFlags::PRIVATE | ModifierFlags::PROTECTED)
                             || declaration.name(ast).kind(ast) == SyntaxKind::PrivateIdentifier
                     })
-                    .then(|| text_of(ast.names.text(&self.checker.sym(property).name)))
+                    .then(|| literal_text(ast.names.text(&self.checker.sym(property).name)))
             });
             let Some(member) = hidden else {
                 continue;

@@ -68,6 +68,14 @@
 //! the validator's own walks. A limit that is only the back end's (the
 //! closure ABI's arity, the engine's module limits) is not checked here
 //! (D-190).
+//!
+//! Names (INT-142, I-674): the lowering writes and keeps every name of a
+//! member, a key, a binding or a type in upstream's literal encoding
+//! (`sources::literal_text`: a lone surrogate as a marker and the code point
+//! naming it), the form the contract's names and string values have, so a
+//! key `"\ud800"` names the same field everywhere. The checker names by the
+//! port form (`byte_text`): a lookup by a name the lowering holds goes
+//! through `sources::port_text`, the inverse.
 
 #![deny(
     clippy::unwrap_used,

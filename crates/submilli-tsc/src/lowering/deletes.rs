@@ -237,7 +237,9 @@ impl Lowerer<'_, '_> {
         let (Some(class), Some(view)) = (group.class(), group.types.first().copied()) else {
             return Ok(false);
         };
-        let member = self.checker.get_property_of_type_exported(view, name);
+        let member = self
+            .checker
+            .get_property_of_type_exported(view, &crate::sources::port_text(name));
         if member.is_nil() {
             // A defence: a subclass's group declares the member.
             return Err(self.refuse_kind(operand));
@@ -356,8 +358,12 @@ impl Lowerer<'_, '_> {
             if !self.checker.ty(part).flags.intersects(literal) {
                 return Ok(None);
             }
-            let name = self.checker.get_property_name_from_type_exported(part);
-            let property = self.checker.get_property_of_type_exported(apparent, &name);
+            let name = crate::sources::literal_text(
+                &self.checker.get_property_name_from_type_exported(part),
+            );
+            let property = self
+                .checker
+                .get_property_of_type_exported(apparent, &crate::sources::port_text(&name));
             if property.is_nil()
                 || !self
                     .checker
@@ -513,7 +519,7 @@ impl Lowerer<'_, '_> {
         span: submilli_front_end::Span,
     ) -> Ident {
         Ident {
-            name: crate::sources::text_of(self.ast.names.text(&self.checker.sym(member).name)),
+            name: crate::sources::literal_text(self.ast.names.text(&self.checker.sym(member).name)),
             span,
         }
     }

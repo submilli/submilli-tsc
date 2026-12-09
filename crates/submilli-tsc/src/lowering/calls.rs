@@ -59,7 +59,7 @@ use crate::prelude::{
     ElementFlags, Node, ObjectFlags, SignatureId, SymbolFlags, SyntaxKind, TupleElementInfo,
     TypeFlags, TypeId, is_entity_name_expression,
 };
-use crate::sources::text_of;
+use crate::sources::literal_text;
 use crate::this_construct::{SubclassArguments, ThisArguments};
 
 impl<'l> Lowerer<'l, '_> {
@@ -84,7 +84,7 @@ impl<'l> Lowerer<'l, '_> {
             // A value of the global scope that is called (`String(x)`).
             Some(_) => self.lower_value_call(node, callee),
             None => {
-                let name = text_of(callee.text(self.ast));
+                let name = literal_text(callee.text(self.ast));
                 Err(self.refuse(callee, &format!("the reference to `{name}`")))
             }
         }
@@ -113,7 +113,7 @@ impl<'l> Lowerer<'l, '_> {
         if callee.kind(ast) == SyntaxKind::PropertyAccessExpression
             && callee.name(ast).kind(ast) == SyntaxKind::Identifier
         {
-            let text = text_of(callee.name(ast).text(ast));
+            let text = literal_text(callee.name(ast).text(ast));
             if let Some(groups) =
                 self.narrowed_this_groups(callee, left, &text, super::narrowed_this::ThisUse::Call)?
             {
@@ -284,7 +284,7 @@ impl<'l> Lowerer<'l, '_> {
         // which the checker resolves to a property), as the element read
         // takes it.
         literal
-            && super::elements::array_index(&text_of(key.text(ast))).is_none()
+            && super::elements::array_index(&literal_text(key.text(ast))).is_none()
             && self
                 .expression_facts(callee)
                 .is_some_and(|facts| facts.symbol.is_some())
@@ -308,7 +308,7 @@ impl<'l> Lowerer<'l, '_> {
         let Some(member) = self.expression_facts(callee).and_then(|facts| facts.symbol) else {
             return false;
         };
-        let name = text_of(self.ast.names.text(&self.checker.sym(member).name));
+        let name = literal_text(self.ast.names.text(&self.checker.sym(member).name));
         if super::elements::array_index(&name).is_some() {
             return false;
         }

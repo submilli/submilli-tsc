@@ -1967,3 +1967,23 @@ fn a_closures_parameter_is_a_local_of_the_closures_own_scope() {
         ]
     );
 }
+
+#[test]
+fn an_element_read_keyed_by_a_narrowed_binding_is_narrowed_by_it() {
+    // I-680 (D-784): TypeScript names `leaves[key]` by the binding `key`
+    // (`string | null`, tested), so the element read is narrowed: the key,
+    // a `Narrowed` read of a module-level binding or a local's narrowed
+    // read, is the binding's read, as its plain read is.
+    for key in [
+        "const key: string | null = \"k\";\n",
+        "let key: string | null = \"k\";\n",
+    ] {
+        let source = format!(
+            "class Leaf {{\n  z: number | null = 3;\n}}\n{key}function main(): number {{\n  const leaves: Record<string, Leaf> = {{ k: new Leaf() }};\n  if (key !== null && leaves[key] !== undefined && leaves[key].z !== null) {{\n    const n: number = leaves[key].z;\n    return n;\n  }}\n  return 0;\n}}\n"
+        );
+        lowered(&source);
+    }
+    lowered(
+        "class Leaf {\n  z: number | null = 3;\n}\nfunction main(): number {\n  const key: string | null = \"k\";\n  const leaves: Record<string, Leaf> = { k: new Leaf() };\n  if (key !== null && leaves[key] !== undefined && leaves[key].z !== null) {\n    const n: number = leaves[key].z;\n    return n;\n  }\n  return 0;\n}\n",
+    );
+}

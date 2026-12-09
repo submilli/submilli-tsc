@@ -401,7 +401,7 @@ impl Lowerer<'_, '_> {
         for parameter in declaration.type_parameters(ast).iter() {
             let name = match naming {
                 TypeParameterNaming::Written => {
-                    crate::sources::text_of(parameter.name(ast).text(ast))
+                    crate::sources::literal_text(parameter.name(ast).text(ast))
                 }
                 TypeParameterNaming::Renamed => self.type_parameter_name(parameter),
             };

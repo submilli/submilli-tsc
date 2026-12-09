@@ -672,3 +672,22 @@ fn a_part_of_a_recursive_alias_is_viewed_as_its_bodys_member() {
          function main(): number { return 0; }",
     );
 }
+
+#[test]
+fn a_name_holding_a_lone_surrogate_is_written_in_the_contracts_encoding() {
+    // I-674 (D-786): `"\ud800"` names its member by upstream's literal
+    // encoding (a marker and the code point naming the surrogate) on every
+    // route: a literal's key, an object type's member, a read, a pattern
+    // and its rest, a class's field, an enum member; never U+FFFD.
+    let source = "interface I { \"\\ud800\": number }\nclass C { \"\\udbff\" = 5; }\nenum E { \"\\udc00\" = 3 }\nfunction f(i: I): number {\n  const o = { \"\\ud800\": 7, b: 2 };\n  const { \"\\ud800\": v, ...rest } = o;\n  return i[\"\\ud800\"] + v + rest.b + new C()[\"\\udbff\"] + E[\"\\udc00\"];\n}\n";
+    let typed_ast = lowered(source);
+    let text = format!("{typed_ast:?}");
+    for named in [
+        "\u{10FFFE}\u{100000}",
+        "\u{10FFFE}\u{1003FF}",
+        "\u{10FFFE}\u{100400}",
+    ] {
+        assert!(text.contains(&format!("{named:?}")), "{named:?}");
+    }
+    assert!(!text.contains('\u{FFFD}'), "{text}");
+}

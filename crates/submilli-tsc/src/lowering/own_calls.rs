@@ -399,7 +399,9 @@ impl<'l> Lowerer<'l, '_> {
         // member in the back end (I-397).
         let reading = if object_member {
             let object = self.checker.global_object_type;
-            let property = self.checker.get_property_of_type_exported(object, &name);
+            let property = self
+                .checker
+                .get_property_of_type_exported(object, &crate::sources::port_text(&name));
             match self.interface_member(property) {
                 Some(found) => Reading::Interface(found),
                 None => return Ok(None),
@@ -435,7 +437,7 @@ impl<'l> Lowerer<'l, '_> {
         let object = self.checker.global_object_type;
         let declared = self
             .checker
-            .get_type_of_property_of_type_exported(object, name);
+            .get_type_of_property_of_type_exported(object, &crate::sources::port_text(name));
         if declared.is_nil() {
             return false;
         }
@@ -443,7 +445,7 @@ impl<'l> Lowerer<'l, '_> {
             let apparent = self.checker.get_apparent_type_exported(*value);
             let held = self
                 .checker
-                .get_type_of_property_of_type_exported(apparent, name);
+                .get_type_of_property_of_type_exported(apparent, &crate::sources::port_text(name));
             !held.is_nil() && self.checker.is_type_identical_to(held, declared)
         })
     }

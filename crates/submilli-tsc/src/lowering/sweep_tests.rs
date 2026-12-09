@@ -439,3 +439,94 @@ fn every_type_of_the_runtimes_declarations_lowers() {
     assert!(sweep.lowered >= 1400, "{}", sweep.lowered);
     assert!(sweep.compared >= 1250, "{}", sweep.compared);
 }
+
+#[test]
+fn an_object_type_of_no_checker_type_keeps_its_shape_test() {
+    // An object type the lowering builds itself (a literal's or a rest's
+    // layout) was lowered from no checker type (INT-142, I-673): nothing
+    // can be asked of what is assignable to it, so it has no carrier and
+    // its test is the shape's (`None`); the same object type lowered from
+    // the checker's `{ length: number }` has its carriers.
+    let source =
+        "function f(x: { length: number }): void {}\nfunction main(): number {\n  return 0;\n}\n";
+    let field = |ty: Type| submilli_front_end::types::ObjectField {
+        ty,
+        optional: false,
+        readonly: false,
+        method: false,
+    };
+    with_lowerer(source, &[], |lowerer, _, _| {
+        let layout = Type::Object {
+            fields: [("size".to_string(), field(Type::Number))].into(),
+            index: None,
+            more_indexes: Vec::new(),
+        };
+        assert!(matches!(lowerer.interface_test(&layout), Ok(None)));
+        let ast = lowerer.ast;
+        let root = lowerer.modules.entry_root().unwrap();
+        let function = root.statements(ast).iter().next().unwrap();
+        let parameter = function.parameters(ast).iter().next().unwrap();
+        let symbol = lowerer.checker.get_symbol_of_declaration(parameter);
+        let ty = lowerer.checker.get_type_of_symbol(symbol);
+        let Ok(Some(object)) = lowerer.lower_type(ty) else {
+            panic!("a lowered object type");
+        };
+        let test = lowerer.interface_test(&object).ok().flatten().unwrap();
+        assert!(
+            test.non_shape_carriers
+                .contains(&submilli_front_end::InterfaceCarrier::String)
+        );
+    });
+}
+
+#[test]
+fn an_intersection_with_an_object_literals_type_does_not_decide_the_object_types_test() {
+    // An intersection one of whose members is an object literal's type is
+    // no instance of the object type it lowers to (INT-142's rust review,
+    // round 3): TypeScript relates to the literal's type only what has no
+    // property it lacks, so a string, which the written `{ length: number }`
+    // admits, would be missing from the object type's carriers were the
+    // intersection lowered first.
+    let source = "function f(x: { length: number }): void {}\nconst v = { length: 0 };\nfunction main(): number {\n  return 0;\n}\n";
+    with_lowerer(source, &[], |lowerer, _, _| {
+        let ast = lowerer.ast;
+        let root = lowerer.modules.entry_root().unwrap();
+        let statements = root.statements(ast);
+        let mut statements = statements.iter();
+        let function = statements.next().unwrap();
+        let parameter = function.parameters(ast).iter().next().unwrap();
+        let symbol = lowerer.checker.get_symbol_of_declaration(parameter);
+        let written = lowerer.checker.get_type_of_symbol(symbol);
+        let variable = statements.next().unwrap();
+        let declaration = variable
+            .declaration_list(ast)
+            .declarations(ast)
+            .nodes(ast)
+            .iter()
+            .next()
+            .unwrap();
+        let literal = lowerer
+            .checker
+            .get_type_of_expression(declaration.initializer(ast));
+        let intersection = lowerer.checker.get_intersection_type(&[literal, written]);
+        assert!(
+            lowerer
+                .checker
+                .ty(literal)
+                .object_flags
+                .intersects(crate::prelude::ObjectFlags::OBJECT_LITERAL)
+        );
+        let Ok(Some(first)) = lowerer.lower_type(intersection) else {
+            panic!("a lowered intersection");
+        };
+        let Ok(Some(object)) = lowerer.lower_type(written) else {
+            panic!("a lowered object type");
+        };
+        assert_eq!(first, object);
+        let test = lowerer.interface_test(&object).ok().flatten().unwrap();
+        assert!(
+            test.non_shape_carriers
+                .contains(&submilli_front_end::InterfaceCarrier::String)
+        );
+    });
+}

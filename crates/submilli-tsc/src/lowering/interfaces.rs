@@ -20,6 +20,15 @@
 //!   and the host's representation of a prelude or standard-library
 //!   interface, which upstream names by the interface's own name.
 //!
+//! An object type's test is built the same way (upstream's
+//! `interface_narrowing_test` of a `Type::Object`, I-673): its fields and
+//! index signatures, and the carriers TypeScript's assignability admits
+//! over the checker's type it was lowered from, a function's among them
+//! (I-679); so is the function carrier of an interface of no call
+//! signature. A required member the prelude's `Object` declares at a type
+//! TypeScript relates to the member's is optional in a test: every value
+//! has it (I-675).
+//!
 //! What a declaration's member names rule out is read once per
 //! declaration ([`Fit`]): a required member that a carrier's interface
 //! lacks rules out every instance, so most interfaces ask the relation
@@ -45,7 +54,7 @@ use super::script::Lowerer;
 use super::structures::without_undefined;
 use super::types::TypeLimit;
 use crate::prelude::{SignatureKind, SymbolId, TypeData, TypeFlags, TypeId};
-use crate::sources::text_of;
+use crate::sources::{literal_text, text_of};
 
 /// An interface's members in an instance, its call signature's function
 /// type, and the types its properties hold there
@@ -146,6 +155,10 @@ pub(super) struct InterfaceTests<'l> {
     /// was lowered from (the first of them): what the relation is asked
     /// about, and where a test's members are read.
     instances: BTreeMap<Type, TypeId>,
+    /// The checker's types each object type was lowered from, every one
+    /// of them: the lowering writes them as one type, whose values are
+    /// each one's (INT-142's rust review, round 3).
+    object_instances: BTreeMap<Type, BTreeSet<TypeId>>,
     /// How each carrier family fits each interface asked about, by the
     /// interface's declaration.
     fits: FxHashMap<TypeEntry<'l>, [Fit; 8]>,
@@ -157,6 +170,10 @@ pub(super) struct InterfaceTests<'l> {
     /// The interfaces of the global scope the host represents, read once
     /// ([`Lowerer::host_declarations`]).
     host_declarations: Option<Rc<[&'l TypeSymbol]>>,
+    /// The checker's function type that stands for every function value
+    /// (`() => any` of no members of its own), made once
+    /// ([`Lowerer::function_satisfies_instance`]).
+    any_function: Option<TypeId>,
     /// How many tests were built.
     built: usize,
     /// How many questions the relation was asked.
@@ -189,7 +206,8 @@ struct HostInstance<'l> {
 /// declaration, how each family fits it, the checker's type of the
 /// instance with its type arguments, and their lowerings.
 struct Asked<'l, 't> {
-    entry: &'l TypeSymbol,
+    /// The interface's declaration; none for an object type.
+    entry: Option<&'l TypeSymbol>,
     fits: [Fit; 8],
     instance: TypeId,
     arguments: Vec<TypeId>,
@@ -248,11 +266,24 @@ impl<'l> Lowerer<'l, '_> {
         }
     }
 
-    /// Notes that the reference `reference` to an interface or a class
-    /// was lowered from the checker's type `t`.
+    /// Notes that the reference `reference` to an interface or a class,
+    /// or the object type `reference`, was lowered from the checker's type
+    /// `t`.
     pub(super) fn note_interface_instance(&mut self, reference: &Type, t: TypeId) {
         if !self.interfaces.instances.contains_key(reference) {
             self.interfaces.instances.insert(reference.clone(), t);
+        }
+    }
+
+    /// Notes that the object type `object` was lowered from the checker's
+    /// type `t`, one of the types its test asks about.
+    pub(super) fn note_object_instance(&mut self, object: &Type, t: TypeId) {
+        if let Some(instances) = self.interfaces.object_instances.get_mut(object) {
+            instances.insert(t);
+        } else {
+            self.interfaces
+                .object_instances
+                .insert(object.clone(), BTreeSet::from([t]));
         }
     }
 
@@ -264,6 +295,15 @@ impl<'l> Lowerer<'l, '_> {
         &mut self,
         key: &Type,
     ) -> Result<Option<InterfaceNarrowingTest>, TypeLimit> {
+        if let Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } = key.peel()
+        {
+            self.interfaces.built = self.interfaces.built.saturating_add(1);
+            return self.object_test(key, fields, index, more_indexes);
+        }
         let (reference, nullable, undefined) = match key.peel() {
             Type::InterfaceRef { .. } => (key.peel(), false, false),
             Type::Union(members) => {
@@ -313,7 +353,7 @@ impl<'l> Lowerer<'l, '_> {
             .map(String::as_str)
             .zip(args.iter())
             .collect();
-        let (members, call, seeds) = self.interface_members(entry, &bindings, instance)?;
+        let (mut members, call, seeds) = self.interface_members(entry, &bindings, instance)?;
         let (index, more_indexes) =
             self.interface_indexes(index, more_indexes, &bindings, instance)?;
         let mut non_shape_carriers =
@@ -334,11 +374,32 @@ impl<'l> Lowerer<'l, '_> {
         {
             non_shape_carriers.insert(InterfaceCarrier::Function(call_ty.clone()));
         }
+        // An interface of no call signature whose members a function value
+        // has (`interface Len { length: number }`, which TypeScript relates
+        // a function type to; not a weak one, whose members a function
+        // shares none of as its own, TS2559): any function (I-679).
+        if call.is_none()
+            && let Some(instance) = instance
+            && self.function_satisfies_instance(instance)
+        {
+            non_shape_carriers.insert(InterfaceCarrier::FunctionAny);
+        }
+        let waived = match instance {
+            Some(instance) => self.waive_object_members(&mut members, instance),
+            None => BTreeSet::new(),
+        };
         Ok(Some(InterfaceNarrowingTest {
             index,
             more_indexes,
             members,
-            methods: methods.keys().cloned().collect(),
+            // A waived member is read as data, which the back end lets a
+            // value lack where it is optional (a method it reads by the
+            // getter and tests whatever its flag).
+            methods: methods
+                .keys()
+                .filter(|name| !waived.contains(*name))
+                .cloned()
+                .collect(),
             call,
             // A prelude wrapper of a primitive holds the primitive or a
             // structural object (upstream's `is_wrapper_interface`).
@@ -349,6 +410,191 @@ impl<'l> Lowerer<'l, '_> {
             nullable,
             undefined,
         }))
+    }
+
+    /// The runtime test of the object type `key` (its fields `fields`, its
+    /// index signatures `index` and `more_indexes`), as upstream's
+    /// `interface_narrowing_test` builds it for `Type::Object` (I-673): its
+    /// fields and index signatures as the test's members, a structural
+    /// value allowed, and the values other than an object that satisfy it
+    /// as its carriers, found as an interface's are, with TypeScript's
+    /// assignability over the checker's type the object type was lowered
+    /// from (`const s: { length: number } = "abc"`): the primitives, the
+    /// arrays, sets and maps, the host's values, and a function where a
+    /// function type relates to it. An object type no type of the program
+    /// was lowered from has no instance to ask about, and no carriers.
+    /// `None` where no carrier and no waived member (`waive_object_members`)
+    /// sets the test apart from the shape's, which is then the object's.
+    fn object_test(
+        &mut self,
+        key: &Type,
+        fields: &BTreeMap<String, ObjectField>,
+        index: &Option<IndexSignature>,
+        more_indexes: &[IndexSignature],
+    ) -> Result<Option<InterfaceNarrowingTest>, TypeLimit> {
+        let mut members = fields.clone();
+        let mut non_shape_carriers = BTreeSet::new();
+        // Each type it was lowered from: a value of any of them is a value
+        // of the object type (`{ zz?: number } & Empty`'s number is held
+        // by a `{ zz?: number }`, to which it is assignable), so the test
+        // carries what any carries and waives what any waives.
+        let instances: Vec<TypeId> = self
+            .interfaces
+            .object_instances
+            .get(key)
+            .map(|instances| instances.iter().copied().collect())
+            .unwrap_or_default();
+        let named: Vec<(&str, bool)> = fields
+            .iter()
+            .map(|(name, field)| (name.as_str(), field.optional))
+            .collect();
+        let required: Vec<&str> = named
+            .iter()
+            .filter(|(_, optional)| !optional)
+            .map(|(name, _)| *name)
+            .collect();
+        for instance in instances.iter().copied() {
+            // Weak as TypeScript judges the instance (`isWeakType`: an
+            // intersection is weak only where every part is).
+            self.checker.begin_query();
+            let weak = self.checker.is_weak_type(instance);
+            if let Some(fits) = self.fits_of_members(&named, index, more_indexes, Some(weak)) {
+                let seeds = self.member_types(instance, fields);
+                non_shape_carriers =
+                    self.family_carriers(None, fits, &[], instance, seeds, non_shape_carriers)?;
+            }
+            if self.function_satisfies_instance(instance) {
+                non_shape_carriers.insert(InterfaceCarrier::FunctionAny);
+            }
+            self.waive_object_members(&mut members, instance);
+        }
+        // The host values after every family's: a match array is an
+        // array, so where any instance's arrays admit it, its own carrier
+        // adds nothing (`host_carriers`), whichever instance was lowered
+        // first (INT-142's rust review, round 4).
+        for instance in instances {
+            self.host_carriers(None, &required, instance, &mut non_shape_carriers);
+        }
+        // A test no carrier nor waived member sets apart from the shape's
+        // is the shape's (`FieldNarrowingTest::Shape`, as before I-673).
+        if non_shape_carriers.is_empty() && members == *fields {
+            return Ok(None);
+        }
+        Ok(Some(InterfaceNarrowingTest {
+            index: index.clone(),
+            more_indexes: more_indexes.to_vec(),
+            members,
+            methods: BTreeSet::new(),
+            call: None,
+            shape_allowed: true,
+            non_shape_carriers,
+            nullable: false,
+            undefined: false,
+        }))
+    }
+
+    /// The checker's types of the members `fields` names of `instance`:
+    /// where an object type's collection carriers find their candidate
+    /// arguments.
+    fn member_types(
+        &mut self,
+        instance: TypeId,
+        fields: &BTreeMap<String, ObjectField>,
+    ) -> Vec<TypeId> {
+        self.properties_where(instance, |name| fields.contains_key(name))
+            .into_iter()
+            .map(|(_, ty)| ty)
+            .collect()
+    }
+
+    /// Whether TypeScript relates a function to the checker's type
+    /// `instance` of no call signature: a function type, whose members are
+    /// the global `Function`'s and `Object`'s and none of its own (so no
+    /// weak type of other members, TS2559), is assignable to it.
+    fn function_satisfies_instance(&mut self, instance: TypeId) -> bool {
+        let function = match self.interfaces.any_function {
+            Some(function) => function,
+            None => {
+                let signature = self.checker.any_signature;
+                let function = self.checker.new_anonymous_type(
+                    SymbolId::NIL,
+                    crate::prelude::SymbolTable::NIL,
+                    &[signature],
+                    &[],
+                    &[],
+                );
+                self.interfaces.any_function = Some(function);
+                function
+            }
+        };
+        self.is_related(function, instance)
+    }
+
+    /// Makes optional each required member of `members`, a test's of the
+    /// checker's type `instance`, that the prelude's `Object` declares at
+    /// a type TypeScript relates to the member's (I-675): every value has
+    /// `Object`'s members, where TypeScript finds one its type lacks
+    /// (`getPropertyOfType`'s fall back to the global `Object`), so a
+    /// value that has no member of its own of that name satisfies the type
+    /// all the same (a class with `valueOf` and `toString` at `Boolean`,
+    /// whose `toJson` is `Object`'s). Returns the names made optional.
+    fn waive_object_members(
+        &mut self,
+        members: &mut BTreeMap<String, ObjectField>,
+        instance: TypeId,
+    ) -> BTreeSet<String> {
+        let mut waived = BTreeSet::new();
+        let waivable: Vec<String> = members
+            .iter()
+            .filter(|(name, member)| !member.optional && self.is_object_member(name))
+            .map(|(name, _)| name.clone())
+            .collect();
+        if waivable.is_empty() {
+            return waived;
+        }
+        let object = self.checker.global_object_type;
+        let from_object = self.properties_named(object, &waivable);
+        let in_instance = self.properties_named(instance, &waivable);
+        for name in waivable {
+            let (Some(source), Some(target)) = (from_object.get(&name), in_instance.get(&name))
+            else {
+                continue;
+            };
+            if self.is_related(*source, *target)
+                && let Some(member) = members.get_mut(&name)
+            {
+                member.optional = true;
+                waived.insert(name);
+            }
+        }
+        waived
+    }
+
+    /// The checker's types of the properties of `t` named in `names`.
+    fn properties_named(&mut self, t: TypeId, names: &[String]) -> BTreeMap<String, TypeId> {
+        self.properties_where(t, |name| names.iter().any(|named| named == name))
+            .into_iter()
+            .collect()
+    }
+
+    /// The properties of `t` whose names (in the literal encoding) `keep`
+    /// takes, each with the checker's type, in the checker's order.
+    fn properties_where(
+        &mut self,
+        t: TypeId,
+        keep: impl Fn(&str) -> bool,
+    ) -> Vec<(String, TypeId)> {
+        self.checker.begin_query();
+        let symbols = self.checker.get_properties_of_type(t);
+        let mut types = Vec::new();
+        for symbol in symbols.iter().copied() {
+            let name = literal_text(self.ast.names.text(&self.checker.sym(symbol).name));
+            if keep(&name) {
+                let ty = self.checker.get_type_of_symbol(symbol);
+                types.push((name, ty));
+            }
+        }
+        types
     }
 
     /// The index signatures `index` and `more_indexes` of an interface's
@@ -443,7 +689,7 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(instance) = instance {
             let symbols = self.checker.get_properties_of_type(instance);
             for symbol in symbols.iter().copied() {
-                let name = text_of(self.ast.names.text(&self.checker.sym(symbol).name));
+                let name = literal_text(self.ast.names.text(&self.checker.sym(symbol).name));
                 let is_member = methods.contains_key(&name) || properties.contains_key(&name);
                 if !is_member {
                     continue;
@@ -534,25 +780,28 @@ impl<'l> Lowerer<'l, '_> {
         let Some(instance) = instance else {
             return Ok(carriers);
         };
-        let mut carriers = self.family_carriers(entry, args, instance, seeds, carriers)?;
-        self.host_carriers(entry, instance, &mut carriers);
+        let Some(fits) = self.carrier_fits(entry) else {
+            return Ok(carriers);
+        };
+        let mut carriers =
+            self.family_carriers(Some(entry), fits, args, instance, seeds, carriers)?;
+        let required = required_members(entry);
+        self.host_carriers(Some(entry), &required, instance, &mut carriers);
         Ok(carriers)
     }
 
     /// The carriers of the families (the primitives, the arrays, the sets
-    /// and the maps) that satisfy the instance `instance` of `entry`,
-    /// added to `carriers`.
+    /// and the maps) that satisfy the instance `instance` of `entry` (none
+    /// for an object type), which they fit by `fits`, added to `carriers`.
     fn family_carriers(
         &mut self,
-        entry: &'l TypeSymbol,
+        entry: Option<&'l TypeSymbol>,
+        fits: [Fit; 8],
         args: &[Type],
         instance: TypeId,
         seeds: Vec<TypeId>,
         mut carriers: BTreeSet<InterfaceCarrier>,
     ) -> Result<BTreeSet<InterfaceCarrier>, TypeLimit> {
-        let Some(fits) = self.carrier_fits(entry) else {
-            return Ok(carriers);
-        };
         if fits.iter().all(|fit| *fit == Fit::None) {
             return Ok(carriers);
         }
@@ -698,11 +947,11 @@ impl<'l> Lowerer<'l, '_> {
     /// toString(): string }` holds a `RegExp`).
     fn host_carriers(
         &mut self,
-        entry: &'l TypeSymbol,
+        entry: Option<&'l TypeSymbol>,
+        required: &[&str],
         instance: TypeId,
         carriers: &mut BTreeSet<InterfaceCarrier>,
     ) {
-        let required = required_members(entry);
         let hosts = self.host_instances();
         // A match array is an array: where the arrays' carriers admit it,
         // its own carrier adds nothing.
@@ -727,7 +976,8 @@ impl<'l> Lowerer<'l, '_> {
                 .collect();
             // The interface itself is its own carriers', and a host
             // already among them adds nothing.
-            if std::ptr::eq(host.entry, entry) || own.is_subset(carriers) {
+            if entry.is_some_and(|entry| std::ptr::eq(host.entry, entry)) || own.is_subset(carriers)
+            {
                 continue;
             }
             // A member `entry` requires and the host's interface lacks
@@ -817,7 +1067,8 @@ impl<'l> Lowerer<'l, '_> {
             ..
         } = asked;
         let instance = *instance;
-        let exact = (is_prelude(entry, "Iterable") || is_prelude(entry, "Set"))
+        let exact = entry
+            .is_some_and(|entry| is_prelude(entry, "Iterable") || is_prelude(entry, "Set"))
             .then(|| arguments.first().copied().zip(args.first()))
             .flatten();
         if let Some((element, lowered)) = exact {
@@ -924,14 +1175,14 @@ impl<'l> Lowerer<'l, '_> {
         if fit == Fit::None {
             return Ok(());
         }
-        let exact = if is_prelude(entry, "Map") {
+        let exact = if entry.is_some_and(|entry| is_prelude(entry, "Map")) {
             match (arguments.as_slice(), *args) {
                 ([key, value], [lowered_key, lowered_value]) => {
                     Some(((*key, *value), (lowered_key.clone(), lowered_value.clone())))
                 }
                 _ => None,
             }
-        } else if is_prelude(entry, "Iterable") {
+        } else if entry.is_some_and(|entry| is_prelude(entry, "Iterable")) {
             self.pair_of(arguments.first().copied(), args.first())
         } else {
             None
@@ -1228,7 +1479,6 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(fits) = self.interfaces.fits.get(&key) {
             return Some(*fits);
         }
-        let families = self.family_members()?;
         let TypeKind::Interface {
             methods,
             properties,
@@ -1239,42 +1489,77 @@ impl<'l> Lowerer<'l, '_> {
         else {
             return None;
         };
-        let required = methods
+        let members: Vec<(&str, bool)> = methods
             .iter()
-            .filter(|(_, sig)| !sig.optional)
-            .map(|(name, _)| name.as_str())
+            .map(|(name, sig)| (name.as_str(), sig.optional))
             .chain(
                 properties
                     .iter()
-                    .filter(|(_, property)| !property.optional)
-                    .map(|(name, _)| name.as_str()),
-            );
-        let required: Vec<&str> = required.collect();
-        let names = || methods.keys().chain(properties.keys()).map(String::as_str);
-        let weak = required.is_empty() && names().next().is_some();
+                    .map(|(name, property)| (name.as_str(), property.optional)),
+            )
+            .collect();
+        let fits = self.fits_of_members(&members, index, more_indexes, None)?;
+        self.interfaces.fits.insert(key, fits);
+        Some(fits)
+    }
+
+    /// How each carrier family fits a type of the members `members` (each
+    /// name, and whether it is optional) and the index signatures `index`
+    /// and `more_indexes`, by the member names (upstream's `carrier_fit`).
+    /// `None` when the prelude lacks a carrier interface. `weak` is the
+    /// checker's judgment of the type (`isWeakType`) where it has one (an
+    /// object type's instance); else the members and index signatures
+    /// decide it as `isWeakType` does.
+    fn fits_of_members(
+        &mut self,
+        members: &[(&str, bool)],
+        index: &Option<IndexSignature>,
+        more_indexes: &[IndexSignature],
+        weak: Option<bool>,
+    ) -> Option<[Fit; 8]> {
+        let families = self.family_members()?;
+        let required: Vec<&str> = members
+            .iter()
+            .filter(|(_, optional)| !optional)
+            .map(|(name, _)| *name)
+            .collect();
+        let names = || members.iter().map(|(name, _)| *name);
+        // TypeScript's weak type (`isWeakType`): members all optional, and
+        // no index signature (a type with one is no weak type, whatever its
+        // value type, so a family sharing no member may still fit it).
+        let indexed = submilli_front_end::stored_index_signatures(index, more_indexes)
+            .next()
+            .is_some();
+        let weak = weak.unwrap_or(required.is_empty() && !members.is_empty() && !indexed);
         // Every index signature (CD-013), as upstream's `carrier_fit`
         // reads `index_signatures`.
         let index_constrains = submilli_front_end::stored_index_signatures(index, more_indexes)
             .any(|index| !matches!(index.value.peel(), Type::Unknown));
         let mut fits = [Fit::None; 8];
         for (family, fit) in FAMILIES.iter().zip(fits.iter_mut()) {
-            let Some(members) = families.get(family.index()) else {
+            let Some(family_members) = families.get(family.index()) else {
                 continue;
             };
-            if required.iter().any(|name| !members.contains_key(name)) {
+            if required
+                .iter()
+                .any(|name| !family_members.contains_key(name))
+            {
                 continue;
             }
-            if weak && !members.is_empty() && !names().any(|name| members.contains_key(name)) {
+            if weak
+                && !family_members.is_empty()
+                && !names().any(|name| family_members.contains_key(name))
+            {
                 continue;
             }
-            let mentions = names().any(|name| members.get(name).is_some_and(|mentions| *mentions));
+            let mentions =
+                names().any(|name| family_members.get(name).is_some_and(|mentions| *mentions));
             *fit = if index_constrains || mentions {
                 Fit::PerInstantiation
             } else {
                 Fit::Uniform
             };
         }
-        self.interfaces.fits.insert(key, fits);
         Some(fits)
     }
 

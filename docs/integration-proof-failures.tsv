@@ -138,13 +138,11 @@ workspace	submilli_engine	compile::untyped_arena_failures::lowering_arena_limit_
 workspace	submilli_engine	compile::untyped_arena_failures::package_arena_limit_returns_no_artifact	engine-limits
 workspace	submilli_engine	compile::untyped_arena_failures::parser_arena_limit_is_fatal_and_keeps_prior_diagnostics	engine-limits
 workspace	submilli_engine	docs_view::tests::selected_docs_group_union_targets_for_generic_predicates	ts-rejects
-workspace	submilli_engine	docs_view::tests::selected_docs_preserve_generic_function_types_in_predicates	generic-type-parameter-names
 workspace	submilli_engine	docs_view::tests::type_only_class_statics_do_not_drive_projection_usability	type-only-class
 workspace	submilli_engine	functions::tests::invoke_validates_arguments_before_side_effects_and_classifies_escalate_and_budget	unreachable-code
 workspace	submilli_engine	functions::tests::naming_contract_and_compile_errors_report_function_name_and_line	wording
 workspace	submilli_engine	lower_local_types::tests::suggests_a_local_type_only_where_it_is_in_scope	wording
 workspace	submilli_engine	packages::tests::callable_interface_properties_satisfy_generic_method_obligations	hand-built
-workspace	submilli_engine	packages::tests::editor_predicates_preserve_enum_members_and_callable_binders	generic-type-parameter-names
 workspace	submilli_engine	packages::tests::generic_source_methods_do_not_stand_for_plain_ones	submilli-rules
 workspace	submilli_engine	packages::tests::interface_instance_unions_combine_every_overload_return	hand-built
 workspace	submilli_engine	packages::tests::intersection_method_overloads_keep_order_literals_and_property_signatures	not-lowered
@@ -166,7 +164,6 @@ workspace	submilli_engine	runtime::tools::tests::without_a_provider_the_call_thr
 workspace	submilli_engine	stdlib::code::tests::diff_native_memory_admission_is_fatal_and_releases_its_budget	prf009-catch
 workspace	submilli_engine	stdlib::code::tests::edits_are_counted_against_the_size_limit	prf009-iterator
 workspace	submilli_engine	stdlib::code::tests::edits_in_a_read_only_mount_are_refused_and_searches_still_work	prf009-catch
-workspace	submilli_engine	stdlib::cost::tests::a_bad_report_is_a_catchable_type_error	I-674
 workspace	submilli_engine	stdlib::embedding::tests::ae1_over_length_input_is_refused_before_the_provider_and_the_budget	prf009-catch
 workspace	submilli_engine	stdlib::embedding::tests::ae6_exhausted_budget_refuses_without_calling_the_provider	prf009-catch
 workspace	submilli_engine	stdlib::embedding::tests::ae8_results_are_held_at_four_bytes_per_number	prf009-catch
@@ -394,7 +391,6 @@ fixtures	fixtures	bitwise/invalid.ts	wording
 fixtures	fixtures	bitwise/invalid_unary.ts	wording
 fixtures	fixtures	bitwise/live_values.ts	upstream-rejects
 fixtures	fixtures	built_in_method_writes.ts	not-lowered
-fixtures	fixtures	builtin_object_slots.ts	object-type-test
 fixtures	fixtures	cast_rest_function_to_fixed_arity.ts	prf009-catch
 fixtures	fixtures	cast_void_adapter_to_value_function.ts	not-lowered
 fixtures	fixtures	casts/as_array_element_check.subm	prf009-catch
@@ -1141,7 +1137,7 @@ fixtures	fixtures	imports/session_package_caller	prf009-catch
 fixtures	fixtures	imports/session_package_generic_caller	prf009-catch
 fixtures	fixtures	index_bounds_diagnostics.ts	prf009-catch
 fixtures	fixtures	inherited_method_lift_substitutes.ts	wording
-fixtures	fixtures	interface_primitive_truthiness.ts	I-679
+fixtures	fixtures	interface_primitive_truthiness.ts	checked-as
 fixtures	fixtures	interfaces/expect_error_bad_member_separator.ts	wording
 fixtures	fixtures	interfaces/expect_error_expansive_recursive_mismatch.ts	wording
 fixtures	fixtures	interfaces/expect_error_finite_recursive_mismatch.ts	wording
@@ -1292,7 +1288,7 @@ fixtures	fixtures	missing_value/updates_and_chains.ts	prf009-catch
 fixtures	fixtures	module_let_narrowing_reads_live_after_call.ts	upstream-rejects
 fixtures	fixtures	narrowing/class_private_field_same_module.ts	ts-rejects
 fixtures	fixtures	narrowing/computed_write_retains_literal_type.ts	wording
-fixtures	fixtures	narrowing/dropped_index_path_hint.ts	I-680
+fixtures	fixtures	narrowing/dropped_index_path_hint.ts	upstream-rejects
 fixtures	fixtures	narrowing/exhaustive_switch_after_stale_narrowing_throws.ts	upstream-rejects
 fixtures	fixtures	narrowing/expect_error_aliased_condition_needs_constant_reference.ts	wording
 fixtures	fixtures	narrowing/expect_error_assert_branch_does_not_leak.ts	wording
@@ -2470,9 +2466,9 @@ typescript	classes/classDeclarations/classHeritageSpecification/classExtendsEver
 typescript	classes/classDeclarations/classHeritageSpecification/classExtendsEveryObjectType	line 9: tsc TS2507: Type '{ foo: string; }' is not a constructor function type. (we accept)	syntax-stops
 typescript	classes/classDeclarations/mergedInheritedClassInterface	line 12: ours: this compiler cannot lower an interface merged with the class `Child` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	classes/classDeclarations/mergedInheritedClassInterface	line 21: ours: this compiler cannot lower an interface merged with the class `ChildNoBaseClass` to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	classes/constructorDeclarations/constructorParameters/constructorDefaultValuesReferencingThis	line 12: x | tsc this | ours E<T>	I-683
-typescript	classes/constructorDeclarations/constructorParameters/constructorDefaultValuesReferencingThis	line 4: x | tsc this | ours C	I-683
-typescript	classes/constructorDeclarations/constructorParameters/constructorDefaultValuesReferencingThis	line 8: x | tsc this | ours D<T>	I-683
+typescript	classes/constructorDeclarations/constructorParameters/constructorDefaultValuesReferencingThis	line 12: x | tsc this | ours E<T>	type-rendering
+typescript	classes/constructorDeclarations/constructorParameters/constructorDefaultValuesReferencingThis	line 4: x | tsc this | ours C	type-rendering
+typescript	classes/constructorDeclarations/constructorParameters/constructorDefaultValuesReferencingThis	line 8: x | tsc this | ours D<T>	type-rendering
 typescript	classes/constructorDeclarations/constructorWithAssignableReturnExpression	line 20: ours: this compiler cannot lower a `return` of a value in the constructor of the class `E` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	classes/constructorDeclarations/constructorWithAssignableReturnExpression	line 34: ours: this compiler cannot lower a `return` of a value in the constructor of the class `G` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	classes/constructorDeclarations/constructorWithAssignableReturnExpression	line 6: ours: this compiler cannot lower a `return` of a value in the constructor of the class `C` to the runtime's typed AST yet (tsc accepts)	not-lowered
@@ -2490,12 +2486,12 @@ typescript	classes/constructorDeclarations/superCalls/derivedClassSuperStatement
 typescript	classes/constructorDeclarations/superCalls/derivedClassSuperStatementPosition	line 83: tsc TS2401: A 'super' call must be a root-level statement within a constructor of a derived class that contains initialized properties, parameter properties, or private identifiers. (we accept)	baseline-target
 typescript	classes/constructorDeclarations/superCalls/derivedClassSuperStatementPosition	line 88: ours: Type 'ObjectConstructor' is not a constructor function type. (tsc accepts)	global-scope
 typescript	classes/constructorDeclarations/superCalls/derivedClassSuperStatementPosition	line 92: tsc TS2401: A 'super' call must be a root-level statement within a constructor of a derived class that contains initialized properties, parameter properties, or private identifiers. (we accept)	baseline-target
-typescript	classes/constructorDeclarations/superCalls/derivedClassSuperStatementPosition	line 13: x | tsc boolean | ours boolean | undefined	I-683
+typescript	classes/constructorDeclarations/superCalls/derivedClassSuperStatementPosition	line 13: x | tsc boolean | ours boolean | undefined	I-614
 typescript	classes/constructorDeclarations/superCalls/derivedClassSuperStatementPosition	line 14: x | tsc boolean | ours boolean | undefined	runner-narrowed
 typescript	classes/constructorDeclarations/superCalls/derivedClassSuperStatementPosition	line 15: x | tsc boolean | ours boolean | undefined	runner-narrowed
 typescript	classes/constructorDeclarations/superCalls/derivedClassSuperStatementPosition	line 16: x | tsc boolean | ours boolean | undefined	runner-narrowed
-typescript	classes/constructorDeclarations/superCalls/derivedClassSuperStatementPosition	line 81: paramProp | tsc number | ours number | undefined	I-683
-typescript	classes/constructorDeclarations/superCalls/derivedClassSuperStatementPosition	line 90: paramProp | tsc number | ours number | undefined	I-683
+typescript	classes/constructorDeclarations/superCalls/derivedClassSuperStatementPosition	line 81: paramProp | tsc number | ours number | undefined	I-614
+typescript	classes/constructorDeclarations/superCalls/derivedClassSuperStatementPosition	line 90: paramProp | tsc number | ours number | undefined	I-614
 typescript	classes/members/accessibility/privateStaticMemberAccessibility	line 3: ours: this compiler cannot lower the static field `foo` of the class `Base` of no initializer to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	classes/members/inheritanceAndOverriding/derivedClassOverridesPrivates	line 11: ours: this compiler cannot lower the static field `y` of the class `Base2` of no initializer to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	classes/members/instanceAndStaticMembers/typeOfThisInStaticMembers	line 19: ours: this compiler cannot lower the static field `test` of the class `C2` of no initializer to the runtime's typed AST yet (tsc accepts)	not-lowered
@@ -2594,13 +2590,13 @@ typescript	controlFlow/controlFlowGenericTypes	line 150: obj && obj[key] | tsc N
 typescript	controlFlow/controlFlowGenericTypes	line 150: obj | tsc NonNullable<T> | ours T	type-rendering
 typescript	controlFlow/controlFlowGenericTypes	line 150: obj[key] | tsc NonNullable<T>[K] | ours NonNullable<T>[K]	type-rendering
 typescript	controlFlow/controlFlowGenericTypes	line 150: x2 | tsc NonNullable<T>[K] | ours NonNullable<T>[K]	type-rendering
-typescript	controlFlow/controlFlowGenericTypes	line 159: x1 | tsc Record<keyof T, string>[K] | ours { [P_1 in keyof T]: string }[K]	I-683
-typescript	controlFlow/controlFlowGenericTypes	line 160: obj && obj[key] | tsc Record<keyof T, string>[K] | ours { [P_1 in keyof T]: string }[K]	I-683
-typescript	controlFlow/controlFlowGenericTypes	line 160: obj | tsc Record<keyof T, string> | ours T	I-683
-typescript	controlFlow/controlFlowGenericTypes	line 160: obj[key] | tsc Record<keyof T, string>[K] | ours { [P_1 in keyof T]: string }[K]	I-683
-typescript	controlFlow/controlFlowGenericTypes	line 160: x2 | tsc Record<keyof T, string>[K] | ours { [P_1 in keyof T]: string }[K]	I-683
+typescript	controlFlow/controlFlowGenericTypes	line 159: x1 | tsc Record<keyof T, string>[K] | ours { [P_1 in keyof T]: string }[K]	type-rendering
+typescript	controlFlow/controlFlowGenericTypes	line 160: obj && obj[key] | tsc Record<keyof T, string>[K] | ours { [P_1 in keyof T]: string }[K]	type-rendering
+typescript	controlFlow/controlFlowGenericTypes	line 160: obj | tsc Record<keyof T, string> | ours T	baseline-version
+typescript	controlFlow/controlFlowGenericTypes	line 160: obj[key] | tsc Record<keyof T, string>[K] | ours { [P_1 in keyof T]: string }[K]	type-rendering
+typescript	controlFlow/controlFlowGenericTypes	line 160: x2 | tsc Record<keyof T, string>[K] | ours { [P_1 in keyof T]: string }[K]	type-rendering
 typescript	controlFlow/controlFlowGenericTypes	line 212: control | tsc T | ours T | undefined	runner-narrowed
-typescript	controlFlow/controlFlowGenericTypes	line 23: x | tsc NonNullable<Extract<T, string | undefined>> | ours Extract<T, string | undefined> | null	I-683
+typescript	controlFlow/controlFlowGenericTypes	line 23: x | tsc NonNullable<Extract<T, string | undefined>> | ours Extract<T, string | undefined> | null	type-rendering
 typescript	controlFlow/controlFlowGenericTypes	line 24: x | tsc string | ours Extract<T, string | undefined> | null	runner-narrowed
 typescript	controlFlow/controlFlowGenericTypes	line 25: x | tsc string | ours Extract<T, string | undefined> | null	runner-narrowed
 typescript	controlFlow/controlFlowGenericTypes	line 45: x | tsc Box<T> | undefined | ours T	runner-narrowed
@@ -2664,13 +2660,13 @@ typescript	controlFlow/controlFlowOptionalChain	line 434: ours: this compiler ca
 typescript	controlFlow/controlFlowOptionalChain	line 440: ours: this compiler cannot lower the operator `!=` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	controlFlow/controlFlowOptionalChain	line 461: ours: this compiler cannot lower the operator `==` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	controlFlow/controlFlowOptionalChain	line 467: ours: this compiler cannot lower the operator `!=` to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	controlFlow/controlFlowOptionalChain	line 109: o5.x | tsc { y: { z?: { w: boolean; }; }; } | undefined | ours { z?: { w: boolean } } | undefined	I-683
+typescript	controlFlow/controlFlowOptionalChain	line 109: o5.x | tsc { y: { z?: { w: boolean; }; }; } | undefined | ours { z?: { w: boolean } } | undefined	runner-held-chain
 typescript	controlFlow/controlFlowOptionalChain	line 110: o5.x | tsc { y: { z?: { w: boolean; }; }; } | undefined | ours { w: boolean } | undefined	runner-held-chain
 typescript	controlFlow/controlFlowOptionalChain	line 110: o5.x?.y | tsc { z?: { w: boolean; }; } | undefined | ours { z?: { w: boolean } }	runner-held-chain
 typescript	controlFlow/controlFlowOptionalChain	line 111: o5.x | tsc { y: { z?: { w: boolean; }; }; } | undefined | ours { w: boolean } | undefined	runner-held-chain
 typescript	controlFlow/controlFlowOptionalChain	line 111: o5.x?.y | tsc { z?: { w: boolean; }; } | undefined | ours { z?: { w: boolean } }	runner-held-chain
 typescript	controlFlow/controlFlowOptionalChain	line 111: o5.x?.y.z | tsc { w: boolean; } | undefined | ours boolean | undefined	runner-held-chain
-typescript	controlFlow/controlFlowOptionalChain	line 116: o5.x | tsc { y: { z?: { w: boolean; }; }; } | undefined | ours { z?: { w: boolean } } | undefined	I-683
+typescript	controlFlow/controlFlowOptionalChain	line 116: o5.x | tsc { y: { z?: { w: boolean; }; }; } | undefined | ours { z?: { w: boolean } } | undefined	runner-held-chain
 typescript	controlFlow/controlFlowOptionalChain	line 117: o5.x | tsc { y: { z?: { w: boolean; }; }; } | undefined | ours { w: boolean } | undefined	runner-held-chain
 typescript	controlFlow/controlFlowOptionalChain	line 117: o5.x?.y | tsc { z?: { w: boolean; }; } | undefined | ours { z?: { w: boolean } }	runner-held-chain
 typescript	controlFlow/controlFlowOptionalChain	line 118: o5.x | tsc { y: { z?: { w: boolean; }; }; } | undefined | ours { w: boolean } | undefined	runner-held-chain
@@ -2732,19 +2728,19 @@ typescript	controlFlow/controlFlowOptionalChain	line 500: o | tsc Thing | ours T
 typescript	controlFlow/controlFlowOptionalChain	line 503: o | tsc Thing | ours Thing | undefined	runner-narrowed
 typescript	controlFlow/controlFlowOptionalChain	line 517: o | tsc Thing | ours Thing | undefined	runner-narrowed
 typescript	controlFlow/controlFlowOptionalChain	line 520: o | tsc Thing | ours Thing | undefined	runner-narrowed
-typescript	controlFlow/controlFlowOptionalChain	line 537: shape | tsc Shape | undefined | ours { height: number; type: "rectangle"; width: number } | { radius: number; type: "circle" } | undefined	I-683
-typescript	controlFlow/controlFlowOptionalChain	line 538: shape | tsc Shape | undefined | ours { height: number; type: "rectangle"; width: number } | { radius: number; type: "circle" } | undefined	I-683
+typescript	controlFlow/controlFlowOptionalChain	line 537: shape | tsc Shape | undefined | ours { height: number; type: "rectangle"; width: number } | { radius: number; type: "circle" } | undefined	type-rendering
+typescript	controlFlow/controlFlowOptionalChain	line 538: shape | tsc Shape | undefined | ours { height: number; type: "rectangle"; width: number } | { radius: number; type: "circle" } | undefined	type-rendering
 typescript	controlFlow/controlFlowOptionalChain	line 540: shape | tsc { type: "circle"; radius: number; } | ours { height: number; type: "rectangle"; width: number } | { radius: number; type: "circle" } | undefined	runner-narrowed
 typescript	controlFlow/controlFlowOptionalChain	line 542: shape | tsc { type: "rectangle"; width: number; height: number; } | ours { height: number; type: "rectangle"; width: number } | { radius: number; type: "circle" } | undefined	runner-narrowed
-typescript	controlFlow/controlFlowOptionalChain	line 558: f.geometry | tsc { type: string; coordinates: number[]; } | undefined | ours string | undefined	I-683
+typescript	controlFlow/controlFlowOptionalChain	line 558: f.geometry | tsc { type: string; coordinates: number[]; } | undefined | ours string | undefined	runner-held-chain
 typescript	controlFlow/controlFlowOptionalChain	line 69: o3 | tsc { x: 1; y: string; } | ours { x: 1; y: string } | { x: 2; y: number } | undefined	runner-narrowed
 typescript	controlFlow/controlFlowOptionalChain	line 70: o3 | tsc { x: 1; y: string; } | ours { x: 1; y: string } | { x: 2; y: number } | undefined	runner-narrowed
 typescript	controlFlow/controlFlowOptionalChain	line 71: o3 | tsc { x: 1; y: string; } | ours { x: 1; y: string } | { x: 2; y: number } | undefined	runner-narrowed
 typescript	controlFlow/controlFlowOptionalChain	line 74: o3 | tsc { x: 2; y: number; } | undefined | ours { x: 1; y: string } | { x: 2; y: number } | undefined	runner-narrowed
 typescript	controlFlow/controlFlowOptionalChain	line 75: o3 | tsc { x: 2; y: number; } | undefined | ours { x: 1; y: string } | { x: 2; y: number } | undefined	runner-narrowed
-typescript	controlFlow/controlFlowOptionalChain	line 83: o4.x | tsc { y: boolean; } | undefined | ours boolean | undefined	I-683
-typescript	controlFlow/controlFlowOptionalChain	line 90: o4.x | tsc { y: boolean; } | undefined | ours boolean | undefined	I-683
-typescript	controlFlow/controlFlowOptionalChain	line 94: o4.x | tsc { y: boolean; } | undefined | ours boolean | undefined	I-683
+typescript	controlFlow/controlFlowOptionalChain	line 83: o4.x | tsc { y: boolean; } | undefined | ours boolean | undefined	runner-held-chain
+typescript	controlFlow/controlFlowOptionalChain	line 90: o4.x | tsc { y: boolean; } | undefined | ours boolean | undefined	runner-held-chain
+typescript	controlFlow/controlFlowOptionalChain	line 94: o4.x | tsc { y: boolean; } | undefined | ours boolean | undefined	runner-held-chain
 typescript	controlFlow/controlFlowOptionalChain	line 98: o5.x | tsc { y: { z?: { w: boolean; }; }; } | undefined | ours { w: boolean } | undefined	runner-held-chain
 typescript	controlFlow/controlFlowOptionalChain	line 98: o5.x?.y | tsc { z?: { w: boolean; }; } | undefined | ours { z?: { w: boolean } }	runner-held-chain
 typescript	controlFlow/controlFlowOptionalChain	line 98: o5.x?.y.z | tsc { w: boolean; } | undefined | ours boolean | undefined	runner-held-chain
@@ -2854,8 +2850,8 @@ typescript	controlFlow/exhaustiveSwitchStatements1	line 12: ours: Unreachable co
 typescript	controlFlow/exhaustiveSwitchStatements1	line 236: ours: non-exhaustive `switch`: missing case(s) "a", "b" (tsc accepts)	exhaustive-switch
 typescript	controlFlow/exhaustiveSwitchStatements1	line 12: x | tsc never | ours 1 | 2	runner-narrowed
 typescript	controlFlow/exhaustiveSwitchStatements1	line 220: foo | tsc number | ours number | undefined	runner-narrowed
-typescript	controlFlow/exhaustiveSwitchStatements1	line 240: k | tsc keyof O | ours K	I-683
-typescript	controlFlow/exhaustiveSwitchStatements1	line 241: k | tsc keyof O | ours K	I-683
+typescript	controlFlow/exhaustiveSwitchStatements1	line 240: k | tsc keyof O | ours K	type-rendering
+typescript	controlFlow/exhaustiveSwitchStatements1	line 241: k | tsc keyof O | ours K	type-rendering
 typescript	controlFlow/typeGuardsAsAssertions	line 100: x | tsc never | ours number | string	runner-narrowed
 typescript	controlFlow/typeGuardsAsAssertions	line 112: x | tsc string | ours string | null | undefined	runner-narrowed
 typescript	controlFlow/typeGuardsAsAssertions	line 120: x | tsc string | undefined | ours string | null | undefined	runner-narrowed
@@ -2904,35 +2900,35 @@ typescript	directives/ts-ignore	line 22: ours: this compiler cannot lower a seco
 typescript	es2016/es2016IntlAPIs	line 12: ours: Cannot find name 'Intl'. (tsc accepts)	global-scope
 typescript	es2016/es2016IntlAPIs	line 5: ours: Cannot find name 'Intl'. (tsc accepts)	global-scope
 typescript	es2016/es2016IntlAPIs	line 8: ours: Cannot find name 'Intl'. (tsc accepts)	global-scope
-typescript	es2017/useObjectValuesAndEntries1	line 10: Object.entries(o) | tsc [string, number][] | ours [string, unknown][]	I-683
-typescript	es2017/useObjectValuesAndEntries1	line 11: Object.values(o) | tsc number[] | ours unknown[]	I-683
+typescript	es2017/useObjectValuesAndEntries1	line 10: Object.entries(o) | tsc [string, number][] | ours [string, unknown][]	global-scope
+typescript	es2017/useObjectValuesAndEntries1	line 11: Object.values(o) | tsc number[] | ours unknown[]	global-scope
 typescript	es2017/useObjectValuesAndEntries1	line 13: Object.entries(1) | tsc [string, any][] | ours [string, unknown][]	any-unknown
 typescript	es2017/useObjectValuesAndEntries1	line 13: entries1 | tsc [string, any][] | ours [string, unknown][]	any-unknown
 typescript	es2017/useObjectValuesAndEntries1	line 14: Object.values(1) | tsc any[] | ours unknown[]	any-unknown
 typescript	es2017/useObjectValuesAndEntries1	line 14: values1 | tsc any[] | ours unknown[]	any-unknown
-typescript	es2017/useObjectValuesAndEntries1	line 16: Object.entries({ a: true, b: 2 }) | tsc [string, number | boolean][] | ours [string, unknown][]	I-683
-typescript	es2017/useObjectValuesAndEntries1	line 16: entries2 | tsc [string, number | boolean][] | ours [string, unknown][]	I-683
-typescript	es2017/useObjectValuesAndEntries1	line 16: { a: true, b: 2 } | tsc { a: true; b: number; } | ours { a: boolean; b: number }	I-683
-typescript	es2017/useObjectValuesAndEntries1	line 17: Object.values({ a: true, b: 2 }) | tsc (number | boolean)[] | ours unknown[]	I-683
-typescript	es2017/useObjectValuesAndEntries1	line 17: values2 | tsc (number | boolean)[] | ours unknown[]	I-683
-typescript	es2017/useObjectValuesAndEntries1	line 17: { a: true, b: 2 } | tsc { a: true; b: number; } | ours { a: boolean; b: number }	I-683
-typescript	es2017/useObjectValuesAndEntries1	line 23: Object.entries(a) | tsc [string, string][] | ours [string, unknown][]	I-683
-typescript	es2017/useObjectValuesAndEntries1	line 23: entries4 | tsc [string, string][] | ours [string, unknown][]	I-683
-typescript	es2017/useObjectValuesAndEntries1	line 24: Object.values(a) | tsc string[] | ours unknown[]	I-683
-typescript	es2017/useObjectValuesAndEntries1	line 24: values4 | tsc string[] | ours unknown[]	I-683
+typescript	es2017/useObjectValuesAndEntries1	line 16: Object.entries({ a: true, b: 2 }) | tsc [string, number | boolean][] | ours [string, unknown][]	global-scope
+typescript	es2017/useObjectValuesAndEntries1	line 16: entries2 | tsc [string, number | boolean][] | ours [string, unknown][]	global-scope
+typescript	es2017/useObjectValuesAndEntries1	line 16: { a: true, b: 2 } | tsc { a: true; b: number; } | ours { a: boolean; b: number }	global-scope
+typescript	es2017/useObjectValuesAndEntries1	line 17: Object.values({ a: true, b: 2 }) | tsc (number | boolean)[] | ours unknown[]	global-scope
+typescript	es2017/useObjectValuesAndEntries1	line 17: values2 | tsc (number | boolean)[] | ours unknown[]	global-scope
+typescript	es2017/useObjectValuesAndEntries1	line 17: { a: true, b: 2 } | tsc { a: true; b: number; } | ours { a: boolean; b: number }	global-scope
+typescript	es2017/useObjectValuesAndEntries1	line 23: Object.entries(a) | tsc [string, string][] | ours [string, unknown][]	global-scope
+typescript	es2017/useObjectValuesAndEntries1	line 23: entries4 | tsc [string, string][] | ours [string, unknown][]	global-scope
+typescript	es2017/useObjectValuesAndEntries1	line 24: Object.values(a) | tsc string[] | ours unknown[]	global-scope
+typescript	es2017/useObjectValuesAndEntries1	line 24: values4 | tsc string[] | ours unknown[]	global-scope
 typescript	es2017/useObjectValuesAndEntries1	line 32: Object.entries(i) | tsc [string, any][] | ours [string, unknown][]	any-unknown
 typescript	es2017/useObjectValuesAndEntries1	line 32: entries6 | tsc [string, any][] | ours [string, unknown][]	any-unknown
 typescript	es2017/useObjectValuesAndEntries1	line 33: Object.values(i) | tsc any[] | ours unknown[]	any-unknown
 typescript	es2017/useObjectValuesAndEntries1	line 33: values6 | tsc any[] | ours unknown[]	any-unknown
-typescript	es2017/useObjectValuesAndEntries1	line 6: Object.values(o) | tsc number[] | ours unknown[]	I-683
-typescript	es2017/useObjectValuesAndEntries1	line 6: x | tsc number | ours unknown	I-683
-typescript	es2017/useObjectValuesAndEntries1	line 7: x | tsc number | ours unknown	I-683
-typescript	es2017/useObjectValuesAndEntries1	line 7: y | tsc number | ours unknown	I-683
-typescript	es2017/useObjectValuesAndEntries2	line 10: Object.entries(o) | tsc [string, number][] | ours [string, unknown][]	I-683
-typescript	es2017/useObjectValuesAndEntries2	line 6: Object.values(o) | tsc number[] | ours unknown[]	I-683
-typescript	es2017/useObjectValuesAndEntries2	line 6: x | tsc number | ours unknown	I-683
-typescript	es2017/useObjectValuesAndEntries2	line 7: x | tsc number | ours unknown	I-683
-typescript	es2017/useObjectValuesAndEntries2	line 7: y | tsc number | ours unknown	I-683
+typescript	es2017/useObjectValuesAndEntries1	line 6: Object.values(o) | tsc number[] | ours unknown[]	global-scope
+typescript	es2017/useObjectValuesAndEntries1	line 6: x | tsc number | ours unknown	global-scope
+typescript	es2017/useObjectValuesAndEntries1	line 7: x | tsc number | ours unknown	global-scope
+typescript	es2017/useObjectValuesAndEntries1	line 7: y | tsc number | ours unknown	global-scope
+typescript	es2017/useObjectValuesAndEntries2	line 10: Object.entries(o) | tsc [string, number][] | ours [string, unknown][]	global-scope
+typescript	es2017/useObjectValuesAndEntries2	line 6: Object.values(o) | tsc number[] | ours unknown[]	global-scope
+typescript	es2017/useObjectValuesAndEntries2	line 6: x | tsc number | ours unknown	global-scope
+typescript	es2017/useObjectValuesAndEntries2	line 7: x | tsc number | ours unknown	global-scope
+typescript	es2017/useObjectValuesAndEntries2	line 7: y | tsc number | ours unknown	global-scope
 typescript	es2017/useSharedArrayBuffer1	line 4: ours: Cannot find name 'SharedArrayBuffer'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2017' or later. (tsc accepts)	global-scope
 typescript	es2017/useSharedArrayBuffer1	line 5: bar | tsc SharedArrayBuffer | ours <error>	error-line
 typescript	es2017/useSharedArrayBuffer1	line 5: foge.slice(1, 10) | tsc SharedArrayBuffer | ours <error>	error-line
@@ -2946,9 +2942,9 @@ typescript	es2017/useSharedArrayBuffer4	line 5: foge.slice(1, 10) | tsc SharedAr
 typescript	es2017/useSharedArrayBuffer4	line 7: foge.byteLength | tsc number | ours <error>	error-line
 typescript	es2017/useSharedArrayBuffer4	line 7: len | tsc number | ours <error>	error-line
 typescript	es2018/usePromiseFinally	line 4: ours: Cannot find name 'Promise'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2015' or later. (tsc accepts)	global-scope
-typescript	es2018/useRegexpGroups	line 12: month1 | tsc string | ours string | undefined	I-683
-typescript	es2018/useRegexpGroups	line 15: day1 | tsc string | ours string | undefined	I-683
-typescript	es2018/useRegexpGroups	line 9: year1 | tsc string | ours string | undefined	I-683
+typescript	es2018/useRegexpGroups	line 12: month1 | tsc string | ours string | undefined	global-scope
+typescript	es2018/useRegexpGroups	line 15: day1 | tsc string | ours string | undefined	global-scope
+typescript	es2018/useRegexpGroups	line 9: year1 | tsc string | ours string | undefined	global-scope
 typescript	es2019/globalThisBlockscopedProperties	line 12: ours: Element implicitly has an 'any' type because type 'typeof globalThis' has no index signature. (tsc accepts)	global-scope
 typescript	es2019/globalThisBlockscopedProperties	line 13: ours: Property 'Infinity' does not exist on type 'typeof globalThis'. (tsc accepts)	global-scope
 typescript	es2019/globalThisTypeIndexAccess	line 3: ours: `globalThis` is not available in Submilli (tsc accepts)	global-scope
@@ -2965,17 +2961,17 @@ typescript	es2020/es2020IntlAPIs	line 56: ours: Cannot find name 'Intl'. (tsc ac
 typescript	es2020/es2020IntlAPIs	line 57: ours: Cannot find name 'Intl'. (tsc accepts)	global-scope
 typescript	es2020/es2020IntlAPIs	line 58: ours: Cannot find name 'Intl'. (tsc accepts)	global-scope
 typescript	es2020/es2020IntlAPIs	line 59: ours: Cannot find name 'Intl'. (tsc accepts)	global-scope
-typescript	es2020/es2020IntlAPIs	line 20: { style: 'narrow' } | tsc { style: "narrow"; } | ours { style: string }	I-683
+typescript	es2020/es2020IntlAPIs	line 20: { style: 'narrow' } | tsc { style: "narrow"; } | ours { style: string }	global-scope
 typescript	es2020/es2020IntlAPIs	line 22: rtf1.format(3, 'quarter') | tsc string | ours <error>	error-line
 typescript	es2020/es2020IntlAPIs	line 25: rtf1.format(-1, 'day') | tsc string | ours <error>	error-line
-typescript	es2020/es2020IntlAPIs	line 28: { numeric: 'auto' } | tsc { numeric: "auto"; } | ours { numeric: string }	I-683
+typescript	es2020/es2020IntlAPIs	line 28: { numeric: 'auto' } | tsc { numeric: "auto"; } | ours { numeric: string }	global-scope
 typescript	es2020/es2020IntlAPIs	line 30: rtf2.format(2, 'day') | tsc string | ours <error>	error-line
-typescript	es2020/es2020IntlAPIs	line 34: { type: 'region' } | tsc { type: "region"; } | ours { type: string }	I-683
-typescript	es2020/es2020IntlAPIs	line 35: { type: 'region' } | tsc { type: "region"; } | ours { type: string }	I-683
+typescript	es2020/es2020IntlAPIs	line 34: { type: 'region' } | tsc { type: "region"; } | ours { type: string }	global-scope
+typescript	es2020/es2020IntlAPIs	line 35: { type: 'region' } | tsc { type: "region"; } | ours { type: string }	global-scope
 typescript	es2020/es2020IntlAPIs	line 37: regionNamesInEnglish.of('US') | tsc string | undefined | ours <error>	error-line
 typescript	es2020/es2020IntlAPIs	line 40: regionNamesInTraditionalChinese.of('US') | tsc string | undefined | ours <error>	error-line
-typescript	es2020/es2020IntlAPIs	line 53: {type: 'language'} | tsc { type: "language"; } | ours { type: string }	I-683
-typescript	es2020/es2020IntlAPIs	line 56: {type: 'language'} | tsc { type: "language"; } | ours { type: string }	I-683
+typescript	es2020/es2020IntlAPIs	line 53: {type: 'language'} | tsc { type: "language"; } | ours { type: string }	global-scope
+typescript	es2020/es2020IntlAPIs	line 56: {type: 'language'} | tsc { type: "language"; } | ours { type: string }	global-scope
 typescript	es2020/localesObjectArgument	line 21: ours: Property 'toLocaleString' does not exist on type '1000'. (tsc accepts)	global-scope
 typescript	es2020/localesObjectArgument	line 22: ours: Property 'toLocaleString' does not exist on type '1000'. (tsc accepts)	global-scope
 typescript	es2020/localesObjectArgument	line 24: ours: Property 'toLocaleString' does not exist on type '123456789123456789n'. (tsc accepts)	global-scope
@@ -3038,8 +3034,8 @@ typescript	es6/destructuring/destructuringObjectBindingPatternAndAssignment9Sibl
 typescript	es6/destructuring/destructuringObjectBindingPatternAndAssignment9SiblingInitializer	line 26: ours: this compiler cannot lower the type `any` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	es6/destructuring/destructuringObjectBindingPatternAndAssignment9SiblingInitializer	line 6: ours: this compiler cannot lower the type `any` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	es6/destructuring/destructuringObjectBindingPatternAndAssignment9SiblingInitializer	line 7: ours: this compiler cannot lower the type `any` to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	es6/destructuring/destructuringSameNames	line 29: blah1 | tsc number | ours [number, number]	I-683
-typescript	es6/destructuring/destructuringSameNames	line 30: blah2 | tsc number | ours [number, number]	I-683
+typescript	es6/destructuring/destructuringSameNames	line 29: blah1 | tsc number | ours [number, number]	runner-same-span
+typescript	es6/destructuring/destructuringSameNames	line 30: blah2 | tsc number | ours [number, number]	runner-same-span
 typescript	es6/destructuring/destructuringVariableDeclaration1ES5	line 30: ours: this compiler cannot lower the type `[number, string, ...boolean[]]` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	es6/for-ofStatements/for-of39	line 3: map | tsc Map<string, boolean> | ours Map<string, number>	baseline-version
 typescript	es6/for-ofStatements/for-of39	line 4: map | tsc Map<string, boolean> | ours Map<string, number>	baseline-version
@@ -3051,7 +3047,7 @@ typescript	es6/shorthandPropertyAssignment/objectLiteralShorthandProperties	line
 typescript	es6/shorthandPropertyAssignment/objectLiteralShorthandProperties	line 3: c | tsc any | ours unknown	runner-narrowed
 typescript	es6/shorthandPropertyAssignment/objectLiteralShorthandProperties	line 6: a | tsc undefined | ours unknown	runner-narrowed
 typescript	es6/templates/templateStringInEqualityChecks	line 4: ours: this compiler cannot lower the operator `==` to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	es6/templates/templateStringInSwitchAndCase	line 5: `abc${0}abc` | tsc "abc0abc" | ours boolean	I-683
+typescript	es6/templates/templateStringInSwitchAndCase	line 5: `abc${0}abc` | tsc "abc0abc" | ours boolean	runner-same-span
 typescript	es7/exponentiationOperator/emitCompoundExponentiationAssignmentWithIndexingOnLHS2	line 10: foo() | tsc { 0: number; } | ours { "0": number }	type-rendering
 typescript	es7/exponentiationOperator/emitCompoundExponentiationAssignmentWithIndexingOnLHS2	line 11: foo() | tsc { 0: number; } | ours { "0": number }	type-rendering
 typescript	es7/exponentiationOperator/emitCompoundExponentiationAssignmentWithIndexingOnLHS2	line 12: foo() | tsc { 0: number; } | ours { "0": number }	type-rendering
@@ -3201,13 +3197,13 @@ typescript	es7/exponentiationOperator/exponentiationOperatorSyntaxError1	line 8:
 typescript	es7/exponentiationOperator/exponentiationOperatorSyntaxError1	line 8: tsc TS17006: An unary expression with the '-' operator is not allowed in the left-hand side of an exponentiation expression. Consider enclosing the expression in parentheses. (we reject the line for another reason)	runner-support
 typescript	es7/exponentiationOperator/exponentiationOperatorSyntaxError1	line 9: ours: An unary expression with the '-' operator is not allowed in the left-hand side of an exponentiation expression. Consider enclosing the expression in parentheses. (tsc rejects the line for another reason)	runner-support
 typescript	es7/exponentiationOperator/exponentiationOperatorSyntaxError1	line 9: tsc TS17006: An unary expression with the '-' operator is not allowed in the left-hand side of an exponentiation expression. Consider enclosing the expression in parentheses. (we reject the line for another reason)	runner-support
-typescript	expressions/asOperator/asOperator3	line 4: 123 + 456 as number | tsc number | ours string	I-683
-typescript	expressions/asOperator/asOperator3	line 5: 123 + 456 as number | tsc number | ours string	I-683
-typescript	expressions/asOperator/asOperator3	line 6: 123 + 456 as number | tsc number | ours string	I-683
-typescript	expressions/binaryOperators/additionOperator/additionOperatorWithConstrainedTypeParameter	line 10: v[k] | tsc T[K] | ours T[K] & number	I-683
-typescript	expressions/binaryOperators/additionOperator/additionOperatorWithConstrainedTypeParameter	line 4: v[k] | tsc T[K] | ours T[K] & number	I-683
-typescript	expressions/binaryOperators/additionOperator/additionOperatorWithConstrainedTypeParameter	line 5: v[k] | tsc T[K] | ours T[K] & number	I-683
-typescript	expressions/binaryOperators/additionOperator/additionOperatorWithConstrainedTypeParameter	line 9: v[k] | tsc T[K] | ours T[K] & number	I-683
+typescript	expressions/asOperator/asOperator3	line 4: 123 + 456 as number | tsc number | ours string	runner-same-span
+typescript	expressions/asOperator/asOperator3	line 5: 123 + 456 as number | tsc number | ours string	runner-same-span
+typescript	expressions/asOperator/asOperator3	line 6: 123 + 456 as number | tsc number | ours string	runner-same-span
+typescript	expressions/binaryOperators/additionOperator/additionOperatorWithConstrainedTypeParameter	line 10: v[k] | tsc T[K] | ours T[K] & number	runner-same-span
+typescript	expressions/binaryOperators/additionOperator/additionOperatorWithConstrainedTypeParameter	line 4: v[k] | tsc T[K] | ours T[K] & number	runner-same-span
+typescript	expressions/binaryOperators/additionOperator/additionOperatorWithConstrainedTypeParameter	line 5: v[k] | tsc T[K] | ours T[K] & number	runner-same-span
+typescript	expressions/binaryOperators/additionOperator/additionOperatorWithConstrainedTypeParameter	line 9: v[k] | tsc T[K] | ours T[K] & number	runner-same-span
 typescript	expressions/binaryOperators/comparisonOperator/comparisonOperatorWithIdenticalPrimitiveType	line 47: ours: this compiler cannot lower the operator `==` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	expressions/binaryOperators/comparisonOperator/comparisonOperatorWithIdenticalPrimitiveType	line 48: ours: this compiler cannot lower the operator `==` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	expressions/binaryOperators/comparisonOperator/comparisonOperatorWithIdenticalPrimitiveType	line 49: ours: this compiler cannot lower the operator `==` to the runtime's typed AST yet (tsc accepts)	not-lowered
@@ -3418,14 +3414,14 @@ typescript	expressions/literals/literals	line 26: ours: Octal literals are not a
 typescript	expressions/literals/literals	line 26: tsc TS1121: Octal literals are not allowed. Use the syntax '-0o3'. (we reject the line for another reason)	runner-support
 typescript	expressions/nullishCoalescingOperator/nullishCoalescingOperator8	line 4: ours: this compiler cannot lower a cast to `{ p: string | undefined; m(): string | undefined; }` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	expressions/nullishCoalescingOperator/nullishCoalescingOperator8	line 5: ours: this compiler cannot lower a cast to `{ p: string | undefined; m(): string | undefined; }` to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	expressions/objectLiterals/objectLiteralNormalization	line 26: z | tsc number | ours "z"	I-683
+typescript	expressions/objectLiterals/objectLiteralNormalization	line 26: z | tsc number | ours "z"	runner-same-span
 typescript	expressions/optionalChaining/callChain/callChain.2	line 10: ours: this compiler cannot lower a cast to `{ b: (() => { c: string; }) | undefined; }` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	expressions/optionalChaining/callChain/callChain.2	line 4: ours: this compiler cannot lower a cast to `(() => number) | undefined` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	expressions/optionalChaining/callChain/callChain.2	line 7: ours: this compiler cannot lower a cast to `{ b: () => number; } | undefined` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	expressions/optionalChaining/callChain/thisMethodCall	line 6: this.method?.() | tsc void | undefined | ours void	runner-held-chain
 typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain	line 19: ours: this compiler cannot lower a cast to `{ b?(): { c: { d?: { e: string; } | undefined; }; }; }` to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain	line 12: o3["b"] | tsc { c: string; } | undefined | ours string | undefined	I-683
-typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain	line 13: o3.b | tsc { c: string; } | undefined | ours string | undefined	I-683
+typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain	line 12: o3["b"] | tsc { c: string; } | undefined | ours string | undefined	runner-held-chain
+typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain	line 13: o3.b | tsc { c: string; } | undefined | ours string | undefined	runner-held-chain
 typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain	line 16: o4.b | tsc { c: { d?: { e: string; }; }; } | undefined | ours { e: string } | undefined	runner-held-chain
 typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain	line 16: o4.b?.["c"] | tsc { d?: { e: string; }; } | undefined | ours { d?: { e: string } }	runner-held-chain
 typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain	line 16: o4.b?.["c"].d | tsc { e: string; } | undefined | ours string | undefined	runner-held-chain
@@ -3442,21 +3438,21 @@ typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain	li
 typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain	line 33: o2?.["b"]! | tsc { c: string; } | undefined | ours { c: string }	runner-held-chain
 typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain	line 8: o2?.["b"] | tsc { c: string; } | undefined | ours { c: string }	runner-held-chain
 typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain	line 9: o2?.b | tsc { c: string; } | undefined | ours { c: string }	runner-held-chain
-typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain.2	line 12: o3["b"] | tsc { c: string; } | undefined | ours string | undefined	I-683
-typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain.2	line 13: o3.b | tsc { c: string; } | undefined | ours string | undefined	I-683
+typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain.2	line 12: o3["b"] | tsc { c: string; } | undefined | ours string | undefined	runner-held-chain
+typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain.2	line 13: o3.b | tsc { c: string; } | undefined | ours string | undefined	runner-held-chain
 typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain.2	line 8: o2?.["b"] | tsc { c: string; } | undefined | ours { c: string }	runner-held-chain
 typescript	expressions/optionalChaining/elementAccessChain/elementAccessChain.2	line 9: o2?.b | tsc { c: string; } | undefined | ours { c: string }	runner-held-chain
-typescript	expressions/optionalChaining/optionalChainingInParameterInitializer	line 6: a() | tsc { d: string; } | undefined | ours string | undefined	I-683
-typescript	expressions/optionalChaining/optionalChainingInParameterInitializer.2	line 11: a() | tsc { d: string; } | undefined | ours string | undefined	I-683
+typescript	expressions/optionalChaining/optionalChainingInParameterInitializer	line 6: a() | tsc { d: string; } | undefined | ours string | undefined	runner-held-chain
+typescript	expressions/optionalChaining/optionalChainingInParameterInitializer.2	line 11: a() | tsc { d: string; } | undefined | ours string | undefined	runner-held-chain
 typescript	expressions/optionalChaining/optionalChainingInParameterInitializer.2	line 11: x | tsc any | ours unknown	any-unknown
 typescript	expressions/optionalChaining/optionalChainingInParameterInitializer.2	line 8: a | tsc any | ours unknown	any-unknown
-typescript	expressions/optionalChaining/optionalChainingInParameterInitializer.2	line 8: a() | tsc { d: string; } | undefined | ours string | undefined	I-683
+typescript	expressions/optionalChaining/optionalChainingInParameterInitializer.2	line 8: a() | tsc { d: string; } | undefined | ours string | undefined	runner-held-chain
 typescript	expressions/optionalChaining/optionalChainingInference	line 5: ours: this compiler cannot lower a cast to `(() => number) | undefined` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	expressions/optionalChaining/optionalChainingInference	line 7: ours: this compiler cannot lower a cast to `{ prop: () => number; } | undefined` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	expressions/optionalChaining/optionalChainingInference	line 24: osu?.prop | tsc string | undefined | ours string	runner-held-chain
 typescript	expressions/optionalChaining/optionalChainingInference	line 27: osu?.prop | tsc string | undefined | ours string	runner-held-chain
 typescript	expressions/optionalChaining/propertyAccessChain/propertyAccessChain	line 16: ours: this compiler cannot lower a cast to `{ b?(): { c: { d?: { e: string; } | undefined; }; }; }` to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	expressions/optionalChaining/propertyAccessChain/propertyAccessChain	line 11: o3.b | tsc { c: string; } | undefined | ours string | undefined	I-683
+typescript	expressions/optionalChaining/propertyAccessChain/propertyAccessChain	line 11: o3.b | tsc { c: string; } | undefined | ours string | undefined	runner-held-chain
 typescript	expressions/optionalChaining/propertyAccessChain/propertyAccessChain	line 14: o4.b | tsc { c: { d?: { e: string; }; }; } | undefined | ours { e: string } | undefined	runner-held-chain
 typescript	expressions/optionalChaining/propertyAccessChain/propertyAccessChain	line 14: o4.b?.c | tsc { d?: { e: string; }; } | undefined | ours { d?: { e: string } }	runner-held-chain
 typescript	expressions/optionalChaining/propertyAccessChain/propertyAccessChain	line 14: o4.b?.c.d | tsc { e: string; } | undefined | ours string | undefined	runner-held-chain
@@ -3465,7 +3461,7 @@ typescript	expressions/optionalChaining/propertyAccessChain/propertyAccessChain	
 typescript	expressions/optionalChaining/propertyAccessChain/propertyAccessChain	line 28: o2?.b | tsc { c: string; } | undefined | ours { c: string }	runner-held-chain
 typescript	expressions/optionalChaining/propertyAccessChain/propertyAccessChain	line 28: o2?.b! | tsc { c: string; } | undefined | ours { c: string }	runner-held-chain
 typescript	expressions/optionalChaining/propertyAccessChain/propertyAccessChain	line 8: o2?.b | tsc { c: string; } | undefined | ours { c: string }	runner-held-chain
-typescript	expressions/optionalChaining/propertyAccessChain/propertyAccessChain.2	line 11: o3.b | tsc { c: string; } | undefined | ours string | undefined	I-683
+typescript	expressions/optionalChaining/propertyAccessChain/propertyAccessChain.2	line 11: o3.b | tsc { c: string; } | undefined | ours string | undefined	runner-held-chain
 typescript	expressions/optionalChaining/propertyAccessChain/propertyAccessChain.2	line 8: o2?.b | tsc { c: string; } | undefined | ours { c: string }	runner-held-chain
 typescript	expressions/propertyAccess/propertyAccessNumericLiterals	line 10: ours: Numeric separators are not allowed here. (tsc rejects the line for another reason)	runner-support
 typescript	expressions/propertyAccess/propertyAccessNumericLiterals	line 10: tsc TS6188: Numeric separators are not allowed here. (we reject the line for another reason)	runner-support
@@ -3478,7 +3474,7 @@ typescript	expressions/propertyAccess/propertyAccessNumericLiterals	line 8: tsc 
 typescript	expressions/propertyAccess/propertyAccessNumericLiterals	line 9: ours: Decimals with leading zeros are not allowed. (tsc rejects the line for another reason)	runner-support
 typescript	expressions/propertyAccess/propertyAccessNumericLiterals	line 9: tsc TS1489: Decimals with leading zeros are not allowed. (we reject the line for another reason)	runner-support
 typescript	expressions/superCalls/superCalls	line 16: ours: the value of `super(…)` is used: TypeScript types it `void`, but it is the instance (tsc accepts)	super-call-value
-typescript	expressions/thisKeyword/typeOfThisInConstructorParamList	line 5: f | tsc this | ours ErrClass	I-683
+typescript	expressions/thisKeyword/typeOfThisInConstructorParamList	line 5: f | tsc this | ours ErrClass	type-rendering
 typescript	expressions/typeGuards/TypeGuardWithArrayUnion	line 6: ours: Not all code paths return a value. (tsc accepts)	missing-return
 typescript	expressions/typeGuards/TypeGuardWithArrayUnion	line 7: ours: The right-hand side of an 'instanceof' expression must be either of type 'any', a class, function, or other type assignable to the 'Function' interface type, or an object type with a 'Symbol.hasInstance' method. (tsc accepts)	global-scope
 typescript	expressions/typeGuards/TypeGuardWithArrayUnion	line 8: ours: Property 'length' does not exist on type 'Message[] | Message'. (tsc accepts)	global-scope
@@ -3614,8 +3610,8 @@ typescript	expressions/typeGuards/typeGuardOfFormTypeOfString	line 84: numOrBool
 typescript	expressions/typeGuards/typeGuardOfFromPropNameInUnionType	line 11: x | tsc B | ours A | B	runner-narrowed
 typescript	expressions/typeGuards/typeGuardOfFromPropNameInUnionType	line 25: x | tsc { a: string; } | ours { a: string } | { b: number }	runner-narrowed
 typescript	expressions/typeGuards/typeGuardOfFromPropNameInUnionType	line 27: x | tsc { b: number; } | ours { a: string } | { b: number }	runner-narrowed
-typescript	expressions/typeGuards/typeGuardOfFromPropNameInUnionType	line 31: a | tsc string | undefined | ours undefined	I-683
-typescript	expressions/typeGuards/typeGuardOfFromPropNameInUnionType	line 32: b | tsc string | undefined | ours undefined	I-683
+typescript	expressions/typeGuards/typeGuardOfFromPropNameInUnionType	line 31: a | tsc string | undefined | ours undefined	runner-same-span
+typescript	expressions/typeGuards/typeGuardOfFromPropNameInUnionType	line 32: b | tsc string | undefined | ours undefined	runner-same-span
 typescript	expressions/typeGuards/typeGuardOfFromPropNameInUnionType	line 36: x | tsc AWithOptionalProp | ours AWithOptionalProp | BWithOptionalProp	runner-narrowed
 typescript	expressions/typeGuards/typeGuardOfFromPropNameInUnionType	line 39: x | tsc AWithOptionalProp | ours AWithOptionalProp | BWithOptionalProp	runner-narrowed
 typescript	expressions/typeGuards/typeGuardOfFromPropNameInUnionType	line 40: x | tsc BWithOptionalProp | ours AWithOptionalProp | BWithOptionalProp	runner-narrowed
@@ -3852,12 +3848,12 @@ typescript	expressions/unaryOperators/typeofOperator/typeofOperatorWithBooleanTy
 typescript	expressions/unaryOperators/typeofOperator/typeofOperatorWithNumberType	line 52: ours: this compiler cannot lower a cast to `() => number` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	expressions/unaryOperators/typeofOperator/typeofOperatorWithStringType	line 50: ours: this compiler cannot lower a cast to `() => string` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	expressions/unaryOperators/voidOperator/voidOperatorWithAnyOtherType	line 8: ours: this compiler cannot lower a cast to `() => {}` to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	expressions/unaryOperators/voidOperator/voidOperatorWithAnyOtherType	line 28: ANY1 | tsc any | ours unknown	I-683
-typescript	expressions/unaryOperators/voidOperator/voidOperatorWithAnyOtherType	line 58: ANY1 | tsc any | ours unknown	I-683
+typescript	expressions/unaryOperators/voidOperator/voidOperatorWithAnyOtherType	line 28: ANY1 | tsc any | ours unknown	case-options
+typescript	expressions/unaryOperators/voidOperator/voidOperatorWithAnyOtherType	line 58: ANY1 | tsc any | ours unknown	case-options
 typescript	expressions/unaryOperators/voidOperator/voidOperatorWithAnyOtherType	line 6: ANY1 | tsc any | ours unknown	any-unknown
 typescript	externalModules/importsImplicitlyReadonly	line 13: ours: this compiler cannot lower the namespace `a1` read as a value to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	externalModules/typeOnly/importClause_namespaceImport	line 17: d | tsc { types: typeof types; } | ours { types: { readonly Value: {} } }	I-683
-typescript	externalModules/typeOnly/importClause_namespaceImport	line 17: { types } | tsc { types: typeof types; } | ours { types: { readonly Value: {} } }	I-683
+typescript	externalModules/typeOnly/importClause_namespaceImport	line 17: d | tsc { types: typeof types; } | ours { types: { readonly Value: {} } }	type-rendering
+typescript	externalModules/typeOnly/importClause_namespaceImport	line 17: { types } | tsc { types: typeof types; } | ours { types: { readonly Value: {} } }	type-rendering
 typescript	externalModules/typeOnly/mergedWithLocalValue	line 9: ours: this compiler cannot lower the reference to `A` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	externalModules/typeValueMerge1	line 16: ours: this compiler cannot lower the reference to `A` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	externalModules/typeValueMerge1	line 18: ours: this compiler cannot lower the reference to `B` to the runtime's typed AST yet (tsc accepts)	not-lowered
@@ -3978,9 +3974,9 @@ typescript	parser/ecmascript5/ErrorRecovery/VariableLists/parserVariableStatemen
 typescript	parser/ecmascript5/Generics/parserAmbiguityWithBinaryOperator4	line 3: a | tsc any | ours unknown	any-unknown
 typescript	parser/ecmascript5/Generics/parserAmbiguityWithBinaryOperator4	line 3: b | tsc any | ours unknown	any-unknown
 typescript	parser/ecmascript5/Generics/parserAmbiguityWithBinaryOperator4	line 3: c | tsc any | ours unknown	any-unknown
-typescript	parser/ecmascript5/MemberAccessorDeclarations/parserMemberAccessorDeclaration16	line 4: a | tsc number | ours number | undefined	I-683
-typescript	parser/ecmascript5/ObjectTypes/parserObjectType6	line 2: v | tsc { a: B; } | ours { a: <error> }	I-683
-typescript	parser/ecmascript5/ObjectTypes/parserObjectType6	line 5: null as unknown as ({ a: B []; }) | tsc { a: B; } | ours <error>	I-683
+typescript	parser/ecmascript5/MemberAccessorDeclarations/parserMemberAccessorDeclaration16	line 4: a | tsc number | ours number | undefined	I-614
+typescript	parser/ecmascript5/ObjectTypes/parserObjectType6	line 2: v | tsc { a: B; } | ours { a: <error> }	error-line
+typescript	parser/ecmascript5/ObjectTypes/parserObjectType6	line 5: null as unknown as ({ a: B []; }) | tsc { a: B; } | ours <error>	error-line
 typescript	parser/ecmascript5/RegressionTests/parserNotHexLiteral1	line 3: ours: Property 'info' does not exist on type 'Console'. (tsc accepts)	global-scope
 typescript	parser/ecmascript5/RegressionTests/parserNotHexLiteral1	line 6: ours: Property 'info' does not exist on type 'Console'. (tsc accepts)	global-scope
 typescript	parser/ecmascript5/Statements/parserForStatement9	line 4: x | tsc false | ours boolean	runner-narrowed
@@ -4003,7 +3999,7 @@ typescript	parser/ecmascript5/parser15.4.4.14-9-2	line 19: a.indexOf(0) | tsc nu
 typescript	parser/ecmascript5/parser15.4.4.14-9-2	line 20: a.indexOf(-0) | tsc number | ours <error>	error-line
 typescript	parser/ecmascript5/parser15.4.4.14-9-2	line 21: a.indexOf(1) | tsc number | ours <error>	error-line
 typescript	parser/ecmascript5/parserS7.2_A1.5_T2	line 13: ours: Cannot find name 'eval'. (tsc accepts)	global-scope
-typescript	parser/ecmascript5/parserS7.2_A1.5_T2	line 21: (x) | tsc number | ours string	I-683
+typescript	parser/ecmascript5/parserS7.2_A1.5_T2	line 21: (x) | tsc number | ours string	runner-same-span
 typescript	pedantic/noUncheckedIndexedAccess	line 16: tsc TS2322: Type 'boolean | undefined' is not assignable to type 'boolean'.   Type 'undefined' is not assignable to type 'boolean'. (we accept)	case-options
 typescript	pedantic/noUncheckedIndexedAccess	line 17: tsc TS2322: Type 'boolean | undefined' is not assignable to type 'boolean'.   Type 'undefined' is not assignable to type 'boolean'. (we accept)	case-options
 typescript	pedantic/noUncheckedIndexedAccess	line 18: tsc TS2322: Type 'boolean | undefined' is not assignable to type 'boolean'.   Type 'undefined' is not assignable to type 'boolean'. (we accept)	case-options
@@ -4119,10 +4115,10 @@ typescript	statements/forStatements/forStatementsMultipleValidDecl	line 16: ours
 typescript	statements/forStatements/forStatementsMultipleValidDecl	line 24: ours: Unreachable code detected. (tsc accepts)	unreachable-code
 typescript	statements/forStatements/forStatementsMultipleValidDecl	line 31: ours: Unreachable code detected. (tsc accepts)	unreachable-code
 typescript	statements/forStatements/forStatementsMultipleValidDecl	line 7: ours: Unreachable code detected. (tsc accepts)	unreachable-code
-typescript	statements/forStatements/forStatementsMultipleValidDecl	line 16: p | tsc Point | ours Point | undefined	I-683
-typescript	statements/forStatements/forStatementsMultipleValidDecl	line 26: fn | tsc (s: string) => number | ours ((arg0: string) => number) | undefined	I-683
-typescript	statements/forStatements/forStatementsMultipleValidDecl	line 31: a | tsc string[] | ours string[] | undefined	I-683
-typescript	statements/forStatements/forStatementsMultipleValidDecl	line 6: x | tsc number | ours number | undefined	I-683
+typescript	statements/forStatements/forStatementsMultipleValidDecl	line 16: p | tsc Point | ours Point | undefined	uninitialized-slot
+typescript	statements/forStatements/forStatementsMultipleValidDecl	line 26: fn | tsc (s: string) => number | ours ((arg0: string) => number) | undefined	uninitialized-slot
+typescript	statements/forStatements/forStatementsMultipleValidDecl	line 31: a | tsc string[] | ours string[] | undefined	uninitialized-slot
+typescript	statements/forStatements/forStatementsMultipleValidDecl	line 6: x | tsc number | ours number | undefined	uninitialized-slot
 typescript	statements/ifDoWhileStatements/ifDoWhileStatements	line 100: ours: Unreachable code detected. (tsc accepts)	unreachable-code
 typescript	statements/ifDoWhileStatements/ifDoWhileStatements	line 106: ours: this compiler cannot lower the type `any` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	statements/ifDoWhileStatements/ifDoWhileStatements	line 107: ours: this compiler cannot lower the type `any` to the runtime's typed AST yet (tsc accepts)	not-lowered
@@ -4164,40 +4160,40 @@ typescript	types/keyof/keyofAndIndexedAccess	line 192: ours: this compiler canno
 typescript	types/keyof/keyofAndIndexedAccess	line 38: ours: this compiler cannot lower the type `string | number | symbol` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	types/keyof/keyofAndIndexedAccess	line 545: ours: Property 'freeze' does not exist on type 'ObjectConstructor'. (tsc accepts)	global-scope
 typescript	types/keyof/keyofAndIndexedAccess	line 138: x => x[key] | tsc (x: T) => T[K] | ours (arg0: T) => T[K]	type-rendering
-typescript	types/keyof/keyofAndIndexedAccess	line 307: x2 | tsc T[keyof S2] | ours T["a" | "b"]	I-683
-typescript	types/keyof/keyofAndIndexedAccess	line 308: x2 | tsc T[keyof S2] | ours T["a" | "b"]	I-683
-typescript	types/keyof/keyofAndIndexedAccess	line 310: x2 | tsc T[keyof S2] | ours T["a" | "b"]	I-683
-typescript	types/keyof/keyofAndIndexedAccess	line 311: x2 | tsc T[keyof S2] | ours T["a" | "b"]	I-683
-typescript	types/keyof/keyofAndIndexedAccess	line 313: x2 | tsc T[keyof S2] | ours T["a" | "b"]	I-683
-typescript	types/keyof/keyofAndIndexedAccess	line 315: x2 | tsc T[keyof S2] | ours T["a" | "b"] & string	I-683
-typescript	types/keyof/keyofAndIndexedAccess	line 316: x3 | tsc S2[K] | ours S2[K] & string	I-683
-typescript	types/keyof/keyofAndIndexedAccess	line 492: idMapping | tsc Partial<Record<T[K], T[K]>> | ours Partial<{ [P_2 in T[K]]: T[K] }>	I-683
-typescript	types/keyof/keyofAndIndexedAccess	line 495: idMapping | tsc Partial<Record<T[K], T[K]>> | ours Partial<{ [P_2 in T[K]]: T[K] }>	I-683
-typescript	types/keyof/keyofAndIndexedAccess	line 495: idMapping[obj[idField]] | tsc Partial<Record<T[K], T[K]>>[T[K]] | ours Partial<{ [P_2 in T[K]]: T[K] }>[T[K]]	I-683
+typescript	types/keyof/keyofAndIndexedAccess	line 307: x2 | tsc T[keyof S2] | ours T["a" | "b"]	type-rendering
+typescript	types/keyof/keyofAndIndexedAccess	line 308: x2 | tsc T[keyof S2] | ours T["a" | "b"]	type-rendering
+typescript	types/keyof/keyofAndIndexedAccess	line 310: x2 | tsc T[keyof S2] | ours T["a" | "b"]	type-rendering
+typescript	types/keyof/keyofAndIndexedAccess	line 311: x2 | tsc T[keyof S2] | ours T["a" | "b"]	type-rendering
+typescript	types/keyof/keyofAndIndexedAccess	line 313: x2 | tsc T[keyof S2] | ours T["a" | "b"]	type-rendering
+typescript	types/keyof/keyofAndIndexedAccess	line 315: x2 | tsc T[keyof S2] | ours T["a" | "b"] & string	type-rendering
+typescript	types/keyof/keyofAndIndexedAccess	line 316: x3 | tsc S2[K] | ours S2[K] & string	runner-same-span
+typescript	types/keyof/keyofAndIndexedAccess	line 492: idMapping | tsc Partial<Record<T[K], T[K]>> | ours Partial<{ [P_2 in T[K]]: T[K] }>	type-rendering
+typescript	types/keyof/keyofAndIndexedAccess	line 495: idMapping | tsc Partial<Record<T[K], T[K]>> | ours Partial<{ [P_2 in T[K]]: T[K] }>	type-rendering
+typescript	types/keyof/keyofAndIndexedAccess	line 495: idMapping[obj[idField]] | tsc Partial<Record<T[K], T[K]>>[T[K]] | ours Partial<{ [P_2 in T[K]]: T[K] }>[T[K]]	type-rendering
 typescript	types/keyof/keyofAndIndexedAccess	line 497: newId | tsc T[K] | ours T[K] | undefined	runner-narrowed
 typescript	types/keyof/keyofAndIndexedAccess2	line 100: entities[id] | tsc { [key: string]: E; [key: number]: E; }[IdOf<E>] | ours { [key: string]: E; [key: number]: E }[IdOf<E>]	type-rendering
 typescript	types/keyof/keyofAndIndexedAccess2	line 123: cb | tsc (element: T["elements"][number]) => void | ours (arg0: T["elements"][number]) => void	type-rendering
 typescript	types/keyof/keyofAndIndexedAccess2	line 124: cb | tsc (element: T["elements"][number]) => void | ours (arg0: T["elements"][number]) => void	type-rendering
-typescript	types/keyof/keyofAndIndexedAccess2	line 124: param | tsc { elements: Array<string>; } | { elements: Array<number>; } | ours T	I-683
+typescript	types/keyof/keyofAndIndexedAccess2	line 124: param | tsc { elements: Array<string>; } | { elements: Array<number>; } | ours T	type-rendering
 typescript	types/keyof/keyofAndIndexedAccess2	line 127: cb | tsc (element: T[number]) => void | ours (arg0: T[number]) => void	type-rendering
 typescript	types/keyof/keyofAndIndexedAccess2	line 128: cb | tsc (element: T[number]) => void | ours (arg0: T[number]) => void	type-rendering
-typescript	types/keyof/keyofAndIndexedAccess2	line 128: param | tsc T | ours T & string[]	I-683
+typescript	types/keyof/keyofAndIndexedAccess2	line 128: param | tsc T | ours T & string[]	runner-same-span
 typescript	types/keyof/keyofAndIndexedAccess2	line 133: cb | tsc (element: T[number]) => void | ours (arg0: T[number]) => void	type-rendering
 typescript	types/keyof/keyofAndIndexedAccess2	line 134: cb | tsc (element: T[number]) => void | ours (arg0: T[number]) => void	type-rendering
-typescript	types/keyof/keyofAndIndexedAccess2	line 134: param | tsc T | ours T & readonly string[]	I-683
-typescript	types/keyof/keyofAndIndexedAccess2	line 139: y | tsc (readonly string[])[K] | ours readonly string[][K]	I-683
-typescript	types/keyof/keyofAndIndexedAccess2	line 25: c | tsc T | ours T & { [key: string]: number }	I-683
-typescript	types/keyof/keyofAndIndexedAccess2	line 29: c | tsc T | ours T & { [key: string]: number }	I-683
-typescript	types/keyof/keyofAndIndexedAccess2	line 52: k2 | tsc keyof Item | ours "a" | "b"	I-683
-typescript	types/keyof/keyofAndIndexedAccess2	line 54: k2 | tsc keyof Item | ours "a" | "b"	I-683
-typescript	types/keyof/keyofAndIndexedAccess2	line 68: obj | tsc T | ours T & Readonly<Dict>	I-683
+typescript	types/keyof/keyofAndIndexedAccess2	line 134: param | tsc T | ours T & readonly string[]	runner-same-span
+typescript	types/keyof/keyofAndIndexedAccess2	line 139: y | tsc (readonly string[])[K] | ours readonly string[][K]	type-rendering
+typescript	types/keyof/keyofAndIndexedAccess2	line 25: c | tsc T | ours T & { [key: string]: number }	runner-same-span
+typescript	types/keyof/keyofAndIndexedAccess2	line 29: c | tsc T | ours T & { [key: string]: number }	runner-same-span
+typescript	types/keyof/keyofAndIndexedAccess2	line 52: k2 | tsc keyof Item | ours "a" | "b"	type-rendering
+typescript	types/keyof/keyofAndIndexedAccess2	line 54: k2 | tsc keyof Item | ours "a" | "b"	type-rendering
+typescript	types/keyof/keyofAndIndexedAccess2	line 68: obj | tsc T | ours T & Readonly<Dict>	runner-same-span
 typescript	types/keyof/keyofAndIndexedAccess2	line 90: entities[id] | tsc { [key: string]: E; [key: number]: E; }[IdOf<E>] | ours { [key: string]: E; [key: number]: E }[IdOf<E>]	type-rendering
 typescript	types/keyof/keyofAndIndexedAccess2	line 90: id => entities[id] | tsc (id: IdOf<E>) => { [key: string]: E; [key: number]: E; }[IdOf<E>] | ours (arg0: IdOf<E>) => { [key: string]: E; [key: number]: E }[IdOf<E>]	type-rendering
 typescript	types/keyof/keyofAndIndexedAccess2	line 90: ids.map(id => entities[id]) | tsc { [key: string]: E; [key: number]: E; }[IdOf<E>][] | ours { [key: string]: E; [key: number]: E }[IdOf<E>][]	type-rendering
 typescript	types/keyof/keyofAndIndexedAccessErrors	line 16: ours: this compiler cannot lower the type `string | number | symbol` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	types/keyof/keyofAndIndexedAccessErrors	line 18: ours: this compiler cannot lower the type `string | number | symbol` to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	types/keyof/keyofAndIndexedAccessErrors	line 149: x | tsc Partial<Record<keyof T, string>>[K] | ours Partial<{ [P in keyof T]: string }>[K]	I-683
-typescript	types/keyof/keyofAndIndexedAccessErrors	line 153: x | tsc Partial<Partial<Partial<Partial<Partial<Partial<Partial<Record<keyof T, string>>>>>>>>[K] | ours Partial<Partial<Partial<Partial<Partial<Partial<Partial<{ [P_1 in keyof T]: string }>>>>>>>[K]	I-683
+typescript	types/keyof/keyofAndIndexedAccessErrors	line 149: x | tsc Partial<Record<keyof T, string>>[K] | ours Partial<{ [P in keyof T]: string }>[K]	type-rendering
+typescript	types/keyof/keyofAndIndexedAccessErrors	line 153: x | tsc Partial<Partial<Partial<Partial<Partial<Partial<Partial<Record<keyof T, string>>>>>>>>[K] | ours Partial<Partial<Partial<Partial<Partial<Partial<Partial<{ [P_1 in keyof T]: string }>>>>>>>[K]	type-rendering
 typescript	types/literal/booleanLiteralTypes1	line 58: ours: Unreachable code detected. (tsc accepts)	unreachable-code
 typescript	types/literal/booleanLiteralTypes1	line 95: ours: Unreachable code detected. (tsc accepts)	unreachable-code
 typescript	types/literal/booleanLiteralTypes1	line 58: x | tsc never | ours boolean	runner-narrowed
@@ -4299,23 +4295,23 @@ typescript	types/localTypes/localTypes4	line 39: ours: Unreachable code detected
 typescript	types/localTypes/localTypes4	line 22: f | tsc <T>() => undefined | ours <T_1>() => undefined	type-rendering
 typescript	types/mapped/mappedTypeConstraints	line 23: ours: this compiler cannot lower the member `obj.a` of a utility type over a type parameter to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	types/mapped/mappedTypeConstraints	line 24: ours: this compiler cannot lower the member `obj.c` of a utility type over a type parameter to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	types/mapped/mappedTypeConstraints	line 13: obj | tsc Pick<T | U, keyof T & keyof U> | ours Pick<T | U, keyof T & keyof U> & Pick<{ a: string; b: string } | { b: string; c: string }, "b">	I-683
-typescript	types/mapped/mappedTypeConstraints	line 22: obj | tsc Record<"c" | Exclude<keyof T, "b">, string> | ours { [P in "c" | Exclude<keyof T, "b">]: string }	I-683
-typescript	types/mapped/mappedTypeConstraints	line 23: obj | tsc Record<"c" | Exclude<keyof T, "b">, string> | ours { [P in "c" | Exclude<keyof T, "b">]: string }	I-683
-typescript	types/mapped/mappedTypeConstraints	line 24: obj | tsc Record<"c" | Exclude<keyof T, "b">, string> | ours { [P in "c" | Exclude<keyof T, "b">]: string }	I-683
-typescript	types/mapped/mappedTypeConstraints	line 5: obj | tsc Pick<T, Extract<keyof T, "b">> | ours Pick<T, Extract<keyof T, "b">> & Pick<{ a: string; b: string }, "b">	I-683
-typescript	types/mapped/mappedTypeConstraints	line 9: obj | tsc Pick<T, Exclude<keyof T, "a">> | ours Pick<T, Exclude<keyof T, "a">> & Pick<{ a: string; b: string }, "b">	I-683
-typescript	types/mapped/mappedTypeRelationships	line 105: obj[key] | tsc T[keyof T] | ours T[keyof T] & Item	I-683
-typescript	types/mapped/mappedTypeRelationships	line 110: obj[key] | tsc T[K] | ours T[K] & Item	I-683
+typescript	types/mapped/mappedTypeConstraints	line 13: obj | tsc Pick<T | U, keyof T & keyof U> | ours Pick<T | U, keyof T & keyof U> & Pick<{ a: string; b: string } | { b: string; c: string }, "b">	runner-same-span
+typescript	types/mapped/mappedTypeConstraints	line 22: obj | tsc Record<"c" | Exclude<keyof T, "b">, string> | ours { [P in "c" | Exclude<keyof T, "b">]: string }	type-rendering
+typescript	types/mapped/mappedTypeConstraints	line 23: obj | tsc Record<"c" | Exclude<keyof T, "b">, string> | ours { [P in "c" | Exclude<keyof T, "b">]: string }	type-rendering
+typescript	types/mapped/mappedTypeConstraints	line 24: obj | tsc Record<"c" | Exclude<keyof T, "b">, string> | ours { [P in "c" | Exclude<keyof T, "b">]: string }	type-rendering
+typescript	types/mapped/mappedTypeConstraints	line 5: obj | tsc Pick<T, Extract<keyof T, "b">> | ours Pick<T, Extract<keyof T, "b">> & Pick<{ a: string; b: string }, "b">	runner-same-span
+typescript	types/mapped/mappedTypeConstraints	line 9: obj | tsc Pick<T, Exclude<keyof T, "a">> | ours Pick<T, Exclude<keyof T, "a">> & Pick<{ a: string; b: string }, "b">	runner-same-span
+typescript	types/mapped/mappedTypeRelationships	line 105: obj[key] | tsc T[keyof T] | ours T[keyof T] & Item	runner-same-span
+typescript	types/mapped/mappedTypeRelationships	line 110: obj[key] | tsc T[K] | ours T[K] & Item	runner-same-span
 typescript	types/mapped/mappedTypes2	line 32: ours: this compiler cannot lower a cast to `Record<K, U>` to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	types/mapped/mappedTypes2	line 32: obj | tsc Record<K, T> | ours { [P in K]: T }	I-683
-typescript	types/mapped/mappedTypes2	line 84: lengths | tsc Record<"foo" | "bar" | "baz", number> | ours { bar: number; baz: number; foo: number }	I-683
-typescript	types/mapped/mappedTypes2	line 84: mapObject(rec, s => s.length) | tsc Record<"foo" | "bar" | "baz", number> | ours { bar: number; baz: number; foo: number }	I-683
+typescript	types/mapped/mappedTypes2	line 32: obj | tsc Record<K, T> | ours { [P in K]: T }	type-rendering
+typescript	types/mapped/mappedTypes2	line 84: lengths | tsc Record<"foo" | "bar" | "baz", number> | ours { bar: number; baz: number; foo: number }	type-rendering
+typescript	types/mapped/mappedTypes2	line 84: mapObject(rec, s => s.length) | tsc Record<"foo" | "bar" | "baz", number> | ours { bar: number; baz: number; foo: number }	type-rendering
 typescript	types/mapped/mappedTypes5	line 40: ours: Property 'create' does not exist on type 'ObjectConstructor'. (tsc accepts)	global-scope
 typescript	types/mapped/mappedTypes5	line 41: ours: Property 'create' does not exist on type 'ObjectConstructor'. (tsc accepts)	global-scope
 typescript	types/mapped/mappedTypes5	line 59: ours: Property 'create' does not exist on type 'ObjectConstructor'. (tsc accepts)	global-scope
 typescript	types/mapped/mappedTypes5	line 60: ours: Property 'create' does not exist on type 'ObjectConstructor'. (tsc accepts)	global-scope
-typescript	types/members/duplicatePropertyNames	line 42: null as unknown as ({ foo: string; foo: string; bar: () => {}; bar: () => {}; }) | tsc { foo: string; bar: () => {}; } | ours <error>	I-683
+typescript	types/members/duplicatePropertyNames	line 42: null as unknown as ({ foo: string; foo: string; bar: () => {}; bar: () => {}; }) | tsc { foo: string; bar: () => {}; } | ours <error>	error-line
 typescript	types/members/objectTypeHidingMembersOfObject	line 26: ours: this compiler cannot lower a cast to `{ valueOf(): void; }` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	types/members/objectTypeWithNumericProperty	line 26: a | tsc { 1: number; 1.1: string; } | ours { "1": number; "1.1": string }	type-rendering
 typescript	types/members/objectTypeWithNumericProperty	line 29: null as unknown as ({ 1: number; 1.1: string; }) | tsc { 1: number; 1.1: string; } | ours { "1": number; "1.1": string }	type-rendering
@@ -4334,12 +4330,12 @@ typescript	types/members/typesWithOptionalProperty	line 24: ours: this compiler 
 typescript	types/namedTypes/optionalMethods	line 42: ours: this compiler cannot lower the method `f` of the class `Bar` read as a value to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	types/namedTypes/optionalMethods	line 47: ours: this compiler cannot lower the method `h` of the class `Bar` read as a value to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	types/namedTypes/optionalMethods	line 48: ours: this compiler cannot lower the method `h` of the class `Bar` read as a value to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	types/namedTypes/optionalMethods	line 24: b | tsc number | undefined | ours undefined	I-683
-typescript	types/namedTypes/optionalMethods	line 52: a | tsc number | undefined | ours undefined	I-683
+typescript	types/namedTypes/optionalMethods	line 24: b | tsc number | undefined | ours undefined	runner-same-span
+typescript	types/namedTypes/optionalMethods	line 52: a | tsc number | undefined | ours undefined	runner-same-span
 typescript	types/never/neverInference	line 31: ours: 'a1' is of type 'unknown'. (tsc accepts)	global-scope
 typescript	types/never/neverInference	line 32: ours: 'a1' is of type 'unknown'. (tsc accepts)	global-scope
-typescript	types/never/neverInference	line 31: Array.from([0]) | tsc number[] | ours unknown[]	I-683
-typescript	types/never/neverInference	line 32: Array.from([]) | tsc never[] | ours unknown[]	I-683
+typescript	types/never/neverInference	line 31: Array.from([0]) | tsc number[] | ours unknown[]	global-scope
+typescript	types/never/neverInference	line 32: Array.from([]) | tsc never[] | ours unknown[]	global-scope
 typescript	types/never/neverType	line 42: ours: Unreachable code detected. (tsc accepts)	unreachable-code
 typescript	types/never/neverType	line 47: direction | tsc "down" | ours "down" | "up"	runner-narrowed
 typescript	types/never/neverType	line 52: x || error("Undefined value") | tsc NonNullable<T> | ours NonNullable<T>	type-rendering
@@ -4351,7 +4347,7 @@ typescript	types/nonPrimitive/nonPrimitiveStrictNull	line 28: d | tsc object | n
 typescript	types/objectTypeLiteral/callSignatures/typeParameterUsedAsTypeParameterConstraint4	line 22: baz | tsc <X extends W, Y extends V>(a: X, b: Y) => T | ours <X_1 extends W_1, Y_1 extends V_1>(arg0: X_1, arg1: Y_1) => T	type-rendering
 typescript	types/objectTypeLiteral/callSignatures/typeParameterUsedAsTypeParameterConstraint4	line 31: baz | tsc <X extends W, Y extends V>(a: X, b: Y) => T | ours <X_2 extends W_2, Y_2 extends V_2>(arg0: X_2, arg1: Y_2) => T	type-rendering
 typescript	types/objectTypeLiteral/propertySignatures/numericNamedPropertyDuplicates	line 14: a | tsc { 1: number; } | ours { "1": number }	type-rendering
-typescript	types/objectTypeLiteral/propertySignatures/numericNamedPropertyDuplicates	line 17: null as unknown as ({ 1: number; 1: number; }) | tsc { 1: number; } | ours <error>	I-683
+typescript	types/objectTypeLiteral/propertySignatures/numericNamedPropertyDuplicates	line 17: null as unknown as ({ 1: number; 1: number; }) | tsc { 1: number; } | ours <error>	error-line
 typescript	types/objectTypeLiteral/propertySignatures/numericStringNamedPropertyEquivalence	line 5: ours: Duplicate identifier '"1"'. (tsc accepts)	baseline-version
 typescript	types/objectTypeLiteral/propertySignatures/numericStringNamedPropertyEquivalence	line 16: a | tsc { 1: number; } | ours { "1": number }	type-rendering
 typescript	types/objectTypeLiteral/propertySignatures/numericStringNamedPropertyEquivalence	line 19: null as unknown as ({ "1": number; 1.0: string; }) | tsc { 1: number; } | ours <error>	error-line
@@ -4389,50 +4385,50 @@ typescript	types/specifyingTypes/typeQueries/recursiveTypesWithTypeof	line 44: o
 typescript	types/specifyingTypes/typeQueries/recursiveTypesWithTypeof	line 46: ours: this compiler cannot lower the type `{ x: ...[]; }` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	types/specifyingTypes/typeQueries/typeofANonExportedType	line 13: ours: this compiler cannot lower the type `typeof C` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	types/specifyingTypes/typeQueries/typeofANonExportedType	line 53: ours: this compiler cannot lower a cast to `() => void` to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	types/specifyingTypes/typeQueries/typeofANonExportedType	line 41: null as unknown as (typeof E) | tsc typeof E | ours { readonly A: E; readonly [key: number]: string }	I-683
-typescript	types/specifyingTypes/typeQueries/typeofANonExportedType	line 41: r10 | tsc typeof E | ours { readonly A: E; readonly [key: number]: string }	I-683
+typescript	types/specifyingTypes/typeQueries/typeofANonExportedType	line 41: null as unknown as (typeof E) | tsc typeof E | ours { readonly A: E; readonly [key: number]: string }	type-rendering
+typescript	types/specifyingTypes/typeQueries/typeofANonExportedType	line 41: r10 | tsc typeof E | ours { readonly A: E; readonly [key: number]: string }	type-rendering
 typescript	types/specifyingTypes/typeQueries/typeofAnExportedType	line 13: ours: this compiler cannot lower the type `typeof C` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	types/specifyingTypes/typeQueries/typeofAnExportedType	line 53: ours: this compiler cannot lower a cast to `() => void` to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	types/specifyingTypes/typeQueries/typeofAnExportedType	line 41: null as unknown as (typeof E) | tsc typeof E | ours { readonly A: E; readonly [key: number]: string }	I-683
-typescript	types/specifyingTypes/typeQueries/typeofAnExportedType	line 41: r10 | tsc typeof E | ours { readonly A: E; readonly [key: number]: string }	I-683
-typescript	types/specifyingTypes/typeQueries/typeofThis	line 100: a | tsc { b?: string; } | undefined | ours undefined	I-683
+typescript	types/specifyingTypes/typeQueries/typeofAnExportedType	line 41: null as unknown as (typeof E) | tsc typeof E | ours { readonly A: E; readonly [key: number]: string }	type-rendering
+typescript	types/specifyingTypes/typeQueries/typeofAnExportedType	line 41: r10 | tsc typeof E | ours { readonly A: E; readonly [key: number]: string }	type-rendering
+typescript	types/specifyingTypes/typeQueries/typeofThis	line 100: a | tsc { b?: string; } | undefined | ours undefined	runner-same-span
 typescript	types/specifyingTypes/typeReferences/nonGenericTypeReferenceWithTypeArguments	line 14: ours: this compiler cannot lower the class `C` declared below the top level to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	types/spread/objectSpread	line 131: a | tsc number | ours "a"	I-683
-typescript	types/spread/objectSpread	line 131: b | tsc string | ours "b"	I-683
-typescript	types/spread/objectSpread	line 132: a | tsc number | ours "a"	I-683
-typescript	types/spread/objectSpread	line 132: b | tsc string | ours "b"	I-683
-typescript	types/spread/objectSpread	line 133: a | tsc number | ours "a"	I-683
-typescript	types/spread/objectSpread	line 133: b | tsc string | ours "b"	I-683
-typescript	types/spread/objectSpread	line 133: c | tsc boolean | ours "c"	I-683
-typescript	types/spread/objectSpread	line 134: a | tsc number | ours "a"	I-683
-typescript	types/spread/objectSpread	line 134: b | tsc string | ours "b"	I-683
-typescript	types/spread/objectSpread	line 134: c | tsc boolean | ours "c"	I-683
-typescript	types/spread/objectSpread	line 135: a | tsc number | ours "a"	I-683
-typescript	types/spread/objectSpread	line 135: b | tsc string | ours "b"	I-683
-typescript	types/spread/objectSpread	line 141: x16 | tsc T | (T & { s: string; }) | ours T	I-683
-typescript	types/spread/objectSpread	line 141: { ...t, ...w } | tsc T | (T & { s: string; }) | ours T	I-683
-typescript	types/spread/objectSpread	line 143: x18 | tsc T | (T & U) | (T & { s: string; }) | (T & U & { s: string; }) | ours T | T & U | T & U & { s: string }	I-683
-typescript	types/spread/objectSpread	line 143: { ...t, ...v, ...w } | tsc T | (T & U) | (T & { s: string; }) | (T & U & { s: string; }) | ours T | T & U | T & U & { s: string }	I-683
-typescript	types/spread/objectSpreadNegative	line 53: spreadZero.toFixed() | tsc any | ours <error>	I-683
-typescript	types/spread/objectSpreadNegative	line 55: spreadBool.valueOf() | tsc any | ours <error>	I-683
-typescript	types/spread/objectSpreadNegative	line 57: spreadStr.length | tsc any | ours <error>	I-683
-typescript	types/spread/objectSpreadNegative	line 58: spreadStr.charAt(1) | tsc any | ours <error>	I-683
-typescript	types/spread/objectSpreadNegative	line 7: x | tsc number | undefined | ours undefined	I-683
-typescript	types/spread/objectSpreadStrictNull	line 31: undefined | tsc undefined | ours { title: undefined }	I-683
-typescript	types/spread/spreadDuplicateExact	line 11: d | tsc { a?: string | undefined; } | ours { a?: string }	I-683
-typescript	types/spread/spreadDuplicateExact	line 11: null as unknown as ({ a?: string | undefined }) | tsc { a?: string | undefined; } | ours { a?: string }	I-683
-typescript	types/spread/spreadDuplicateExact	line 18: d | tsc { a?: string | undefined; } | ours { a?: string }	I-683
-typescript	types/spread/spreadDuplicateExact	line 18: d1 | tsc { a: string | number | undefined; } | ours { a: number | string }	I-683
-typescript	types/spread/spreadDuplicateExact	line 18: { a: 123, ...d } | tsc { a: string | number | undefined; } | ours { a: number | string }	I-683
-typescript	types/spread/spreadDuplicateExact	line 22: c2 | tsc { a: string | number | undefined; } | ours { a: number | string }	I-683
-typescript	types/spread/spreadDuplicateExact	line 22: { a: 123, ...(t ? c : {}) } | tsc { a: string | number | undefined; } | ours { a: number | string }	I-683
-typescript	types/spread/spreadDuplicateExact	line 23: d | tsc { a?: string | undefined; } | ours { a?: string }	I-683
-typescript	types/spread/spreadDuplicateExact	line 23: d2 | tsc { a: string | number | undefined; } | ours { a: number | string }	I-683
-typescript	types/spread/spreadDuplicateExact	line 23: t ? d : {} | tsc { a?: string | undefined; } | ours { a?: string }	I-683
-typescript	types/spread/spreadDuplicateExact	line 23: { a: 123, ...(t ? d : {}) } | tsc { a: string | number | undefined; } | ours { a: number | string }	I-683
-typescript	types/spread/spreadNonObject1	line 9: (["4"] as S[]).map(function (s) { const a = { ...s, y: 6 }; }) | tsc void[] | ours <error>	I-683
-typescript	types/spread/spreadOverwritesPropertyStrict	line 17: x | tsc number | ours "x"	I-683
-typescript	types/spread/spreadUnion	line 8: a | tsc boolean | ours "a"	I-683
+typescript	types/spread/objectSpread	line 131: a | tsc number | ours "a"	runner-same-span
+typescript	types/spread/objectSpread	line 131: b | tsc string | ours "b"	runner-same-span
+typescript	types/spread/objectSpread	line 132: a | tsc number | ours "a"	runner-same-span
+typescript	types/spread/objectSpread	line 132: b | tsc string | ours "b"	runner-same-span
+typescript	types/spread/objectSpread	line 133: a | tsc number | ours "a"	runner-same-span
+typescript	types/spread/objectSpread	line 133: b | tsc string | ours "b"	runner-same-span
+typescript	types/spread/objectSpread	line 133: c | tsc boolean | ours "c"	runner-same-span
+typescript	types/spread/objectSpread	line 134: a | tsc number | ours "a"	runner-same-span
+typescript	types/spread/objectSpread	line 134: b | tsc string | ours "b"	runner-same-span
+typescript	types/spread/objectSpread	line 134: c | tsc boolean | ours "c"	runner-same-span
+typescript	types/spread/objectSpread	line 135: a | tsc number | ours "a"	runner-same-span
+typescript	types/spread/objectSpread	line 135: b | tsc string | ours "b"	runner-same-span
+typescript	types/spread/objectSpread	line 141: x16 | tsc T | (T & { s: string; }) | ours T	type-rendering
+typescript	types/spread/objectSpread	line 141: { ...t, ...w } | tsc T | (T & { s: string; }) | ours T	type-rendering
+typescript	types/spread/objectSpread	line 143: x18 | tsc T | (T & U) | (T & { s: string; }) | (T & U & { s: string; }) | ours T | T & U | T & U & { s: string }	type-rendering
+typescript	types/spread/objectSpread	line 143: { ...t, ...v, ...w } | tsc T | (T & U) | (T & { s: string; }) | (T & U & { s: string; }) | ours T | T & U | T & U & { s: string }	type-rendering
+typescript	types/spread/objectSpreadNegative	line 53: spreadZero.toFixed() | tsc any | ours <error>	error-line
+typescript	types/spread/objectSpreadNegative	line 55: spreadBool.valueOf() | tsc any | ours <error>	error-line
+typescript	types/spread/objectSpreadNegative	line 57: spreadStr.length | tsc any | ours <error>	error-line
+typescript	types/spread/objectSpreadNegative	line 58: spreadStr.charAt(1) | tsc any | ours <error>	error-line
+typescript	types/spread/objectSpreadNegative	line 7: x | tsc number | undefined | ours undefined	runner-same-span
+typescript	types/spread/objectSpreadStrictNull	line 31: undefined | tsc undefined | ours { title: undefined }	runner-same-span
+typescript	types/spread/spreadDuplicateExact	line 11: d | tsc { a?: string | undefined; } | ours { a?: string }	case-options
+typescript	types/spread/spreadDuplicateExact	line 11: null as unknown as ({ a?: string | undefined }) | tsc { a?: string | undefined; } | ours { a?: string }	case-options
+typescript	types/spread/spreadDuplicateExact	line 18: d | tsc { a?: string | undefined; } | ours { a?: string }	case-options
+typescript	types/spread/spreadDuplicateExact	line 18: d1 | tsc { a: string | number | undefined; } | ours { a: number | string }	case-options
+typescript	types/spread/spreadDuplicateExact	line 18: { a: 123, ...d } | tsc { a: string | number | undefined; } | ours { a: number | string }	case-options
+typescript	types/spread/spreadDuplicateExact	line 22: c2 | tsc { a: string | number | undefined; } | ours { a: number | string }	case-options
+typescript	types/spread/spreadDuplicateExact	line 22: { a: 123, ...(t ? c : {}) } | tsc { a: string | number | undefined; } | ours { a: number | string }	case-options
+typescript	types/spread/spreadDuplicateExact	line 23: d | tsc { a?: string | undefined; } | ours { a?: string }	case-options
+typescript	types/spread/spreadDuplicateExact	line 23: d2 | tsc { a: string | number | undefined; } | ours { a: number | string }	case-options
+typescript	types/spread/spreadDuplicateExact	line 23: t ? d : {} | tsc { a?: string | undefined; } | ours { a?: string }	case-options
+typescript	types/spread/spreadDuplicateExact	line 23: { a: 123, ...(t ? d : {}) } | tsc { a: string | number | undefined; } | ours { a: number | string }	case-options
+typescript	types/spread/spreadNonObject1	line 9: (["4"] as S[]).map(function (s) { const a = { ...s, y: 6 }; }) | tsc void[] | ours <error>	error-line
+typescript	types/spread/spreadOverwritesPropertyStrict	line 17: x | tsc number | ours "x"	runner-same-span
+typescript	types/spread/spreadUnion	line 8: a | tsc boolean | ours "a"	runner-same-span
 typescript	types/spread/spreadUnion4	line 2: ours: this compiler cannot lower a cast to `{ x: () => void; }` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	types/spread/spreadUnion4	line 3: ours: this compiler cannot lower a cast to `{ x?: (() => void) | undefined; }` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	types/stringLiteral/stringLiteralCheckedInIf01	line 10: foo | tsc "b" | S[] | ours T	runner-narrowed
@@ -4613,21 +4609,21 @@ typescript	types/typeRelationships/subtypesAndSuperTypes/subtypesOfTypeParameter
 typescript	types/typeRelationships/subtypesAndSuperTypes/subtypingWithCallSignaturesA	line 2: ours: this compiler cannot lower a cast to `(x: number) => number` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	types/typeRelationships/subtypesAndSuperTypes/undefinedIsSubtypeOfEverything	line 13: ours: Property 'foo' will overwrite the base property in 'Base'. If this is intentional, add an initializer. Otherwise, add a 'declare' modifier or remove the redundant declaration. (tsc accepts)	baseline-target
 typescript	types/typeRelationships/typeInference/genericCallWithGenericSignatureArguments	line 7: ours: this compiler cannot lower a cast to `(x: T) => T` to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	types/typeRelationships/typeInference/genericCallWithGenericSignatureArguments	line 20: (x: typeof a) => a | tsc (x: typeof a) => { x: number; y?: number; } | ours (arg0: { x: number; y?: number }) => { x: number; y?: number }	I-683
-typescript	types/typeRelationships/typeInference/genericCallWithGenericSignatureArguments	line 20: (x: typeof b) => b | tsc (x: typeof b) => { x: number; z?: number; } | ours (arg0: { x: number; z?: number }) => { x: number; z?: number }	I-683
-typescript	types/typeRelationships/typeInference/genericCallWithGenericSignatureArguments	line 21: (x: typeof a) => a | tsc (x: typeof a) => { x: number; y?: number; } | ours (arg0: { x: number; y?: number }) => { x: number; y?: number }	I-683
-typescript	types/typeRelationships/typeInference/genericCallWithGenericSignatureArguments	line 21: (x: typeof b) => b | tsc (x: typeof b) => { x: number; z?: number; } | ours (arg0: { x: number; z?: number }) => { x: number; z?: number }	I-683
-typescript	types/typeRelationships/typeInference/noInfer	line 32: b | tsc NoInfer<T> | ours T	I-683
-typescript	types/typeRelationships/typeInference/noInfer	line 33: b | tsc NoInfer<T>[] | ours T[]	I-683
-typescript	types/typeRelationships/typeInference/noInfer	line 34: b | tsc NoInfer<T[]> | ours T[]	I-683
-typescript	types/typeRelationships/typeInference/noInfer	line 35: b | tsc { x: NoInfer<T>; } | ours { x: T }	I-683
-typescript	types/typeRelationships/typeInference/noInfer	line 36: b | tsc NoInfer<{ x: T; }> | ours { x: T }	I-683
-typescript	types/typeRelationships/typeInference/noInfer	line 47: getDefault | tsc () => NoInfer<T> | ours () => T	I-683
-typescript	types/typeRelationships/typeInference/noInfer	line 53: expected | tsc NoInfer<T> | ours T	I-683
+typescript	types/typeRelationships/typeInference/genericCallWithGenericSignatureArguments	line 20: (x: typeof a) => a | tsc (x: typeof a) => { x: number; y?: number; } | ours (arg0: { x: number; y?: number }) => { x: number; y?: number }	type-rendering
+typescript	types/typeRelationships/typeInference/genericCallWithGenericSignatureArguments	line 20: (x: typeof b) => b | tsc (x: typeof b) => { x: number; z?: number; } | ours (arg0: { x: number; z?: number }) => { x: number; z?: number }	type-rendering
+typescript	types/typeRelationships/typeInference/genericCallWithGenericSignatureArguments	line 21: (x: typeof a) => a | tsc (x: typeof a) => { x: number; y?: number; } | ours (arg0: { x: number; y?: number }) => { x: number; y?: number }	type-rendering
+typescript	types/typeRelationships/typeInference/genericCallWithGenericSignatureArguments	line 21: (x: typeof b) => b | tsc (x: typeof b) => { x: number; z?: number; } | ours (arg0: { x: number; z?: number }) => { x: number; z?: number }	type-rendering
+typescript	types/typeRelationships/typeInference/noInfer	line 32: b | tsc NoInfer<T> | ours T	type-rendering
+typescript	types/typeRelationships/typeInference/noInfer	line 33: b | tsc NoInfer<T>[] | ours T[]	type-rendering
+typescript	types/typeRelationships/typeInference/noInfer	line 34: b | tsc NoInfer<T[]> | ours T[]	type-rendering
+typescript	types/typeRelationships/typeInference/noInfer	line 35: b | tsc { x: NoInfer<T>; } | ours { x: T }	type-rendering
+typescript	types/typeRelationships/typeInference/noInfer	line 36: b | tsc NoInfer<{ x: T; }> | ours { x: T }	type-rendering
+typescript	types/typeRelationships/typeInference/noInfer	line 47: getDefault | tsc () => NoInfer<T> | ours () => T	type-rendering
+typescript	types/typeRelationships/typeInference/noInfer	line 53: expected | tsc NoInfer<T> | ours T	type-rendering
 typescript	types/typeRelationships/typeInference/noInfer	line 66: props | tsc NoInfer<Props> | ours Props	baseline-version
 typescript	types/typeRelationships/widenedTypes/arrayLiteralWidened	line 5: a | tsc any[] | ours unknown[]	any-unknown
-typescript	types/typeRelationships/widenedTypes/initializersWidened	line 6: x1 | tsc null | ours unknown	I-683
-typescript	types/typeRelationships/widenedTypes/initializersWidened	line 7: y1 | tsc undefined | ours unknown	I-683
+typescript	types/typeRelationships/widenedTypes/initializersWidened	line 6: x1 | tsc null | ours unknown	any-unknown
+typescript	types/typeRelationships/widenedTypes/initializersWidened	line 7: y1 | tsc undefined | ours unknown	any-unknown
 typescript	types/typeRelationships/widenedTypes/strictNullChecksNoWidening	line 4: a1 | tsc any | ours unknown	any-unknown
 typescript	types/typeRelationships/widenedTypes/strictNullChecksNoWidening	line 5: a2 | tsc any | ours unknown	any-unknown
 typescript	types/typeRelationships/widenedTypes/strictNullChecksNoWidening	line 8: b1 | tsc any[] | ours unknown[]	any-unknown
@@ -4685,17 +4681,17 @@ typescript	types/union/discriminatedUnionTypes2	line 92: foo | tsc { tag: true; 
 typescript	types/union/discriminatedUnionTypes2	line 95: foo | tsc { tag: false; y: number; } | { [x: string]: string; } | ours Foo	runner-narrowed
 typescript	types/union/discriminatedUnionTypes2	line 9: x | tsc { kind: true; b: string; } | ours { a: string; kind: false } | { b: string; kind: true } | { c: string; kind: string }	runner-narrowed
 typescript	types/union/discriminatedUnionTypes3	line 19: example | tsc Correct | ours SomeReturnType	runner-narrowed
-typescript	types/union/discriminatedUnionTypes4	line 28: animal | tsc { type: `${AnimalType.cat}`; meow: string; } | ours Animal	I-683
-typescript	types/union/discriminatedUnionTypes4	line 29: animal | tsc { type: `${AnimalType.dog}`; bark: string; } | ours Animal	I-683
-typescript	types/union/discriminatedUnionTypes4	line 30: animal | tsc { type: `${AnimalType.dog}`; bark: string; } | ours Animal	I-683
+typescript	types/union/discriminatedUnionTypes4	line 28: animal | tsc { type: `${AnimalType.cat}`; meow: string; } | ours Animal	type-rendering
+typescript	types/union/discriminatedUnionTypes4	line 29: animal | tsc { type: `${AnimalType.dog}`; bark: string; } | ours Animal	type-rendering
+typescript	types/union/discriminatedUnionTypes4	line 30: animal | tsc { type: `${AnimalType.dog}`; bark: string; } | ours Animal	type-rendering
 typescript	types/union/discriminatedUnionTypes4	line 32: animal | tsc never | ours Animal	runner-narrowed
-typescript	types/union/discriminatedUnionTypes4	line 38: `${AnimalType.cat}` | tsc "cat" | ours boolean	I-683
-typescript	types/union/discriminatedUnionTypes4	line 39: animal | tsc { type: `${AnimalType.cat}`; meow: string; } | ours Animal	I-683
-typescript	types/union/discriminatedUnionTypes4	line 41: `${AnimalType.dog}` | tsc "dog" | ours boolean	I-683
-typescript	types/union/discriminatedUnionTypes4	line 42: animal | tsc { type: `${AnimalType.dog}`; bark: string; } | ours Animal	I-683
+typescript	types/union/discriminatedUnionTypes4	line 38: `${AnimalType.cat}` | tsc "cat" | ours boolean	runner-same-span
+typescript	types/union/discriminatedUnionTypes4	line 39: animal | tsc { type: `${AnimalType.cat}`; meow: string; } | ours Animal	type-rendering
+typescript	types/union/discriminatedUnionTypes4	line 41: `${AnimalType.dog}` | tsc "dog" | ours boolean	runner-same-span
+typescript	types/union/discriminatedUnionTypes4	line 42: animal | tsc { type: `${AnimalType.dog}`; bark: string; } | ours Animal	type-rendering
 typescript	types/union/discriminatedUnionTypes4	line 45: animal | tsc never | ours Animal	runner-narrowed
-typescript	types/union/discriminatedUnionTypes4	line 52: animal | tsc { type: `${AnimalType.cat}`; meow: string; } | ours Animal	I-683
-typescript	types/union/discriminatedUnionTypes4	line 55: animal | tsc { type: `${AnimalType.dog}`; bark: string; } | ours Animal	I-683
+typescript	types/union/discriminatedUnionTypes4	line 52: animal | tsc { type: `${AnimalType.cat}`; meow: string; } | ours Animal	type-rendering
+typescript	types/union/discriminatedUnionTypes4	line 55: animal | tsc { type: `${AnimalType.dog}`; bark: string; } | ours Animal	type-rendering
 typescript	types/union/unionTypeCallSignatures3	line 10: ours: this compiler cannot lower a cast to `((s: string) => void) | ((s?: string | undefined) => void) | ((...s: string[]) => void) | ((s: string, s2?: string | undefined) => void) | ((s?: string | undefined, n?: number | undefined) => void) | ... | ...` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	types/union/unionTypeCallSignatures4	line 13: ours: this compiler cannot lower a cast to `F3 | F4` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	types/union/unionTypeCallSignatures4	line 18: ours: this compiler cannot lower a cast to `F1 | F2 | F3 | F4` to the runtime's typed AST yet (tsc accepts)	not-lowered
@@ -4710,9 +4706,9 @@ typescript	types/unknown/unknownControlFlow	line 365: ours: this compiler cannot
 typescript	types/unknown/unknownControlFlow	line 371: ours: this compiler cannot lower the operator `!=` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	types/unknown/unknownControlFlow	line 86: ours: this compiler cannot lower the operator `!=` to the runtime's typed AST yet (tsc accepts)	not-lowered
 typescript	types/unknown/unknownControlFlow	line 92: ours: this compiler cannot lower the operator `!=` to the runtime's typed AST yet (tsc accepts)	not-lowered
-typescript	types/unknown/unknownControlFlow	line 102: x | tsc T & ({} | null) | ours T	I-683
-typescript	types/unknown/unknownControlFlow	line 108: x | tsc T & ({} | undefined) | ours T	I-683
-typescript	types/unknown/unknownControlFlow	line 113: x | tsc T & ({} | null) | ours T	I-683
+typescript	types/unknown/unknownControlFlow	line 102: x | tsc T & ({} | null) | ours T	type-rendering
+typescript	types/unknown/unknownControlFlow	line 108: x | tsc T & ({} | undefined) | ours T	type-rendering
+typescript	types/unknown/unknownControlFlow	line 113: x | tsc T & ({} | null) | ours T	baseline-version
 typescript	types/unknown/unknownControlFlow	line 114: x | tsc T & {} | ours T	runner-narrowed
 typescript	types/unknown/unknownControlFlow	line 120: x | tsc NonNullable<T> | ours T	type-rendering
 typescript	types/unknown/unknownControlFlow	line 126: x | tsc NonNullable<T> | ours T	type-rendering
@@ -4732,7 +4728,7 @@ typescript	types/unknown/unknownControlFlow	line 256: a | tsc T & object | ours 
 typescript	types/unknown/unknownControlFlow	line 256: b | tsc T & object | ours T	runner-narrowed
 typescript	types/unknown/unknownControlFlow	line 259: a | tsc T & object | ours T	runner-narrowed
 typescript	types/unknown/unknownControlFlow	line 259: b | tsc T & object | ours T	runner-narrowed
-typescript	types/unknown/unknownControlFlow	line 270: y | tsc T & ({} | undefined) | ours T | null	I-683
+typescript	types/unknown/unknownControlFlow	line 270: y | tsc T & ({} | undefined) | ours T | null	type-rendering
 typescript	types/unknown/unknownControlFlow	line 30: x | tsc {} | ours unknown	runner-narrowed
 typescript	types/unknown/unknownControlFlow	line 382: encoding | tsc {} | null | ours unknown	runner-narrowed
 typescript	types/unknown/unknownControlFlow	line 385: encoding | tsc "utf8" | undefined | ours unknown	runner-narrowed
@@ -4836,8 +4832,8 @@ typescript	written/typeofBigint	line 33: x | tsc bigint | ours unknown	runner-na
 typescript	written/typeofBigint	line 6: x | tsc bigint | ours number | bigint	runner-narrowed
 typescript	written/typeofBigint	line 9: x | tsc number | ours number | bigint	runner-narrowed
 typescript	written/undefinedExactOptionalProperties	line 8: tsc TS2379: Argument of type '{ a: undefined; }' is not assignable to parameter of type '{ a?: number; }' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.   Types of property 'a' are incompatible.     Type 'undefined' is not assignable to type 'number'. (we accept)	case-options
-typescript	written/undefinedExactOptionalProperties	line 6: value | tsc { a?: number | undefined; } | ours { a?: number }	I-683
+typescript	written/undefinedExactOptionalProperties	line 6: value | tsc { a?: number | undefined; } | ours { a?: number }	case-options
 typescript	written/undefinedSemantics	line 24: value | tsc number | null | ours number | null | undefined	runner-narrowed
-typescript	written/undefinedSemantics	line 48: value.run | tsc ((value: number) => string) | undefined | ours string | undefined	I-683
+typescript	written/undefinedSemantics	line 48: value.run | tsc ((value: number) => string) | undefined | ours string | undefined	runner-held-chain
 typescript	written/undefinedSemantics	line 53: value | tsc string | null | ours string | null | undefined	runner-narrowed
 typescript	written/undefinedSemantics	line 54: value | tsc string | ours string | null | undefined	runner-narrowed

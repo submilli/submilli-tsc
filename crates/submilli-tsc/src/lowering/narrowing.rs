@@ -506,7 +506,9 @@ impl Lowerer<'_, '_> {
                     if name.kind(ast) != SyntaxKind::Identifier {
                         return None;
                     }
-                    chain.push(PathElem::Field(crate::sources::text_of(name.text(ast))));
+                    chain.push(PathElem::Field(crate::sources::literal_text(
+                        name.text(ast),
+                    )));
                     node = node.expression(ast);
                 }
                 SyntaxKind::ElementAccessExpression => {
@@ -618,7 +620,7 @@ impl Lowerer<'_, '_> {
         if !named {
             return None;
         }
-        let name = name.into_owned();
+        let name = crate::sources::literal_text(&name);
         Some(if crate::prelude::is_numeric_literal_name(&name) {
             let value = submilli_tsc_core::jsnum::from_string(&name).0;
             PathElem::Index(LiteralValue::Number(LiteralF64(value)))
@@ -637,7 +639,7 @@ impl Lowerer<'_, '_> {
                     Some(PathElem::Index(LiteralValue::Number(LiteralF64(number.0))))
                 }
                 Some(crate::prelude::LiteralValue::String(text)) => {
-                    let text = text.to_string();
+                    let text = crate::sources::literal_text(text);
                     Some(if crate::prelude::is_numeric_literal_name(&text) {
                         let value = submilli_tsc_core::jsnum::from_string(&text).0;
                         PathElem::Index(LiteralValue::Number(LiteralF64(value)))
@@ -663,7 +665,7 @@ impl Lowerer<'_, '_> {
                     // `guarded`.)
                     name: self
                         .guarded_slot_name(symbol)
-                        .unwrap_or_else(|| crate::sources::text_of(node.text(self.ast))),
+                        .unwrap_or_else(|| crate::sources::literal_text(node.text(self.ast))),
                     decl_scope: scope,
                 })
             }

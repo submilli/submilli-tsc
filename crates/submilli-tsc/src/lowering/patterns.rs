@@ -283,7 +283,7 @@ impl Lowerer<'_, '_> {
         let Some(part) = candidates.into_iter().find(|candidate| {
             !self
                 .checker
-                .get_property_of_type_exported(*candidate, name)
+                .get_property_of_type_exported(*candidate, &crate::sources::port_text(name))
                 .is_nil()
         }) else {
             return Ok(None);
@@ -324,14 +324,14 @@ impl Lowerer<'_, '_> {
         let Some(first) = candidates.into_iter().find(|candidate| {
             !self
                 .checker
-                .get_property_of_type_exported(*candidate, name)
+                .get_property_of_type_exported(*candidate, &crate::sources::port_text(name))
                 .is_nil()
         }) else {
             return Ok(None);
         };
         let own = self
             .checker
-            .get_type_of_property_of_type_exported(checked, name);
+            .get_type_of_property_of_type_exported(checked, &crate::sources::port_text(name));
         if own.is_nil() || self.has_at_type(first, name, own) {
             return Ok(None);
         }
@@ -657,16 +657,19 @@ impl Lowerer<'_, '_> {
     /// an accessor, the pin's TS1312) or of a key that names no property.
     pub(super) fn key_text(&mut self, element: &PatternElement) -> Option<String> {
         if element.node.kind(self.ast) == SyntaxKind::BindingElement {
-            return Some(
-                self.checker
+            return Some(crate::sources::literal_text(
+                &self
+                    .checker
                     .get_property_name_from_binding_element(element.node),
-            );
+            ));
         }
         let key = element.key?;
         let key_type = self.checker.get_literal_type_from_property_name(key);
         self.checker
             .is_type_usable_as_property_name(key_type)
-            .then(|| self.checker.get_property_name_from_type(key_type))
+            .then(|| {
+                crate::sources::literal_text(&self.checker.get_property_name_from_type(key_type))
+            })
     }
 
     /// The read of the property `name` of the value `held` at `at`, its
@@ -744,7 +747,7 @@ impl Lowerer<'_, '_> {
             && types.iter().any(|ty| {
                 let apparent = self.checker.get_apparent_type_exported(*ty);
                 self.checker
-                    .get_property_of_type_exported(apparent, name)
+                    .get_property_of_type_exported(apparent, &crate::sources::port_text(name))
                     .is_nil()
             });
         let levels = if by_index { 3 } else { 2 };

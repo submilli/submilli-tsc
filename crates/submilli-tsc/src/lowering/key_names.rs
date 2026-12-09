@@ -111,8 +111,12 @@ impl<'l> Lowerer<'l, '_> {
             {
                 return Ok(None);
             }
-            let name = self.checker.get_property_name_from_type_exported(part);
-            let property = self.checker.get_property_of_type_exported(apparent, &name);
+            let name = crate::sources::literal_text(
+                &self.checker.get_property_name_from_type_exported(part),
+            );
+            let property = self
+                .checker
+                .get_property_of_type_exported(apparent, &crate::sources::port_text(&name));
             if property.is_nil() {
                 // The pin's error at the key (TS2551 of a name of no
                 // member) covers the read (INT-026; review round 1).

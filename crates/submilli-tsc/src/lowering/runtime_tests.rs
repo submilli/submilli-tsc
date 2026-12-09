@@ -529,7 +529,9 @@ impl<'l> Lowerer<'l, '_> {
         bindings: &BTreeMap<&str, &Type>,
     ) -> Step<Type> {
         if let Some(instance) = instance {
-            let property = self.checker.get_property_of_type_exported(instance, name);
+            let property = self
+                .checker
+                .get_property_of_type_exported(instance, &crate::sources::port_text(name));
             if !property.is_nil() {
                 let declared = self.checker.get_type_of_symbol(property);
                 if let Some(lowered) = self.limited(|lowerer| lowerer.lower_type(declared))? {

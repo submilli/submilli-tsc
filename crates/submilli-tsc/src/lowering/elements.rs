@@ -366,7 +366,8 @@ impl<'l> Lowerer<'l, '_> {
             });
         if let Some(member) = member {
             let key = node.argument_expression(ast);
-            let name = crate::sources::text_of(self.ast.names.text(&self.checker.sym(member).name));
+            let name =
+                crate::sources::literal_text(self.ast.names.text(&self.checker.sym(member).name));
             let variant = Ident {
                 name,
                 span: self.span(key)?,
@@ -667,7 +668,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         Ok(Some((
             Ident {
-                name: crate::sources::text_of(
+                name: crate::sources::literal_text(
                     self.ast.names.text(&self.checker.sym(property).name),
                 ),
                 span: self.span(key)?,
@@ -808,7 +809,9 @@ impl<'l> Lowerer<'l, '_> {
             return Ok(None);
         };
         Ok(Some(Ident {
-            name: crate::sources::text_of(self.ast.names.text(&self.checker.sym(property).name)),
+            name: crate::sources::literal_text(
+                self.ast.names.text(&self.checker.sym(property).name),
+            ),
             span: self.span(key)?,
         }))
     }
@@ -849,8 +852,9 @@ impl<'l> Lowerer<'l, '_> {
         };
         match (indexing, member) {
             (Indexing::ByName, Some(member)) => {
-                let name =
-                    crate::sources::text_of(self.ast.names.text(&self.checker.sym(member).name));
+                let name = crate::sources::literal_text(
+                    self.ast.names.text(&self.checker.sym(member).name),
+                );
                 if literal {
                     let name = Ident {
                         name,
@@ -893,8 +897,9 @@ impl<'l> Lowerer<'l, '_> {
         let member = self.expression_facts(node).and_then(|facts| facts.symbol);
         match (indexing, member) {
             (Indexing::ByName, Some(member)) => {
-                let name =
-                    crate::sources::text_of(self.ast.names.text(&self.checker.sym(member).name));
+                let name = crate::sources::literal_text(
+                    self.ast.names.text(&self.checker.sym(member).name),
+                );
                 Ok(!self.is_own_field(receiver_ty, member, &name))
             }
             (Indexing::ByName, None) => Ok(false),

@@ -7151,6 +7151,139 @@ fn an_element_steps_key_is_the_key_its_index_reads() {
 }
 
 #[test]
+fn an_element_steps_key_may_be_a_bindings_narrowed_read() {
+    // A key that is a binding's narrowed read (`leaves[key]` under `key !==
+    // null`, I-680) stands for the binding as its plain read does, so a
+    // property step is its read; a narrowed read of a member of the
+    // binding (a chain) is no binding's read and names no step.
+    // (The step is checked before the key's own walk, so a key the walk
+    // would reject meets the step's check first.)
+    let declared = Type::union(vec![Type::Number, Type::Null]);
+    // The key is the module-level binding `g` (I-680's `key`).
+    let key_path = |chain: Vec<PathElem>| ReferencePath {
+        root: BindingId::Global(name("g")),
+        chain,
+    };
+    let key_binding = || TypedExprKind::GlobalRef {
+        mangled: name("g"),
+        name: ident("g"),
+    };
+    let read = |key: Box<dyn Fn(&mut TypedAst) -> ExprId>| {
+        let declared = declared.clone();
+        move |t: &mut TypedAst| {
+            let receiver = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("p"),
+                    boxed: false,
+                },
+                object_of_x(declared),
+            );
+            let index = key(t);
+            let path = ReferencePath {
+                root: BindingId::Local {
+                    name: "p".to_string(),
+                    decl_scope: ScopeId(1),
+                },
+                chain: vec![PathElem::Field("x".to_string())],
+            };
+            narrowed_read(
+                t,
+                NarrowedParts {
+                    path: path.clone(),
+                    source_kind: TypedExprKind::IndexAccess { receiver, index },
+                    inner_path: path,
+                    ..narrowed_parts()
+                },
+            )
+        }
+    };
+    let local_narrow = |chain: Vec<PathElem>| {
+        move |t: &mut TypedAst| {
+            expr(
+                t,
+                TypedExprKind::LocalNarrowRef {
+                    binding: ident("#narrow_1"),
+                    path: key_path(chain.clone()),
+                },
+                Type::String,
+            )
+        }
+    };
+    let narrowed = |chain: Vec<PathElem>| {
+        move |t: &mut TypedAst| {
+            let key_declared = Type::union(vec![Type::String, Type::Null]);
+            let source_kind = if chain.is_empty() {
+                key_binding()
+            } else {
+                let receiver = expr(t, key_binding(), object_of_x(key_declared.clone()));
+                TypedExprKind::FieldAccess {
+                    private_name: None,
+                    receiver,
+                    name: ident("x"),
+                }
+            };
+            narrowed_read(
+                t,
+                NarrowedParts {
+                    path: key_path(chain.clone()),
+                    source_kind,
+                    source_ty: key_declared.clone(),
+                    binding: ident("#narrow_1"),
+                    cast_info: cast_info_for(key_declared, Type::String),
+                    inner_binding: ident("#narrow_1"),
+                    inner_path: key_path(chain.clone()),
+                    inner_ty: Type::String,
+                    ty: Type::String,
+                },
+            )
+        }
+    };
+    let not_its_reference = "a narrowed read's path is not the reference its source reads";
+    let member = || vec![PathElem::Field("x".to_string())];
+    // A narrowed binding's own read is no key (only a `Narrowed`'s read).
+    assert_eq!(
+        defect_of_value(read(Box::new(local_narrow(Vec::new())))),
+        not_its_reference
+    );
+    assert_eq!(
+        defect_of_value(read(Box::new(narrowed(Vec::new())))),
+        "valid"
+    );
+    assert_eq!(
+        defect_of_value(read(Box::new(narrowed(member())))),
+        not_its_reference
+    );
+    // A narrowed read of `this` is no binding's read (INT-142's rust
+    // review, round 3): it names no step.
+    let narrowed_this = |t: &mut TypedAst| {
+        let this_declared = Type::union(vec![Type::String, Type::Null]);
+        let this_path = ReferencePath {
+            root: BindingId::This,
+            chain: Vec::new(),
+        };
+        narrowed_read(
+            t,
+            NarrowedParts {
+                path: this_path.clone(),
+                source_kind: TypedExprKind::This,
+                source_ty: this_declared.clone(),
+                binding: ident("#narrow_1"),
+                cast_info: cast_info_for(this_declared, Type::String),
+                inner_binding: ident("#narrow_1"),
+                inner_path: this_path,
+                inner_ty: Type::String,
+                ty: Type::String,
+            },
+        )
+    };
+    assert_eq!(
+        defect_of_value(read(Box::new(narrowed_this))),
+        not_its_reference
+    );
+}
+
+#[test]
 fn a_field_of_a_function_and_a_refinement_to_what_the_receiver_does_not_hold_are_found() {
     // A function holds no property by name (its `length` is `Function`'s
     // getter, INT-053), even

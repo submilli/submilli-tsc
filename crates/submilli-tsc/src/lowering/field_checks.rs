@@ -115,7 +115,9 @@ impl Lowerer<'_, '_> {
             let Some(inherited) = self.widest_inherited_field(&ancestors, name)? else {
                 continue;
             };
-            let own = self.checker.get_property_of_type_exported(declared, name);
+            let own = self
+                .checker
+                .get_property_of_type_exported(declared, &crate::sources::port_text(name));
             if own.is_nil() {
                 continue;
             }
@@ -169,7 +171,9 @@ impl Lowerer<'_, '_> {
         let mut widest = None;
         let mut last: Option<SymbolId> = None;
         for &instance in ancestors {
-            let property = self.checker.get_property_of_type_exported(instance, name);
+            let property = self
+                .checker
+                .get_property_of_type_exported(instance, &crate::sources::port_text(name));
             if property.is_nil() {
                 break;
             }

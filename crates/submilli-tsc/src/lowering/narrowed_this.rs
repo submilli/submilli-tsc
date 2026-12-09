@@ -217,7 +217,7 @@ impl<'l> Lowerer<'l, '_> {
         let apparent = self.checker.get_apparent_type_exported(declared);
         if !self
             .checker
-            .get_property_of_type_exported(apparent, name)
+            .get_property_of_type_exported(apparent, &crate::sources::port_text(name))
             .is_nil()
         {
             return Ok(None);
@@ -427,14 +427,14 @@ impl<'l> Lowerer<'l, '_> {
         };
         match node.kind(ast) {
             SyntaxKind::PropertyAccessExpression => {
-                Some(crate::sources::text_of(node.name(ast).text(ast)))
+                Some(crate::sources::literal_text(node.name(ast).text(ast)))
             }
             // By a key: the name of the property it names (a number's,
             // `this[0]`, its property name, the checker's; a key of one
             // literal type's, I-434).
             SyntaxKind::ElementAccessExpression => {
                 let symbol = self.expression_facts(node).and_then(|facts| facts.symbol)?;
-                Some(crate::sources::text_of(
+                Some(crate::sources::literal_text(
                     self.ast.names.text(&self.checker.sym(symbol).name),
                 ))
             }

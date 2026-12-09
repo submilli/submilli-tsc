@@ -2,7 +2,7 @@ types: 8 of 31 tsc entries compared, 1 differ
 
 line 11: params
   tsc:  Params
-  ours: P_1
+  ours: P
 
 errors:
 line 16: ours: `declare` is not allowed in a script (tsc accepts)

@@ -3653,6 +3653,15 @@ INT-030.
   `packages/modules/generic_bound_given_an_array`, in the ledger under
   SUB-2433; called with strings, the same function runs (case
   `generics_across_modules`).
+- Resolved by INT-142 (D-789): every program above was ours (I-673), not
+  the back end's. The lowering tested an object type by its shape, which
+  the back end admits objects alone to; with the object type's interface
+  test and its carriers (D-784) the closure, the generic closure, the
+  package case and `553`'s string, array, `RegExp` and function checks run
+  as JavaScript does. The package case and its ledger entry are gone; the
+  closures are parity `981_closure_of_an_object_type_given_an_array.ts`;
+  `553`'s one remaining failure, its match array, is I-307's (SUB-2466).
+  SUB-2433: commented 2026-12-09 (the root was this compiler's lowering; close it).
 
 ## I-230 — Upstream note: an instantiated generic function is no longer `===` to itself
 
@@ -5458,7 +5467,10 @@ INT-030.
   codegen on our tree by this cause, for `interface SheetPropertiesPatch`,
   all of whose members are optional, one `index?: number`, in a package
   that calls `RegExp#exec`), each listed in the ledger under SUB-2466; the
-  re-pin that brings the fix removes them.
+  re-pin that brings the fix removes them. Since INT-142 an object type's
+  test names the carrier too where no array carrier admits the value
+  (I-673, D-784): `553_casts_of_values_at_object_types.ts` (`(match as {
+  index: number }).index`) is in the ledger under SUB-2466 as well.
 
 ## I-308 — A cast of a value that holds a generic and a plain function is refused
 
@@ -6548,6 +6560,14 @@ INT-030.
   read by name finds no member of `Error.prototype`). SUB-2526's proposed
   fix names `Object.prototype`'s members: to add to SUB-2526 (or to file
   apart, as its owner decides); a parity script waits for that (D-219).
+- A required member (INT-142's behavior review, round 1, 2026-12-09):
+  `type S = { n: number; toString(): string }; function str(x: S) { return
+  x.toString(); }` with `str({ n: 1 })`, which TypeScript accepts (the
+  prelude `Object`'s member counts, I-675): JavaScript `"[object
+  Object]"`; the back end `TypeError: type mismatch: expected () =>
+  string, got undefined`. Commented on SUB-2526 (2026-12-09); parity
+  `986_required_object_member_of_a_structural_value.ts`, in the ledger
+  under SUB-2526.
 
 ## I-398 — A value of an interface whose method's parameters a class's static method does not take
 
@@ -12334,6 +12354,15 @@ said:
 - Owner: INT-142 (the object branch: members, index signatures, the
   carriers by TypeScript's assignability over the object type's
   instance, as `interfaces`' families do for an interface).
+- Fixed in INT-142 (D-784, D-789): `interfaces::object_test` gives an
+  object type the lowering writes an `Interface` test of its fields and
+  index signatures, with the carriers TypeScript's assignability relates
+  to it (strings, arrays, functions, maps, sets, …), where a carrier or a
+  waived member sets it apart from its `Shape` test. SUB-2433 was ours.
+  Tests: `lowering_runtime_tests.rs` (`an_object_type_the_script_writes_
+  carries_the_values_assignable_to_it`), parity `976_object_type_tests_by_
+  assignability.ts`, `981_closure_of_an_object_type_given_an_array.ts`;
+  `553` now in the ledger under SUB-2466 (I-307).
 
 ## I-674 — A property name holding a lone surrogate is lowered as U+FFFD
 
@@ -12347,6 +12376,12 @@ said:
 - Owner: INT-142 (every name the lowering writes of a property, key or
   member read through `literal_text`'s encoding, with a run test per
   route).
+- Fixed in INT-142 (D-786): the lowering keeps every name in upstream's
+  literal encoding (`sources::literal_text`), and each checker lookup by
+  such a name converts it back (`sources::port_text`). Tests:
+  `lowering_keys.rs` (`a_name_holding_a_lone_surrogate_is_written_in_the_
+  contracts_encoding`), `literal_text.rs` (`port_text_inverts_literal_
+  text`), parity `978_lone_surrogate_names.ts`.
 
 ## I-675 — A wrapper interface's test requires a member every object has
 
@@ -12362,6 +12397,12 @@ said:
 - Owner: INT-142 (a member of the prelude's `Object` is no required
   member of an interface's structural test, as `has_member` already
   reads it for carriers).
+- Fixed in INT-142 (D-784): `interfaces::waive_object_members` makes a
+  member the prelude `Object` declares, at a type TypeScript relates to
+  the interface's, optional in the test and not among its `methods`.
+  Tests: `lowering_runtime_tests.rs` (`a_member_every_object_has_from_
+  object_is_no_member_a_test_requires`), parity `977_prelude_object_
+  members_in_interface_tests.ts`.
 
 ## I-676 — A generic function type's own type parameters are renamed in a declaration
 
@@ -12377,6 +12418,12 @@ said:
   the clearer.
 - Owner: INT-142 (keep the source's name where no type parameter of
   that name is bound around the type).
+- Fixed in INT-142 (D-787): `generic_values::kept_type_parameter_name`
+  keeps the source's name where the script declares that type parameter
+  and no other of the name, and no name given before is it. Tests:
+  `lowering_generic_values.rs` (`a_generic_function_types_own_type_
+  parameter_keeps_its_source_name`), parity `980_generic_function_types_
+  by_source_names.ts`.
 
 ## I-677 — A checked host call that upstream's gate refuses fails in codegen
 
@@ -12443,6 +12490,14 @@ said:
   same.
 - Owner: INT-142 (beside I-673: the carriers by TypeScript's
   assignability, here a function's).
+- Fixed in INT-142 (D-784, D-785): an interface or object type without a
+  call signature holds `FunctionAny` where the checker relates `(...args:
+  any) => any` to it (`function_satisfies_instance`): `Len` admits a
+  function. The `Sized` program is not one: `Sized` is a weak type, a
+  function type shares no property with it (TS2559), so TypeScript does
+  not relate them and the checked cast throws, as O-40 says (D-785; the
+  fixture is class `checked-as`). Tests: `lowering_runtime_tests.rs`,
+  `lowering_bounds.rs`, parity `976_object_type_tests_by_assignability.ts`.
 
 ## I-680 — A narrowed element read keyed by a narrowed module-level binding is an internal failure
 
@@ -12460,6 +12515,12 @@ said:
   one has none. The base gives the same.
 - Owner: INT-142 (the narrowed read's path for an element read whose key
   is a narrowed module-level binding, as the validator reads it).
+- Fixed in INT-142 (D-784): `validate::is_named_constant` takes a
+  binding's narrowed read with no chain as the binding's read. Tests:
+  `lowering_narrowing.rs` (`an_element_read_keyed_by_a_narrowed_binding_
+  is_narrowed_by_it`), parity `979_narrowed_key_of_a_module_binding.ts`.
+  Upstream's fixture now compiles and returns `3`; it expects upstream's
+  own refusal, which TypeScript does not make (class `upstream-rejects`).
 
 ## I-681 — The pin reports a destructuring hole past its default's length as an implicit `any`
 
@@ -12521,6 +12582,13 @@ said:
 - Owner: INT-142. Attribute each line against the pin's `.types` and the
   `typed` stage (INT-028); fix a lowering type that differs from the pin's,
   or record it.
+- Attributed in INT-142 (D-788): none is a lowering type that means
+  otherwise; every line has a class in `docs/integration-proof-failures.
+  tsv` (65 `type-rendering`, among them `x16`, written `T` by the
+  contract's `Type::union`, which drops a member another holds; 46
+  `runner-same-span`; 32 `global-scope`; 16 `runner-held-chain`; 14
+  `case-options`; 9 `error-line`; 4 `uninitialized-slot`; 4 I-614; 2
+  `baseline-version`; 2 `any-unknown`).
 
 ## I-684 — A `?.` of a read that may find no value, of a type parameter's type, throws at a check
 
@@ -12935,3 +13003,90 @@ said:
   from the context, keeps row `missing-value`'s throw (D-768).
 - Owner: INT-144: decide a parameter's declared type from its symbol,
   written or contextual.
+
+## I-708 — Upstream note: a checked cast to an alias of an object type skips the type's interface test
+
+- Program (found by INT-142's rust review, round 1, 2026-12-09):
+  `type L = { length: number }; function f(x: unknown): number { return
+  (x as L).length; } function main(): number { return f("abc"); }`; the
+  same with `Readonly<{ length: number }>` and `type L = { length: number
+  } & { a?: number }`.
+- JavaScript `3`; TypeScript relates `string` to `{ length: number }`
+  under any name, and O-40's check passes what TypeScript's assignability
+  admits.
+- Our tree: the object type's `Interface` test, keyed by the peeled type
+  as both front ends key every test (upstream's
+  `record_runtime_type_test_inner` keys by `ty.peel()`), names the
+  `String` carrier (I-673, D-784); the cast's `check` is the `Alias` of
+  that object type. Written inline (`x as { length: number }`) it runs.
+- The back end: `TypeError: type mismatch: expected L, got string`:
+  `emit_structural_test_inner`'s `Type::Object` arm (`cast_check.rs` at
+  the pin) matches on `ty.lowered()` but looks the test up with
+  `runtime_type_tests.get(ty)`, the alias, misses it and tests the shape
+  alone.
+- Proposed fix (a runtime change): look the test up by `ty.lowered()` in
+  that arm, as the file's other lookups do.
+- Upstream issue: SUB-2688 (filed 2026-12-09, the Submilli team's
+  `interpreter` project). Records: row `aliased-object-test` (§12); parity
+  `982_aliased_object_type_tests.ts`, in the ledger (checks 1 to 3 fail at
+  the pin).
+
+## I-709 — A computed key joined from two lone surrogate halves names no property the lowering finds
+
+- Program (found by INT-142's rust review, round 1): `function main():
+  number { const k = `${"\ud83d"}${"\ude00"}` as const; const o = { [k]: 1,
+  b: 2 }; const { [k]: v } = o; return v - 1; }`.
+- TypeScript: accepted (the type prints `{ "😀": number }`); JavaScript
+  `0`: the two halves are one string `"😀"`.
+- Ours: STC0025 "cannot lower the read of `😀` in a pattern": the checker
+  names the property by the two halves, each a lone surrogate in the port
+  form, where the lowering's name (`literal_text`, which joins a pair into
+  its character, D-786) converts back (`port_text`) to the character's
+  own form, which the checker's lookup does not find. The base refuses it
+  too (pre-existing; the checker's property-name strings are the port's
+  WTF-8-like bytes, in which a joined pair and its halves differ).
+- Owner: INT-098 (the audit that closes the lowering): a name whose
+  halves the checker holds apart, looked up by the checker's own name.
+
+## I-710 — Upstream note: a checked cast of a `RegExp` to `{ global: true }` passes
+
+- Program (found by INT-142's behavior review, round 1, 2026-12-09):
+  `function isGlobal(t: unknown): boolean { return (t as { global: true
+  }).global; }` with `isGlobal(/b/)`.
+- TypeScript relates no `RegExp` to `{ global: true }` (its `global` is
+  `boolean`), so O-40's checked cast throws; JavaScript runs the cast as
+  nothing.
+- Our tree: the cast's test is `Shape({ global: true })`, no carrier (the
+  base gives the same).
+- The back end (at `19268bf9`): the cast passes, and `/b/.global` is
+  `false`.
+- Proposed fix (a runtime change): an object type's shape test admits a
+  host `RegExp` only where the type's members, literal fields included,
+  fit it.
+- Upstream issue: SUB-2689 (filed 2026-12-09, the Submilli team's
+  `interpreter` project). Records: row `literal-field-host-value` (§12);
+  parity `985_literal_field_test_of_a_host_value.ts`, in the ledger.
+
+## I-711 — A checked cast to an object type naming a type parameter has no carriers per instantiation
+
+- Program (found by INT-142's behavior review, round 1): `function
+  lenOf<T>(t: unknown): T { return (t as { length: T }).length; }` with
+  `lenOf<number>("abc")`.
+- TypeScript: accepted; with `T = number` TypeScript relates `string` to
+  `{ length: number }`, so O-40's check passes it; JavaScript `3`.
+- Ours: `TypeError: type mismatch`: an object type of a type parameter's
+  member has no instance-wise test, where an interface's has its generic
+  form (I-116). The base gives the same (only a shape test then).
+- Owner: INT-098 (the audit that closes the lowering): an object type's
+  carriers per instantiation, as an interface's.
+
+## I-712 — A refusal names a name holding a lone surrogate in the contract's internal encoding
+
+- Program (found by INT-142's behavior review, round 1): `class C {
+  "\ud800"(): number; "\ud800"(x?: number): number { return 1; } }`.
+- Ours: the refusal reads "…the overloads of `\u{10fffe}\u{100000}` of the
+  class `C`…" (since INT-142, D-786, names are kept in the literal
+  encoding); the base printed "`���`". Neither is readable; TypeScript
+  writes such a name `"\uD800"`.
+- Owner: DIA-001 (structured diagnostics): a name in a message rendered
+  readably, a lone surrogate as its escape.

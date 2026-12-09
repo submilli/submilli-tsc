@@ -597,7 +597,9 @@ impl<'l> Lowerer<'l, '_> {
         // number }`, whose member is its own field, is read by name with the
         // objects of no class: `instance_class_entries`.)
         self.instance_class_entry(ty)?;
-        let property = self.checker.get_property_of_type_exported(ty, name);
+        let property = self
+            .checker
+            .get_property_of_type_exported(ty, &crate::sources::port_text(name));
         if property.is_nil() {
             return None;
         }
@@ -865,7 +867,9 @@ impl<'l> Lowerer<'l, '_> {
         used: Use,
     ) -> Option<Reading<'l>> {
         let apparent = self.checker.get_apparent_type_exported(ty);
-        let property = self.checker.get_property_of_type_exported(apparent, name);
+        let property = self
+            .checker
+            .get_property_of_type_exported(apparent, &crate::sources::port_text(name));
         if property.is_nil() {
             let reading = self.reading_without_property(apparent, name, tag, used);
             // Of a generic intersection whose lowering holds no index
@@ -1301,7 +1305,7 @@ impl<'l> Lowerer<'l, '_> {
         if tag == Tag::Object {
             let index = self
                 .checker
-                .get_applicable_index_info_for_name(apparent, name);
+                .get_applicable_index_info_for_name(apparent, &crate::sources::port_text(name));
             if index.is_nil() {
                 return None;
             }
@@ -1357,7 +1361,7 @@ impl<'l> Lowerer<'l, '_> {
         let apparent = self.checker.get_apparent_type_exported(value);
         let absent = self
             .checker
-            .get_property_of_type_exported(apparent, name)
+            .get_property_of_type_exported(apparent, &crate::sources::port_text(name))
             .is_nil();
         (absent && self.is_normalized_literal(apparent, name)).then_some(Reading::Absent)
     }
@@ -1789,7 +1793,7 @@ impl<'l> Lowerer<'l, '_> {
     pub(super) fn callee_member_text(&mut self, callee: Node) -> String {
         match self.callee_member_ident(callee) {
             Ok(name) => name.name,
-            Err(_) => crate::sources::text_of(self.member_name(callee).text(self.ast)),
+            Err(_) => crate::sources::literal_text(self.member_name(callee).text(self.ast)),
         }
     }
 
@@ -2810,13 +2814,13 @@ impl<'l> Lowerer<'l, '_> {
         let apparent = self.checker.get_apparent_type_exported(ty);
         let property = self
             .checker
-            .get_type_of_property_of_type_exported(apparent, name);
+            .get_type_of_property_of_type_exported(apparent, &crate::sources::port_text(name));
         if !property.is_nil() {
             return property;
         }
         let index = self
             .checker
-            .get_applicable_index_info_for_name(apparent, name);
+            .get_applicable_index_info_for_name(apparent, &crate::sources::port_text(name));
         if !index.is_nil() {
             return self.checker.index_info(index).value_type;
         }
@@ -2842,7 +2846,7 @@ impl<'l> Lowerer<'l, '_> {
         let group = self.checker.get_union_type(types);
         let member = self
             .checker
-            .get_type_of_property_of_type_exported(group, name);
+            .get_type_of_property_of_type_exported(group, &crate::sources::port_text(name));
         // An optional method, which TypeScript calls where it is told the
         // method is present (`h.m!(…)`, a narrowed `h.m(…)`; TS2722
         // otherwise), is called by the signatures of the method it holds
@@ -3922,7 +3926,8 @@ impl<'l> Lowerer<'l, '_> {
         if symbol.is_nil() || !submilli_front_end::mangle::is_builtin(&entry.mangled_name) {
             return None;
         }
-        let name = crate::sources::text_of(self.ast.names.text(&self.checker.sym(symbol).name));
+        let name =
+            crate::sources::literal_text(self.ast.names.text(&self.checker.sym(symbol).name));
         if crate::global_scope::viewed_collection(&name) != Some(entry.name.as_str()) {
             return None;
         }

@@ -771,7 +771,7 @@ impl Lowerer<'_, '_> {
         let declaration = *self.checker.sym(symbol).declarations.first()?;
         #[cfg(test)]
         if self.any_type_parameter && declaration.kind(ast) == SyntaxKind::TypeParameter {
-            return Some(Type::TypeVar(crate::sources::text_of(
+            return Some(Type::TypeVar(crate::sources::literal_text(
                 declaration.name(ast).text(ast),
             )));
         }
@@ -806,7 +806,11 @@ impl Lowerer<'_, '_> {
         });
         (declaration.kind(ast) == SyntaxKind::TypeParameter
             && (of_script_function || of_script_type))
-            .then(|| Type::TypeVar(crate::sources::text_of(declaration.name(ast).text(ast))))
+            .then(|| {
+                Type::TypeVar(crate::sources::literal_text(
+                    declaration.name(ast).text(ast),
+                ))
+            })
     }
 
     /// The declared type of the class whose `this` type `t` is, where `t`

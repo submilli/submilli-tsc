@@ -8062,14 +8062,26 @@ fn bounds_of(generics: &GenericParameters) -> BTreeMap<&str, &Type> {
 /// is the checker's, not the tree's, so any such binding stands for a
 /// property step (a parameter's read with one is a lowering defect this
 /// rule does not catch; the lowering gives a parameter a `Key` step).
+/// The binding's narrowed read is its read too (`if (key !== null)
+/// leaves[key]` of a `const key: string | null = "k"`, which TypeScript
+/// names `leaves.k` all the same, I-680): a `Narrowed` of the binding
+/// itself (no chain). (A `LocalNarrowRef` is no key: it is only a
+/// `Narrowed`'s own read, `Place::NarrowedRead`.)
 fn is_named_constant(key: &submilli_front_end::typed_ast::TypedExpr) -> bool {
-    matches!(
-        key.kind,
-        TypedExprKind::LocalRef { .. } | TypedExprKind::GlobalRef { .. }
-    ) && !matches!(
-        key.ty.peel(),
-        Type::StringLiteral(_) | Type::NumberLiteral(_)
-    )
+    let binding = match &key.kind {
+        TypedExprKind::LocalRef { .. } | TypedExprKind::GlobalRef { .. } => true,
+        // A binding's narrowed read, not `this`'s (a `this` key is no
+        // named constant, INT-142's rust review, round 3).
+        TypedExprKind::Narrowed { path, .. } => {
+            path.chain.is_empty() && !matches!(path.root, BindingId::This)
+        }
+        _ => false,
+    };
+    binding
+        && !matches!(
+            key.ty.peel(),
+            Type::StringLiteral(_) | Type::NumberLiteral(_)
+        )
 }
 
 /// The `typeof` tag of the values of `ty`, a dispatch's view (its

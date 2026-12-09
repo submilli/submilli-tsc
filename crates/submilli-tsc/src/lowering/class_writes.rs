@@ -468,19 +468,19 @@ impl<'l> Lowerer<'l, '_> {
         let Some(narrowed) = narrowed else {
             let member = self
                 .checker
-                .get_type_of_property_of_type_exported(sub, name);
+                .get_type_of_property_of_type_exported(sub, &crate::sources::port_text(name));
             return !member.is_nil() && self.checker.is_type_assignable_to_exported(value, member);
         };
         let mapped = self.subclass_at_class_parameters(sub, narrowed);
         let at_class = self
             .checker
-            .get_type_of_property_of_type_exported(mapped, name);
+            .get_type_of_property_of_type_exported(mapped, &crate::sources::port_text(name));
         if !at_class.is_nil() && self.checker.is_type_assignable_to_exported(value, at_class) {
             return true;
         }
         let member = self
             .checker
-            .get_type_of_property_of_type_exported(sub, name);
+            .get_type_of_property_of_type_exported(sub, &crate::sources::port_text(name));
         if member.is_nil() {
             return false;
         }

@@ -21,7 +21,7 @@ use super::types::{Lowered, NotLowered, Outside, Walk};
 use crate::prelude::{
     LiteralValue, Node, ObjectFlags, SymbolId, SyntaxKind, TypeAlias, TypeData, TypeFlags, TypeId,
 };
-use crate::sources::text_of;
+use crate::sources::literal_text;
 
 /// The prelude's utility types, which upstream evaluates itself
 /// (`typechecker/infer/utility_types.rs`).
@@ -756,14 +756,18 @@ impl<'l> Lowerer<'l, '_> {
             if name.is_internal() {
                 return None;
             }
-            let name = text_of(self.ast.names.text(&name));
-            let own = self.checker.get_property_of_type_exported(t, &name);
+            let name = literal_text(self.ast.names.text(&name));
+            let own = self
+                .checker
+                .get_property_of_type_exported(t, &crate::sources::port_text(&name));
             if own.is_nil() {
                 continue;
             }
             let source = self.checker.get_type_of_symbol(own);
             let target = self.checker.get_type_of_symbol(property);
-            let key = self.checker.get_string_literal_type(&name);
+            let key = self
+                .checker
+                .get_string_literal_type(&crate::sources::port_text(&name));
             // (A question after the check, with its own instantiation
             // count.)
             self.checker.begin_query();
@@ -1420,7 +1424,7 @@ impl<'l> Lowerer<'l, '_> {
                 return Err(Outside::Unexpressed.into());
             }
         };
-        let name = text_of(self.ast.names.text(&self.checker.sym(symbol).name));
+        let name = literal_text(self.ast.names.text(&self.checker.sym(symbol).name));
         Ok(whole.with_enum_member(&name, value, members))
     }
 
@@ -1484,7 +1488,7 @@ impl<'l> Lowerer<'l, '_> {
                 if self.is_template_strings_type(t) {
                     return Err(Outside::TemplateStrings.into());
                 }
-                let name = text_of(self.ast.names.text(&self.checker.sym(symbol).name));
+                let name = literal_text(self.ast.names.text(&self.checker.sym(symbol).name));
                 return Err(if self.library.unsupplied(&name).is_some() {
                     Outside::Unsupplied(symbol)
                 } else if self.library.circular(&name).is_some() {

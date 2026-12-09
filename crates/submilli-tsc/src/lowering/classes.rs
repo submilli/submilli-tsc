@@ -276,10 +276,9 @@ impl Lowerer<'_, '_> {
         // its instance type has no lowering. Refused, which that error
         // covers, and its uses are rooted at it (I-366).
         let mut names = rustc_hash::FxHashSet::default();
-        let duplicated = declaration
-            .type_parameters(ast)
-            .iter()
-            .any(|parameter| !names.insert(crate::sources::text_of(parameter.name(ast).text(ast))));
+        let duplicated = declaration.type_parameters(ast).iter().any(|parameter| {
+            !names.insert(crate::sources::literal_text(parameter.name(ast).text(ast)))
+        });
         if duplicated {
             let construct = format!(
                 "the class `{}` of two type parameters of one name",
@@ -1133,7 +1132,7 @@ impl Lowerer<'_, '_> {
         // A private name is its text, `#` and all (the checker's symbol is
         // named apart for its class, `__#<class>@#x`).
         if name.kind(ast) == SyntaxKind::PrivateIdentifier {
-            return Some(crate::sources::text_of(name.text(ast)));
+            return Some(crate::sources::literal_text(name.text(ast)));
         }
         self.declared_member_name(member)
     }
@@ -2116,7 +2115,7 @@ impl Lowerer<'_, '_> {
         let Some((declaration, holder)) = member else {
             return Some(self.refuse_method_value(node, None));
         };
-        let class = crate::sources::text_of(holder.name(ast).text(ast));
+        let class = crate::sources::literal_text(holder.name(ast).text(ast));
         let method = self.class_member_name(declaration)?;
         Some(self.refuse_class_method_value(node, &class, &method))
     }
@@ -2226,7 +2225,7 @@ impl Lowerer<'_, '_> {
         }
         // (Through an own module's namespace import, `m.C`, its source.)
         let name = if node.kind(self.ast) == SyntaxKind::Identifier {
-            crate::sources::text_of(node.text(self.ast))
+            crate::sources::literal_text(node.text(self.ast))
         } else {
             self.source_text(node)
         };
@@ -2542,7 +2541,7 @@ impl Lowerer<'_, '_> {
                 // (A default export's class of no name is `default`.)
                 let base_name = present(owner.name(ast)).map_or_else(
                     || "default".to_string(),
-                    |name| crate::sources::text_of(name.text(ast)),
+                    |name| crate::sources::literal_text(name.text(ast)),
                 );
                 let construct = format!(
                     "the class `{class_name}`, which implements no `{name}` of the abstract class `{base_name}`"
@@ -2628,11 +2627,11 @@ impl Lowerer<'_, '_> {
             // number, their canonical name; any other key names no one
             // method.)
             let name = match key.kind(ast) {
-                SyntaxKind::Identifier => crate::sources::text_of(key.text(ast)),
+                SyntaxKind::Identifier => crate::sources::literal_text(key.text(ast)),
                 SyntaxKind::StringLiteral => crate::sources::literal_text(key.text(ast)),
                 // (The scanner's text of a number is its canonical name, as
                 // `class_member_name` names a method `1()`.)
-                SyntaxKind::NumericLiteral => crate::sources::text_of(key.text(ast)),
+                SyntaxKind::NumericLiteral => crate::sources::literal_text(key.text(ast)),
                 SyntaxKind::ComputedPropertyName => {
                     let literal = self
                         .expression_facts(key.expression(ast))
@@ -2713,7 +2712,7 @@ impl Lowerer<'_, '_> {
         let prototype = at.parent(ast);
         if prototype.kind(ast) != SyntaxKind::PropertyAccessExpression
             || prototype.expression(ast) != at
-            || crate::sources::text_of(prototype.name(ast).text(ast)) != "prototype"
+            || crate::sources::literal_text(prototype.name(ast).text(ast)) != "prototype"
         {
             return None;
         }
@@ -3580,7 +3579,7 @@ impl Lowerer<'_, '_> {
         let class = (!declaration.is_nil())
             .then(|| declaration.name(ast))
             .filter(|name| name.is_some())
-            .map(|name| crate::sources::text_of(name.text(ast)))
+            .map(|name| crate::sources::literal_text(name.text(ast)))
             .unwrap_or_default();
         let construct = format!("a `return` of a value in the constructor of the class `{class}`");
         let factory = if class.is_empty() {
@@ -3660,7 +3659,7 @@ impl Lowerer<'_, '_> {
                         .as_ref()
                         .map(|context| context.declaration.name(ast))
                         .filter(|name| name.is_some())
-                        .map(|name| crate::sources::text_of(name.text(ast)));
+                        .map(|name| crate::sources::literal_text(name.text(ast)));
                     let (Some(class), Some(name)) = (class, lowerer.class_member_name(member))
                     else {
                         return Err(lowerer.refuse_kind(member));
@@ -5064,7 +5063,7 @@ impl<'l> Lowerer<'l, '_> {
         let left = super::expressions::skip_parentheses(ast, node.expression(ast));
         let name = match node.kind(ast) {
             SyntaxKind::PropertyAccessExpression => {
-                crate::sources::text_of(node.name(ast).text(ast))
+                crate::sources::literal_text(node.name(ast).text(ast))
             }
             _ => match self.member_key(node) {
                 Ok(Some((name, _))) => name.name,
@@ -6286,7 +6285,7 @@ impl Lowerer<'_, '_> {
         let text = self.source_text(node);
         let construct = match node.kind(ast) {
             SyntaxKind::PropertyAccessExpression => {
-                let name = crate::sources::text_of(node.name(ast).text(ast));
+                let name = crate::sources::literal_text(node.name(ast).text(ast));
                 format!("the static member `{name}` that no class declares, written as `{text}`")
             }
             _ => format!("the static member that no class declares, written as `{text}`"),
@@ -7147,7 +7146,7 @@ pub(super) fn nested_class_construct(ast: &crate::ast::Ast, declaration: Node) -
     } else {
         format!(
             "the class `{}` declared below the top level",
-            crate::sources::text_of(name.text(ast))
+            crate::sources::literal_text(name.text(ast))
         )
     }
 }
@@ -7173,7 +7172,7 @@ fn is_literal_name(ast: &crate::ast::Ast, name: Node) -> bool {
             let operand = expression.operand(ast);
             operand.kind(ast) == SyntaxKind::NumericLiteral
                 && expression.operator(ast) == SyntaxKind::MinusToken
-                && crate::sources::text_of(operand.text(ast)) != "0"
+                && crate::sources::literal_text(operand.text(ast)) != "0"
         }
         _ => false,
     }

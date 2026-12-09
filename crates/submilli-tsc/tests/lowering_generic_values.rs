@@ -149,8 +149,9 @@ fn a_generic_function_read_as_a_value_is_of_its_generic_type_and_called_at_its_t
         assert_eq!(generics.names.len(), 1, "{read:?}");
         let own = Type::TypeVar(generics.names[0].clone());
         assert_eq!((params.as_slice(), &**ret), (&[own.clone()][..], &own));
-        // Named as no type parameter of the script is.
-        assert_ne!(generics.names[0], "T");
+        // By its own name: the script's one type parameter `T` is it, and
+        // nothing binds `T` around the read (I-676, D-787).
+        assert_eq!(generics.names[0], "T");
     }
     // (TypeScript infers the literal's type for `T`.)
     assert_eq!(
@@ -1023,5 +1024,124 @@ fn a_conditional_callees_generic_branch_may_be_any_value_of_a_generic_type() {
             "{header}function main(): number {{\n  const flag = Math.random() < 2;\n  const r = (flag ? {branch} : len)(\"abc\");\n  return 0;\n}}\n"
         ));
         assert_eq!(instantiations(&typed_ast).len(), 1, "{branch}");
+    }
+}
+
+/// The names each generic function type in `typed_ast`'s declarations and
+/// parameters binds, in the order they are written.
+fn function_type_binders(typed_ast: &TypedAst) -> Vec<String> {
+    let text = format!("{:?} {:?}", typed_ast.types, typed_ast.functions);
+    text.match_indices("Function { generics: GenericParameters { names: [")
+        .filter_map(|(at, found)| {
+            let rest = text.get(at + found.len()..)?;
+            let end = rest.find(']')?;
+            Some(rest.get(..end)?.replace('"', ""))
+        })
+        .filter(|names| !names.is_empty())
+        .collect()
+}
+
+#[test]
+fn a_generic_function_types_own_type_parameter_keeps_its_source_name() {
+    // The script's one `T` (I-676, D-787): `<T>(item: T) => T`, as
+    // upstream's front end writes it.
+    // (The alias's declaration and the parameter's alias both write it.)
+    let typed_ast = lowered("type Id = <T>(item: T) => T;\nfunction f(g: Id): void {}\n");
+    assert_eq!(function_type_binders(&typed_ast), ["T", "T"]);
+    // Another type parameter of the script named `T`, whose uses a type
+    // may hold: a fresh name.
+    let typed_ast = lowered(
+        "type Id = <T>(item: T) => T;\nfunction k<T>(x: T): T {\n  return x;\n}\nfunction f(g: Id): void {}\n",
+    );
+    let binders = function_type_binders(&typed_ast);
+    assert!(
+        !binders.is_empty() && binders.iter().all(|name| name != "T"),
+        "{binders:?}"
+    );
+    // Another instance of the same declaration, here one inside the other:
+    // the name is given once, so the inner binds another.
+    let typed_ast = lowered(
+        "type Chain<U> = <T>(item: T, prior: U) => T;\nfunction f(c: Chain<Chain<number>>): void {}\n",
+    );
+    let binders = function_type_binders(&typed_ast);
+    assert!(binders.iter().any(|name| name == "T"), "{binders:?}");
+    assert!(
+        binders.iter().any(|name| name.starts_with("T_")),
+        "{binders:?}"
+    );
+}
+
+#[test]
+fn kept_type_parameter_names_are_found_in_linear_time() {
+    // Many generic function types, each of a type parameter of its own
+    // name and many of one shared name (I-676, D-787): the script's
+    // declarations of each name are gathered once, so each type parameter
+    // is named at a constant cost.
+    let time = |count: usize| {
+        let mut source = String::new();
+        for i in 0..count {
+            writeln!(
+                source,
+                "type Own{i} = <U{i}>(item: U{i}) => U{i};\ntype Shared{i} = <T>(item: T) => T;\nfunction f{i}(g: Own{i}, h: Shared{i}): void {{}}"
+            )
+            .unwrap();
+        }
+        let started = std::time::Instant::now();
+        let typed_ast = lowered(&source);
+        let elapsed = started.elapsed();
+        assert_eq!(typed_ast.functions.len(), count);
+        elapsed
+    };
+    let small = time(250);
+    let large = time(1_000);
+    // Four times the input in well under sixteen times the time.
+    assert!(
+        large < small * 10 + std::time::Duration::from_millis(500),
+        "{small:?} {large:?}"
+    );
+}
+
+#[test]
+fn a_type_parameter_the_script_does_not_declare_is_never_kept() {
+    // The closure's own type parameter is the prelude's (`Array.of`'s
+    // `T`), and the script declares one `T`, `k`'s (I-676, D-787): the
+    // name is the script's declaration's alone, so the closure's is named
+    // afresh, never `T`, which `k`'s `T` binds around it.
+    let typed_ast = lowered(
+        "function k<T>(x: T): number {\n  const c: typeof Array.of = (...items) => items;\n  return c(1, 2).length;\n}\nfunction main(): number {\n  return k(\"a\") - 2;\n}\n",
+    );
+    let text = format!("{typed_ast:?}");
+    let binders: Vec<&str> = text
+        .match_indices("GenericParameters { names: [")
+        .filter_map(|(at, opening)| {
+            let rest = text.get(at + opening.len()..)?;
+            rest.get(..rest.find(']')?)
+        })
+        .collect();
+    assert_eq!(
+        binders.iter().filter(|names| **names == "\"T\"").count(),
+        1,
+        "{binders:?}"
+    );
+    assert!(
+        binders.iter().any(|names| names.starts_with("\"T_")),
+        "{binders:?}"
+    );
+}
+
+#[test]
+fn a_closure_typed_by_its_enclosing_generic_declaration_names_its_type_parameter_afresh() {
+    // A generic closure typed by the signature of the function, method or
+    // closure it is in (`const h: typeof k = (y) => y` in `k<T>`) binds
+    // that declaration's type parameter inside the declaration's own
+    // binder, which writes it by its source name: the closure's is named
+    // afresh (INT-142's rust review, round 3), and each tree validates.
+    for source in [
+        "function k<T>(x: T): T {\n  const h: typeof k = (y) => y;\n  return h(x);\n}\nfunction main(): number {\n  return k(4);\n}\n",
+        "class C {\n  m<T>(x: T): T {\n    const h: C[\"m\"] = (y) => y;\n    return h(x);\n  }\n}\nfunction main(): number {\n  return new C().m(4);\n}\n",
+        "function k<T>(x: T): T {\n  const h: K = (y) => y;\n  return h(x);\n}\ntype K = typeof k;\nfunction main(): number {\n  return k(4);\n}\n",
+        "const k = <T>(x: T): T => {\n  const h: typeof k = (y) => y;\n  return h(x);\n};\nfunction main(): number {\n  return k(4);\n}\n",
+    ] {
+        lowered(source);
     }
 }

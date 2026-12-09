@@ -194,6 +194,7 @@ const NAMED: &[(&str, &[&str])] = &[
             "787_this_narrowed_to_parts_patterns.ts",
             "803_unreached_this_forms_left.ts",
             "882_this_and_keyed_writes_of_built_in_classes.ts",
+            "980_generic_function_types_by_source_names.ts",
         ],
     ),
     // (Its read after `delete o["a"]` is converted by `String(…)`, which

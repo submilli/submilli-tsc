@@ -2893,7 +2893,10 @@ impl Lowerer<'_, '_> {
             names.members.iter().all(|(name, _)| {
                 !self
                     .checker
-                    .get_type_of_property_of_type_exported(apparent, name)
+                    .get_type_of_property_of_type_exported(
+                        apparent,
+                        &crate::sources::port_text(name),
+                    )
                     .is_nil()
             })
         })
@@ -2930,11 +2933,11 @@ impl Lowerer<'_, '_> {
         members.into_iter().any(|member| {
             let apparent = self.checker.get_apparent_type_exported(member);
             self.checker
-                .get_type_of_property_of_type_exported(apparent, &name)
+                .get_type_of_property_of_type_exported(apparent, &crate::sources::port_text(&name))
                 .is_nil()
                 && !self
                     .checker
-                    .get_applicable_index_info_for_name(apparent, &name)
+                    .get_applicable_index_info_for_name(apparent, &crate::sources::port_text(&name))
                     .is_nil()
         })
     }

@@ -947,11 +947,11 @@ impl Lowerer<'_, '_> {
                     let ty = self.expression_facts(key)?.ty;
                     let literal = crate::prelude::TypeFlags::STRING_LITERAL
                         | crate::prelude::TypeFlags::NUMBER_LITERAL;
-                    self.checker
-                        .ty(ty)
-                        .flags
-                        .intersects(literal)
-                        .then(|| self.checker.get_property_name_from_type_exported(ty))
+                    self.checker.ty(ty).flags.intersects(literal).then(|| {
+                        crate::sources::literal_text(
+                            &self.checker.get_property_name_from_type_exported(ty),
+                        )
+                    })
                 }
                 Written::Spread(_) => None,
             })

@@ -1421,7 +1421,7 @@ impl Lowerer<'_, '_> {
             }
             // A name of the global scope (INT-014), or a declaration the
             // subset has no binding for.
-            let name = crate::sources::text_of(node.text(self.ast));
+            let name = crate::sources::literal_text(node.text(self.ast));
             return Err(self.refuse(node, &format!("the reference to `{name}`")));
         };
         self.note_use_of(node, symbol, &binding)?;
@@ -1454,7 +1454,7 @@ impl Lowerer<'_, '_> {
                 .flags
                 .intersects(crate::prelude::SymbolFlags::ENUM)
             {
-                let name = crate::sources::text_of(node.text(self.ast));
+                let name = crate::sources::literal_text(node.text(self.ast));
                 return Err(self.refuse(node, &format!("the enum `{name}` as a value")));
             }
             // A class read as a value (`const K = C`, `typeof C`): row

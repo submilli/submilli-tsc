@@ -692,7 +692,7 @@ impl Lowerer<'_, '_> {
                         .symbols
                         .entries(exports)
                         .into_iter()
-                        .map(|(name, symbol)| (text_of(ast.names.text(&name)), symbol))
+                        .map(|(name, symbol)| (literal_text(ast.names.text(&name)), symbol))
                         .collect(),
                 )
             }
@@ -700,7 +700,7 @@ impl Lowerer<'_, '_> {
         let given = self.checker.get_exports_of_module(source);
         let mut exported = Vec::new();
         for (name, symbol) in self.checker.symbols.entries(given) {
-            let name = text_of(ast.names.text(&name));
+            let name = literal_text(ast.names.text(&name));
             if name == "default" || own.get(&name) != Some(&symbol) {
                 continue;
             }
@@ -808,7 +808,7 @@ impl Lowerer<'_, '_> {
                     match name.kind(ast) {
                         SyntaxKind::Identifier => {
                             let symbol = self.checker.get_symbol_of_declaration(name.parent(ast));
-                            names.push((symbol, text_of(name.text(ast)), namespace));
+                            names.push((symbol, literal_text(name.text(ast)), namespace));
                         }
                         SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern => {
                             let elements: Vec<Node> = name.elements(ast).iter().collect();
@@ -831,7 +831,7 @@ impl Lowerer<'_, '_> {
             return names;
         };
         let symbol = self.checker.get_symbol_of_declaration(statement);
-        names.push((symbol, text_of(name.text(ast)), namespace));
+        names.push((symbol, literal_text(name.text(ast)), namespace));
         names
     }
 
@@ -1021,7 +1021,7 @@ fn static_entries(entry: &TypeSymbol, at: Span) -> Vec<ExportEntry> {
 fn export_name(ast: &crate::ast::Ast, name: Node) -> String {
     match name.kind(ast) {
         SyntaxKind::StringLiteral => literal_text(name.text(ast)),
-        _ => text_of(name.text(ast)),
+        _ => literal_text(name.text(ast)),
     }
 }
 

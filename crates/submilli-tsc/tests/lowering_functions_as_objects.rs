@@ -376,7 +376,7 @@ fn an_interface_with_a_call_signature_a_function_satisfies_has_the_function_carr
     // that type, so a closure passes it (upstream's
     // `non_shape_interface_carriers`); one with a member a function lacks
     // has none (only a hybrid has it); a constructor of the global scope
-    // has it for the built-in.
+    // has it for the built-in. None holds `FunctionAny` (I-679, D-784).
     let tests = |source: &str| {
         let typed_ast = lowered(&format!(
             "{source}\nfunction main(): number {{ return 0; }}"
@@ -393,10 +393,12 @@ fn an_interface_with_a_call_signature_a_function_satisfies_has_the_function_carr
                     test.non_shape_carriers.iter().any(|carrier| {
                         matches!(carrier, submilli_front_end::InterfaceCarrier::Function(_))
                     }),
+                    test.non_shape_carriers
+                        .contains(&submilli_front_end::InterfaceCarrier::FunctionAny),
                 )),
                 _ => None,
             })
-            .collect::<Vec<(String, bool)>>()
+            .collect::<Vec<(String, bool, bool)>>()
     };
     for (source, name, carried) in [
         (
@@ -425,9 +427,13 @@ fn an_interface_with_a_call_signature_a_function_satisfies_has_the_function_carr
             true,
         ),
     ] {
+        // An interface with a call signature admits the functions of its
+        // signature's type, never every function (`FunctionAny`, which a
+        // function type of no call signature's gets, I-679): TypeScript
+        // relates no `(s: string) => string` to `NumFn` or `WithLen`.
         let found = tests(source);
         assert!(
-            found.contains(&(name.to_string(), carried)),
+            found.contains(&(name.to_string(), carried, false)),
             "{source}\n{found:?}"
         );
     }

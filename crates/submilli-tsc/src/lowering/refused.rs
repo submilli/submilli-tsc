@@ -110,7 +110,7 @@ impl Lowerer<'_, '_> {
             if symbol.name.is_internal() {
                 continue;
             }
-            let name = crate::sources::text_of(ast.names.text(&symbol.name));
+            let name = crate::sources::literal_text(ast.names.text(&symbol.name));
             for declaration in symbol.declarations.iter() {
                 let is_write =
                     declaration.kind(ast) == crate::prelude::SyntaxKind::BinaryExpression;

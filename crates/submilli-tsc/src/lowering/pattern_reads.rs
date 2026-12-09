@@ -106,7 +106,8 @@ impl<'l> Lowerer<'l, '_> {
             .flags
             .intersects(TypeFlags::STRING_LITERAL | TypeFlags::NUMBER_LITERAL);
         if literal && self.checker.is_type_usable_as_property_name(key_type) {
-            let name = self.checker.get_property_name_from_type(key_type);
+            let name =
+                crate::sources::literal_text(&self.checker.get_property_name_from_type(key_type));
             if !super::elements::is_literal_key(ast, expression) {
                 self.hold_key(key, expression, key_type, into)?;
             }
@@ -203,7 +204,9 @@ impl<'l> Lowerer<'l, '_> {
                 _ => vec![key_type],
             };
             for literal in names {
-                let name = self.checker.get_property_name_from_type(literal);
+                let name = crate::sources::literal_text(
+                    &self.checker.get_property_name_from_type(literal),
+                );
                 let miss = self.literal_miss(held, &name);
                 if matches!(miss, LiteralMiss::Inherited | LiteralMiss::Spread) {
                     return Err(self.refuse_literal_miss(at, held, &name, miss));
@@ -1133,7 +1136,9 @@ impl<'l> Lowerer<'l, '_> {
         }
         let checked = self.element_type_of(at, held, name, defaulted)?;
         let ty = self.lower_type_at(checked, at)?;
-        let key_type = self.checker.get_string_literal_type(name);
+        let key_type = self
+            .checker
+            .get_string_literal_type(&crate::sources::port_text(name));
         let number = submilli_tsc_core::jsnum::from_string(name).0;
         let key = PatternKey::Numeric(name, number);
         if defaulted && !ty.holds_undefined() {
@@ -1154,7 +1159,9 @@ impl<'l> Lowerer<'l, '_> {
         defaulted: bool,
     ) -> Step<TypeId> {
         self.checker.begin_query();
-        let index = self.checker.get_string_literal_type(name);
+        let index = self
+            .checker
+            .get_string_literal_type(&crate::sources::port_text(name));
         let flags = if defaulted {
             AccessFlags::EXPRESSION_POSITION | AccessFlags::ALLOW_MISSING
         } else {
@@ -1193,7 +1200,7 @@ impl<'l> Lowerer<'l, '_> {
             .any(|ty| {
                 let apparent = self.checker.get_apparent_type_exported(ty);
                 self.checker
-                    .get_property_of_type_exported(apparent, name)
+                    .get_property_of_type_exported(apparent, &crate::sources::port_text(name))
                     .is_nil()
             })
     }
@@ -1217,11 +1224,11 @@ impl<'l> Lowerer<'l, '_> {
             if !flags.intersects(ObjectFlags::OBJECT_LITERAL)
                 || !self
                     .checker
-                    .get_property_of_type_exported(part, name)
+                    .get_property_of_type_exported(part, &crate::sources::port_text(name))
                     .is_nil()
                 || !self
                     .checker
-                    .get_applicable_index_info_for_name(part, name)
+                    .get_applicable_index_info_for_name(part, &crate::sources::port_text(name))
                     .is_nil()
             {
                 return LiteralMiss::Present;

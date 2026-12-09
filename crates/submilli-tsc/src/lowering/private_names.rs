@@ -71,9 +71,9 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(declaration) = declaration
             && is_private_name_member(ast, declaration)
         {
-            return crate::sources::text_of(declaration.name(ast).text(ast));
+            return crate::sources::literal_text(declaration.name(ast).text(ast));
         }
-        crate::sources::text_of(ast.names.text(&self.checker.sym(symbol).name))
+        crate::sources::literal_text(ast.names.text(&self.checker.sym(symbol).name))
     }
 
     /// The member of the class that declares the private name `access`
@@ -337,7 +337,7 @@ impl<'l> Lowerer<'l, '_> {
                         .modifier_flags(ast)
                         .intersects(crate::prelude::ModifierFlags::STATIC);
                     declared
-                        .entry(crate::sources::text_of(member.name(ast).text(ast)))
+                        .entry(crate::sources::literal_text(member.name(ast).text(ast)))
                         .or_insert(is_static);
                 }
             }
@@ -357,7 +357,7 @@ impl<'l> Lowerer<'l, '_> {
     /// C`), which neither an instance nor a subclass is.
     pub(super) fn lower_private_in(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
-        let name = crate::sources::text_of(node.left(ast).text(ast));
+        let name = crate::sources::literal_text(node.left(ast).text(ast));
         let Some((entry, is_static)) = self.declaring_class(node, &name) else {
             return Err(self.refuse_kind(node));
         };

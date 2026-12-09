@@ -50,7 +50,7 @@ use super::script::{
 };
 use crate::ast::is_function_expression_or_arrow_function;
 use crate::prelude::{ModifierFlags, Node, SymbolId, SyntaxKind, TypeId};
-use crate::sources::text_of;
+use crate::sources::literal_text;
 
 /// The construct an object literal's method with no body is: the checker's
 /// grammar error (TS1005, `checkGrammarMethod`, which reports a method's
@@ -776,7 +776,7 @@ impl Lowerer<'_, '_> {
                     .declaration
                     .type_parameters(ast)
                     .iter()
-                    .map(|parameter| text_of(parameter.name(ast).text(ast))),
+                    .map(|parameter| literal_text(parameter.name(ast).text(ast))),
             );
         }
         names.extend(self.closure_state.generic_names.iter().cloned());
@@ -1105,7 +1105,7 @@ impl Lowerer<'_, '_> {
         let binding = match pending.place {
             PendingPlace::Local(scope) => Binding::Local(ty.clone(), scope),
             PendingPlace::Global => {
-                let name = text_of(pending.name.text(self.ast));
+                let name = literal_text(pending.name.text(self.ast));
                 Binding::Global(self.top_symbol(pending.name, &name), ty.clone())
             }
         };
@@ -1185,7 +1185,7 @@ impl Lowerer<'_, '_> {
         {
             return Ok(());
         }
-        let name = text_of(pending.name.text(self.ast));
+        let name = literal_text(pending.name.text(self.ast));
         let construct = format!(
             "the enum member `{name}.{member}` read in a closure before the enum is declared"
         );
@@ -1227,8 +1227,8 @@ impl Lowerer<'_, '_> {
             return Ok(());
         };
         let ast = self.ast;
-        let name = text_of(node.text(ast));
-        let enum_name = text_of(declared.text(ast));
+        let name = literal_text(node.text(ast));
+        let enum_name = literal_text(declared.text(ast));
         let construct =
             format!("a use of `{name}` before `{enum_name}`, which it needs, is declared");
         let note = format!(

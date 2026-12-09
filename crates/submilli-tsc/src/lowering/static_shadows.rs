@@ -395,7 +395,7 @@ impl<'l> Lowerer<'l, '_> {
         for literal in self.key_literals(key_ty) {
             let property = self
                 .checker
-                .get_property_of_type_exported(apparent, &literal.name);
+                .get_property_of_type_exported(apparent, &crate::sources::port_text(&literal.name));
             if !property.is_nil() {
                 symbols.push(property);
             }

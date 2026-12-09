@@ -759,10 +759,27 @@ fn each_kind_of_type_has_its_runtime_test() {
             "{ty}"
         );
     }
-    // `{}` is an object type of no field.
+    // `{}` is an object type of no field, which every value but `null`
+    // and `undefined` satisfies in TypeScript: its test holds the
+    // primitives, the arrays, the collections and a function beside a
+    // structural value (I-673, D-784).
+    let Some(FieldNarrowingTest::Interface(empty)) = tests.get(&object(Vec::new())) else {
+        panic!("the test of `{{}}`: {:?}", tests.get(&object(Vec::new())));
+    };
+    assert!(empty.members.is_empty() && empty.methods.is_empty() && empty.shape_allowed);
     assert_eq!(
-        tests.get(&object(Vec::new())),
-        Some(&shape(&object(Vec::new())))
+        empty.non_shape_carriers,
+        BTreeSet::from([
+            InterfaceCarrier::Number,
+            InterfaceCarrier::Boolean,
+            InterfaceCarrier::String,
+            InterfaceCarrier::BigInt,
+            InterfaceCarrier::Uint8Array,
+            InterfaceCarrier::ArrayAny,
+            InterfaceCarrier::FunctionAny,
+            InterfaceCarrier::MapAny,
+            InterfaceCarrier::SetAny,
+        ])
     );
 }
 
@@ -964,10 +981,16 @@ fn a_primitive_or_a_collection_that_is_assignable_to_an_interface_carries_it() {
     // A required member that no carrier's interface has: nothing but an
     // object satisfies it.
     assert_eq!(carriers_of("tool"), BTreeSet::new());
-    // `length`: a string, a byte array and every array have it.
+    // `length`: a string, a byte array, every array and a function have it
+    // (I-679).
     assert_eq!(
         carriers_of("sized"),
-        BTreeSet::from([Carrier::String, Carrier::Uint8Array, Carrier::ArrayAny])
+        BTreeSet::from([
+            Carrier::String,
+            Carrier::Uint8Array,
+            Carrier::ArrayAny,
+            Carrier::FunctionAny
+        ])
     );
     // `toFixed`: a number has it.
     assert_eq!(carriers_of("fixed"), BTreeSet::from([Carrier::Number]));
@@ -989,8 +1012,9 @@ fn a_primitive_or_a_collection_that_is_assignable_to_an_interface_carries_it() {
         BTreeSet::from([Carrier::String, Carrier::Uint8Array, Carrier::ArrayAny])
     );
     assert_eq!(carriers_of("hint"), BTreeSet::new());
-    // `toString` is a member of every value, from `Object`: a map and a
-    // set have it too, as TypeScript finds it.
+    // `toString` is a member of every value, from `Object`: a map, a set
+    // and a function have it too, as TypeScript finds it (I-679; the weak
+    // `opt` above shares no property with a function, TS2559, D-785).
     assert_eq!(
         carriers_of("printable"),
         BTreeSet::from([
@@ -1000,6 +1024,7 @@ fn a_primitive_or_a_collection_that_is_assignable_to_an_interface_carries_it() {
             Carrier::BigInt,
             Carrier::Uint8Array,
             Carrier::ArrayAny,
+            Carrier::FunctionAny,
             Carrier::SetAny,
             Carrier::MapAny,
         ])
@@ -1024,10 +1049,16 @@ fn a_primitive_or_a_collection_that_is_assignable_to_an_interface_carries_it() {
         );
     }
     // A member that may be absent is none a value must have: what has
-    // the required one satisfies the interface.
+    // the required one satisfies the interface (a function's `length`
+    // too, I-679).
     assert_eq!(
         carriers_of("loose"),
-        BTreeSet::from([Carrier::String, Carrier::Uint8Array, Carrier::ArrayAny])
+        BTreeSet::from([
+            Carrier::String,
+            Carrier::Uint8Array,
+            Carrier::ArrayAny,
+            Carrier::FunctionAny
+        ])
     );
     // And its type in the test is the declared one, without the
     // `undefined` a read of it adds.
@@ -2647,5 +2678,301 @@ fn a_prelude_wrapper_s_test_admits_a_shape() {
     for name in ["Boolean", "Number", "String", "BigInt"] {
         let test = interface_test(&typed_ast, &prelude_interface(name, Vec::new()));
         assert!(test.shape_allowed, "{name}");
+    }
+}
+
+#[test]
+fn an_object_type_the_script_writes_carries_the_values_assignable_to_it() {
+    use InterfaceCarrier as Carrier;
+    // A checked cast to an object type tests what TypeScript relates to it
+    // (I-673, I-679, D-784): `{ length: number }` a string, an array and a
+    // function; `{ tag: string }` nothing but an object, its test the
+    // shape's; the weak `{ length?: number; label?: string }` what shares
+    // a member, and no function, which shares none (TS2559, D-785).
+    let typed_ast = lowered(
+        "function f(t: unknown): number {\n  return (t as { length: number }).length;\n}\nfunction g(t: unknown): string {\n  return (t as { tag: string }).tag;\n}\nfunction h(t: unknown): number {\n  return (t as { length?: number; label?: string }).length ?? 0;\n}\n",
+    );
+    let sized = object(vec![("length", field(Type::Number))]);
+    let carriers = &interface_test(&typed_ast, &sized).non_shape_carriers;
+    for carrier in [Carrier::String, Carrier::ArrayAny, Carrier::FunctionAny] {
+        assert!(carriers.contains(&carrier), "{carrier:?}: {carriers:?}");
+    }
+    assert!(!carriers.contains(&Carrier::Number), "{carriers:?}");
+    let tagged = object(vec![("tag", field(Type::String))]);
+    assert_eq!(
+        typed_ast.runtime_type_tests.get(&tagged),
+        Some(&shape(&tagged))
+    );
+    let optional = |ty: Type| ObjectField {
+        optional: true,
+        ..field(ty)
+    };
+    let weak = object(vec![
+        ("label", optional(Type::String)),
+        ("length", optional(Type::Number)),
+    ]);
+    let carriers = &interface_test(&typed_ast, &weak).non_shape_carriers;
+    assert!(carriers.contains(&Carrier::String), "{carriers:?}");
+    assert!(!carriers.contains(&Carrier::FunctionAny), "{carriers:?}");
+}
+
+#[test]
+fn a_member_every_object_has_from_object_is_no_member_a_test_requires() {
+    // `toString(): string` is `Object`'s, which every value has: optional
+    // in the test, and no method the back end reads off the value (I-675,
+    // D-784); of another type (`toString(): number`), which `Object`'s is
+    // not assignable to, it is required. An object type with such a member
+    // has its test, though no carrier sets it apart.
+    let typed_ast = lowered(
+        "interface Printable {\n  toString(): string;\n  size: number;\n}\ninterface Odd {\n  toString(): number;\n  size: number;\n}\nclass Base {\n  p: unknown = 0;\n  o: unknown = 0;\n  s: unknown = 0;\n}\nclass Sub extends Base {\n  p: Printable;\n  o: Odd;\n  s: { toString(): string; size: number };\n  constructor(p: Printable, o: Odd, s: { toString(): string; size: number }) {\n    super();\n    this.p = p;\n    this.o = o;\n    this.s = s;\n  }\n}\nfunction g(p: Printable, o: Odd, s: { toString(): string; size: number }): void {}\n",
+    );
+    // (The subclass's fields, redeclared narrower, are checked where the
+    // base's are written.)
+    let params = &typed_ast.functions[0].params;
+    let printable = interface_test(&typed_ast, &params[0].ty);
+    assert!(printable.members["toString"].optional, "{printable:?}");
+    assert!(!printable.methods.contains("toString"), "{printable:?}");
+    assert!(!printable.members["size"].optional, "{printable:?}");
+    let odd = interface_test(&typed_ast, &params[1].ty);
+    assert!(!odd.members["toString"].optional, "{odd:?}");
+    let structural = interface_test(&typed_ast, &params[2].ty);
+    assert!(structural.members["toString"].optional, "{structural:?}");
+    assert!(!structural.members["size"].optional, "{structural:?}");
+}
+
+#[test]
+fn object_types_tests_grow_linearly_with_their_count_and_members() {
+    // Each distinct object type a cast checks gets its own test (I-673,
+    // D-784): its carriers, its function carrier and the waived members of
+    // `Object` are decided once per type, at a cost in its members.
+    let time = |count: usize| {
+        let mut source = String::new();
+        for i in 0..count {
+            let mut members = String::new();
+            for m in 0..20 {
+                write!(members, "m{m}: number; ").unwrap();
+            }
+            writeln!(
+                source,
+                "function f{i}(t: unknown): number {{\n  return (t as {{ {members}k{i}: number; length: number }}).length;\n}}"
+            )
+            .unwrap();
+        }
+        let started = std::time::Instant::now();
+        let typed_ast = lowered(&source);
+        let elapsed = started.elapsed();
+        assert!(typed_ast.runtime_type_tests.len() >= count);
+        elapsed
+    };
+    let small = time(250);
+    let large = time(1_000);
+    // Four times the input in well under sixteen times the time.
+    assert!(
+        large < small * 10 + std::time::Duration::from_millis(500),
+        "{small:?} {large:?}"
+    );
+}
+
+#[test]
+fn a_type_with_an_index_signature_is_no_weak_type() {
+    use InterfaceCarrier as Carrier;
+    // TypeScript's `isWeakType` (review round 1 of INT-142): a type of
+    // optional members and an index signature is no weak type, so a string
+    // and an array, which share no member with it but fit its index
+    // signature, are assignable to it, as object type and as interface; a
+    // type of optional members alone is weak, and a string, sharing none of
+    // them, is not (TS2559): its test is the shape's.
+    let typed_ast = lowered(
+        "interface IX { [k: number]: string; n?: number }\nfunction f(t: unknown): string {\n  return (t as { [k: number]: string; n?: number })[0];\n}\nfunction g(t: unknown): string {\n  return (t as IX)[0];\n}\nfunction h(t: unknown): number {\n  return (t as { n?: number; m?: string }).n ?? 0;\n}\n",
+    );
+    let mut indexed = 0;
+    for (ty, test) in &typed_ast.runtime_type_tests {
+        let fields = match ty {
+            Type::Object { fields, index, .. } if index.is_some() => fields,
+            Type::InterfaceRef { name, .. } if name == "IX" => {
+                let FieldNarrowingTest::Interface(test) = test else {
+                    panic!("{ty}: {test:#?}");
+                };
+                assert!(
+                    test.non_shape_carriers.contains(&Carrier::String),
+                    "{ty}: {test:#?}"
+                );
+                assert!(
+                    test.non_shape_carriers
+                        .iter()
+                        .any(|carrier| matches!(carrier, Carrier::Array(_) | Carrier::ArrayAny)),
+                    "{ty}: {test:#?}"
+                );
+                indexed += 1;
+                continue;
+            }
+            Type::Object { fields, .. } => {
+                if fields.contains_key("m") {
+                    assert_eq!(test, &shape(ty), "{ty}");
+                    indexed += 1;
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        assert!(fields.contains_key("n"));
+        let FieldNarrowingTest::Interface(test) = test else {
+            panic!("{ty}: {test:#?}");
+        };
+        assert!(
+            test.non_shape_carriers.contains(&Carrier::String),
+            "{ty}: {test:#?}"
+        );
+        assert!(
+            test.non_shape_carriers
+                .iter()
+                .any(|carrier| matches!(carrier, Carrier::Array(_) | Carrier::ArrayAny)),
+            "{ty}: {test:#?}"
+        );
+        indexed += 1;
+    }
+    assert_eq!(indexed, 3);
+}
+
+#[test]
+fn an_intersection_of_object_types_carries_the_values_assignable_to_it() {
+    use InterfaceCarrier as Carrier;
+    // An intersection of object types, flattened to one object type, has
+    // the carriers TypeScript relates to it, as an object type written
+    // whole has (INT-142's review, round 1; I-673, D-784): a string and an
+    // array have `length`, and `a` is optional.
+    let typed_ast = lowered(
+        "function f(t: unknown): number {\n  return (t as { length: number } & { a?: number }).length;\n}\n",
+    );
+    let optional = ObjectField {
+        optional: true,
+        ..field(Type::Number)
+    };
+    let both = object(vec![("a", optional), ("length", field(Type::Number))]);
+    let carriers = &interface_test(&typed_ast, &both).non_shape_carriers;
+    for carrier in [Carrier::String, Carrier::ArrayAny] {
+        assert!(carriers.contains(&carrier), "{carrier:?}: {carriers:?}");
+    }
+}
+
+#[test]
+fn an_object_literal_of_the_shape_does_not_decide_the_object_types_test() {
+    use InterfaceCarrier as Carrier;
+    // `{ length: 0 }`'s type lowers to the written `{ length: number }`, but
+    // TypeScript relates no string or array to an object literal's type
+    // (INT-142's behavior review, round 2): lowered first, it is not the
+    // instance the test asks about, and the written type's is.
+    let typed_ast = lowered(
+        "function zero(): number {\n  const z = { length: 0 };\n  return z.length;\n}\nfunction f(t: unknown): number {\n  return (t as { length: number }).length;\n}\n",
+    );
+    let sized = object(vec![("length", field(Type::Number))]);
+    let carriers = &interface_test(&typed_ast, &sized).non_shape_carriers;
+    for carrier in [Carrier::String, Carrier::ArrayAny] {
+        assert!(carriers.contains(&carrier), "{carrier:?}: {carriers:?}");
+    }
+    // A variable's declared type is the literal's widened type, no object
+    // literal's (`getWidenedTypeOfObjectLiteral` keeps no `ObjectLiteral`
+    // flag), to which TypeScript relates a string: `typeof z` is taken.
+    let typed_ast = lowered(
+        "function f(t: unknown, n: number): number {\n  const z = { length: n };\n  return (t as typeof z).length + z.length;\n}\n",
+    );
+    let carriers = &interface_test(&typed_ast, &sized).non_shape_carriers;
+    assert!(carriers.contains(&Carrier::String), "{carriers:?}");
+}
+
+#[test]
+fn an_intersection_is_weak_only_where_each_part_is() {
+    use InterfaceCarrier as Carrier;
+    // TypeScript's `isWeakType` of an intersection (INT-142's behavior
+    // review, round 2): `{ zz?: number } & Empty`, of a part with no
+    // member, is not weak, so a number, sharing no member, is assignable;
+    // `{ zz?: number }` alone is weak, and a number is not (TS2559). Both
+    // lower to one object type, whose values are each one's (the
+    // intersection's number is assignable to `{ zz?: number }`, which
+    // shares its member): its one test carries a number whichever of the
+    // two is lowered first (INT-142's rust review, round 3).
+    let intersection = "function f(x: unknown): number {\n  const o = x as { zz?: number } & Empty;\n  return 1;\n}\n";
+    let weak_alone =
+        "function g(x: unknown): number {\n  return (x as { zz?: number }).zz ?? 0;\n}\n";
+    let optional = ObjectField {
+        optional: true,
+        ..field(Type::Number)
+    };
+    let weak = object(vec![("zz", optional)]);
+    for source in [
+        format!("interface Empty {{}}\n{intersection}{weak_alone}"),
+        format!("interface Empty {{}}\n{weak_alone}{intersection}"),
+    ] {
+        let typed_ast = lowered(&source);
+        let tests: Vec<&FieldNarrowingTest> = typed_ast
+            .runtime_type_tests
+            .iter()
+            .filter(|(ty, _)| ty.peel() == &weak)
+            .map(|(_, test)| test)
+            .collect();
+        assert_eq!(tests.len(), 1, "{tests:#?}");
+        let FieldNarrowingTest::Interface(test) = tests[0] else {
+            panic!("{tests:#?}");
+        };
+        assert!(
+            test.non_shape_carriers.contains(&Carrier::Number),
+            "{source}{test:#?}"
+        );
+    }
+    // The weak type alone carries no number.
+    let typed_ast = lowered(weak_alone);
+    assert!(
+        typed_ast
+            .runtime_type_tests
+            .iter()
+            .filter(|(ty, _)| ty.peel() == &weak)
+            .all(
+                |(_, test)| !matches!(test, FieldNarrowingTest::Interface(test)
+                if test.non_shape_carriers.contains(&Carrier::Number))
+            ),
+        "{:#?}",
+        typed_ast.runtime_type_tests
+    );
+}
+
+#[test]
+fn a_match_arrays_carrier_is_dropped_by_any_instances_arrays_in_either_order() {
+    use InterfaceCarrier as Carrier;
+    // `{ index?: number }`, weak, holds a match array (the host's, which
+    // has `index`) and no array; `{ index?: number } & Empty`, not weak,
+    // holds arrays. Both lower to one object type, whose test carries the
+    // arrays, and a match array is an array: its own carrier adds nothing,
+    // whichever is lowered first (INT-142's rust review, round 4).
+    let weak =
+        "function weak(v: unknown): number {\n  return (v as { index?: number }).index ?? 1;\n}\n";
+    let strong = "function strong(v: unknown): number {\n  return (v as { index?: number } & Empty).index ?? 2;\n}\n";
+    let main = "function main(): number {\n  const m = /a/.exec(\"ab\");\n  const n = m === null ? 0 : m.index + 1;\n  return weak({}) + strong([1]) + n;\n}\n";
+    let optional = ObjectField {
+        optional: true,
+        ..field(Type::Number)
+    };
+    let tested = object(vec![("index", optional)]);
+    for source in [
+        format!("interface Empty {{}}\n{weak}{strong}{main}"),
+        format!("interface Empty {{}}\n{strong}{weak}{main}"),
+    ] {
+        let typed_ast = lowered(&source);
+        let tests: Vec<&FieldNarrowingTest> = typed_ast
+            .runtime_type_tests
+            .iter()
+            .filter(|(ty, _)| ty.peel() == &tested)
+            .map(|(_, test)| test)
+            .collect();
+        assert_eq!(tests.len(), 1, "{tests:#?}");
+        let FieldNarrowingTest::Interface(test) = tests[0] else {
+            panic!("{tests:#?}");
+        };
+        let carriers = &test.non_shape_carriers;
+        assert!(carriers.contains(&Carrier::ArrayAny), "{source}{test:#?}");
+        assert!(
+            !carriers.contains(&Carrier::RegExpMatch)
+                && !carriers.contains(&Carrier::RegExpMatchArray),
+            "{source}{test:#?}"
+        );
     }
 }

@@ -682,7 +682,7 @@ impl ScriptTypes {
             if name_node.is_nil() || name_node.kind(ast) != SyntaxKind::Identifier {
                 continue;
             }
-            let name = text_of(name_node.text(ast));
+            let name = literal_text(name_node.text(ast));
             let symbol = checker.get_symbol_of_declaration(declaration);
             if symbol.is_nil() {
                 continue;
@@ -769,7 +769,7 @@ impl ScriptTypes {
             let own: Vec<String> = generic_declaration
                 .type_parameters(ast)
                 .iter()
-                .map(|parameter| text_of(parameter.name(ast).text(ast)))
+                .map(|parameter| literal_text(parameter.name(ast).text(ast)))
                 .collect();
             // A lifted parameter that a type parameter declared in the
             // declaration shadows (its own, a method's or a call
@@ -1820,7 +1820,7 @@ fn declared_type_parameters(ast: &Ast, declaration: Node) -> Vec<String> {
     let mut pending = vec![declaration];
     while let Some(node) = pending.pop() {
         if node.kind(ast) == SyntaxKind::TypeParameter {
-            names.push(text_of(node.name(ast).text(ast)));
+            names.push(literal_text(node.name(ast).text(ast)));
         }
         node.for_each_child(ast, |child| {
             pending.push(child);
@@ -1833,7 +1833,7 @@ fn declared_type_parameters(ast: &Ast, declaration: Node) -> Vec<String> {
 /// The name of the checker's type parameter `parameter`.
 fn type_parameter_name(ast: &Ast, checker: &Checker<'_>, parameter: TypeId) -> Option<String> {
     let symbol = checker.ty(parameter).symbol;
-    (!symbol.is_nil()).then(|| text_of(ast.names.text(&checker.sym(symbol).name)))
+    (!symbol.is_nil()).then(|| literal_text(ast.names.text(&checker.sym(symbol).name)))
 }
 
 /// The values of the members of the enum `declaration`.
@@ -1871,7 +1871,7 @@ fn enum_values(ast: &Ast, checker: &mut Checker<'_>, declarations: &[Node]) -> E
 fn member_name(ast: &Ast, member: Node) -> Option<String> {
     let name = member.name(ast);
     match name.kind(ast) {
-        SyntaxKind::Identifier => Some(text_of(name.text(ast))),
+        SyntaxKind::Identifier => Some(literal_text(name.text(ast))),
         SyntaxKind::StringLiteral => Some(literal_text(name.text(ast))),
         _ => None,
     }
@@ -2662,7 +2662,7 @@ impl Lowerer<'_, '_> {
             declaration
                 .type_parameters(ast)
                 .iter()
-                .map(|parameter| text_of(parameter.name(ast).text(ast)))
+                .map(|parameter| literal_text(parameter.name(ast).text(ast)))
                 .collect()
         };
         let own_names = parameter_names(script_type.generic_declaration);
@@ -3282,7 +3282,7 @@ impl Lowerer<'_, '_> {
         if name.is_internal() {
             return Ok(());
         }
-        let name = text_of(self.ast.names.text(&name));
+        let name = literal_text(self.ast.names.text(&name));
         if properties.contains_key(&name) || methods.contains_key(&name) {
             return Ok(());
         }
@@ -3397,7 +3397,7 @@ impl Lowerer<'_, '_> {
             own_names.push(if symbol.is_nil() {
                 "T".to_string()
             } else {
-                text_of(self.ast.names.text(&self.checker.sym(symbol).name))
+                literal_text(self.ast.names.text(&self.checker.sym(symbol).name))
             });
         }
         let method_names: FxHashSet<String> = own_names.iter().cloned().collect();
@@ -3538,7 +3538,7 @@ impl Lowerer<'_, '_> {
                 ),
                 None => (false, false),
             };
-            let name = text_of(self.ast.names.text(&self.checker.sym(parameter).name));
+            let name = literal_text(self.ast.names.text(&self.checker.sym(parameter).name));
             let declared = self.checker.get_type_of_symbol(parameter);
             let ty = self.lower_annotated_type_at(declared, heritage, None)?;
             // An optional parameter's type is written without the
@@ -3921,7 +3921,7 @@ impl Lowerer<'_, '_> {
             return None;
         }
         let name = self.checker.sym(symbol).name;
-        (!name.is_internal()).then(|| text_of(self.ast.names.text(&name)))
+        (!name.is_internal()).then(|| literal_text(self.ast.names.text(&name)))
     }
 
     /// The failure `outside` of the type `t`, met while a declaration is

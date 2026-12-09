@@ -635,7 +635,7 @@ fn exported_declaration_names(ast: &Ast, root: Node) -> FxHashSet<String> {
             | SyntaxKind::EnumDeclaration => {
                 let name = statement.name(ast);
                 if name.is_some() && name.kind(ast) == SyntaxKind::Identifier {
-                    names.insert(text_of(name.text(ast)));
+                    names.insert(literal_text(name.text(ast)));
                 }
             }
             _ => {}
@@ -651,7 +651,7 @@ fn collect_binding_names(ast: &Ast, name: Node, names: &mut FxHashSet<String>) {
     while let Some(node) = pending.pop() {
         match node.kind(ast) {
             SyntaxKind::Identifier => {
-                names.insert(text_of(node.text(ast)));
+                names.insert(literal_text(node.text(ast)));
             }
             SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern => {
                 // A hole (`[a, , b]`) is a binding element of no name.

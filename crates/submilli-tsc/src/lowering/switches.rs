@@ -910,7 +910,7 @@ impl Lowerer<'_, '_> {
         if !named || !self.checker.is_discriminant_property(receiver_ty, &name) {
             return None;
         }
-        let text = ast.names.text(&name).to_string();
+        let text = crate::sources::literal_text(ast.names.text(&name));
         let key = if discriminant.kind(ast) == SyntaxKind::ElementAccessExpression
             && crate::prelude::is_numeric_literal_name(&text)
         {
@@ -1028,7 +1028,8 @@ impl Lowerer<'_, '_> {
                         // first declares.)
                         SyntaxKind::EnumDeclaration if self.is_hoisted(symbol) => {}
                         SyntaxKind::EnumDeclaration => {
-                            let name = crate::sources::text_of(declaration.name(ast).text(ast));
+                            let name =
+                                crate::sources::literal_text(declaration.name(ast).text(ast));
                             self.declare_ready(
                                 symbol,
                                 declaration,
@@ -1121,7 +1122,7 @@ impl Lowerer<'_, '_> {
         if declared.start <= node.pos(ast) && node.end(ast) <= declared.end {
             return Ok(());
         }
-        let name = crate::sources::text_of(named.text(ast));
+        let name = crate::sources::literal_text(named.text(ast));
         let construct = match member {
             Some(member) => format!(
                 "the enum member `{name}.{member}` read outside the `case` clause that declares the enum"

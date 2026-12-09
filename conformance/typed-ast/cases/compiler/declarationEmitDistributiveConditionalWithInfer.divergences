@@ -2,8 +2,8 @@ types: 2 of 3 tsc entries compared, 2 differ
 
 line 2: fun
   tsc:  (subFun: <Collection, Field extends keyof Collection>() => FlatArray<Collection[Field], 0>[]) => void
-  ours: (arg0: <Collection_1, Field_1 extends keyof Collection_1>() => (Collection_1[Field_1] extends readonly (infer InnerArr)[] ? InnerArr : Collection_1[Field_1])[]) => void
+  ours: (arg0: <Collection, Field extends keyof Collection>() => (Collection[Field] extends readonly (infer InnerArr)[] ? InnerArr : Collection[Field])[]) => void
 
 line 2: ( subFun: <Collection, Field extends keyof Collection>() => FlatArray<Collection[Field], 0>[]) => { }
   tsc:  (subFun: <Collection, Field extends keyof Collection>() => FlatArray<Collection[Field], 0>[]) => void
-  ours: (arg0: <Collection_1, Field_1 extends keyof Collection_1>() => (Collection_1[Field_1] extends readonly (infer InnerArr)[] ? InnerArr : Collection_1[Field_1])[]) => void
+  ours: (arg0: <Collection, Field extends keyof Collection>() => (Collection[Field] extends readonly (infer InnerArr)[] ? InnerArr : Collection[Field])[]) => void

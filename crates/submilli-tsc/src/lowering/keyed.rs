@@ -476,7 +476,7 @@ impl<'l> Lowerer<'l, '_> {
         let mut length: Option<usize> = None;
         for property in properties {
             let name =
-                crate::sources::text_of(self.ast.names.text(&self.checker.sym(property).name));
+                crate::sources::literal_text(self.ast.names.text(&self.checker.sym(property).name));
             if super::elements::array_index(&name).is_some() {
                 let next = name
                     .parse::<usize>()
@@ -1033,7 +1033,9 @@ impl<'l> Lowerer<'l, '_> {
                     if !self.checker.is_type_usable_as_property_name_exported(value) {
                         return Ok(());
                     }
-                    names.push(self.checker.get_property_name_from_type_exported(value));
+                    names.push(crate::sources::literal_text(
+                        &self.checker.get_property_name_from_type_exported(value),
+                    ));
                 }
                 names
             }
@@ -1583,7 +1585,9 @@ impl<'l> Lowerer<'l, '_> {
         };
         let apparent = self.checker.get_apparent_type_exported(receiver_ty);
         Ok(names.members.iter().all(|(name, _)| {
-            let property = self.checker.get_property_of_type_exported(apparent, name);
+            let property = self
+                .checker
+                .get_property_of_type_exported(apparent, &crate::sources::port_text(name));
             !property.is_nil() && !self.checker.is_readonly_symbol_exported(property)
         }))
     }
@@ -1719,7 +1723,9 @@ impl<'l> Lowerer<'l, '_> {
                     }
                     Some(crate::prelude::LiteralValue::Number(_)) => {
                         numbered = true;
-                        self.checker.get_property_name_from_type_exported(value)
+                        crate::sources::literal_text(
+                            &self.checker.get_property_name_from_type_exported(value),
+                        )
                     }
                     _ => return Ok(None),
                 },
@@ -2259,7 +2265,9 @@ impl<'l> Lowerer<'l, '_> {
         };
         let apparent = self.checker.get_apparent_type_exported(receiver_ty);
         for (name, _) in &names.members {
-            let property = self.checker.get_property_of_type_exported(apparent, name);
+            let property = self
+                .checker
+                .get_property_of_type_exported(apparent, &crate::sources::port_text(name));
             if property.is_nil() {
                 let construct = format!(
                     "the member `{name}` of `{}` written by a key",

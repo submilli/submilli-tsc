@@ -280,7 +280,9 @@ impl Lowerer<'_, '_> {
         let mut every = parts.is_empty();
         for part in parts {
             if self.checker.ty(part).flags.intersects(literal) {
-                names.push(self.checker.get_property_name_from_type_exported(part));
+                names.push(crate::sources::literal_text(
+                    &self.checker.get_property_name_from_type_exported(part),
+                ));
             } else {
                 every = true;
             }
@@ -290,7 +292,10 @@ impl Lowerer<'_, '_> {
         } else {
             names
                 .iter()
-                .map(|name| self.checker.get_property_of_type_exported(apparent, name))
+                .map(|name| {
+                    self.checker
+                        .get_property_of_type_exported(apparent, &crate::sources::port_text(name))
+                })
                 .filter(|property| property.is_some())
                 .collect()
         };
@@ -300,7 +305,7 @@ impl Lowerer<'_, '_> {
         // its value, D-703, named by the class; a read-only view
         // `ReadonlySet<T>`, by the class it views).
         let text = |lowerer: &Self, symbol: SymbolId| {
-            crate::sources::text_of(lowerer.ast.names.text(&lowerer.checker.sym(symbol).name))
+            crate::sources::literal_text(lowerer.ast.names.text(&lowerer.checker.sym(symbol).name))
         };
         for property in properties {
             if !self
@@ -373,7 +378,7 @@ impl Lowerer<'_, '_> {
                 return name.clone();
             }
         }
-        crate::sources::text_of(parameter.name(self.ast).text(self.ast))
+        crate::sources::literal_text(parameter.name(self.ast).text(self.ast))
     }
 
     /// What `step` gives with each type parameter of the instance method
@@ -397,13 +402,13 @@ impl Lowerer<'_, '_> {
             class
                 .type_parameters(ast)
                 .iter()
-                .map(|parameter| crate::sources::text_of(parameter.name(ast).text(ast)))
+                .map(|parameter| crate::sources::literal_text(parameter.name(ast).text(ast)))
                 .collect()
         };
         let mut parameters = Vec::new();
         let mut names = Vec::new();
         for (index, parameter) in member.type_parameters(ast).iter().enumerate() {
-            let name = crate::sources::text_of(parameter.name(ast).text(ast));
+            let name = crate::sources::literal_text(parameter.name(ast).text(ast));
             if !class_names.contains(&name) {
                 continue;
             }
@@ -449,7 +454,9 @@ impl Lowerer<'_, '_> {
             return Ok(None);
         };
         let parts = union.union_or_intersection.types.to_vec();
-        let property = self.checker.get_property_of_type_exported(apparent, name);
+        let property = self
+            .checker
+            .get_property_of_type_exported(apparent, &crate::sources::port_text(name));
         if property.is_nil() {
             return Ok(None);
         }
@@ -509,7 +516,7 @@ impl Lowerer<'_, '_> {
         let apparent = self.checker.get_apparent_type_exported(held.checked);
         let property = self
             .checker
-            .get_property_of_type_exported(apparent, &ident.name);
+            .get_property_of_type_exported(apparent, &crate::sources::port_text(&ident.name));
         // A defence: the checker's type of a value of the class holds the
         // class's property.
         if property.is_nil() {

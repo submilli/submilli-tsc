@@ -66,10 +66,10 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 498_function_length_of_optional_parameters.ts	SUB-1829	result	1	1\n2\n3\n
 500_built_in_function_length.ts	SUB-1829	result	1	1\n2\n5\n
 509_for_in_key_order.ts	SUB-2168	result	1	1\n2\n
-# 553: its first failure is the lowering's (I-673, owner INT-142), which the
-# entry keeps under SUB-2433 until INT-142 builds the object branch and
-# re-reads the script's remaining failure (D-774).
-553_casts_of_values_at_object_types.ts	SUB-2433	throws	TypeError: type mismatch: expected { length: number }, got string	(nothing)
+# 553: since INT-142 an object type's test names a match array's carrier
+# where TypeScript relates one to it and no array carrier admits it (I-673,
+# D-784), which the back end tests by the object's `groups` (I-307).
+553_casts_of_values_at_object_types.ts	SUB-2466	codegen	regex array declares groups
 628_class_method_read_unbound.ts	SUB-2495	result	11	(nothing)
 660_super_to_string_own.ts	SUB-2504	result	own|own|own	(nothing)
 661_accessor_over_abstract_over_method.ts	SUB-2505	result	1,1,1	(nothing)
@@ -93,8 +93,10 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 940_private_static_read_before_its_initializer.ts	SUB-2659	result	other other	(nothing)
 943_private_static_brand_check_before_its_initializer.ts	SUB-2659	result	true true	(nothing)
 944_brand_check_before_the_field_is_defined.ts	SUB-2618	result	true true	(nothing)
-packages/modules/generic_bound_given_an_array	SUB-2433	throws	TypeError: type mismatch: expected T & { length: number }, got array	(nothing)
 packages/modules/synthesized_alias_export	SUB-2640	codegen	uses private type `Partial`
 packages/modules/static_setter_writes_its_field	SUB-2676	load	type mismatch: expected (ref null $type), found f64
 961_match_array_held_at_an_interface.ts	SUB-2466	codegen	regex array declares groups
 962_cast_of_a_match_to_an_interface.ts	SUB-2466	codegen	regex array declares groups
+982_aliased_object_type_tests.ts	SUB-2688	result	3	1\n2\n3\n
+985_literal_field_test_of_a_host_value.ts	SUB-2689	result	1	1\n
+986_required_object_member_of_a_structural_value.ts	SUB-2526	result	1	1\n

@@ -52,7 +52,7 @@ use super::types::{Lowered, Outside, Walk};
 use super::variadic_uses::TypeArgumentSite;
 use crate::generic_conversions::{FlowPlace, RootConversion, Walked};
 use crate::prelude::{Node, SignatureId, SignatureKind, TypeData, TypeFlags, TypeId};
-use crate::sources::text_of;
+use crate::sources::literal_text;
 
 /// The memos and names put aside while the type parameters of a generic
 /// signature are written by their names ([`Lowerer::with_named_type_parameters`]).
@@ -136,13 +136,21 @@ impl Lowerer<'_, '_> {
         })
     }
 
-    /// A fresh name for the type parameter `parameter` of a generic
-    /// function type or a generic closure: its own with a suffix no type
-    /// parameter or type variable of the script has; one per type
-    /// parameter, so that every lowering of a type that binds it writes it
-    /// so (a generic closure's own type and its parameters' slots, each
-    /// lowered with memos of its own, INT-049), as the checker's types are
-    /// one; a fresh one where it is bound around the place already.
+    /// The name of the type parameter `parameter` of a generic function
+    /// type or a generic closure: its own where the script declares it and
+    /// no other type parameter of that name, and no name given before is it
+    /// (I-676, `kept_type_parameter_name`: a declaration a model reads keeps
+    /// the source's `<T>(item: T) => T`, as upstream's front end writes it);
+    /// else its own with a suffix no type parameter or type variable of the
+    /// script has. One per type parameter, so that every lowering of a type
+    /// that binds it writes it so (a generic closure's own type and its
+    /// parameters' slots, each lowered with memos of its own, INT-049), as
+    /// the checker's types are one; a fresh one where it is bound around
+    /// the place already. (A function type lowered outside the
+    /// declaration's scope and read from the memo inside it, `typeof k` in
+    /// `k<T>`'s body, still writes the kept name there: its own binder,
+    /// which shadows the declaration's safely; a closure's binder, which
+    /// the validator holds to names not in scope, is named here.)
     pub(super) fn own_type_parameter_name(&mut self, parameter: TypeId) -> String {
         // A type parameter bound around this place already (two contextual
         // generic closures, one inside the other, share their contextual
@@ -159,11 +167,97 @@ impl Lowerer<'_, '_> {
             return self.new_type_parameter_name(parameter);
         }
         if let Some(name) = self.generic_parameter_names.get(&parameter) {
-            return name.clone();
+            // A kept source name (`kept_type_parameter_name`), given where
+            // its declaration's scope is not around the place, is named
+            // afresh where it is.
+            let kept = self.kept_name_around_place(parameter, name);
+            return if kept {
+                self.new_type_parameter_name(parameter)
+            } else {
+                name.clone()
+            };
         }
-        let name = self.new_type_parameter_name(parameter);
+        let name = match self.kept_type_parameter_name(parameter) {
+            Some(own) => own,
+            None => self.new_type_parameter_name(parameter),
+        };
         self.generic_parameter_names.insert(parameter, name.clone());
         name
+    }
+
+    /// [`Self::own_type_parameter_name`]'s own name of `parameter`, where
+    /// it keeps it: the script's one type parameter declaration of the name
+    /// declares it, so no other type parameter of the script (whose uses a
+    /// type the lowering writes may hold, and which may be bound around the
+    /// place, as a generic function's own) is written by it, and no name
+    /// given before (`generated_names`: another instance of the declaration,
+    /// as one bound around it in `type F<U> = <T>(x: T, u: U) => F<T>`, or
+    /// a fresh name) is it. The name is then given. (A package's type
+    /// parameter bound around it, an inherited method's own, may shadow the
+    /// kept name, but the script's type names no package type parameter.)
+    fn kept_type_parameter_name(&mut self, parameter: TypeId) -> Option<String> {
+        let symbol = self.checker.ty(parameter).symbol;
+        if symbol.is_nil() {
+            return None;
+        }
+        let declaration = self.checker.sym(symbol).declarations.first().copied()?;
+        // Not where its declaration's scope is around the place: a
+        // function's, a method's or a class's own is written by its source
+        // name in its body, so a generic closure there typed by it
+        // (`const h: typeof k = (y) => y` in `k<T>`) would bind the name
+        // inside its own binder (INT-142's rust review, round 3).
+        if self.declared_around_place(declaration) {
+            return None;
+        }
+        let own = literal_text(self.ast.names.text(&self.checker.sym(symbol).name));
+        let declared_once = self
+            .script_names()
+            .declarations
+            .get(&own)
+            .is_some_and(|only| *only == Some(declaration));
+        if !declared_once || self.generated_names.contains(&own) {
+            return None;
+        }
+        self.generated_names.insert(own.clone());
+        Some(own)
+    }
+
+    /// Whether `name`, given to `parameter`, is its source name and its
+    /// declaration's scope is around the place
+    /// ([`Self::declared_around_place`]).
+    fn kept_name_around_place(&self, parameter: TypeId, name: &str) -> bool {
+        let symbol = self.checker.ty(parameter).symbol;
+        if symbol.is_nil() {
+            return false;
+        }
+        let data = self.checker.sym(symbol);
+        let Some(declaration) = data.declarations.first().copied() else {
+            return false;
+        };
+        literal_text(self.ast.names.text(&data.name)) == name
+            && self.declared_around_place(declaration)
+    }
+
+    /// Whether the type parameter `declaration`'s owner (a function, a
+    /// method, a class) holds the place the lowering is at: the top-level
+    /// function or class member whose body it lowers, or the class whose
+    /// static field or block it lowers. Its type parameters are bound
+    /// there by their source names. (A closure's own are bound around it
+    /// by `renamed_type_parameters`; a function type's or a signature's,
+    /// which have no body, hold no place.) The class arm is reached by no
+    /// form the lowering takes yet: a class's own type parameter is a
+    /// generic function type's only in its construct signature (`typeof
+    /// C`, refused), and a class inside a generic function or method is
+    /// refused (row `nested-classes`, EXT-001); it is kept for that row.
+    fn declared_around_place(&self, declaration: Node) -> bool {
+        let owner = declaration.parent(self.ast);
+        let (from, to) = (owner.pos(self.ast), owner.end(self.ast));
+        let holds = |place: Node| from <= place.pos(self.ast) && place.end(self.ast) <= to;
+        self.current_function.is_some_and(holds)
+            || self
+                .class_context
+                .as_ref()
+                .is_some_and(|context| holds(context.declaration))
     }
 
     /// [`Self::own_type_parameter_name`]'s fresh name.
@@ -172,7 +266,7 @@ impl Lowerer<'_, '_> {
         let own = if symbol.is_nil() {
             "T".to_string()
         } else {
-            text_of(self.ast.names.text(&self.checker.sym(symbol).name))
+            literal_text(self.ast.names.text(&self.checker.sym(symbol).name))
         };
         self.fresh_type_variable_name(&own, &rustc_hash::FxHashSet::default())
     }

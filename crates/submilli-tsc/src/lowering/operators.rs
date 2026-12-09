@@ -12,14 +12,14 @@
 //! use shares it (the contract's rule: substituting a scope's type
 //! parameters passes through the bound names).
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::Type;
 use submilli_front_end::types::MappedModifier;
 
 use super::script::Lowerer;
 use super::types::{Lowered, Outside, Walk};
 use crate::prelude::{MappedTypeModifiers, SyntaxKind, TypeData, TypeId};
-use crate::sources::text_of;
+use crate::sources::literal_text;
 
 impl Lowerer<'_, '_> {
     /// `{ [K in C as N]: X }` while its constraint names a type parameter
@@ -177,7 +177,7 @@ impl Lowerer<'_, '_> {
         let own = if symbol.is_nil() {
             "K".to_string()
         } else {
-            text_of(self.ast.names.text(&self.checker.sym(symbol).name))
+            literal_text(self.ast.names.text(&self.checker.sym(symbol).name))
         };
         let declared = self.script_names().declared.contains(&own);
         let name = if declared
@@ -224,7 +224,7 @@ impl Lowerer<'_, '_> {
     /// every type variable it writes (those too, and the keys of its mapped
     /// types and its `infer` names: `written`), found once, by a walk of
     /// the script with a work list.
-    fn script_names(&mut self) -> &ScriptNames {
+    pub(super) fn script_names(&mut self) -> &ScriptNames {
         let ast = self.ast;
         let roots: Vec<crate::prelude::Node> = self.modules.roots().collect();
         self.script_type_parameters.get_or_init(|| {
@@ -232,12 +232,17 @@ impl Lowerer<'_, '_> {
             let mut pending = roots;
             while let Some(node) = pending.pop() {
                 if node.kind(ast) == SyntaxKind::TypeParameter {
-                    let name = text_of(node.name(ast).text(ast));
+                    let name = literal_text(node.name(ast).text(ast));
                     if !matches!(
                         node.parent(ast).kind(ast),
                         SyntaxKind::MappedType | SyntaxKind::InferType
                     ) {
                         names.declared.insert(name.clone());
+                        names
+                            .declarations
+                            .entry(name.clone())
+                            .and_modify(|only| *only = None)
+                            .or_insert(Some(node));
                     }
                     names.written.insert(name);
                 }
@@ -258,6 +263,9 @@ pub(super) struct ScriptNames {
     pub(super) declared: FxHashSet<String>,
     /// Of every type variable it writes.
     pub(super) written: FxHashSet<String>,
+    /// Of each name of `declared`, the script's one type parameter of it,
+    /// or `None` where it declares more than one.
+    pub(super) declarations: FxHashMap<String, Option<crate::prelude::Node>>,
 }
 
 /// A mapped type's `?` or `readonly` modifier of the checker's `modifiers`,

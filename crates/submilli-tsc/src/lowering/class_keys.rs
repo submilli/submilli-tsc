@@ -104,14 +104,18 @@ impl<'l> Lowerer<'l, '_> {
             if !literal {
                 return Ok(None);
             }
-            names.push(self.checker.get_property_name_from_type_exported(part));
+            names.push(crate::sources::literal_text(
+                &self.checker.get_property_name_from_type_exported(part),
+            ));
         }
         let apparent = self.checker.get_apparent_type_exported(receiver_ty);
         let key_span = self.span(key)?;
         let mut members = Vec::with_capacity(names.len());
         let mut of_class = None;
         for name in names {
-            let property = self.checker.get_property_of_type_exported(apparent, &name);
+            let property = self
+                .checker
+                .get_property_of_type_exported(apparent, &crate::sources::port_text(&name));
             if property.is_nil() {
                 return Ok(None);
             }

@@ -4,9 +4,12 @@
 // function all have the fields their object type names (and a match
 // array, cast with no check where TypeScript proves it), and TypeScript
 // lets each be one (`const s: { length: number } = "abc"`), so the
-// checked cast passes them (O-40) and JavaScript reads the members. The
-// back end's test of an object type admits only objects (upstream
-// SUB-2433, I-229's root): in the ledger.
+// checked cast passes them (O-40) and JavaScript reads the members. Since
+// INT-142 the object type's test names the carriers TypeScript relates
+// (I-673, D-784; SUB-2433 was ours, D-789), among them a match array's
+// where no array carrier admits it (`{ index: number }`), which the back
+// end at the pin tests by the object's `groups` (I-307, SUB-2466): in the
+// ledger.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

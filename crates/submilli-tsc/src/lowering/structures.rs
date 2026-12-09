@@ -165,7 +165,31 @@ impl Lowerer<'_, '_> {
         // gives it there.
         let properties = self.checker.get_properties_of_type(t);
         let indexes = self.checker.get_index_infos_of_type(t);
-        self.lower_object_members(&properties, &indexes, depth, walk)
+        let object = self.lower_object_members(&properties, &indexes, depth, walk)?;
+        // Kept for the object type's runtime test, as a structural type's
+        // (I-673): TypeScript relates to the intersection what it relates
+        // to each of its members.
+        if !members
+            .iter()
+            .any(|member| self.is_object_literal_type(*member))
+        {
+            self.note_object_instance(&object, t);
+        }
+        Ok(object)
+    }
+
+    /// Whether `t` is an object literal's type (fresh or regular), which an
+    /// object type's runtime test never asks about: TypeScript relates to
+    /// an object literal's type only what has no property it lacks
+    /// (`propertiesRelatedTo`'s `isObjectLiteralType` target), so a string
+    /// or an array, which a written `{ length: number }` admits, is not
+    /// assignable to `{ length: 0 }`'s type, which lowers to the same
+    /// object type (INT-142's behavior review, round 2).
+    fn is_object_literal_type(&self, t: TypeId) -> bool {
+        self.checker
+            .ty(t)
+            .object_flags
+            .intersects(ObjectFlags::OBJECT_LITERAL)
     }
 
     /// Whether `t` is an object type that holds members only: no array,
@@ -401,7 +425,7 @@ impl Lowerer<'_, '_> {
     pub(super) fn calls_a_generic_member_implicitly(&mut self, t: TypeId) -> bool {
         let properties = self.checker.get_properties_of_type(t);
         for property in properties.iter() {
-            let name = text_of(self.ast.names.text(&self.checker.sym(*property).name));
+            let name = literal_text(self.ast.names.text(&self.checker.sym(*property).name));
             if !IMPLICITLY_CALLED.contains(&name.as_str()) {
                 continue;
             }
@@ -461,7 +485,15 @@ impl Lowerer<'_, '_> {
         let properties = self.checker.get_properties_of_type(t);
         let indexes = self.checker.get_index_infos_of_type(t);
         match &*calls {
-            [] => self.lower_object_members(&properties, &indexes, depth, walk),
+            [] => {
+                let object = self.lower_object_members(&properties, &indexes, depth, walk)?;
+                // Kept for the object type's runtime test, which asks the
+                // checker what satisfies it (`interfaces`, I-673).
+                if !self.is_object_literal_type(t) {
+                    self.note_object_instance(&object, t);
+                }
+                Ok(object)
+            }
             [signature] if properties.is_empty() && indexes.is_empty() => {
                 if self.checker.sig(*signature).type_parameters.is_empty() {
                     return self.lower_function_type(*signature, depth, walk);
@@ -514,7 +546,7 @@ impl Lowerer<'_, '_> {
                 readonly: self.checker.is_readonly_symbol(*property),
                 method: flags.intersects(SymbolFlags::METHOD),
             };
-            fields.insert(text_of(self.ast.names.text(&name)), field);
+            fields.insert(literal_text(self.ast.names.text(&name)), field);
         }
         let (index, more_indexes) = self.lower_index_signatures(indexes, below, walk)?;
         Ok(Type::Object {
