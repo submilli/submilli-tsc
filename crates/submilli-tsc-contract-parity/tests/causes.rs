@@ -52,11 +52,17 @@ const NAMED: &[(&str, &[&str])] = &[
             "185_narrowing_across_calls.ts",
             "187_narrowing_undone_by_a_call.ts",
             "508_let_without_initializer.ts",
-            // (The module-level `G`, narrowed by each of `global`'s and
-            // `globalOr`'s stores and assigned by the other function; no
-            // call between the store and the read, so the script runs as
-            // JavaScript, D-768, INT-010.)
+            // (The module-level `G`, narrowed by the stores of each
+            // function that reads it and assigned by the others; no call
+            // between the store and the read, so the script runs as
+            // JavaScript, INT-010, INT-141.)
             "958_missing_reads_into_places_typescript_narrows.ts",
+            // (Likewise `G` of `971`, `973`, `974` and `975`, narrowed by
+            // the stores of each function that reads it, INT-141.)
+            "971_stored_reads_reached_through_the_flow.ts",
+            "973_checks_of_stored_reads_in_more_forms.ts",
+            "974_stored_reads_checked_through_conditionals_and_satisfies.ts",
+            "975_stored_reads_in_literals_under_a_cast_and_type_queries.ts",
         ],
     ),
     (
@@ -216,6 +222,9 @@ const NAMED: &[(&str, &[&str])] = &[
             "289_and_of_a_narrowed_type_parameter.ts",
             "299_and_of_a_number_narrowed_type_parameter.ts",
             "967_a_chain_on_a_read_that_may_find_no_value_at_each_check_and_place.ts",
+            // (`G && G > 0` in a test of `973`, whose `&&` the test reads
+            // for its truth alone, INT-141.)
+            "973_checks_of_stored_reads_in_more_forms.ts",
         ],
     ),
 ];

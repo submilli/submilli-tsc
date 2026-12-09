@@ -176,8 +176,10 @@ pub(super) struct Lowerer<'l, 'a> {
     /// (`module_set`, INT-007).
     pub(super) modules: &'l ModuleSet,
     package: &'l str,
-    /// The errors reported before the lowering.
-    covering: &'l Covering,
+    /// The errors reported before the lowering, with those of row
+    /// `missing-read-storage`'s rule (`stored_reads`), which the walk
+    /// decides first.
+    covering: Covering,
     pub(super) typed_ast: TypedAst,
     /// Of a package, each module's surface, in the evaluation order
     /// (`exports`, `package_declaration`).
@@ -524,6 +526,9 @@ pub(super) struct Lowerer<'l, 'a> {
     /// What the tree cannot tell of the reads that may find no value
     /// (`missing_reads`, row `missing-value`).
     pub(super) missing_facts: super::missing_reads::MissingFacts,
+    /// The rule of row `missing-read-storage` over the program
+    /// (`stored_reads`, STC0041).
+    pub(super) stored_reads: super::stored_reads::StoredReads,
     /// The statics read or called through a subclass that inherits them
     /// (`D.s`, `D.m()` of a static of `B`), by the span of the read or of
     /// the call and the static's mangled name, with the subclass: the
@@ -615,8 +620,11 @@ impl PositionMemo {
 
 /// The typed AST of the modules `modules` (a script's one, or a
 /// package's), and the STC0025 errors of what it cannot express, whose
-/// places in the tree are placeholders. `covering` holds the errors
-/// reported before the lowering, which cover what they are in (INT-026).
+/// places in the tree are placeholders, beside the STC0041 errors of row
+/// `missing-read-storage`'s rule (`stored_reads`). `covering` holds the
+/// errors reported before the lowering, which cover what they are in
+/// (INT-026); the walk adds the rule's to them before it lowers anything,
+/// then finds what they cover ([`Covering::add_recovered`]).
 ///
 /// # Errors
 ///
@@ -629,7 +637,7 @@ pub(super) fn lower_script<'a>(
     files: &Files<'_>,
     library: Library<'_>,
     modules: &ModuleSet,
-    covering: &Covering,
+    covering: Covering,
 ) -> Result<Lowered, LoweringFailure> {
     lower_script_counting(ast, checker, files, library, modules, covering)
         .map(|(lowered, _)| lowered)
@@ -644,6 +652,9 @@ pub(super) struct Lowered {
     pub(super) refusals: Vec<Diagnostic>,
     pub(super) unread: Vec<Span>,
     pub(super) declaration: Option<submilli_front_end::PackageDeclaration>,
+    /// Whether an error was reported before the lowering or by its rule
+    /// of row `missing-read-storage`.
+    pub(super) with_errors: bool,
 }
 
 /// What a lowering did that its bounds are stated in.
@@ -673,7 +684,7 @@ pub(super) fn lower_script_counting<'a>(
     files: &Files<'_>,
     library: Library<'_>,
     modules: &ModuleSet,
-    covering: &Covering,
+    covering: Covering,
 ) -> Result<(Lowered, Work), LoweringFailure> {
     // The types the script declares, found before anything is lowered so
     // that any type can name any of them (INT-016).
@@ -702,7 +713,7 @@ pub(super) fn lower_script_counting<'a>(
     // that declaration's error, the lowering's or one reported before.
     if lowerer.refusals.is_empty()
         && lowerer.copy_refusals.is_empty()
-        && !covering.has_errors()
+        && !lowerer.covering.has_errors()
         && lowerer.rooted_elsewhere > 0
     {
         return Err(LoweringFailure::from(CompilerFailure::Internal {
@@ -722,6 +733,7 @@ pub(super) fn lower_script_counting<'a>(
         }
     };
     let refusals = lowerer.sorted_refusals();
+    let with_errors = lowerer.covering.has_errors();
     Ok((
         Lowered {
             typed_ast: lowerer.typed_ast,
@@ -729,6 +741,7 @@ pub(super) fn lower_script_counting<'a>(
             refusals,
             unread: lowerer.unread,
             declaration,
+            with_errors,
         },
         work,
     ))
@@ -757,6 +770,15 @@ impl Lowerer<'_, '_> {
     /// tree's types and the aliases synthesized for it.
     fn lower_root(&mut self) -> Result<(), CompilerFailure> {
         let ast = self.ast;
+        // Row `missing-read-storage`'s rule (INT-141, D-779), whose errors
+        // join those reported before the lowering, then what they all
+        // cover.
+        let stored = self.decide_stored_reads()?;
+        self.covering.add_errors(&stored);
+        self.refusals.extend(stored);
+        let roots: Vec<Node> = self.modules.roots().collect();
+        self.covering
+            .add_recovered(self.checker, self.files, &roots)?;
         self.note_circular_reads();
         self.settle_mixed(false)?;
         self.declare_types()?;
@@ -1065,7 +1087,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
         files: &'l Files<'l>,
         library: Library<'l>,
         modules: &'l ModuleSet,
-        covering: &'l Covering,
+        covering: Covering,
     ) -> Self {
         let package = modules.package_name();
         Lowerer {
@@ -1177,6 +1199,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             private_declarations: FxHashMap::default(),
             copy_refusals: Vec::new(),
             missing_facts: super::missing_reads::MissingFacts::default(),
+            stored_reads: super::stored_reads::StoredReads::default(),
             early_reads: FxHashMap::default(),
             pattern_targets: FxHashMap::default(),
             static_receivers: FxHashMap::default(),
@@ -3291,7 +3314,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// The contract's span of `node`, from its first token to its end.
-    fn node_span(&self, node: Node) -> Result<Span, CompilerFailure> {
+    pub(super) fn node_span(&self, node: Node) -> Result<Span, CompilerFailure> {
         self.span_of_range(node, self.token_start(node), node.end(self.ast))
     }
 
@@ -3559,7 +3582,7 @@ impl Lowerer<'_, '_> {
 
     /// The errors reported before the lowering.
     pub(super) fn covering(&self) -> &Covering {
-        self.covering
+        &self.covering
     }
 
     /// The caller's files of the program.
@@ -3568,8 +3591,8 @@ impl Lowerer<'_, '_> {
     }
 
     /// Whether the check before the lowering reported an error.
-    fn checked(&self) -> super::Checked {
-        super::Checked::of(self.covering)
+    pub(super) fn checked(&self) -> super::Checked {
+        super::Checked::of(&self.covering)
     }
 
     /// [`refuse`](Self::refuse) with a `note`, at the construct, of the facts
@@ -4076,10 +4099,15 @@ impl Lowerer<'_, '_> {
         if !self.covering.has_errors() {
             return Ok(());
         }
-        let covering = self.covering;
+        let parts: Vec<(usize, Vec<Node>)> = self
+            .covering
+            .own_parts()
+            .map(|(index, nodes)| (index, nodes.to_vec()))
+            .collect();
         let mut answers: FxHashMap<TypeId, bool> = FxHashMap::default();
         let mut refused = Vec::new();
-        for (index, nodes) in covering.own_parts() {
+        for (index, nodes) in &parts {
+            let (index, nodes) = (*index, nodes.as_slice());
             let mut own = false;
             for node in nodes {
                 // (A value an error is in or at is the error's, whatever
@@ -4123,9 +4151,14 @@ impl Lowerer<'_, '_> {
         // generic makes something else of it (`any extends 1 ? number :
         // number`, `ReturnType<(x: any) => number>`); undecided past the
         // walk's bound, its own.
-        for (index, nodes) in covering.written_any_parts() {
+        let written: Vec<(usize, Vec<Node>)> = self
+            .covering
+            .written_any_parts()
+            .map(|(index, nodes)| (index, nodes.to_vec()))
+            .collect();
+        for (index, nodes) in written {
             let mut holds = nodes.is_empty();
-            for node in nodes {
+            for node in &nodes {
                 let ty = self.own_type_of(*node);
                 holds = holds
                     || ty.is_some_and(|ty| {
@@ -4136,7 +4169,7 @@ impl Lowerer<'_, '_> {
                 refused.push(index);
             }
         }
-        self.mixed = covering.mixed(self.ast, &refused);
+        self.mixed = self.covering.mixed(self.ast, &refused);
         Ok(())
     }
 

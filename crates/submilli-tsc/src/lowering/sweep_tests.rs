@@ -323,7 +323,7 @@ fn with_lowerer<T: Send>(
         let covering = super::covering::Covering::default();
         let modules =
             super::module_set::ModuleSet::script("main", root, files.file_of(root).unwrap());
-        let mut lowerer = Lowerer::new(ast, pool.checker(), &files, library, &modules, &covering);
+        let mut lowerer = Lowerer::new(ast, pool.checker(), &files, library, &modules, covering);
         work(&mut lowerer, rendered, names)
     })
     .unwrap()

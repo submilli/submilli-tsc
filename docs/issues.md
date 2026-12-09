@@ -12229,6 +12229,12 @@ said:
   7) === 7` of a `const v = xs[i]` with `i` out of range, throws alike: TypeScript narrows `v` to `never`
   in the right operand, so that chain's type is `never` and it stays the
   plain access (a lowering test holds the form). Same owner.
+- Done by INT-141 (D-781): a `Narrowed` read typed `never` whose plain
+  read may miss is a missing read at its own check, read there as the
+  plain read (`missing_reads`' `Pass::unnarrow`); a chain TypeScript
+  narrowed to `never` at a check of its own is lowered at `undefined`
+  (`chains::chain_type`). Tests: `tests/lowering_stored_reads.rs`
+  (`a_read_narrowed_to_never_at_a_check_takes_its_missing_path`).
 
 ## I-670 — The engine's authority analysis notes a built-in's construction as an unresolved call on its own tree
 
@@ -12617,6 +12623,11 @@ said:
   access and the `??` drops its right operand. `a === undefined` runs.
 - Owner: INT-141 (stores of missing reads into places): the walk's
   criterion of a local's values made the pass's.
+- Done by INT-141 (D-781): `declaration_values` takes the assigned values
+  of a `let` with a written type and no initializer too, whose slot is the
+  type with `undefined` (`uninitialized_slot`), as the post-pass holds the
+  read. Tests: `tests/lowering_stored_reads.rs`
+  (`an_annotated_local_written_only_by_assignment_keeps_its_check`).
 
 ## I-690 — A widening cast of a read that may miss throws before a check
 
@@ -12631,3 +12642,296 @@ said:
   `satisfies` and `<P>` of the read's own type work.
 - Owner: INT-141: a cast to a supertype carries its operand's missing
   value to the check, as a conditional does.
+- Done by INT-141 (D-781): a cast with no run-time check (an upcast)
+  whose operand may be missing is a carrier (`note_carrier`); widened at a
+  check, its operand is typed with `undefined` and its target too
+  (`widen_parts`). A downcast keeps its check and the read throws. Tests:
+  `tests/lowering_stored_reads.rs`
+  (`a_widening_cast_carries_the_missing_value_to_its_check`). A cast to
+  `unknown` carries nothing yet: I-695 (INT-144).
+
+## I-691 — A destructuring store of a read that may find no value into a place TypeScript narrows throws at the store
+
+- Program (INT-141's own probe): `let G: number | undefined = 0;
+  function f(xs: number[]): number { [G] = xs; return G === undefined ?
+  1 : G; }` with `f([])`; likewise `({ k: G } = r)` of an empty
+  `r: Record<string, number>`.
+- TypeScript: accepted (`G` narrowed to `number` by the pattern's
+  element). JavaScript: `1`.
+- Ours: "MissingValueError: index 0 is out of range (length 0); use `??
+  …` at the read, or `.at(0)`" at the store: sound (no later read at
+  `T` reads `undefined`), but JavaScript stores `undefined`.
+- Owner: INT-144 (D-782): the pattern's element reads recorded as row
+  `missing-read-storage`'s stores, taken as `undefined`, and the rule
+  deciding the reads they reach.
+
+
+## I-692 — A stored read under `void`, as a comma's operand or tested by `instanceof` is the rule's error
+
+- Program (INT-141's audit): `let G: number | undefined = 0; function
+  f(xs: number[]): number { G = xs[5]; void G; return 1; }` with `f([])`;
+  likewise `(0, G) ?? 1` (which TypeScript reports, TS2695, too), and
+  `O instanceof K ? O.v : 70` after `O = ks[5]` (INT-141's review, round 2;
+  JavaScript `70`); and (round 7) `G! ?? 18` (`value_use` climbs no `!`;
+  JavaScript `18`) and a bare expression statement `G;`; and (round 8) a
+  right operand of `??` or `||` whose value goes to an outer check:
+  `G ?? G ?? 19`, `(G || G) ?? 20`, `(c ? G : 5) ?? (c ? 6 : G) ?? 7`
+  (JavaScript `19`, `20`, `6`; `value_use` does not climb from a right
+  operand).
+- TypeScript: accepted (`G` narrowed to `number`, its value discarded or
+  carried to `??`). JavaScript: `1`.
+- Ours: STC0041 at `G` (row `missing-read-storage`, D-780): `void`'s
+  operand and a comma's right operand are no check of
+  `stored_reads::is_at_check`, so the read is a use at `T`. An
+  over-rejection (no unsound acceptance): rare in written programs.
+- Owner: INT-144 (row `missing-read-storage`'s next step): `void`'s
+  operand as a use that discards the value, and a comma's right operand
+  checked where the comma's value is, each with the post-pass taking the
+  read as `undefined` there.
+
+## I-693 — A stored read where TypeScript takes it as `T | undefined` is not lowered yet
+
+- Program (INT-141's review, round 1): `let G: number | undefined = 0;
+  function main(): number { const xs: number[] = []; G = xs[5];
+  console.log(G); return ("v=" + G).length; }`; likewise `show(G)` of a
+  `v: unknown`, `String(G)`, `` `${G}` ``, `H = G` of another global `H:
+  number | undefined` then `H ?? 3`, `o.v = G` then `o.v ?? 6`; also `let
+  v; v = G; return v ?? 4` (an unannotated `let` with no initializer,
+  round 2); and (round 3) a generic `id(G) ?? 2` of `id<T>(x: T): T`, a
+  spread literal `{ ...{ a: G } }`, an array spread `[...[G]]` or a rest
+  argument `f(...[G])`, and `case G:` of a `switch` (STC0041 or STC0025
+  where TypeScript takes the value at `T | undefined` or compares it).
+- TypeScript: accepted. JavaScript: prints `undefined`, gives `11` (`3`,
+  `6`). Row `missing-read-storage` (O-137) types the place `number |
+  undefined` here, which each of these uses takes.
+- Ours: STC0025 at `G`, "this compiler cannot lower `G`, which may hold the
+  missing value of a read stored into it, where it is taken as `number |
+  undefined` to the runtime's typed AST yet" (`stored_reads::
+  takes_undefined_where_used`, D-780): the post-pass retypes a stored read
+  only at row `missing-value`'s checks and places, and an `unknown` slot, a
+  string conversion or a store into another narrowed place would need the
+  consumer lowered at `T | undefined` (and, for a store, its reads decided
+  in turn).
+- Owner: INT-144: lower these uses at `T | undefined` (the read as the
+  place's plain read, the consumer at the union), and decide the reads of a
+  place stored from such a read.
+
+## I-694 — A function's own local that holds a read, stored into a place TypeScript narrows, throws at the store
+
+- Program (INT-141's review, round 1): `let G: number | undefined = 0;
+  function main(): number { const xs: number[] = []; const a = xs[5]; G =
+  a; return G ?? 4; }`.
+- TypeScript: accepted. JavaScript: `4`.
+- Ours: "MissingValueError: `a` is missing: `xs[5]` on line 4 found no
+  value" at the store: sound, but the rule (decided before the lowering)
+  does not see that `a` may hold a missing read, as `may_hold_missing_read`
+  follows a local by the binding the lowering declares later; so the store
+  is no store of the rule, and `a` is read at `T` into it (row
+  `missing-value`'s throw). With `return G + 1` it throws too, where
+  STC0041 would be the rule's error.
+- Owner: INT-144: follow a function's own local by its declaration (its
+  initializer and assignments, as `declaration_values` does) when the rule
+  asks before the lowering.
+
+## I-695 — A cast to `unknown` of a read that may find no value does not carry it to a check
+
+- Program (INT-141's review, round 1): `function main(): number { const xs:
+  number[] = []; return (xs[3] as unknown) === undefined ? 5 : 6; }`;
+  likewise `(xs[3] as unknown) ?? 5`.
+- TypeScript: accepted. JavaScript: `5`.
+- Ours: "MissingValueError: index 3 is out of range for `xs` (length 0);
+  …" at the read: row `missing-value` takes no type with `unknown` as a
+  place (D-768), and a cast to it is no carrier (I-690's fix carries casts
+  to types with no `undefined` only). Also at the review base.
+- Owner: INT-144: a cast to `unknown` of a read that may miss takes it as
+  `undefined` where the cast's value reaches a check (the read widened, the
+  cast from the union).
+
+## I-696 — A store's value of `||` or `&&` whose operand may find no value throws at the read
+
+- Program (INT-141's review, round 1): `let G: number | undefined = 0;
+  function f(xs: number[], c: boolean): number { G = (c && xs[5]) ||
+  xs[7]; return G ?? 3; }` with `f([], true)`; likewise a parameter's
+  default `p: number | undefined = (c && xs[5]) || xs[7]`, and a local
+  `const v = a || xs[7]`.
+- TypeScript: accepted. JavaScript: `3`.
+- Ours: "MissingValueError: index 7 is out of range for `xs` (length 0);
+  …" at `xs[7]`: sound, but row `missing-value`'s `value_sources` follows
+  no operand of `||` or `&&` (a `??`'s right operand, a conditional's
+  branches, a cast's operand and an assignment's value only), so the value
+  is no missing read to it, and the store no store of row
+  `missing-read-storage`. Also at the review base.
+- Owner: INT-144: follow `||`'s right operand and `&&`'s right operand (and
+  the left, whose falsy value either gives) as values, with the post-pass
+  taking them as `undefined` at the store.
+
+## I-697 — A closure's read of a parameter with a default is typed without `undefined` whatever the parameter holds
+
+- Program and results: row `closure-parameter-default` of
+  `docs/divergences.md` (`Proposed`, INT-141's review): `p ?? 7` in a
+  closure after `p = undefined` gives `undefined` at `number` where
+  JavaScript gives `7`. TypeScript's own unsoundness; the compiler keeps
+  TypeScript's type until the operator decides. Where the value stored is
+  a read that may find no value, row `missing-read-storage` decides the
+  closure's read (INT-141, `outer_parameter_store`).
+- Owner: PRF-005 (O-127's intervention in the flow walk), if approved.
+
+## I-698 — A store of a read that may find no value into a binding element TypeScript narrows throws at the store
+
+- Program (INT-141's review, round 2): `function f({ a }: { a?: number },
+  xs: number[]): number { a = xs[5]; return a ?? 4; }` with `f({}, [])`;
+  likewise a destructured `let { a } = o` a closure captures, then `a =
+  xs[5]; return a ?? 4`. And a destructured parameter whose default is a
+  literal holding a read: `function f(xs: number[], { a }: { a: number |
+  undefined } = { a: xs[5] }) { return a ?? 111; }`.
+- TypeScript: accepted (narrowed by the store). JavaScript: `4` (`111`).
+- Ours: `MissingValueError` at `xs[5]`, at the store: sound. A binding
+  element is no place of row `missing-read-storage`
+  (`stored_reads::is_storage_variable` takes a `Parameter` or a
+  `VariableDeclaration`), and the literal default is held at no
+  contextual type (D-769). Also at the review base.
+- Owner: INT-144, with I-691's destructuring stores: a binding element of
+  a parameter or a captured local as a place of the rule.
+
+## I-699 — A function's own local that holds a read is taken by name, so a closure's read of another local of that name rejects it
+
+- Program (INT-141's review, round 3): `let G: number | undefined = 0;
+  const XS: number[] = [1]; function a(): number { G = XS[5]; let v = G;
+  return v ?? 1; } function b(): number { let v = 0; const g = () => v;
+  return g(); }`; likewise a holding local named as a library value a
+  closure reads (`let Math = G` beside a closure reading `Math`).
+- TypeScript: accepted. JavaScript: `a()` gives `1`.
+- Ours: STC0041 at `G` in `let v = G`: the post-pass takes a local by name
+  (`free_names`, the names any closure reads), so a holding local whose
+  name a closure elsewhere reads is no holding local, and the read is the
+  rule's error. Sound (an over-rejection). Without `b`, accepted
+  (`a_holding_local_is_one_no_closure_reads_by_name`).
+- Owner: INT-144: take a captured local by its symbol (the binding the
+  closure reads), in the rule and the post-pass alike.
+
+## I-700 — A store a `finally` block's path passes through is reached by the read after it
+
+- Program (INT-141's review, round 3): `let G: number | undefined = 0;
+  const XS: number[] = [1]; function f(): number { G = XS[5]; try { G = 1;
+  } finally { XS.length; } return G + 1; }`.
+- TypeScript: accepted (`G` narrowed to `number` by `G = 1`). JavaScript:
+  `2`.
+- Ours: STC0041 at `G` in `G + 1`: the flow walk (`reached_reads`) follows
+  a `finally` block's reduce label to every antecedent of its `try`, the
+  paths that end at the `try`'s exceptions included, so `G = XS[5]` reaches
+  the read. Sound (an over-rejection).
+- Owner: INT-144: follow a reduce label's antecedents as the checker's
+  `getTypeAtFlowReduceLabel` does (the normal completion's only).
+
+## I-701 — A store of a read that may find no value as a comma's operand or under `void` throws at the store
+
+- Program (INT-141's review, round 4): `let G: number | undefined = 0;
+  function f(xs: number[]): number { G = xs[5], 0; return G ?? 1; }`;
+  likewise `return (G = xs[5], G ?? 1)`, `const r = (G = xs[5], 2); return
+  r + (G ?? 1)`, `void (G = xs[5]); return G ?? 1`, `G = xs[5], H = xs[6]`
+  and a field's `c.v = xs[5], 0`.
+- TypeScript: accepted. JavaScript: `1` (`1`, `3`, `1`; `5` for the
+  field's).
+- Ours: "MissingValueError" at `xs[5]`, at the store: sound. The rule
+  decides the store (`is_storage_store`), but the post-pass's
+  `storage_store` is not reached on the route a store under a comma or
+  `void` is lowered by (an assignment whose value an expression holds),
+  so row `missing-value` throws at the read (D-768). Also at the review
+  base.
+- Owner: INT-144: take a store under a comma or `void` as a statement's
+  store (its value unused), in the post-pass as the rule does.
+
+## I-702 — A stored read under `delete` or a widening cast at a check is the rule's error
+
+- Program (INT-141's review, round 4): `let G: number | undefined = 0;
+  function f(xs: number[]): number { G = xs[5]; return (G as number |
+  string) ?? 1; }`; likewise `const v = G as number | string; return v ??
+  4`, and a member `o.a = xs[5]; delete o.a; return 4` of an `o: { a?:
+  number }`.
+- TypeScript: accepted. JavaScript: `1` (`4`, `4`).
+- Ours: STC0041 at the read (sound, an over-rejection): `value_use`
+  climbs no cast whose target has no `undefined` (the post-pass carries a
+  missing value through a widening cast to its check, I-690, but the rule
+  before the lowering does not know which cast widens), and `delete`'s
+  operand is no check or place of the rule.
+- Owner: INT-144: follow a widening cast in the rule by the checker's
+  relation of the operand's type to the target's, and take `delete`'s
+  operand as no read.
+
+## I-703 — A literal's member under `satisfies` whose type names `undefined` throws at a read that may find no value
+
+- Program (INT-141, round 4's fix probes): `function main(): number {
+  const xs: number[] = [1]; const o = { v: xs[5] } satisfies { v: number
+  | undefined }; return o.v ?? 4; }`; likewise with an annotated `o` or a
+  cast after the `satisfies`.
+- TypeScript: accepted (`o.v` is `number | undefined`). JavaScript: `4`.
+- Ours: "MissingValueError: index 5 is out of range for `xs` (length 1)"
+  at the read: sound. Row `missing-value` (D-768) takes a literal's member
+  as a place whose type names `undefined` by the literal's contextual type
+  where it goes, and a `satisfies` gives the literal one the lowering does
+  not record as such a place. A cast in its place (`{ v: xs[5] } as { v:
+  number | undefined }`) runs (INT-141's round 4).
+- Owner: INT-144: record a literal member under `satisfies` as going into
+  the `satisfies` type's member.
+
+## I-704 — A stored read TypeScript narrows to `never` at a check, or where `T | undefined` is taken, is not lowered yet
+
+- Program (INT-141's review, round 5): `let G: number | undefined = 0;
+  function f(xs: number[]): number { G = xs[5]; if (G === undefined) {
+  return G ?? 3; } return 0; }`; likewise `console.log(G)` in that branch,
+  and `G ?? (G ?? 1)`.
+- TypeScript: accepted (`G` is `number` by the store, `never` in the
+  branch). JavaScript: `3` (prints `undefined`).
+- Ours: STC0025 at `G`, "this compiler cannot lower `G`, which may hold
+  the missing value of a read stored into it, where it is taken as
+  `number | undefined` to the runtime's typed AST yet" (D-780): under
+  O-137 the read is `undefined` there, and the post-pass retypes no read
+  of type `never` (`decided_type`). Before round 5 such reads were
+  accepted and read `undefined` at `T` (unsound: `const n: number = G`
+  returned `undefined`), now STC0041 at `T`.
+- Owner: INT-144: retype a stored read narrowed to `never` as `undefined`
+  (its type under the row) at a check and where `T | undefined` is taken.
+
+## I-705 — A shorthand member's default in a destructuring assignment that may find no value loses its value
+
+- Program (INT-141's review, round 5): `function f(xs: number[], o: { G?:
+  number }): number { let G: number | undefined = 0; ({ G = xs[5] } = o);
+  return G ?? 4; }` with `f([1], {})`; likewise a module-level `G`.
+- TypeScript: accepted. JavaScript: `4`.
+- Ours: the function returns no value (`undefined` at `number`; `NaN`
+  after `+ 1`): unsound. The shorthand's `objectAssignmentInitializer`
+  form is not lowered as the other destructuring defaults are (`({ k: G =
+  xs[5] } = o)`, `[G = xs[5]] = arr` and `const { G = xs[5] } = o` give
+  `4`). Also at the review base (`bf83dcb36`).
+- Owner: INT-144 (destructuring stores of a read that may find no
+  value): lower the shorthand's default as `{ G: G = xs[5] }`'s.
+
+## I-706 — A `?.` call or member read whose value is discarded does not test a read that may find no value
+
+- Program (INT-141's review, round 7): `let G: number[] | undefined = [];
+  function f(xss: number[][]): number { G = xss[5]; G?.indexOf(1); return
+  2; }` with `f([])`; likewise `G?.push(1);`, `c.a?.push(1);` of a field,
+  and a function's own local `const v = xss[5]; v?.indexOf(1);`.
+- TypeScript: accepted. JavaScript: `2`.
+- Ours: "MissingValueError: `G` on line 4 found no value" at the chain's
+  base: sound. A chain as an expression statement, whose value nothing
+  uses, is lowered on a route where the chain's base is read at `T`, not
+  tested (the base form throws the same way for a local at the review
+  base, `bf83dcb36`; the places threw at the store there).
+- Owner: INT-144: test a chain's base that may miss on the statement
+  route as on the value route (INT-140's `?.` of a read that may miss).
+
+## I-707 — A contextually typed parameter's default that may find no value throws at the store
+
+- Program (INT-141's review, round 8): `const arr: number[] = [1]; const g:
+  (p?: number) => number = (p = arr[5]) => p ?? 2;` then `g()`; likewise
+  `function h(cb: (p?: number) => number) { return cb(); } h((p = arr[5])
+  => (p === undefined ? 4 : p))`.
+- TypeScript: accepted. JavaScript: `2` (`4`).
+- Ours: "MissingValueError" at `arr[5]`, at the default: sound. Row
+  `missing-read-storage` takes a parameter's default as a store only
+  where the parameter is written with a type (`decide_storage_store`), so
+  a contextually typed parameter, whose declared type names `undefined`
+  from the context, keeps row `missing-value`'s throw (D-768).
+- Owner: INT-144: decide a parameter's declared type from its symbol,
+  written or contextual.

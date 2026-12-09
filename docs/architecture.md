@@ -92,7 +92,11 @@ form of the `Array` constructor (`array_rules`, INT-122, D-680: STC0040 for
 row `array-length-constructor`, O-180), projects the
 pin's
 diagnostics onto the contract's `Diagnostic` with the caller's file ids
-(D-096), and lowers the checked program (`lowering`). A
+(D-096), and lowers the checked program (`lowering`); the lowering decides
+one rule itself, before it lowers anything, as its criteria are its own: a
+read that may hold the missing value of a read stored into a place
+TypeScript narrows (`lowering/stored_reads`, INT-141, D-779: STC0041 for
+row `missing-read-storage`, O-137). A
 program failure is one `CompileError`.
 
 ### The typed AST (INT-004)
@@ -544,7 +548,8 @@ module (`get_target_of_alias_declaration`, `check_import_declaration`).
 The hook table of `docs/divergences.md` lists them; PRF-000 places the
 rest. A `strict` row's diagnostics come after the check, from the facade
 (`unavailable`, `modules`, `bindings`, `generic_conversions`,
-`class_rules`, `namespace_rules`, `pattern_rules`, `array_rules`).
+`class_rules`, `namespace_rules`, `pattern_rules`, `array_rules`), and
+one from the lowering (`lowering/stored_reads`, D-779).
 
 The crate-private `typechecker::infer::infer_with_transitive_for_owner_checked`
 is upstream's owner-aware script inference: the owner sees its own

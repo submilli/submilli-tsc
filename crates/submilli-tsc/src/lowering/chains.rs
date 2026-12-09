@@ -651,6 +651,13 @@ impl Lowerer<'_, '_> {
     /// a `K extends "size"`, I-442) is of the constraint of its type.
     fn chain_type(&mut self, top: Node) -> Step<Type> {
         let recorded = self.raw_type(top)?;
+        // A chain TypeScript narrowed to `never` by a check of the same
+        // reference (`v?.x === undefined && (v?.x ?? 7)`), at a check of
+        // its own: its value there is the missing one, `undefined`, which
+        // the check takes (row `missing-value`, I-669).
+        if self.checker.ty(recorded).flags.intersects(TypeFlags::NEVER) && self.is_at_check(top) {
+            return Ok(Type::Undefined);
+        }
         let recorded = if self.chain_end_read_at_constraint(top) {
             let bound = self.checker.get_base_constraint_of_type(recorded);
             if bound.is_nil() {

@@ -931,34 +931,82 @@ fn a_check_keeps_its_right_operand_through_a_comma_a_cast_and_an_assignment() {
     );
 }
 
-/// A place TypeScript narrows to `T` by the store takes no missing value
-/// (D-768, until INT-141): the read throws there, where nothing would test
-/// a later read of the place at `T`.
+/// A place TypeScript narrows to `T` by the store takes a missing value as
+/// `undefined` where its declared type names it (row
+/// `missing-read-storage`, INT-141, superseding D-768's throw): the rule
+/// (STC0041) decides the later reads the store reaches.
 #[test]
-fn a_place_typescript_narrows_by_the_store_takes_no_read() {
-    for source in [
-        // A member, an element by a literal key or a name, `this`'s. (A
-        // logical assignment's held value throws at the store: parity 957.)
-        "function f(xs: number[], o: { a: number | undefined }): void { o.a = xs[5]; }",
-        "function f(xs: number[], a: (number | undefined)[]): void { a[0] = xs[5]; }",
-        "function f(xs: number[], a: (number | undefined)[], i: number): void { a[i] = xs[5]; }",
-        "class B { a: number | undefined = 0; }\nclass D extends B { put(xs: number[]): void { this.a = xs[5]; } }",
-        // A global, its initializer, a parameter, its written default.
-        "let G: number | undefined;\nfunction f(xs: number[]): void { G = xs[5]; }",
-        "const XS: number[] = [];\nconst G: number | undefined = XS[5];",
-        "function f(xs: number[], p: number | undefined): void { p = xs[5]; }",
-        "const DEF: number[] = [];\nfunction f(p: number | undefined = DEF[0]): number { return 0; }",
+fn a_place_typescript_narrows_by_the_store_takes_the_read_as_undefined() {
+    for (source, expected) in [
+        // A member, an element by a literal key or a name, `this`'s.
+        (
+            "function f(xs: number[], o: { a: number | undefined }): void { o.a = xs[5]; }",
+            vec!["xs[5]"],
+        ),
+        (
+            "function f(xs: number[], a: (number | undefined)[]): void { a[0] = xs[5]; }",
+            vec!["xs[5]"],
+        ),
+        (
+            "function f(xs: number[], a: (number | undefined)[], i: number): void { a[i] = xs[5]; }",
+            vec!["xs[5]"],
+        ),
+        (
+            "class B { a: number | undefined = 0; }\nclass D extends B { put(xs: number[]): void { this.a = xs[5]; } }",
+            vec!["xs[5]"],
+        ),
+        // A global, its initializer, a parameter, its written default
+        // (whose prologue's conditional is typed with `undefined` too).
+        (
+            "let G: number | undefined;\nfunction f(xs: number[]): void { G = xs[5]; }",
+            vec!["xs[5]"],
+        ),
+        (
+            "const XS: number[] = [];\nconst G: number | undefined = XS[5];",
+            vec!["XS[5]"],
+        ),
+        (
+            "function f(xs: number[], p: number | undefined): void { p = xs[5]; }",
+            vec!["xs[5]"],
+        ),
+        (
+            "const DEF: number[] = [];\nfunction f(p: number | undefined = DEF[0]): number { return 0; }",
+            vec!["DEF[0]", "p"],
+        ),
         // A local a closure captures.
-        "function f(xs: number[]): void { let n: number | undefined = xs[5]; const g = () => n; }",
-        "function f(xs: number[]): void { let n: number | undefined; const g = () => n; n = xs[5]; }",
+        (
+            "function f(xs: number[]): void { let n: number | undefined = xs[5]; const g = (): number | undefined => n; }",
+            vec!["n", "xs[5]"],
+        ),
+        (
+            "function f(xs: number[]): void { let n: number | undefined; const g = (): number | undefined => n; n = xs[5]; }",
+            vec!["xs[5]"],
+        ),
+        // Not where the place's type has no room for `undefined`: the read
+        // throws there (row `missing-value`).
+        (
+            "let G: number = 0;\nfunction f(xs: number[]): void { G = xs[5]; }",
+            vec![],
+        ),
+        (
+            "function f(xs: number[], o: { a: number }): void { o.a = xs[5]; }",
+            vec![],
+        ),
+        (
+            "function f(xs: number[], p: number = xs[5]): number { return p; }",
+            vec![],
+        ),
     ] {
-        assert_eq!(widened_texts(source), Vec::<String>::new(), "{source}");
+        let mut found = widened_texts(source);
+        found.sort();
+        assert_eq!(found, expected, "{source}");
     }
 }
 
 /// A logical assignment of a local that holds a read takes the missing
 /// value as its store (D-767), where the target's type names `undefined`
-/// or the local holds a read; a global's throws (D-768).
+/// or the local holds a read; so does a global's whose type names it (row
+/// `missing-read-storage`).
 #[test]
 fn a_logical_assignment_of_a_local_takes_the_read_as_its_store() {
     for (source, expected) in [
@@ -982,14 +1030,14 @@ fn a_logical_assignment_of_a_local_takes_the_read_as_its_store() {
             vec!["a ?? xs[5]", "n", "xs[5]"],
         ),
         // Not where the local's type has no room for `undefined` and it
-        // holds nothing, nor for a global.
+        // holds nothing.
         (
             "function f(xs: number[]): number { let n: number = 0; n ||= xs[5]; return n; }",
             vec![],
         ),
         (
             "let G: number | undefined = 0;\nfunction f(xs: number[]): void { G ||= xs[5]; }",
-            vec![],
+            vec!["xs[5]"],
         ),
     ] {
         let mut found = widened_texts(source);
@@ -1463,26 +1511,21 @@ fn a_chain_tests_a_read_only_where_it_may_miss_and_its_type_can_hold_the_missing
         // A chain of a type parameter's type: the back end tells a missing
         // value from a present `undefined` of it only for a read.
         "function f<T>(vs: { v: T }[]): T | undefined { return vs[3]?.v; }".to_string(),
-        // A chain TypeScript types `never` (it narrows `v` so in `&&`'s
-        // right operand, I-669).
-        format!(
-            "{P}function f(xs: P[], i: number): number {{ const v = xs[i]; if (v?.x === undefined && (v?.x ?? 7) === 7) {{ return 1; }} return 0; }}"
-        ),
     ] {
         let typed_ast = lowered(&source);
-        // (The first chain of the last, `v?.x === undefined`, tests `v`.)
-        let expected = usize::from(source.contains("v?.x === undefined"));
-        assert_eq!(
-            temporaries(&typed_ast, "#chain_").len(),
-            expected,
-            "{source}"
-        );
-        assert_eq!(
-            temporaries(&typed_ast, "#missing_").len(),
-            expected,
-            "{source}"
-        );
+        assert!(temporaries(&typed_ast, "#chain_").is_empty(), "{source}");
+        assert!(temporaries(&typed_ast, "#missing_").is_empty(), "{source}");
     }
+    // A chain TypeScript types `never` (it narrows `v` so in `&&`'s right
+    // operand) at a check of its own tests `v` too, at `undefined` (I-669,
+    // INT-141): its type holds `undefined`, so it gives `undefined` itself
+    // and only the first chain holds a missing value.
+    let never = format!(
+        "{P}function f(xs: P[], i: number): number {{ const v = xs[i]; if (v?.x === undefined && (v?.x ?? 7) === 7) {{ return 1; }} return 0; }}"
+    );
+    let typed_ast = lowered(&never);
+    assert_eq!(temporaries(&typed_ast, "#chain_").len(), 2, "{never}");
+    assert_eq!(temporaries(&typed_ast, "#missing_").len(), 1, "{never}");
     // A chain whose type holds `undefined` (an optional member, `unknown`,
     // `void`) gives `undefined` itself: no missing value is held.
     for source in [

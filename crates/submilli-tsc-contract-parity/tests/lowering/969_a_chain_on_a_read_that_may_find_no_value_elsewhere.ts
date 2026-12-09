@@ -5,14 +5,14 @@
 // throws `MissingValueError`, which names the read, where the read finds
 // none, as upstream's chain does (JavaScript would give `undefined`): a
 // value of `number`, an operand, a template, a local a closure captures
-// (which holds no read), a use of a local that holds it, and a store into
-// a place TypeScript narrows by it (D-768). A chain of a type parameter's
-// type stays the plain access, which throws at its read. An asserted
-// chain's `!` throws JavaScript's `TypeError`. A conditional base whose
+// (which holds no read), a use of a local that holds it. A chain of a type
+// parameter's type stays the plain access, which throws at its read. An
+// asserted chain's `!` throws `TypeError`. A conditional base whose
 // branches may each miss is named whole; a chain that is a `??`'s right
 // operand is a check where the `??` is one (`a ?? b?.x ?? 8`). A class
-// field's initializer, a property TypeScript does not narrow by the store
-// and a logical assignment are places.
+// field's initializer, a property TypeScript does not narrow by the store,
+// one it narrows (row `missing-read-storage`) and a logical assignment are
+// places.
 let failures = 0;
 function check(ok: boolean, what: string): void {
   if (!ok) {
@@ -67,7 +67,9 @@ function main(): number {
   check(missing(() => { const h = xs[i]?.x; console.log(h + 1); }) === "`h` is missing: `xs[i]` on line 67 found no value", "a held local's use");
   check(missing(() => { const v = xs[i]; const n: number = v?.x; console.log(n); }) === "`xs[i]` on line 68 found no value", "a held local's chain");
   const os: { v?: number }[] = [{}];
-  check(missing(() => { os[0].v = xs[i]?.x; }) !== "none", "a member TypeScript narrows");
+  const vs: { v?: number }[] = [{ v: 1 }];
+  vs[0].v = xs[i]?.x;
+  check(vs[0].v === undefined, "a member TypeScript narrows");
   check(missing(() => { console.log(generic([{ v: 1 }])); }) !== "none", "a type parameter's chain");
   check(throwsType(() => { console.log((xs[i]?.f!)(1)); }), "an asserted chain");
   check(throwsType(() => { console.log((hs[i]?.h.at!)?.(0)?.length); }), "an asserted member's chain");

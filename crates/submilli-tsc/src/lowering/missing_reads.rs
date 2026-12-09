@@ -20,12 +20,12 @@
 //!   instantiated, a written `| undefined` result, an object literal's
 //!   property, an array literal's element, a class field's initializer, a
 //!   target TypeScript does not narrow by the assignment, a cast);
-//! - not so where TypeScript narrows the place by the store to `T` and
-//!   nothing would test a later read of it (a global, a parameter, its
-//!   default, a local a closure captures, a property or element target
-//!   TypeScript narrows): there the read throws, until row
-//!   `missing-read-storage` (INT-141) keeps `undefined` in such a place
-//!   and makes the narrowed read an error (D-768);
+//! - so it is where TypeScript narrows the place by the store to `T` (a
+//!   global, a parameter, its default, a local a closure captures, a
+//!   property or element target TypeScript narrows) and its declared type
+//!   names `undefined`: row `missing-read-storage` (INT-141, `stored_reads`)
+//!   decides the later reads the store reaches, which are checked (decided
+//!   here as reads that may find no value) or its error;
 //! - a function's own `let` or `const` without an annotation, captured by
 //!   no closure, holds such a read as it is: stored as `T | undefined`, it
 //!   is a check where a check uses it and throws `MissingValueError` with
@@ -50,6 +50,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_front_end::narrowing::{BindingId, cast_info_for};
 use submilli_front_end::typed_ast::{
     ClosureBody, PostfixTarget, TypedArrayElement, TypedChainPart, TypedClassAccessor,
     TypedExprKind, TypedObjectFieldSource, TypedObjectMember, TypedParam, TypedStmtKind,
@@ -105,6 +106,29 @@ pub(super) struct MissingFacts {
     /// the expressions a walk that found none went through, and for those
     /// on the way to the one it found.
     values: FxHashMap<Node, bool>,
+    /// The reads of places a store of a missing value reaches that are
+    /// checked or go into a place whose type names `undefined` (row
+    /// `missing-read-storage`, `stored_reads`): decided as reads that may
+    /// find no value, read at `T | undefined` from the place
+    /// ([`Pass::unnarrow`]).
+    pub(super) stored_reads: FxHashSet<ExprId>,
+    /// The values stored into a place TypeScript narrows by the store
+    /// whose declared type names `undefined` (a module-level binding, a
+    /// parameter and its default, a captured local, a property or an
+    /// element TypeScript narrows) that may hold a read that may find no
+    /// value: the store takes a missing value as `undefined` (row
+    /// `missing-read-storage`, `stored_reads`).
+    pub(super) storage_stores: FxHashSet<ExprId>,
+}
+
+impl MissingFacts {
+    /// Forgets the answers of [`Lowerer::may_hold_missing_read`] given
+    /// before the reads row `missing-read-storage` checks were known
+    /// (`stored_reads`), which are values that may be a missing read.
+    pub(super) fn forget_values(&mut self) {
+        self.values.clear();
+        self.holds.clear();
+    }
 }
 
 /// The read a value may be missing by ([`Pass::origin`]).
@@ -165,6 +189,7 @@ fn decide(
         retyped: FxHashSet::default(),
         in_test: FxHashMap::default(),
         chain_reads: FxHashMap::default(),
+        stored_visited: Vec::new(),
     };
     for root in &roots {
         pass.root(root)?;
@@ -172,6 +197,19 @@ fn decide(
     pass.mode = Mode::Decide;
     for root in &roots {
         pass.root(root)?;
+    }
+    // A defence: every read of row `missing-read-storage` the walk met was
+    // decided (widened, or left out of the tree by the check that took it),
+    // as the rule accepted it only for that.
+    for id in &pass.stored_visited {
+        let expr = pass.ast.try_expr(*id).map_err(arena)?;
+        if !pass.ast.widened_missing_reads.contains_key(id)
+            && !matches!(expr.kind, TypedExprKind::Undefined)
+        {
+            return Err(internal(
+                "a checked read of a place that may hold a missing value was not decided",
+            ));
+        }
     }
     Ok(pass.written)
 }
@@ -319,6 +357,9 @@ struct Pass<'t, 'f> {
     /// The read the value each chain's held value (`#chain_n`, by its
     /// name's span) may be missing by, where it took one.
     chain_reads: FxHashMap<Span, Span>,
+    /// The reads of row `missing-read-storage` the deciding walk met
+    /// (`MissingFacts::stored_reads`), each decided by the walk's end.
+    stored_visited: Vec<ExprId>,
 }
 
 /// The slack past the lowering's height a walk allows (a node of the tree
@@ -580,7 +621,7 @@ impl Pass<'_, '_> {
                     && !self.ast.exhaustive_switches.contains(&discriminant)
                     && self.absorb(discriminant)?
                 {
-                    self.widen_discriminant(id)?;
+                    self.widen_discriminant(id, discriminant)?;
                 }
                 for label in labels {
                     self.expr(label)?;
@@ -744,8 +785,12 @@ impl Pass<'_, '_> {
         if !self.deciding() {
             return Ok(());
         }
-        let kind = &self.ast.try_expr(id).map_err(arena)?.kind;
-        match kind {
+        let expr = self.ast.try_expr(id).map_err(arena)?;
+        if self.facts.stored_reads.contains(&id) && Self::decided_type(&expr.ty) {
+            self.missable.insert(id);
+            self.stored_visited.push(id);
+        }
+        match &expr.kind {
             TypedExprKind::Binary { op, lhs, rhs } => {
                 let (op, lhs, rhs) = (*op, *lhs, *rhs);
                 match op {
@@ -793,16 +838,39 @@ impl Pass<'_, '_> {
                 self.note_carrier(id, &[result])?;
             }
             TypedExprKind::Cast {
-                value, target_ty, ..
+                value,
+                target_ty,
+                check,
             } => {
-                let value = *value;
-                if target_ty.names_undefined() && self.absorb(value)? {
-                    self.dissolve_identity_cast(id, value)?;
+                let (value, names_undefined, checked) =
+                    (*value, target_ty.names_undefined(), check.is_some());
+                if self.retyped.contains(&value) && self.dissolve_identity_cast(id, value)? {
+                    // A literal the pass retyped to the cast's own type
+                    // (`{ v: xs[5] } as { v: number | undefined }`): the
+                    // literal in the cast's place.
+                } else if names_undefined {
+                    if self.absorb(value)? {
+                        self.dissolve_identity_cast(id, value)?;
+                    }
+                } else if !checked {
+                    // A widening cast (`xs[3] as P` of a `Q[]`): its value
+                    // is its operand's, a missing one included, which
+                    // reaches a check where the cast does (I-690).
+                    self.note_carrier(id, &[value])?;
                 }
             }
             TypedExprKind::Narrowed { source, .. } => {
                 let source = *source;
                 self.narrowed_use(id, source)?;
+                // A read TypeScript narrowed to `never` by a check of the
+                // same reference (`xs[0] ?? (xs[0] ?? 1)`), whose read
+                // may find no value: a missing read at its own check,
+                // read there as the plain read (I-669).
+                if matches!(self.ast.try_expr(id).map_err(arena)?.ty.peel(), Type::Never)
+                    && self.missable.contains(&source)
+                {
+                    self.missable.insert(id);
+                }
             }
             TypedExprKind::IndexAccess { receiver, index } => {
                 let (receiver, index) = (*receiver, *index);
@@ -1085,7 +1153,7 @@ impl Pass<'_, '_> {
         if self.deciding() && (self.facts.places.contains(&id) || assigned_place) {
             self.absorb(id)?;
         }
-        Ok(())
+        self.storage_store(id)
     }
 
     /// Whether `id` reads an assignment's held value (`#assigned_<n>`).
@@ -1150,6 +1218,7 @@ impl Pass<'_, '_> {
         let widened = self.widen_parts(id);
         self.leave();
         widened?;
+        self.unnarrow(id)?;
         let expr = self.ast.try_expr_mut(id).map_err(arena)?;
         let written = expr.ty.clone();
         if !written.holds_undefined() {
@@ -1162,6 +1231,28 @@ impl Pass<'_, '_> {
     }
 
     fn widen_parts(&mut self, id: ExprId) -> Result<(), CompilerFailure> {
+        // A widening cast carrying its operand's missing value: the
+        // operand typed with `undefined`, the cast to the target with it.
+        if let TypedExprKind::Cast {
+            value,
+            target_ty,
+            check: None,
+        } = &self.ast.try_expr(id).map_err(arena)?.kind
+            && !target_ty.holds_undefined()
+        {
+            let (value, target) = (*value, target_ty.clone());
+            if !self.may_be_missing(value) {
+                return Ok(());
+            }
+            self.widen(value)?;
+            let widened = Type::union(vec![target, Type::Undefined]);
+            if let TypedExprKind::Cast { target_ty, .. } =
+                &mut self.ast.try_expr_mut(id).map_err(arena)?.kind
+            {
+                *target_ty = widened;
+            }
+            return Ok(());
+        }
         let parts: Vec<ExprId> = match &self.ast.try_expr(id).map_err(arena)?.kind {
             TypedExprKind::Ternary { then_, else_, .. } => vec![*then_, *else_],
             TypedExprKind::NullishCoalesce { rhs, .. } => vec![*rhs],
@@ -1175,6 +1266,69 @@ impl Pass<'_, '_> {
                 self.widen(part)?;
             }
         }
+        Ok(())
+    }
+
+    /// A read of row `missing-read-storage` (`stored_reads`) the lowering
+    /// built narrowed to `T` (`Narrowed`), which [`Self::widen`] types `T |
+    /// undefined`: read from the place at that type, the place's own read
+    /// where its type is that (the source and the binding's read left out
+    /// of the tree), narrowed to it otherwise. A read narrowed to `never`
+    /// whose plain read may find no value (I-669) is that plain read, at
+    /// its own type, which `widen` then types with `undefined`.
+    fn unnarrow(&mut self, id: ExprId) -> Result<(), CompilerFailure> {
+        let expr = self.ast.try_expr(id).map_err(arena)?;
+        let TypedExprKind::Narrowed { source, inner, .. } = &expr.kind else {
+            return Ok(());
+        };
+        let (source, inner) = (*source, *inner);
+        if matches!(expr.ty.peel(), Type::Never) && self.missable.contains(&source) {
+            // (I-669: the plain read, at its own type.)
+            let source_expr = self.ast.try_expr(source).map_err(arena)?;
+            let (kind, ty) = (source_expr.kind.clone(), source_expr.ty.clone());
+            let expr = self.ast.try_expr_mut(id).map_err(arena)?;
+            expr.kind = kind;
+            expr.ty = ty;
+            self.missable.remove(&source);
+            for orphan in [source, inner] {
+                let expr = self.ast.try_expr_mut(orphan).map_err(arena)?;
+                expr.kind = TypedExprKind::Undefined;
+                expr.ty = Type::Undefined;
+                self.ast.widened_missing_reads.remove(&orphan);
+                self.retyped.remove(&orphan);
+            }
+            return Ok(());
+        }
+        if !self.facts.stored_reads.contains(&id) {
+            return Ok(());
+        }
+        if expr.ty.holds_undefined() {
+            return Ok(());
+        }
+        let widened = Type::union(vec![expr.ty.clone(), Type::Undefined]);
+        let source_expr = self.ast.try_expr(source).map_err(arena)?;
+        if source_expr.ty == widened {
+            let kind = source_expr.kind.clone();
+            self.ast.try_expr_mut(id).map_err(arena)?.kind = kind;
+            for orphan in [source, inner] {
+                let expr = self.ast.try_expr_mut(orphan).map_err(arena)?;
+                expr.kind = TypedExprKind::Undefined;
+                expr.ty = Type::Undefined;
+                self.ast.widened_missing_reads.remove(&orphan);
+                self.retyped.remove(&orphan);
+            }
+            return Ok(());
+        }
+        let info = cast_info_for(source_expr.ty.clone(), widened.clone());
+        if let TypedExprKind::Narrowed { cast_info, .. } =
+            &mut self.ast.try_expr_mut(id).map_err(arena)?.kind
+        {
+            *cast_info = info;
+        }
+        let inner_expr = self.ast.try_expr_mut(inner).map_err(arena)?;
+        inner_expr.ty = widened.clone();
+        self.written.push((widened, inner_expr.span));
+        self.retyped.insert(inner);
         Ok(())
     }
 
@@ -1210,15 +1364,20 @@ impl Pass<'_, '_> {
     /// cast's own type (`xs[i] as number | undefined`): the value in the
     /// cast's place, as the lowering steps through a cast to its operand's
     /// own type (`casts`), and the value's node left out of the tree.
-    fn dissolve_identity_cast(&mut self, id: ExprId, value: ExprId) -> Result<(), CompilerFailure> {
+    /// Whether it was of the cast's type, and so dissolved.
+    fn dissolve_identity_cast(
+        &mut self,
+        id: ExprId,
+        value: ExprId,
+    ) -> Result<bool, CompilerFailure> {
         let cast = self.ast.try_expr(id).map_err(arena)?;
         let TypedExprKind::Cast { target_ty, .. } = &cast.kind else {
-            return Ok(());
+            return Ok(false);
         };
         let target = target_ty.clone();
         let inner = self.ast.try_expr(value).map_err(arena)?;
         if inner.ty != target {
-            return Ok(());
+            return Ok(false);
         }
         let (kind, ty) = (inner.kind.clone(), inner.ty.clone());
         let orphan = self.ast.try_expr_mut(value).map_err(arena)?;
@@ -1233,7 +1392,7 @@ impl Pass<'_, '_> {
         // (Taken as `undefined` there, the value is no missing read.)
         self.missable.remove(&value);
         self.uses.remove(&value);
-        Ok(())
+        Ok(true)
     }
 
     // ----- Literals -----
@@ -1400,14 +1559,31 @@ impl Pass<'_, '_> {
         Ok(())
     }
 
-    fn widen_discriminant(&mut self, id: StmtId) -> Result<(), CompilerFailure> {
+    fn widen_discriminant(
+        &mut self,
+        id: StmtId,
+        discriminant: ExprId,
+    ) -> Result<(), CompilerFailure> {
         let span = self.ast.try_stmt(id).map_err(arena)?.span;
+        // A discriminant TypeScript narrowed to `never` by a check of the
+        // same read (`xs[0] === undefined` around it) is the plain read
+        // now (I-669, `unnarrow`): the switch states its type.
+        let plain = self.ast.try_expr(discriminant).map_err(arena)?.ty.clone();
         if let TypedStmtKind::Switch {
             discriminant_ty, ..
         } = &mut self.ast.try_stmt_mut(id).map_err(arena)?.kind
             && !discriminant_ty.holds_undefined()
         {
-            *discriminant_ty = Type::union(vec![discriminant_ty.clone(), Type::Undefined]);
+            let stated = if matches!(discriminant_ty.peel(), Type::Never) {
+                plain
+            } else {
+                discriminant_ty.clone()
+            };
+            *discriminant_ty = if stated.holds_undefined() {
+                stated
+            } else {
+                Type::union(vec![stated, Type::Undefined])
+            };
             self.written.push((discriminant_ty.clone(), span));
         }
         Ok(())
@@ -1438,12 +1614,12 @@ impl Pass<'_, '_> {
         if !self.deciding() {
             return Ok(());
         }
-        // A parameter's default is no place: TypeScript takes `undefined`
-        // out of the parameter's type where its default's type has none
-        // (`removeOptionalityFromDeclaredType`), as a read's `T` has none,
-        // so the read throws (D-768); nor is a parameter a local that
-        // holds a read.
+        // A parameter's default is no local that holds a read: where its
+        // written type names `undefined`, its store takes a missing value
+        // as `undefined` (row `missing-read-storage`, whose rule decides
+        // the reads it reaches; `stored_reads`).
         if initialization {
+            self.storage_store(value)?;
             return Ok(());
         }
         // `typeof`'s operand held in a temporary (`conditions`): a check.
@@ -1486,15 +1662,20 @@ impl Pass<'_, '_> {
         // target's type, each branch's argument by the parameter's).
         let assigned = is_held_value(&name);
         if assigned {
-            let in_place = self.facts.places.contains(&value);
+            let in_place = self.facts.places.contains(&value) || self.is_storage_value(value)?;
             if let Some(local) = self.bindings.get_mut(index) {
                 local.assigned_place = in_place;
             }
         }
-        // A local that holds no read (one a closure captures) takes none:
-        // TypeScript narrows it to `T` by its initializer, where nothing
-        // would test it (D-768); a lowering's temporary has no reads
-        // TypeScript narrows.
+        // A local that holds no read (one a closure captures) takes one as
+        // `undefined` where its written type names it: TypeScript narrows
+        // it to `T` by its initializer, and row `missing-read-storage`
+        // decides the reads the store reaches (`stored_reads`); a
+        // lowering's temporary has no reads TypeScript narrows.
+        if !assigned && !self.can_hold(index) && self.is_storage_value(value)? {
+            self.storage_store(value)?;
+            return Ok(());
+        }
         if !assigned && (self.facts.annotated.contains(&span) || name.starts_with('#')) {
             let absorbed = ty.names_undefined()
                 && (name.starts_with('#') || self.can_hold(index))
@@ -1561,6 +1742,7 @@ impl Pass<'_, '_> {
         let (name, span, target_ty, value) =
             (ident.name.clone(), ident.span, target_ty.clone(), *value);
         if self.ast.parameter_initializations.contains(&id) {
+            self.storage_store(value)?;
             return Ok(());
         }
         let Some(index) = self.resolve(&name) else {
@@ -1585,9 +1767,12 @@ impl Pass<'_, '_> {
             return Ok(());
         }
         // A binding that holds no read (a parameter, one a closure
-        // captures) takes none: TypeScript narrows it to `T` by the
-        // assignment, where nothing would test it (D-768).
+        // captures) takes one as `undefined` where its type names it:
+        // TypeScript narrows it to `T` by the assignment, and row
+        // `missing-read-storage` decides the reads the store reaches
+        // (`stored_reads`).
         if is_const || !target_ty.names_undefined() || !self.can_hold(index) {
+            self.storage_store(value)?;
             return Ok(());
         }
         if let Some(part) = self.absorb_store(value)? {
@@ -1608,7 +1793,11 @@ impl Pass<'_, '_> {
                 op: BinOp::Or | BinOp::And,
                 rhs,
                 ..
-            } if self.facts.logical_rights.contains(rhs) => Some(*rhs),
+            } if self.facts.logical_rights.contains(rhs)
+                || self.facts.storage_stores.contains(rhs) =>
+            {
+                Some(*rhs)
+            }
             _ => None,
         };
         let Some(rhs) = logical else {
@@ -1624,6 +1813,42 @@ impl Pass<'_, '_> {
             self.retyped.insert(value);
         }
         Ok(Some(rhs))
+    }
+
+    /// Whether the value `value` an assignment or a declaration stores is
+    /// a store of row `missing-read-storage` (`stored_reads`): into a
+    /// place TypeScript narrows by it whose declared type names
+    /// `undefined`, of a value that may hold a read that may find no
+    /// value, a logical assignment's operator whose right operand is one,
+    /// or a conditional a branch of which is one.
+    fn is_storage_value(&self, value: ExprId) -> Result<bool, CompilerFailure> {
+        if self.facts.storage_stores.contains(&value) {
+            return Ok(true);
+        }
+        Ok(match &self.ast.try_expr(value).map_err(arena)?.kind {
+            TypedExprKind::NullishCoalesce { rhs, .. }
+            | TypedExprKind::Binary {
+                op: BinOp::Or | BinOp::And,
+                rhs,
+                ..
+            } => self.facts.storage_stores.contains(rhs),
+            // A parameter's default, which its prologue stores where the
+            // argument is `undefined` (`p === undefined ? default : p`).
+            TypedExprKind::Ternary { then_, else_, .. } => {
+                self.facts.storage_stores.contains(then_)
+                    || self.facts.storage_stores.contains(else_)
+            }
+            _ => false,
+        })
+    }
+
+    /// A store of row `missing-read-storage` ([`Self::is_storage_value`])
+    /// takes a missing value as `undefined`.
+    fn storage_store(&mut self, value: ExprId) -> Result<(), CompilerFailure> {
+        if self.deciding() && self.is_storage_value(value)? {
+            self.absorb_store(value)?;
+        }
+        Ok(())
     }
 
     /// The local `index` holds the read `value` may be missing by.
@@ -1949,8 +2174,8 @@ enum Shallow {
     /// A write of a global, a field, a `super` property or an element: its
     /// receiver and key, and its value, which takes a missing value where
     /// the lowering recorded it as going into a place (a static field's
-    /// initializer; never a module-level binding, which TypeScript
-    /// narrows by the store, D-768).
+    /// initializer), or as a store of row `missing-read-storage` into a
+    /// place TypeScript narrows by it (`stored_reads`).
     Assign {
         parts: Vec<ExprId>,
         value: ExprId,
@@ -2234,6 +2459,20 @@ impl Lowerer<'_, '_> {
         Ok(())
     }
 
+    /// Whether the lowered read `id` is a chain's held value read past the
+    /// `?.` that tested it (`#chain_<n>`, its path no deeper): a value the
+    /// test found, which no store reaches. (A chain's hole read comes back
+    /// as such a `Narrowed`, or as a `#called_<n>` local where it is
+    /// plain, `chain_hole_read`.)
+    fn reads_tested_chain_value(&self, id: ExprId) -> bool {
+        self.typed_ast.try_expr(id).is_ok_and(|expr| {
+            matches!(&expr.kind, TypedExprKind::Narrowed { path, .. }
+                if path.chain.is_empty()
+                    && matches!(&path.root, BindingId::Local { name, .. }
+                        if is_role(name, super::chains::CHAIN_TEMPORARY)))
+        })
+    }
+
     /// Notes what the tree cannot tell of the expression `node` (in
     /// parentheses or not), lowered as `id`: a read TypeScript resolved
     /// through an index signature (or a union's read that some member
@@ -2243,6 +2482,17 @@ impl Lowerer<'_, '_> {
     pub(super) fn note_missing_facts(&mut self, node: Node, id: ExprId) -> Step<()> {
         let ast = self.ast;
         let inner = super::expressions::skip_parentheses(ast, node);
+        // Row `missing-read-storage` (`stored_reads`): a checked read of a
+        // place a store of a missing value reaches, and such a store.
+        // (Not the value a chain's `?.` holds, read again past its test:
+        // `A?.length` reads `#chain_0` as the receiver of `length`, which
+        // the test found to be a value.)
+        if self.stored_reads.checked.contains(&inner) && !self.reads_tested_chain_value(id) {
+            self.missing_facts.stored_reads.insert(id);
+        }
+        if self.is_storage_store(node) {
+            self.missing_facts.storage_stores.insert(id);
+        }
         if matches!(
             inner.kind(ast),
             SyntaxKind::ElementAccessExpression | SyntaxKind::PropertyAccessExpression
@@ -2318,7 +2568,7 @@ impl Lowerer<'_, '_> {
     /// array literal's element of such a contextual type, the property or
     /// element an assignment writes that TypeScript does not narrow by it,
     /// a static field's initializer.
-    fn goes_into_undefined_place(&mut self, node: Node) -> bool {
+    pub(super) fn goes_into_undefined_place(&mut self, node: Node) -> bool {
         let ast = self.ast;
         let mut child = node;
         let mut parent = node.parent(ast);
@@ -2362,15 +2612,15 @@ impl Lowerer<'_, '_> {
                     )
                     && {
                         // A target TypeScript narrows by the assignment
-                        // (its `isNarrowableReference`) takes no missing
-                        // value: a later read of it at `T` would read
-                        // `undefined` untested (D-768, INT-141).
+                        // (its `isNarrowableReference`, each key named) is
+                        // row `missing-read-storage`'s (`stored_reads`),
+                        // which decides the reads the store reaches.
                         let target = super::expressions::skip_parentheses(ast, parent.left(ast));
                         matches!(
                             target.kind(ast),
                             SyntaxKind::PropertyAccessExpression
                                 | SyntaxKind::ElementAccessExpression
-                        ) && !crate::prelude::is_narrowable_reference(ast, target)
+                        ) && !self.is_storage_place(target)
                     }
             }
             _ => false,
@@ -2489,7 +2739,7 @@ impl Lowerer<'_, '_> {
     /// Whether the checker's type `ty` names `undefined` (a member is
     /// `undefined` or `void`) and holds no `unknown` or `any`, as the
     /// contract's `Type::names_undefined`.
-    fn checker_names_undefined(&self, ty: TypeId) -> bool {
+    pub(super) fn checker_names_undefined(&self, ty: TypeId) -> bool {
         let members = self.union_members(ty);
         let has = |flags: TypeFlags| {
             members
@@ -2756,6 +3006,12 @@ impl Lowerer<'_, '_> {
                 continue;
             }
             sources.from.insert(node, previous);
+            // A read row `missing-read-storage` decides at a check is one
+            // (`stored_reads`).
+            if self.stored_reads.checked.contains(&node) {
+                sources.found = Some(node);
+                return sources;
+            }
             match self.missing_facts.values.get(&node) {
                 Some(true) => {
                     sources.found = Some(node);
@@ -2861,10 +3117,13 @@ impl Lowerer<'_, '_> {
     }
 
     /// The values a local's declaration `declaration` may take: its
-    /// initializer, and where its written type names `undefined`, the
-    /// values assigned to it and whether a destructuring assignment writes
-    /// it an element or a property, which may find no value (then a `??`
-    /// on it keeps its right operand even where it may not miss).
+    /// initializer, and where its slot names `undefined` (its written type
+    /// does, or it is a `let` with a written type and no initializer,
+    /// whose slot is the type with `undefined`, `uninitialized_slot`;
+    /// I-689), the values assigned to it and whether a destructuring
+    /// assignment writes it an element or a property, which may find no
+    /// value (then a `??` on it keeps its right operand even where it may
+    /// not miss): the pass holds a read assigned to such a local.
     fn declaration_values(&mut self, declaration: Node) -> (bool, Vec<Node>) {
         let ast = self.ast;
         let mut values = Vec::new();
@@ -2872,7 +3131,7 @@ impl Lowerer<'_, '_> {
         if declaration.type_(ast).is_some() {
             let symbol = self.checker.get_symbol_of_declaration(declaration);
             let declared = self.checker.get_type_of_symbol(symbol);
-            if self.checker_names_undefined(declared) {
+            if !declaration.initializer(ast).is_some() || self.checker_names_undefined(declared) {
                 values = self.values_assigned_to(declaration);
                 destructured = self.missing_facts.destructured.contains(&declaration);
             }

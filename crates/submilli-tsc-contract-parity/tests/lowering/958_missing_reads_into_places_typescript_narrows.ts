@@ -1,11 +1,13 @@
 // result: 0
-// Row `missing-value` (INT-010, D-768): a read that may find no value
-// stored into a place TypeScript narrows to `T` by the store (a global, a
-// parameter, its default, a local a closure captures, a member or an
-// element TypeScript narrows) throws `MissingValueError` there, as nothing
-// would test a later read of the place at `T`, until row
-// `missing-read-storage` (INT-141) keeps `undefined` in it and makes the
-// narrowed read an error. A logical assignment of a local that holds a
+// Row `missing-read-storage` (INT-141, O-137): a read that may find no
+// value stored into a place TypeScript narrows to `T` by the store whose
+// declared type names `undefined` (a global, a parameter, its written
+// default, a local a closure captures, a member or an element TypeScript
+// narrows) is stored as `undefined`, and a later read of the place the
+// store reaches is checked: at `??`, `===`, `!`, `typeof`, a test, an
+// argument whose parameter takes `undefined`, or a local that holds it
+// (a read used at `T` there is the rule's error, STC0041: tests in
+// `lowering_stored_reads`). A logical assignment of a local that holds a
 // read takes the missing value as its store (D-767).
 let failures = 0;
 function check(ok: boolean, what: string): void {
@@ -28,8 +30,19 @@ function global(xs: number[]): number {
   return G ?? 1;
 }
 function globalOr(xs: number[]): number {
+  G = 0;
   G ||= xs[5];
-  return G;
+  return G ?? 2;
+}
+function globalNullish(xs: number[]): number {
+  G = undefined;
+  G ??= xs[5];
+  return G === undefined ? 3 : G;
+}
+function globalAnd(xs: number[]): number {
+  G = 1;
+  G &&= xs[5];
+  return typeof G === "number" ? G : 4;
 }
 function parameter(xs: number[], p: number | undefined): number {
   p = xs[5];
@@ -44,7 +57,15 @@ class H {
 function field(xs: number[]): number {
   const h = new H();
   h.v = xs[5];
-  return h.v;
+  return h.v ?? 6;
+}
+function fieldTest(xs: number[]): number {
+  const h = new H();
+  h.v = xs[5];
+  if (h.v !== undefined) {
+    return h.v;
+  }
+  return 7;
 }
 function element(xs: number[], i: number): number {
   const a: (number | undefined)[] = [0];
@@ -55,6 +76,28 @@ function captured(xs: number[]): number {
   let n: number | undefined = xs[5];
   const g = (): number | undefined => n;
   return (g() ?? 2) + (n ?? 1);
+}
+function capturedAssigned(xs: number[]): number {
+  let n: number | undefined = 0;
+  const g = (): number | undefined => n;
+  n = xs[5];
+  return (g() ?? 2) + (n ?? 1);
+}
+function passes(v: number | undefined): number {
+  return v === undefined ? 8 : v;
+}
+function argument(xs: number[]): number {
+  G = xs[5];
+  return passes(G);
+}
+function heldLocal(xs: number[]): number {
+  G = xs[5];
+  const v = G;
+  return v ?? 9;
+}
+function notTest(xs: number[]): number {
+  G = xs[5];
+  return !G ? 10 : 11;
 }
 function localOr(xs: number[]): number {
   let n: number | undefined = 0;
@@ -97,15 +140,23 @@ function destructuredKey(r: Record<string, number>): number {
   return v ?? 7;
 }
 function main(): number {
-  check(throwsMissing(() => { global([]); }), "a global");
-  check(throwsMissing(() => { globalOr([]); }), "a global's ||=");
-  check(throwsMissing(() => { parameter([], 3); }), "a parameter");
-  check(throwsMissing(() => { annotatedDefault([]); }), "an annotated parameter's default");
+  check(global([]) === 1, "a global");
+  check(global([0, 0, 0, 0, 0, 5]) === 5, "a global present");
+  check(globalOr([]) === 2, "a global's ||=");
+  check(globalNullish([]) === 3, "a global's ??=");
+  check(globalAnd([]) === 4, "a global's &&=");
+  check(parameter([], 3) === 1, "a parameter");
+  check(annotatedDefault([]) === 1, "an annotated parameter's default");
   check(annotatedDefault([], 4) === 4, "an annotated parameter's default not taken");
-  check(throwsMissing(() => { field([]); }), "a field");
-  check(throwsMissing(() => { element([], 0); }), "an element by a name");
-  check(throwsMissing(() => { captured([]); }), "a captured annotated local");
+  check(field([]) === 6, "a field");
+  check(fieldTest([]) === 7, "a field tested");
+  check(element([], 0) === 3, "an element by a name");
+  check(captured([]) === 3, "a captured annotated local");
   check(captured([0, 0, 0, 0, 0, 7]) === 14, "a captured annotated local present");
+  check(capturedAssigned([]) === 3, "a captured local assigned");
+  check(argument([]) === 8, "an argument");
+  check(heldLocal([]) === 9, "a local holding it");
+  check(notTest([]) === 10, "a ! test");
   check(localOr([]) === 1, "||= of an annotated local");
   check(localNullish([]) === 9, "??= of an annotated local");
   check(heldOr([0]) === 1, "||= of a local holding a read");

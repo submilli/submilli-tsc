@@ -3,8 +3,9 @@
 // `undefined_places.ts` (SUB-2148) as a script: a read that may find no
 // value and goes straight into a place whose declared type names
 // `undefined` takes `undefined`: a `| undefined` return or variable, an
-// optional parameter, an optional field. `unknown` does not count, nor
-// (D-768, until INT-141) a field TypeScript narrows by the assignment.
+// optional parameter, an optional field, a field TypeScript narrows by the
+// assignment (row `missing-read-storage`, INT-141, whose later reads are
+// checked). `unknown` does not count.
 let failures = 0;
 function check(ok: boolean, what: string): void {
   if (!ok) {
@@ -64,15 +65,10 @@ function main(): number {
   const holder = new Holder();
   pick(holder).value = ({} as Record<string, string>)["k"];
   check(holder.value === undefined, "an assignment to an optional field TypeScript does not narrow");
-  // A field TypeScript narrows by the assignment takes no missing value
-  // (D-768, until INT-141): the read throws.
-  let narrowedThrew = false;
-  try {
-    holder.value = ({} as Record<string, string>)["k"];
-  } catch (e) {
-    narrowedThrew = e instanceof Error && e.name === "MissingValueError";
-  }
-  check(narrowedThrew, "an assignment to an optional field TypeScript narrows throws");
+  // A field TypeScript narrows by the assignment takes it too, and a
+  // later read of it is checked (row `missing-read-storage`, INT-141).
+  holder.value = ({} as Record<string, string>)["k"];
+  check(holder.value === undefined, "an assignment to an optional field TypeScript narrows");
   const values: (string | undefined)[] = [];
   values.push(({} as Record<string, string>)["k"]);
   check(values.length === 1 && values[0] === undefined, "a built-in slot instantiated with `undefined`");

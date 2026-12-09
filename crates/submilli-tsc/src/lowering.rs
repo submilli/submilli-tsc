@@ -155,6 +155,7 @@ mod spreads;
 mod statements;
 mod static_copies;
 mod static_shadows;
+mod stored_reads;
 mod strings;
 mod structures;
 #[cfg(test)]
@@ -266,9 +267,9 @@ pub(crate) fn lower(
             message: "lowering: a check of an expression never ended".to_string(),
         }));
     }
-    let mut covering = covering::Covering::with_codes(reported, codes);
-    let roots: Vec<Node> = modules.roots().collect();
-    covering.add_recovered(checker, files, &roots)?;
+    // (The lowering adds the errors of row `missing-read-storage`'s rule,
+    // then finds what they all cover, `add_recovered`.)
+    let covering = covering::Covering::with_codes(reported, codes);
     // The audit of the typed facts (D-230), which keeps something to find
     // with the checker's `test-support` only: every test that lowers holds
     // its program to it. In a program with errors, only the records the
@@ -294,7 +295,8 @@ pub(crate) fn lower(
         refusals,
         unread,
         declaration,
-    } = script::lower_script(ast, checker, files, library, &modules, &covering)?;
+        with_errors,
+    } = script::lower_script(ast, checker, files, library, &modules, covering)?;
     if let Some((record, _)) = mixed.into_iter().find(|(_, span)| {
         !unread.iter().any(|outer| {
             outer.start <= span.start && span.end <= outer.end && outer.file == span.file
@@ -305,7 +307,7 @@ pub(crate) fn lower(
             diagnostics: refusals,
         });
     }
-    let with_errors = covering.has_errors() || !refusals.is_empty();
+    let with_errors = with_errors || !refusals.is_empty();
     if let Err(failure) = validate::validate(&typed_ast, &externals, &modules, with_errors) {
         return Err(LoweringFailure {
             failure,

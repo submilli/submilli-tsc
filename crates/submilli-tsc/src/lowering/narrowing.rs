@@ -281,7 +281,7 @@ impl Lowerer<'_, '_> {
     /// receiver's type indexed by its key's (the checker's
     /// `getIndexedAccessType`, with no access node to narrow by); `None`
     /// where the check recorded either type of no expression.
-    fn unnarrowed_indexed_access(&mut self, node: Node) -> Option<TypeId> {
+    pub(super) fn unnarrowed_indexed_access(&mut self, node: Node) -> Option<TypeId> {
         let ast = self.ast;
         let object = self
             .expression_facts(super::expressions::skip_parentheses(

@@ -662,10 +662,8 @@ pub(super) fn lowered_asking(
         let library = super::declared::Library::new(pool.program(), &scope);
         // A program without errors: its refusals, or its tree; with the
         // errors `asking` says reported, its tree.
-        let mut covering = super::covering::Covering::new(asking.reported);
-        covering
-            .add_recovered(pool.checker(), &files, &[root])
-            .unwrap();
+        // (The lowering finds what the errors cover, `add_recovered`.)
+        let covering = super::covering::Covering::new(asking.reported);
         let modules =
             super::module_set::ModuleSet::script("main", root, files.file_of(root).unwrap());
         match super::script::lower_script_counting(
@@ -674,7 +672,7 @@ pub(super) fn lowered_asking(
             &files,
             library,
             &modules,
-            &covering,
+            covering,
         ) {
             Ok((lowered, work)) if lowered.refusals.is_empty() || !asking.reported.is_empty() => {
                 (Ok(Ok((lowered.typed_ast, lowered.externals))), work)
@@ -18573,8 +18571,9 @@ fn an_assignments_held_value_that_holds_a_read_is_read_at_its_written_type() {
     // Row `missing-value` (INT-010, D-767): `n = (o.a = xs[5])` holds the
     // assigned value in a temporary stored as `T | undefined`
     // (`widened_bindings`); its result is read at `T`, which the back end
-    // tests, as a holding local's use.
-    let source = "function f(xs: number[]): number { const o: { a?: number } = {}; const n: number = (o.a = xs[5]); return n; }";
+    // tests, as a holding local's use. (A target whose type names
+    // `undefined` takes it as `undefined`, row `missing-read-storage`.)
+    let source = "function f(xs: number[]): number { const o: { a: number } = { a: 0 }; const n: number = (o.a = xs[5]); return n; }";
     let (typed_ast, _) = lowered_tree(source);
     let held: Vec<&String> = typed_ast
         .maybe_missing_locals

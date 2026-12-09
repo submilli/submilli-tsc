@@ -360,6 +360,57 @@ impl Covering {
         }
     }
 
+    /// Adds the errors `diagnostics` of a check of the lowering's own, of no
+    /// checker code, beside those reported before it (row
+    /// `missing-read-storage`'s rule, `stored_reads`): before
+    /// [`Self::add_recovered`], which finds what they all cover.
+    pub(crate) fn add_errors(&mut self, diagnostics: &[Diagnostic]) {
+        // (The lists `with_codes` makes of errors of no code, merged.)
+        // (Every field named: those `with_codes` leaves empty, which
+        // `add_recovered` fills, too, so a list it gains is merged.)
+        let Covering {
+            errors,
+            elaborable,
+            implicit_any,
+            iteration,
+            nullish_calls,
+            not_nullish_calls,
+            not_conversions,
+            recovered: _,
+            tainted: _,
+            tainted_declarations: _,
+            walked_signatures: _,
+            beside,
+            type_nodes: _,
+            inferred_arguments: _,
+            hidden: _,
+            error_reads: _,
+            overwritten: _,
+            bodies: _,
+            reported,
+            graph: _,
+            marked: _,
+        } = Self::with_codes(diagnostics, &[]);
+        self.reported |= reported;
+        for (spans, more) in [
+            (&mut self.errors, errors),
+            (&mut self.elaborable, elaborable),
+            (&mut self.implicit_any, implicit_any),
+            (&mut self.iteration, iteration),
+            (&mut self.nullish_calls, nullish_calls),
+            (&mut self.not_nullish_calls, not_nullish_calls),
+            (&mut self.not_conversions, not_conversions),
+            (&mut self.beside, beside),
+        ] {
+            if more.is_empty() {
+                continue;
+            }
+            spans.extend(more);
+            spans.sort_unstable();
+            spans.dedup();
+        }
+    }
+
     /// Adds the expressions of the files `roots` (a script's, or a
     /// package's modules) that the checker typed with its error type, and
     /// the reads of a name whose declaration holds an error or such a read

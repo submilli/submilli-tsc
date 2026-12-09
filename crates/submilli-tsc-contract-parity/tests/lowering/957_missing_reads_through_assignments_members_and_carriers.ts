@@ -122,26 +122,24 @@ function main(): number {
   const zs: (number | undefined)[] = [1];
   zs[zs.length - 1] = xs[5];
   check(zs[0] === undefined, "= of an element");
-  // Into a target TypeScript narrows by the store, the read throws
-  // (D-768): a later read of the target at `T` would be `undefined`
-  // untested, until row `missing-read-storage` (INT-141).
+  // Into a target TypeScript narrows by the store, the store takes it as
+  // `undefined` and a later read of the target is checked (row
+  // `missing-read-storage`, INT-141); the assignment's value, held by a
+  // local used at `T`, throws there.
   check(throwsMissing(() => {
     const t: { a?: number } = {};
     const v = (t.a = xs[5]);
     console.log(v);
   }), "= as a value into a narrowed member");
-  check(throwsMissing(() => {
-    const t: { a?: number } = {};
-    t.a ??= xs[5];
-  }), "??= of a narrowed member");
-  check(throwsMissing(() => {
-    const t: { a?: number } = { a: 0 };
-    t.a ||= xs[5];
-  }), "||= of a narrowed member");
-  check(throwsMissing(() => {
-    const t: (number | undefined)[] = [1];
-    t[0] = xs[5];
-  }), "= of an element by a literal key");
+  const nt: { a?: number } = {};
+  nt.a ??= xs[5];
+  check(nt.a === undefined, "??= of a narrowed member");
+  const ot: { a?: number } = { a: 0 };
+  ot.a ||= xs[5];
+  check(ot.a === undefined, "||= of a narrowed member");
+  const et: (number | undefined)[] = [1];
+  et[0] = xs[5];
+  check(et[0] === undefined, "= of an element by a literal key");
   check(heldAssignment([1]) === 4 && heldAssignment([1, 2, 3, 4, 5, 6]) === 6, "a held assignment's value");
   check(throwsMissing(() => {
     const t: { a: number } = { a: 1 };
@@ -188,12 +186,15 @@ function main(): number {
 
   // Locals.
   // A local a closure captures holds no read, and TypeScript narrows it
-  // by the store: the read throws (D-768, until INT-141).
+  // by the store: the store takes it as `undefined` (row
+  // `missing-read-storage`, INT-141).
   let n: number | undefined;
   const g = (): number | undefined => n;
-  check(throwsMissing(() => {
+  const put = (): void => {
     n = xs[5];
-  }) && g() === undefined, "a captured annotated local");
+  };
+  put();
+  check(g() === undefined, "a captured annotated local");
   type M = number | undefined;
   const alias: M = xs[5];
   check(alias === undefined, "an alias's local");
@@ -223,12 +224,11 @@ function main(): number {
   check(cl.m([]) === 1 && cl.v === 2 && cl.g === 3, "a class's members");
   cl.s = 7;
   check(cl.last === 4, "a setter");
-  // `super.a`, which TypeScript narrows by the store: the read throws
-  // (D-768).
+  // `super.a`, which TypeScript narrows by the store: the store takes it
+  // as `undefined` (row `missing-read-storage`, INT-141).
   const sub = new D();
-  check(throwsMissing(() => {
-    sub.put([]);
-  }) && sub.a === 1, "super's accessor");
+  sub.put([]);
+  check(sub.a === undefined, "super's accessor");
   check(new K(xs[5]).v === "u", "a constructor's argument");
   // A dispatched call's argument, held for its branches (`#argument`).
   const da: DA | DB = new DA();

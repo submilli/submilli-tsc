@@ -4,9 +4,11 @@
 // with a type parameter may be a present `undefined`, which is not a
 // missing one: a local holding such a read keeps a present flag. And the
 // initializers of class fields and static fields take a missing read
-// where their type names `undefined`; a parameter's default, which
-// TypeScript narrows to `T` (D-768, until INT-141), does not (a
-// module-level binding's: script 958).
+// where their type names `undefined`; so does a parameter's written
+// default whose type names it, which TypeScript narrows to `T`, its later
+// reads checked (row `missing-read-storage`, INT-141; a module-level
+// binding's: script 958), and an unannotated one's, of no `undefined`,
+// throws.
 let failures = 0;
 function check(ok: boolean, what: string): void {
   if (!ok) {
@@ -43,7 +45,7 @@ function patternParam([o]: Item[]): string {
   return o.name;
 }
 function withDefault(x: number | undefined = XS[3]): string {
-  return String(x);
+  return x === undefined ? "none" : String(x);
 }
 function swap<T>(a: T[], i: number, j: number): void {
   const t = a[i];
@@ -76,7 +78,8 @@ function errorMessage(f: () => void): string {
 function main(): number {
   const holder = new Holder();
   check(holder.f === undefined && holder.g === undefined, "class field initializers");
-  check(errorName(() => { withDefault(); }) === "MissingValueError", "an annotated parameter default reads the value");
+  check(withDefault() === "none", "an annotated parameter default takes the value as `undefined`");
+  check(withDefault(2) === "2", "an annotated parameter default not taken");
   check(Holder.s === undefined, "a static field initializer");
   check(nth([1], 5) === undefined, "a generic local checked later");
   check(getOr<number>({}, "k", 5) === 5, "a generic record read checked later");
