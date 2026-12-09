@@ -1,0 +1,1 @@
+line 2 missed: row typed-multi-catch a catch variable annotated with an `Error` class (tsc's TS1196)

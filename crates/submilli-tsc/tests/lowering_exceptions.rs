@@ -258,30 +258,50 @@ fn expression(typed_ast: &TypedAst, id: ExprId) -> String {
 fn a_throw_is_its_value_of_any_type() {
     // TypeScript takes a value of any type (`checkThrowStatement`): an
     // `Error`, a subclass's, a string, a number, an object, `undefined`, a
-    // value of a type parameter. (Row `throw-error-only`, O-19, PRF-003,
-    // rejects one that is no `Error` in `submilli` mode; the pinned back
-    // end runs only an `Error`'s, I-286.)
+    // value of a type parameter. Row `throw-error-only` (O-19, STC0043,
+    // PRF-012) rejects each that is no `Error` in `submilli` mode, so the
+    // program has errors: the lowering writes each such value as the
+    // placeholder of an error's root (INT-026), the rest as it is.
     let source = "function f<T>(k: number, t: T): void {\n  if (k === 0) throw new Error(\"a\");\n  if (k === 1) throw new RangeError(\"r\");\n  if (k === 2) throw \"s\";\n  if (k === 3) throw k;\n  if (k === 4) throw { code: k };\n  if (k === 5) throw undefined;\n  throw t;\n}\nfunction main(): number { f(9, 1); return 0; }\n";
-    let typed_ast = lowered(source);
+    assert_eq!(
+        located(source),
+        [
+            ("\"s\"", "expected `Error`, got `\"s\"`"),
+            ("k", "expected `Error`, got `3`"),
+            ("{ code: k }", "expected `Error`, got `{ code: number; }`"),
+            ("undefined", "expected `Error`, got `undefined`"),
+            ("t", "expected `Error`, got `T`"),
+        ]
+        .map(|(at, message)| (at.to_string(), message.to_string()))
+    );
+    let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(
         body_of(&typed_ast, "f"),
         "{ if ((k Eq 0)) { throw call(\"a\", undefined) }; if ((k Eq 1)) { throw call(\"r\", undefined) }; \
-         if ((k Eq 2)) { throw \"s\" }; if ((k Eq 3)) { throw (k viewed 3) }; \
-         if ((k Eq 4)) { throw <ObjectLiteral> }; if ((k Eq 5)) { throw undefined }; throw t }"
+         if ((k Eq 2)) { throw null }; if ((k Eq 3)) { throw null }; \
+         if ((k Eq 4)) { throw null }; if ((k Eq 5)) { throw null }; throw null }"
+    );
+    // The `Error`s alone are a program of no error.
+    let source = "function f<T extends Error>(k: number, t: T): void {\n  if (k === 0) throw new Error(\"a\");\n  if (k === 1) throw new RangeError(\"r\");\n  throw t;\n}\nfunction main(): number { f(9, new Error(\"t\")); return 0; }\n";
+    assert_eq!(
+        body_of(&lowered(source), "f"),
+        "{ if ((k Eq 0)) { throw call(\"a\", undefined) }; if ((k Eq 1)) { throw call(\"r\", undefined) }; throw t }"
     );
 }
 
 #[test]
 fn a_try_is_its_block_its_catch_clause_and_its_finally() {
-    // The catch variable of the checker's type: `unknown` where it has no
-    // annotation (`useUnknownInCatchVariables`, under `strict`) and where
-    // it is annotated `unknown`; a clause of no variable binds a
-    // temporary of `unknown`; a `try` of a `finally` alone.
+    // The catch variable of the checker's type: `Error` where it has no
+    // annotation (row `catch-binding-error`, O-19, PRF-012; the pin's is
+    // `unknown`, `useUnknownInCatchVariables` under `strict`), `unknown`
+    // where it is annotated `unknown`; a clause of no variable binds a
+    // temporary of `unknown` (the back end's catch-all, as `Error` is); a
+    // `try` of a `finally` alone.
     let source = "function f(k: number): number {\n  let t = 0;\n  try {\n    t = 1;\n  } catch (e) {\n    t = 2;\n  } finally {\n    t++;\n  }\n  try { t = 3; } catch { t = 4; }\n  try { t = 5; } catch (e: unknown) { t = 6; }\n  try { t = 7; } finally { t = 8; }\n  return t;\n}\nfunction main(): number { return f(1); }\n";
     let typed_ast = lowered(source);
     assert_eq!(
         body_of(&typed_ast, "f"),
-        "{ let t: number = 0; try { t = 1 } catch (e: unknown) { t = 2 } finally { postfix Inc }; \
+        "{ let t: number = 0; try { t = 1 } catch (e: Error) { t = 2 } finally { postfix Inc }; \
          try { t = 3 } catch (#catch_0: unknown) { t = 4 }; \
          try { t = 5 } catch (e: unknown) { t = 6 }; \
          try { t = 7 } finally { t = 8 }; return t }"
@@ -296,18 +316,20 @@ fn a_try_is_its_block_its_catch_clause_and_its_finally() {
         .collect();
     assert_eq!(
         top.last().unwrap(),
-        "try { g = 1; throw call(\"x\", undefined) } catch (e: unknown) { const c: 2 = 2; g = c }"
+        "try { g = 1; throw call(\"x\", undefined) } catch (e: Error) { const c: 2 = 2; g = c }"
     );
 }
 
 #[test]
 fn a_catch_variable_is_read_as_the_checker_types_it() {
-    // Narrowed by `typeof` (a view of the read, `narrowing`) and by `===`
+    // An `unknown` one (annotated so, row `catch-binding-error` binding
+    // an unannotated one `Error`): narrowed by `typeof` (a view of the
+    // read, `narrowing`) and by `===`
     // (an `unknown` compared with an object is TypeScript's `object`
     // there), passed on, captured by a closure, written (an ordinary local, as in
     // TypeScript), and a name of its clause alone: an outer one of the
     // same name is read after it.
-    let source = "function show(u: unknown): string { return String(u); }\nfunction f(x: Error): string {\n  const e = \"outer\";\n  let r = \"\";\n  try {\n    throw x;\n  } catch (e) {\n    if (typeof e === \"string\") {\n      r = e;\n    }\n    if (e === x) {\n      r = show(e);\n    }\n    const g = (): unknown => e;\n    e = 1;\n    r = show(g());\n  }\n  return r + e;\n}\nfunction main(): string { return f(new Error(\"m\")); }\n";
+    let source = "function show(u: unknown): string { return String(u); }\nfunction f(x: Error): string {\n  const e = \"outer\";\n  let r = \"\";\n  try {\n    throw x;\n  } catch (e: unknown) {\n    if (typeof e === \"string\") {\n      r = e;\n    }\n    if (e === x) {\n      r = show(e);\n    }\n    const g = (): unknown => e;\n    e = 1;\n    r = show(g());\n  }\n  return r + e;\n}\nfunction main(): string { return f(new Error(\"m\")); }\n";
     let typed_ast = lowered(source);
     assert_eq!(
         body_of(&typed_ast, "f"),
@@ -344,7 +366,7 @@ fn what_of_a_catch_clause_stays_refused_is_refused_with_its_owner() {
         located(source),
         [("any".to_string(), not_lowered("the type `any`"))]
     );
-    let source = "function f(): number {\n  try { throw 1; } catch ({ [({ get v() { return \"a\"; } }).v as \"a\"]: a }) { return a; }\n}\nfunction main(): number { return f(); }\n";
+    let source = "function f(): number {\n  try { throw new Error(\"m\"); } catch ({ [({ get v() { return \"a\"; } }).v as \"a\"]: a }) { return a; }\n}\nfunction main(): number { return f(); }\n";
     let found: Vec<(String, String)> = located(source)
         .into_iter()
         .filter(|(_, message)| message.starts_with("this compiler"))
@@ -356,7 +378,7 @@ fn what_of_a_catch_clause_stays_refused_is_refused_with_its_owner() {
             not_lowered("a `GetAccessor`")
         )]
     );
-    let source = "function f(): string {\n  try { throw 1; } catch (e: any) { return String(e); }\n}\nfunction main(): string { return f(); }\n";
+    let source = "function f(): string {\n  try { throw new Error(\"m\"); } catch (e: any) { return String(e); }\n}\nfunction main(): string { return f(); }\n";
     assert_eq!(
         located(source),
         [("any".to_string(), not_lowered("the type `any`"))]
@@ -388,10 +410,15 @@ fn what_of_a_catch_clause_stays_refused_is_refused_with_its_owner() {
 fn a_var_of_a_try_read_by_an_earlier_closure_is_the_vars_error_alone() {
     // I-202: a `var` is the function's name wherever it is (row `var`,
     // PRF-001, refused with its statement); a closure's read of it before
-    // it, in a `try`'s block, its clause's or its `finally`, is that error's.
+    // it, in a `try`'s block, its clauses' (a later one too) or its `finally`, is
+    // that error's.
     for (statement, var) in [
         ("try { var x = 1; } catch { }", "var x = 1;"),
         ("try { } catch (e) { var x = 1; }", "var x = 1;"),
+        (
+            "try { } catch (e: TypeError) { } catch (e) { var x = 1; }",
+            "var x = 1;",
+        ),
         ("try { } finally { if (true) { var x = 1; } }", "var x = 1;"),
     ] {
         let source = format!(
@@ -488,15 +515,24 @@ fn throw_and_try_in_a_program_with_errors_add_no_error_of_the_lowerings() {
 }
 
 #[test]
-fn a_thrown_generic_function_flows_into_the_catch_variable() {
-    // A value that may hold a generic function flows into the catch
-    // variable's `unknown` (`generic_conversions::slot_type`): no
-    // conversion, as for any other value held at `unknown`.
-    let source = "function id<T>(x: T): T { return x; }\nfunction main(): number {\n  try { throw id; } catch (e) { return 1; }\n}\n";
-    let typed_ast = lowered(source);
+fn a_thrown_generic_function_is_the_rules_error_alone() {
+    // A value that may hold a generic function flowed into the catch
+    // variable's `unknown` (`generic_conversions::slot_type`) until row
+    // `throw-error-only` (STC0043, PRF-012): a function is no `Error`, so
+    // the `throw` is the rule's error alone, its value the placeholder of
+    // the error's root (INT-026), and nothing flows into the variable.
+    let source = "function id<T>(x: T): T { return x; }\nfunction main(): number {\n  try { throw id; } catch (e: unknown) { return 1; }\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "id".to_string(),
+            "expected `Error`, got `<T>(x: T) => T`".to_string()
+        )]
+    );
+    let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(
         body_of(&typed_ast, "main"),
-        "{ try { throw <FunctionRef> } catch (e: unknown) { return 1 } }"
+        "{ try { throw null } catch (e: unknown) { return 1 } }"
     );
 }
 
@@ -551,8 +587,8 @@ fn the_tables_are_the_same_in_any_order_of_trys() {
     // The runtime tests and shapes of the catch variables' narrowings come
     // from the set of the script's: the order of the functions decides none.
     let statements = [
-        "function a(): number {\n  try { throw new Error(\"a\"); } catch (e) { if (typeof e === \"string\") return e.length; }\n  return 0;\n}\n",
-        "function b(o: { r: number[] }): number {\n  try { throw o; } catch (e) { if (e === o) return o.r.length; } finally { o.r.push(1); }\n  return 1;\n}\n",
+        "function a(): number {\n  try { throw new Error(\"a\"); } catch (e: unknown) { if (typeof e === \"string\") return e.length; }\n  return 0;\n}\n",
+        "function b(o: RangeError, r: number[]): number {\n  try { throw o; } catch (e: unknown) { if (e === o) return r.length; } finally { r.push(1); }\n  return 1;\n}\n",
         "function c(k: number): number {\n  try { return k; } finally { if (k > 0) { k = 0; } }\n}\n",
         "function d(xs: string[]): number {\n  let t = 0;\n  for (const x of xs) { try { if (x === \"\") continue; t++; } catch { break; } }\n  return t;\n}\n",
     ];
@@ -575,7 +611,7 @@ fn height_threshold(statement: &str) -> usize {
     let mut first = None;
     for count in 1_000..1_024 {
         let source = format!(
-            "function main(k: number): number {{{}{statement}{} return 1; }}",
+            "function main(k: number, e: Error): number {{{}{statement}{} return 1; }}",
             "{".repeat(count),
             "}".repeat(count)
         );
@@ -610,6 +646,174 @@ fn each_try_is_as_deep_as_its_tree() {
         plain - 2
     );
     // (The `if`'s body is a block of the `throw`.)
-    assert_eq!(height_threshold(" if (k) throw 1; "), plain - 2);
+    assert_eq!(height_threshold(" if (k) throw e; "), plain - 2);
     assert_eq!(height_threshold(" try {} catch {} "), plain);
+}
+
+#[test]
+fn typed_catch_clauses_are_the_trys_catches_in_order() {
+    // Row `typed-multi-catch` (O-96, PRF-012): each clause of its class,
+    // in order (the back end binds the first whose class the error is an
+    // instance of, and rethrows one no clause binds after the `finally`);
+    // its variable of the class, a pattern's names of its members, a
+    // catch-all last of `Error`; each block its own scope.
+    let source = "class HttpError extends Error { status = 404; }\nfunction f(k: number): string {\n  let r = \"\";\n  try {\n    if (k > 0) throw new HttpError(\"h\");\n  } catch (e: HttpError) {\n    r = r + e.status;\n  } catch ({ message }: TypeError) {\n    r = message;\n  } catch (e) {\n    r = e.message;\n  } finally {\n    r = r + \"!\";\n  }\n  return r;\n}\nfunction main(): string { return f(1); }\n";
+    let typed_ast = lowered(source);
+    assert_eq!(
+        body_of(&typed_ast, "f"),
+        "{ let r: string = \"\"; try { if ((k Gt 0)) { throw call(\"h\", undefined) } } \
+         catch (e: HttpError) { r = (r Add <IntrinsicCall>) } \
+         catch (#catch_0: TypeError) { let message: string = <Sequence>; { r = message } } \
+         catch (e: Error) { r = <FieldAccess> } finally { r = (r Add \"!\") }; return r }"
+    );
+    // Without a `finally`, and with clauses of no catch-all: an error no
+    // clause binds leaves the statement.
+    let source = "function f(k: number): number {\n  try { if (k > 0) throw new RangeError(\"r\"); return 0; }\n  catch (e: TypeError) { return 1; }\n  catch (e: SyntaxError) { return 2; }\n}\nfunction main(): number { return f(1); }\n";
+    let typed_ast = lowered(source);
+    assert_eq!(
+        body_of(&typed_ast, "f"),
+        "{ try { if ((k Gt 0)) { throw call(\"r\", undefined) }; return 0 } catch (e: TypeError) { return 1 } catch (e: SyntaxError) { return 2 } }"
+    );
+}
+
+#[test]
+fn a_later_catch_clause_is_lowered_as_the_first_is() {
+    // Jumps out of it, a closure that reads and writes its variable, a
+    // nested `try` of several clauses, at the top level.
+    let source = "function f(xs: number[]): number {\n  let t = 0;\n  for (const x of xs) {\n    try { if (x > 0) throw new RangeError(\"r\"); }\n    catch (e: TypeError) { break; }\n    catch (e: RangeError) {\n      const g = (): string => e.message;\n      e = new RangeError(\"s\");\n      t = t + g().length;\n      try { continue; } catch (u: TypeError) { t = 0; } catch (u) { t = 1; }\n    }\n  }\n  return t;\n}\nlet top = 0;\ntry { top = 1; } catch (e: TypeError) { top = 2; } catch (e) { top = 3; }\nfunction main(): number { return f([1]) + top; }\n";
+    let typed_ast = lowered(source);
+    assert_eq!(
+        body_of(&typed_ast, "f"),
+        "{ let t: number = 0; for (const x: number of xs) [Array] { try { if ((x Gt 0)) { throw call(\"r\", undefined) } } \
+         catch (e: TypeError) { break } \
+         catch (e: RangeError) { const g: () => string = () => <FieldAccess>; e = call(\"s\", undefined); \
+         t = (t Add <InterfacePropertyAccess>); try { continue } catch (u: TypeError) { t = 0 } catch (u: Error) { t = 1 } } }; return t }"
+    );
+    let top: Vec<String> = typed_ast
+        .top_level_statements
+        .iter()
+        .map(|id| statement(&typed_ast, *id))
+        .collect();
+    assert!(
+        top.contains(
+            &"try { top = 1 } catch (e: TypeError) { top = 2 } catch (e: Error) { top = 3 }"
+                .to_string()
+        ),
+        "{top:#?}"
+    );
+}
+
+#[test]
+fn several_catch_clauses_in_a_program_with_errors_add_no_error_of_the_lowerings() {
+    // The checker's errors alone (INT-026), and the rule's: an error in a
+    // later clause's block, a later clause's annotation of no `Error`
+    // class (TS1196), a clause no error reaches (STC0042).
+    for (clauses, count) in [
+        (
+            "catch (e: TypeError) { t = 1; } catch (e: RangeError) { t = bad; }",
+            1,
+        ),
+        (
+            "catch (e: TypeError) { t = 1; } catch (e: string) { t = e.length; }",
+            1,
+        ),
+        (
+            "catch (e: string) { t = 1; } catch (e: TypeError) { t = e.message.length; }",
+            1,
+        ),
+        ("catch (e) { t = 1; } catch (e: TypeError) { t = 2; }", 1),
+        (
+            "catch (e: TypeError) { t = 1; } catch (e: TypeError) { t = missing; }",
+            2,
+        ),
+    ] {
+        let source = format!(
+            "function main(): number {{\n  let t = 0;\n  try {{ t = 3; }} {clauses}\n  return t;\n}}\n"
+        );
+        let found = located(&source);
+        assert!(
+            found
+                .iter()
+                .all(|(_, message)| !message.starts_with("this compiler")),
+            "{source}\n{found:#?}"
+        );
+        assert_eq!(found.len(), count, "{source}\n{found:#?}");
+    }
+    // A `try` an error covers whole is searched for what the walk refuses
+    // for its syntax in every clause, in order.
+    let source = "function main(): number {\n  let t = 0;\n  for (const z of 5) {\n    try { t = 1; } catch (e: TypeError) { var v = 1; } catch ({ [({ get v() { return \"a\"; } }).v as \"a\"]: a }: RangeError) { t = 2; } catch (e) { class L {} }\n  }\n  return t;\n}\n";
+    let refused: Vec<(String, String)> = located(source)
+        .into_iter()
+        .filter(|(_, message)| message.starts_with("this compiler"))
+        .collect();
+    assert_eq!(
+        refused,
+        [
+            (
+                "var v = 1;".to_string(),
+                not_lowered("a `VariableStatement`")
+            ),
+            (
+                "get v() { return \"a\"; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
+            (
+                "class L {}".to_string(),
+                not_lowered("the class `L` declared below the top level")
+            ),
+        ]
+    );
+    // Each refused part of a later clause is its own error, the others
+    // still lowered.
+    let source = "function main(): number {\n  try { class L1 {} } catch (e: TypeError) { class L2 {} } catch (e) { class L3 {} }\n  return 0;\n}\n";
+    let messages: Vec<String> = located(source).into_iter().map(|(at, _)| at).collect();
+    assert_eq!(messages, ["class L1 {}", "class L2 {}", "class L3 {}"]);
+}
+
+#[test]
+fn many_catch_clauses_lower_within_a_time_bound() {
+    use std::time::{Duration, Instant};
+    let mut classes = String::new();
+    for i in 0..2_000 {
+        let _ = writeln!(classes, "class E{i} extends Error {{ }}");
+    }
+    let program = |clauses: usize| {
+        let mut source = classes.clone();
+        source.push_str(
+            "function f(k: number): number {\n  try { if (k > 0) throw new E1(\"e\"); return 0; }",
+        );
+        for i in 0..clauses {
+            let _ = write!(
+                source,
+                " catch (e: E{i}) {{ return e.message.length + {i}; }}"
+            );
+        }
+        source.push_str(" finally { k++; }\n}\nfunction main(): number { return f(1); }\n");
+        source
+    };
+    let timed = |source: &str| {
+        let started = Instant::now();
+        lowered(source);
+        started.elapsed()
+    };
+    // Against the same classes with one clause, whose check is the pin's
+    // own work over them.
+    let (spent, control) = (timed(&program(2_000)), timed(&program(1)));
+    assert!(
+        spent < control * 2 + Duration::from_secs(1),
+        "{spent:?} against {control:?}"
+    );
+}
+
+#[test]
+fn a_later_catch_clause_is_as_deep_as_the_first() {
+    let plain = height_threshold(" const v = 1; ");
+    assert_eq!(
+        height_threshold(" try {} catch (e: TypeError) {} catch (e) { const v = 1; } "),
+        plain - 2
+    );
+    assert_eq!(
+        height_threshold(" try {} catch (e: TypeError) {} catch (e: RangeError) {} "),
+        plain
+    );
 }

@@ -33,6 +33,12 @@ crates beyond the sites below (the profile option, the prelude's global
 scope, the product resolver's entry points) is marked and listed by PRF-000,
 which audits the ported crates against the pin.
 
+An intervention may reach the AST's schema, which `submilli-tsc-core` generates
+(`tools/ts_ast_codegen/spec/ast.json`, `ast_generated.rs`; the stage scans the
+four crates above, not those): PRF-012's `TryStatement` member
+`LaterCatchClauses` (D-792) is recorded in `tools/ts_ast_codegen/spec/PROVENANCE.md`,
+and its readers in the syntax crate are the rows below.
+
 ## Interventions
 
 | Marker | File | Site | What it changes | Go |
@@ -63,3 +69,25 @@ which audits the ported crates against the pin.
 | O-74 | `crates/submilli-tsc-checker/src/checker/symbols/aliases.rs` | `get_target_of_module_default` | `hook_default_import_namespace`: a package's synthetic default is its namespace (row `default-import-namespace`, `relax`) | `checker.go:getTargetOfModuleDefault` |
 | O-110 | `crates/submilli-tsc-checker/src/checker/symbols/aliases.rs` | `get_target_of_alias_declaration` | `hook_prelude_import_noop_target`: a forgiven prelude import's names alias the globals (row `prelude-import-noop`, `relax`) | `checker.go:getTargetOfAliasDeclaration` |
 | O-110 | `crates/submilli-tsc-checker/src/checker/declarations/modules.rs` | `check_import_declaration` | `hook_prelude_import_noop`: a forgiven import's specifier is not resolved | `checker.go:checkImportDeclaration` |
+| O-96 | `crates/submilli-tsc-syntax/src/frontend/parser/utilities.rs` | `SourceFileParseOptions` field `grammar`, enum `Grammar` | New: the grammar a file is parsed in, the pin's by default; `Grammar::Submilli` takes several catch clauses of a `try` (row `typed-multi-catch`, PRF-012, D-792) | `ast/parseoptions.go:SourceFileParseOptions` |
+| O-96 | `crates/submilli-tsc-syntax/src/frontend/parser/statements.rs` | `parse_try_statement` | In `Grammar::Submilli`, the catch clauses after the first are parsed into the statement's `later_catch_clauses`; the pin's grammar parses one | `parser/parser.go:parseTryStatement` |
+| O-96 | `crates/submilli-tsc-syntax/src/ast/fields.rs` | `Node::later_catch_clauses` | New: the reader of the `TryStatement` field `LaterCatchClauses` (`tools/ts_ast_codegen/spec/ast.json`, generated into `submilli-tsc-core`'s `ast_generated.rs`), empty in `pin` mode | `ast/ast_generated.go:TryStatement` |
+| O-96 | `crates/submilli-tsc-syntax/src/ast/factory_statements.rs` | `new_try_statement` | Takes the later catch clauses (an empty list in `pin` mode, stored as none) | `ast/ast_generated.go:NewTryStatement` |
+| O-96 | `crates/submilli-tsc-syntax/src/ast/update.rs` | `update_try_statement` | Takes and compares the later catch clauses | `ast/ast_generated.go:UpdateTryStatement` |
+| O-96 | `crates/submilli-tsc-syntax/src/ast/clone.rs` | `clone_try_statement` | Clones the later catch clauses with the rest | `ast/ast_generated.go:(*TryStatement).Clone` |
+| O-96 | `crates/submilli-tsc-syntax/src/ast/visitor.rs` | `visit_each_child_try_statement` | Visits the later catch clauses after the first | `ast/ast_generated.go:(*TryStatement).VisitEachChild` |
+| O-96 | `crates/submilli-tsc-syntax/src/ast/node.rs` | `walk_children` (`TryStatement`) | The later catch clauses are children after the first, before the `finally` | `ast/ast_generated.go:(*TryStatement).ForEachChild` |
+| O-96 | `crates/submilli-tsc-syntax/src/ast/node.rs` | `subtree_facts_of_data` (`TryStatement`) | The later catch clauses' subtree facts are the statement's too | `ast/ast_generated.go:(*TryStatement).computeSubtreeFacts` |
+| O-96 | `crates/submilli-tsc-syntax/src/ast/file_info.rs` | `resolve_lazy_js_doc` | A JSDoc comment is parsed in the pin's grammar (it holds no `try`) | `ast/parseoptions.go:SourceFileParseOptions` |
+| O-96 | `crates/submilli-tsc-syntax/src/printer/statements.rs` | `emit_try_statement` | Prints the later catch clauses after the first, the `finally` after the last | `printer/printer.go:emitTryStatement` |
+| O-96 | `crates/submilli-tsc-syntax/src/printer/name_generation.rs` | `generate_names` (`TryStatement`) | The later catch clauses' names too | `printer/namegenerator.go:generateNames` |
+| O-96 | `crates/submilli-tsc-program/src/frontend/compiler/file_loader.rs` | `parse_source_file` | A program checked in `submilli` mode parses its files in `Grammar::Submilli` | `compiler/fileloader.go:parseSourceFile` |
+| O-96 | `crates/submilli-tsc-binder/src/binder/flow_graph.rs` | `bind_try_statement` | Each later catch clause is bound from the flow where the first starts (the `try`'s exception label) and joins the statement's normal exit; an error no clause binds leaves by the exception label's antecedent, as before | `binder/binder.go:bindTryStatement` |
+| O-96 | `crates/submilli-tsc-checker/src/checker/statements/control_flow.rs` | `check_try_statement` | Checks each later catch clause as the first (`check_catch_clause`) | `checker/checker.go:checkTryStatement` |
+| O-96 | `crates/submilli-tsc-checker/src/checker/statements/control_flow.rs` | `check_catch_clause` | `hook_catch_clause_class`: an annotation of a class derived from the global `Error` is no TS1196 | `checker/checker.go:checkCatchClause` |
+| O-96 | `crates/submilli-tsc-checker/src/checker/types/of_symbols.rs` | `get_type_for_variable_like_declaration` | `hook_catch_clause_class`: such an annotation is the variable's type (the pin's error type otherwise) | `checker/checker.go:getTypeForVariableLikeDeclaration` |
+| O-19 | `crates/submilli-tsc-checker/src/checker/types/of_symbols.rs` | `get_type_for_variable_like_declaration` | `hook_catch_binding_error`: an unannotated catch variable is the global `Error`'s instance type (row `catch-binding-error`, D-794) | `checker/checker.go:getTypeForVariableLikeDeclaration` |
+| O-19 | `crates/submilli-tsc-checker/src/checker/expressions/identifiers.rs` | `check_identifier` | `hook_catch_variable_initialized`: a catch variable is assigned by its clause (no TS2454 at a read of an `Error`-typed one) | `checker/checker.go:checkIdentifier` |
+| O-95 | `crates/submilli-tsc-checker/src/checker/types/iteration.rs` | `get_iteration_types_of_iterable` | `hook_iteration_cache_flags`: the cache key keeps a spread's iteration apart from a destructuring's (row `named-iterator-protocol`, D-797) | `checker/checker.go:getIterationTypesOfIterable` |
+| O-95 | `crates/submilli-tsc-checker/src/checker/types/iteration.rs` | `get_iteration_types_of_iterable_worker` (a union) | `hook_mixed_iteration_protocols`: a `for…of` of a union of an `Iterator` value and another iterable has no iteration types | `checker/checker.go:getIterationTypesOfIterableWorker` |
+| O-95 | `crates/submilli-tsc-checker/src/checker/types/iteration.rs` | `get_iteration_types_of_iterable_worker` (sync) | `hook_named_iterator_protocol`: where the pin finds no `[Symbol.iterator]`, a `for…of`'s or a spread's `Iterator` value or value with `iterator()` is iterated by the named protocol | `checker/checker.go:getIterationTypesOfIterableWorker` |

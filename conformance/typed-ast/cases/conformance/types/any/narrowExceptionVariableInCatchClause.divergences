@@ -1,1 +1,9 @@
-types: 5 of 27 tsc entries compared, 0 differ
+types: 5 of 27 tsc entries compared, 2 differ
+
+line 14: err
+  tsc:  unknown
+  ours: Error
+
+line 20: err
+  tsc:  unknown
+  ours: never

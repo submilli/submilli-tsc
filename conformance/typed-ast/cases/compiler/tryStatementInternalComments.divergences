@@ -1,1 +1,4 @@
 types: 0 of 2 tsc entries compared, 0 differ
+
+errors:
+line 2: ours: expected `Error`, got `"no"` (tsc accepts)

@@ -9,11 +9,14 @@
 //! its own step; a rest takes the steps left. Where nothing of the pattern
 //! runs between two steps, the value is collected into an array first and
 //! its elements read by their index (`patterns`' `indexed_value`), which
-//! no program tells apart. Where something does, the iteration is made
-//! step by step, of a value of an interface of the global scope whose
-//! `iterator()` the contract declares (a `Set`, a `Map`, a read-only view
-//! of one; upstream's `for…of` gets its iterator the same way, the
-//! receiver's own interface):
+//! no program of a host's iterator tells apart. Where something does, or
+//! where the iterator may be the script's own (a value of an interface,
+//! the prelude's `Iterable` that a script's class implements, whose
+//! `next()` a program observes and may never end: PRF-012, D-798), the
+//! iteration is made step by step, of a value of an interface of the
+//! global scope whose `iterator()` the contract declares (a `Set`, a
+//! `Map`, a read-only view of one, an `Iterable`; upstream's `for…of` gets
+//! its iterator the same way, the receiver's own interface):
 //!
 //! - the value's iterator is held (`#pattern_<n> = v.iterator()`, the
 //!   contract's name of `[Symbol.iterator]`), and an array that holds the
@@ -35,10 +38,11 @@
 //! answering `done` once they are (`Iterator#next`'s declaration), so it
 //! reads nothing more. JavaScript closes an iterator the pattern leaves
 //! unfinished (IteratorClose calls its `return`): the iterators of the
-//! global scope's iterables have none (`Iterator#close` is the contract's
-//! hook of host-backed iterators, which no value TypeScript iterates here
-//! has: `Iterator` and `Iterable` are row `named-iterator-protocol`'s), so
-//! there is nothing to call.
+//! global scope's iterables have none, and the named protocol of a
+//! script's iterator (row `named-iterator-protocol`, O-95: `next()` and
+//! the host's `close`, no `return`) closes nothing either, as upstream's
+//! `for…of` closes nothing (`Iterator#close` is the contract's hook of
+//! host-backed iterators), so there is nothing to call.
 
 use submilli_front_end::typed_ast::{GlobalKind, TypedArrayElement, TypedExprKind, TypedStmtKind};
 use submilli_front_end::{MemberKey, StmtId, Type, TypeKind};

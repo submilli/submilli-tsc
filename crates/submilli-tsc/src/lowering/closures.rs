@@ -897,7 +897,7 @@ impl Lowerer<'_, '_> {
                             // A `try`'s blocks (`exceptions`, INT-056).
                             SyntaxKind::TryStatement => {
                                 bodies.push((next.try_block(ast), in_block));
-                                if let Some(clause) = present(next.catch_clause(ast)) {
+                                for clause in super::exceptions::catch_clauses(ast, next) {
                                     bodies.push((clause.block(ast), in_block));
                                 }
                                 bodies.extend(

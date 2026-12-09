@@ -1051,9 +1051,18 @@ fn visit_each_child_try_statement<V: ChildVisitor + ?Sized>(
 ) -> Node {
     let try_block = v.visit_node_hooked(node.try_block(ast));
     let catch_clause = v.visit_node_hooked(node.catch_clause(ast));
+    // SUBMILLI INTERVENTION (O-96): the later catch clauses are visited
+    // in order after the first (nil in `pin` mode); Go:
+    // ast/ast_generated.go:(*TryStatement).VisitEachChild
+    let later_catch_clauses = v.visit_nodes_hooked(node.later_catch_clauses(ast));
     let finally_block = v.visit_node_hooked(node.finally_block(ast));
-    v.factory()
-        .update_try_statement(node, try_block, catch_clause, finally_block)
+    v.factory().update_try_statement(
+        node,
+        try_block,
+        catch_clause,
+        later_catch_clauses,
+        finally_block,
+    )
 }
 
 // Go: ast/ast_generated.go:1543 (node *CatchClause) VisitEachChild

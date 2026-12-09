@@ -63,6 +63,7 @@ mod class_rules;
 pub mod command_line;
 pub mod compile;
 mod compile_thread;
+mod exception_rules;
 mod front_end;
 pub mod frontend;
 mod generic_conversions;
@@ -76,6 +77,8 @@ pub mod oracle;
 mod package_config;
 mod pattern_rules;
 pub mod prelude;
+#[cfg(test)]
+mod profile_hook_tests;
 mod sources;
 mod syntax_tree;
 mod this_construct;

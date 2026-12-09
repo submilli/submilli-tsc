@@ -1,0 +1,2 @@
+line 12 type: row catch-binding-error the catch variable is an `Error`, so its `toString()` is `string`
+line 12 missed: row catch-binding-error a member of an `Error` (tsc's TS18046 is of `unknown`)

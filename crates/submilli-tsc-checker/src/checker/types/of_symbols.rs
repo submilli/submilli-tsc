@@ -443,10 +443,15 @@ impl<'a> Checker<'a> {
         if is_catch_clause_variable_declaration_or_binding_element(self.ast, declaration) {
             if declared_type.is_some() {
                 // If the catch clause is explicitly annotated with any or unknown, accept it, otherwise error.
+                // SUBMILLI INTERVENTION (O-96): so is an `Error` class in
+                // `submilli` mode, the class the clause filters by
+                // (`hook_catch_clause_class`, row `typed-multi-catch`); Go:
+                // checker/checker.go:getTypeForVariableLikeDeclaration
                 if self
                     .ty(declared_type)
                     .flags
                     .intersects(TypeFlags::ANY_OR_UNKNOWN)
+                    || self.hook_catch_clause_class(declared_type)
                 {
                     return declared_type;
                 }
@@ -454,11 +459,16 @@ impl<'a> Checker<'a> {
             }
             // If the catch clause is not explicitly annotated, treat it as though it were explicitly
             // annotated with unknown or any, depending on useUnknownInCatchVariables.
-            if self.use_unknown_in_catch_variables {
-                return self.unknown_type;
+            let pin = if self.use_unknown_in_catch_variables {
+                self.unknown_type
             } else {
-                return self.any_type;
-            }
+                self.any_type
+            };
+            // SUBMILLI INTERVENTION (O-19): in `submilli` mode it is the
+            // global `Error` class's instance (`hook_catch_binding_error`,
+            // row `catch-binding-error`); Go:
+            // checker/checker.go:getTypeForVariableLikeDeclaration
+            return self.hook_catch_binding_error(pin);
         }
         if declared_type.is_some() {
             return self.add_optionality_ex(declared_type, is_property, is_optional);

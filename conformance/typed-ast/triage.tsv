@@ -18,3 +18,8 @@ extra	*	the value of `super(…)` is used: TypeScript types it `void`, but it is
 type	*	*	any	unknown	row no-evolving-any the slot of `let x;` (and of `let x = null`) is `unknown`
 type	*	*	any[]	unknown[]	row no-evolving-any the slot of `let xs = []` is `unknown[]`
 type	compiler/largeControlFlowGraph.ts	data	any	unknown[]	row no-evolving-any a read tsc types `any` where it reports TS7005 is the slot's `unknown[]`
+#
+# Exceptions (PRF-012): a `throw` takes an `Error` (O-19, STC0043), and an unannotated catch
+# variable is an `Error` where tsc gives `unknown` under `strict`.
+extra	*	expected `Error`, got `*`			row throw-error-only a `throw` of no `Error` class (STC0043)
+type	*	*	unknown	Error	row catch-binding-error an unannotated catch variable is the global `Error`'s instance

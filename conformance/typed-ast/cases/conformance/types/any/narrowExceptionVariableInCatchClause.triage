@@ -1,0 +1,1 @@
+line 20 type: row catch-binding-error the catch variable is an `Error`, which the `else` of `err instanceof Error` narrows to `never`

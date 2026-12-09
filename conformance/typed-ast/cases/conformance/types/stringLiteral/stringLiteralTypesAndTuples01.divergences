@@ -1,1 +1,4 @@
-types: 18 of 33 tsc entries compared, 0 differ
+types: 17 of 33 tsc entries compared, 0 differ
+
+errors:
+line 17: ours: expected `Error`, got `string` (tsc accepts)

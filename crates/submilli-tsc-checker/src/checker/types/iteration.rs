@@ -341,7 +341,11 @@ impl<'a> Checker<'a> {
         }
         let key = IterationTypesKey {
             type_id: self.ty(t).id,
-            use_: use_ & IterationUse::CACHE_FLAGS,
+            // SUBMILLI INTERVENTION (O-95): `submilli` mode keys a spread
+            // apart from the other uses, which the named protocol does not
+            // iterate (`hook_iteration_cache_flags`); Go:
+            // checker/checker.go:getIterationTypesOfIterable
+            use_: use_ & self.hook_iteration_cache_flags(),
         };
         // If we are reporting errors and encounter a cached `noIterationTypes`, we should ignore the cached value and continue as if nothing was cached.
         // In addition, we should not cache any new results for this call.
@@ -369,6 +373,13 @@ impl<'a> Checker<'a> {
     ) -> IterationTypes {
         if self.ty(t).flags.intersects(TypeFlags::UNION) {
             let types = self.ty(t).types_list();
+            // SUBMILLI INTERVENTION (O-95): a `for…of` of a union of an
+            // `Iterator<T>` and another iterable is iterated by no one
+            // protocol, which `submilli` mode's named protocol rejects as
+            // upstream's does (`hook_mixed_iteration_protocols`, row
+            // `named-iterator-protocol`); Go:
+            // checker/checker.go:getIterationTypesOfIterableWorker
+            let mixed = self.hook_mixed_iteration_protocols(&types, use_);
             let mut all_iteration_types: Vec<IterationTypes> = Vec::with_capacity(types.len());
             for constituent in types {
                 let iteration_types = self.get_iteration_types_of_iterable_worker(
@@ -377,7 +388,7 @@ impl<'a> Checker<'a> {
                     Node::NIL,
                     no_cache,
                 );
-                if !iteration_types.has_types() {
+                if mixed || !iteration_types.has_types() {
                     if error_node.is_some() {
                         self.add_deferred_diagnostic(Rc::new(move |c: &mut Checker| {
                             c.report_type_not_iterable_error(
@@ -439,6 +450,19 @@ impl<'a> Checker<'a> {
                         self.add_diagnostic(d);
                     }
                 }
+                if use_.intersects(IterationUse::ALLOWS_ASYNC_ITERABLES_FLAG) {
+                    return self.get_async_from_sync_iteration_types(iteration_types, error_node);
+                }
+                return iteration_types;
+            }
+            // SUBMILLI INTERVENTION (O-95): a `for…of` or a spread of a
+            // value the pin finds no iterator of iterates by the prelude's
+            // named protocol in `submilli` mode
+            // (`hook_named_iterator_protocol`, row
+            // `named-iterator-protocol`), with the pin's handling of a
+            // result above; Go: checker/checker.go:getIterationTypesOfIterableWorker
+            let iteration_types = self.hook_named_iterator_protocol(t, use_, &resolver, error_node);
+            if iteration_types.has_types() {
                 if use_.intersects(IterationUse::ALLOWS_ASYNC_ITERABLES_FLAG) {
                     return self.get_async_from_sync_iteration_types(iteration_types, error_node);
                 }

@@ -557,14 +557,24 @@ impl<'a> Printer<'a> {
         );
         self.write_space();
         self.emit_block(node.try_block(self.ast));
-        if node.catch_clause(self.ast).is_some() {
-            self.write_line_or_space(node, node.try_block(self.ast), node.catch_clause(self.ast));
-            self.emit_catch_clause(node.catch_clause(self.ast));
+        // SUBMILLI INTERVENTION (O-96): the later catch clauses are
+        // printed after the first, each as it is (none in `pin` mode, where
+        // `last_catch_clause` is the first); Go:
+        // printer/printer.go:emitTryStatement
+        let mut last_catch_clause = node.catch_clause(self.ast);
+        if last_catch_clause.is_some() {
+            self.write_line_or_space(node, node.try_block(self.ast), last_catch_clause);
+            self.emit_catch_clause(last_catch_clause);
+            for later in node.later_catch_clauses(self.ast).nodes(self.ast) {
+                self.write_line_or_space(node, last_catch_clause, later);
+                self.emit_catch_clause(later);
+                last_catch_clause = later;
+            }
         }
         if node.finally_block(self.ast).is_some() {
             // Go: core.Coalesce(node.CatchClause, node.TryBlock)
-            let prev = if node.catch_clause(self.ast).is_some() {
-                node.catch_clause(self.ast)
+            let prev = if last_catch_clause.is_some() {
+                last_catch_clause
             } else {
                 node.try_block(self.ast)
             };

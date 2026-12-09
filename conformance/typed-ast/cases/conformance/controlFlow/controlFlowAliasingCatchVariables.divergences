@@ -1,1 +1,27 @@
-types: 19 of 41 tsc entries compared, 0 differ
+types: 13 of 41 tsc entries compared, 5 differ
+
+line 3: e
+  tsc:  unknown
+  ours: Error
+
+line 8: e
+  tsc:  unknown
+  ours: Error
+
+line 15: e
+  tsc:  unknown
+  ours: Error
+
+line 17: e
+  tsc:  unknown
+  ours: Error
+
+line 23: e
+  tsc:  unknown
+  ours: Error
+
+errors:
+line 5: ours: Property 'toUpperCase' does not exist on type 'never'. (tsc accepts)
+line 9: ours: Property 'toUpperCase' does not exist on type 'never'. (tsc accepts)
+line 17: ours: Type 'number' is not assignable to type 'Error'. (tsc accepts)
+line 24: ours: Property 'toUpperCase' does not exist on type 'never'. (tsc accepts)

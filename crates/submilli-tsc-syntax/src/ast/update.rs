@@ -287,20 +287,25 @@ impl<'a> NodeFactory<'a> {
     }
 
     // Go: ast/ast_generated.go:1484 UpdateTryStatement
+    // SUBMILLI INTERVENTION (O-96): takes and compares the later catch
+    // clauses too (nil in `pin` mode); Go:
+    // ast/ast_generated.go:UpdateTryStatement
     pub fn update_try_statement(
         &self,
         node: Node,
         try_block: Node,
         catch_clause: Node,
+        later_catch_clauses: NodeList,
         finally_block: Node,
     ) -> Node {
         if try_block != node.try_block(self.ast)
             || catch_clause != node.catch_clause(self.ast)
+            || later_catch_clauses != node.later_catch_clauses(self.ast)
             || finally_block != node.finally_block(self.ast)
         {
             return update_node(
                 self.ast,
-                self.new_try_statement(try_block, catch_clause, finally_block),
+                self.new_try_statement(try_block, catch_clause, later_catch_clauses, finally_block),
                 node,
                 self.hooks(),
             );

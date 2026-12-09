@@ -798,6 +798,12 @@ impl<'a> Checker<'a> {
         let catch_clause = node.catch_clause(self.ast);
         if catch_clause.is_some() {
             self.check_catch_clause(catch_clause);
+            // SUBMILLI INTERVENTION (O-96): the later catch clauses of
+            // `submilli` mode's grammar (none in `pin` mode), each checked
+            // as the first; Go: checker/checker.go:checkTryStatement
+            for clause in node.later_catch_clauses(self.ast).nodes(self.ast) {
+                self.check_catch_clause(clause);
+            }
         }
         let finally_block = node.finally_block(self.ast);
         if finally_block.is_some() {
@@ -813,7 +819,14 @@ impl<'a> Checker<'a> {
             let type_node = declaration.type_(self.ast);
             if type_node.is_some() {
                 let t = self.get_type_from_type_node(type_node);
-                if t.is_some() && !self.ty(t).flags.intersects(TypeFlags::ANY_OR_UNKNOWN) {
+                // SUBMILLI INTERVENTION (O-96): an `Error` class annotation
+                // filters the caught errors in `submilli` mode
+                // (`hook_catch_clause_class`, row `typed-multi-catch`); Go:
+                // checker/checker.go:checkCatchClause
+                if t.is_some()
+                    && !self.ty(t).flags.intersects(TypeFlags::ANY_OR_UNKNOWN)
+                    && !self.hook_catch_clause_class(t)
+                {
                     self.grammar_error_on_first_token(
                         type_node,
                         diag::Catch_clause_variable_type_annotation_must_be_any_or_unknown_if_specified,

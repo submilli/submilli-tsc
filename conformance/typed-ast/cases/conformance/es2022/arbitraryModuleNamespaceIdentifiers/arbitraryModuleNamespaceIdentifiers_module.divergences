@@ -1,1 +1,8 @@
 types: 6 of 51 tsc entries compared, 0 differ
+
+errors:
+line 6: ours: expected `Error`, got `"should be someValue"` (tsc accepts)
+line 10: ours: expected `Error`, got `"should be someValue"` (tsc accepts)
+line 14: ours: expected `Error`, got `"should be someValue"` (tsc accepts)
+line 15: ours: expected `Error`, got `"should be someValue"` (tsc accepts)
+line 16: ours: expected `Error`, got `"should be export namespace"` (tsc accepts)

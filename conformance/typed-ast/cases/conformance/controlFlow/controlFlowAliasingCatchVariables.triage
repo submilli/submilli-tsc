@@ -1,0 +1,2 @@
+line 5, 9, 24 extra: row catch-binding-error the catch variable is an `Error`, which `typeof e === "string"` narrows to `never`
+line 17 extra: row catch-binding-error the catch variable is an `Error`, so a number is not assignable to it

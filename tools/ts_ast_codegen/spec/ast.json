@@ -1534,6 +1534,12 @@
                         "optional": true
                     },
                     {
+                        "name": "LaterCatchClauses",
+                        "type": "CatchClause",
+                        "list": "NodeList",
+                        "optional": true
+                    },
+                    {
                         "name": "FinallyBlock",
                         "type": "Block",
                         "optional": true

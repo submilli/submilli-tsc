@@ -169,10 +169,14 @@ impl<'a> NodeFactory<'a> {
     }
 
     // Go: ast/ast_generated.go:1476 NewTryStatement
+    // SUBMILLI INTERVENTION (O-96): takes the catch clauses after the
+    // first, which only `submilli` mode's grammar parses (nil otherwise,
+    // and the node is the pin's); Go: ast/ast_generated.go:NewTryStatement
     pub fn new_try_statement(
         &self,
         try_block: Node,
         catch_clause: Node,
+        later_catch_clauses: NodeList,
         finally_block: Node,
     ) -> Node {
         self.new_node(
@@ -180,6 +184,7 @@ impl<'a> NodeFactory<'a> {
             crate::astdata::TryStatementData {
                 catch_clause: self.oid(catch_clause),
                 finally_block: self.oid(finally_block),
+                later_catch_clauses: self.opt_list(later_catch_clauses),
                 try_block: self.id(try_block),
             },
         )

@@ -1079,9 +1079,9 @@ fn another_packages_variable_is_read_from_its_binding_at_each_use() {
 
 #[test]
 fn a_value_the_package_made_is_stable() {
-    // (On ours, TypeScript rejects `error.message` of the `unknown` a
-    // `catch` binds under `strict`.)
-    typescript_rejects(
+    // (A `catch` binds an `Error`, row `catch-binding-error`, PRF-012: ours
+    // agrees with upstream's assertion since.)
+    assert_clean(
         "function load(channelId: string): Input {\n\
            return { channelId, text: \"a\", tags: [], options: null };\n\
          }\n\
@@ -1100,7 +1100,6 @@ fn a_value_the_package_made_is_stable() {
            made.tags.map((tag: string): string => tag + tag).forEach((tag: string): void => post(tag, tag));\n\
            return made;\n\
          }\n",
-        "'error' is of type 'unknown'.",
     );
 }
 

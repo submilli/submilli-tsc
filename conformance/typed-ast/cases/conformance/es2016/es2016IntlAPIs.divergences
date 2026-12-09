@@ -1,1 +1,12 @@
-types: 7 of 34 tsc entries compared, 0 differ
+types: 9 of 34 tsc entries compared, 2 differ
+
+line 12: err.toString()
+  tsc:  any
+  ours: string
+
+line 12: err
+  tsc:  unknown
+  ours: Error
+
+errors:
+line 12: tsc TS18046: 'err' is of type 'unknown'. (we accept)

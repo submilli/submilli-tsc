@@ -1939,7 +1939,6 @@ const FLOWS: &[(&str, &str)] = &[
     ("or", "const w: B0 = a || b; return 0;"),
     ("and", "const w: B0 = c && a || b; return 0;"),
     ("nonnull", "const w: B0 = a!; return 0;"),
-    ("throw", "try { throw a; } catch (e) { return 1; }"),
     ("cast_as", "const w = a as B0; return 0;"),
     ("cast_angle", "const w = <B0>a; return 0;"),
     ("satisfies", "const w: B0 = a satisfies A0; return 0;"),
@@ -2140,8 +2139,10 @@ const FLOWS: &[(&str, &str)] = &[
 /// (by `===`, or as a `switch`'s discriminant and label, held at its own
 /// type, INT-055), tested, made a string, or given to the global scope's
 /// `unknown` (I-244, I-070: row `generic-value-conversions`' forms do not
-/// cover a flow through `unknown`), or thrown, into a catch variable's
-/// `unknown` (INT-056).
+/// cover a flow through `unknown`). (A thrown value flowed into a catch
+/// variable's `unknown`, INT-056, until row `throw-error-only`, STC0043,
+/// PRF-012, rejected a `throw` of no `Error`: a catch variable holds an
+/// `Error` alone.)
 const NO_SLOT_OF_B0: &[&str] = &[
     "array_from",
     "console",
@@ -2151,7 +2152,6 @@ const NO_SLOT_OF_B0: &[&str] = &[
     "string_conv",
     "switch",
     "template",
-    "throw",
     "typeof",
     "unknown_slot",
 ];

@@ -1329,9 +1329,24 @@ pub(super) fn for_of_kind(iterated: &Type) -> ForOfKind {
     {
         return ForOfKind::Array;
     }
-    if matches!(peeled, Type::InterfaceRef { name, args, .. } if name == "Iterator" && args.len() == 1)
+    if is_iterator(peeled) {
+        return ForOfKind::Iterator;
+    }
+    // A union of iterators is iterated by its members' `next()`, as
+    // upstream's `classify_for_of_source` iterates it; one that mixes them
+    // with other iterables is the checker's TS2488 in `submilli` mode
+    // (the named protocol's `hook_mixed_iteration_protocols`).
+    // (An empty union is classed above, as an array-like one.)
+    if let Type::Union(members) = peeled
+        && members.iter().all(|member| is_iterator(member.peel()))
     {
         return ForOfKind::Iterator;
     }
     ForOfKind::Iterable
+}
+
+/// Whether `ty` is the prelude's `Iterator<T>` (upstream's exact-name arm
+/// of `classify_for_of_source`).
+fn is_iterator(ty: &Type) -> bool {
+    matches!(ty, Type::InterfaceRef { name, args, .. } if name == "Iterator" && args.len() == 1)
 }

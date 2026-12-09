@@ -464,8 +464,10 @@ impl Lowerer<'_, '_> {
     /// first, held (`literals`' `collected`), where nothing of the pattern
     /// runs between the iterator's steps ([`between_steps`]: a default, an
     /// assignment's property or element target), which the collection
-    /// runs first; else iterated a step at a time (`pattern_steps`,
-    /// INT-061, D-387).
+    /// runs first, and the iterator is the host's; else iterated a step at
+    /// a time (`pattern_steps`, INT-061, D-387; an interface's value,
+    /// whose iterator may be the script's, [`Self::steps_may_be_authored`],
+    /// D-798).
     fn indexed_value(
         &mut self,
         pattern: Node,
@@ -480,10 +482,17 @@ impl Lowerer<'_, '_> {
         // its code points are taken first as JavaScript takes them; a type
         // parameter's value of a string's bound too.)
         let string = held.ty.is_string_shaped() || self.bound_is_string(pattern, held)?;
-        if let Some(between) = between_steps(ast, pattern).filter(|_| !string) {
-            if let Some(stepped) = self.stepped_value(pattern, held, into)? {
-                return Ok(Indexed::Stepped(stepped));
-            }
+        let between = between_steps(ast, pattern).filter(|_| !string);
+        // (The steps of an interface's value may be the program's own
+        // `next()`, which a collection would run to the end: the pattern
+        // takes only its steps, PRF-012. A string's type, or a string
+        // bound, is no interface's instance, so a string is collected.)
+        if (between.is_some() || self.steps_may_be_authored(held))
+            && let Some(stepped) = self.stepped_value(pattern, held, into)?
+        {
+            return Ok(Indexed::Stepped(stepped));
+        }
+        if let Some(between) = between {
             let text = self.type_text(held.checked);
             let construct = match between {
                 BetweenSteps::Default => "a default",
@@ -496,6 +505,35 @@ impl Lowerer<'_, '_> {
             ));
         }
         Ok(Indexed::Whole(self.collected_value(pattern, held, into)?))
+    }
+
+    /// Whether the iterator of `held` may be the program's own, whose
+    /// steps a program observes: `held` (or its bound, a type parameter's
+    /// value), or a member of its union, is an instance of an interface
+    /// (the global scope's `Iterable`, which a script's class implements,
+    /// or one extending it), not of a class of the global scope, whose
+    /// iterator is the host's.
+    fn steps_may_be_authored(&mut self, held: &Held) -> bool {
+        let mut ty = held.checked;
+        if self
+            .checker
+            .ty(ty)
+            .flags
+            .intersects(TypeFlags::INSTANTIABLE)
+        {
+            self.checker.begin_query();
+            ty = self.checker.get_base_constraint_of_type(ty);
+            if ty.is_nil() {
+                return false;
+            }
+        }
+        let members = match &self.checker.ty(ty).data {
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            _ => vec![ty],
+        };
+        members
+            .into_iter()
+            .any(|member| self.interface_entry_of(member).is_some())
     }
 
     /// Whether `held` is a type parameter's value whose bound is a

@@ -528,6 +528,14 @@ impl<'a> FileLoader<'a> {
                 options,
                 &t.metadata,
             ),
+            // SUBMILLI INTERVENTION (O-96): a program checked in `submilli`
+            // mode parses its files in `submilli` mode's grammar (row
+            // `typed-multi-catch`); Go: compiler/fileloader.go:parseSourceFile
+            grammar: if options.submilli_scope().is_some() {
+                Grammar::Submilli
+            } else {
+                Grammar::Pin
+            },
         };
         // PORT: Go parses a file with a content mapper extension through its
         // mapper here (tsgo#4712); DEL-001 deleted the content mappers.

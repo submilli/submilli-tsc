@@ -1,0 +1,2 @@
+line 3 type: row catch-binding-error the catch variable is an `Error`, so its rest is `Error`'s members where tsc gives `any`
+line 3 missed: row catch-binding-error the rest of an `Error` is of an object type (tsc's TS2700 is of `unknown`)

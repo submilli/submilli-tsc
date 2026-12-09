@@ -447,9 +447,13 @@ impl<'a> NodeFactory<'a> {
     fn clone_try_statement(&self, node: Node) -> Node {
         clone_node_from(
             self.ast,
+            // SUBMILLI INTERVENTION (O-96): the later catch clauses are
+            // cloned with the rest (nil in `pin` mode); Go:
+            // ast/ast_generated.go:(*TryStatement).Clone
             self.new_try_statement(
                 node.try_block(self.ast),
                 node.catch_clause(self.ast),
+                node.later_catch_clauses(self.ast),
                 node.finally_block(self.ast),
             ),
             node,

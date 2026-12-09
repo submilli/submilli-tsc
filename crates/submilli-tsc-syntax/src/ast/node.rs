@@ -4298,7 +4298,15 @@ fn walk_children<'d>(ast: &Ast, data: NodeData<'d>, w: &mut impl ChildVisit<'d>)
             w.case_expression(ast, d.expression) || l!(d.statements)
         }
         NodeData::ThrowStatement(d) => n!(d.expression),
-        NodeData::TryStatement(d) => n!(d.try_block) || o!(d.catch_clause) || o!(d.finally_block),
+        // SUBMILLI INTERVENTION (O-96): the later catch clauses, after
+        // the first (none in `pin` mode); Go: ast/ast_generated.go:
+        // (*TryStatement).ForEachChild
+        NodeData::TryStatement(d) => {
+            n!(d.try_block)
+                || o!(d.catch_clause)
+                || ol!(d.later_catch_clauses)
+                || o!(d.finally_block)
+        }
         NodeData::CatchClause(d) => o!(d.variable_declaration) || n!(d.block),
         NodeData::LabeledStatement(d) => n!(d.label) || n!(d.statement),
         NodeData::ExpressionStatement(d) => n!(d.expression),
@@ -5522,7 +5530,15 @@ fn subtree_facts_of_data(ast: &Ast, n: Node, d: NodeData<'_>) -> SubtreeFacts {
                 | pl!(d.statements)
         }
         NodeData::ThrowStatement(d) => p!(d.expression),
-        NodeData::TryStatement(d) => p!(d.try_block) | po!(d.catch_clause) | po!(d.finally_block),
+        // SUBMILLI INTERVENTION (O-96): the later catch clauses' facts too
+        // (none in `pin` mode); Go: ast/ast_generated.go:
+        // (*TryStatement).computeSubtreeFacts
+        NodeData::TryStatement(d) => {
+            p!(d.try_block)
+                | po!(d.catch_clause)
+                | pol!(d.later_catch_clauses)
+                | po!(d.finally_block)
+        }
         NodeData::LabeledStatement(d) => p!(d.label) | p!(d.statement),
         NodeData::ExpressionStatement(d) => p!(d.expression),
         NodeData::Block(d) => pl!(d.statements),

@@ -556,8 +556,8 @@ impl Lowerer<'_, '_> {
                 }
                 SyntaxKind::TryStatement => {
                     pending.extend(present(next.finally_block(ast)));
-                    if let Some(clause) = present(next.catch_clause(ast)) {
-                        pending.push(clause.block(ast));
+                    let clauses = super::exceptions::catch_clauses(ast, next);
+                    for clause in &clauses {
                         if let Some(variable) = present(clause.variable_declaration(ast)) {
                             self.refuse_declarations(variable);
                             let name = variable.name(ast);
@@ -566,6 +566,7 @@ impl Lowerer<'_, '_> {
                             }
                         }
                     }
+                    pending.extend(clauses.iter().rev().map(|clause| clause.block(ast)));
                     pending.push(next.try_block(ast));
                 }
                 // A label (`labels`): its statement, or, where that is a

@@ -331,19 +331,51 @@ if (match !== null) { const digit: string | undefined = match[1]; console.log(di
 }
 
 #[test]
-fn iterating_an_iterator_value_waits_for_the_named_iterator_protocol() {
-    // Upstream iterates any `Iterator<T>` and any value with `iterator()`;
-    // the pin iterates through `[Symbol.iterator]`, which a user class
-    // implementing the prelude's protocols cannot declare. Until PRF-009's
-    // hook (row `named-iterator-protocol`) these are the pin's TS2488.
-    rejects(
+fn iterating_by_the_named_iterator_protocol() {
+    // Row `named-iterator-protocol` (O-95, PRF-012): a `for…of` and a
+    // spread iterate an `Iterator<T>` and any value whose `iterator()`
+    // gives one, as upstream does; the pin iterates through
+    // `[Symbol.iterator]`, which a script's class cannot declare, and
+    // rejects them (TS2488).
+    checks(
         "const m = new Map<string, number>();\nfor (const key of m.keys()) { console.log(key); }",
-        "Type 'Iterator<string>' must have a '[Symbol.iterator]()' method that returns an iterator.",
-        "m.keys()",
     );
     checks(
-        "class Count implements Iterator<number> {\n    n = 0;\n    next(): IteratorResult<number> { this.n += 1; return { done: false, value: this.n }; }\n}\nconst it: Iterator<number> = new Count();\nconsole.log(it.next());\n",
+        "class Count implements Iterator<number> {\n    n = 0;\n    next(): IteratorResult<number> { this.n += 1; return this.n > 3 ? { done: true, value: undefined } : { done: false, value: this.n }; }\n}\nclass Counts implements Iterable<number> {\n    iterator(): Iterator<number> { return new Count(); }\n}\nconst it: Iterator<number> = new Count();\nfor (const n of it) { console.log(n); }\nfor (const n of new Counts()) { console.log(n); }\nconsole.log([...new Counts()], Math.max(...it));\n",
     );
+    // An instance of a class that implements `Iterator` is no `Iterator`
+    // value: upstream iterates the interface's own (`classify_for_of_source`).
+    rejects(
+        "class Count implements Iterator<number> {\n    next(): IteratorResult<number> { return { done: true, value: undefined }; }\n}\nfor (const n of new Count()) { console.log(n); }\n",
+        "Type 'Count' must have a '[Symbol.iterator]()' method that returns an iterator.",
+        "new Count()",
+    );
+    // A destructuring stays the pin's (the row is `for…of`'s and the
+    // spread's), so does a union of an iterator and another iterable,
+    // which no one protocol iterates.
+    rejects(
+        "class Counts implements Iterable<number> {\n    iterator(): Iterator<number> { return { next(): IteratorResult<number> { return { done: true, value: undefined }; } }; }\n}\nconst [a] = new Counts();\nconsole.log(a);\n",
+        "Type 'Counts' must have a '[Symbol.iterator]()' method that returns an iterator.",
+        "[a]",
+    );
+    rejects(
+        "function f(xs: Iterator<number> | number[]): void { for (const x of xs) { console.log(x); } }\nconsole.log(f);\n",
+        "Type 'number[] | Iterator<number>' must have a '[Symbol.iterator]()' method that returns an iterator.",
+        "xs",
+    );
+    // An `iterator()` that takes an argument, is generic or gives no
+    // `Iterator` is no protocol's.
+    for member in [
+        "iterator(k: number): Iterator<number> { return [k].values(); }",
+        "iterator<T>(): Iterator<number> { return [1].values(); }",
+        "iterator(): number[] { return [1]; }",
+    ] {
+        rejects(
+            &format!("class C {{ {member} }}\nfor (const x of new C()) {{ console.log(x); }}\n"),
+            "Type 'C' must have a '[Symbol.iterator]()' method that returns an iterator.",
+            "new C()",
+        );
+    }
 }
 
 #[test]
@@ -3647,7 +3679,7 @@ fn a_built_in_iterates_only_by_the_protocol_the_prelude_declares() {
     // interface of direct dispatch.)
     let strings = "for (const c of \"ab\") { console.log(c); }\n";
     assert_eq!(with_changed_prelude(strings, |_| {}), []);
-    let changes: [(&str, &str, PreludeChange); 4] = [
+    let changes: [(&str, &str, PreludeChange); 3] = [
         ("an `iterator` with a parameter", maps, |prelude| {
             if let Some(sig) = methods_mut(prelude, "Map").get_mut("iterator") {
                 sig.params.push(Param::new("x", Type::Number));
@@ -3665,9 +3697,6 @@ fn a_built_in_iterates_only_by_the_protocol_the_prelude_declares() {
                 args.push(Type::Number);
             }
         }),
-        ("an interface of vtable dispatch", strings, |prelude| {
-            *interface_mut(prelude, "String").2 = Dispatch::VTable;
-        }),
     ];
     for (what, source, change) in changes {
         let found = with_changed_prelude(source, change);
@@ -3678,6 +3707,13 @@ fn a_built_in_iterates_only_by_the_protocol_the_prelude_declares() {
             "{what}: {found:?}"
         );
     }
+    // An interface of vtable dispatch has no internal `[Symbol.iterator]`:
+    // its `iterator()` iterates it by row `named-iterator-protocol` (O-95,
+    // PRF-012) in `submilli` mode, upstream's structural protocol.
+    let found = with_changed_prelude(strings, |prelude| {
+        *interface_mut(prelude, "String").2 = Dispatch::VTable;
+    });
+    assert_eq!(found, []);
 }
 
 // ---- the prelude and contract at `88625380` (INT-012) -----------------

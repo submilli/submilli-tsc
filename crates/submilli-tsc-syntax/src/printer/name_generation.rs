@@ -89,6 +89,10 @@ impl<'a> Printer<'a> {
             SyntaxKind::TryStatement => {
                 self.generate_names(node.try_block(self.ast));
                 self.generate_names(node.catch_clause(self.ast));
+                // SUBMILLI INTERVENTION (O-96): the later catch clauses'
+                // names too (none in `pin` mode); Go:
+                // printer/namegenerator.go:generateNames
+                self.generate_all_names(node.later_catch_clauses(self.ast));
                 self.generate_names(node.finally_block(self.ast));
             }
             SyntaxKind::CatchClause => {

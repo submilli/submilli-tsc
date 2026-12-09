@@ -615,8 +615,23 @@ impl<'a> Parser<'a> {
         self.parse_expected(SyntaxKind::TryKeyword);
         let try_block = self.parse_block(false /*ignoreMissingOpenBrace*/, None);
         let mut catch_clause = Node::NIL;
+        let mut later_catch_clauses = NodeList::NIL;
         if self.token == SyntaxKind::CatchKeyword {
             catch_clause = self.parse_catch_clause();
+            // SUBMILLI INTERVENTION (O-96): in `submilli` mode's grammar a
+            // `try` takes more catch clauses (`catch (e: Sub) {} catch (e:
+            // Base) {}`, row `typed-multi-catch`), where the pin's parses a
+            // second `catch` as a `try` with its keyword missing (TS1005);
+            // Go: parser/parser.go:parseTryStatement
+            if self.opts.grammar == Grammar::Submilli && self.token == SyntaxKind::CatchKeyword {
+                let list_pos = self.node_pos();
+                let mut clauses = Vec::new();
+                while self.token == SyntaxKind::CatchKeyword {
+                    clauses.push(self.parse_catch_clause());
+                }
+                later_catch_clauses =
+                    self.new_node_list(TextRange::new(list_pos, self.node_pos()), &clauses);
+            }
         }
         // If we don't have a catch clause, then we must have a finally clause.  Try to parse
         // one out no matter what.
@@ -629,9 +644,12 @@ impl<'a> Parser<'a> {
             );
             finally_block = self.parse_block(false /*ignoreMissingOpenBrace*/, None);
         }
-        let node = self
-            .factory
-            .new_try_statement(try_block, catch_clause, finally_block);
+        let node = self.factory.new_try_statement(
+            try_block,
+            catch_clause,
+            later_catch_clauses,
+            finally_block,
+        );
         let result = self.finish_node(node, pos);
         self.with_js_doc(result, jsdoc);
         result

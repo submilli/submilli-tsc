@@ -534,9 +534,10 @@ fixes an entry removes it in the same change. IDs are never reused.
   is the prelude's (row `iterable-arity`).
 - Also: `[...map.values()]` (an `Iterator`) is rejected here ("must have a
   '[Symbol.iterator]()' method"), where upstream accepts it: row
-  `named-iterator-protocol` (PRF-009) covers spreads as well as `for-of`.
-- Owner: PRF-009 (with `named-iterator-protocol`, O-95) for the spread of
-  an `Iterator`. Array destructuring of a non-array iterable stays
+  `named-iterator-protocol` covers spreads as well as `for-of`.
+- Done for the spread of an `Iterator` by PRF-012 (row
+  `named-iterator-protocol`, O-95, D-797): `[...map.values()]` and a
+  call's spread of one are accepted. Array destructuring of a non-array iterable stays
   TypeScript's: upstream's rejection is its front end's, no reason to
   reject (D-173, D-174); if the back end cannot run it, the lowering that
   reaches it (INT-057, D-227, D-359) records the upstream defect (a `runtime` row with
@@ -1926,21 +1927,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   NumFn`, of one receiver or a union's). The operator rejects an
   interface with a call signature plus fields in `submilli` mode (O-84,
   row `function-expando`, PRF-001's rule).
-
-## I-132 — An interface that extends `Iterable` is not iterable
-
-- Repro: `interface S extends Iterable<number> { tag: string }`,
-  `function f(s: S): void { for (const x of s) {} }` (found by the INT-017
-  review, round 2): the check reports "Type 'S' must have a
-  '[Symbol.iterator]()' method that returns an iterator." The base reports
-  the same.
-- Pin behavior: TypeScript accepts it (`S` inherits `[Symbol.iterator]`).
-- Cause: the global scope's `Iterable` (the prelude's `iterator()`, row
-  `named-iterator-protocol`) gives no `[Symbol.iterator]` member that an
-  interface extending it inherits; iteration-type resolution reads the
-  prelude's own receivers only.
-- Owner: PRF-001 (row `named-iterator-protocol`'s hook in iteration-type
-  resolution), which should read an interface's bases.
 
 ## I-133 — Nested conditional types take the checker exponential time
 
@@ -4803,16 +4789,17 @@ INT-030.
   value (`anyref`, a primitive boxed as for an `unknown` slot), thrown
   without the cast; a catch clause of no class (`unknown`, the untyped
   one) binds it as it is, and a typed clause's brand test fails on a value
-  that is no `Error` (row `typed-multi-catch`'s dispatch, PRF-009). The
+  that is no `Error` (row `typed-multi-catch`'s dispatch). The
   contract's comment "Value must be `Error`" is upstream's front end's
-  rule (O-19's), which row `throw-error-only` (PRF-003) will hold in
-  `submilli` mode; the tree's meaning is JavaScript's `throw` (D-370).
-- Reachable only until PRF-003: row `throw-error-only` (O-19, `strict`)
-  then reports every `throw` of a value that is no `Error` in `submilli`
-  mode, and a program with errors does not run. The note stays because
-  the tree is TypeScript's meaning (D-190) and the gap is real until then;
-  its filing is of low priority, and the note goes with PRF-003 if the
-  issue is still unfiled then.
+  rule (O-19's), which row `throw-error-only` holds in `submilli` mode
+  since PRF-012 (STC0043, D-796); the tree's meaning is JavaScript's
+  `throw` (D-370).
+- Reachable only in a program with errors since PRF-012: row
+  `throw-error-only` (O-19, `strict`) reports every `throw` of a value
+  that is no `Error` in `submilli` mode, and a program with errors does
+  not run. The note stays for the record of the tree's meaning (D-190);
+  its filing is of no priority now, and it may be withdrawn if still
+  unfiled.
 - Upstream issue: SUB-2460 (filed 2026-11-23, the Submilli team's `interpreter` project).
   Records: row `throw-non-error` (§12); the tree-level test
   `a_throw_is_its_value_of_any_type` in
@@ -5045,10 +5032,13 @@ INT-030.
 - A gap of TypeScript itself (it reports no early error JavaScript makes
   there), not of the lowering, which writes what TypeScript accepts
   (D-173). Never reported to microsoft/TypeScript (AGENTS.md).
-- Owner: PRF-009, which owns the catch clause's rows (`typed-multi-catch`,
-  `catch-binding-error`) and may add JavaScript's early error as a rule of
-  the layer, a `Proposed` row first (rule 4: a rejection TypeScript does
-  not make needs the operator).
+- Owner: PRF-009, which owns the layer's remaining rules and may add
+  JavaScript's early error as one, a `Proposed` row first (rule 4: a
+  rejection TypeScript does not make needs the operator). The catch
+  clause's rows (`typed-multi-catch`, `catch-binding-error`) moved to
+  PRF-012 (D-791), which built them and does not change this: a later
+  clause's block declares its names as the first's does (each clause's
+  variable shadowed alike).
 
 ## I-289 — Under `// @ts-nocheck` every read of a local is refused as "an `Identifier`"
 
@@ -12296,11 +12286,11 @@ said:
   Upstream's own parser and checker accept them (its dialect).
 - Ours: TypeScript's errors (D-173), so the four packages and `notion`
   do not compile through this compiler. The other curated packages that
-  TypeScript rejects use forms of the planned Submilli rows of PRF-009
+  TypeScript rejects used forms of Submilli rows PRF-012 built
   (`catch-binding-error`: `posthog`, `browserbase-stagehand`;
   `typed-multi-catch`: `browserbase-stagehand`; `named-iterator-protocol`:
-  `google-docs`'s `for … of map.values()`), which those rows accept once
-  built.
+  `google-docs`'s `for … of map.values()`), which those rows accept since
+  (D-791, PRF-012).
 - Owner: upstream (rule 3 does not apply: no back end is involved; the
   packages are upstream's sources): an item of INT-009's adoption list,
   the packages rewritten in TypeScript before the switch to this
@@ -13090,3 +13080,58 @@ said:
   writes such a name `"\uD800"`.
 - Owner: DIA-001 (structured diagnostics): a name in a message rendered
   readably, a lone surrogate as its escape.
+
+## I-713 — The lowering of a long chain of derived classes grows faster than the chain
+
+- Program (found by PRF-012, 2026-12-09, a time probe of STC0042):
+  `class C0 extends Error { }` then `class C<i> extends C<i-1> { }` for
+  `i` up to 1,499, and `function main(): number { return 0; }`.
+- TypeScript at the pin: accepted; the checker alone (the command line's
+  `check`) takes 0.9 s at 1,500 classes, 3.8 s at 3,000.
+- Ours (through the API, the lowering included): 5.2 s at 750 classes,
+  45 s at 1,500 (about cubic); 0.1 s at 200. Not PRF-012's: the program
+  has no `try`, `throw`, iteration or pattern, so none of its code runs
+  there but the rules' walk of the nodes, which is linear.
+- The checker's memory grows too (found by PRF-012's fifth rust review,
+  on the review base's binary, which has none of PRF-012's rules): a
+  chain of empty classes `class C<i> extends C<i-1> {}` takes 1.4 GB and
+  1.9 s at 2,500 classes, 5.6 GB and 8.9 s at 5,000 (quadratic), and was
+  stopped at 8 GB at 10,000. Where it goes is part of the same measure.
+- Owner: HRD-002 (D-204: work that grows faster than the source but ends
+  is no finding until then), with the measure of where the lowering
+  spends it (each class's members, inherited views, per-class tables).
+
+## I-714 — A `?.` read stored at a declared type narrower than the chain's fails the validator
+
+- Program (found by PRF-012's integration proof re-run, upstream's fixture
+  `missing_value/optional_chains.ts`, which stopped on a typed catch
+  clause before): `type Side = "left" | "right"; function main(): void {
+  const arr: { tag: Side }[] = [{ tag: "left" }]; const tag: Side =
+  arr[1]?.tag; console.log(tag); }`.
+- TypeScript at the pin: accepted (`arr[1]?.tag` is `Side`); JavaScript
+  logs `undefined`.
+- Ours, at the review base `c021b7154` and since: "internal compiler
+  failure during Infer: lowering: the typed AST is invalid: a temporary is
+  read at another type than its own"; the program publishes nothing. A
+  local of no annotation (`const t = arr[5]?.tag`) lowers and runs.
+- Owner: INT-144 (stores of a read that may find no value into places of
+  a declared type), with INT-140's held chain: the chain's temporary is
+  read at the place's type.
+
+## I-715 — A missing element read on a `?.` chain's held receiver names no receiver in its run-time error
+
+- Program (found by PRF-012's integration proof re-run, upstream's fixture
+  `index_bounds_diagnostics.ts`, which stopped on a typed catch clause
+  before): `const xs: number[] = [1]; const maybe: number[] | undefined =
+  xs.length > 0 ? xs : undefined; try { maybe?.[4].toFixed(0); } catch
+  (e: MissingValueError) { console.log(e.message); }`.
+- TypeScript at the pin: accepted. JavaScript: a `TypeError` (`.toFixed`
+  of `undefined`); row `missing-value` (INT-010) throws the
+  `MissingValueError` of the read instead.
+- Ours: "index 4 is out of range (length 1); use `?? …` at the read, or
+  `.at(4)`"; upstream's front end, and ours for `xs[4]`, write "index 4 is
+  out of range for `maybe` (length 1); use `maybe[4] ?? …` or
+  `maybe.at(4)`": the chain's receiver is a held temporary (D-403), which
+  the back end names by no source text. Only the message differs.
+- Owner: INT-144 (the missing-value rows), with INT-140's held chain: the
+  element read of a held receiver names the receiver's source.

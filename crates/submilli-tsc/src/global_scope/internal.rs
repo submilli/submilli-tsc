@@ -515,7 +515,8 @@ fn iterated_element(iterator: &MethodSig) -> Option<&Type> {
 /// iterates as `U` (`classify_for_of_source`, the structural arm, of an
 /// interface's or a class's reference). A protocol interface (`Iterable`,
 /// `Iterator`) gets no member, as user classes implement it without one;
-/// iterating it is row `named-iterator-protocol` (PRF-009).
+/// iterating it is row `named-iterator-protocol` (O-95, the checker's
+/// `hook_named_iterator_protocol`, PRF-012).
 fn iterables(
     renderer: &mut Renderer<'_>,
     out: &mut String,

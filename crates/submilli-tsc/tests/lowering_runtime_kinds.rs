@@ -164,7 +164,7 @@ const CLASSES: &str = "class Shape {\n  constructor(readonly sides: number) {}\n
 #[test]
 fn a_checked_cast_to_a_class_is_tested_by_the_classs_instanceof() {
     let source = format!(
-        "{CLASSES}function f(u: unknown, run: () => void): number {{\n  try {{\n    run();\n  }} catch (e) {{\n    return (e as Error).message.length;\n  }}\n  const s = u as Shape;\n  const b = u as Box<number>;\n  const p = u as Plain;\n  const n = u as Shape | null;\n  return s.sides + b.value + p.get() + (n === null ? 0 : 1);\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
+        "{CLASSES}function f(u: unknown, run: () => void): number {{\n  try {{\n    run();\n  }} catch (e: unknown) {{\n    return (e as Error).message.length;\n  }}\n  const s = u as Shape;\n  const b = u as Box<number>;\n  const p = u as Plain;\n  const n = u as Shape | null;\n  return s.sides + b.value + p.get() + (n === null ? 0 : 1);\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
     );
     let typed_ast = lowered(&source);
     let mut classes: Vec<String> = checked_casts(&typed_ast)

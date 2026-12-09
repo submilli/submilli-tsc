@@ -1,1 +1,16 @@
-types: 0 of 6 tsc entries compared, 0 differ
+types: 3 of 6 tsc entries compared, 3 differ
+
+line 7: s
+  tsc:  any
+  ours: string
+
+line 7: e.message
+  tsc:  any
+  ours: string
+
+line 7: e
+  tsc:  unknown
+  ours: Error
+
+errors:
+line 7: tsc TS18046: 'e' is of type 'unknown'. (we accept)

@@ -26,7 +26,11 @@ DEL-010 (D-048) removed JavaScript input: the `JSTypeAliasDeclaration` and
 `FunctionLikeBase` with its 7 `members` entries, the `Type` members of `BinaryExpression`,
 `ExportAssignment`, `PropertyAssignment` and `ShorthandPropertyAssignment`, and the `modifiers`
 member and `ModifiersBase` of `BinaryExpression`: only the reparser wrote them.
-Its SHA-256 is now `25de92c57e98f7457d989951012953fc5eee4a7ebaddf3823219779b70c5297d`.
+PRF-012 (D-792, the operator's O-96, row `typed-multi-catch`) added the optional
+`LaterCatchClauses` member (a `NodeList` of `CatchClause`) of `TryStatement`, after
+`CatchClause`: the catch clauses after the first that `submilli` mode's grammar parses, none
+in `pin` mode (an intervention, `docs/interventions.md`).
+Its SHA-256 is now `ef70c51da37f90dd0a249cde368c68e4968a40d00d44c7f4d224c5b6e41f3517`.
 
 The Go file at the current pin is `tools/scripts/tsc/ast.json` at microsoft/TypeScript
 `3e9236361fa9`, byte-equal to the file at `fed0bf24149f`. It is not a drop-in replacement:

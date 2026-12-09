@@ -43,13 +43,20 @@ Their counts are kept apart from the suites':
 
 A difference is a test that passes in `engine` and fails in `tsc`. The
 `engine` configuration passes every suite, so every `tsc` failure below
-is a difference. Two test binaries of the `workspace` run
-(`embedding_wiring`, `llm_wiring`, 20 tests) have no result line: their
-scripts write `catch (e: Error)` (PRF-009), so 8 of their tests fail to
-compile, 3 wait forever on a script that does not compile, and the
-binaries were stopped after six minutes (9 passed). The counts take each
-binary's last `test result` line, since some tests run their own binary
-in a child that prints its own.
+is a difference. The counts take each binary's last `test result` line,
+since some tests run their own binary in a child that prints its own.
+
+PRF-012 (2026-12-09) built the rows upstream's suites need first:
+several `catch` clauses with an `Error` class each (`typed-multi-catch`),
+an unannotated catch variable of type `Error` (`catch-binding-error`), a
+`throw` of an `Error` only (`throw-error-only`, STC0043) and the named
+iterator protocol (`named-iterator-protocol`). It re-ran `workspace`,
+`ecma262`, `ecma262-behind`, `packages-each` and `typescript` in the
+`tsc` configuration; the counts below are that run's, with INT-009's
+where they changed. Before it, two test binaries of the `workspace` run
+(`embedding_wiring`, `llm_wiring`, 20 tests) had no result line: their
+scripts write `catch (e: Error)`, so 8 of their tests failed to compile
+and 3 waited forever on a script that did not compile. Both now pass.
 
 The counts are those of the compiler with this issue's three lowering
 fixes (§ "Fixed in INT-009"). The run before them, made before the
@@ -61,12 +68,12 @@ routing.
 
 | Suite | `engine` | `tsc` |
 |---|---|---|
-| `workspace` (140 test binaries) | 6,911 passed, 0 failed, 247 ignored | 138 binaries: 6,556 passed, 335 failed (one of them is the fixtures test), 247 ignored; the 2 stopped binaries' 20 tests: 9 passed, 8 failed, 3 hang |
-| upstream's fixtures (the `fixtures` test of `workspace`) | 3,137 of 3,137 pass | 1,766 pass, 1,371 fail |
-| `typescript` (upstream's TypeScript conformance, 995 cases) | 34 of 34 tests pass; 28,264 of 53,568 `tsc` types compared, 1,432 differ; 177 `tsc` error lines none of the engine's agrees with, 888 of its that `tsc` does not share (all as committed) | 29 of 34 pass; 24,456 compared, 1,618 differ; 187 and 743 error lines. 589 cases' `.divergences` differ from the committed files (3,664 failure lines with the `.triage` checks); the other 406 diverge as upstream's front end does. With `typescript-narrowed`: 649 differ, and two of the three failing `entries_*` tests pass. The lines and their classes are below (§ "The TypeScript conformance") |
-| `ecma262` (upstream's ECMA-262 conformance, 714 cases) | 714 of 714 hold (690 pass, 24 are known gaps that fail as expected) | 24 hold (the known gaps), 690 fail: every case includes upstream's harness `harness.ts`, whose `assertThrows` writes `catch (e: Error)` (TS1196, PRF-009). Behind it (`ecma262-behind`), 29 fail: 15 cases that write `catch (e: Error)` themselves (PRF-009), 10 `wording` (TypeScript reports the error, in its own words), 2 `Object.assign` (I-043), 1 `upstream-rejects` (`1n < 1`, which TypeScript accepts) and 1 `JSON.stringify(undefined)` (O-126) |
-| `packages` (27 packages) | 391 tests pass in 60 files | stops at the first package that does not compile: `google-calendar` imports `delete` (I-671). One package at a time (`packages-each`): 18 packages compile, where the engine passes 276 tests. Ours passes 234. 7 test files and README examples fail to compile on PRF-009 forms (`typed-multi-catch` 5, `catch-binding-error` 1, `named-iterator-protocol` 1), and they hold the other 42 tests. 9 packages do not compile: I-671 (5: `google-calendar`, `gmail`, `google-drive` and `github` import `delete`, and `notion` uses `in` on `unknown`), PRF-009 (3: `google-docs` the named iterator protocol, `posthog` and `browserbase-stagehand` a typed or used catch binding) and I-307 (`google-sheets`, upstream's codegen) |
-| curated comparison (`tests/rules/curated.rs`, 27 packages) | — | 83 differences, each a line of `curated-outcomes.tsv` with its cause |
+| `workspace` (140 test binaries) | 6,911 passed, 0 failed, 247 ignored | 6,767 passed, 160 failed, 247 ignored: 151 distinct tests, the 148 of the class table below, the fixtures test, and two `playground` timing tests (`a_claude_code_chat_takes_one_message_at_a_time_and_stops_when_its_caller_does`, `a_start_message_that_does_not_fit_stops_the_message_at_once`) that failed at a load of 27 and pass when re-run at 10. INT-009: 138 binaries, 6,556 passed, 335 failed; the 2 stopped binaries' 20 tests: 9 passed, 8 failed, 3 hang |
+| upstream's fixtures (the `fixtures` test of `workspace`) | 3,137 of 3,137 pass | 2,006 pass, 1,131 fail (INT-009: 1,371; INT-142: 1,370) |
+| `typescript` (upstream's TypeScript conformance, 995 cases) | 34 of 34 tests pass; 28,264 of 53,568 `tsc` types compared, 1,432 differ; 177 `tsc` error lines none of the engine's agrees with, 888 of its that `tsc` does not share (all as committed) | 29 of 34 pass; 24,429 compared, 1,623 differ; 189 and 774 error lines. 587 cases' `.divergences` differ from the committed files (3,622 failure lines with the `.triage` checks); the other 408 diverge as upstream's front end does. INT-009: 24,456 compared, 1,618 differ, 187 and 743 error lines, 589 cases. With `typescript-narrowed` (INT-009's run): 649 differ, and two of the three failing `entries_*` tests pass. The lines and their classes are below (§ "The TypeScript conformance") |
+| `ecma262` (upstream's ECMA-262 conformance, 714 cases) | 714 of 714 hold (690 pass, 24 are known gaps that fail as expected) | 700 hold (676 pass, the 24 known gaps), 14 fail: 10 `wording` (TypeScript reports the error, in its own words), 2 `Object.assign` (I-043), 1 `upstream-rejects` (`1n < 1`, which TypeScript accepts) and 1 `JSON.stringify(undefined)` (O-126). `ecma262-behind` fails the same 14: the harness's `catch (e: Error)` compiles, so the pass changes nothing. INT-009: 690 failed on the harness's typed catch (TS1196), and behind it 29, 15 of them cases that write `catch (e: Error)` themselves |
+| `packages` (27 packages) | 391 tests pass in 60 files | stops at the first package that does not compile: `google-calendar` imports `delete` (I-671). One package at a time (`packages-each`): 21 packages compile, and every one of their 317 tests passes. 6 packages do not compile: I-671 (5: `google-calendar`, `gmail`, `google-drive` and `github` import `delete`, and `notion` uses `in` on `unknown`) and I-307 (`google-sheets`, upstream's codegen). INT-009: 18 compiled, 234 of their 276 tests passed; 7 test files and README examples and 3 packages (`google-docs`, `posthog`, `browserbase-stagehand`) failed on the forms PRF-012 builds |
+| curated comparison (`tests/rules/curated.rs`, 27 packages) | — | 125 differences, each a line of `curated-outcomes.tsv` with its cause (INT-009: 83) |
 
 ## The differences, by class
 
@@ -77,40 +84,45 @@ in the table above.
 
 | Class | Workspace tests | Fixtures | Record |
 |---|---|---|---|
-| `wording`: the expected message is upstream's wording, ours is TypeScript's (and upstream's hints) | 40 | 703 | CD-002 (Approved): ported checks keep TypeScript's text. Adoption: upstream's tests and fixtures match codes or TypeScript's text; DIA-001 to DIA-003 add the hints |
+| `wording`: the expected message is upstream's wording, ours is TypeScript's (and upstream's hints) | 35 | 701 | CD-002 (Approved): ported checks keep TypeScript's text. Adoption: upstream's tests and fixtures match codes or TypeScript's text; DIA-001 to DIA-003 add the hints. Since PRF-012 the class holds the `expect-error` fixtures of rows `catch-binding-error` and `throw-error-only`, which upstream words its own way (`expected \`Error\`, got \`number\``, where ours gives TS2322 for the binding's write) |
 | `diagnostic-count`: an `expect-error` fixture's count differs (TypeScript reports its own set of errors) | — | 44 | CD-002; adoption as above |
-| `upstream-rejects`: an `expect-error` fixture TypeScript accepts | 1 | 124 | D-173: TypeScript is the target. I-682 (PRF-010): each restated or listed for the operator. Adoption: upstream's fixtures restated in TypeScript's terms |
-| `planned:<row>`: a test or `expect-error` fixture whose rule is a `Planned` row of ours, which TypeScript's check lacks until its PRF row builds it | 2 | 49 | rows `user-predicates` (11), `narrowing-across-calls` (8), `setter-only-read` (6), `regex-features` (6), `host-generics` (2 tests, 2 fixtures; O-98, I-677), `tuple-mutators` (3), `generic-limits`, `cast-targets` (2 each), `update-write-soundness`, `unary-numeric`, `throw-error-only`, `static-field-init`, `rest-and-overrides`, `relational-same-type`, `method-parameter-variance`, `catch-binding-error`, `cast-erased` (1 each) |
-| `prf009-catch`: typed `catch` bindings, `e` used as `Error` | 165 | 231 | rows `typed-multi-catch`, `catch-binding-error` (PRF-009) |
-| `prf009-iterator`: `for … of` over the named iterator protocol | 24 | 51 | row `named-iterator-protocol` (PRF-009) |
-| `ts-rejects`: TypeScript rejects the program (TS2352, TS2367, TS2415, TS2417, TS2612, TS2677, …) | 16 | 38 | D-173. Adoption: upstream's tests and fixtures rewritten in TypeScript |
-| `not-lowered`: STC0025 (a fixture whose only error is a refusal counts here, not as `wording`) | 27 | 71 | row `not-lowered`; each refusal names its owner row |
-| `unreachable-code`, `missing-return` | 5 | 11 | rows `unreachable-code`, `missing-return` (INT-008, D-763) |
+| `upstream-rejects`: an `expect-error` fixture TypeScript accepts | 1 | 125 | D-173: TypeScript is the target. I-682 (PRF-010): each restated or listed for the operator. Adoption: upstream's fixtures restated in TypeScript's terms |
+| `planned:<row>`: a test or `expect-error` fixture whose rule is a `Planned` row of ours, which TypeScript's check lacks until its PRF row builds it | 2 | 47 | rows `user-predicates` (11), `narrowing-across-calls` (8), `setter-only-read` (6), `regex-features` (6), `tuple-mutators` (3), `host-generics` (2 tests, 2 fixtures; O-98, I-677), `generic-limits`, `cast-targets` (2 each), `update-write-soundness`, `unary-numeric`, `static-field-init`, `rest-and-overrides`, `relational-same-type`, `method-parameter-variance`, `cast-erased` (1 each) |
+| `ts-rejects`: TypeScript rejects the program (TS2352, TS2367, TS2415, TS2417, TS2612, TS2677, …) | 18 | 51 | D-173. Adoption: upstream's tests and fixtures rewritten in TypeScript |
+| `not-lowered`: STC0025 (a fixture whose only error is a refusal counts here, not as `wording`) | 29 | 80 | row `not-lowered`; each refusal names its owner row |
+| `unreachable-code`, `missing-return` | 5 | 12 | rows `unreachable-code`, `missing-return` (INT-008, D-763) |
 | `prelude-signatures` | — | 17 | I-070 (adoption: the prelude declares TypeScript's signatures) |
+| `global-scope`: a name or member the prelude lacks or declares otherwise (`Array.from` of a `Set`, `Object.values`, `JSON.parse`'s reviver, a `RegExp` match's groups) | — | 9 | rows `absent-globals`, `curated-prelude` (D-025, O-113); I-070 |
 | `submilli-rules`: a Submilli rule of ours reports (accessor halves, `console` writes, generic conversions) | 3 | 4 | rows `accessor-half`, `built-in-method-writes`, `generic-value-conversions` (operator-approved); CD-002 for the wording |
-| `i671-dialect`: a reserved word imported, `in` of `unknown` | 4 | 1 | I-671 |
+| `i671-dialect`: a reserved word imported, `in` of `unknown` | 4 | 3 | I-671 |
 | `syntax-stops`: a test that checks past a syntax error | 1 | — | D-235: a script with a syntax error has no tree. Adoption: tests of checking past a syntax error run on upstream's front end |
 | `hand-built`: a declaration or tree built or edited by hand, which a front end never gives | 16 | — | D-763, D-752 |
-| `engine-limits`: the engine's own arenas, allocators, lexer, depth and type-size limits | 21 | — | D-167 (our limits are our own: `crates/submilli-tsc/tests/` and the parity crate's `limits`). Adoption: tests of upstream's front-end limits run on its front end |
+| `engine-limits`: the engine's own arenas, allocators, lexer, depth and type-size limits | 20 | — | D-167 (our limits are our own: `crates/submilli-tsc/tests/` and the parity crate's `limits`). Adoption: tests of upstream's front-end limits run on its front end |
 | `codegen-shape`: the shape of upstream's own tree or codegen (a postfix node a test edits, a literal's type, the runner's source coverage) | 7 | — | D-167 |
 | `runner-narrowed`: the runner's test reads a per-read `Narrowed`'s slot load | 2 | — | D-305; adoption (§ "The TypeScript conformance") |
 | `type-only-class`, `I-665` | 3 | — | D-763's `TYPE_ONLY_EXPORT` (TypeScript exports no value of an `export type` class; adoption: upstream's tests expect none); I-665 |
+| `type-rendering`: a type in a message, printed from the contract's `Type` | — | 1 | D-167 (§ "The TypeScript conformance") |
 | `finalizers`: a finalizer's value type upstream's rule refuses, which TypeScript accepts | 1 | — | row `finalizers` (not in this compiler, D-125); adoption: the rule runs on the `TypedAst` |
 | `to-string-shape` | 1 | — | row `to-string-shape` |
-| `hang`: a test waits forever on a script that does not compile (`catch (e: Error)`) | 3 | — | PRF-009; adoption: upstream's harness fails on a compile error |
-| runs: `json-stringify-undefined` | — | 6 | O-126 (D-198) |
+| runs: `json-stringify-undefined` | — | 12 | O-126 (D-198) |
 | runs: `and-falsy-operand`, `checked-as` | — | 3 | rows `and-falsy-operand` (PRF-003, Planned), `checked-as` (O-40: the test admits what TypeScript's assignability admits; `interface_primitive_truthiness.ts`'s cast of a function to a weak type, TS2559, D-785) |
 | runs: `plus-object-operand`, `fixed-function-at-rest-type` | — | 3 | I-188 (SUB-2376), SUB-1828: back-end defects, in the parity ledger |
-| runs: `I-311`, `I-559` | — | 4 | INT-140, INT-098 |
+| runs: `I-559`, `I-684` | — | 7 | INT-098; INT-143 (I-684, a `?.` of a type parameter's read that may miss) |
+| runs: `I-714`, `I-715` (PRF-012) | — | 2 | INT-144: a `?.` read stored at a narrower declared type fails the validator (I-714, at the base too); a missing element read on a held `?.` receiver names no receiver (I-715) |
 | runs and checks found by the review: `I-030`, `I-681` | — | 2 | I-030; I-681 (the pin's TS7031, row `binding-hole-implicit-any`) |
 | runs: `js-declared-field`, `js-static-field`, `js-spread-of-cast`, `js-narrowed-guard`: our run gives JavaScript's result, the fixture asserts upstream's own | — | 8 | adoption: upstream's runtime keeps a declared field (`useDefineForClassFields`), a subclass's own static, a spread of the value the cast holds, and a guard of the declared type only |
 
-Workspace: 345 (334 with a result, the 8 failures and 3 hangs of the two
-stopped binaries). Fixtures: 1,371. Since INT-142 (D-784 to D-787), 342
-and 1,370: the three tests of I-674 and I-676 and the fixture of I-673
-pass; I-679's fixture is `checked-as` (D-785) and I-680's
-`upstream-rejects` (it compiles and returns 3, as TypeScript accepts it,
-where upstream's rule refused the guard).
+Workspace: 148. Fixtures: 1,131. INT-009 counted 345 and 1,371, and
+INT-142 342 and 1,370. PRF-012's re-run removed the classes
+`prf009-catch` (165 tests, 231 fixtures), `prf009-iterator` (24, 51) and
+`hang` (3), and `planned:catch-binding-error` and
+`planned:throw-error-only`. Of the 1,370 fixtures, 239 pass; 48 that
+failed on a catch or an iterator now fail further on, each restated in
+its class above; and none fails that passed before. Of the workspace's
+194 gone, 161 were catch forms, 23 iterator forms, 3 the hangs, 5
+`wording`, 1 `engine-limits` and 1 `i671-dialect`; 5 restated
+(`package_policy`'s to `i671-dialect`, 2 of `submilli_engine` to
+`ts-rejects`, 2 of `typed_value_codegen` to `not-lowered`).
 
 ## The TypeScript conformance
 
@@ -124,29 +136,40 @@ two `tsc`s or the two configurations differ, as well as where our tree
 does. The pin's own measure of our tree is the `typed` stage (INT-028):
 the pin's corpus against the pin's `.types`, every divergence triaged.
 
-Each distinct line of the 589 cases whose `.divergences` differ is a
-`typescript` row of `docs/integration-proof-failures.tsv`: 1,462 type
-lines and 928 error lines. "Shared" counts the lines upstream's front end
-gives too.
+Each distinct line of the 587 cases whose `.divergences` differ is a
+`typescript` row of `docs/integration-proof-failures.tsv`: 1,466 type
+lines and 960 error lines. "Shared" counts the lines upstream's front end
+gives too, in INT-009's run. PRF-012's re-run added 50 lines and removed
+14, and the counts below include them. Of the 50: 43 are its rows
+(`throw-error-only` and `catch-binding-error` below); 4 of
+`controlFlowOptionalChain` and `typeParametersAvailableInNestedScope2`
+come from INT-140 to INT-142, which landed after INT-009's run (a held
+chain part, and a type parameter no longer renamed); 3 are a catch
+variable's slot load of type `Error`, where it was `unknown`
+(`runner-narrowed`). Of the 14 removed, 8 were such slot loads of
+`unknown` and `"a"`, 5 renamed type parameters, and 1 a refusal of
+`this` that STC0043's error at the same `throw` now covers.
 
 | Class | Lines (shared) | Record |
 |---|---|---|
-| `runner-narrowed`: the runner keeps the first reference at a span; in a per-read `Narrowed` (D-305) that is the slot load, of the declared type. `typescript-narrowed` gives the narrowed type at each | 961 types (37) | D-305; adoption: the runner skips a `Narrowed`'s same-span `source`, as it skips a parameter's input |
-| `type-rendering`: the same type, printed from the contract's `Type` (no parameter names, renamed type parameters, quoted numeric keys; and, of I-683's lines, INT-142: an alias by its body (`Record`, `NonNullable`, `NoInfer`, a union alias), `keyof` and a computed key by the keys they stand for, `typeof E` by the enum object's members, `this` by the class it stands for, which the contract has no type of, an intersection with a union distributed, and a union member another member holds dropped by the contract's `Type::union`, `T \| (T & { s: string })` as `T`; and a property access's receiver the pin's `.types` prints at its type parameter's constraint, which the tree keeps at the type parameter, as `keyofAndIndexedAccess2`'s `param`, the same value) | 178 types (79; 13 of them where `typescript-narrowed` still differs: the slot load's text is the declared type, and the narrowed type the narrowed pass gives prints otherwise than the pin's, as `discriminatedUnionTypes4`'s `animal` at `{ meow: string; type: "cat" }`, `unknownControlFlow` lines 102, 108 and 270 and `controlFlowGenericTypes` line 23, so the rule above classes them by that type) | D-167; adoption: the runner compares the types, not their text |
+| `runner-narrowed`: the runner keeps the first reference at a span; in a per-read `Narrowed` (D-305) that is the slot load, of the declared type. `typescript-narrowed` gives the narrowed type at each | 957 types (37) | D-305; adoption: the runner skips a `Narrowed`'s same-span `source`, as it skips a parameter's input |
+| `type-rendering`: the same type, printed from the contract's `Type` (no parameter names, renamed type parameters, quoted numeric keys; and, of I-683's lines, INT-142: an alias by its body (`Record`, `NonNullable`, `NoInfer`, a union alias), `keyof` and a computed key by the keys they stand for, `typeof E` by the enum object's members, `this` by the class it stands for, which the contract has no type of, an intersection with a union distributed, and a union member another member holds dropped by the contract's `Type::union`, `T \| (T & { s: string })` as `T`; and a property access's receiver the pin's `.types` prints at its type parameter's constraint, which the tree keeps at the type parameter, as `keyofAndIndexedAccess2`'s `param`, the same value) | 175 types (79; 13 of them where `typescript-narrowed` still differs: the slot load's text is the declared type, and the narrowed type the narrowed pass gives prints otherwise than the pin's, as `discriminatedUnionTypes4`'s `animal` at `{ meow: string; type: "cat" }`, `unknownControlFlow` lines 102, 108 and 270 and `controlFlowGenericTypes` line 23, so the rule above classes them by that type) | D-167; adoption: the runner compares the types, not their text |
 | `any-unknown`: `tsc` writes `any`, our tree `unknown` | 62 types (35) | rows `no-evolving-any` (O-05), `any-ban` (PRF-002) |
-| `runner-held-chain`: a part of an optional chain, whose held parts (D-403) share the receiver's text with a part of another type | 68 types | D-403; adoption: the runner pairs a chain by its parts |
+| `runner-held-chain`: a part of an optional chain, whose held parts (D-403) share the receiver's text with a part of another type | 70 types | D-403; adoption: the runner pairs a chain by its parts |
 | `error-line`: our type is `<error>` where an error of ours in the case (a refusal, a name the prelude lacks) poisons the value | 53 types (18) | the error lines' classes |
 | `case-options`: the case sets `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` or `noImplicitAny: false`, which the baselines read and `submilli` mode's fixed options do not | 47 types, 25 errors (62) | D-002 (`submilli` mode's options are fixed); adoption: baselines with `submilli` mode's options |
 | `baseline-version`: the pin gives our type or error where `tsc` 5.9.3 does not (`Map<string, number>` in `for-of39`, TS2300 on both duplicates) | 7 types, 3 errors | adoption: baselines from the pin |
 | `runner-same-span` (INT-142): the runner pairs the text with another node of our tree at its span: a template's or a `+`'s string conversion, a `case` comparison, a spread's or a literal's key, the `undefined` an optional field starts as, a pattern's source, a view of a read | 46 types (3) | adoption: the runner pairs a text with the node of the expression it names, skipping the lowering's same-span conversions, comparisons, keys and views, as it skips a parameter's input |
 | `uninitialized-slot` (INT-142): the slot of a `let` with no initializer holds `undefined` until written, so the tree types it `T \| undefined` where `tsc` types the binding `T` | 4 types (4) | D-360 (upstream's own `insert_uninitialized`); the `typed` stage views it as TypeScript's type (INT-028); adoption: the runner does the same |
 | `I-614` (INT-142): a parameter's default in a function with an error (TS17009 of `this` before `super`, a parameter property's default): the slot's `T \| undefined` | 4 types | I-614 (INT-127) |
-| `not-lowered`: STC0025 | 435 errors | row `not-lowered`; each refusal names its owner row |
+| `not-lowered`: STC0025 | 434 errors | row `not-lowered`; each refusal names its owner row |
 | `runner-support`: both reject the line with TypeScript's own message (TS6188, TS17006, TS1121, …), which the runner counts as a syntax gap because upstream's parser gives the same text | 266 errors (133 lines each side) | adoption: the runner judges support by the diagnostic, not by upstream's parser |
 | `global-scope`: a name or member the prelude lacks or declares otherwise (`Intl`, `SharedArrayBuffer`, `window`, `Object.values`, `JSON.parse`, `Array.from`, `IArguments`, `Symbol()`); of I-683's lines, INT-142: the types that follow (`Object.values` and `Object.entries` of `unknown[]`, a `RegExp` group of `string \| undefined`, an `Intl` call's argument of no contextual type) | 32 types (2), 102 errors (4) | rows `absent-globals`, `curated-prelude` (D-025, O-113); I-070 |
 | `unreachable-code`, `missing-return`, `no-fallthrough` | 58 errors | rows `unreachable-code`, `missing-return`, `no-fallthrough` |
 | `exhaustive-switch`, `super-call-value` | 9 errors (3) | rows `exhaustive-switch` (the engine's rule on our tree, D-763), `super-call-value` (O-152) |
 | `syntax-stops`: `tsc` reports a semantic error in a case with a syntax error | 19 errors | D-235: a script with a syntax error has no tree; adoption: no semantic expectation in a case with a syntax error |
+| `throw-error-only` (PRF-012): a `throw` of no `Error` class, STC0043 "expected `Error`, got `T`" | 28 errors | row `throw-error-only` (O-19) |
+| `catch-binding-error` (PRF-012): an unannotated catch variable is the global `Error`'s instance where `tsc` gives `unknown`; with it, `typeof e === "string"` narrows to `never`, `e = 1` is TS2322, and TS18046 is not reported | 9 types, 5 errors | row `catch-binding-error` (O-19) |
 | `baseline-target`: TS2376, TS2401 and the use-before-initialization and redeclared-property checks follow `useDefineForClassFields`, false at ES2020 and true at the newest target | 11 errors (5) | D-025, D-049 (the newest language level); adoption: baselines from the pin at the newest target |
 
 The test failures: `typescript_baselines` (the lines above);
@@ -175,9 +198,12 @@ hold each fix to JavaScript's result through upstream's back end.
 
 The 27 packages of upstream's `submilli.toml` at the pin. The engine's
 rules, capabilities and authority map on our tree, compared with its own
-front end's item by item: 83 lines, by cause I-664 (43), I-671 (13), I-665
-(10), `named-iterator-protocol` (5), I-670 (4), `catch-binding-error` (3),
-I-307 (2), `typed-multi-catch` (2), both catch rows (1). I-662 and I-666,
+front end's item by item: 125 lines, by cause I-664 (96), I-671 (13), I-665
+(10), I-670 (4) and I-307 (2). INT-009 counted 83, 11 of them on the forms
+PRF-012 built (`named-iterator-protocol` 5, `catch-binding-error` 3,
+`typed-multi-catch` 2, both catch rows 1); those packages,
+`browserbase-stagehand` and `google-docs`, now compile, and their
+authority items differ by I-664 (53 lines). I-662 and I-666,
 which INT-008's review found, have no line: no curated package reaches
 them. `google-sheets` fails in the engine's codegen on our tree with the
 match-array carrier defect fixed upstream after the pin (I-307, SUB-2466;
@@ -235,7 +261,9 @@ The earlier `Approved` rows are `Implemented` at the pin.
   giving the same text.
 - D-752: tests that edit a declaration's `types` by hand also edit its
   `runtime_types`.
-- `hang`: a test whose script fails to compile fails, not waits.
+- A test whose script fails to compile should fail, not wait: INT-009's three
+  `hang` tests waited forever on a script that did not compile (PRF-012
+  removed the cause, not the wait).
 - Tests that call `typecheck_to_typed_ast` and then edit or inspect the
   tree's shape (`hand-built`, `codegen-shape`) build their tree with the
   front end they test.

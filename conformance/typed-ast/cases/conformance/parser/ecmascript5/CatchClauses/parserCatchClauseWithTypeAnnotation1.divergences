@@ -1,1 +1,4 @@
 types: 0 of 1 tsc entries compared, 0 differ
+
+errors:
+line 2: tsc TS1196: Catch clause variable type annotation must be 'any' or 'unknown' if specified. (we accept)

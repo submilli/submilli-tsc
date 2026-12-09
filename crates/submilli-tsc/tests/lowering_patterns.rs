@@ -485,14 +485,14 @@ fn a_parameters_pattern_is_taken_apart_in_its_prologue() {
 #[test]
 fn a_loop_heads_and_a_catch_clauses_pattern_bind_their_names_in_a_block() {
     // A fresh `const` of the iterated type, taken apart before the body
-    // each pass; a catch clause's temporary, likewise before its block (a
-    // pattern of `unknown` takes nothing apart but `{}`, TS2571 hidden
-    // here).
-    let source = "function loops(m: Map<string, number>): number {\n  let t = 0;\n  for (const [k, v] of m) {\n    t += v;\n  }\n  try {\n    t += 1;\n    // @ts-ignore\n  } catch ({}) {\n    t = 0;\n  }\n  return t;\n}\nfunction main(): number { return loops(new Map<string, number>()); }\n";
+    // each pass; a catch clause's temporary, likewise before its block (of
+    // the `Error` an unannotated clause binds, row `catch-binding-error`,
+    // PRF-012).
+    let source = "function loops(m: Map<string, number>): number {\n  let t = 0;\n  for (const [k, v] of m) {\n    t += v;\n  }\n  try {\n    t += 1;\n  } catch ({}) {\n    t = 0;\n  }\n  return t;\n}\nfunction main(): number { return loops(new Map<string, number>()); }\n";
     assert_eq!(
         body_of(&lowered(source), "loops"),
         "{ let t: number = 0; for (const #element_0: [string, number] of m) [Iterable] { const k: string = #element_0[0]; \
-         const v: number = #element_0[1]; { t = (t Add v) } }; try { t = (t Add 1) } catch (#catch_1: unknown) { { t = 0 } }; return t }"
+         const v: number = #element_0[1]; { t = (t Add v) } }; try { t = (t Add 1) } catch (#catch_1: Error) { { t = 0 } }; return t }"
     );
 }
 

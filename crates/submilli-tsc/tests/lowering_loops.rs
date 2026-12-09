@@ -266,7 +266,7 @@ fn a_for_of_iterates_by_the_kind_its_values_type_decides() {
     // Each loop's kind and its loop variable's type, TypeScript's iterated
     // type: by index over an array, a tuple, a read-only array, a union of
     // arrays and a match array; by its iterator over the rest.
-    let cases: [(&str, &str, &str, ForOfKind); 13] = [
+    let cases: [(&str, &str, &str, ForOfKind); 18] = [
         ("xs: number[]", "xs", "number", ForOfKind::Array),
         (
             "xs: [number, string]",
@@ -312,6 +312,29 @@ fn a_for_of_iterates_by_the_kind_its_values_type_decides() {
             "xs",
             "number",
             ForOfKind::Iterable,
+        ),
+        // Row `named-iterator-protocol` (O-95, PRF-012): an `Iterator`
+        // value by its own `next()`, a union of them too; an `Iterable`
+        // and any value whose `iterator()` gives an `Iterator` by it.
+        ("xs: Iterator<number>", "xs", "number", ForOfKind::Iterator),
+        (
+            "xs: Iterator<number> | Iterator<string>",
+            "xs",
+            "number | string",
+            ForOfKind::Iterator,
+        ),
+        ("xs: Iterable<string>", "xs", "string", ForOfKind::Iterable),
+        (
+            "xs: { iterator(): Iterator<boolean> }",
+            "xs",
+            "boolean",
+            ForOfKind::Iterable,
+        ),
+        (
+            "m: Map<string, number>",
+            "m.keys()",
+            "string",
+            ForOfKind::Iterator,
         ),
     ];
     for (parameter, iterated, element, kind) in cases {

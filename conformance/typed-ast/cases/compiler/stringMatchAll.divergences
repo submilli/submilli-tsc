@@ -1,1 +1,28 @@
-types: 3 of 15 tsc entries compared, 0 differ
+types: 10 of 15 tsc entries compared, 6 differ
+
+line 2: array
+  tsc:  any[]
+  ours: RegExpExecArray[]
+
+line 2: [...matches]
+  tsc:  any[]
+  ours: RegExpExecArray[]
+
+line 3: index
+  tsc:  any
+  ours: number
+
+line 3: input
+  tsc:  any
+  ours: string
+
+line 3: array[0]
+  tsc:  any
+  ours: RegExpExecArray
+
+line 3: array
+  tsc:  any[]
+  ours: RegExpExecArray[]
+
+errors:
+line 2: tsc TS2488: Type 'Iterator<RegExpExecArray>' must have a '[Symbol.iterator]()' method that returns an iterator. (we accept)

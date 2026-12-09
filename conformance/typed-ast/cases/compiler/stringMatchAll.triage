@@ -1,0 +1,2 @@
+line 2-3 type: row named-iterator-protocol the spread of `matchAll`'s `Iterator<RegExpExecArray>` iterates by its `next()`, so its elements are `RegExpExecArray` where tsc gives `any`
+line 2 missed: row named-iterator-protocol a spread of an `Iterator` value (tsc's TS2488)

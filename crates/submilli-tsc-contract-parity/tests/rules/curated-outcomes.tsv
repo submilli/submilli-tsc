@@ -15,13 +15,12 @@
 #   SUB-2466, fixed upstream after the pin);
 # - I-671: upstream's dialect TypeScript rejects (a reserved word bound by an
 #   import, `in` of an `unknown` value);
-# - rows of PRF-009 (`catch-binding-error`, `typed-multi-catch`,
-#   `named-iterator-protocol`): the planned Submilli rows TypeScript's check
-#   lacks until PRF-009 builds them.
-@submilli/browserbase-stagehand	compiles	the engine's alone compiles	typed-multi-catch, catch-binding-error (PRF-009)
-@submilli/browserbase-stagehand	errors	lib:178: Catch clause variable type annotation must be 'any' or 'unknown' if specified.	typed-multi-catch (PRF-009)
-@submilli/browserbase-stagehand	errors	lib:179: Catch clause variable type annotation must be 'any' or 'unknown' if specified.	typed-multi-catch (PRF-009)
-@submilli/browserbase-stagehand	errors	lib:559: Argument of type 'unknown' is not assignable to parameter of type 'Error'.	catch-binding-error (PRF-009)
+# (The rows `catch-binding-error`, `typed-multi-catch` and
+# `named-iterator-protocol` stopped three packages until PRF-012 built them,
+# D-791: `browserbase-stagehand`, `google-docs` and `posthog` compile since,
+# and their record reads are I-664's.)
+@submilli/browserbase-stagehand	authority	callable Function normalizeExtractJson: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/browserbase-stagehand	authority	edge the engine's alone: edge Function normalizeExtractJson -> ? unresolved structural property may invoke an accessor	I-664
 @submilli/fathom	authority	callable Function appendErrorArrayEntry: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
 @submilli/fathom	authority	callable Function downloadTranscript: direct the engine's alone: unresolved unresolved direct call target	I-670
 @submilli/fathom	authority	callable Function extractErrorDetails: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
@@ -34,11 +33,57 @@
 @submilli/gmail	errors	lib:1: Identifier expected.	I-671
 @submilli/google-calendar	compiles	the engine's alone compiles	I-671
 @submilli/google-calendar	errors	lib:1: Identifier expected.	I-671
-@submilli/google-docs	compiles	the engine's alone compiles	named-iterator-protocol (PRF-009)
-@submilli/google-docs	errors	helpers:139: Type 'Iterator<DocumentSegment>' must have a '[Symbol.iterator]()' method that returns an iterator.	named-iterator-protocol (PRF-009)
-@submilli/google-docs	errors	helpers:173: Type 'Iterator<[string, CommentAnchor]>' must have a '[Symbol.iterator]()' method that returns an iterator.	named-iterator-protocol (PRF-009)
-@submilli/google-docs	errors	helpers:63: Type 'Iterator<DocumentSegment>' must have a '[Symbol.iterator]()' method that returns an iterator.	named-iterator-protocol (PRF-009)
-@submilli/google-docs	errors	helpers:71: Type 'Iterator<DocumentSegment>' must have a '[Symbol.iterator]()' method that returns an iterator.	named-iterator-protocol (PRF-009)
+@submilli/google-docs	authority	callable Function makeParagraphElement: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseBatchUpdateResult: transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseCommentPost: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseCommentThread: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseDimensionPt: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseDocument: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseDocumentStyle: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseDocumentTab: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseEmbeddedObject: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseInlineObjects: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseLists: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseNamedStyles: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseParagraph: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseParagraphBorder: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parsePositionedObjects: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseReply: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseSectionStyle: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseSizePt: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseStructuralElements: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseSuggestionThread: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseTab: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseTabStops: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseTableCellBorder: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseTableCellStyle: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseTableRowStyle: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	callable Function parseTableStyle: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function makeParagraphElement -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseCommentPost -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseCommentThread -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseDimensionPt -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseDocument -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseDocumentStyle -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseDocumentTab -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseEmbeddedObject -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseInlineObjects -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseLists -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseNamedStyles -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseParagraph -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseParagraphBorder -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parsePositionedObjects -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseReply -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseSectionStyle -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseSizePt -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseStructuralElements -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseSuggestionThread -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseTab -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseTabStops -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseTableCellBorder -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseTableCellStyle -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseTableRowStyle -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/google-docs	authority	edge the engine's alone: edge Function parseTableStyle -> ? unresolved structural property may invoke an accessor	I-664
 @submilli/google-drive	compiles	the engine's alone compiles	I-671
 @submilli/google-drive	errors	lib:6: Identifier expected.	I-671
 @submilli/google-drive	errors	lib:833: Expression expected.	I-671
@@ -74,8 +119,6 @@
 @submilli/notion	errors	discovery:202: 'value' is of type 'unknown'.	I-671
 @submilli/notion	errors	discovery:212: 'item' is of type 'unknown'.	I-671
 @submilli/notion	errors	views:160: 'raw' is of type 'unknown'.	I-671
-@submilli/posthog	compiles	the engine's alone compiles	catch-binding-error (PRF-009)
-@submilli/posthog	errors	response:126: 'error' is of type 'unknown'.	catch-binding-error (PRF-009)
 @submilli/salesforce	authority	callable Function cellValue: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
 @submilli/salesforce	authority	callable Function idOf: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
 @submilli/salesforce	authority	callable Function noteContent: direct the engine's alone: unresolved unresolved direct call target; transitive the engine's alone: unresolved unresolved direct call target	I-670

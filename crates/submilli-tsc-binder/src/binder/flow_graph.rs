@@ -612,8 +612,21 @@ impl<'a> Binder<'a> {
             exception_label = self.create_branch_label();
             self.add_antecedent(exception_label, self.current_flow);
             self.current_exception_target = exception_label;
+            let catch_start = self.current_flow;
             self.bind(catch_clause);
             self.add_antecedent(normal_exit_label, self.current_flow);
+            // SUBMILLI INTERVENTION (O-96): each later catch clause of
+            // `submilli` mode's grammar (none in `pin` mode) starts where
+            // the first does, at an exception of the try block, and its
+            // exceptions join the first's label. An error no clause
+            // catches leaves as an exception of the catch clauses: the
+            // label's first antecedent, the clauses' start, is that way;
+            // Go: binder/binder.go:bindTryStatement
+            for clause in node.later_catch_clauses(self.ast).nodes(self.ast) {
+                self.current_flow = catch_start;
+                self.bind(clause);
+                self.add_antecedent(normal_exit_label, self.current_flow);
+            }
         }
         self.current_return_target = save_return_target;
         self.current_exception_target = save_exception_target;

@@ -1284,7 +1284,7 @@ fn catch_clause(binding: &str, ty: Type, body: StmtId) -> TypedCatchClause {
 }
 
 #[test]
-fn a_try_is_its_block_one_catch_clause_and_its_finally() {
+fn a_try_is_its_block_its_catch_clauses_and_its_finally() {
     let block = |t: &mut TypedAst| stmt(t, TypedStmtKind::Block(Vec::new()));
     // A read of the catch variable in its clause, whose block is a scope.
     let reading = |t: &mut TypedAst, binding: &str| {
@@ -1341,13 +1341,13 @@ fn a_try_is_its_block_one_catch_clause_and_its_finally() {
         })),
         "a local is used outside its scope"
     );
-    // TypeScript's `try` has one catch clause (several typed ones are
-    // PRF-009's).
+    // Several clauses are `submilli` mode's (row `typed-multi-catch`,
+    // O-96, PRF-012), each variable a name of its own clause alone.
     assert_eq!(
         defect(&tree_of_try(|t| {
             let body = block(t);
-            let first = block(t);
-            let second = block(t);
+            let first = reading(t, "e");
+            let second = reading(t, "f");
             (
                 body,
                 vec![
@@ -1357,7 +1357,23 @@ fn a_try_is_its_block_one_catch_clause_and_its_finally() {
                 None,
             )
         })),
-        "a `try` of more than one catch clause"
+        "valid"
+    );
+    assert_eq!(
+        defect(&tree_of_try(|t| {
+            let body = block(t);
+            let first = block(t);
+            let second = reading(t, "e");
+            (
+                body,
+                vec![
+                    catch_clause("e", Type::Unknown, first),
+                    catch_clause("f", Type::Unknown, second),
+                ],
+                None,
+            )
+        })),
+        "a local is used outside its scope"
     );
     // Each part is a block.
     let not_a_block = |t: &mut TypedAst| stmt(t, TypedStmtKind::Break);
@@ -18928,4 +18944,27 @@ fn a_chains_missing_value_is_valid_and_each_defect_found() {
         let expected = if name == "valid" { "valid" } else { not_tested };
         assert_eq!(defect_after(source, mutate), expected, "{name}");
     }
+}
+
+#[test]
+fn a_for_of_of_a_union_of_iterators_takes_their_next() {
+    // `for_of_kind`: a union whose members are all the prelude's
+    // `Iterator<T>` is iterated by `next()`; a mixed one by the iterator.
+    let iterator = |element: Type| Type::InterfaceRef {
+        name: "Iterator".to_string(),
+        mangled: submilli_front_end::mangle::package_symbol("submilli:prelude", "Iterator"),
+        package: submilli_front_end::Package("submilli:prelude".to_string()),
+        args: vec![element],
+    };
+    assert_eq!(
+        super::loops::for_of_kind(&Type::Union(vec![
+            iterator(Type::Number),
+            iterator(Type::String)
+        ])),
+        ForOfKind::Iterator
+    );
+    assert_eq!(
+        super::loops::for_of_kind(&Type::Union(vec![iterator(Type::Number), Type::String])),
+        ForOfKind::Iterable
+    );
 }

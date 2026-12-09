@@ -1,1 +1,6 @@
-types: 5 of 32 tsc entries compared, 0 differ
+types: 2 of 32 tsc entries compared, 0 differ
+
+errors:
+line 2: ours: expected `Error`, got `number[]` (tsc accepts)
+line 9: ours: expected `Error`, got `{ a: number; b: number; }` (tsc accepts)
+line 16: ours: expected `Error`, got `{ x: number[]; z: number; }[]` (tsc accepts)

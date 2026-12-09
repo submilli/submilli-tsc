@@ -1132,6 +1132,7 @@ pub struct TokenData;
 pub struct TryStatementData {
     pub catch_clause: Option<NodeId>,
     pub finally_block: Option<NodeId>,
+    pub later_catch_clauses: Option<NodeList>,
     pub try_block: NodeId,
 }
 
@@ -2567,6 +2568,7 @@ impl<'a> NodeData<'a> {
             Self::TryStatement(node) => {
                 visitor(Child::Node(node.try_block))?;
                 visit_optional_child(visitor, node.catch_clause)?;
+                visit_optional_node_list(visitor, node.later_catch_clauses)?;
                 visit_optional_child(visitor, node.finally_block)
             }
             Self::TupleTypeNode(node) => visitor(Child::List(node.elements)),
@@ -2800,6 +2802,7 @@ impl<'a> NodeData<'a> {
             Self::TaggedTemplateExpression(node) => visit(node.type_arguments),
             Self::TemplateExpression(node) => visit(Some(node.template_spans)),
             Self::TemplateLiteralTypeNode(node) => visit(Some(node.template_spans)),
+            Self::TryStatement(node) => visit(node.later_catch_clauses),
             Self::TupleTypeNode(node) => visit(Some(node.elements)),
             Self::TypeAliasDeclaration(node) => {
                 visit(node.type_parameters);

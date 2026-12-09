@@ -2,3 +2,4 @@ types: 0 of 13 tsc entries compared, 0 differ
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 18: ours: expected `Error`, got `"nooo"` (tsc accepts)

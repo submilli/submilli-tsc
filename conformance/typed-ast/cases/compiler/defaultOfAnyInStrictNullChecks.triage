@@ -1,0 +1,2 @@
+line 7 type: row catch-binding-error the catch variable is an `Error`, so `e.message` and what it initializes are `string`
+line 7 missed: row catch-binding-error `e.message` of an `Error` (tsc's TS18046 is of `unknown`)

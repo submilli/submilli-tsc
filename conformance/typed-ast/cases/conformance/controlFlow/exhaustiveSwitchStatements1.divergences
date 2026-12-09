@@ -37,4 +37,5 @@ line 236: k
   ours: "a" | "b"
 
 errors:
+line 10: ours: expected `Error`, got `0` (tsc accepts)
 line 201: ours: `declare` is not allowed in a script (tsc accepts)

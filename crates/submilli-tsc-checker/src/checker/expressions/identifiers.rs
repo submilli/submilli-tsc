@@ -199,7 +199,14 @@ impl<'a> Checker<'a> {
             || parent_kind == SyntaxKind::NonNullExpression
             || is_variable_declaration(self.ast, declaration)
                 && declaration.exclamation_token(self.ast).is_some()
-            || declaration.flags(self.ast).intersects(NodeFlags::AMBIENT);
+            || declaration.flags(self.ast).intersects(NodeFlags::AMBIENT)
+            // SUBMILLI INTERVENTION (O-19): a catch clause's variable,
+            // which `submilli` mode types by a class, holds the caught
+            // error from the clause's start, as the pin assumes of the
+            // `any` or `unknown` it gives it (`hook_catch_variable_initialized`,
+            // rows `catch-binding-error`, `typed-multi-catch`); Go:
+            // checker/checker.go:checkIdentifier
+            || self.hook_catch_variable_initialized(declaration);
         let initial_type;
         if is_automatic_type_in_non_null {
             initial_type = self.undefined_type;

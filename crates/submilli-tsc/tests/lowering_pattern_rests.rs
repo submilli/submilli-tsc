@@ -382,6 +382,29 @@ fn a_default_between_an_iterators_steps_takes_each_step_before_it() {
 }
 
 #[test]
+fn an_interfaces_value_takes_only_its_patterns_steps() {
+    // The iterator of an `Iterable`'s value (and of a union holding one,
+    // a type parameter's of its bound) may be the program's own `next()`,
+    // which a collection would run to its end (an endless one forever):
+    // the pattern takes its steps alone, with nothing between them too
+    // (PRF-012). A class of the global scope's iterator is the host's:
+    // collected first, as before.
+    let source = "function f(it: Iterable<number>): number {\n  const [a, b] = it;\n  return a + b;\n}\nfunction g(it: Iterable<number> | number[]): number {\n  const [a] = it;\n  return a;\n}\nfunction h(s: Set<number>): number {\n  const [a] = s;\n  return a;\n}\nfunction k(it: Iterable<number>): number {\n  let a = 0;\n  [a] = it;\n  return a;\n}\nfunction q<T extends Iterable<number> | number[]>(it: T): number {\n  const [a] = it;\n  return a;\n}\nfunction main(): number { return 0; }\n";
+    let typed_ast = lowered(source);
+    for (name, steps) in [("f", 2), ("g", 1), ("k", 1), ("q", 1)] {
+        let body = body_of(&typed_ast, name);
+        assert!(body.contains(".iterator()"), "{name}: {body}");
+        assert_eq!(
+            body.matches("#Iterator#next()").count(),
+            steps,
+            "{name}: {body}"
+        );
+    }
+    let body = body_of(&typed_ast, "h");
+    assert!(!body.contains(".iterator()"), "{body}");
+}
+
+#[test]
 fn an_iterations_steps_in_each_place_a_pattern_declares() {
     // At the top level (its steps top-level statements in their place),
     // in a parameter's prologue (its steps no initialization), a
@@ -709,4 +732,25 @@ fn wide_patterns_of_steps_and_rests_lower_in_bounded_work() {
     let started = std::time::Instant::now();
     lowered(&source);
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+}
+
+#[test]
+fn an_unconstrained_type_parameters_pattern_is_refused() {
+    // Under a directive that hides TypeScript's TS2488, a pattern of a
+    // type parameter of no constraint (whose base constraint is none) is
+    // a planned refusal, and a string-bound one's is collected by code
+    // points as before.
+    let source = "function f<T>(t: T): number {\n  // @ts-ignore\n  const [a] = t;\n  return 0;\n}\nfunction g<T extends string>(t: T): string {\n  const [a] = t;\n  return a ?? \"\";\n}\nfunction main(): number { return 0; }\n";
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let messages: Vec<&str> = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        ["this compiler cannot lower an `ArrayBindingPattern` to the runtime's typed AST yet"]
+    );
+    let body = body_of(&typed_ast, "g");
+    assert!(body.contains("Array.from("), "{body}");
+    assert!(!body.contains(".iterator()"), "{body}");
 }

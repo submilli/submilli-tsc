@@ -1551,11 +1551,8 @@ impl<'t> Validator<'t> {
                 finally,
             } => {
                 self.try_block(*body, id)?;
-                // TypeScript's `try` has one catch clause at most; several
-                // typed ones are row `typed-multi-catch`'s (PRF-009).
-                if catches.len() > 1 {
-                    return Err(invalid("a `try` of more than one catch clause"));
-                }
+                // Several clauses are `submilli` mode's (row
+                // `typed-multi-catch`), each a scope of its own.
                 for clause in catches {
                     self.shaped(&clause.ty, "a catch variable's type has no shape")?;
                     self.type_parameters_in_scope(&clause.ty)?;

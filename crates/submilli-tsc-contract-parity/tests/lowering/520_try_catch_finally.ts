@@ -3,7 +3,9 @@
 // clause with a variable and with none, a `try` of a `finally` alone, a
 // nested `try`, a rethrow, a `throw` in a catch clause, the errors the
 // built-ins throw, a catch variable written, shadowing an outer name and
-// captured by closures, and a `try` at the top level.
+// captured by closures (annotated `unknown`, the variable written with a
+// string: an unannotated one is an `Error`, row `catch-binding-error`,
+// PRF-012), and a `try` at the top level.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -117,7 +119,7 @@ function written(): string {
   let r = "";
   try {
     throw new Error("in");
-  } catch (e) {
+  } catch (e: unknown) {
     e = "s";
     r += typeof e;
   }
@@ -138,7 +140,7 @@ function captured(): string {
   for (let i = 0; i < 2; i++) {
     try {
       throw new Error("e" + i);
-    } catch (e) {
+    } catch (e: unknown) {
       fs.push(() => String(e));
       if (i === 1) {
         e = "changed";

@@ -58,6 +58,17 @@ pub mod utilities;
 )]
 mod limits_tests;
 
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+mod grammar_tests;
+
 pub use classes::*;
 pub use declarations::*;
 pub use expressions::*;

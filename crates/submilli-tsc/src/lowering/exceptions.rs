@@ -4,21 +4,30 @@
 //! - **`throw v`** is `Throw { value }` of the value lowered as any
 //!   expression is, of whatever type TypeScript takes there (any type:
 //!   `checkThrowStatement` checks the expression and nothing of its
-//!   type). Row `throw-error-only` (O-19, PRF-003) will reject a value
-//!   that is no `Error` in `submilli` mode; until then such a tree means
-//!   what JavaScript's does (D-190).
-//! - **`try`** is `Try { body, catches, finally }`: its block, at most one
-//!   catch clause (TypeScript has one; the contract's several typed
-//!   clauses are row `typed-multi-catch`'s, PRF-009) and its `finally`.
-//!   The catch clause binds its variable, of the type the checker gives
-//!   it (`unknown`, or `any`, as `useUnknownInCatchVariables` decides; an
-//!   annotation of either), in a scope around its block. A clause with no
-//!   variable (`catch { … }`) binds a temporary `#catch_<n>`, of
-//!   `unknown`, which no source names (upstream's parser binds `#catch`
-//!   so). A destructuring pattern as the variable binds a temporary
-//!   (`#catch_<n>`) of the checker's type of the variable, which the
-//!   statements of the pattern take apart before the block (`patterns`,
-//!   INT-057).
+//!   type). Row `throw-error-only` (O-19, STC0043, PRF-012) rejects a
+//!   value that is no `Error` in `submilli` mode, so such a tree is of a
+//!   program with errors, and means what JavaScript's does (D-190).
+//! - **`try`** is `Try { body, catches, finally }`: its block, its catch
+//!   clauses in their order and its `finally`. TypeScript has one catch
+//!   clause at most; `submilli` mode's grammar takes several (row
+//!   `typed-multi-catch`, the operator's O-96, PRF-012), each annotated
+//!   with an `Error` class but the last, which may catch every error. The
+//!   back end tries them in their order on the caught error: a clause of a
+//!   class other than the global `Error` binds the errors of that class
+//!   (and of its subclasses) only, by the class's nominal identity, and a
+//!   clause of `Error`, `unknown` or `any`, or of no variable, binds every
+//!   error; an error no clause binds is thrown again, after the `finally`
+//!   (upstream's `emit_catch_dispatch`), as the checker's flow of a `try`
+//!   has it (the binder's `bindTryStatement`). A clause binds its
+//!   variable, of the type the checker gives it (the annotation's class,
+//!   `unknown` or `any`; with no annotation, `Error` in `submilli` mode,
+//!   row `catch-binding-error`, O-19), in a scope around its block. A
+//!   clause with no variable (`catch { … }`) binds a temporary
+//!   `#catch_<n>`, of `unknown`, which no source names (upstream's parser
+//!   binds `#catch` so). A destructuring pattern as the variable binds a
+//!   temporary (`#catch_<n>`) of the checker's type of the variable, which
+//!   the statements of the pattern take apart before the block
+//!   (`patterns`, INT-057).
 //!
 //! The jumps out of them (`return`, `break`, `continue`, a `throw`, through
 //! a `finally` or not) are the statements' own: the back end runs the
@@ -38,6 +47,16 @@ use crate::prelude::{Node, SyntaxKind};
 /// `#catch_<n>`.
 pub(super) const CATCH_TEMPORARY: &str = "catch";
 
+/// The catch clauses of the `try` statement `statement`, in their order:
+/// none, its one, or the several of `submilli` mode's grammar (row
+/// `typed-multi-catch`).
+pub(super) fn catch_clauses(ast: &crate::ast::Ast, statement: Node) -> Vec<Node> {
+    present(statement.catch_clause(ast))
+        .into_iter()
+        .chain(statement.later_catch_clauses(ast).nodes(ast))
+        .collect()
+}
+
 impl Lowerer<'_, '_> {
     /// `throw v` (the module's comment).
     pub(super) fn lower_throw(&mut self, statement: Node) -> Step<StmtId> {
@@ -53,17 +72,21 @@ impl Lowerer<'_, '_> {
         self.push_stmt(TypedStmtKind::Throw { value }, span)
     }
 
-    /// `try` (the module's comment): its block, its catch clause and its
+    /// `try` (the module's comment): its block, its catch clauses and its
     /// `finally`, each lowered whatever another gives, so a refusal in one
     /// hides none in another. (A `try` with neither is the parser's error,
     /// TS1472, whose program publishes no tree.)
     pub(super) fn lower_try(&mut self, statement: Node) -> Step<StmtId> {
         let ast = self.ast;
         let body = sibling(self.lower_body(statement.try_block(ast)))?;
-        let catches = match present(statement.catch_clause(ast)) {
-            Some(clause) => sibling(self.lower_catch(clause))?.map(|clause| vec![clause]),
-            None => Some(Vec::new()),
-        };
+        let mut catches = Some(Vec::new());
+        for clause in catch_clauses(ast, statement) {
+            let lowered = sibling(self.lower_catch(clause))?;
+            catches = catches.zip(lowered).map(|(mut catches, lowered)| {
+                catches.push(lowered);
+                catches
+            });
+        }
         let finally = match present(statement.finally_block(ast)) {
             // (Holding the flags of the jumps that leave through it,
             // `labels`.)

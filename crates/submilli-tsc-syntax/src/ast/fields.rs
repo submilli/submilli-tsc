@@ -300,6 +300,21 @@ impl Node {
         })
     }
 
+    /// The catch clauses of a `try` after its first (`catch_clause`), which
+    /// only `submilli` mode's grammar parses (row `typed-multi-catch`); nil
+    /// in `pin` mode and for a `try` of one clause or none.
+    ///
+    /// SUBMILLI INTERVENTION (O-96): new, the field the typed multiple
+    /// catch clauses are kept in; Go: ast/ast_generated.go:TryStatement
+    #[must_use]
+    pub fn later_catch_clauses(self, ast: &Ast) -> NodeList {
+        list_of!(ast, self, |d| match d {
+            NodeData::TryStatement(d) => Some(d.later_catch_clauses.as_ref().map(AnyList::Nodes)),
+            _ => None,
+        })
+        .unwrap_or_else(|| missing_field(ast, self, "LaterCatchClauses"))
+    }
+
     // Go: ast/ast_generated.go:1473 FinallyBlock
     /// Go `node.AsX().FinallyBlock` for: TryStatement.
     #[must_use]

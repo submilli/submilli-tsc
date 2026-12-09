@@ -106,6 +106,24 @@ pub struct SourceFileParseOptions {
     pub file_name: String,
     pub path: Path,
     pub external_module_indicator_options: ExternalModuleIndicatorOptions,
+    /// SUBMILLI INTERVENTION (O-96): new, the grammar the file is parsed
+    /// in, the pin's unless the program is checked in `submilli` mode;
+    /// Go: ast/parseoptions.go:SourceFileParseOptions
+    pub grammar: Grammar,
+}
+
+/// The grammar a file is parsed in (`AGENTS.md`, "Two modes"): the pin's
+/// TypeScript, or Submilli's, which differs from it by the syntax rows of
+/// `docs/divergences.md` alone: a `try` takes several catch clauses (row
+/// `typed-multi-catch`, the operator's O-96). Submilli's extension of the
+/// syntax; the pin has no such option.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Grammar {
+    /// The pin's TypeScript.
+    #[default]
+    Pin,
+    /// `submilli` mode's.
+    Submilli,
 }
 
 /// Go `ast.ExternalModuleIndicatorOptions`.

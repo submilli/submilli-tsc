@@ -141,6 +141,10 @@ pub fn resolve_lazy_js_doc<'a>(
         file_name: info.file_name.clone(),
         path: TsPath(info.path.clone()),
         external_module_indicator_options: info.external_module_indicator_options,
+        // SUBMILLI INTERVENTION (O-96): a JSDoc comment holds no `try`, so
+        // the pin's grammar parses it as `submilli` mode's would; Go:
+        // ast/parseoptions.go:SourceFileParseOptions
+        grammar: crate::frontend::parser::Grammar::Pin,
     };
     let text = crate::ast::file_store_text(ast, file.file_index());
     let jsdocs: Rc<[Node]> = crate::frontend::parser::parse_js_doc_for_node(

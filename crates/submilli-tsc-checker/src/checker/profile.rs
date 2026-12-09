@@ -15,6 +15,25 @@
 //!   that resolves to nothing is a no-op: each of its names is the global
 //!   of its name, and its specifier is resolved by nobody.
 //!
+//! The rows of PRF-012, the operator's too:
+//!
+//! - `hook_catch_clause_class` (row `typed-multi-catch`, O-96): a catch
+//!   variable's annotation of a class derived from the global `Error`, of
+//!   no type parameter, is accepted (the pin's TS1196 otherwise), and
+//!   binds the errors of that class; the grammar's later catch clauses are
+//!   `submilli` mode's parse (`Grammar::Submilli`).
+//! - `hook_catch_binding_error` and `hook_catch_variable_initialized` (row
+//!   `catch-binding-error`, O-19): an unannotated catch variable is an
+//!   `Error` (the pin's `unknown` under `strict`), assigned by its clause.
+//! - `hook_named_iterator_protocol`, `hook_mixed_iteration_protocols` and
+//!   `hook_iteration_cache_flags` (row `named-iterator-protocol`, O-95): a
+//!   `for…of` and a spread iterate an `Iterator<T>` value by its `next()`
+//!   and a value whose `iterator()` gives one, where the pin finds no
+//!   `[Symbol.iterator]`; a `for…of` of a union of an `Iterator` and
+//!   another iterable is rejected (TS2488), as no one protocol iterates
+//!   it; a spread's iteration is cached apart from a destructuring's,
+//!   which the row leaves the pin's.
+//!
 //! What a hook decides it decides from the syntax and the profile's
 //! scope ([`SubmilliScope`]); the checker's algorithms around it are the
 //! pin's.
@@ -41,6 +60,7 @@
     clippy::cast_precision_loss
 )]
 
+use super::types::iteration::{IterationTypes, IterationTypesResolver};
 use crate::prelude::*;
 use submilli_tsc_core::literal_text::literal_text;
 use submilli_tsc_core::options::SubmilliScope;
@@ -130,6 +150,190 @@ impl Checker<'_> {
         let noop = is_prelude_import_noop(self.ast, declaration, scope);
         self.prelude_import_noops.insert(declaration, noop);
         noop
+    }
+
+    /// Row `typed-multi-catch` (O-96): whether a catch clause variable
+    /// annotated with the type `t` filters the caught errors by it, in
+    /// `submilli` mode: `t` is the instance type of the global `Error`
+    /// class or of a class derived from it, not generic (an instance of a
+    /// generic class is told from another only by its type arguments,
+    /// which no run-time test of the class sees). The pin accepts only
+    /// `any` and `unknown` there (TS1196), which stay a clause of every
+    /// error; any other annotation stays the pin's TS1196.
+    pub(crate) fn hook_catch_clause_class(&mut self, t: TypeId) -> bool {
+        if self.compiler_options.submilli_scope().is_none() {
+            return false;
+        }
+        let Some(error) = self.global_error_class() else {
+            return false;
+        };
+        let ty = self.ty(t);
+        if !ty.object_flags.intersects(ObjectFlags::CLASS)
+            || !ty
+                .data
+                .as_interface_type()
+                .is_some_and(|class| class.type_parameters().is_empty())
+        {
+            return false;
+        }
+        self.has_base_type(t, error)
+    }
+
+    /// Row `catch-binding-error` (O-19): the type of a catch clause
+    /// variable of no annotation, where `pin` is the pin's (`unknown`, or
+    /// `any`, as `useUnknownInCatchVariables` decides): in `submilli` mode
+    /// the instance type of the global `Error` class, as only an `Error`
+    /// is thrown there (row `throw-error-only`, O-19).
+    pub(crate) fn hook_catch_binding_error(&mut self, pin: TypeId) -> TypeId {
+        if self.compiler_options.submilli_scope().is_none() {
+            return pin;
+        }
+        self.global_error_class().unwrap_or(pin)
+    }
+
+    /// Rows `catch-binding-error` (O-19) and `typed-multi-catch` (O-96):
+    /// whether a read of the variable `declaration` declares (a catch
+    /// clause's variable, or a name of its pattern) starts from the
+    /// variable's type, in `submilli` mode. The pin assumes so of a type
+    /// that is `any` or `unknown` only (`checkIdentifier`'s
+    /// `assumeInitialized`), which are the types it gives a catch
+    /// variable; `submilli` mode gives it a class, and the binder makes no
+    /// assignment of the caught error to it, which the clause makes before
+    /// its block runs.
+    pub(crate) fn hook_catch_variable_initialized(&self, declaration: Node) -> bool {
+        self.compiler_options.submilli_scope().is_some()
+            && is_catch_clause_variable_declaration_or_binding_element(self.ast, declaration)
+    }
+
+    /// The instance type of the global `Error` class, which `submilli`
+    /// mode's prelude declares; `None` where the global scope has no such
+    /// class (a caller's prelude of none, a defence).
+    fn global_error_class(&mut self) -> Option<TypeId> {
+        let error = self.get_global_type("Error", 0, false);
+        self.ty(error)
+            .object_flags
+            .intersects(ObjectFlags::CLASS)
+            .then_some(error)
+    }
+
+    /// Row `named-iterator-protocol` (O-95): the iteration types of a
+    /// value of the type `t` by the prelude's named protocol, for a
+    /// `for…of` or a spread (`use_`) of a value of no `[Symbol.iterator]`
+    /// member, which the pin finds no iterator of, in `submilli` mode and
+    /// for a synchronous iteration (`resolver`'s); none (the pin's TS2488
+    /// then) where the protocol does not iterate it either, and for the
+    /// other uses: an array pattern of such a value is TypeScript's error,
+    /// and upstream's (I-032).
+    ///
+    /// The protocol is upstream's (`classify_for_of_source`): a value of
+    /// the prelude's `Iterator<T>` is iterated by its `next()`; a value
+    /// with a method `iterator()` of no parameter and no type parameter
+    /// that returns an `Iterator<T>`, by the iterator it returns (a user
+    /// class implementing `Iterable<T>`). A type parameter's value is
+    /// asked of its apparent type, as the pin asks of its members. The
+    /// iteration types of the `Iterator<T>` are the pin's of an iterator
+    /// (`getIterationTypesOfIteratorWorker`: its `next()`'s
+    /// `IteratorResult<T>`).
+    pub(crate) fn hook_named_iterator_protocol(
+        &mut self,
+        t: TypeId,
+        use_: IterationUse,
+        resolver: &IterationTypesResolver,
+        error_node: Node,
+    ) -> IterationTypes {
+        // The caller asks with the synchronous resolver alone, after the
+        // pin's synchronous resolution (an asynchronous iteration tries
+        // it after its own).
+        if self.compiler_options.submilli_scope().is_none()
+            || !use_.intersects(IterationUse::FOR_OF_FLAG | IterationUse::SPREAD_FLAG)
+        {
+            return IterationTypes::default();
+        }
+        let symbol_name = self.get_property_name_for_known_symbol_name("iterator");
+        let symbol_method = self.get_property_of_type(t, &self.ast.names.intern(&symbol_name));
+        if symbol_method.is_some()
+            && !self
+                .sym(symbol_method)
+                .flags
+                .intersects(SymbolFlags::OPTIONAL)
+        {
+            return IterationTypes::default();
+        }
+        let iterator = self.get_global_type("Iterator", 1, false);
+        let apparent = self.get_apparent_type(t);
+        let iterated = if self.is_reference_to_type(apparent, iterator) {
+            t
+        } else {
+            let method = self.get_property_of_type(t, &self.ast.names.intern("iterator"));
+            if method.is_nil() || self.sym(method).flags.intersects(SymbolFlags::OPTIONAL) {
+                return IterationTypes::default();
+            }
+            let method_type = self.get_type_of_symbol(method);
+            let signatures = self
+                .get_signatures_of_type(method_type, SignatureKind::CALL)
+                .to_vec();
+            let mut return_types = Vec::new();
+            for signature in signatures {
+                if self.get_min_argument_count(signature) == 0
+                    && self.sig(signature).type_parameters.is_empty()
+                {
+                    return_types.push(self.get_return_type_of_signature(signature));
+                }
+            }
+            if return_types.is_empty() {
+                return IterationTypes::default();
+            }
+            let returned = self.get_intersection_type(&return_types);
+            let apparent = self.get_apparent_type(returned);
+            if !self.is_reference_to_type(apparent, iterator) {
+                return IterationTypes::default();
+            }
+            returned
+        };
+        // The prelude's `Iterator<T>`, whose `next()` the worker reads,
+        // gives it nothing to report.
+        self.get_iteration_types_of_iterator_worker(iterated, resolver, error_node, None)
+    }
+
+    /// Row `named-iterator-protocol` (O-95): whether a `for…of` (`use_`)
+    /// of a union of the members `types` mixes the named protocol's
+    /// iterators with other iterables, in `submilli` mode: a member is a
+    /// value of the prelude's `Iterator<T>` (its apparent type), which the
+    /// loop iterates by its `next()`, and another is not, which it iterates
+    /// by its iterator. No one protocol iterates such a value: upstream's
+    /// `classify_for_of_source` rejects it, as TypeScript does (TS2488). A
+    /// spread of it collects each member's elements by its own protocol.
+    pub(crate) fn hook_mixed_iteration_protocols(
+        &mut self,
+        types: &[TypeId],
+        use_: IterationUse,
+    ) -> bool {
+        if self.compiler_options.submilli_scope().is_none()
+            || !use_.intersects(IterationUse::FOR_OF_FLAG)
+        {
+            return false;
+        }
+        let iterator = self.get_global_type("Iterator", 1, false);
+        let mut iterators = 0usize;
+        for &member in types {
+            let apparent = self.get_apparent_type(member);
+            if self.is_reference_to_type(apparent, iterator) {
+                iterators = iterators.saturating_add(1);
+            }
+        }
+        iterators != 0 && iterators != types.len()
+    }
+
+    /// Row `named-iterator-protocol` (O-95): the uses whose iteration
+    /// types `getIterationTypesOfIterable` caches apart. The pin's
+    /// (`IterationUseCacheFlags`) put a spread and an array pattern
+    /// together, which the named protocol tells apart in `submilli` mode
+    /// ([`Self::hook_named_iterator_protocol`]).
+    pub(crate) fn hook_iteration_cache_flags(&self) -> IterationUse {
+        if self.compiler_options.submilli_scope().is_none() {
+            return IterationUse::CACHE_FLAGS;
+        }
+        IterationUse::CACHE_FLAGS | IterationUse::SPREAD_FLAG
     }
 }
 

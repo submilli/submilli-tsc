@@ -1,1 +1,4 @@
 types: 6 of 13 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: expected `Error`, got `"1"` (tsc accepts)
