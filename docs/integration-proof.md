@@ -187,6 +187,11 @@ parity scripts 961 and 962).
 
 What upstream would need to adopt for this compiler to be its front end.
 
+Filed upstream (D-791, 2026-12-09): SUB-2691 (`wording`, `diagnostic-count`,
+`ts-rejects`, `upstream-rejects`, and `help` in the server's JSON), SUB-2692
+(I-671), SUB-2693 (the TypeScript conformance runner), SUB-2694 (I-070) and
+SUB-2695 (the `js-*` fixtures).
+
 ### Contract rows
 
 | Row | What | Upstream |
