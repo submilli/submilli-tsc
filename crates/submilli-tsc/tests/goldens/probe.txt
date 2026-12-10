@@ -1,0 +1,87 @@
+error[TS2551]: Property 'pussh' does not exist on type 'User[]'. Did you mean 'push'?
+  --> probe.ts:3:7
+   |
+ 2 | const users: User[] = [{ id: 1, name: "a" }];
+ 3 | users.pussh({ id: 2, name: "b" });
+   |       ^^^^^
+ 4 | const n = users.lenght;
+   |
+note: 'push' is declared here.
+  --> submilli:///declarations/submilli.globals.d.ts:23:1
+   |
+22 | pop(): T | undefined;
+23 | push(...items: T[]): number;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+24 | reduce<U>(callback: (arg0: U, arg1: T, arg2: number, arg3: T[]) => U, initial: U): U;
+
+error[TS2551]: Property 'lenght' does not exist on type 'User[]'. Did you mean 'length'?
+ --> probe.ts:4:17
+  |
+3 | users.pussh({ id: 2, name: "b" });
+4 | const n = users.lenght;
+  |                 ^^^^^^
+5 | const u: User = { id: 3, nme: "c" };
+  |
+note: 'length' is declared here.
+ --> submilli:///declarations/submilli.globals.d.ts:2:1
+  |
+1 | interface Array<T> {
+2 | length: number;
+  | ^^^^^^
+3 | at(index: number): T | undefined;
+
+error[TS2561]: Object literal may only specify known properties, but 'nme' does not exist in type 'User'. Did you mean to write 'name'?
+ --> probe.ts:5:26
+  |
+4 | const n = users.lenght;
+5 | const u: User = { id: 3, nme: "c" };
+  |                          ^^^
+6 | function greet(user: User, loud: boolean): string { return user.name; }
+
+error[TS2554]: Expected 2 arguments, but got 1.
+ --> probe.ts:7:1
+  |
+6 | function greet(user: User, loud: boolean): string { return user.name; }
+7 | greet(users[0]);
+  | ^^^^^
+8 | let total: number;
+  |
+note: An argument for 'loud' was not provided.
+ --> probe.ts:6:28
+  |
+5 | const u: User = { id: 3, nme: "c" };
+6 | function greet(user: User, loud: boolean): string { return user.name; }
+  |                            ^^^^^^^^^^^^^
+7 | greet(users[0]);
+
+error[TS2551]: Property 'toUppercase' does not exist on type '"abc"'. Did you mean 'toUpperCase'?
+   --> probe.ts:9:17
+    |
+  8 | let total: number;
+  9 | const s = "abc".toUppercase();
+    |                 ^^^^^^^^^^^
+ 10 | const m = new Map<string, number>();
+    |
+note: 'toUpperCase' is declared here.
+   --> submilli:///declarations/submilli.globals.d.ts:251:1
+    |
+250 | toString(): string;
+251 | toUpperCase(): string;
+    | ^^^^^^^^^^^^^^^^^^^^^^
+252 | toWellFormed(): string;
+
+error[TS2339]: Property 'add' does not exist on type 'Map<string, number>'.
+  --> probe.ts:11:3
+   |
+10 | const m = new Map<string, number>();
+11 | m.add("x", 1);
+   |   ^^^
+12 | const r: string = users.find(x => x.id === 1).name;
+
+error[TS2532]: Object is possibly 'undefined'.
+  --> probe.ts:12:19
+   |
+11 | m.add("x", 1);
+12 | const r: string = users.find(x => x.id === 1).name;
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+13 | const x = [1, , 3];

@@ -220,15 +220,16 @@ fn detect_here(source: &str, request: &ScriptRequest<'_>) -> Result<Detected, Co
                 let mut reported = files.project_all(diagnostics)?;
                 // (The check is over, as `front_end::check` settles it: D-392.)
                 pool.checker().settle_typed_facts();
-                reported.extend(crate::front_end::submilli_checks(
+                crate::front_end::submilli_checks(
                     program,
                     pool,
                     &files,
                     scope,
                     submilli_front_end::mangle::USER_PACKAGE,
                     resolution,
-                )?);
-                let type_errors = crate::front_end::has_errors(&reported);
+                    &mut reported,
+                )?;
+                let type_errors = crate::diagnostic::has_errors(&reported);
                 let ast = pool.program().ast();
                 let detections = Scan::new(ast, pool.checker(), &files, root, source).detect()?;
                 Ok::<_, CompilerFailure>(Detected {

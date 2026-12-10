@@ -37,6 +37,7 @@
 use std::cell::RefCell;
 
 use submilli_tsc_core::budget::Budget;
+use submilli_tsc_core::byte_text::text_byte_offset;
 use submilli_tsc_core::failure::{CompilerFailure, CompilerStage, InternalError, Span};
 
 use crate::ast::{Ast, try_loaded_file};
@@ -57,6 +58,13 @@ pub struct FailureLocation {
     /// The 0-based line and UTF-16 column of `start`.
     pub line: i32,
     pub column: i32,
+    /// `start` and `end` as byte offsets of `text`.
+    pub byte_start: u32,
+    pub byte_end: u32,
+    /// The file's text as its author wrote it
+    /// (`sources::text_at_byte_offsets`: one `?` a byte that is not UTF-8), for
+    /// an excerpt.
+    pub text: String,
 }
 
 /// A program that failed at its boundary: the one failure, and where its
@@ -269,26 +277,34 @@ fn checkpoint(ast: &Ast, stage: CompilerStage) -> Result<(), ProgramFailure> {
 fn locate(ast: &Ast, span: Span) -> Option<FailureLocation> {
     let file = try_loaded_file(ast, usize::try_from(span.file.0).ok()?)?;
     let file = FileLike::Source(file.root);
-    let text_len = file.text(ast).len();
+    let text = file.text(ast);
     let end = usize::try_from(span.end).ok()?;
-    if span.start > span.end || end > text_len {
+    if span.start > span.end || end > text.len() {
         return None;
     }
+    // A span of a node starts at its leading trivia (`node.Pos()`), where
+    // the pin's diagnostics start at its token (I-021).
+    let start = crate::scanner_util::skip_trivia(&text, i32::try_from(span.start).ok()?)
+        .min(i32::try_from(span.end).ok()?);
+    let byte = |pos: i32| u32::try_from(text_byte_offset(&text, pos)).ok();
     // The program's budget holds the failure, so its position conversion
     // walks nothing (`Counter::LineWalk`); this one walk, within one line of
     // the file, has a budget of its own.
     let (line, column) = crate::scanner_util::ecma_line_and_utf16_character_of_text_position(
         &Budget::new(),
         &file.ecma_line_map(ast),
-        &file.text(ast),
-        i32::try_from(span.start).ok()?,
+        &text,
+        start,
     );
     Some(FailureLocation {
         file_name: file.file_name(ast).to_string(),
-        start: span.start,
+        start: u32::try_from(start).ok()?,
         end: span.end,
         line,
         column,
+        byte_start: byte(start)?,
+        byte_end: byte(i32::try_from(span.end).ok()?)?,
+        text: crate::sources::text_at_byte_offsets(&text),
     })
 }
 

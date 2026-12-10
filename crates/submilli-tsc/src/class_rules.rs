@@ -79,9 +79,9 @@
 
 use std::rc::Rc;
 
+use crate::diagnostic::{Diagnostic, Stc};
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
-use submilli_front_end::{Diagnostic, Severity};
 
 use crate::ast::Ast;
 use crate::prelude::{
@@ -160,13 +160,11 @@ pub(crate) fn check(
     let mut diagnostics = Vec::new();
     for (_, file, start, end, finding) in found {
         let (message, help) = finding.message();
-        diagnostics.push(Diagnostic {
-            severity: Severity::Error,
-            span: files.span(file, start, end)?,
-            message,
-            help: vec![help],
-            notes: Vec::new(),
-        });
+        diagnostics.push(
+            Diagnostic::stc(Stc::ClassForm, files.span(file, start, end)?, message)
+                .with_note(help)
+                .with_rule(finding.row()),
+        );
     }
     Ok(diagnostics)
 }
@@ -291,9 +289,9 @@ enum Finding {
         named: bool,
         reads: ThisRead,
     },
-    /// O-158, O-162: a spread of `this`, or of a mapped type over it
-    /// that keeps a method or an accessor.
-    ThisSpread,
+    /// O-158, O-162: a spread of `this`, or (`mapped`) of a mapped type
+    /// over it that keeps a method or an accessor.
+    ThisSpread { mapped: bool },
     /// O-160: `new this(…)` in the static member `member` of the class
     /// `base` constructs the class `class` where it runs on it, whose
     /// constructor (the class `owner`'s: its own, or one it inherits) does
@@ -328,8 +326,9 @@ enum Finding {
 /// What a setter alone hides ([`Finding::HalfAccessor`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hidden {
-    /// A getter (O-156's pair, O-159's getter alone), which `super` reads.
-    Getter,
+    /// A getter (O-156's pair, `with_setter`; O-159's getter alone),
+    /// which `super` reads.
+    Getter { with_setter: bool },
     /// An abstract getter (O-159's abstract pair), which `super` cannot
     /// read (the pin's TS2513).
     AbstractGetter,
@@ -352,6 +351,29 @@ enum NotConstructed {
 }
 
 impl Finding {
+    /// The finding's row of `docs/divergences.md`.
+    fn row(&self) -> &'static str {
+        match self {
+            Finding::SuperCallValue => "super-call-value",
+            Finding::NewTargetOfFunction => "new-target-function",
+            Finding::ObjectLiteralSuper => "super-object-literal",
+            Finding::SignedName(_) => "computed-name-key",
+            Finding::HalfAccessor { hidden, .. } => match hidden {
+                Hidden::Getter { with_setter: true } => "accessor-half-redefinition",
+                Hidden::Getter { with_setter: false } | Hidden::AbstractGetter => {
+                    "setter-over-getter"
+                }
+                Hidden::Field => "super-write-below-setter",
+            },
+            Finding::StaticMethodValue { .. } => "static-method-value-this",
+            Finding::ThisSpread { mapped: false } => "this-spread",
+            Finding::ThisSpread { mapped: true } => "this-mapped-spread",
+            Finding::ThisConstruct { .. } => "static-this-construct",
+            Finding::SuperWriteNarrowed { .. } => "super-write-narrowing",
+            Finding::AbstractThisConstruct { .. } => "abstract-this-construct",
+        }
+    }
+
     /// The message and the repair of the finding.
     fn message(&self) -> (String, String) {
         match self {
@@ -392,12 +414,12 @@ impl Finding {
             } => {
                 let modifier = if *is_static { "static " } else { "" };
                 let kind = match hidden {
-                    Hidden::Getter | Hidden::AbstractGetter => "getter",
+                    Hidden::Getter { .. } | Hidden::AbstractGetter => "getter",
                     Hidden::Field => "field",
                 };
                 // (An abstract getter has no body `super` may read.)
                 let body = match hidden {
-                    Hidden::Getter | Hidden::Field => format!("return super{access};"),
+                    Hidden::Getter { .. } | Hidden::Field => format!("return super{access};"),
                     Hidden::AbstractGetter => "…".to_string(),
                 };
                 (
@@ -405,7 +427,7 @@ impl Finding {
                         "the setter `{name}` hides the {kind} `{name}` of `{base}`: a read of `{name}` gives `undefined`"
                     ),
                     match hidden {
-                        Hidden::Getter | Hidden::AbstractGetter => format!(
+                        Hidden::Getter { .. } | Hidden::AbstractGetter => format!(
                             "declare the getter too: `{modifier}override get {name}(): {getter} {{ {body} }}`"
                         ),
                         Hidden::Field => format!(
@@ -438,7 +460,7 @@ impl Finding {
                 };
                 (message, help)
             }
-            Finding::ThisSpread => (
+            Finding::ThisSpread { .. } => (
                 "a spread of `this` copies its own fields only, not its class's methods".to_string(),
                 "copy the fields by name, or spread a value typed by an interface of the fields"
                     .to_string(),
@@ -679,8 +701,10 @@ impl Rules<'_, '_, '_> {
                     report(node, finding);
                 }
             }
-            SyntaxKind::SpreadAssignment if self.holds_this(node.expression(ast)) => {
-                report(node, Finding::ThisSpread);
+            SyntaxKind::SpreadAssignment => {
+                if let Some(mapped) = self.holds_this(node.expression(ast)) {
+                    report(node, Finding::ThisSpread { mapped });
+                }
             }
             _ => {}
         }
@@ -1440,18 +1464,20 @@ impl Rules<'_, '_, '_> {
     }
 
     /// O-158 and O-162: whether the spread expression `expression` is of a
-    /// class's `this` type, or of a mapped type over the `this` of a class
-    /// around it that keeps a member that is not spreadable
-    /// ([`Self::keeps_unspreadable`]): itself, a union's member or an
-    /// intersection's part (at any depth, each type once).
-    fn holds_this(&mut self, expression: Node) -> bool {
+    /// class's `this` type (`Some(false)`, row `this-spread`), or of a
+    /// mapped type over the `this` of a class around it that keeps a member
+    /// that is not spreadable ([`Self::keeps_unspreadable`]; `Some(true)`,
+    /// row `this-mapped-spread`): itself, a union's member or an
+    /// intersection's part (at any depth, each type once; the first found
+    /// names the row).
+    fn holds_this(&mut self, expression: Node) -> Option<bool> {
         let Some(ty) = self
             .checker
             .typed_facts()
             .expression(expression)
             .map(|facts| facts.ty)
         else {
-            return false;
+            return None;
         };
         self.checker.begin_query();
         let mut this_types: Option<Vec<TypeId>> = None;
@@ -1462,7 +1488,7 @@ impl Rules<'_, '_, '_> {
                 continue;
             }
             if self.checker.is_this_type_parameter(ty) {
-                return true;
+                return Some(false);
             }
             let data = self.checker.ty(ty);
             if data.flags.intersects(TypeFlags::UNION_OR_INTERSECTION) {
@@ -1472,11 +1498,11 @@ impl Rules<'_, '_, '_> {
                 let this_types =
                     this_types.get_or_insert_with(|| self.enclosing_this_types(expression));
                 if self.keeps_unspreadable(ty, this_types) {
-                    return true;
+                    return Some(true);
                 }
             }
         }
-        false
+        None
     }
 
     /// The `this` types of the classes around `node`, the nearest first
@@ -1913,7 +1939,10 @@ fn hidden_by_setter(
             let hidden = if is_abstract {
                 Hidden::AbstractGetter
             } else {
-                Hidden::Getter
+                Hidden::Getter {
+                    with_setter: class_declares(checker, ast, inherited, SyntaxKind::SetAccessor)
+                        || class_declares_auto_accessor(checker, ast, inherited),
+                }
             };
             return Some((base, inherited, hidden));
         }

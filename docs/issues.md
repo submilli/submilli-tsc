@@ -209,19 +209,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: CLN-004, which deletes the tree queries with no production caller; a caller
   that appears first makes the subtree facts walk a loop.
 
-## I-021 — A limit located at a node points at its leading trivia
-
-- Repro: `declare const a: any;\nlet x = a.a.a...;` with more than 4,096 links,
-  checked with `submilli-tsc check` (found by the SAF-005 review, 2026-11-06): the
-  `STC0002` of `Bound::BindDepth` is at line 2, column 8, the space after `=`, not
-  at the chain. `Bound::SyntaxVisitDepth` (SAF-004) is located the same way.
-- Observed: `ast::node_span` gives the node's `loc`, whose start includes the
-  leading trivia (Go's `node.Pos()`), where a diagnostic span starts at the token
-  (`get_error_range_for_node`, the pin's `scanner.GetErrorRangeForNode`).
-- Pin behavior: no such limit; the pin's diagnostics on a node skip its trivia.
-- Owner: DIA-001 (structured diagnostics: the primary span of a limit), locating a
-  limit at the node's first token.
-
 ## I-022 — Many diagnostics on one long line are quadratic to render
 
 - Repro: one line `var x;` followed by `let x;` repeated 100,000 times (600 KB), or
@@ -320,20 +307,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: HRD-002 (budgets and adversarial closure): an iterative
   dismantling of caller-supplied contract values, or a bound on their
   depth at the API.
-
-## I-027 — The binder's step limit has no location
-
-- Repro: `let a = x` followed by `.y` 100,000 times, through the API or
-  `submilli-tsc check` (found by the INT-001 review, round 4,
-  2026-11-08; the base has it).
-- Observed: `Limit { stage: Infer, span: None, message: "declaring names
-  takes more than the compiler limit of 1073741824 steps" }`, which renders
-  at `<compiler>` with no excerpt: the boundary's binder budget reports no
-  location.
-- Pin behavior: none (the limit is the port's, SAF-002); `docs/diagnostics.md`
-  STC0002 asks for the span where the budget ran out.
-- Owner: DIA-001 (structured diagnostics: the primary span of a limit),
-  with I-021.
 
 ## I-028 — The pin's messages suggest a `lib` option Submilli has not
 
@@ -501,19 +474,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: the next `perf` issue that touches the checker's type resolution;
   a budget bounds it meanwhile (the 16 MiB render budget, about 300,000
   aliases).
-
-## I-038 — STC0027 comes with the pin's error at the same reference
-
-- Repro: through the API, `const s = Symbol("x");` or `Symbol.for("x")`
-  (found by the INT-002 review, round 7, 2026-11-08).
-- Observed: STC0027 "`Symbol` is not available in Submilli" and the pin's
-  TS2349 "This expression is not callable." (or TS2339 for `for`): two
-  diagnostics of one cause.
-- Pin behavior: TS2349 or TS2339 only; STC0027 is the profile's, which
-  only adds (D-115).
-- Owner: DIA-001 (structured diagnostics): relate the pin's diagnostic to
-  the STC0027 at its reference as a consequence, one root
-  shown first.
 
 ## I-032 — Spread and array destructuring of built-in iterables are accepted
 
@@ -831,19 +791,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: INT-098 (D-552; INT-077 by D-446, INT-025 before) (the close of the full lowering, D-227; was INT-006): once the lowering expresses what the check
   accepts, the command line runs it and prints its errors, so that `check`
   rejects what the runtime cannot compile.
-
-## I-054 — `--json` spans count each U+FDD0 twice
-
-- Repro: `a.ts` = `const s = "\u{FDD0}\u{FDD0}"; const n: number = "x";` as
-  UTF-8 text, then `submilli-tsc check --json a.ts` (found by the INT-011
-  review, round 1, 2026-11-09; the base gives the same TS2322 offsets).
-- Observed: `span.start` and `span.end` are the program's offsets in the
-  port form (`byte_text::UNIT_MARKER`), where each U+FDD0 counts 6 bytes,
-  not 3; STC0027 inherits it since INT-011. The API's spans are the
-  caller's byte offsets (`sources::Source::byte_offset`).
-- Pin behavior: Go's offsets are the file's bytes, with no port form.
-- Owner: DIA-001 (structured diagnostics: "primary span (byte range, ...)"),
-  whose renderers give byte offsets of the caller's text.
 
 ## I-070 — The prelude lacks TypeScript's typing of array, set and object members
 
@@ -13101,17 +13048,6 @@ said:
 - Owner: INT-098 (the audit that closes the lowering): an object type's
   carriers per instantiation, as an interface's.
 
-## I-712 — A refusal names a name holding a lone surrogate in the contract's internal encoding
-
-- Program (found by INT-142's behavior review, round 1): `class C {
-  "\ud800"(): number; "\ud800"(x?: number): number { return 1; } }`.
-- Ours: the refusal reads "…the overloads of `\u{10fffe}\u{100000}` of the
-  class `C`…" (since INT-142, D-786, names are kept in the literal
-  encoding); the base printed "`���`". Neither is readable; TypeScript
-  writes such a name `"\uD800"`.
-- Owner: DIA-001 (structured diagnostics): a name in a message rendered
-  readably, a lone surrogate as its escape.
-
 ## I-713 — The lowering of a long chain of derived classes grows faster than the chain
 
 - Program (found by PRF-012, 2026-12-09, a time probe of STC0042):
@@ -13642,3 +13578,21 @@ said:
   the present branch first.
 - Owner: PRF-005 (the row's rule, whose criterion the detector follows:
   a call on the flow path between the test and the read).
+
+## I-737 — A lowering refusal that quotes source text holding the literal encoding's marker reads it as an encoded name
+
+- Program (found by DIA-001's behavior review, round 2): `const o: {
+  [k: string]: number } = {};\ndelete o["<U+10FFFE><U+100000>"];\nfunction
+  main(): number { return 0; }`, the two characters written raw.
+- TypeScript: accepted; nothing to report there (the refusal is the
+  lowering's).
+- Ours: the refusal reads "…the `delete` of `o["\uD800"]`…": D-826's
+  `lowering::readable` decodes the whole message, note and related texts,
+  so the source text the message quotes (`o["…"]`, not in the literal
+  encoding, whose real markers are doubled) is read as an encoded lone
+  surrogate. The base printed the characters as written. Only a source
+  that writes the private-use noncharacter U+10FFFE before a
+  supplementary-plane character meets it.
+- Owner: DIA-004 (every STC diagnostic's text and repair): decode each
+  name where a refusal writes it (D-786's literal-form names), not the
+  whole message, so quoted source text stays as written.

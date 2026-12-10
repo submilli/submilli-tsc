@@ -55,9 +55,9 @@
     clippy::cast_precision_loss
 )]
 
+use crate::diagnostic::{Diagnostic, Stc};
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
-use submilli_front_end::{Diagnostic, Severity};
 
 use crate::ast::Ast;
 use crate::prelude::{Checker, ElementFlags, IterationUse, Node, SyntaxKind, TypeFlags, TypeId};
@@ -114,13 +114,14 @@ pub(crate) fn check(
         }
         found.sort_unstable();
         for (start, end) in found {
-            diagnostics.push(Diagnostic {
-                severity: Severity::Error,
-                span: files.span(root, start, end)?,
-                message: MESSAGE.to_string(),
-                help: vec![REPAIR.to_string()],
-                notes: Vec::new(),
-            });
+            diagnostics.push(
+                Diagnostic::stc(
+                    Stc::ArrayLengthConstructor,
+                    files.span(root, start, end)?,
+                    MESSAGE,
+                )
+                .with_note(REPAIR),
+            );
         }
     }
     Ok(diagnostics)

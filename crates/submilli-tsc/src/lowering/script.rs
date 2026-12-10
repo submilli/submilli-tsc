@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use crate::diagnostic::{Diagnostic, Help};
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_front_end::mangle;
@@ -17,8 +18,8 @@ use submilli_front_end::typed_ast::{
     TypedStmtKind,
 };
 use submilli_front_end::{
-    Diagnostic, ExprId, GenericParameters, Ident, MangledName, PredicateSubject, Shape, Span,
-    StmtId, Type, TypePredicate, TypedAst,
+    ExprId, GenericParameters, Ident, MangledName, PredicateSubject, Shape, Span, StmtId, Type,
+    TypePredicate, TypedAst,
 };
 
 use super::covering::Covering;
@@ -3650,11 +3651,10 @@ impl Lowerer<'_, '_> {
         match super::not_lowered(self.files, node, construct, self.checked()) {
             Ok(mut diagnostic) => {
                 if let Some(help) = help {
-                    diagnostic.help = vec![help];
+                    diagnostic.help = vec![Help::Note { text: help }];
                 }
-                diagnostic
-                    .notes
-                    .push((note_at.unwrap_or(diagnostic.span), note));
+                let at = note_at.unwrap_or(diagnostic.span);
+                diagnostic = diagnostic.with_related(at, note);
                 self.refusals.push(diagnostic);
                 Stop::Refused
             }
@@ -3695,8 +3695,8 @@ impl Lowerer<'_, '_> {
         }
         match super::not_lowered(self.files, node, construct, self.checked()) {
             Ok(mut diagnostic) => {
-                diagnostic.help = vec![help];
-                diagnostic.notes.push((note_at, note));
+                diagnostic.help = vec![Help::Note { text: help }];
+                diagnostic = diagnostic.with_related(note_at, note);
                 self.refusals.push(diagnostic);
                 Stop::Refused
             }
@@ -4432,9 +4432,11 @@ impl Lowerer<'_, '_> {
                 diagnostic.message = format!(
                     "{construct} cannot be compiled: the declaration of `{package}` was not supplied"
                 );
-                diagnostic.help = vec![format!(
-                    "the host must supply the declaration of `{package}` with the packages that use its types; no change of the script supplies it"
-                )];
+                diagnostic.help = vec![Help::Note {
+                    text: format!(
+                        "the host must supply the declaration of `{package}` with the packages that use its types; no change of the script supplies it"
+                    ),
+                }];
                 self.refusals.push(diagnostic);
                 Stop::Refused
             }
@@ -4464,9 +4466,11 @@ impl Lowerer<'_, '_> {
                     diagnostic.message = format!(
                         "{construct} cannot be compiled: it is an alias that refers to itself, which TypeScript reads as `any`"
                     );
-                    diagnostic.help = vec![format!(
-                        "the declaration of `{package}` must give `{own}` a type that does not refer to itself at once; no change of the script gives it one"
-                    )];
+                    diagnostic.help = vec![Help::Note {
+                        text: format!(
+                            "the declaration of `{package}` must give `{own}` a type that does not refer to itself at once; no change of the script gives it one"
+                        ),
+                    }];
                     self.refusals.push(diagnostic);
                     Stop::Refused
                 }
@@ -4495,13 +4499,32 @@ impl Lowerer<'_, '_> {
     }
 
     /// The checker's text of the type `t`, which it shortens, for a
-    /// refusal; printed once per type (a declaration's type costs its size
+    /// refusal or a run-time check's message; printed once per type (a declaration's type costs its size
     /// to print, and a script names it at each refused use).
     pub(super) fn type_text(&mut self, t: TypeId) -> String {
         if let Some(text) = self.type_texts.get(&t) {
             return text.to_string();
         }
-        let text = self.checker.type_to_string(t);
+        // The pin's default truncation, though `submilli` mode prints the
+        // types of its messages in full (`noErrorTruncation`, DIA-001): the
+        // lowering names a type at each refused use, and before it knows
+        // whether an error covers the use, so a type in full would cost
+        // its size at each (D-822). The checker's own form of `typeToString`
+        // with a verbosity context of its default length.
+        let default_length = crate::checker::DEFAULT_MAXIMUM_TRUNCATION_LENGTH;
+        let truncated = crate::checker::VerbosityContext {
+            level: -1,
+            max_truncation_length: default_length,
+            can_increase_verbosity: Rc::default(),
+            truncated: Rc::default(),
+        };
+        let text = self.checker.type_to_string_ex(
+            t,
+            Node::NIL,
+            crate::flags::TypeFormatFlags::ALLOW_UNIQUE_ES_SYMBOL_TYPE
+                | crate::flags::TypeFormatFlags::USE_ALIAS_DEFINED_OUTSIDE_CURRENT_SCOPE,
+            Some(&truncated),
+        );
         self.printed_types = self.printed_types.saturating_add(1);
         self.type_texts.insert(t, Rc::from(text.as_str()));
         text

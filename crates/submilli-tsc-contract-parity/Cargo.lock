@@ -3138,6 +3138,7 @@ dependencies = [
  "submilli-tsc-core",
  "submilli-tsc-program",
  "submilli-tsc-syntax",
+ "unicode-width",
 ]
 
 [[package]]

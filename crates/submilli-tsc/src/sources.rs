@@ -1,17 +1,20 @@
 //! The caller's sources in a program of the API (`front_end`), the
 //! projection of the program's diagnostics and ranges onto the contract's
-//! [`Diagnostic`] and [`Span`], which the front end and the lowering share,
+//! structured [`Diagnostic`] and the contract's [`Span`], which the front end
+//! and the lowering share,
 //! and, re-exported from the core crate (`submilli_tsc_core::literal_text`),
 //! the literal text of a source's strings as upstream's lexer writes it,
 //! which the front end and module resolution share.
 //!
-//! The projection (`docs/diagnostics.md`, "Contract projection"; DIA-001
-//! extends it): the severity of the category (an error is `Error`, every
-//! other category `Warning`); the span in the caller's file id with the
-//! pin's byte offsets, or `Span::at(FileId::COMPILER)` for a diagnostic of
-//! no source file of the caller's (a global one, or one in the library); the
-//! pin's message text; its message chain, flattened in order, as `help`; its
-//! related information as `notes`.
+//! The pin's diagnostics as structured ones (`diagnostic`, DIA-001): the
+//! code `TS<n>`; the severity of the category (an error is `Error`, every
+//! other category `Warning`); the span in the caller's file id with byte
+//! offsets of the caller's text, or `Span::at(FileId::COMPILER)` for a
+//! diagnostic of no source file of the caller's (a global one, or one in
+//! the library); the pin's message text; its message chain in pre-order,
+//! each entry with its depth; its related information as related
+//! locations. The contract's projection of them is the model's
+//! (`Diagnostic::project`).
 
 #![deny(
     clippy::unwrap_used,
@@ -35,14 +38,16 @@ use std::collections::BTreeMap;
 
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_front_end::source::SourceError;
-use submilli_front_end::{Diagnostic, FileId, Severity, Span};
+use submilli_front_end::{FileId, Severity, Span};
+
+use crate::diagnostic::{Chained, Code, Diagnostic, Related};
 
 use crate::ast::Ast;
 use crate::diagnostics::Category;
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::prelude::Node;
 use crate::program::{self, Program};
-use submilli_tsc_core::byte_text::text_bytes;
+use submilli_tsc_core::byte_text::{UNIT_MARKER, text_bytes, unit_at};
 pub use submilli_tsc_core::literal_text::{literal_text, port_text};
 
 /// One source of a compile: the path the program gives it, the caller's
@@ -94,6 +99,21 @@ pub fn text_of(text: &str) -> String {
     String::from_utf8_lossy(&text_bytes(text)).into_owned()
 }
 
+/// `text` in the port form as a string whose byte offsets are the Go
+/// bytes', for a renderer that shows a file at the program's spans: each
+/// byte that is not of a UTF-8 sequence is one `?`, where [`text_of`]'s
+/// U+FFFD takes three. A line and a UTF-16 column count it as one unit, as
+/// the pin counts Go's `RuneError` of one byte.
+pub fn text_at_byte_offsets(text: &str) -> String {
+    let bytes = text_bytes(text);
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
+        out.extend(std::iter::repeat_n('?', chunk.invalid().len()));
+    }
+    out
+}
+
 /// The caller's sources in a loaded program: their files, file ids and texts.
 pub struct Files<'p> {
     ast: &'p Ast,
@@ -113,18 +133,26 @@ struct Source<'t> {
     file: FileId,
     /// The edits that made the source's text of the caller's.
     edits: Vec<Edit>,
-    /// The program's offset of each U+FDD0 of the caller's text, which the
-    /// program's text writes twice (`byte_text::UNIT_MARKER`), in order.
-    units: Vec<usize>,
+    /// Each unit of the program's text (`byte_text::UNIT_MARKER`) wider
+    /// than its Go bytes, in order: a U+FDD0, which the port form writes
+    /// twice, or a byte that is not UTF-8 (a file the command line reads).
+    units: Vec<Unit>,
     /// The caller's text, which the contract's spans index: none for a
     /// source made of the caller's by edits, whose text is not the
     /// caller's (a message quoting the caller's code leaves it out).
     caller_text: Option<&'t str>,
 }
 
-/// The bytes of one U+FDD0 in the caller's text, and in the program's.
-const UNIT_BYTES: usize = 3;
-const PORT_UNIT_BYTES: usize = 6;
+/// A unit of the program's text: its offset there, its bytes there, its
+/// Go bytes (fewer), and the port bytes more than the Go bytes of the units
+/// before it and itself.
+#[derive(Clone, Copy, Debug)]
+struct Unit {
+    start: usize,
+    end: usize,
+    go_bytes: usize,
+    shift_after: usize,
+}
 
 impl<'t> Source<'t> {
     pub fn new(
@@ -134,12 +162,27 @@ impl<'t> Source<'t> {
         caller_text: &'t str,
         edits: &[Edit],
     ) -> Self {
-        // In the port form of valid UTF-8 each U+FDD0 is two markers in a row.
+        // A unit starts at a marker; one marker alone is a real U+FDD0 of
+        // its own bytes, which shifts nothing.
         let mut units = Vec::new();
-        let mut markers = port_text.match_indices('\u{FDD0}').map(|(at, _)| at);
-        while let Some(first) = markers.next() {
-            units.push(first);
-            markers.next();
+        let mut shift = 0usize;
+        let mut next = 0usize;
+        for (at, _) in port_text.match_indices(UNIT_MARKER) {
+            if at < next {
+                continue;
+            }
+            let (unit, size) = unit_at(port_text, at);
+            next = at.saturating_add(size);
+            let go_bytes = unit.byte_len();
+            if size > go_bytes {
+                shift = shift.saturating_add(size.saturating_sub(go_bytes));
+                units.push(Unit {
+                    start: at,
+                    end: next,
+                    go_bytes,
+                    shift_after: shift,
+                });
+            }
         }
         Self {
             root,
@@ -153,20 +196,22 @@ impl<'t> Source<'t> {
     /// The caller's byte offset of the program's offset `pos`: what
     /// `byte_text::text_byte_offset` gives, by a binary search over the units
     /// instead of a scan of the text. An offset inside a unit gives the
-    /// unit's offset plus as many of its 3 bytes as it is into it; a negative
-    /// offset is kept.
+    /// unit's offset plus as many of its Go bytes as it is into it; a
+    /// negative offset is kept.
     fn byte_offset(&self, pos: i32) -> i32 {
         let Ok(at) = usize::try_from(pos) else {
             return pos;
         };
-        let before = self
-            .units
-            .partition_point(|&start| start.saturating_add(PORT_UNIT_BYTES) <= at);
-        let shift = before.saturating_mul(PORT_UNIT_BYTES - UNIT_BYTES);
+        let before = self.units.partition_point(|unit| unit.end <= at);
+        let shift = before
+            .checked_sub(1)
+            .and_then(|last| self.units.get(last))
+            .map_or(0, |unit| unit.shift_after);
         let offset = match self.units.get(before) {
-            Some(&start) if start < at => start
+            Some(unit) if unit.start < at => unit
+                .start
                 .saturating_sub(shift)
-                .saturating_add(at.saturating_sub(start).min(UNIT_BYTES)),
+                .saturating_add(at.saturating_sub(unit.start).min(unit.go_bytes)),
             _ => at.saturating_sub(shift),
         };
         i32::try_from(before_edits(&self.edits, offset)).unwrap_or(i32::MAX)
@@ -295,7 +340,8 @@ impl<'p> Files<'p> {
             .map_err(|error| error.into_compiler_failure(CompilerStage::Infer))
     }
 
-    /// Each of `diagnostics` projected (see the module documentation).
+    /// Each of `diagnostics` as a structured one (see the module
+    /// documentation).
     pub fn project_all(
         &self,
         diagnostics: &[crate::prelude::Diagnostic],
@@ -314,22 +360,25 @@ impl<'p> Files<'p> {
             Category::Error => Severity::Error,
             Category::Warning | Category::Suggestion | Category::Message => Severity::Warning,
         };
-        let notes = diagnostic
+        let related = diagnostic
             .related_information()
             .iter()
             .map(|related| {
-                Ok((
-                    self.located_span(related)?,
-                    text_of(&related.formatted_text_or_fail(self.ast)),
-                ))
+                Ok(Related {
+                    span: self.located_span(related)?,
+                    message: text_of(&related.formatted_text_or_fail(self.ast)),
+                })
             })
             .collect::<Result<_, CompilerFailure>>()?;
         Ok(Diagnostic {
+            code: Code::Ts(diagnostic.code()),
             severity,
             span: self.located_span(diagnostic)?,
             message: text_of(&diagnostic.formatted_text_or_fail(self.ast)),
-            help: self.flattened_chain(diagnostic),
-            notes,
+            chain: self.flattened_chain(diagnostic),
+            related,
+            help: Vec::new(),
+            rule: None,
         })
     }
 
@@ -342,15 +391,23 @@ impl<'p> Files<'p> {
     }
 
     /// The texts of `diagnostic`'s message chain, in order (pre-order, as the
-    /// pin's flattened message prints them).
-    fn flattened_chain(&self, diagnostic: &crate::prelude::Diagnostic) -> Vec<String> {
+    /// pin's flattened message prints them), each with its depth.
+    fn flattened_chain(&self, diagnostic: &crate::prelude::Diagnostic) -> Vec<Chained> {
         let mut texts = Vec::new();
         // An explicit stack: a chain can be as deep as the relation that made it.
-        let mut stack: Vec<&crate::prelude::Diagnostic> =
-            diagnostic.message_chain().iter().rev().collect();
-        while let Some(entry) = stack.pop() {
-            texts.push(text_of(&entry.formatted_text_or_fail(self.ast)));
-            stack.extend(entry.message_chain().iter().rev());
+        let mut stack: Vec<(usize, &crate::prelude::Diagnostic)> = diagnostic
+            .message_chain()
+            .iter()
+            .rev()
+            .map(|entry| (1, entry))
+            .collect();
+        while let Some((depth, entry)) = stack.pop() {
+            texts.push(Chained {
+                depth,
+                message: text_of(&entry.formatted_text_or_fail(self.ast)),
+            });
+            let below = depth.saturating_add(1);
+            stack.extend(entry.message_chain().iter().rev().map(|next| (below, next)));
         }
         texts
     }
@@ -412,6 +469,32 @@ mod tests {
                     source.byte_offset(pos),
                     text_byte_offset(&port, pos),
                     "{text:?} at {pos}"
+                );
+            }
+        }
+        // Units of a file that is not UTF-8 (the command line's): bytes
+        // that are not UTF-8, WTF-8 surrogates, a cut sequence, stray
+        // continuation bytes, mixed with U+FDD0.
+        for bytes in [
+            b"\xff".to_vec(),
+            b"a\xff\xfeb".to_vec(),
+            b"\xed\xa0\x80x".to_vec(),
+            b"\xed\xbf\xbf\xed\xa0\x80".to_vec(),
+            b"\xf0\x9f\x98".to_vec(),
+            "\u{FDD0}"
+                .bytes()
+                .chain(*b"\xff\n\xef\xb7\x90\x80")
+                .collect(),
+            b"\x80\x80a\xbf".to_vec(),
+        ] {
+            let port = submilli_tsc_core::byte_text::port_form_from_bytes(bytes.clone());
+            let source = Source::new(Node::default(), FileId(0), &port, "", &[]);
+            let end = i32::try_from(port.len()).unwrap();
+            for pos in -2..=end + 3 {
+                assert_eq!(
+                    source.byte_offset(pos),
+                    text_byte_offset(&port, pos),
+                    "{bytes:?} at {pos}"
                 );
             }
         }

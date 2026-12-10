@@ -60,8 +60,8 @@ mod elements;
 mod keys;
 mod spreads;
 
+use crate::diagnostic::{Diagnostic, Stc};
 use submilli_front_end::compiler_error::CompilerFailure;
-use submilli_front_end::{Diagnostic, Severity};
 
 use crate::ast::{Ast, NodeSlice, skip_parentheses};
 use crate::prelude::{
@@ -133,22 +133,21 @@ pub(crate) fn check(
                 Rejection::NoElement => "the value is an index its tuple has no element at",
                 Rejection::Void => "the value is `void`, which a condition does not test",
             };
-            diagnostics.push(Diagnostic {
-                severity: Severity::Error,
-                span: files.span(root, start, end)?,
-                message: format!(
-                    "`{name}` is read in a default of its own pattern, where TypeScript types it `any` while its type is circular, and {place}"
-                ),
-                help: vec![
+            diagnostics.push(
+                Diagnostic::stc(
+                    Stc::CircularPatternRead,
+                    files.span(root, start, end)?,
                     format!(
-                        "TypeScript checks this default before `{name}` has its type, and checks nothing of where the value goes"
+                        "`{name}` is read in a default of its own pattern, where TypeScript types it `any` while its type is circular, and {place}"
                     ),
-                    format!(
-                        "destructure in two statements (declare `{name}` first, then read it), or annotate the pattern"
-                    ),
-                ],
-                notes: Vec::new(),
-            });
+                )
+                .with_note(format!(
+                    "TypeScript checks this default before `{name}` has its type, and checks nothing of where the value goes"
+                ))
+                .with_note(format!(
+                    "destructure in two statements (declare `{name}` first, then read it), or annotate the pattern"
+                )),
+            );
         }
     }
     Ok(diagnostics)

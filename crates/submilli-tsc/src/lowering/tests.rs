@@ -137,6 +137,79 @@ fn at_nodes<R>(
     .unwrap()
 }
 
+/// A refusal's message, related messages and notes name a lone surrogate
+/// by its escape; other helps are the rules' own text, kept as written.
+#[test]
+fn a_refusal_names_a_lone_surrogate_readably_wherever_it_quotes_it() {
+    use crate::diagnostic::{Diagnostic, Help, Stc};
+    use submilli_front_end::{FileId, Span};
+    let encoded = "`a\u{10FFFE}\u{100000}`";
+    let refusal = Diagnostic::stc(Stc::NotLowered, Span::at(FileId::COMPILER), encoded)
+        .with_related(Span::at(FileId::COMPILER), encoded)
+        .with_note(encoded)
+        .with_help(Help::DidYouMean {
+            name: encoded.to_string(),
+        });
+    let readable = super::readable(refusal);
+    let shown = "`a\\uD800`";
+    assert_eq!(readable.message, shown);
+    assert_eq!(
+        readable.related.first().map(|r| r.message.as_str()),
+        Some(shown)
+    );
+    assert_eq!(
+        readable.help,
+        [
+            Help::Note {
+                text: shown.to_string()
+            },
+            Help::DidYouMean {
+                name: encoded.to_string()
+            }
+        ]
+    );
+}
+
+/// D-827: in `submilli` mode a checker prints 1 MiB of types in full by
+/// `noErrorTruncation`, then at the pin's default length; a print by the
+/// `NO_TRUNCATION` flag is in full and spends none of it.
+#[test]
+fn types_printed_in_full_by_the_option_are_bounded_but_not_by_the_flag() {
+    // A type of more than 1,000,000 characters (it doubles at each level).
+    let mut source = String::from("const a0 = { p: 1, q: \"s\" };\n");
+    for i in 1..=20 {
+        source.push_str(&format!(
+            "const a{i} = {{ x: a{}, y: a{} }};\n",
+            i - 1,
+            i - 1
+        ));
+    }
+    source.push_str("const z = a20;\nfunction main(): number {\n  return 0;\n}\n");
+    let (lengths, _, diagnostics) = recorded(
+        &source,
+        submilli_options(),
+        SyntaxKind::Identifier,
+        "a20",
+        |checker, facts| {
+            let flags = crate::flags::TypeFormatFlags::NO_TRUNCATION;
+            let by_flag = checker.type_to_string_ex(facts.ty, Node::NIL, flags, None);
+            let first = checker.type_to_string(facts.ty);
+            let second = checker.type_to_string(facts.ty);
+            (by_flag.len(), first.len(), second.len())
+        },
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let Some(Some((by_flag, first, second))) = lengths.into_iter().last() else {
+        panic!("no record of `a20`");
+    };
+    // The flag prints in full and spends nothing; the option's first print
+    // is in full too and spends the budget; the next is at the default
+    // length.
+    assert!(by_flag > 1 << 20, "{by_flag}");
+    assert!(first > 1 << 20, "{first}");
+    assert!(second < 2_000, "{second}");
+}
+
 /// How many type arguments the checker kept for the call spelled `text`
 /// of `source` (`Checker::resolved_type_arguments`); `None` for a call
 /// that instantiates no signature.
@@ -615,7 +688,7 @@ pub(super) struct Asking<'p> {
     pub(super) prelude: Option<&'p submilli_front_end::PackageDeclaration>,
     /// The errors reported before the lowering, in the place of none: a
     /// program without errors lowered as if they were reported.
-    pub(super) reported: &'p [submilli_front_end::Diagnostic],
+    pub(super) reported: &'p [crate::diagnostic::Diagnostic],
 }
 
 /// [`lowered_with_externals`], finding the maps as `asking` says.
@@ -663,7 +736,7 @@ pub(super) fn lowered_asking(
         // A program without errors: its refusals, or its tree; with the
         // errors `asking` says reported, its tree.
         // (The lowering finds what the errors cover, `add_recovered`.)
-        let covering = super::covering::Covering::new(asking.reported);
+        let covering = super::covering::Covering::of(asking.reported);
         let modules =
             super::module_set::ModuleSet::script("main", root, files.file_of(root).unwrap());
         match super::script::lower_script_counting(
@@ -677,7 +750,10 @@ pub(super) fn lowered_asking(
             Ok((lowered, work)) if lowered.refusals.is_empty() || !asking.reported.is_empty() => {
                 (Ok(Ok((lowered.typed_ast, lowered.externals))), work)
             }
-            Ok((lowered, work)) => (Ok(Err(lowered.refusals)), work),
+            Ok((lowered, work)) => (
+                Ok(Err(crate::diagnostic::project_all(&lowered.refusals))),
+                work,
+            ),
             Err(failure) => (
                 Err(format!("{:?}", failure.failure)),
                 super::script::Work::default(),
@@ -1559,13 +1635,12 @@ fn a_call_with_its_error_at_the_callee_matched_no_signature() {
         let start = source.find(needle).unwrap() + offset;
         let start = u32::try_from(start).unwrap();
         let end = start + u32::try_from(len).unwrap();
-        submilli_front_end::Diagnostic {
-            severity: submilli_front_end::Severity::Error,
-            span: Span::new(FileId(0), start, end).unwrap(),
-            message: "reported".to_string(),
-            help: Vec::new(),
-            notes: Vec::new(),
-        }
+        // (Of no checker code, as an error beside the checker's.)
+        crate::diagnostic::Diagnostic::stc(
+            crate::diagnostic::Stc::NotLowered,
+            Span::new(FileId(0), start, end).unwrap(),
+            "reported",
+        )
     };
     for (source, at, call) in [
         (

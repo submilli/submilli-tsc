@@ -57,8 +57,10 @@
 )]
 
 use rustc_hash::FxHashMap;
+use submilli_front_end::Span;
 use submilli_front_end::compiler_error::CompilerFailure;
-use submilli_front_end::{Diagnostic, Span};
+
+use crate::diagnostic::Diagnostic;
 
 use super::script::{Lowerer, Stop, span_key};
 use crate::prelude::{ModifierFlags, Node, SyntaxKind};

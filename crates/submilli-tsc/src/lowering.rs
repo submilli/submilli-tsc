@@ -177,7 +177,9 @@ mod validate;
 mod variadic_uses;
 
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_front_end::{Diagnostic, ModulePath, PackageDeclaration, Severity, TypedAst};
+use submilli_front_end::{ModulePath, PackageDeclaration, TypedAst};
+
+use crate::diagnostic::{Diagnostic, Stc};
 
 use crate::global_scope::GlobalScope;
 use crate::prelude::Node;
@@ -211,10 +213,9 @@ pub(crate) type Lowering = (TypedAst, Option<PackageDeclaration>, Vec<Diagnostic
 /// `scope`, for `package_name`, of the script or the package `unit` (a
 /// package's with its declaration, INT-007), with the lowering's own
 /// errors: the STC0025 errors of the constructs it cannot express.
-/// `reported` are the diagnostics of the checks before it, the first of
-/// which have the checker's codes, one each, in order: a program with an
-/// error is lowered too, and what an error covers adds no error of the
-/// lowering's (`covering`, INT-026). The tree is always whole and valid;
+/// `reported` are the diagnostics of the checks before it, each with its
+/// code: a program with an error is lowered too, and what an error covers
+/// adds no error of the lowering's (`covering`, INT-026). The tree is always whole and valid;
 /// it is fit to compile only when no diagnostic is an error.
 ///
 /// # Errors
@@ -229,7 +230,7 @@ pub(crate) fn lower(
     scope: &GlobalScope<'_>,
     package_name: &str,
     unit: Unit<'_>,
-    (reported, codes): (&[Diagnostic], &[i32]),
+    reported: &[Diagnostic],
 ) -> Result<Lowering, LoweringFailure> {
     let mut modules = match unit {
         Unit::Script => {
@@ -277,7 +278,7 @@ pub(crate) fn lower(
     }
     // (The lowering adds the errors of row `missing-read-storage`'s rule,
     // then finds what they all cover, `add_recovered`.)
-    let covering = covering::Covering::with_codes(reported, codes);
+    let covering = covering::Covering::of(reported);
     // The audit of the typed facts (D-230), which keeps something to find
     // with the checker's `test-support` only: every test that lowers holds
     // its program to it. In a program with errors, only the records the
@@ -305,6 +306,7 @@ pub(crate) fn lower(
         declaration,
         with_errors,
     } = script::lower_script(ast, checker, files, library, &modules, covering)?;
+    let refusals: Vec<Diagnostic> = refusals.into_iter().map(readable).collect();
     if let Some((record, _)) = mixed.into_iter().find(|(_, span)| {
         !unread.iter().any(|outer| {
             outer.start <= span.start && span.end <= outer.end && outer.file == span.file
@@ -323,6 +325,23 @@ pub(crate) fn lower(
         });
     }
     Ok((typed_ast, declaration, refusals))
+}
+
+/// `diagnostic`, a refusal of the lowering's, with each name it quotes in
+/// upstream's literal encoding (D-786) written readably: a lone surrogate
+/// as its escape (I-712).
+fn readable(mut diagnostic: Diagnostic) -> Diagnostic {
+    use submilli_tsc_core::literal_text::readable_text;
+    diagnostic.message = readable_text(&diagnostic.message);
+    for related in &mut diagnostic.related {
+        related.message = readable_text(&related.message);
+    }
+    for help in &mut diagnostic.help {
+        if let crate::diagnostic::Help::Note { text } = help {
+            *text = readable_text(text);
+        }
+    }
+    diagnostic
 }
 
 /// The internal failure of the audit's record `record` (D-230).
@@ -396,11 +415,10 @@ fn not_lowered(
     let ast = files.ast();
     let root = crate::ast::get_source_file_of_node(ast, node);
     let start = get_token_pos_of_node(ast, node, root, false);
-    Ok(Diagnostic {
-        severity: Severity::Error,
-        span: files.span(root, start, node.end(ast))?,
-        message: format!("this compiler cannot lower {construct} to the runtime's typed AST yet"),
-        help: vec![checked.construct_help().to_string()],
-        notes: Vec::new(),
-    })
+    Ok(Diagnostic::stc(
+        Stc::NotLowered,
+        files.span(root, start, node.end(ast))?,
+        format!("this compiler cannot lower {construct} to the runtime's typed AST yet"),
+    )
+    .with_note(checked.construct_help()))
 }

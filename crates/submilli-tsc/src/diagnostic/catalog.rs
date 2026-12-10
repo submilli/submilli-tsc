@@ -1,0 +1,335 @@
+//! The STC catalog (`docs/diagnostics.md`, "STC catalog"): every code a
+//! Submilli diagnostic may carry, its number, its name and the rows of
+//! `docs/divergences.md` it reports. Retired codes have no variant; a new
+//! code is added here and in the document by the issue that introduces it.
+
+use std::fmt;
+
+/// A Submilli diagnostic code, `STC0001` to `STC0043` but the retired ones
+/// (STC0020, STC0023, STC0026, STC0030, STC0031, STC0034, STC0035).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Stc {
+    InternalFailure,
+    CompilerLimit,
+    SplitSurrogatePair,
+    Jsx,
+    Decorators,
+    Namespaces,
+    Var,
+    Delete,
+    ImportEquals,
+    ExportEquals,
+    Require,
+    With,
+    RuntimeEvaluation,
+    DynamicImport,
+    AsyncAwait,
+    Generators,
+    Using,
+    Overloads,
+    Symbols,
+    JsdocTypes,
+    SuppressionDirective,
+    IntrinsicAsValue,
+    NotLowered,
+    CheckerOnlyName,
+    TypeOnlyPackageImport,
+    CircularImport,
+    DeclareInScript,
+    ForgivenPreludeExport,
+    GenericFunctionValue,
+    ClassForm,
+    BuiltinNamespaceWrite,
+    CircularPatternRead,
+    ArrayLengthConstructor,
+    StoredMissingRead,
+    UnreachableCatch,
+    ThrowOfNoError,
+}
+
+impl Stc {
+    /// Every code, in number order.
+    pub const ALL: [Stc; 36] = [
+        Stc::InternalFailure,
+        Stc::CompilerLimit,
+        Stc::SplitSurrogatePair,
+        Stc::Jsx,
+        Stc::Decorators,
+        Stc::Namespaces,
+        Stc::Var,
+        Stc::Delete,
+        Stc::ImportEquals,
+        Stc::ExportEquals,
+        Stc::Require,
+        Stc::With,
+        Stc::RuntimeEvaluation,
+        Stc::DynamicImport,
+        Stc::AsyncAwait,
+        Stc::Generators,
+        Stc::Using,
+        Stc::Overloads,
+        Stc::Symbols,
+        Stc::JsdocTypes,
+        Stc::SuppressionDirective,
+        Stc::IntrinsicAsValue,
+        Stc::NotLowered,
+        Stc::CheckerOnlyName,
+        Stc::TypeOnlyPackageImport,
+        Stc::CircularImport,
+        Stc::DeclareInScript,
+        Stc::ForgivenPreludeExport,
+        Stc::GenericFunctionValue,
+        Stc::ClassForm,
+        Stc::BuiltinNamespaceWrite,
+        Stc::CircularPatternRead,
+        Stc::ArrayLengthConstructor,
+        Stc::StoredMissingRead,
+        Stc::UnreachableCatch,
+        Stc::ThrowOfNoError,
+    ];
+
+    /// The code's number (`25` of `STC0025`).
+    #[must_use]
+    pub const fn number(self) -> u16 {
+        match self {
+            Stc::InternalFailure => 1,
+            Stc::CompilerLimit => 2,
+            Stc::SplitSurrogatePair => 3,
+            Stc::Jsx => 4,
+            Stc::Decorators => 5,
+            Stc::Namespaces => 6,
+            Stc::Var => 7,
+            Stc::Delete => 8,
+            Stc::ImportEquals => 9,
+            Stc::ExportEquals => 10,
+            Stc::Require => 11,
+            Stc::With => 12,
+            Stc::RuntimeEvaluation => 13,
+            Stc::DynamicImport => 14,
+            Stc::AsyncAwait => 15,
+            Stc::Generators => 16,
+            Stc::Using => 17,
+            Stc::Overloads => 18,
+            Stc::Symbols => 19,
+            Stc::JsdocTypes => 21,
+            Stc::SuppressionDirective => 22,
+            Stc::IntrinsicAsValue => 24,
+            Stc::NotLowered => 25,
+            Stc::CheckerOnlyName => 27,
+            Stc::TypeOnlyPackageImport => 28,
+            Stc::CircularImport => 29,
+            Stc::DeclareInScript => 32,
+            Stc::ForgivenPreludeExport => 33,
+            Stc::GenericFunctionValue => 36,
+            Stc::ClassForm => 37,
+            Stc::BuiltinNamespaceWrite => 38,
+            Stc::CircularPatternRead => 39,
+            Stc::ArrayLengthConstructor => 40,
+            Stc::StoredMissingRead => 41,
+            Stc::UnreachableCatch => 42,
+            Stc::ThrowOfNoError => 43,
+        }
+    }
+
+    /// The code's short name, the catalog's "Name" column in brief.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Stc::InternalFailure => "internal compiler failure",
+            Stc::CompilerLimit => "compiler limit",
+            Stc::SplitSurrogatePair => "surrogate pair split by a line continuation",
+            Stc::Jsx => "JSX",
+            Stc::Decorators => "decorators",
+            Stc::Namespaces => "namespaces",
+            Stc::Var => "`var`",
+            Stc::Delete => "`delete`",
+            Stc::ImportEquals => "`import =`",
+            Stc::ExportEquals => "`export =`",
+            Stc::Require => "`require`",
+            Stc::With => "`with`",
+            Stc::RuntimeEvaluation => "runtime evaluation",
+            Stc::DynamicImport => "dynamic import",
+            Stc::AsyncAwait => "async and await",
+            Stc::Generators => "generators",
+            Stc::Using => "`using`",
+            Stc::Overloads => "overloads",
+            Stc::Symbols => "symbols",
+            Stc::JsdocTypes => "JSDoc types",
+            Stc::SuppressionDirective => "suppression directive",
+            Stc::IntrinsicAsValue => "intrinsic used as a value",
+            Stc::NotLowered => "construct not lowered yet",
+            Stc::CheckerOnlyName => "a name only the type checker may use",
+            Stc::TypeOnlyPackageImport => "import from a type-only package",
+            Stc::CircularImport => "circular import between a package's modules",
+            Stc::DeclareInScript => "`declare` in a script",
+            Stc::ForgivenPreludeExport => "an export of a name a forgiven prelude import binds",
+            Stc::GenericFunctionValue => {
+                "a generic function value where its type arguments cannot reach it"
+            }
+            Stc::ClassForm => "a class form TypeScript types otherwise than JavaScript runs it",
+            Stc::BuiltinNamespaceWrite => "a write to a built-in namespace's member",
+            Stc::CircularPatternRead => "a read TypeScript types `any` while its type is circular",
+            Stc::ArrayLengthConstructor => "the length form of the `Array` constructor",
+            Stc::StoredMissingRead => {
+                "a read that may hold the missing value of a read stored into its place"
+            }
+            Stc::UnreachableCatch => "a catch clause no error reaches",
+            Stc::ThrowOfNoError => "a thrown value of no `Error` class",
+        }
+    }
+
+    /// The rows of `docs/divergences.md` the code reports (none for the
+    /// program boundary's codes, STC0001 to STC0003). A diagnostic of a
+    /// code of one row names it (`Diagnostic::stc`); one of several names
+    /// its own.
+    #[must_use]
+    pub const fn rows(self) -> &'static [&'static str] {
+        match self {
+            Stc::InternalFailure | Stc::CompilerLimit | Stc::SplitSurrogatePair => &[],
+            Stc::Jsx => &["jsx"],
+            Stc::Decorators => &["decorators"],
+            Stc::Namespaces => &["namespaces"],
+            Stc::Var => &["var"],
+            Stc::Delete => &["delete"],
+            Stc::ImportEquals => &["import-equals"],
+            Stc::ExportEquals => &["export-equals"],
+            Stc::Require => &["require"],
+            Stc::With => &["with"],
+            Stc::RuntimeEvaluation => &["runtime-evaluation"],
+            Stc::DynamicImport => &["dynamic-import"],
+            Stc::AsyncAwait => &["async"],
+            Stc::Generators => &["generators"],
+            Stc::Using => &["using"],
+            Stc::Overloads => &["overloads"],
+            Stc::Symbols => &["symbols"],
+            Stc::JsdocTypes => &["jsdoc-types"],
+            Stc::SuppressionDirective => &["suppression-directives"],
+            Stc::IntrinsicAsValue => &["product-intrinsics"],
+            Stc::NotLowered => &["not-lowered"],
+            Stc::CheckerOnlyName => &["absent-globals"],
+            Stc::TypeOnlyPackageImport => &["type-only-transitive"],
+            Stc::CircularImport => &["import-cycles"],
+            Stc::DeclareInScript => &["ambient-declarations"],
+            Stc::ForgivenPreludeExport => &["prelude-import-noop"],
+            Stc::GenericFunctionValue => &["generic-value-conversions"],
+            Stc::ClassForm => &[
+                "super-call-value",
+                "new-target-function",
+                "super-object-literal",
+                "computed-name-key",
+                "accessor-half-redefinition",
+                "static-method-value-this",
+                "this-spread",
+                "setter-over-getter",
+                "super-write-below-setter",
+                "static-this-construct",
+                "super-write-narrowing",
+                "this-mapped-spread",
+                "abstract-this-construct",
+            ],
+            Stc::BuiltinNamespaceWrite => &["builtin-namespace-write"],
+            Stc::CircularPatternRead => &["circular-pattern-read"],
+            Stc::ArrayLengthConstructor => &["array-length-constructor"],
+            Stc::StoredMissingRead => &["missing-read-storage"],
+            Stc::UnreachableCatch => &["typed-multi-catch"],
+            Stc::ThrowOfNoError => &["throw-error-only"],
+        }
+    }
+
+    /// The one row the code reports, if it reports exactly one.
+    #[must_use]
+    pub const fn row(self) -> Option<&'static str> {
+        match self.rows() {
+            [row] => Some(*row),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Stc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "STC{:04}", self.number())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::Stc;
+
+    /// The cells of each row of the markdown table whose first cell
+    /// starts with `prefix`.
+    fn table_rows<'d>(document: &'d str, prefix: &str) -> Vec<Vec<&'d str>> {
+        document
+            .lines()
+            .filter(|line| line.starts_with(&format!("| {prefix}")))
+            .map(|line| line.trim_matches('|').split(" | ").map(str::trim).collect())
+            .collect()
+    }
+
+    fn document(name: &str) -> String {
+        let path = format!("{}/../../docs/{name}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read_to_string(&path).expect("the document")
+    }
+
+    #[test]
+    fn the_catalog_is_the_documents() {
+        let diagnostics = document("diagnostics.md");
+        let rows = table_rows(&diagnostics, "STC0");
+        let live: BTreeSet<String> = rows
+            .iter()
+            .filter(|cells| {
+                let name = cells.get(1).copied().unwrap_or_default();
+                !name.starts_with("retired")
+            })
+            .map(|cells| cells[0].to_string())
+            .collect();
+        let catalog: BTreeSet<String> = Stc::ALL.iter().map(ToString::to_string).collect();
+        assert_eq!(catalog, live);
+        // Each code's rows are named in its document row's last cell.
+        for code in Stc::ALL {
+            let cells = rows
+                .iter()
+                .find(|cells| cells[0] == code.to_string())
+                .expect("a row");
+            let last = cells.last().copied().unwrap_or_default();
+            for row in code.rows() {
+                assert!(
+                    last.contains(&format!("`{row}`")),
+                    "{code}: {row} in {last}"
+                );
+            }
+        }
+        // In number order, each once.
+        let numbers: Vec<u16> = Stc::ALL.iter().map(|code| code.number()).collect();
+        assert!(numbers.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn every_row_of_the_catalog_is_a_divergence_row() {
+        let divergences = document("divergences.md");
+        let ids: BTreeSet<&str> = divergences
+            .lines()
+            .filter_map(|line| line.strip_prefix("| "))
+            .filter_map(|line| line.split(" | ").next())
+            .map(|id| id.trim().trim_matches('`'))
+            .collect();
+        for code in Stc::ALL {
+            for row in code.rows() {
+                assert!(ids.contains(row), "{code}: {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_code_is_written_with_four_digits() {
+        assert_eq!(Stc::InternalFailure.to_string(), "STC0001");
+        assert_eq!(Stc::NotLowered.to_string(), "STC0025");
+        assert_eq!(Stc::ThrowOfNoError.to_string(), "STC0043");
+        assert_eq!(Stc::ClassForm.row(), None);
+        assert_eq!(Stc::NotLowered.row(), Some("not-lowered"));
+        assert_eq!(Stc::CompilerLimit.row(), None);
+    }
+}

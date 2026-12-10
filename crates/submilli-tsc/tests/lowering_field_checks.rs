@@ -94,6 +94,25 @@ fn a_field_that_narrows_its_base_is_checked_by_presence_where_presence_tells() {
 }
 
 #[test]
+fn a_checks_message_names_a_long_type_at_the_checkers_default_length() {
+    // D-822: `submilli` mode prints the types of its diagnostics in full,
+    // but a run-time check's message, a text of the TypedAst, keeps the
+    // pin's default truncation, as the lowering's refusals do.
+    let fields: Vec<String> = (0..30).map(|i| format!("f{i}: string")).collect();
+    let object = format!("{{ {} }}", fields.join("; "));
+    let check = narrowing_of(&format!("{object} | null"), &object, "").unwrap();
+    assert!(check.message.contains("more ..."), "{}", check.message);
+    assert!(!check.message.contains("f20: string"), "{}", check.message);
+    // A short type is named in full.
+    let check = narrowing_of("{ a: string } | null", "{ a: string }", "").unwrap();
+    assert!(
+        check.message.contains("`N.v: { a: string; }`"),
+        "{}",
+        check.message
+    );
+}
+
+#[test]
 fn a_field_that_narrows_to_a_shape_is_checked_by_its_shape() {
     let check = narrowing_of("number | string", "number", "").unwrap();
     assert_eq!(check.test, FieldNarrowingTest::Shape(Type::Number));

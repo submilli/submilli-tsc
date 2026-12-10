@@ -83,15 +83,18 @@ fn check_pin_here<R>(
     let (tree, _) = SyntaxTree::parse(source, file)?;
     tree.validate_source(source, file)
         .map_err(|error| error.into_compiler_failure(CompilerStage::Infer))?;
+    // The pin's default truncation: in `pin` mode no budget bounds types
+    // printed in full (D-827), and only whether there are errors is read.
     let options = crate::prelude::CompilerOptions {
         profile: Profile::Pin,
+        no_error_truncation: crate::prelude::Tristate::Unknown,
         ..crate::front_end::submilli_options()
     };
     with_script_program(&tree, file, request, options, |modules, _, options| {
         let checked =
             crate::boundary::check_program_with_checker(options, |program, pool, diagnostics| {
                 let files = Files::of(program, modules, CompilerStage::Infer)?;
-                let projected = files.project_all(diagnostics)?;
+                let projected = crate::diagnostic::project_all(&files.project_all(diagnostics)?);
                 let read = read(pool, &projected);
                 let coded = diagnostics
                     .iter()

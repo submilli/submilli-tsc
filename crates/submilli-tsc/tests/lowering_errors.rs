@@ -1042,12 +1042,14 @@ fn checker_diagnostics(
         .output()
         .unwrap();
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let strings = |value: &serde_json::Value| -> Vec<String> {
+    // The texts of a list of objects (the chain's `message`, the help's
+    // `text`, schema 1), as the projection writes them into `help`.
+    let strings = |value: &serde_json::Value, field: &str| -> Vec<String> {
         value
             .as_array()
             .into_iter()
             .flatten()
-            .map(|text| text.as_str().unwrap().to_string())
+            .map(|entry| entry[field].as_str().unwrap().to_string())
             .collect()
     };
     let range = |span: &serde_json::Value| {
@@ -1059,8 +1061,8 @@ fn checker_diagnostics(
     let mut by_file: BTreeMap<String, Vec<(String, Compared)>> = BTreeMap::new();
     for diagnostic in json["diagnostics"].as_array().unwrap() {
         let file = diagnostic["span"]["file"].as_str().unwrap().to_string();
-        let mut help = strings(&diagnostic["chain"]);
-        help.extend(strings(&diagnostic["help"]));
+        let mut help = strings(&diagnostic["chain"], "message");
+        help.extend(strings(&diagnostic["help"], "text"));
         let notes = diagnostic["related"]
             .as_array()
             .unwrap()

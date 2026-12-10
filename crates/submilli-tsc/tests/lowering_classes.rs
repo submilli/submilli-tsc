@@ -337,7 +337,7 @@ fn a_static_field_is_written_as_its_global_and_a_this_type_is_the_class() {
 
 /// What this part does not lower, each a program, the text its refusal is
 /// at and the construct it names, by owner.
-const REFUSED: [(&str, &str, &str); 20] = [
+const REFUSED: [(&str, &str, &str); 21] = [
     // The operator's decisions (D-430): a base the prelude declares as an
     // interface (CD-025) and a class's index signature (CD-024), rejected
     // for now, EXT-001's. The soundness rows' forms are their rules'
@@ -438,6 +438,12 @@ const REFUSED: [(&str, &str, &str); 20] = [
         "class C {\n  constructor(x: number);\n  constructor(x: number) {}\n}\nfunction main(): number { return 0; }",
         "constructor(x: number);",
         "the overloads of the constructor of the class `C`",
+    ),
+    // I-712 (DIA-001): a name holding a lone surrogate reads as its escape.
+    (
+        "class C {\n  \"\\ud800\"(): number;\n  \"\\ud800\"(x?: number): number {\n    return 1;\n  }\n}\nfunction main(): number { return 0; }",
+        "\"\\ud800\"(): number;",
+        "the overloads of `\\uD800` of the class `C`",
     ),
     (
         "class C {}\nfunction main(): number {\n  const K = C;\n  return 0;\n}",

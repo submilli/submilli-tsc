@@ -170,6 +170,29 @@ pub(crate) fn infer_script(
     transitive: &[&PackageDeclaration],
     test_modules: Option<TestModules<'_>>,
 ) -> Result<(TypedAst, Vec<Diagnostic>), CompileError> {
+    let (typed_ast, diagnostics) = infer_script_structured(
+        owning_package,
+        source,
+        package_name,
+        ast,
+        packages,
+        transitive,
+        test_modules,
+    )?;
+    Ok((typed_ast, crate::diagnostic::project_all(&diagnostics)))
+}
+
+/// [`infer_script`] with its diagnostics structured (`diagnostic`), before
+/// their projection.
+pub(crate) fn infer_script_structured(
+    owning_package: Option<&str>,
+    source: &str,
+    package_name: &str,
+    ast: &SyntaxTree,
+    packages: &[&PackageDeclaration],
+    transitive: &[&PackageDeclaration],
+    test_modules: Option<TestModules<'_>>,
+) -> Result<(TypedAst, Vec<crate::diagnostic::Diagnostic>), CompileError> {
     let file = ast.file();
     ast.validate_source(source, file)
         .map_err(|error| error.into_compiler_failure(CompilerStage::Infer))?;
@@ -345,7 +368,7 @@ pub(crate) fn infer_modules(
     Ok((
         typed_ast,
         declaration.unwrap_or_else(|| PackageDeclaration::with_package(package_name)),
-        diagnostics,
+        crate::diagnostic::project_all(&diagnostics),
     ))
 }
 

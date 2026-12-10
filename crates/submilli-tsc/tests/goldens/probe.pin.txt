@@ -1,0 +1,7 @@
+probe.ts(3,7): error TS2551: Property 'pussh' does not exist on type 'User[]'. Did you mean 'push'?
+probe.ts(4,17): error TS2551: Property 'lenght' does not exist on type 'User[]'. Did you mean 'length'?
+probe.ts(5,26): error TS2561: Object literal may only specify known properties, but 'nme' does not exist in type 'User'. Did you mean to write 'name'?
+probe.ts(7,1): error TS2554: Expected 2 arguments, but got 1.
+probe.ts(9,17): error TS2551: Property 'toUppercase' does not exist on type '"abc"'. Did you mean 'toUpperCase'?
+probe.ts(11,3): error TS2339: Property 'add' does not exist on type 'Map<string, number>'.
+probe.ts(12,19): error TS2532: Object is possibly 'undefined'.

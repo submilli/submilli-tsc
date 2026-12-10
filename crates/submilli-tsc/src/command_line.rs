@@ -25,6 +25,14 @@
 //! The
 //! lowering is not run: `check` is a type check, and until INT-098 the
 //! lowering rejects most constructs (STC0025, `lowering`; I-052).
+//!
+//! The diagnostics are structured (`diagnostic`, DIA-001), projected
+//! through `sources::Files` as the API projects them, so a span is a byte
+//! offset of its file's text as its author wrote it (I-054); the runtime's
+//! declaration files have ids too, after the caller's, so a related
+//! location there keeps its path (D-823). The caller renders them
+//! ([`Checked`]); the pin's own diagnostics come with them, for the pin's
+//! form.
 
 #![deny(
     clippy::unwrap_used,
@@ -50,11 +58,11 @@ use std::time::SystemTime;
 use submilli_tsc_core::failure::{CompilerFailure, CompilerStage};
 use submilli_tsc_core::hashing::KeyedState;
 
-use crate::boundary::{self, FailureLocation, ProgramFailure};
+use submilli_front_end::FileId;
+
+use crate::boundary::{self, ProgramFailure};
 use crate::frontend::compiler::{ProgramInput, ProgramOptions, new_cached_fs_compiler_host};
-use crate::frontend::diagnosticwriter::{
-    FileLike, get_ecma_line_and_utf16_character_of_file_position,
-};
+use crate::frontend::diagnosticwriter::FileLike;
 use crate::frontend::vfs::{Entries, FileInfo, Fs, FsError};
 use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY, RuntimeDeclarations};
 use crate::memory_fs::MemoryFs;
@@ -62,30 +70,53 @@ use crate::modules::{Modules, Resolution};
 use crate::prelude::CompilerOptions;
 use crate::prelude::{Diagnostic, Node};
 use crate::program::{self, Program};
+use crate::sources::{Files, SourceModule, text_at_byte_offsets};
 use submilli_tsc_core::budget::Budget;
 use submilli_tsc_core::options::Profile;
 
 /// The scheme of the library's paths: no path of the file system has it.
 const LIBRARY_SCHEME: &str = "submilli:";
 
-/// One error of a Submilli rule (`docs/diagnostics.md`), located in its
-/// file as the program has it: STC0027, a reference to a name only the
-/// checker may use, or STC0033, an export of a name a forgiven prelude
-/// import binds
-/// (`bindings`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StcError {
-    pub code: &'static str,
-    pub location: FailureLocation,
-    pub message: String,
-    pub help: Vec<String>,
+/// The diagnostics of a check, structured (`crate::diagnostic`): the pin's,
+/// sorted and deduplicated, with the STC0027 errors among them (each before
+/// the first of the pin's errors that follows from it, I-038), then the
+/// STC0033 errors by file name and position; and the caller's files they
+/// locate. Spans are byte offsets of each file's text as its author wrote
+/// it (I-054).
+#[derive(Clone, Debug)]
+pub struct Checked {
+    pub diagnostics: Vec<crate::diagnostic::Diagnostic>,
+    /// The program's files but the library's, in the program's order, then
+    /// the library's (the runtime's declarations, where a related location
+    /// may point): each file's id is its index.
+    pub files: Vec<CheckedFile>,
+}
+
+/// A file of a check: its id in the spans, its name as the program has it
+/// and its text as its author wrote it, one `?` for each byte that is not
+/// UTF-8 (`sources::text_at_byte_offsets`), so its byte offsets are the
+/// spans'.
+#[derive(Clone, Debug)]
+pub struct CheckedFile {
+    pub file: FileId,
+    pub name: String,
+    pub text: String,
+}
+
+impl Checked {
+    /// The file of the id `file` (its index).
+    #[must_use]
+    pub fn file(&self, file: FileId) -> Option<&CheckedFile> {
+        usize::try_from(file.0)
+            .ok()
+            .and_then(|index| self.files.get(index))
+    }
 }
 
 /// Checks the program of `paths` (relative to `current_directory` or
-/// absolute) on `fs` and gives `render` its diagnostics, sorted and
-/// deduplicated, and then its STC0027 and STC0033 errors, by file name, as
-/// the pin sorts its diagnostics, and by position in each. The host's file system caches hash under
-/// `host_keys` (D-080).
+/// absolute) on `fs` and gives `render` the pin's diagnostics, sorted and
+/// deduplicated, and the check's structured diagnostics ([`Checked`]).
+/// The host's file system caches hash under `host_keys` (D-080).
 ///
 /// # Errors
 ///
@@ -96,7 +127,7 @@ pub fn check<R>(
     current_directory: &str,
     fs: Rc<dyn Fs>,
     host_keys: &KeyedState,
-    render: impl FnOnce(&Program, &[Diagnostic], &[StcError]) -> R,
+    render: impl FnOnce(&Program, &[Diagnostic], &Checked) -> R,
 ) -> Result<R, ProgramFailure> {
     check_with_budget(
         paths,
@@ -119,7 +150,7 @@ pub(crate) fn check_with_budget<R>(
     fs: Rc<dyn Fs>,
     host_keys: &KeyedState,
     budget: Budget,
-    render: impl FnOnce(&Program, &[Diagnostic], &[StcError]) -> R,
+    render: impl FnOnce(&Program, &[Diagnostic], &Checked) -> R,
 ) -> Result<R, ProgramFailure> {
     let runtime = RuntimeDeclarations::read().map_err(unlocated)?;
     let scope = runtime_scope(&runtime).map_err(unlocated)?;
@@ -127,62 +158,87 @@ pub(crate) fn check_with_budget<R>(
     let program = boundary::load_program_with_budget(options, budget)?;
     let checked = boundary::check_loaded_with_checker(&program, |program, pool, diagnostics| {
         let ast = program.ast();
-        let files: Vec<Node> = caller_files(program);
-        let mut errors = if semantic_phase_skipped(program, &files) {
-            Vec::new()
-        } else {
+        let roots: Vec<Node> = caller_files(program);
+        let library = program::source_files(program)
+            .into_iter()
+            .filter(|file| is_library_file(FileLike::Source(*file).file_name(ast)));
+        let files = roots
+            .iter()
+            .copied()
+            .chain(library)
+            .enumerate()
+            .map(|(index, root)| {
+                let file = FileLike::Source(root);
+                Ok(CheckedFile {
+                    file: FileId(u32::try_from(index).map_err(|_| too_many_files())?),
+                    name: file.file_name(ast).to_string(),
+                    text: text_at_byte_offsets(&file.text(ast)),
+                })
+            })
+            .collect::<Result<Vec<CheckedFile>, CompilerFailure>>()?;
+        let modules: Vec<SourceModule<'_>> = files
+            .iter()
+            .map(|file| SourceModule {
+                path: &file.name,
+                file: file.file,
+                text: &file.text,
+                edits: &[],
+            })
+            .collect();
+        // The rules check the caller's files; a diagnostic is located in
+        // any file, the library's too.
+        let callers = modules.get(..roots.len()).unwrap_or(&modules);
+        let sources = Files::of(program, callers, CompilerStage::Infer)?;
+        let mut reported =
+            Files::of(program, &modules, CompilerStage::Infer)?.project_all(diagnostics)?;
+        if !semantic_phase_skipped(program, &roots) {
+            // (A file's id is its index.)
+            let name = |file: FileId| {
+                usize::try_from(file.0)
+                    .ok()
+                    .and_then(|index| files.get(index))
+                    .map(|checked| checked.name.as_str())
+            };
+            // By file name, as the pin sorts its diagnostics, then by
+            // position: the order of those no error follows from.
+            let mut unavailable = crate::unavailable::check(program, pool, &sources, &scope)?;
+            unavailable.sort_by(|(one, _), (other, _)| {
+                (name(one.span.file), one.span.start)
+                    .cmp(&(name(other.span.file), other.span.start))
+            });
+            crate::unavailable::relate(&mut reported, unavailable);
             // Each file is the module of its path below its root (D-139).
-            let exports: Vec<_> = files
+            let mut exports = roots
                 .iter()
-                .flat_map(|file| {
-                    let file_name = FileLike::Source(*file).file_name(ast);
-                    let module = file_module(file_name);
-                    crate::bindings::forgiven_exports(ast, *file, module, scope.submilli_scope())
+                .flat_map(|root| {
+                    let module = file_module(FileLike::Source(*root).file_name(ast));
+                    crate::bindings::forgiven_exports(ast, *root, module, scope.submilli_scope())
                 })
-                .collect();
-            crate::unavailable::find(program, pool, files, &scope)
-                .into_iter()
-                .map(|reference| {
-                    located(
-                        program,
-                        STC_UNAVAILABLE,
-                        Range {
-                            root: reference.root,
-                            start: reference.start,
-                            end: reference.end,
-                        },
-                        reference.message(),
-                        crate::unavailable::help(),
-                    )
-                })
-                .chain(
-                    exports
-                        .into_iter()
-                        .map(|finding| (STC_FORGIVEN_EXPORT, finding))
-                        .map(|(code, finding)| {
-                            located(
-                                program,
-                                code,
-                                Range {
-                                    root: finding.root,
-                                    start: finding.start,
-                                    end: finding.end,
-                                },
-                                finding.message,
-                                finding.help,
-                            )
-                        }),
-                )
-                .collect::<Result<Vec<StcError>, CompilerFailure>>()?
+                .map(|finding| finding.diagnostic(&sources))
+                .collect::<Result<Vec<_>, CompilerFailure>>()?;
+            // By file name, as the pin sorts its diagnostics, then by position.
+            exports.sort_by(|one, other| {
+                (name(one.span.file), one.span.start)
+                    .cmp(&(name(other.span.file), other.span.start))
+            });
+            reported.extend(exports);
+        }
+        let checked = Checked {
+            diagnostics: reported,
+            files,
         };
-        // By file name, as the pin sorts its diagnostics, then by position.
-        errors.sort_by(|one, other| {
-            (&one.location.file_name, one.location.start)
-                .cmp(&(&other.location.file_name, other.location.start))
-        });
-        Ok(render(program, diagnostics, &errors))
+        Ok(render(program, diagnostics, &checked))
     })?;
     checked.map_err(unlocated)
+}
+
+/// The failure of a program of more files than a file id counts.
+fn too_many_files() -> CompilerFailure {
+    CompilerFailure::Internal {
+        stage: CompilerStage::Infer,
+        span: None,
+        message: "command_line::check: more files than a file id counts".to_string(),
+    }
 }
 
 /// The program's files but the library's, in the program's order.
@@ -288,60 +344,6 @@ fn is_library_file(file_name: &str) -> bool {
         .strip_prefix(LIBRARY_DIRECTORY)
         .is_some_and(|rest| rest.starts_with('/'))
 }
-
-/// `reference` with its location in the program.
-///
-/// # Errors
-///
-/// An internal failure for a range before its file's start, which the
-/// syntax tree rules out.
-fn located(
-    program: &Program,
-    code: &'static str,
-    range: Range,
-    message: String,
-    help: Vec<String>,
-) -> Result<StcError, CompilerFailure> {
-    let ast = program.ast();
-    let file = FileLike::Source(range.root);
-    let offset = |pos: i32| {
-        u32::try_from(pos).map_err(|_| CompilerFailure::Internal {
-            stage: CompilerStage::Infer,
-            span: None,
-            message: format!(
-                "command_line::located: an {code} error at {pos}, before its file's start"
-            ),
-        })
-    };
-    let (start, end) = (offset(range.start)?, offset(range.end)?);
-    let (line, column) =
-        get_ecma_line_and_utf16_character_of_file_position(ast, &file, range.start);
-    Ok(StcError {
-        code,
-        location: FailureLocation {
-            file_name: file.file_name(ast).to_string(),
-            start,
-            end,
-            line,
-            column,
-        },
-        message,
-        help,
-    })
-}
-
-/// A range of a file of the program, from a token's start.
-struct Range {
-    root: Node,
-    start: i32,
-    end: i32,
-}
-
-/// The code of a reference to a name only the checker may use.
-const STC_UNAVAILABLE: &str = "STC0027";
-
-/// The code of an export of a name a forgiven prelude import binds.
-const STC_FORGIVEN_EXPORT: &str = "STC0033";
 
 /// The module of the command line's file `file_name`: its path below its
 /// root, without its `.ts` (`/work/a.ts` is `work/a`, D-139).

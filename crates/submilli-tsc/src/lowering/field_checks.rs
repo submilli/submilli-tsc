@@ -133,8 +133,8 @@ impl Lowerer<'_, '_> {
             let minimal = (self.array_representation_distinguishes(inherited.ty, field)
                 || (matches!(test, FieldNarrowingTest::NonNull) && !names_parameter))
                 .then(|| read.clone());
-            let field_text = self.checker.type_to_string(field);
-            let inherited_text = self.checker.type_to_string(inherited.ty);
+            let field_text = self.type_text(field);
+            let inherited_text = self.type_text(inherited.ty);
             let class = script_type.name();
             let owner = &inherited.owner;
             let message = format!(

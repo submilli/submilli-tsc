@@ -18,3 +18,4 @@ mod realpath_case;
 mod spelling_memo;
 mod stat_cache;
 mod symbol_id_truncation;
+mod untruncated_types;

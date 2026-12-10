@@ -129,7 +129,8 @@ pub(crate) fn read_parsed<T>(
         let files = Files::of(program, &modules, CompilerStage::Parse)?;
         let root = files.only()?;
         let diagnostics = files.project_all(&program::get_syntactic_diagnostics(program, root))?;
-        read(program.ast(), root, &files).map(|read| (read, diagnostics))
+        read(program.ast(), root, &files)
+            .map(|read| (read, crate::diagnostic::project_all(&diagnostics)))
     })
     .map_err(|failure| located(failure, &modules))?;
     read.map_err(CompileError::from)
@@ -145,7 +146,10 @@ fn parsed_facts(
     let root = files.only()?;
     let diagnostics = files.project_all(&program::get_syntactic_diagnostics(program, root))?;
     let ast = program.ast();
-    Ok((import_specifiers(ast, root), diagnostics))
+    Ok((
+        import_specifiers(ast, root),
+        crate::diagnostic::project_all(&diagnostics),
+    ))
 }
 
 /// Checks `modules` as one program and lowers it for `package_name`, with
@@ -204,25 +208,22 @@ pub fn check(
                 .filter(|diagnostic| !(syntax_errors && files.is_source(diagnostic.file)))
                 .cloned()
                 .collect();
+            // (Each with its code: the lowering tells an argument's own
+            // errors apart.)
             let mut projected = files.project_all(&reported)?;
-            // The checker's code of each of its diagnostics, which come
-            // first (the lowering tells an argument's own errors apart).
-            let codes: Vec<i32> = reported
-                .iter()
-                .map(|diagnostic| diagnostic.code())
-                .collect();
             if !syntax_errors {
                 // The check is over: the questions after it keep its records
                 // (D-392).
                 pool.checker().settle_typed_facts();
-                projected.extend(submilli_checks(
+                submilli_checks(
                     program,
                     pool,
                     &files,
                     scope,
                     package_name,
                     &resolution,
-                )?);
+                    &mut projected,
+                )?;
             }
             // A program TypeScript checked nothing of has no tree (D-235).
             if syntax_errors {
@@ -232,14 +233,7 @@ pub fn check(
             // error covers adds no error of the lowering's. A lowering
             // that fails keeps the diagnostics before it.
             Ok(
-                match crate::lowering::lower(
-                    pool,
-                    &files,
-                    scope,
-                    package_name,
-                    unit,
-                    (&projected, &codes),
-                ) {
+                match crate::lowering::lower(pool, &files, scope, package_name, unit, &projected) {
                     Ok((typed_ast, declaration, lowered)) => {
                         projected.extend(lowered);
                         Ok((typed_ast, declaration, projected))
@@ -249,7 +243,8 @@ pub fn check(
                         diagnostics,
                     }) => {
                         projected.extend(diagnostics);
-                        Err(CompileError::from(failure).with_prior_diagnostics(&projected))
+                        Err(CompileError::from(failure)
+                            .with_prior_diagnostics(&crate::diagnostic::project_all(&projected)))
                     }
                 },
             )
@@ -260,20 +255,25 @@ pub fn check(
 }
 
 /// What [`check`] gives: the typed AST, of a package its declaration, and
-/// the diagnostics.
-pub type Checked = (TypedAst, Option<PackageDeclaration>, Vec<Diagnostic>);
+/// the diagnostics, structured (`diagnostic`).
+pub type Checked = (
+    TypedAst,
+    Option<PackageDeclaration>,
+    Vec<crate::diagnostic::Diagnostic>,
+);
 
 /// The checks of a checked program beside TypeScript's (without a
-/// syntactic diagnostic): the STC0027 errors, the import checks
-/// (`modules`), the Submilli rules of imports and scripts (`bindings`),
-/// of generic function values (`generic_conversions`), of the class
-/// forms TypeScript types unsoundly (`class_rules`), of the writes to a
-/// built-in namespace (`namespace_rules`), of a pattern's circular
-/// reads (`pattern_rules`), of the length form of the `Array`
-/// constructor (`array_rules`) and of the exceptions, a thrown value of
-/// no `Error` class and a catch clause no error reaches
-/// (`exception_rules`), in that order. The
-/// detectors of the run-time causes ask them too (`causes`, test-support).
+/// syntactic diagnostic), added to `reported`, the pin's diagnostics: the
+/// STC0027 errors, each before the pin's errors that follow from it
+/// (`unavailable::relate`), then the import checks (`modules`), the
+/// Submilli rules of imports and scripts (`bindings`), of generic function
+/// values (`generic_conversions`), of the class forms TypeScript types
+/// unsoundly (`class_rules`), of the writes to a built-in namespace
+/// (`namespace_rules`), of a pattern's circular reads (`pattern_rules`),
+/// of the length form of the `Array` constructor (`array_rules`) and of
+/// the exceptions, a thrown value of no `Error` class and a catch clause no
+/// error reaches (`exception_rules`), in that order. The detectors of the
+/// run-time causes ask them too (`causes`, test-support).
 pub(crate) fn submilli_checks(
     program: &Program,
     pool: &mut CheckerPool<'_>,
@@ -281,32 +281,34 @@ pub(crate) fn submilli_checks(
     scope: &GlobalScope<'_>,
     package_name: &str,
     resolution: &Resolution,
-) -> Result<Vec<Diagnostic>, CompilerFailure> {
-    let mut diagnostics = crate::unavailable::check(program, pool, files, scope)?;
-    diagnostics.extend(crate::modules::type_only_imports(
+    reported: &mut Vec<crate::diagnostic::Diagnostic>,
+) -> Result<(), CompilerFailure> {
+    let unavailable = crate::unavailable::check(program, pool, files, scope)?;
+    crate::unavailable::relate(reported, unavailable);
+    reported.extend(crate::modules::type_only_imports(
         files,
         package_name,
         &scope.type_only_packages(),
     )?);
     if let Some(table) = resolution.table() {
-        diagnostics.extend(crate::modules::cycle(files, table)?);
+        reported.extend(crate::modules::cycle(files, table)?);
     }
     let compile = match resolution.table() {
         Some(table) => Compile::Package(table),
         None => Compile::Script,
     };
-    diagnostics.extend(crate::bindings::check(
+    reported.extend(crate::bindings::check(
         files,
         scope.submilli_scope(),
         compile,
     )?);
-    diagnostics.extend(crate::generic_conversions::check(program, pool, files)?);
-    diagnostics.extend(crate::class_rules::check(program, pool, files)?);
-    diagnostics.extend(crate::namespace_rules::check(program, pool, files)?);
-    diagnostics.extend(crate::pattern_rules::check(program, pool, files)?);
-    diagnostics.extend(crate::array_rules::check(program, pool, files)?);
-    diagnostics.extend(crate::exception_rules::check(program, pool, files)?);
-    Ok(diagnostics)
+    reported.extend(crate::generic_conversions::check(program, pool, files)?);
+    reported.extend(crate::class_rules::check(program, pool, files)?);
+    reported.extend(crate::namespace_rules::check(program, pool, files)?);
+    reported.extend(crate::pattern_rules::check(program, pool, files)?);
+    reported.extend(crate::array_rules::check(program, pool, files)?);
+    reported.extend(crate::exception_rules::check(program, pool, files)?);
+    Ok(())
 }
 
 /// Whether `diagnostics` has an error.
@@ -337,9 +339,13 @@ pub(crate) fn submilli_options() -> CompilerOptions {
     // TypeScript's rules of §13 of `docs/divergences.md` are this checker's
     // (D-125, D-225): the four options below make the pin report a missing
     // return, unreachable code, a clause that falls through and a property
-    // never assigned as errors (INT-008).
+    // never assigned as errors (INT-008). A type in a message is printed in
+    // full (`noErrorTruncation`, `docs/diagnostics.md` principle 6, DIA-001)
+    // until the checker has so printed 1 MiB, then at the pin's default
+    // length (D-827, `profile::UNTRUNCATED_TYPE_TEXT`).
     CompilerOptions {
         strict: Tristate::True,
+        no_error_truncation: Tristate::True,
         no_implicit_returns: Tristate::True,
         allow_unreachable_code: Tristate::False,
         no_fallthrough_cases_in_switch: Tristate::True,
@@ -525,6 +531,9 @@ mod tests {
                 end: 31,
                 line: 0,
                 column: 30,
+                byte_start: 30,
+                byte_end: 31,
+                text: String::new(),
             }),
         };
         let Some(CompilerFailure::Limit { span, .. }) = located(failure, &[module]).fatal else {

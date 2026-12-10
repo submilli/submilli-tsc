@@ -191,9 +191,18 @@ impl<'a> Checker<'a> {
             new_line = "\n";
         }
         let writer = Rc::new(RefCell::new(new_text_writer(new_line, 0)));
-        let no_truncation = (vc.is_none_or(|vc| vc.max_truncation_length == 0)
-            && self.compiler_options.no_error_truncation == Tristate::True)
-            || flags.intersects(TypeFormatFlags::NO_TRUNCATION);
+        // SUBMILLI INTERVENTION (D-827): in `submilli` mode,
+        // `noErrorTruncation` prints a type in full while the checker has
+        // printed less than `profile::UNTRUNCATED_TYPE_TEXT` in full, and at
+        // the default length after (`may_print_in_full`, counted below);
+        // `pin` mode is unchanged. Go: printer.go:typeToStringEx.
+        // A print by the flag is in full and spends none of the budget.
+        let by_flag = flags.intersects(TypeFormatFlags::NO_TRUNCATION);
+        let by_option = !by_flag
+            && vc.is_none_or(|vc| vc.max_truncation_length == 0)
+            && self.compiler_options.no_error_truncation == Tristate::True
+            && self.may_print_in_full();
+        let no_truncation = by_option || by_flag;
         let mut combined_flags = to_node_builder_flags(flags) | NodeBuilderFlags::IGNORE_ERRORS;
         if no_truncation {
             combined_flags = combined_flags | NodeBuilderFlags::NO_TRUNCATION;
@@ -234,6 +243,9 @@ impl<'a> Checker<'a> {
         // PERF: printfast1. Go `writer.String()` hands out the builder's
         // bytes with no copy (strings.Builder); the writer is not used again.
         let result = writer.borrow_mut().take_string();
+        if by_option {
+            self.note_printed_in_full(result.len());
+        }
 
         let mut max_length = DEFAULT_MAXIMUM_TRUNCATION_LENGTH * 2;
         if let Some(vc) = vc {

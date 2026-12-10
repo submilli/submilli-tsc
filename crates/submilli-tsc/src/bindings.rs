@@ -36,11 +36,11 @@
 use std::collections::BTreeSet;
 
 use submilli_front_end::compiler_error::CompilerFailure;
-use submilli_front_end::{Diagnostic, Severity};
 use submilli_tsc_core::options::SubmilliScope;
 
 use crate::ast::{Ast, is_namespace_import};
 use crate::checker::is_prelude_import_noop;
+use crate::diagnostic::{Diagnostic, Stc};
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::modules::ModuleTable;
 use crate::prelude::{Node, SyntaxKind};
@@ -50,6 +50,7 @@ use crate::sources::{Files, text_of};
 /// One finding of a rule: its file, its range in the program (from a
 /// token's start), its message and its help.
 pub(crate) struct Finding {
+    pub(crate) code: Stc,
     pub(crate) root: Node,
     pub(crate) start: i32,
     pub(crate) end: i32,
@@ -58,15 +59,14 @@ pub(crate) struct Finding {
 }
 
 impl Finding {
-    /// The contract's error of the finding, in the caller's file.
-    fn diagnostic(&self, files: &Files<'_>) -> Result<Diagnostic, CompilerFailure> {
-        Ok(Diagnostic {
-            severity: Severity::Error,
-            span: files.span(self.root, self.start, self.end)?,
-            message: self.message.clone(),
-            help: self.help.clone(),
-            notes: Vec::new(),
-        })
+    /// The finding's error, in the caller's file.
+    pub(crate) fn diagnostic(&self, files: &Files<'_>) -> Result<Diagnostic, CompilerFailure> {
+        Ok(Diagnostic::stc(
+            self.code,
+            files.span(self.root, self.start, self.end)?,
+            self.message.clone(),
+        )
+        .with_notes(self.help.iter().cloned()))
     }
 }
 
@@ -167,6 +167,7 @@ pub(crate) fn forgiven_exports(
             let name = text_of(local.text(ast));
             if forgiven.contains(&name) {
                 found.push(Finding {
+                    code: Stc::ForgivenPreludeExport,
                     root,
                     start: get_token_pos_of_node(ast, local, root, false),
                     end: local.end(ast),
@@ -195,6 +196,7 @@ fn script_rules(ast: &Ast, root: Node) -> Vec<Finding> {
         });
         if node.kind(ast) == SyntaxKind::DeclareKeyword {
             found.push(Finding {
+                code: Stc::DeclareInScript,
                 root,
                 start: get_token_pos_of_node(ast, node, root, false),
                 end: node.end(ast),

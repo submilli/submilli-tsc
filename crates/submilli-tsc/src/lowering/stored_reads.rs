@@ -77,9 +77,9 @@
     clippy::cast_precision_loss
 )]
 
+use crate::diagnostic::{Diagnostic, Stc};
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_front_end::{Diagnostic, Severity};
 
 use super::expressions::skip_parentheses;
 use super::script::Lowerer;
@@ -2562,20 +2562,20 @@ impl<'a> Lowerer<'_, 'a> {
         let narrowed = self.type_text(shown);
         let quoted = self.quoted_read(candidate.read);
         let stored = self.node_span(store)?;
-        Ok(Diagnostic {
-            severity: Severity::Error,
+        Ok(Diagnostic::stc(
+            Stc::StoredMissingRead,
             span,
-            message: format!(
+            format!(
                 "expected `{narrowed}`, got `{narrowed} | undefined`: {quoted} may hold the missing value of a read stored into it"
             ),
-            help: vec![format!(
-                "a read that may find no value (an index past the end, a key that is not there) stores `undefined` where it finds none; check {quoted} before using it here (`?? …`, or `!== undefined` first), or store a value that is always there"
-            )],
-            notes: vec![(
-                stored,
-                "stored here: a value that may be a read that found no value".to_string(),
-            )],
-        })
+        )
+        .with_note(format!(
+            "a read that may find no value (an index past the end, a key that is not there) stores `undefined` where it finds none; check {quoted} before using it here (`?? …`, or `!== undefined` first), or store a value that is always there"
+        ))
+        .with_related(
+            stored,
+            "stored here: a value that may be a read that found no value",
+        ))
     }
 
     /// The type a message names of the read `candidate`: TypeScript's, or

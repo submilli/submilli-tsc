@@ -53,9 +53,9 @@
     clippy::cast_precision_loss
 )]
 
+use crate::diagnostic::{Diagnostic, Stc};
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_front_end::{Diagnostic, Severity};
 
 use crate::ast::Ast;
 use crate::prelude::{Checker, Node, ObjectFlags, SyntaxKind, TypeFlags, TypeId};
@@ -141,17 +141,12 @@ pub(crate) fn check(
         found.sort_unstable_by_key(|finding| finding.at);
         for finding in found {
             let span = files.span(root, finding.at.0, finding.at.1)?;
-            let mut notes = Vec::new();
+            let mut diagnostic =
+                Diagnostic::stc(finding.code, span, finding.message).with_note(finding.help);
             if let Some(((start, end), note)) = finding.note {
-                notes.push((files.span(root, start, end)?, note));
+                diagnostic = diagnostic.with_related(files.span(root, start, end)?, note);
             }
-            diagnostics.push(Diagnostic {
-                severity: Severity::Error,
-                span,
-                message: finding.message,
-                help: vec![finding.help],
-                notes,
-            });
+            diagnostics.push(diagnostic);
         }
     }
     Ok(diagnostics)
@@ -160,6 +155,8 @@ pub(crate) fn check(
 /// A finding: where it is reported, its texts, and its note (the earlier
 /// clause's anchor and text), if any.
 struct Finding {
+    /// STC0043 of a thrown value, STC0042 of a clause.
+    code: Stc,
     at: (i32, i32),
     message: String,
     help: String,
@@ -211,6 +208,7 @@ fn thrown_value(
         THROW_AN_ERROR
     };
     found.push(Finding {
+        code: Stc::ThrowOfNoError,
         at: (
             get_token_pos_of_node(ast, value, root, false),
             value.end(ast),
@@ -444,6 +442,7 @@ fn unreachable_clauses(
         let at = anchor(ast, root, clause);
         if let Some(earlier) = every {
             found.push(Finding {
+                code: Stc::UnreachableCatch,
                 at,
                 message:
                     "unreachable `catch` clause: an earlier clause already catches every error"
@@ -463,6 +462,7 @@ fn unreachable_clauses(
                     let name = checker.type_to_string(class);
                     let finding = if earlier_class == class {
                         Finding {
+                            code: Stc::UnreachableCatch,
                             at,
                             message: format!("duplicate `catch` clause for `{name}`"),
                             help: format!(
@@ -476,6 +476,7 @@ fn unreachable_clauses(
                     } else {
                         let earlier_name = checker.type_to_string(earlier_class);
                         Finding {
+                            code: Stc::UnreachableCatch,
                             at,
                             message: format!(
                                 "unreachable `catch` clause: `{name}` extends `{earlier_name}`, which an earlier clause already catches"

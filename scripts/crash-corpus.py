@@ -679,7 +679,9 @@ def run_shape(binary, directory, name, files):
         return {"shape": name, "outcome": "unmeasured", "evidence": "proc_pid_rusage failed", "cpu": seconds,
                 "rss": peak, "codes": set(), "instructions": 0, "digest": digest(files)}
     outcome, evidence = classify(status, killed, seconds, peak, text, output, instructions)
-    codes = set(re.findall(r"error TS([0-9]+):", output))
+    # The CLI's text renderer (`error[TS2322]: …`, DIA-001); the pin's form
+    # (`error TS2322: …`, `--pin`) is read too.
+    codes = set(re.findall(r"error(?:\[TS| TS)([0-9]+)\]?:", output))
     return {"shape": name, "outcome": outcome, "evidence": evidence, "cpu": seconds, "rss": peak, "codes": codes,
             "instructions": instructions or 0, "digest": digest(files)}
 
@@ -729,7 +731,7 @@ def classify(status, killed, seconds, peak, stderr, stdout="", instructions=None
         return f"exit-{code}", first_line(stderr, "")
     # A missing root file (TS6053) or an option error (TS5xxx) means the
     # CLI checked nothing, which must not pass for `ok`.
-    unread = re.search(r"^.*error TS(?:6053|5[0-9]{3}):.*$", stdout, re.M)
+    unread = re.search(r"^.*error(?:\[TS| TS)(?:6053|5[0-9]{3})\]?:.*$", stdout, re.M)
     if unread:
         return "unread", unread.group(0).strip()[:160]
     if too_slow(seconds, instructions):
@@ -900,6 +902,9 @@ if action == "caught":
     sys.stderr.write("thread 'submilli-tsc' panicked at src/x.rs:1:1:\\ncaught\\n")
     sys.exit(1)
 if action == "missing":
+    print("error[TS6053]: File 'input.ts' not found.")
+    sys.exit(1)
+if action == "missing-pin":
     print("input.ts: error TS6053: File 'input.ts' not found.")
     sys.exit(1)
 """
@@ -928,6 +933,7 @@ def selftest():
         "sleep": "hang",
         "usage": "exit-2",
         "missing": "unread",
+        "missing-pin": "unread",
         "caught": "panic",
     }
     with tempfile.TemporaryDirectory(prefix="crash-corpus-selftest-") as scratch:

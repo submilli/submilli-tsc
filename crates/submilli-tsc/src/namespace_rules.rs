@@ -55,9 +55,9 @@
     clippy::cast_precision_loss
 )]
 
+use crate::diagnostic::{Diagnostic, Stc};
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
-use submilli_front_end::{Diagnostic, Severity};
 
 use crate::ast::Ast;
 use crate::ast::skip_parentheses;
@@ -129,13 +129,14 @@ pub(crate) fn check(
         found.sort_by_key(|(start, end, _)| (*start, *end));
         for (start, end, finding) in found {
             let (message, help) = finding.message();
-            diagnostics.push(Diagnostic {
-                severity: Severity::Error,
-                span: files.span(root, start, end)?,
-                message,
-                help: vec![help],
-                notes: Vec::new(),
-            });
+            diagnostics.push(
+                Diagnostic::stc(
+                    Stc::BuiltinNamespaceWrite,
+                    files.span(root, start, end)?,
+                    message,
+                )
+                .with_note(help),
+            );
         }
     }
     Ok(diagnostics)

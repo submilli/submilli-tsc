@@ -95,6 +95,36 @@ pub fn port_text(literal: &str) -> String {
     out
 }
 
+/// Upstream's literal text `literal` as a message shows it (I-712,
+/// DIA-001): each [`LITERAL_MARKER`] with the code point naming a surrogate
+/// as the escape TypeScript writes (`\uD800`), a doubled marker as one
+/// marker, and every other char itself. A message names a name in the
+/// literal encoding, which no reader can read.
+pub fn readable_text(literal: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(literal.len());
+    let mut chars = literal.chars();
+    while let Some(c) = chars.next() {
+        if c != LITERAL_MARKER {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some(LITERAL_MARKER) | None => out.push(LITERAL_MARKER),
+            Some(named) => match named_surrogate(named) {
+                Some(unit) => {
+                    let _ = write!(out, "\\u{unit:04X}");
+                }
+                None => {
+                    out.push(LITERAL_MARKER);
+                    out.push(named);
+                }
+            },
+        }
+    }
+    out
+}
+
 /// Upstream's `push_lone_surrogate` for the surrogate `unit`.
 fn push_lone_surrogate(out: &mut String, unit: u32) {
     let named = unit
@@ -151,6 +181,21 @@ fn named_surrogate(named: char) -> Option<u16> {
 mod tests {
     use super::*;
     use crate::byte_text::port_form_from_utf8;
+
+    #[test]
+    fn readable_text_writes_a_lone_surrogate_as_its_escape() {
+        assert_eq!(readable_text("a\u{10FFFE}\u{100000}b"), "a\\uD800b");
+        assert_eq!(readable_text("\u{10FFFE}\u{1007FF}"), "\\uDFFF");
+        // A genuine marker, doubled, is one; a marker naming no surrogate,
+        // or at the end, is kept as it is.
+        assert_eq!(readable_text("\u{10FFFE}\u{10FFFE}x"), "\u{10FFFE}x");
+        assert_eq!(readable_text("\u{10FFFE}y"), "\u{10FFFE}y");
+        assert_eq!(readable_text("z\u{10FFFE}"), "z\u{10FFFE}");
+        assert_eq!(readable_text("plain é"), "plain é");
+        // What `literal_text` writes of a lone surrogate reads as its escape.
+        let lone = crate::byte_text::encode_js_string_rune(0xDBFF);
+        assert_eq!(readable_text(&literal_text(&lone)), "\\uDBFF");
+    }
 
     #[test]
     fn literal_text_is_upstreams() {

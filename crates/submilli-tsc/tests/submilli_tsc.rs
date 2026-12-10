@@ -109,12 +109,15 @@ fn assert_api_agrees(dir: &Path, file: &str) {
     assert!(source.is_ascii(), "{file}");
     let output = run(dir, &["check", "--json", file]);
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON output");
-    let strings = |value: &serde_json::Value| -> Vec<String> {
+    assert_eq!(json["schema"], 1, "{file}");
+    // The texts of a list of objects (the chain's `message`, the help's
+    // `text`), as the projection writes them into the contract's `help`.
+    let strings = |value: &serde_json::Value, field: &str| -> Vec<String> {
         value
             .as_array()
             .into_iter()
             .flatten()
-            .map(|text| text.as_str().expect("a string").to_string())
+            .map(|entry| entry[field].as_str().expect("a string").to_string())
             .collect()
     };
     let cli: Vec<Compared> = json["diagnostics"]
@@ -122,8 +125,8 @@ fn assert_api_agrees(dir: &Path, file: &str) {
         .expect("a list")
         .iter()
         .map(|diagnostic| {
-            let mut help = strings(&diagnostic["chain"]);
-            help.extend(strings(&diagnostic["help"]));
+            let mut help = strings(&diagnostic["chain"], "message");
+            help.extend(strings(&diagnostic["help"], "text"));
             (
                 diagnostic["severity"]
                     .as_str()
@@ -192,10 +195,39 @@ const LOWERING_ERROR: &str = "this compiler cannot lower ";
 /// The messages of a script's rules (STC0032).
 const SCRIPT_RULES: [&str; 1] = ["`declare` is not allowed in a script"];
 
+// DIA-001: the probe in each output, against its golden: the text
+// renderer (the default), the versioned JSON and the pin's form. The
+// related locations of the runtime's declarations show their excerpts.
+#[test]
+fn check_renders_the_probe_in_each_output() {
+    let dir = project(&[("probe.ts", PROBE)]);
+    for (args, golden) in [
+        (
+            &["check", "probe.ts"][..],
+            include_str!("goldens/probe.txt"),
+        ),
+        (
+            &["check", "--json", "probe.ts"][..],
+            include_str!("goldens/probe.json"),
+        ),
+        (
+            &["check", "--pin", "probe.ts"][..],
+            include_str!("goldens/probe.pin.txt"),
+        ),
+    ] {
+        let output = run(&dir, args);
+        assert_eq!(text(&output.stdout), golden, "{args:?}");
+        assert_eq!(text(&output.stderr), "", "{args:?}");
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+    }
+    assert_eq!(include_str!("goldens/probe.pin.txt"), PROBE_TEXT);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn check_prints_the_probe_diagnostics_as_the_pin_does() {
     let dir = project(&[("probe.ts", PROBE)]);
-    let output = run(&dir, &["check", "probe.ts"]);
+    let output = run(&dir, &["check", "--pin", "probe.ts"]);
     assert_eq!(text(&output.stdout), PROBE_TEXT);
     assert_eq!(text(&output.stderr), "");
     assert_eq!(output.status.code(), Some(1));
@@ -216,7 +248,7 @@ fn check_prints_json_with_the_spans_chain_and_related_locations() {
     assert_eq!(output.status.code(), Some(1));
     let json = text(&output.stdout);
     assert!(
-        json.starts_with("{\"diagnostics\":[{\"code\":\"TS2322\""),
+        json.starts_with("{\"schema\":1,\"diagnostics\":[{\"code\":\"TS2322\""),
         "{json}"
     );
     assert!(json.ends_with("]}\n"), "{json}");
@@ -225,7 +257,7 @@ fn check_prints_json_with_the_spans_chain_and_related_locations() {
     // which the global file of the rendered library declares.
     assert!(
         json.contains(
-            "{\"code\":\"TS2551\",\"severity\":\"error\",\"span\":{\"file\":\"probe.ts\",\"start\":112,\"end\":117},\"line\":3,\"column\":7,\"message\":\"Property 'pussh' does not exist on type 'User[]'. Did you mean 'push'?\",\"chain\":[],\"related\":[{\"span\":{\"file\":\"submilli:///declarations/submilli.globals.d.ts\""
+            "{\"code\":\"TS2551\",\"severity\":\"error\",\"span\":{\"file\":\"probe.ts\",\"start\":112,\"end\":117},\"start\":{\"line\":3,\"column\":7},\"end\":{\"line\":3,\"column\":12},\"message\":\"Property 'pussh' does not exist on type 'User[]'. Did you mean 'push'?\",\"chain\":[],\"related\":[{\"span\":{\"file\":\"submilli:///declarations/submilli.globals.d.ts\""
         ),
         "{json}"
     );
@@ -236,7 +268,7 @@ fn check_prints_json_with_the_spans_chain_and_related_locations() {
     );
     // This TS2322 elaborates through its related location.
     assert!(
-        json.contains("\"code\":\"TS2322\",\"severity\":\"error\",\"span\":{\"file\":\"chain.ts\",\"start\":39,\"end\":40},\"line\":1,\"column\":40,\"message\":\"Type 'string' is not assignable to type 'number'.\",\"chain\":[],\"related\":[{\"span\":{\"file\":\"chain.ts\""),
+        json.contains("\"code\":\"TS2322\",\"severity\":\"error\",\"span\":{\"file\":\"chain.ts\",\"start\":39,\"end\":40},\"start\":{\"line\":1,\"column\":40},\"end\":{\"line\":1,\"column\":41},\"message\":\"Type 'string' is not assignable to type 'number'.\",\"chain\":[],\"related\":[{\"span\":{\"file\":\"chain.ts\",\"start\":16,\"end\":17},\"start\":{\"line\":1,\"column\":17},\"end\":{\"line\":1,\"column\":18},\"message\":\"The expected type comes from property 'b' which is declared here on type '{ b: number; }'\"}],\"help\":[],\"rule\":null}"),
         "{json}"
     );
     assert_eq!(json.matches("\"code\":").count(), 8, "{json}");
@@ -245,15 +277,16 @@ fn check_prints_json_with_the_spans_chain_and_related_locations() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A relation error whose message chain has two levels: the text indents
-/// each level, and the JSON flattens it depth first.
+/// A relation error whose message chain has two levels: the pin's text and
+/// the text renderer indent each level, and the JSON gives each entry its
+/// depth, in pre-order.
 #[test]
 fn check_flattens_a_message_chain_in_json() {
     let dir = project(&[(
         "c.ts",
         "declare let a: { x: { y: number } };\nlet b: { x: { y: string } } = a;\n",
     )]);
-    let output = run(&dir, &["check", "c.ts"]);
+    let output = run(&dir, &["check", "--pin", "c.ts"]);
     assert_eq!(
         text(&output.stdout),
         "c.ts(2,5): error TS2322: Type '{ x: { y: number; }; }' is not assignable to type '{ x: { y: string; }; }'.\n  The types of 'x.y' are incompatible between these types.\n    Type 'number' is not assignable to type 'string'.\n"
@@ -261,11 +294,84 @@ fn check_flattens_a_message_chain_in_json() {
     let output = run(&dir, &["check", "--json", "c.ts"]);
     assert_eq!(
         text(&output.stdout),
-        "{\"diagnostics\":[{\"code\":\"TS2322\",\"severity\":\"error\",\"span\":{\"file\":\"c.ts\",\"start\":41,\"end\":42},\"line\":2,\"column\":5,\"message\":\"Type '{ x: { y: number; }; }' is not assignable to type '{ x: { y: string; }; }'.\",\"chain\":[\"The types of 'x.y' are incompatible between these types.\",\"Type 'number' is not assignable to type 'string'.\"],\"related\":[]}]}\n"
+        "{\"schema\":1,\"diagnostics\":[{\"code\":\"TS2322\",\"severity\":\"error\",\"span\":{\"file\":\"c.ts\",\"start\":41,\"end\":42},\"start\":{\"line\":2,\"column\":5},\"end\":{\"line\":2,\"column\":6},\"message\":\"Type '{ x: { y: number; }; }' is not assignable to type '{ x: { y: string; }; }'.\",\"chain\":[{\"depth\":1,\"message\":\"The types of 'x.y' are incompatible between these types.\"},{\"depth\":2,\"message\":\"Type 'number' is not assignable to type 'string'.\"}],\"related\":[],\"help\":[],\"rule\":null}]}\n"
+    );
+    let output = run(&dir, &["check", "c.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "error[TS2322]: Type '{ x: { y: number; }; }' is not assignable to type '{ x: { y: string; }; }'.\n\
+         \x20 The types of 'x.y' are incompatible between these types.\n\
+         \x20   Type 'number' is not assignable to type 'string'.\n\
+         \x20--> c.ts:2:5\n\
+         \x20 |\n\
+         1 | declare let a: { x: { y: number } };\n\
+         2 | let b: { x: { y: string } } = a;\n\
+         \x20 |     ^\n\
+         3 | \n"
     );
     assert_eq!(output.status.code(), Some(1));
     assert_api_agrees(&dir, "c.ts");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// I-054 (DIA-001): a span is a byte offset of the file as written, where
+// each U+FDD0 is 3 bytes (the program's port form writes it twice; the
+// base gave 32..33 here, counting 6 each), and the column counts UTF-16.
+#[test]
+fn check_gives_byte_offsets_of_the_files_text() {
+    let source = "const s = \"\u{FDD0}\u{FDD0}\"; const n: number = \"x\";\n";
+    let dir = project(&[("a.ts", source)]);
+    let output = run(&dir, &["check", "--json", "a.ts"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON output");
+    let diagnostic = &json["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "TS2322");
+    let start = source.find("n: number").expect("the name");
+    assert_eq!(
+        diagnostic["span"]["start"].as_u64(),
+        u64::try_from(start).ok()
+    );
+    assert_eq!(
+        diagnostic["span"]["end"].as_u64(),
+        u64::try_from(start + 1).ok()
+    );
+    assert_eq!(diagnostic["start"]["column"], 23);
+    let output = run(&dir, &["check", "a.ts"]);
+    assert!(
+        text(&output.stdout).starts_with(
+            "error[TS2322]: Type 'string' is not assignable to type 'number'.\n --> a.ts:1:23\n"
+        ),
+        "{}",
+        text(&output.stdout)
+    );
+    assert_api_agrees_on_text(source, &json);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The API's spans of `source` as a script, the same as the command
+/// line's `json`.
+fn assert_api_agrees_on_text(source: &str, json: &serde_json::Value) {
+    let (_, diagnostics) = common::typecheck_to_typed_ast(source, FileId(0));
+    let api: Vec<(u64, u64)> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            (
+                u64::from(diagnostic.span.start),
+                u64::from(diagnostic.span.end),
+            )
+        })
+        .collect();
+    let cli: Vec<(u64, u64)> = json["diagnostics"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic["span"]["start"].as_u64().expect("a start"),
+                diagnostic["span"]["end"].as_u64().expect("an end"),
+            )
+        })
+        .collect();
+    assert_eq!(cli, api, "{source}");
 }
 
 #[test]
@@ -277,20 +383,123 @@ fn check_of_a_clean_file_prints_nothing_and_exits_0() {
             "import { a } from \"./a\";\nexport const b = a + 1;\n",
         ),
     ]);
-    let output = run(&dir, &["check", "b.ts"]);
+    let output = run(&dir, &["check", "--pin", "b.ts"]);
     assert_eq!(text(&output.stdout), "");
     assert_eq!(output.status.code(), Some(0));
     let output = run(&dir, &["check", "--json", "b.ts"]);
-    assert_eq!(text(&output.stdout), "{\"diagnostics\":[]}\n");
+    assert_eq!(text(&output.stdout), "{\"schema\":1,\"diagnostics\":[]}\n");
+    assert_eq!(output.status.code(), Some(0));
+    let output = run(&dir, &["check", "b.ts"]);
+    assert_eq!(text(&output.stdout), "");
     assert_eq!(output.status.code(), Some(0));
     assert_api_agrees(&dir, "a.ts");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
+fn check_pin_prints_the_stc_errors_by_file_and_position_after_the_pins() {
+    // As before DIA-001: an STC0027 that a pin error follows from (D-821)
+    // still prints in place among the STC errors, by position.
+    let dir = project(&[(
+        "a.ts",
+        "globalThis;\nSymbol(\"x\");\nconst s: string = 1;\n",
+    )]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
+    let help = "  help: the runtime has no such global; the type checker declares it for its own use only\n";
+    assert_eq!(
+        text(&output.stdout),
+        format!(
+            "a.ts(2,1): error TS2349: This expression is not callable.\n  \
+             Type 'SymbolConstructor' has no call signatures.\n\
+             a.ts(3,7): error TS2322: Type 'number' is not assignable to type 'string'.\n\
+             a.ts(1,1): error STC0027: `globalThis` is not available in Submilli\n{help}\
+             a.ts(2,1): error STC0027: `Symbol` is not available in Submilli\n{help}"
+        )
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_prints_types_in_full_up_to_a_bound() {
+    use std::fmt::Write as _;
+    // D-827: types that double at each declaration, named by 40 errors.
+    // Each message would print its type up to the pin's cutoff of
+    // 1,000,000 characters (80 MB in all); past 1 MiB printed in full, the
+    // checker prints at the pin's default length.
+    let mut source = String::from("export const a0 = { p: 1, q: \"s\" };\n");
+    for i in 1..=20 {
+        let _ = writeln!(
+            source,
+            "export const a{i} = {{ x: a{}, y: a{} }};",
+            i - 1,
+            i - 1
+        );
+    }
+    for k in 0..40 {
+        let _ = writeln!(source, "export const n{k}: number = a20;");
+    }
+    let dir = project(&[("a.ts", source.as_str())]);
+    let started = std::time::Instant::now();
+    let output = run(&dir, &["check", "--json", "a.ts"]);
+    let elapsed = started.elapsed();
+    assert_eq!(output.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let sizes: Vec<usize> = json["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["message"].as_str().unwrap().len())
+        .collect();
+    assert_eq!(sizes.len(), 40);
+    // The first names its type in full, to the pin's cutoff; the last at
+    // the default length.
+    assert!(sizes[0] > 100_000, "{sizes:?}");
+    assert!(sizes[39] < 1_000, "{sizes:?}");
+    assert!(
+        output.stdout.len() < 8 << 20,
+        "{} bytes",
+        output.stdout.len()
+    );
+    assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_locates_diagnostics_by_the_bytes_of_a_file_that_is_not_utf8() {
+    // Two bytes that are not UTF-8 on line 1: the pin counts each as one
+    // byte and one column, and so do the spans, the positions and the
+    // excerpt (one `?` each).
+    let dir = project(&[]);
+    let mut bytes = b"export const s: string = \"".to_vec();
+    bytes.extend_from_slice(&[0xff, 0xfe]);
+    bytes.extend_from_slice(b"\";\nexport const n: number = \"x\";\n");
+    std::fs::write(dir.join("a.ts"), &bytes).unwrap();
+    let start = bytes.windows(3).position(|w| w == b"n: ").unwrap() as u64;
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
+    assert!(
+        text(&output.stdout).starts_with("a.ts(2,14): error TS2322:"),
+        "{}",
+        text(&output.stdout)
+    );
+    let output = run(&dir, &["check", "--json", "a.ts"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostic = &json["diagnostics"][0];
+    assert_eq!(diagnostic["span"]["start"].as_u64(), Some(start));
+    assert_eq!(diagnostic["start"]["line"].as_u64(), Some(2));
+    assert_eq!(diagnostic["start"]["column"].as_u64(), Some(14));
+    let output = run(&dir, &["check", "a.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "error[TS2322]: Type 'string' is not assignable to type 'number'.\n --> a.ts:2:14\n  |\n1 | export const s: string = \"??\";\n2 | export const n: number = \"x\";\n  |              ^\n3 | \n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn check_reports_a_missing_file_as_the_pin_does() {
     let dir = project(&[]);
-    let output = run(&dir, &["check", "missing.ts"]);
+    let output = run(&dir, &["check", "--pin", "missing.ts"]);
     assert_eq!(
         text(&output.stdout),
         "error TS6053: File 'missing.ts' not found.\n  The file is in the program because:\n    Root file specified for compilation\n"
@@ -299,7 +508,13 @@ fn check_reports_a_missing_file_as_the_pin_does() {
     let output = run(&dir, &["check", "--json", "missing.ts"]);
     assert_eq!(
         text(&output.stdout),
-        "{\"diagnostics\":[{\"code\":\"TS6053\",\"severity\":\"error\",\"span\":null,\"line\":null,\"column\":null,\"message\":\"File 'missing.ts' not found.\",\"chain\":[\"The file is in the program because:\",\"Root file specified for compilation\"],\"related\":[]}]}\n"
+        "{\"schema\":1,\"diagnostics\":[{\"code\":\"TS6053\",\"severity\":\"error\",\"span\":null,\"start\":null,\"end\":null,\"message\":\"File 'missing.ts' not found.\",\"chain\":[{\"depth\":1,\"message\":\"The file is in the program because:\"},{\"depth\":2,\"message\":\"Root file specified for compilation\"}],\"related\":[],\"help\":[],\"rule\":null}]}\n"
+    );
+    // A diagnostic of no file has no excerpt.
+    let output = run(&dir, &["check", "missing.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "error[TS6053]: File 'missing.ts' not found.\n  The file is in the program because:\n    Root file specified for compilation\n --> <compiler>\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -311,13 +526,15 @@ fn a_command_line_it_cannot_read_exits_2_with_the_usage() {
         &[][..],
         &["build", "a.ts"],
         &["check"],
-        &["check", "--pretty", "a.ts"],
+        &["check", "--pin", "--pretty", "a.ts"],
+        &["check", "--json", "--pin", "a.ts"],
     ] {
         let output = run(&dir, args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert_eq!(text(&output.stdout), "", "{args:?}");
         assert!(
-            text(&output.stderr).ends_with("usage: submilli-tsc check <paths>... [--json]\n"),
+            text(&output.stderr)
+                .ends_with("usage: submilli-tsc check <paths>... [--json | --pin]\n"),
             "{args:?}: {}",
             text(&output.stderr)
         );
@@ -335,7 +552,7 @@ fn check_rejects_a_tsx_root_file() {
         ("a.tsx", "const x = <div />;\n"),
         ("b.ts", "export const y: number = \"s\";\n"),
     ]);
-    let output = run(&dir, &["check", "a.tsx", "b.ts"]);
+    let output = run(&dir, &["check", "--pin", "a.tsx", "b.ts"]);
     assert_eq!(
         text(&output.stdout),
         "error TS6054: File 'a.tsx' has an unsupported extension. The only supported extensions are '.ts', '.d.ts', '.cts', '.d.cts', '.mts', '.d.mts'.\n  The file is in the program because:\n    Root file specified for compilation\n"
@@ -357,7 +574,7 @@ fn check_rejects_a_js_root_file() {
             (name, "export const a = 1;\n"),
             ("b.ts", "export const y: number = \"s\";\n"),
         ]);
-        let output = run(&dir, &["check", name, "b.ts"]);
+        let output = run(&dir, &["check", "--pin", name, "b.ts"]);
         assert_eq!(
             text(&output.stdout),
             format!(
@@ -379,7 +596,7 @@ fn check_does_not_load_an_imported_js_file() {
         ("i.ts", "import { c } from \"./c\";\nexport const d = c;\n"),
         ("c.js", "export const c: number = \"x\";\n"),
     ]);
-    let output = run(&dir, &["check", "i.ts"]);
+    let output = run(&dir, &["check", "--pin", "i.ts"]);
     assert_eq!(
         text(&output.stdout),
         "i.ts(1,19): error TS2307: Cannot find module './c' or its corresponding type declarations.\n"
@@ -399,7 +616,7 @@ fn check_keeps_typescript_expandos() {
          const n: number = f.x + g.y;\nconst bad: string = g.y;\n\
          const z = require(\"./c\");\nmodule.exports = 1;\nexport {};\n",
     )]);
-    let output = run(&dir, &["check", "e.ts"]);
+    let output = run(&dir, &["check", "--pin", "e.ts"]);
     let stdout = text(&output.stdout);
     let codes: Vec<&str> = stdout
         .lines()
@@ -424,7 +641,7 @@ fn check_imports_no_json_file() {
         ),
         ("d.json", "{ \"__esModule\": true, \"a\": 1 }\n"),
     ]);
-    let output = run(&dir, &["check", "i.ts"]);
+    let output = run(&dir, &["check", "--pin", "i.ts"]);
     assert_eq!(
         text(&output.stdout),
         "i.ts(1,15): error TS2307: Cannot find module './d.json' or its corresponding type declarations.\n"
@@ -456,7 +673,7 @@ fn check_does_not_check_decorators() {
          @missing export class F {}\n\
          export const z: number = \"s\";\n",
     )]);
-    let output = run(&dir, &["check", "a.ts"]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
     assert_eq!(
         text(&output.stdout),
         "a.ts(15,14): error TS2322: Type 'string' is not assignable to type 'number'.\n"
@@ -471,7 +688,7 @@ fn check_does_not_check_decorators() {
 #[test]
 fn check_counts_a_decorator_where_no_modifier_may_stand() {
     let dir = project(&[("a.ts", "@dec export {};\n")]);
-    let output = run(&dir, &["check", "a.ts"]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
     assert_eq!(
         text(&output.stdout),
         "a.ts(1,1): error TS1193: An export declaration cannot have modifiers.\n"
@@ -486,7 +703,7 @@ fn check_counts_a_decorator_where_no_modifier_may_stand() {
 #[test]
 fn check_reports_a_dangling_decorator_once() {
     let dir = project(&[("a.ts", "@missing\n")]);
-    let output = run(&dir, &["check", "a.ts"]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
     assert_eq!(
         text(&output.stdout),
         "a.ts(1,9): error TS1146: Declaration expected.\n"
@@ -505,7 +722,7 @@ fn check_does_not_load_an_imported_tsx_file() {
         ("i.ts", "import { c } from \"./c\";\nexport const d = c;\n"),
         ("c.tsx", "export const c: number = \"x\";\n"),
     ]);
-    let output = run(&dir, &["check", "i.ts"]);
+    let output = run(&dir, &["check", "--pin", "i.ts"]);
     assert_eq!(
         text(&output.stdout),
         "i.ts(1,19): error TS2307: Cannot find module './c' or its corresponding type declarations.\n"
@@ -524,7 +741,7 @@ fn check_reads_no_configuration_file() {
             ("a.ts", "export function f(x) { return x; }\n"),
             ("tsconfig.json", config),
         ]);
-        let output = run(&dir, &["check", "a.ts"]);
+        let output = run(&dir, &["check", "--pin", "a.ts"]);
         assert_eq!(
             text(&output.stdout),
             "a.ts(1,19): error TS7006: Parameter 'x' implicitly has an 'any' type.\n"
@@ -545,7 +762,7 @@ fn check_runs_at_the_newest_language_level() {
         "a.ts",
         "export const big = 2n ** 3n;\nexport const set = /[a]/v;\nexport const dup = /(?<y>a)|(?<y>b)/;\nexport const mod = /(?i:a)/;\nexport class A { static name = \"a\"; }\nexport const n = await Promise.resolve(1);\n",
     )]);
-    let output = run(&dir, &["check", "a.ts"]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
     assert_eq!(
         text(&output.stdout),
         "a.ts(6,24): error TS2583: Cannot find name 'Promise'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2015' or later.\n"
@@ -563,7 +780,7 @@ fn check_defines_class_fields() {
         "a.ts",
         "export class A {\n  x = this.y;\n  constructor(public y: number) {}\n}\n",
     )]);
-    let output = run(&dir, &["check", "a.ts"]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
     assert_eq!(
         text(&output.stdout),
         "a.ts(2,12): error TS2729: Property 'y' is used before its initialization.\n"
@@ -583,7 +800,7 @@ fn check_treats_modules_as_es_modules() {
         ("a.ts", "import b = require(\"./b\");\nexport = b;\n"),
         ("c.cts", "import b = require(\"./b\");\nexport = b;\n"),
     ]);
-    let output = run(&dir, &["check", "a.ts", "c.cts"]);
+    let output = run(&dir, &["check", "--pin", "a.ts", "c.cts"]);
     let stdout = text(&output.stdout);
     assert!(stdout.contains("a.ts(1,1): error TS1202:"), "{stdout}");
     assert!(stdout.contains("a.ts(2,1): error TS1203:"), "{stdout}");
@@ -603,7 +820,7 @@ fn check_keeps_lib_references() {
         "a.ts",
         "/// <reference lib=\"es2015.core\" />\n/// <reference lib=\"es2015.cor\" />\nexport {};\n",
     )]);
-    let output = run(&dir, &["check", "a.ts"]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
     assert_eq!(
         text(&output.stdout),
         "a.ts(2,21): error TS2727: Cannot find lib definition for 'es2015.cor'. Did you mean 'es2015.core'?\n"
@@ -636,7 +853,7 @@ console.log(counts.get("a"), parsed, body.length, response.status);
 assert(counts.size === 1, "one count");
 "#,
     )]);
-    let output = run(&dir, &["check", "s.ts"]);
+    let output = run(&dir, &["check", "--pin", "s.ts"]);
     assert_eq!(text(&output.stdout), "");
     assert_eq!(text(&output.stderr), "");
     assert_eq!(output.status.code(), Some(0));
@@ -653,7 +870,7 @@ fn check_loads_no_typescript_library() {
         "a.ts",
         "export const w = window;\nexport const p = Promise.resolve(1);\nexport const s = \"a\".toLocaleUpperCase();\n",
     )]);
-    let output = run(&dir, &["check", "a.ts"]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
     let stdout = text(&output.stdout);
     let codes: Vec<&str> = stdout
         .lines()
@@ -680,7 +897,7 @@ fn check_reports_names_only_the_checker_may_use() {
         ),
         ("b.ts", "export const g = () => globalThis;\n"),
     ]);
-    let output = run(&dir, &["check", "a.ts"]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
     assert_eq!(
         text(&output.stdout),
         "a.ts(3,7): error TS2322: Type 'string' is not assignable to type 'number'.\n\
@@ -693,7 +910,7 @@ fn check_reports_names_only_the_checker_may_use() {
     let output = run(&dir, &["check", "--json", "b.ts"]);
     assert_eq!(
         text(&output.stdout),
-        "{\"diagnostics\":[{\"code\":\"STC0027\",\"severity\":\"error\",\"span\":{\"file\":\"b.ts\",\"start\":23,\"end\":33},\"line\":1,\"column\":24,\"message\":\"`globalThis` is not available in Submilli\",\"chain\":[],\"related\":[],\"help\":[\"the runtime has no such global; the type checker declares it for its own use only\"]}]}\n"
+        "{\"schema\":1,\"diagnostics\":[{\"code\":\"STC0027\",\"severity\":\"error\",\"span\":{\"file\":\"b.ts\",\"start\":23,\"end\":33},\"start\":{\"line\":1,\"column\":24},\"end\":{\"line\":1,\"column\":34},\"message\":\"`globalThis` is not available in Submilli\",\"chain\":[],\"related\":[],\"help\":[{\"kind\":\"note\",\"text\":\"the runtime has no such global; the type checker declares it for its own use only\"}],\"rule\":\"absent-globals\"}]}\n"
     );
     assert_eq!(output.status.code(), Some(1));
     assert_api_agrees(&dir, "b.ts");
@@ -709,7 +926,7 @@ fn check_reports_an_export_of_a_forgiven_prelude_import() {
         "a.ts",
         "import { Temporal } from \"temporal\";\nexport { Temporal };\n",
     )]);
-    let output = run(&dir, &["check", "a.ts"]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
     let stdout = text(&output.stdout);
     // The temporary directory's real path, below the root's `/`.
     let line = stdout.lines().next().unwrap_or("");
@@ -727,7 +944,7 @@ fn check_reports_an_export_of_a_forgiven_prelude_import() {
         "import * as Math from \"submilli:uuid\";\nimport * as console from \"submilli:uuid\";\nimport { v4 as isNaN } from \"submilli:uuid\";\nexport const id: string = Math.v4() + console.v7() + isNaN();\n",
     )
     .unwrap();
-    let output = run(&dir, &["check", "b.ts"]);
+    let output = run(&dir, &["check", "--pin", "b.ts"]);
     assert_eq!(text(&output.stdout), "");
     assert_eq!(output.status.code(), Some(0));
     std::fs::write(
@@ -735,7 +952,7 @@ fn check_reports_an_export_of_a_forgiven_prelude_import() {
         "import * as Math from \"submilli:uuid\";\nexport const n: number = Math.abs(1);\n",
     )
     .unwrap();
-    let output = run(&dir, &["check", "c.ts"]);
+    let output = run(&dir, &["check", "--pin", "c.ts"]);
     assert!(
         text(&output.stdout).starts_with(
             "c.ts(2,31): error TS2339: Property 'abs' does not exist on type 'typeof import(\"submilli:uuid\")'."
@@ -752,7 +969,7 @@ fn check_reports_an_export_of_a_forgiven_prelude_import() {
 #[test]
 fn check_reports_no_unavailable_name_after_a_syntax_error() {
     let dir = project(&[("a.ts", "const f: Function = () => 1;\nconst x = (;\n")]);
-    let output = run(&dir, &["check", "a.ts"]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
     assert_eq!(
         text(&output.stdout),
         "a.ts(2,12): error TS1109: Expression expected.\n"
@@ -771,7 +988,7 @@ fn check_makes_every_file_a_module() {
         ("a.ts", "const name = 1;\nconst shared = \"a\";\n"),
         ("b.ts", "const shared = 2;\nconst n: number = shared;\n"),
     ]);
-    let output = run(&dir, &["check", "a.ts", "b.ts"]);
+    let output = run(&dir, &["check", "--pin", "a.ts", "b.ts"]);
     assert_eq!(text(&output.stdout), "");
     assert_eq!(output.status.code(), Some(0));
     assert_api_agrees(&dir, "a.ts");
@@ -812,7 +1029,7 @@ fn check_reports_no_unavailable_name_after_a_program_diagnostic() {
         ("c.tsx", "export {};\n"),
     ]);
     for (other, code) in [("missing.ts", "TS6053"), ("c.tsx", "TS6054")] {
-        let output = run(&dir, &["check", "a.ts", other]);
+        let output = run(&dir, &["check", "--pin", "a.ts", other]);
         let stdout = text(&output.stdout);
         assert!(stdout.starts_with(&format!("error {code}: ")), "{stdout}");
         assert!(!stdout.contains("STC0027"), "{stdout}");
@@ -828,7 +1045,11 @@ fn check_refuses_a_path_of_the_library() {
     let dir = project(&[]);
     let output = run(
         &dir,
-        &["check", "submilli:///declarations/submilli.globals.d.ts"],
+        &[
+            "check",
+            "--pin",
+            "submilli:///declarations/submilli.globals.d.ts",
+        ],
     );
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(text(&output.stdout), "");
@@ -843,7 +1064,7 @@ fn check_refuses_a_path_of_the_library() {
     // A relative name that begins with the scheme is a file of the current
     // directory, read from the file system (STC0027 shows it was checked).
     let dir = project(&[("submilli:x.ts", "export const g = globalThis;\n")]);
-    let output = run(&dir, &["check", "submilli:x.ts"]);
+    let output = run(&dir, &["check", "--pin", "submilli:x.ts"]);
     assert!(
         text(&output.stdout).starts_with("submilli:x.ts(1,18): error STC0027: "),
         "{}{}",
@@ -875,7 +1096,7 @@ fn check_resolves_imports_by_module_path_and_package_name() {
             "import { b } from \"../b\";\nexport const d: number = b;\n",
         ),
     ]);
-    let output = run(&dir, &["check", "a.ts"]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
     assert_eq!(text(&output.stdout), "", "{}", text(&output.stderr));
     assert_eq!(output.status.code(), Some(0));
     let _ = std::fs::remove_dir_all(&dir);
@@ -896,7 +1117,7 @@ fn check_resolves_imports_by_module_path_and_package_name() {
         ("c.ts", "export const c = 1;\n"),
         ("e.ts", "export const e = 1;\n"),
     ]);
-    let output = run(&dir, &["check", "a.ts"]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
     let stdout = text(&output.stdout);
     let missing: Vec<&str> = stdout
         .lines()
@@ -932,7 +1153,7 @@ fn check_follows_no_symbolic_link_an_import_writes() {
     std::os::unix::fs::symlink(".", dir.join("m")).unwrap();
     std::os::unix::fs::symlink("b.ts", dir.join("k.ts")).unwrap();
     let started = std::time::Instant::now();
-    let output = run(&dir, &["check", "a.ts"]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
     let stdout = text(&output.stdout);
     let missing: Vec<&str> = stdout
@@ -963,7 +1184,7 @@ fn check_imports_no_declaration_file_and_writes_directories_in_their_case() {
         ("sub/z.ts", "export const z = 1;\n"),
         ("a/b.ts", "export const v = 1;\n"),
     ]);
-    let output = run(&dir, &["check", "a.ts"]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
     let stdout = text(&output.stdout);
     let missing: Vec<&str> = stdout
         .lines()
@@ -1006,7 +1227,7 @@ fn check_writes_a_file_that_names_the_importers_directory_in_its_case() {
         ),
     ]);
     for (root, specifier) in [("w/a.ts", "../w"), ("c.D/a.ts", "../c.D")] {
-        let output = run(&dir, &["check", root]);
+        let output = run(&dir, &["check", "--pin", root]);
         let stdout = text(&output.stdout);
         assert!(
             stdout.contains(&format!(
@@ -1037,7 +1258,7 @@ fn check_reads_namespace_and_type_only_imports_as_typescript() {
             "import * as uuid from \"submilli:uuid\";\nexport function v(): string {\n  return uuid.v7();\n}\nexport const w = uuid;\n",
         ),
     ]);
-    let output = run(&dir, &["check", "a.ts"]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
     assert_eq!(
         text(&output.stdout),
         "a.ts(5,32): error TS1361: 'v' cannot be used as a value because it was imported using 'import type'.\n\
@@ -1076,7 +1297,7 @@ fn check_checks_a_declaration_file_as_the_pin_does() {
     }
     // The pin's own errors of a declaration file (TS1039, an initializer in
     // an ambient context).
-    let output = run(&dir, &["check", "e.d.ts"]);
+    let output = run(&dir, &["check", "--pin", "e.d.ts"]);
     assert!(
         text(&output.stdout).contains("e.d.ts(1,27): error TS1039"),
         "{}",

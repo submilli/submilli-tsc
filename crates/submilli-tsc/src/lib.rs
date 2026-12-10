@@ -63,6 +63,7 @@ mod class_rules;
 pub mod command_line;
 pub mod compile;
 mod compile_thread;
+pub mod diagnostic;
 mod exception_rules;
 mod front_end;
 pub mod frontend;

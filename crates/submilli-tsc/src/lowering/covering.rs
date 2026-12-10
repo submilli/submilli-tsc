@@ -79,7 +79,9 @@
 //! the errors themselves (the checks', reported as they are).
 
 use submilli_front_end::compiler_error::CompilerFailure;
-use submilli_front_end::{Diagnostic, Severity, Span};
+use submilli_front_end::{Severity, Span};
+
+use crate::diagnostic::Diagnostic;
 
 use crate::ast::Ast;
 use crate::ast::{is_type_node, skip_parentheses};
@@ -267,16 +269,9 @@ pub(crate) struct Covering {
 }
 
 impl Covering {
-    /// The errors among `diagnostics`, of no code known.
-    #[cfg(test)]
-    pub(crate) fn new(diagnostics: &[Diagnostic]) -> Self {
-        Self::with_codes(diagnostics, &[])
-    }
-
-    /// The errors among `diagnostics`, the first of which have the
-    /// checker's `codes`, one each, in order (the checks beside it give
-    /// errors of no code).
-    pub(crate) fn with_codes(diagnostics: &[Diagnostic], codes: &[i32]) -> Self {
+    /// The errors among `diagnostics`: the checker's by their `TS` codes,
+    /// and the checks' beside it (an STC code, of no checker code).
+    pub(crate) fn of(diagnostics: &[Diagnostic]) -> Self {
         let mut reported = false;
         let mut spans = Vec::new();
         let mut elaborable = Vec::new();
@@ -286,7 +281,7 @@ impl Covering {
         let mut not_nullish_calls = Vec::new();
         let mut not_conversions = Vec::new();
         let mut beside = Vec::new();
-        for (index, diagnostic) in diagnostics.iter().enumerate() {
+        for diagnostic in diagnostics {
             if diagnostic.severity != Severity::Error {
                 continue;
             }
@@ -297,7 +292,7 @@ impl Covering {
             }
             let key = (span.file.0, span.start, span.end);
             spans.push(key);
-            let code = codes.get(index).copied();
+            let code = diagnostic.code.ts();
             if code.is_none() {
                 beside.push(key);
             }
@@ -365,8 +360,8 @@ impl Covering {
     /// `missing-read-storage`'s rule, `stored_reads`): before
     /// [`Self::add_recovered`], which finds what they all cover.
     pub(crate) fn add_errors(&mut self, diagnostics: &[Diagnostic]) {
-        // (The lists `with_codes` makes of errors of no code, merged.)
-        // (Every field named: those `with_codes` leaves empty, which
+        // (The lists `of` makes of errors of no checker code, merged.)
+        // (Every field named: those `of` leaves empty, which
         // `add_recovered` fills, too, so a list it gains is merged.)
         let Covering {
             errors,
@@ -390,7 +385,7 @@ impl Covering {
             reported,
             graph: _,
             marked: _,
-        } = Self::with_codes(diagnostics, &[]);
+        } = Self::of(diagnostics);
         self.reported |= reported;
         for (spans, more) in [
             (&mut self.errors, errors),
@@ -6182,13 +6177,11 @@ mod tests {
     use submilli_front_end::FileId;
 
     fn error(file: u32, start: u32, end: u32) -> Diagnostic {
-        Diagnostic {
-            severity: Severity::Error,
-            span: Span::new(FileId(file), start, end).unwrap(),
-            message: String::new(),
-            help: Vec::new(),
-            notes: Vec::new(),
-        }
+        Diagnostic::stc(
+            crate::diagnostic::Stc::NotLowered,
+            Span::new(FileId(file), start, end).unwrap(),
+            String::new(),
+        )
     }
 
     fn span(file: u32, start: u32, end: u32) -> Span {
@@ -6197,7 +6190,7 @@ mod tests {
 
     #[test]
     fn an_error_covers_what_holds_it_and_is_at_its_own_span() {
-        let covering = Covering::new(&[error(0, 10, 14), error(0, 30, 31)]);
+        let covering = Covering::of(&[error(0, 10, 14), error(0, 30, 31)]);
         assert!(covering.has_errors());
         assert!(covering.is_at(span(0, 10, 14)));
         assert!(!covering.is_at(span(0, 10, 15)));
@@ -6214,7 +6207,7 @@ mod tests {
 
     #[test]
     fn an_error_inside_a_hole_is_left_out() {
-        let covering = Covering::new(&[error(0, 20, 22), error(0, 40, 41)]);
+        let covering = Covering::of(&[error(0, 20, 22), error(0, 40, 41)]);
         let call = span(0, 10, 50);
         assert!(covering.is_within_outside(call, &[span(0, 18, 25)], false));
         assert!(!covering.is_within_outside(call, &[span(0, 18, 25), span(0, 30, 45)], false));
@@ -6228,7 +6221,7 @@ mod tests {
 
     #[test]
     fn an_error_inside_the_inner_span_is_left_out() {
-        let covering = Covering::new(&[error(0, 20, 22)]);
+        let covering = Covering::of(&[error(0, 20, 22)]);
         assert!(!covering.is_within_but_not(span(0, 10, 30), span(0, 18, 30)));
         assert!(covering.is_within_but_not(span(0, 10, 30), span(0, 23, 30)));
     }
@@ -6237,10 +6230,10 @@ mod tests {
     fn a_warning_or_an_error_of_no_extent_covers_nothing() {
         let mut warning = error(0, 10, 14);
         warning.severity = Severity::Warning;
-        let covering = Covering::new(&[warning]);
+        let covering = Covering::of(&[warning]);
         assert!(!covering.has_errors());
         assert!(!covering.is_within(span(0, 0, 100)));
-        let covering = Covering::new(&[error(0, 0, 0)]);
+        let covering = Covering::of(&[error(0, 0, 0)]);
         assert!(covering.has_errors());
         assert!(!covering.is_within(span(0, 0, 100)));
     }

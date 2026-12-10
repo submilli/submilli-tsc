@@ -411,3 +411,27 @@ pub fn is_prelude_import_noop(ast: &Ast, declaration: Node, scope: &SubmilliScop
         }
     }
 }
+
+/// The bytes of type text a checker prints in full by `noErrorTruncation`
+/// in `submilli` mode before it prints types at the pin's default length
+/// (D-827): 1 MiB, the most of a list of diagnostics the text renderer shows
+/// (upstream's `RenderLimits`). A message prints a type up to the pin's
+/// cutoff of 1,000,000 characters, so without it a short program whose
+/// types double at each declaration prints megabytes at each error.
+pub const UNTRUNCATED_TYPE_TEXT: usize = 1 << 20;
+
+impl Checker<'_> {
+    /// Whether `noErrorTruncation` still prints a type in full: always in
+    /// `pin` mode; in `submilli` mode while this checker has printed less
+    /// than [`UNTRUNCATED_TYPE_TEXT`] bytes of types in full (D-827).
+    pub(crate) fn may_print_in_full(&self) -> bool {
+        self.compiler_options.submilli_scope().is_none()
+            || self.untruncated_type_text < UNTRUNCATED_TYPE_TEXT
+    }
+
+    /// Counts `printed`, a type text printed in full by `noErrorTruncation`,
+    /// against [`UNTRUNCATED_TYPE_TEXT`] (D-827).
+    pub(crate) fn note_printed_in_full(&mut self, printed: usize) {
+        self.untruncated_type_text = self.untruncated_type_text.saturating_add(printed);
+    }
+}

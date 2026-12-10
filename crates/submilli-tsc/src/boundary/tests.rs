@@ -198,9 +198,44 @@ fn a_bind_limit_ends_the_program_before_the_check() {
         Bound::BindDepth.message(Bound::BindDepth.maximum())
     );
     assert_eq!(help, Bound::BindDepth.help());
-    // The chain's links start where it does, after `let x =` on line 1.
+    // The chain's links start where it does, after `let x = ` on line 1: at
+    // its first token, past the space before it (I-021; the base gave
+    // column 7, the space).
     assert!(location.file_name.ends_with("/a.ts"));
-    assert_eq!((location.line, location.column), (1, 7));
+    assert_eq!((location.line, location.column), (1, 8));
+}
+
+// The binder's work limit latches where no node is at hand (a scan's
+// charge): it is located where the bind stopped, the next node it entered
+// (I-027; the base gave no location, rendered at `<compiler>`).
+#[test]
+fn a_bind_work_limit_is_located_where_the_bind_stopped() {
+    let text = format!("declare const x: any;\nlet a = x{};\n", "?.y".repeat(2_000));
+    let dir = source(&text);
+    let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::BindWork, 100_000));
+    let result = check_program_with_budget(options(&dir), budget, |_, _| {
+        panic!("a failed program is not rendered")
+    });
+    let Err(ProgramFailure {
+        failure: CompilerFailure::Limit { message, span, .. },
+        location: Some(location),
+    }) = result
+    else {
+        panic!("not a located limit: {result:?}");
+    };
+    assert_eq!(message, Counter::BindWork.message(100_000));
+    assert!(span.is_some());
+    assert!(location.file_name.ends_with("/a.ts"), "{location:?}");
+    // At the chain, past the space before it, on line 2.
+    assert_eq!((location.line, location.column), (1, 8), "{location:?}");
+    let byte = usize::try_from(location.byte_start).unwrap();
+    assert!(
+        location
+            .text
+            .get(byte..)
+            .is_some_and(|rest| rest.starts_with("x?.y?.y")),
+        "{location:?}"
+    );
 }
 
 // Once the budget holds a failure the boundary collects no bind diagnostics:
@@ -330,6 +365,54 @@ fn a_located_failure_names_its_file_line_and_column() {
     ] {
         assert_eq!(locate(ast, bad), None, "{bad:?}");
     }
+}
+
+// A span that holds trivia alone keeps its start where the next token is
+// past its end: it starts at its end (I-021's skip is clamped), never after.
+#[test]
+fn a_span_of_trivia_alone_starts_at_its_end() {
+    let text = "let x = 1;\n\n\nlet y = 2;\n";
+    let dir = source(text);
+    let program = Program::load(options(&dir)).unwrap();
+    let ast = program.ast();
+    let file = ast
+        .source_file_order()
+        .iter()
+        .copied()
+        .find(|&file| {
+            try_loaded_file(ast, file).is_some_and(|loaded| {
+                FileLike::Source(loaded.root)
+                    .file_name(ast)
+                    .ends_with("/a.ts")
+            })
+        })
+        .unwrap();
+    let file = FileId(u32::try_from(file).unwrap());
+    // The first line break of three: the next token is at 13.
+    let location = locate(
+        ast,
+        Span {
+            file,
+            start: 10,
+            end: 11,
+        },
+    )
+    .unwrap();
+    assert_eq!((location.start, location.end), (11, 11), "{location:?}");
+    // (0-based, as the pin's positions.)
+    assert_eq!((location.line, location.column), (1, 0));
+    assert_eq!((location.byte_start, location.byte_end), (11, 11));
+    // A span that reaches the token starts at it.
+    let location = locate(
+        ast,
+        Span {
+            file,
+            start: 10,
+            end: 16,
+        },
+    )
+    .unwrap();
+    assert_eq!((location.start, location.line, location.column), (13, 3, 0));
 }
 
 // A located failure whose span is past its file's text is one failure with no

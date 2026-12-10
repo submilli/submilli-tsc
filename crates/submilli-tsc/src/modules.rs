@@ -62,9 +62,11 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use submilli_front_end::ModulePath;
 use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::source::is_relative_specifier;
-use submilli_front_end::{Diagnostic, ModulePath, Severity};
+
+use crate::diagnostic::{Diagnostic, Stc};
 
 use crate::ast::{Ast, source_file_imports};
 use crate::frontend::compiler::CreateModuleResolver;
@@ -804,13 +806,14 @@ pub(crate) fn type_only_imports(
             if is_relative_specifier(&module) || !type_only.contains(module.as_str()) {
                 continue;
             }
-            found.push(Diagnostic {
-                severity: Severity::Error,
-                span: specifier_span(files, root, specifier)?,
-                message: format!("package `{module}` is not a dependency of `{package_name}`"),
-                help: vec![type_only_help(&module)],
-                notes: Vec::new(),
-            });
+            found.push(
+                Diagnostic::stc(
+                    Stc::TypeOnlyPackageImport,
+                    specifier_span(files, root, specifier)?,
+                    format!("package `{module}` is not a dependency of `{package_name}`"),
+                )
+                .with_note(type_only_help(&module)),
+            );
         }
     }
     Ok(found)
@@ -882,16 +885,16 @@ pub(crate) fn cycle(
         return Ok(None);
     };
     let (root, specifier) = closing;
-    Ok(Some(Diagnostic {
-        severity: Severity::Error,
-        span: specifier_span(files, root, specifier)?,
-        message: format!("circular import: {}", names.join(" -> ")),
-        help: vec![
-            "break the cycle by inlining one import or extracting shared declarations into a third module"
-                .to_string(),
-        ],
-        notes: Vec::new(),
-    }))
+    Ok(Some(
+        Diagnostic::stc(
+            Stc::CircularImport,
+            specifier_span(files, root, specifier)?,
+            format!("circular import: {}", names.join(" -> ")),
+        )
+        .with_note(
+            "break the cycle by inlining one import or extracting shared declarations into a third module",
+        ),
+    ))
 }
 
 /// The module specifiers of `root`'s top-level import and export

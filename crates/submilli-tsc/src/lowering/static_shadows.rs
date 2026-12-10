@@ -655,8 +655,8 @@ impl<'l> Lowerer<'l, '_> {
         if self.checker.is_type_assignable_to(base_ty, field_ty) {
             return None;
         }
-        let field_text = self.checker.type_to_string(field_ty);
-        let base_text = self.checker.type_to_string(base_ty);
+        let field_text = self.type_text(field_ty);
+        let base_text = self.type_text(base_ty);
         Some(format!(
             "field `{name}` holds a value its declaration does not admit: \
              `{class}.{name}: {field_text}` narrows the inherited `{base_owner}.{name}: {base_text}`, \

@@ -786,6 +786,10 @@ pub struct Checker<'a> {
     /// runtime's typed AST (`typed_facts`, D-156); recorded in `submilli`
     /// mode only.
     pub(crate) typed_facts: TypedFacts,
+    /// SUBMILLI INTERVENTION (D-827): the bytes of type text printed in
+    /// full by `noErrorTruncation`, which `submilli` mode bounds
+    /// (`profile::UNTRUNCATED_TYPE_TEXT`); Go: checker.go:Checker.
+    pub(crate) untruncated_type_text: usize,
     pub enum_number_index_info: IndexInfoId,
     pub any_base_type_index_info: IndexInfoId,
     pub pattern_ambient_modules: Vec<PatternAmbientModule>,
@@ -1298,6 +1302,8 @@ impl<'a> Checker<'a> {
             cached_arguments_referenced: FxHashMap::default(),
             prelude_import_noops: FxHashMap::default(),
             typed_facts: TypedFacts::new(compiler_options.submilli_scope().is_some()),
+            // SUBMILLI INTERVENTION (D-827): none printed yet; Go: checker.go:NewChecker.
+            untruncated_type_text: 0,
             enum_number_index_info: IndexInfoId::NIL,
             any_base_type_index_info: IndexInfoId::NIL,
             pattern_ambient_modules: Vec::new(),

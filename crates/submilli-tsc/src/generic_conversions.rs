@@ -88,9 +88,9 @@ pub(crate) mod higher_order;
 
 use std::rc::Rc;
 
+use crate::diagnostic::{Diagnostic, Stc};
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
-use submilli_front_end::{Diagnostic, Severity};
 
 use crate::ast::Ast;
 use crate::prelude::{
@@ -159,13 +159,14 @@ pub(crate) fn check(
         found.sort_by_key(|(start, end, _)| (*start, *end));
         for (start, end, finding) in found {
             let (message, help) = rule.message(&finding);
-            diagnostics.push(Diagnostic {
-                severity: Severity::Error,
-                span: files.span(root, start, end)?,
-                message,
-                help,
-                notes: Vec::new(),
-            });
+            diagnostics.push(
+                Diagnostic::stc(
+                    Stc::GenericFunctionValue,
+                    files.span(root, start, end)?,
+                    message,
+                )
+                .with_notes(help),
+            );
         }
     }
     Ok(diagnostics)

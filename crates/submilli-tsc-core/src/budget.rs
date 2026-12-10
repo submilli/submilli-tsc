@@ -580,6 +580,12 @@ pub struct Budget {
     line_walk_spent: Cell<u64>,
     include_reason_copies_spent: Cell<u64>,
     failure: OnceCell<Fatal>,
+    /// Where the first located check met a latched limit of the binder's
+    /// work (`Counter::BindWork`), which a charge latches with no span: the
+    /// next node the bind enters checks its depth there, so it is where the
+    /// bind stopped (I-027, DIA-001). Another limit of no span keeps none:
+    /// what checks next need not be where its work ran out.
+    late_span: OnceCell<Span>,
 }
 
 impl Budget {
@@ -627,7 +633,23 @@ impl Budget {
         value: u64,
         locate: impl FnOnce() -> Span,
     ) -> Result<(), Fatal> {
-        self.checkpoint()?;
+        if let Some(failure) = self.failure.get() {
+            // The binder's work limit is located at the first place that
+            // checks after it: the next node the bind enters.
+            if let Fatal::Limit(limit) = failure
+                && limit.span().is_none()
+                && matches!(
+                    limit.reason(),
+                    LimitReason::Counter {
+                        counter: Counter::BindWork,
+                        ..
+                    }
+                )
+            {
+                let _ = self.late_span.get_or_init(locate);
+            }
+            return self.checkpoint();
+        }
         let max = self.limits.bound(bound);
         if value > max {
             let limit = LimitExceeded::new(LimitReason::Bound { bound, max }).with_span(locate());
@@ -679,20 +701,27 @@ impl Budget {
             .saturating_sub(self.spent(counter))
     }
 
-    /// The first failure, if any.
+    /// The first failure, if any, as it was latched: the binder's work
+    /// limit without the location a later located check gave it, which
+    /// [`Self::checkpoint`] adds.
     #[must_use]
     pub fn failure(&self) -> Option<&Fatal> {
         self.failure.get()
     }
 
-    /// Fails with the first failure, if any.
+    /// Fails with the first failure, if any: the binder's work limit is
+    /// located where a located check met it after (`check_at`), once one
+    /// did.
     ///
     /// # Errors
     ///
     /// The latched failure.
     pub fn checkpoint(&self) -> Result<(), Fatal> {
         match self.failure.get() {
-            Some(failure) => Err(failure.clone()),
+            Some(failure) => Err(match (failure, self.late_span.get()) {
+                (Fatal::Limit(limit), Some(span)) => Fatal::Limit(limit.with_span(*span)),
+                _ => failure.clone(),
+            }),
             None => Ok(()),
         }
     }
@@ -830,6 +859,74 @@ mod tests {
                 .with_bound(Bound::TypeNodes, 3)
                 .bound(Bound::TypeNodes),
             3
+        );
+    }
+
+    // The binder's work limit latches with no span: the first located check
+    // after it locates it, once (I-027); a limit located when it latched,
+    // another limit of no span, or an internal error, keeps its own (or
+    // none).
+    #[test]
+    fn a_limit_latched_without_a_span_is_located_by_the_next_located_check() {
+        use crate::failure::FileId;
+        let at = |start| Span::new(FileId(0), start, start + 1).unwrap();
+        let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::BindWork, 1));
+        assert!(budget.charge(Counter::BindWork, 2).is_err());
+        let Err(Fatal::Limit(limit)) = budget.checkpoint() else {
+            panic!("a limit");
+        };
+        assert_eq!(limit.span(), None);
+        let Err(Fatal::Limit(limit)) = budget.check_at(Bound::BindDepth, 1, || at(7)) else {
+            panic!("a limit");
+        };
+        assert_eq!(limit.span(), Some(at(7)));
+        // The first place wins; a later check does not move it.
+        let _ = budget.check_at(Bound::BindDepth, 1, || at(9));
+        let Err(Fatal::Limit(limit)) = budget.checkpoint() else {
+            panic!("a limit");
+        };
+        assert_eq!(limit.span(), Some(at(7)));
+
+        // A bound's limit is located where it latched.
+        let budget = Budget::with_limits(Limits::PRODUCT.with_bound(Bound::BindDepth, 1));
+        let _ = budget.check_at(Bound::BindDepth, 2, || at(3));
+        let _ = budget.check_at(Bound::BindDepth, 1, || at(5));
+        let Err(Fatal::Limit(limit)) = budget.checkpoint() else {
+            panic!("a limit");
+        };
+        assert_eq!(limit.span(), Some(at(3)));
+
+        // Another counter's limit, or a bound's latched with no span
+        // (`check`), is not located by a later check.
+        let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::TypeWork, 1));
+        assert!(budget.charge(Counter::TypeWork, 2).is_err());
+        let _ = budget.check_at(Bound::BindDepth, 1, || at(5));
+        let Err(Fatal::Limit(limit)) = budget.checkpoint() else {
+            panic!("a limit");
+        };
+        assert_eq!(limit.span(), None);
+        let budget = Budget::with_limits(Limits::PRODUCT.with_bound(Bound::NameCount, 1));
+        assert!(budget.check(Bound::NameCount, 2).is_err());
+        let _ = budget.check_at(Bound::BindDepth, 1, || at(5));
+        let Err(Fatal::Limit(limit)) = budget.checkpoint() else {
+            panic!("a limit");
+        };
+        assert_eq!(limit.span(), None);
+
+        // An internal error is not located by a later check.
+        let budget = Budget::new();
+        let _ = budget.fail(InternalError::new("broken"));
+        let _ = budget.check_at(Bound::BindDepth, 1, || at(5));
+        let Err(Fatal::Internal(internal)) = budget.checkpoint() else {
+            panic!("an internal error");
+        };
+        assert_eq!(
+            internal.into_compiler_failure(crate::failure::CompilerStage::Infer),
+            crate::failure::CompilerFailure::Internal {
+                stage: crate::failure::CompilerStage::Infer,
+                span: None,
+                message: "broken".to_string(),
+            }
         );
     }
 }
