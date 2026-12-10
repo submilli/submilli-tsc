@@ -96,7 +96,8 @@ diagnostics onto the contract's `Diagnostic` with the caller's file ids
 one rule itself, before it lowers anything, as its criteria are its own: a
 read that may hold the missing value of a read stored into a place
 TypeScript narrows (`lowering/stored_reads`, INT-141, D-779: STC0041 for
-row `missing-read-storage`, O-137). A
+row `missing-read-storage`, O-137), in rounds to a fixed point, as a read
+taken into another such place is a store in turn (INT-145, D-810). A
 program failure is one `CompileError`.
 
 ### The typed AST (INT-004)

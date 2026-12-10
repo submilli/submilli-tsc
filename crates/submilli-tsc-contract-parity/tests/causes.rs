@@ -69,6 +69,9 @@ const NAMED: &[(&str, &[&str])] = &[
             "997_stored_reads_discarded_tested_or_deleted.ts",
             "998_stored_reads_through_operands_casts_and_defaults.ts",
             "999_stored_reads_by_symbol_after_finally_and_held_chains.ts",
+            // (Likewise `G`, `H` and `K` of `1000` and `1001`, INT-145.)
+            "1000_stored_reads_taken_where_typescript_takes_undefined.ts",
+            "1001_stored_reads_from_iterated_patterns_and_copy_cycles.ts",
         ],
     ),
     (

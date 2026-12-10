@@ -54,8 +54,8 @@ fn rejected(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// The texts of the reads `source` refuses as not lowered yet: used where
-/// TypeScript takes them as `T | undefined` (STC0025, owner INT-145).
+/// The texts of the reads `source` refuses as not lowered yet: held where
+/// TypeScript types what holds them by them (STC0025, owner INT-147).
 fn refused(source: &str) -> Vec<String> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
     diagnostics
@@ -287,8 +287,10 @@ fn a_call_ends_the_path_only_where_its_effects_signature_takes_undefined_out() {
 /// A read TypeScript narrows to `never` by a check of the place after the
 /// store (`G === undefined`) is `undefined` there under the row: at `T`
 /// the rule's error, naming the place's type; at a check or where `T |
-/// undefined` is taken, a planned refusal (INT-145, I-704). A read no
-/// store of a missing value reaches is not decided.
+/// undefined` is taken, the place's plain read (INT-145, I-704); held by a
+/// function's own local, whose type TypeScript infers from it (`never`),
+/// a planned refusal (INT-147, D-809). A read no store of a missing value
+/// reaches is not decided.
 #[test]
 fn a_read_narrowed_to_never_after_the_store_is_decided() {
     let program = |body: &str| {
@@ -317,8 +319,17 @@ fn a_read_narrowed_to_never_after_the_store_is_decided() {
         "G = xs[5]; if (G === undefined) { switch (G) { default: return 1; } } return 0;",
         "G = xs[5]; if (G === undefined) { console.log(G); } return 0;",
         "G = xs[5]; if (G === undefined) { return G ?? 3; } return 0;",
+        "G = xs[5]; return G ?? (G ?? 1);",
+        "G = xs[5]; if (G === undefined) { return `${G}`.length; } return 0;",
+    ] {
+        accepted(&program(body));
+    }
+    for body in [
+        "G = xs[5]; if (G === undefined) { const v = G; return v ?? 1; } return 0;",
+        "G = xs[5]; if (G === undefined) { let v; v = G; return v ?? 1; } return 0;",
     ] {
         assert_eq!(refused(&program(body)), ["G"], "{body}");
+        assert!(rejected(&program(body)).is_empty(), "{body}");
     }
     accepted(&program(
         "G = 1; if (G === undefined) { const n: number = G; return n; } return xs.length;",
@@ -335,11 +346,12 @@ fn a_read_narrowed_to_never_after_the_store_is_decided() {
 /// The uses that are no check, where TypeScript would not take the value
 /// as `T | undefined` either: a value at `T`, an initializer of type `T`,
 /// a template's span into a `number` (`!`'s assertion tests the value at
-/// run time, O-42: accepted, INT-144, I-692); the uses
-/// where it would (an argument of an `unknown` parameter, a store
-/// into another place TypeScript narrows, a captured local's initializer
-/// of a type with `undefined`, a template's span, a string's `+`) are a
-/// planned refusal until the post-pass retypes them (INT-145, I-693).
+/// run time, O-42: accepted, INT-144, I-692); the uses where it would (an
+/// argument of an `unknown` parameter, a store into another place
+/// TypeScript narrows, a captured local's initializer of a type with
+/// `undefined`, a template's span, a string's `+`) take the value as
+/// `undefined` (INT-145, I-693); a closure's result TypeScript infers from
+/// the read is at `T` (INT-147, D-809).
 #[test]
 fn uses_that_are_no_check_are_the_rules_error() {
     let prefix = "let G: number | undefined = 0;\nlet H: number | undefined = 0;\nfunction show(v: unknown): void {}\nfunction f(xs: number[]): number {\n  G = xs[5];\n";
@@ -357,15 +369,17 @@ fn uses_that_are_no_check_are_the_rules_error() {
         "console.log(G); return 0;",
         "return String(G).length;",
         "H = G; return 0;",
-        "let c: number | undefined = G; const g = () => c; return 0;",
+        "let c: number | undefined = G; const g = (): number | undefined => c; return 0;",
         "const s: string = `${G}`; return s.length;",
         "return (\"v=\" + G).length;",
         "return (xs.length ? G : 0) === 0 ? 1 : (\"\" + (xs.length ? 0 : G)).length;",
     ] {
         let source = format!("{prefix}  {body}\n}}");
-        assert_eq!(refused(&source), ["G"], "{source}");
-        assert!(rejected(&source).is_empty(), "{source}");
+        accepted(&source);
     }
+    let source =
+        format!("{prefix}  let c: number | undefined = G; const g = () => c; return g();\n}}");
+    assert_eq!(rejected(&source), ["c"], "{source}");
     // A `for` loop's condition and a `do` loop's are tests.
     accepted(&format!(
         "{prefix}  for (; G;) {{ return 1; }}\n  do {{ G = 0; }} while (G);\n  return 0;\n}}"
@@ -1476,6 +1490,9 @@ fn every_carrier_into_each_consumer_is_decided_by_both_passes() {
         "(effect(), c ? G : u)",
         "(G satisfies number)",
         "((G satisfies number) as number | string)",
+        "(c ? G : G)",
+        "(effect(), (effect(), G))",
+        "(G ?? G)",
     ];
     let consumers = [
         "{v}; return 1;",
@@ -1501,6 +1518,21 @@ fn every_carrier_into_each_consumer_is_decided_by_both_passes() {
         "const a: P[] = [{v}]; return a.length;",
         "hd[i + 0].v = {v}; return 1;",
         "const o = { a: {v} } satisfies { a?: P }; return o.a === undefined ? 1 : 2;",
+        // (Where TypeScript takes the value as `T | undefined`, INT-145: a
+        // template, a string's `+` and `+=`, a store into another place
+        // and its read, an auto-typed `let`, an annotated local, a `case`
+        // label; and each under a check that narrows the place to `never`.)
+        "return `${{v}}`.length;",
+        "return (s + {v}).length;",
+        "let t = s; t += {v}; return t.length;",
+        "H = {v}; return H ?? 1;",
+        "H = {v}; return H + 1;",
+        "let x; x = {v}; return x ?? 1;",
+        "const x: P = {v}; return x === undefined ? 1 : 2;",
+        "switch (u) { case {v}: return 1; default: return 2; }",
+        "if (G === undefined) { return take({v}); } return 2;",
+        "if (G === undefined) { H = {v}; return H ?? 1; } return 2;",
+        "if (G === undefined) { switch ({v}) { case undefined: return 1; } } return 2;",
     ];
     for carrier in carriers {
         for consumer in consumers {
@@ -1689,14 +1721,15 @@ fn many_holding_locals_take_no_walk_unless_a_store_reads_them() {
     accepted(&locals(1600, true));
 }
 
-/// The local walks nest at most eight deep (a store's value asks of the
-/// locals it reads, each walk of a store's local's reads): a chain of
-/// copies of a checked local is followed to the check through seven
-/// copies (eight locals walked), and past them decided by the first local's values (D-806's
-/// fail-safe: the rule's error); a chain of thousands lowers, with no
-/// recursion past the bound.
+/// The local walks nest at most 1,024 deep (a store's value asks of the
+/// locals it reads, each walk of a store's local's reads; I-717 measured
+/// the stack each takes): a chain of copies of a checked local is
+/// followed to the check through 1,023 copies (1,024 locals walked), and
+/// past them decided by the first local's values (D-806's fail-safe: the
+/// rule's error); a chain of thousands lowers, with no recursion past the
+/// bound.
 #[test]
-fn the_local_walks_nest_at_most_eight_deep() {
+fn the_local_walks_nest_at_most_1024_deep() {
     let chain = |copies: usize| {
         let mut source = String::from(
             "let G: number | undefined = 0;\nfunction f(xs: number[]): number {\n  const a0 = xs[5];\n  if (a0 === undefined) { return 0; }\n",
@@ -1708,7 +1741,8 @@ fn the_local_walks_nest_at_most_eight_deep() {
         source
     };
     accepted(&chain(7));
-    assert_eq!(rejected(&chain(8)), ["G"]);
+    accepted(&chain(1023));
+    assert_eq!(rejected(&chain(1024)), ["G"]);
     assert_eq!(rejected(&chain(3000)), ["G"]);
 }
 
@@ -1931,18 +1965,19 @@ fn only_a_destructuring_target_stores_into_its_elements() {
 }
 
 /// A cast decides a stored read by whether it widens (`is_widening_cast`):
-/// a cast that narrows is a use at the read's type (the rule's error,
-/// though a check follows it); a cast to a type with `undefined` carries
+/// a cast that narrows has a run-time check (O-40), which tests the value
+/// as `!` does (`is_checked_cast`, I-723, D-810); a cast to a type with `undefined` carries
 /// the read to where its value goes (a narrowing cast after it, to a
 /// place of no `undefined`, keeps the store's check there: accepted, as
 /// D-803's climb past a proven cast); a cast to `unknown` is a check.
 #[test]
 fn each_cast_is_decided_by_whether_it_widens() {
     let prefix = "let G: number | undefined = 0;\nfunction h(u: unknown): number { return typeof u === \"number\" ? u : 0; }\nfunction f(xs: number[]): number { G = xs[5]; ";
-    assert_eq!(
-        rejected(&format!("{prefix}return (G as 5) ?? 1; }}")),
-        ["G"]
-    );
+    // (A cast with a run-time check, O-40, tests the value: a missing one
+    // fails it with `TypeError`, as `!` does, I-723.)
+    accepted(&format!("{prefix}return (G as 5) ?? 1; }}"));
+    accepted(&format!("{prefix}(G as never); return 1; }}"));
+    accepted(&format!("{prefix}const n: 5 = <5>G; return n; }}"));
     accepted(&format!(
         "{prefix}const n: number = (G as number | undefined) as number; return n; }}"
     ));
@@ -2183,5 +2218,1210 @@ fn labeled_jumps_out_of_nested_finally_blocks_are_walked_in_linear_time() {
     assert!(
         large_time < small_time * 64 + Duration::from_secs(2),
         "{small_time:?} for 4 of depth 6, {large_time:?} for 16 of depth 24"
+    );
+}
+
+/// The INT-145 prefix: two narrowed places, a consumer of each kind.
+const TAKEN_PREFIX: &str = "let G: number | undefined = 0;\nlet H: number | undefined = 0;\nfunction show(v: unknown): void {}\nfunction maybe(v: number | undefined): number { return v ?? 0; }\nfunction f(xs: number[]): number {\n  G = xs[5];\n";
+
+/// Each use where TypeScript takes the read as `T | undefined` (an
+/// argument of a parameter whose type has `undefined`, a template's span,
+/// a string's `+` or `+=`, a store into a place whose declared type has
+/// `undefined`, an annotated local's initializer, a `return` of a
+/// function whose type has `undefined`, an auto-typed `let`'s
+/// assignment) takes the value as it is (I-693, D-805); the same use at
+/// `T` (a parameter of `number`, an arithmetic operand) is the rule's
+/// error.
+#[test]
+fn each_use_that_takes_undefined_takes_the_read() {
+    for body in [
+        "show(G); return 0;",
+        "return maybe(G);",
+        "return `${G}`.length;",
+        "let s = \"v\"; s += G; return s.length;",
+        "return (G + \"!\").length;",
+        "H = G; return H ?? 3;",
+        "const o: { v: number | undefined } = { v: 0 }; o.v = G; return o.v ?? 6;",
+        "const a: (number | undefined)[] = [G]; return a[0] ?? 7;",
+        "const o: { a?: number | undefined } = { a: G }; return o.a ?? 5;",
+        "const v: number | undefined = G; return v ?? 4;",
+        "const g = (): number | undefined => G; return g() ?? 2;",
+        "let v; v = G; return v ?? 4;",
+    ] {
+        accepted(&format!("{TAKEN_PREFIX}  {body}\n}}"));
+    }
+    for body in [
+        "return G + 1;",
+        "const n: number = G; return n;",
+        "return Math.abs(G);",
+        "const a: number[] = [G]; return a.length;",
+        "return `${G * 2}`.length;",
+    ] {
+        let source = format!("{TAKEN_PREFIX}  {body}\n}}");
+        assert_eq!(rejected(&source), ["G"], "{source}");
+    }
+}
+
+/// A read taken into another place is a store of a missing value into it:
+/// that place's reads are decided in a later round, at `T` the rule's
+/// error, checked accepted; a chain of places is followed to its end, and
+/// a place overwritten after the store holds a value.
+#[test]
+fn a_read_taken_into_a_place_stores_into_it() {
+    assert_eq!(
+        rejected(&format!("{TAKEN_PREFIX}  H = G; return H + 1;\n}}")),
+        ["H"]
+    );
+    accepted(&format!(
+        "{TAKEN_PREFIX}  H = G; G = 1; return H ?? 20;\n}}"
+    ));
+    accepted(&format!("{TAKEN_PREFIX}  H = G; H = 2; return H + 1;\n}}"));
+    let chain = |n: usize, last: &str| {
+        let mut source = String::from("let G0: number | undefined = 0;\n");
+        for i in 1..=n {
+            writeln!(source, "let G{i}: number | undefined = 0;").unwrap();
+        }
+        source.push_str("function f(xs: number[]): number {\n  G0 = xs[5];\n");
+        for i in 1..=n {
+            writeln!(source, "  G{i} = G{};", i - 1).unwrap();
+        }
+        writeln!(source, "  return {last};\n}}").unwrap();
+        source
+    };
+    accepted(&chain(5, "G5 ?? 1"));
+    assert_eq!(rejected(&chain(5, "G5 + 1")), ["G5"]);
+    // (Through a function's own local that holds the read: its value,
+    // found to hold none in the round before `H`'s reads were decided, is
+    // asked again, so `K = v` is a store in the next round.)
+    let held = |last: &str| {
+        format!(
+            "let K: number | undefined = 0;\n{TAKEN_PREFIX}  H = G; const v = H; K = v; return {last};\n}}"
+        )
+    };
+    assert_eq!(rejected(&held("K + 1")), ["K"]);
+    accepted(&held("K ?? 1"));
+    // (A chain whose each link is a round: each round asks the rule's
+    // stores again, a step of its budget, in time that grows with it.)
+    let start = Instant::now();
+    accepted(&chain(100, "G100 ?? 1"));
+    let small_time = start.elapsed();
+    let start = Instant::now();
+    accepted(&chain(400, "G400 ?? 1"));
+    let large_time = start.elapsed();
+    assert!(
+        large_time < small_time * 64 + Duration::from_secs(5),
+        "{small_time:?} for 100, {large_time:?} for 400"
+    );
+}
+
+/// Each round after the first asks the rule's stores again, charged
+/// the work it does: past the program's budget (a chain whose rounds take
+/// more than 4,194,304 such steps) a limit failure, in bounded time.
+#[test]
+fn rounds_past_the_budget_of_asks_are_a_limit_failure() {
+    let chain = |n: usize| {
+        let mut source = String::from("let G0: number | undefined = 0;\n");
+        for i in 1..=n {
+            writeln!(source, "let G{i}: number | undefined = 0;").unwrap();
+        }
+        source.push_str("function f(xs: number[]): number {\n  G0 = xs[5];\n");
+        for i in 1..=n {
+            writeln!(source, "  G{i} = G{};", i - 1).unwrap();
+        }
+        writeln!(source, "  return G{n} ?? 1;\n}}").unwrap();
+        source
+    };
+    // (A chain of `n` links takes `n + 2` rounds, each after the first
+    // charged its asks of the `n` stores again and their value walks, some
+    // `4n`: 500 links are under the 4,194,304 steps, 2,000 past them.)
+    accepted(&chain(500));
+    let source = chain(2000);
+    let start = Instant::now();
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert!(
+        start.elapsed() < Duration::from_secs(120),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("steps of the program's rounds")),
+        "{:#?}",
+        diagnostics.iter().take(3).collect::<Vec<_>>()
+    );
+}
+
+/// A `let` with no type and no initializer (TypeScript's auto-typed local,
+/// declared `any` and narrowed by each assignment) holds the read an
+/// assignment stores into it: checked accepted, at `T` the missing
+/// value's run-time failure of row `missing-value`, as a function's own
+/// local with a type is (neither is a place the rule decides).
+#[test]
+fn an_auto_typed_local_holds_the_read_assigned_to_it() {
+    accepted(&format!("{TAKEN_PREFIX}  let v; v = G; return v ?? 4;\n}}"));
+    accepted(&format!(
+        "{TAKEN_PREFIX}  let v; v = G; return v === undefined ? 1 : v;\n}}"
+    ));
+    accepted("function f(xs: number[]): number { let v; v = xs[5]; return v ?? 4; }");
+    accepted(&format!("{TAKEN_PREFIX}  let v; v = G; return v + 1;\n}}"));
+    accepted(&format!(
+        "{TAKEN_PREFIX}  let v: number | undefined; v = G; return v ?? 16;\n}}"
+    ));
+    accepted(&format!(
+        "{TAKEN_PREFIX}  let v: number | undefined; v = G; return v + 1;\n}}"
+    ));
+    // (A variable of the checker's auto type that holds no read, a
+    // module-level `let v;` or one whose initializer is `undefined` or
+    // `null`, is narrowed by TypeScript to the read's type by the store:
+    // a planned refusal, INT-147. A `for…of` head's `let`, of the loop's
+    // type, is no such variable: the store is at `T`.)
+    for (declared, body) in [
+        ("let v;\n", "v = G; return v ?? 8;"),
+        ("let v = undefined;\n", "v = G; return v ?? 8;"),
+        ("", "let v = undefined; v = G; return v ?? 8;"),
+        ("", "let v = null; v = G; return v ?? 8;"),
+    ] {
+        let source = format!("{declared}{TAKEN_PREFIX}  {body}\n}}");
+        assert_eq!(refused(&source), ["G"], "{source}");
+        assert!(rejected(&source).is_empty(), "{source}");
+    }
+    let source =
+        format!("{TAKEN_PREFIX}  for (let v of xs) {{ v = G; return v ?? 7; }} return 0;\n}}");
+    assert_eq!(rejected(&source), ["G"], "{source}");
+    assert!(refused(&source).is_empty(), "{source}");
+}
+
+/// A `case` label is compared with `===`, a check: the read is accepted
+/// at a label, as at a discriminant.
+#[test]
+fn a_case_label_is_a_check() {
+    for body in [
+        "switch (1) { case G: return 1; default: return 8; }",
+        "switch (G) { case 1: return 1; default: return 8; }",
+        "switch (G) { case undefined: return 15; default: return 8; }",
+        "const n: number = xs.length; switch (n) { case 2: return 2; case G: return 1; default: return 8; }",
+    ] {
+        accepted(&format!("{TAKEN_PREFIX}  {body}\n}}"));
+    }
+    assert_eq!(
+        rejected(&format!(
+            "{TAKEN_PREFIX}  switch (1) {{ case G + 1: return 1; default: return 8; }}\n}}"
+        )),
+        ["G"]
+    );
+}
+
+/// Locals that copy each other in a loop (a cycle of the walks of their
+/// reads, I-717) are decided as a least fixed point: their values
+/// checked before the loop are present after it; one of them a missing
+/// read before the loop holds it after the loop, where the loop may not
+/// run, and a copy of it in the loop does not (the read it copies, at
+/// `T`, fails at run time when missing, row `missing-value`).
+#[test]
+fn locals_that_copy_each_other_in_a_loop_are_decided_together() {
+    let program = |init: &str, last: &str| {
+        format!(
+            "let G: number | undefined = 0;\nfunction f(xs: number[]): number {{ {init} for (let i = 0; i < 3; i++) {{ const t = a; a = b; b = t; }} G = a; return {last}; }}"
+        )
+    };
+    accepted(&program(
+        "let a = xs[0]; let b = xs[1]; if (a === undefined || b === undefined) { return 0; }",
+        "G + 1",
+    ));
+    accepted(&program(
+        "let a = xs[0]; let b = xs[1]; if (a === undefined || b === undefined) { return 0; }",
+        "G ?? 1",
+    ));
+    accepted(
+        "let G: number | undefined = 0;\nfunction f(xs: number[]): number { let a = xs[0]; let b = xs[1]; if (a === undefined || b === undefined) { return 0; } for (let i = 0; i < 3; i++) { a = b; b = a; } G = a; return G + 1; }",
+    );
+    // (`a` may hold the missing read of `xs[0]` after the loop: the store
+    // `G = a` holds it, at `T` the rule's error.)
+    assert_eq!(
+        rejected(&program("let a = xs[0]; let b = 2;", "G + 1")),
+        ["G"]
+    );
+    accepted(&program("let a = xs[0]; let b = 2;", "G ?? 1"));
+    // (Three locals in a ring, the assumption of each walk re-walked.)
+    accepted(
+        "let G: number | undefined = 0;\nfunction f(xs: number[]): number { let a = 1; let b = 2; let c = 3; for (let i = 0; i < 3; i++) { const t = a; a = b; b = c; c = t; } G = c; return G + 1; }",
+    );
+    // (A walk whose own read, assumed reached by none while it runs, is
+    // reached: walked again, `x` then holding the read through `y`, each
+    // of a type with `undefined`, which holds a read assigned to it.)
+    let again = |last: &str| {
+        format!(
+            "let G: number | undefined = 0;\nfunction f(xs: number[], c: boolean): number {{ let x: number | undefined = xs[9]; let y: number | undefined = 1; do {{ y = x; x = 1; x = y; }} while (c); G = x; return {last}; }}"
+        )
+    };
+    assert_eq!(rejected(&again("G + 1")), ["G"]);
+    accepted(&again("G ?? 1"));
+    let ring = |stored: &str| {
+        format!(
+            "let G: number | undefined = 0;\nfunction f(xs: number[]): number {{ let a = 1; let b = 2; let c = xs[9]; for (let i = 0; i < 3; i++) {{ const t = a; a = b; b = c; c = t; }} G = {stored}; return G + 1; }}"
+        )
+    };
+    assert_eq!(rejected(&ring("c")), ["G"]);
+    accepted(&ring("a"));
+    accepted(&ring("b"));
+}
+
+/// The pattern sources TypeScript types by iteration: a rest's nested
+/// pattern (a slice of the source), a `for…of` declaration's pattern (the
+/// iterated type), an array pattern over a set (I-718, I-720, I-722): a
+/// read of the store at `T` is the rule's error, checked accepted.
+#[test]
+fn iterated_and_rest_pattern_sources_are_stores() {
+    let prefix =
+        "let G: number | undefined = 0;\nfunction f(xs: number[], xss: number[][]): number {\n";
+    for (store, unchecked, checked) in [
+        ("[...[G]] = xs;", "return G + 1;", "return G ?? 9;"),
+        (
+            "const [...[a]] = xs; G = a;",
+            "return G + 1;",
+            "return G ?? 22;",
+        ),
+        (
+            "for (const [v] of xss) { G = v; ",
+            "return G + 1; } return 0;",
+            "return G ?? 10; } return 0;",
+        ),
+        (
+            "for (const { 0: v } of xss) { G = v; ",
+            "return G + 1; } return 0;",
+            "return G ?? 23; } return 0;",
+        ),
+        (
+            "const ss = new Set<number[]>([[]]); [[G]] = ss;",
+            "return G + 1;",
+            "return G ?? 12;",
+        ),
+    ] {
+        let source = format!("{prefix}  {store} {unchecked}\n}}");
+        assert_eq!(rejected(&source), ["G"], "{source}");
+        accepted(&format!("{prefix}  {store} {checked}\n}}"));
+    }
+    // (A tuple's rest past its last element is empty; one within it holds
+    // a value.)
+    accepted(&format!(
+        "{prefix}  const t: [number, number] = [1, 2]; [, ...[G]] = t; return G + 1;\n}}"
+    ));
+}
+
+/// A read TypeScript narrows to `never` at a use that takes `T |
+/// undefined` is the place's plain read, at its declared type: a `switch`
+/// discriminant, an argument, a template, a `??` operand.
+#[test]
+fn a_never_read_at_a_use_that_takes_undefined_reads_the_place() {
+    for body in [
+        "if (G === undefined) { switch (G) { case undefined: return 1; default: return 2; } } return 0;",
+        "if (G === undefined) { show(G); } return 0;",
+        "if (G === undefined) { return maybe(G); } return 0;",
+        "if (G === undefined) { H = G; return H ?? 1; } return 0;",
+    ] {
+        accepted(&format!("{TAKEN_PREFIX}  {body}\n}}"));
+    }
+}
+
+/// A store a later round finds (a read taken into a place) reaches the
+/// reads of its flow container and of the closures nested in it; the
+/// reads of other functions' are not walked again for it: chains of
+/// copies into places that other functions read after a long flow are
+/// decided under the budget.
+#[test]
+fn a_later_rounds_store_walks_only_the_reads_it_may_reach() {
+    let prefix = "let G: number | undefined = 0;\nlet K: number | undefined = 0;\n";
+    for body in [
+        "export function f(xs: number[]): () => number { let v: number | undefined = 0; G = xs[5]; v = G; return () => v + 1; }",
+        "export function f(xs: number[]): () => number { let v: number | undefined = 0; G = xs[5]; v = G; const g = () => { const h = () => v + 1; return h(); }; return g; }",
+    ] {
+        assert_eq!(rejected(&format!("{prefix}{body}")), ["v"], "{body}");
+    }
+    // A store into a parameter a later round finds reaches a closure's
+    // read of it from anywhere (`outer_parameter_store`): here the store
+    // is in one closure, the read in another.
+    let parameter = |read: &str| {
+        format!(
+            "{prefix}const xs: number[] = [];\nexport function f(p: number | undefined = 1): number {{\n  const set = () => {{ G = xs[5]; p = G; }};\n  const get = (): number => {read};\n  set();\n  return get();\n}}\n"
+        )
+    };
+    assert_eq!(rejected(&parameter("p + 1")), ["p"]);
+    accepted(&parameter("p ?? 2"));
+    for body in [
+        "export function f(xs: number[]): () => number { let v: number | undefined = 0; G = xs[5]; v = G; return () => v ?? 2; }",
+        "export function f(xs: number[]): number { G = xs[5]; K = G; return 0; } export function g(): number { K = 1; return K + 1; }",
+    ] {
+        accepted(&format!("{prefix}{body}"));
+    }
+    // (Two hundred chains of twelve copies, each copy a round's store
+    // into a place another function reads after four hundred branches.)
+    let (roots, depth, branches) = (200, 12, 400);
+    let mut source = String::new();
+    for j in 0..roots {
+        writeln!(source, "let R{j}: number | undefined = 0;").unwrap();
+        for i in 0..=depth {
+            writeln!(source, "let P{j}_{i}: number | undefined = 0;").unwrap();
+        }
+    }
+    source.push_str("function chains(xs: number[]): number {\n");
+    for j in 0..roots {
+        writeln!(source, "  P{j}_0 = xs[5];").unwrap();
+        for i in 1..=depth {
+            writeln!(source, "  P{j}_{i} = P{j}_{};", i - 1).unwrap();
+        }
+        for i in 0..=depth {
+            writeln!(source, "  R{j} = P{j}_{i};").unwrap();
+        }
+    }
+    source.push_str("  return 0;\n}\nfunction big(c: boolean): number {\n  let s = 0;\n");
+    for j in 0..roots {
+        writeln!(source, "  R{j} = 1;").unwrap();
+    }
+    for i in 0..branches {
+        writeln!(source, "  if (c) {{ s += {i}; }}").unwrap();
+    }
+    for j in 0..roots {
+        writeln!(source, "  s += R{j} + 0;").unwrap();
+    }
+    source.push_str("  return s;\n}\n");
+    accepted(&source);
+}
+
+/// A round is charged the work it does (the stores it asks again, the
+/// reads it may decide, its value walks), not the program's size: a short
+/// chain of copies in a large program is decided, and a later round asks
+/// again only the stores into a place of the rule, not every initialized
+/// variable (60,000 of them asked in each of a 100-link chain's rounds
+/// would be past the budget).
+#[test]
+fn a_short_chain_in_a_large_program_is_decided_under_the_rounds_budget() {
+    let mut source = String::from("let G0: number | undefined = 0;\n");
+    for i in 1..=100 {
+        writeln!(source, "let G{i}: number | undefined = 0;").unwrap();
+    }
+    for i in 0..60_000 {
+        writeln!(source, "const c{i} = {i};").unwrap();
+    }
+    source.push_str("export function main(xs: number[]): number {\n  G0 = xs[5];\n");
+    for i in 1..=100 {
+        writeln!(source, "  G{i} = G{};", i - 1).unwrap();
+    }
+    source.push_str("  return (G100 ?? 1) + c0;\n}\n");
+    accepted(&source);
+
+    let mut source = String::from("let G0: number | undefined = 0;\n");
+    for i in 1..=30 {
+        writeln!(source, "let G{i}: number | undefined = 0;").unwrap();
+    }
+    for i in 0..20_000 {
+        writeln!(
+            source,
+            "export function f{i}(a: number): number {{ return a + {i}; }}"
+        )
+        .unwrap();
+    }
+    source.push_str("export function main(xs: number[]): number {\n  G0 = xs[5];\n");
+    for i in 1..=30 {
+        writeln!(source, "  G{i} = G{};", i - 1).unwrap();
+    }
+    source.push_str("  return G30 ?? 1;\n}\n");
+    accepted(&source);
+}
+
+/// The first round's walks are not the later rounds' to charge: reads
+/// whose walks take more steps than the rounds' budget in all (each flow
+/// container's under its own), followed by a second round, are decided.
+#[test]
+fn the_first_rounds_walks_are_not_charged_to_the_later_rounds() {
+    let (globals, calls) = (600, 4_500);
+    let mut source = String::from("let H: number | undefined = 0;\nfunction a(): void {}\n");
+    for i in 0..globals {
+        writeln!(source, "let G{i}: number | undefined = 0;").unwrap();
+    }
+    for f in 0..2 {
+        writeln!(source, "export function f{f}(xs: number[]): number {{").unwrap();
+        for i in 0..globals {
+            writeln!(source, "  G{i} = xs[5];").unwrap();
+        }
+        for _ in 0..calls {
+            source.push_str("  a();\n");
+        }
+        source.push_str("  let s = 0;\n");
+        for i in 0..globals {
+            writeln!(source, "  s += G{i} ?? 1;").unwrap();
+        }
+        source.push_str("  H = G0;\n  return s + (H ?? 1);\n}\n");
+    }
+    accepted(&source);
+}
+
+/// A local walk that fails (its function's step budget spent) forgets
+/// only the answers given under it, not every answer of the memos: many
+/// groups failing after the budget is spent take time linear in them
+/// (the program with the budget spent as long, within a margin, as the
+/// one without).
+#[test]
+fn walks_failing_past_the_budget_forget_in_the_work_of_their_own_answers() {
+    let program = |locals: usize, burner: usize| {
+        let mut source = String::from(
+            "let G: number | undefined = 0;\nlet H: number | undefined = 0;\nfunction arr(): number[] { return []; }\nexport function main(xs: number[], c: boolean, n: number): number {\n",
+        );
+        for j in 0..locals {
+            writeln!(source, "  let [b{j}] = arr(); G = b{j};").unwrap();
+        }
+        if burner > 0 {
+            for i in 0..burner {
+                writeln!(source, "  let [a{i}] = arr();").unwrap();
+            }
+            source.push_str("  let [v0] = arr(); let v: number | undefined = v0; let w: number | undefined = 1;\n  do {\n    switch (n) {\n");
+            for i in 0..burner {
+                writeln!(source, "      case {}: v = a{i}; break;", i + 1).unwrap();
+            }
+            source.push_str("      case 0: v = w; break;\n    }\n    switch (n) { case 0: w = v; break; default: break; }\n  } while (c);\n  H = w;\n");
+        }
+        source.push_str("  return 0;\n}\n");
+        source
+    };
+    let start = Instant::now();
+    accepted(&program(120_000, 0));
+    let plain = start.elapsed();
+    let start = Instant::now();
+    accepted(&program(120_000, 1_500));
+    let failing = start.elapsed();
+    assert!(
+        failing < plain * 2 + Duration::from_secs(2),
+        "{plain:?} with no walk failing, {failing:?} with the budget spent"
+    );
+}
+
+/// A later round finds a store through a parameter's default and through
+/// a shorthand member's default (each value a storage slot that holds a
+/// missing read only once the first round took a read): the reads of its
+/// place are decided, at `T` the rule's error, checked accepted.
+#[test]
+fn a_later_round_finds_stores_through_parameter_and_shorthand_defaults() {
+    let prefix = "let G: number | undefined = 1;\nlet H: number | undefined = 1;\nconst xs: number[] = [];\n";
+    let parameter = |last: &str| {
+        format!(
+            "{prefix}export function main(): number {{ H = xs[5]; return ((p: number | undefined = H) => {last})(); }}\n"
+        )
+    };
+    assert_eq!(rejected(&parameter("p + 1")), ["p"]);
+    accepted(&parameter("p ?? 1"));
+    let shorthand = |last: &str| {
+        format!(
+            "{prefix}export function main(o: {{ G?: number }}): number {{ H = xs[5]; let v; v = H; ({{ G = v }} = o); return {last}; }}\n"
+        )
+    };
+    assert_eq!(rejected(&shorthand("G + 1")), ["G"]);
+    accepted(&shorthand("G ?? 3"));
+}
+
+/// A local walk past its function's spent step budget fails before it
+/// answers anything, so no work of it is thrown away: groups that each
+/// would ask a shared chain of locals holding no read, decided after the
+/// budget is spent, take time linear in them.
+#[test]
+fn walks_past_a_spent_budget_fail_before_asking_a_shared_chain() {
+    let program = |burner: usize| {
+        let (chain, groups) = (40_000, 1_000);
+        let mut source = String::from(
+            "let G: number | undefined = 0;\nlet H: number | undefined = 0;\nfunction arr(): number[] { return []; }\nexport function main(xs: number[], c: boolean, n: number): number {\n  let c0: number | undefined = 1;\n",
+        );
+        for k in 1..chain {
+            writeln!(source, "  let c{k}: number | undefined = c{};", k - 1).unwrap();
+        }
+        for i in 0..groups {
+            writeln!(
+                source,
+                "  let d{i}: number | undefined = c{}; const z{i} = arr(); d{i} = z{i}[5]; G = d{i};",
+                chain - 1
+            )
+            .unwrap();
+        }
+        if burner > 0 {
+            for i in 0..burner {
+                writeln!(source, "  let [a{i}] = arr();").unwrap();
+            }
+            source.push_str("  let [v0] = arr(); let v: number | undefined = v0; let w: number | undefined = 1;\n  do {\n    switch (n) {\n");
+            for i in 0..burner {
+                writeln!(source, "      case {}: v = a{i}; break;", i + 1).unwrap();
+            }
+            source.push_str("      case 0: v = w; break;\n    }\n    switch (n) { case 0: w = v; break; default: break; }\n  } while (c);\n  H = w;\n");
+        }
+        source.push_str("  return 0;\n}\n");
+        source
+    };
+    let start = Instant::now();
+    accepted(&program(0));
+    let plain = start.elapsed();
+    let start = Instant::now();
+    accepted(&program(1_500));
+    let failing = start.elapsed();
+    assert!(
+        failing < plain * 2 + Duration::from_secs(2),
+        "{plain:?} with no walk failing, {failing:?} with the budget spent"
+    );
+}
+
+/// A stored read as a `switch`'s discriminant whose labels are not all
+/// literals is held for their comparisons (`#switch_n`): the hold takes
+/// the checked read, and the `switch` states its type with `undefined`
+/// (an internal failure before, "a checked read … was not decided"); so
+/// does a parameter's store, and a program with an error at a label.
+#[test]
+fn a_held_discriminant_takes_the_checked_read() {
+    let prefix = "let G: number | undefined = 0;\n";
+    for body in [
+        "function f(xs: number[], k: number): number { G = xs[5]; switch (G) { case k: return 1; default: return 2; } }",
+        "function f(xs: number[], k: number): number { G = xs[5]; switch (G) { case 1: return 5; case k: return 1; default: return 2; } }",
+        "function f(xs: number[], k: number, p: number | undefined = 1): number { p = xs[5]; switch (p) { case k: return 1; default: return 2; } }",
+    ] {
+        accepted(&format!(
+            "{prefix}{body}\nexport function main(): number {{ return f([1], 3); }}\n"
+        ));
+    }
+    let (_, diagnostics) = typecheck_to_typed_ast(
+        &format!(
+            "{prefix}function f(xs: number[]): number {{ G = xs[5]; switch (G) {{ case nope: return 1; default: return 2; }} }}\n"
+        ),
+        FILE,
+    );
+    let messages: Vec<&str> = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(messages, ["Cannot find name 'nope'."]);
+    // (A `switch` with no `default`, or an exhaustive one, takes no stored
+    // read as a check: the rule's error at `T`; a read of row
+    // `missing-value` held there stays the local's, with no failure of
+    // the tree, I-731.)
+    let exhaustive = "type K = 1 | 2;\nconst one: 1 = 1;\n";
+    assert_eq!(
+        rejected(&format!(
+            "{prefix}{exhaustive}let H: K | undefined = 1;\nfunction f(ks: K[]): number {{ H = ks[5]; switch (H) {{ case one: return 1; case 2: return 2; }} }}\n"
+        )),
+        ["H"]
+    );
+    assert_eq!(
+        rejected(&format!(
+            "{prefix}function f(xs: number[], k: number): number {{ G = xs[5]; switch (G) {{ case k: return 1; }} return 9; }}\n"
+        )),
+        ["G"]
+    );
+    accepted(&format!(
+        "{prefix}{exhaustive}function f(ks: K[]): number {{ const v = ks[5]; switch (v) {{ case one: return 1; case 2: return 2; }} }}\n"
+    ));
+    accepted(&format!(
+        "{prefix}function f(xs: number[], k: number): number {{ const v = xs[5]; switch (v) {{ case k: return 1; }} return 9; }}\n"
+    ));
+    accepted(&format!(
+        "{prefix}function f(xs: number[], k: number): number {{ const v = xs[5]; switch (v) {{ case k: return 1; default: return 2; }} }}\n"
+    ));
+}
+
+/// A local that holds no read answers its reads in O(1) each time a round
+/// asks it again: a local of many reads stored into a place each round
+/// asks takes no time per read and round (the program as long, within a
+/// margin, as the one whose store reads no local).
+#[test]
+fn a_local_holding_no_read_is_answered_once_per_round() {
+    let program = |stored: &str| {
+        let (links, reads) = (1_000, 400_000);
+        let mut source = String::new();
+        for i in 0..=links {
+            writeln!(source, "let G{i}: number | undefined = 0;").unwrap();
+        }
+        source.push_str("let H: number | undefined = 0;\nexport function f(xs: number[]): number {\n  let v = 0;\n");
+        for _ in 0..reads {
+            source.push_str("  v;\n");
+        }
+        writeln!(source, "  H = {stored};\n  G0 = xs[5];").unwrap();
+        for i in 1..=links {
+            writeln!(source, "  G{i} = G{};", i - 1).unwrap();
+        }
+        writeln!(source, "  return G{links} ?? 1;\n}}").unwrap();
+        source
+    };
+    let start = Instant::now();
+    accepted(&program("1"));
+    let plain = start.elapsed();
+    let start = Instant::now();
+    accepted(&program("v"));
+    let local = start.elapsed();
+    assert!(
+        local < plain + plain / 2 + Duration::from_millis(500),
+        "{plain:?} with no local stored, {local:?} with one"
+    );
+}
+
+/// `+` beside an operand TypeScript takes as a string by its own criterion
+/// (`isTypeAssignableToKind`: a union of string literals, a branded
+/// string, a type parameter constrained to `string`) takes the read; beside
+/// a union of number literals it is the rule's error.
+#[test]
+fn plus_beside_a_string_like_union_takes_the_read() {
+    let prefix = "let G: number | undefined = 0;\ntype Id = string & { readonly __id: true };\n";
+    for body in [
+        "function f(xs: number[], s: \"a\" | \"b\"): string { G = xs[5]; return s + G; }",
+        "function f(xs: number[], s: Id): string { G = xs[5]; return G + s; }",
+        "function f<T extends string>(xs: number[], s: T): string { G = xs[5]; return s + G; }",
+    ] {
+        accepted(&format!("{prefix}{body}\n"));
+    }
+    assert_eq!(
+        rejected(&format!(
+            "{prefix}function f(xs: number[], n: 1 | 2): number {{ G = xs[5]; return n + G; }}\n"
+        )),
+        ["G"]
+    );
+}
+
+/// A local that holds a read, checked before its reads, is walked again
+/// by each round that asks it, charged its reads: a chain of rounds over
+/// a local of many reads past the rounds' budget is a limit failure, a
+/// short one is decided.
+#[test]
+fn a_local_walked_again_each_round_is_charged_its_reads() {
+    let program = |links: usize| {
+        let mut source = String::new();
+        for i in 0..=links {
+            writeln!(source, "let G{i}: number | undefined = 0;").unwrap();
+        }
+        source.push_str("let H: number | undefined = 0;\nexport function f(xs: number[]): number {\n  const v = xs[9];\n  if (v === undefined) { return 0; }\n");
+        for _ in 0..20_000 {
+            source.push_str("  v;\n");
+        }
+        source.push_str("  H = v;\n  G0 = xs[5];\n");
+        for i in 1..=links {
+            writeln!(source, "  G{i} = G{};", i - 1).unwrap();
+        }
+        writeln!(source, "  return G{links} ?? 1;\n}}").unwrap();
+        source
+    };
+    accepted(&program(10));
+    let (_, diagnostics) = typecheck_to_typed_ast(&program(300), FILE);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("steps of the program's rounds")),
+        "{:#?}",
+        diagnostics.iter().take(3).collect::<Vec<_>>()
+    );
+}
+
+/// A loop head's own variable is neither a place of the rule nor a local
+/// that holds a read: a store of a stored read into it is a planned
+/// refusal (INT-147); a pattern's element there is a held local, and the
+/// locals of a loop's body, of a `for` head and of a clause take it.
+#[test]
+fn a_store_into_a_loop_heads_variable_is_refused_and_other_locals_take_it() {
+    let prefix = "let G: number | undefined = 0; const us: (number | undefined)[] = [1]; const uss: (number | undefined)[][] = [[1]]; const o: Record<string, number> = { a: 1 };\nexport function main(xs: number[]): number { G = xs[5]; ";
+    for body in [
+        "for (let v of us) { v = G; return v ?? 4; }",
+        "for (let v of us) { v = G; const s: number = v; return s; }",
+        "for (let v of us) { v = G; console.log(v); return 12; }",
+    ] {
+        assert_eq!(
+            refused(&format!("{prefix}{body} return 0; }}")),
+            ["G"],
+            "{body}"
+        );
+    }
+    for body in [
+        "for (let [v] of uss) { v = G; return v ?? 7; }",
+        "for (let k in o) { let w: number | undefined = 1; w = G; return w ?? 5; }",
+        "for (let i: number | undefined = 0; i !== 3; i = 3) { i = G; return i ?? 6; }",
+        "switch (xs.length) { case 0: let w: number | undefined = 1; w = G; return w ?? 8; }",
+        "for (const u of us) { let w: number | undefined = 1; w = G; return w ?? 11; }",
+        // (A head of `unknown`, which TypeScript does not narrow by the
+        // store: its reads are checked at `unknown`.)
+        "const ks: unknown[] = [1]; for (let v of ks) { v = G; return v === undefined ? 13 : 0; }",
+    ] {
+        accepted(&format!("{prefix}{body} return 0; }}"));
+    }
+    // (A head of `any`, which TypeScript does not narrow by the store
+    // either: no refusal of the read, whatever the lowering makes of
+    // `any`.)
+    assert!(
+        refused(&format!(
+            "{prefix}const ks: any[] = [1]; for (let v of ks) {{ v = G; return v === undefined ? 14 : 0; }} return 0; }}"
+        ))
+        .is_empty()
+    );
+}
+
+/// A template TypeScript types as a template literal type (a const or a
+/// template-literal context) is a value typed by the read: a planned
+/// refusal (INT-147); one typed `string` takes it. An assignment's value
+/// used beyond a check is typed by the read too; a dispatched call's
+/// argument held for its branches takes it.
+#[test]
+fn template_literal_types_and_used_assignments_are_refused_and_held_arguments_take_it() {
+    let prefix = "let G: number | undefined = 0;\nlet H: number | undefined = 0;\nfunction k(x: `${number}` | `id-${string}`): number { return x.length; }\nfunction show(v: unknown): number { return v === undefined ? 3 : 0; }\nclass A { m(v: unknown): number { return v === undefined ? 1 : 0; } }\nclass B { m(v: unknown): number { return v === undefined ? 2 : 0; } }\nexport function f(xs: number[], o: A | B, key: \"m\"): number {\n  G = xs[5];\n  ";
+    for body in [
+        "const t: `${number}` = `${G}`; return t.length;",
+        "const s: `v=${number}` = `v=${G}`; return s.length;",
+        "return k(`${G}`);",
+        "const c = `${G}` as const; return c.length;",
+        "return show(H = G);",
+    ] {
+        assert_eq!(refused(&format!("{prefix}{body}\n}}")), ["G"], "{body}");
+    }
+    for body in [
+        "return `${G}`.length;",
+        "return o.m(G);",
+        "return o.m(G) + o.m(G);",
+        "return o[key](G);",
+        "H = G; return H ?? 2;",
+        "return (H = G) ?? 4;",
+    ] {
+        accepted(&format!("{prefix}{body}\n}}"));
+    }
+}
+
+/// A `case` clause's `let` of no type and no initializer is no local that
+/// holds a read in either pass (the lowering may declare it around the
+/// `switch`): a stored read assigned to it is a planned refusal (INT-147),
+/// as at the base, never an internal failure; one with a written type
+/// takes it.
+#[test]
+fn a_case_clauses_auto_typed_let_is_refused_and_an_annotated_one_takes_it() {
+    // (Past a `switch` with a `default` that returns, a `return` is
+    // unreachable, TS7027.)
+    let program = |clause: &str, declared: &str, tail: &str| {
+        let after = if clause == "default" {
+            ""
+        } else {
+            "  return 0;\n"
+        };
+        format!(
+            "let G: number | undefined = 1;\nconst xs: number[] = [];\nexport function main(): number {{\n  G = xs[5];\n  switch (xs.length) {{\n    {clause}:\n      let v{declared};\n      v = G;\n      return v ?? 21;\n{tail}  }}\n{after}}}\n"
+        )
+    };
+    let hoisted = "    case 1:\n      v = 2;\n      return v;\n";
+    for clause in ["case 0", "default"] {
+        for tail in [hoisted, ""] {
+            let source = program(clause, "", tail);
+            assert_eq!(refused(&source), ["G"], "{source}");
+            assert!(rejected(&source).is_empty(), "{source}");
+            accepted(&program(clause, ": number | undefined", tail));
+        }
+    }
+}
+
+/// The default of a parameter of a function called where it is written
+/// (an immediately invoked one, whose flow is its caller's, so TypeScript
+/// narrows the read there) takes the read where the parameter's type has
+/// room for `undefined`, and is the rule's error at `T`.
+#[test]
+fn an_immediately_invoked_functions_default_takes_the_read() {
+    for body in [
+        "return ((p: number | undefined = G): number => p ?? 3)();",
+        "return ((p: unknown = G): number => p === undefined ? 4 : 0)();",
+        "return (function (p: number | undefined = G) { return p ?? 5; })();",
+    ] {
+        accepted(&format!("{TAKEN_PREFIX}  {body}\n}}"));
+    }
+    assert_eq!(
+        rejected(&format!(
+            "{TAKEN_PREFIX}  return ((p: number = G): number => p + 1)();\n}}"
+        )),
+        ["G"]
+    );
+}
+
+/// A field's initializer that stores a read and gives it (`(G = xs[5],
+/// G)`) takes it where the field's type holds `undefined` without naming
+/// it (`unknown`), and is the rule's error at `T`.
+#[test]
+fn a_fields_initializer_takes_the_read_where_its_type_holds_undefined() {
+    let prefix = "let G: number | undefined = 1;\nconst xs: number[] = [];\n";
+    accepted(&format!(
+        "{prefix}class C {{ f: unknown = (G = xs[5], G); }}\nexport function main(): number {{ return new C().f === undefined ? 7 : 0; }}\n"
+    ));
+    assert_eq!(
+        rejected(&format!(
+            "{prefix}class C {{ f: number = (G = xs[5], G); }}\nexport function main(): number {{ return new C().f + 1; }}\n"
+        )),
+        ["G"]
+    );
+}
+
+/// A `return` and an arrow's body take the read where the function's
+/// result is written with room for `undefined` (`unknown`); where the
+/// result is inferred from the read, it is `T`, the rule's error (I-724).
+#[test]
+fn a_written_result_takes_the_read_and_an_inferred_one_is_at_t() {
+    let prefix = "let G: number | undefined = 1;\n";
+    accepted(&format!(
+        "{prefix}function r(xs: number[]): unknown {{ G = xs[5]; return G; }}\nexport function main(): number {{ return r([]) === undefined ? 1 : 0; }}\n"
+    ));
+    accepted(&format!(
+        "{prefix}export function main(): number {{ const xs: number[] = []; G = xs[5]; return ((): unknown => G)() === undefined ? 2 : 0; }}\n"
+    ));
+    assert_eq!(
+        rejected(&format!(
+            "{prefix}function r(xs: number[]) {{ G = xs[5]; return G; }}\nexport function main(): number {{ return r([]) ?? 3; }}\n"
+        )),
+        ["G"]
+    );
+    assert_eq!(
+        rejected(&format!(
+            "{prefix}export function main(): number {{ const xs: number[] = []; G = xs[5]; return (() => G)() ?? 4; }}\n"
+        )),
+        ["G"]
+    );
+}
+
+/// A later round walks only the reads of a new store's own flow container
+/// (and of the parameter it writes): a chain of copies at the module's
+/// level, or of a function's parameters, does not walk again the reads of
+/// the same names in other functions.
+#[test]
+fn a_later_round_walks_no_read_of_another_container() {
+    let program = |links: usize, parameters: bool| {
+        let mut source = String::from(
+            "let G: number | undefined = 0;\nconst xs: number[] = [];\nfunction noop(): void {}\n",
+        );
+        for k in 0..links {
+            writeln!(source, "let A{k}: number | undefined = 0;").unwrap();
+        }
+        for i in 0..100 {
+            if parameters {
+                writeln!(source, "export function f{i}(c: boolean, p: number | undefined = 1): number {{\n  if (p === undefined) {{ return 0; }}").unwrap();
+            } else {
+                writeln!(source, "export function f{i}(c: boolean): number {{\n  if (G === undefined) {{ return 0; }}").unwrap();
+            }
+            for _ in 0..100 {
+                source.push_str("  if (c) { noop(); }\n");
+            }
+            source.push_str(if parameters {
+                "  return p;\n}\n"
+            } else {
+                "  return G;\n}\n"
+            });
+        }
+        if parameters {
+            let arguments: Vec<String> = (0..links)
+                .map(|k| format!("a{k}: number | undefined = 1"))
+                .collect();
+            writeln!(
+                source,
+                "export function chain(p: number | undefined = 1, {}): number {{\n  p = xs[5];",
+                arguments.join(", ")
+            )
+            .unwrap();
+            for k in 0..links {
+                writeln!(source, "  a{k} = p;\n  p = a{k};").unwrap();
+            }
+            source.push_str("  return 0;\n}\n");
+        } else {
+            source.push_str("G = xs[5];\n");
+            for k in 0..links {
+                writeln!(source, "A{k} = G;\nG = A{k};").unwrap();
+            }
+        }
+        source
+    };
+    for parameters in [false, true] {
+        let start = Instant::now();
+        accepted(&program(1, parameters));
+        let small_time = start.elapsed();
+        let start = Instant::now();
+        accepted(&program(400, parameters));
+        let large_time = start.elapsed();
+        assert!(
+            large_time < small_time * 4 + Duration::from_secs(2),
+            "{small_time:?} for 1 link, {large_time:?} for 400 ({parameters})"
+        );
+    }
+}
+
+/// A cast with no check of a read TypeScript narrowed to `never` is the
+/// place's read in turn, typed with `undefined` (I-704): its consumers
+/// take the missing value as they take the place's read; a cast that
+/// typing so makes one to its operand's own type is left out.
+#[test]
+fn a_cast_of_a_read_narrowed_to_never_is_the_places_read() {
+    for body in [
+        "if (G === undefined) { return (G as number) ?? 5; } return 0;",
+        "if (G === undefined) { return `${G as number}`.length; } return 0;",
+        "if (G === undefined) { return ((G as number) as number) ?? 6; } return 0;",
+        "if (G === undefined) { const c = xs.length === 0; return (c ? (G as number) : G) ?? 7; } return 0;",
+        "if (G === undefined) { H = G as number; return H ?? 8; } return 0;",
+        "if (G === undefined) { return ((G as string) ?? \"abc\").length; } return 0;",
+        "if (G === undefined) { return (G as 5) ?? 3; } return 0;",
+        "if (G === undefined) { return (<number>G) ?? 11; } return 0;",
+        "if (G === undefined) { show(G as number); return 1; } return 0;",
+        // (A read of row `missing-value` narrowed to `never` at its own
+        // check, under a cast: the read in the cast's place, I-669.)
+        "if (xs[0] === undefined) { return (xs[0] as number) ?? 5; } return 0;",
+        "if (xs[0] === undefined) { return ((xs[0] as number) as number) ?? 5; } return 0;",
+    ] {
+        accepted(&format!("{TAKEN_PREFIX}  {body}\n}}"));
+    }
+    // (A use at a type with no room for `undefined` stays the rule's error.)
+    for body in [
+        "if (G === undefined) { return (G as number) + 1; } return 0;",
+        "if (G === undefined) { const k: number = G as number; return k; } return 0;",
+    ] {
+        assert_eq!(
+            rejected(&format!("{TAKEN_PREFIX}  {body}\n}}")),
+            ["G"],
+            "{body}"
+        );
+    }
+}
+
+/// Every cast form of a stored read (with a run-time check, O-40, a check;
+/// proved by assignability, carried; a `const` assertion, at its type)
+/// into each consumer: what the rule decides, the post-pass decides, so no
+/// program fails inside the lowering (INT-145, I-723).
+#[test]
+fn every_cast_of_a_stored_read_into_each_consumer_is_decided_by_both_passes() {
+    let prefix = "type Brand = number & { __b: true };\nenum E { A = 1, B = 2 }\nlet G: number | undefined = 0;\nfunction take(v: unknown): number { return v === undefined ? 1 : 2; }\nfunction f(xs: number[]): number {\n  G = xs[5];\n  ";
+    let casts = [
+        "(G as 5)",
+        "(<5>G)",
+        "(G as never)",
+        "(G as Brand)",
+        "(G as E)",
+        "(G as E.A)",
+        "(G as 0 | 1)",
+        "(G as number & {})",
+        "(G as {})",
+        "(G as unknown as number)",
+        "((G as number | string) as number)",
+        "(G as number | undefined)",
+        "(G satisfies number as 5)",
+    ];
+    let consumers = [
+        "{v}; return 1;",
+        "return {v} ?? 1;",
+        "return take({v});",
+        "const n = {v}; return 1;",
+        "return `${{v}}`.length;",
+        "return ({v}) === undefined ? 1 : 2;",
+        "switch ({v}) { default: return 1; }",
+        "if (G === undefined) { return take({v}); } return 2;",
+        "if (G === undefined) { return {v} ?? 1; } return 2;",
+        "if (G === undefined) { return `${{v}}`.length; } return 2;",
+        "if (G === undefined) { const c = xs.length === 0; return take(c ? {v} : G); } return 2;",
+    ];
+    for cast in casts {
+        for consumer in consumers {
+            let source = format!("{prefix}{}\n}}", consumer.replace("{v}", cast));
+            let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+            assert!(
+                diagnostics
+                    .iter()
+                    .all(|diagnostic| !diagnostic.message.contains("internal compiler failure")),
+                "{source}\n{diagnostics:#?}"
+            );
+        }
+    }
+}
+
+/// Each walk walked again (a cycle whose assumption fails) asks the
+/// program's values again, charged the program's nodes: many such cycles
+/// are decided in bounded time, past the budget by the locals' values
+/// (fail-safe: each `G ?? 0` here is a check, so either answer accepts).
+#[test]
+fn walks_walked_again_are_decided_in_bounded_time() {
+    // (Sixteen cycles a function, under TypeScript's own limit of a
+    // function's flow, TS2563.)
+    let program = |n: usize| {
+        let mut source = String::from("let G: number | undefined = 0;\n");
+        for i in 0..n {
+            if i % 16 == 0 {
+                if i > 0 {
+                    source.push_str("  return s;\n}\n");
+                }
+                writeln!(
+                    source,
+                    "function f{i}(xs: number[], c: boolean): number {{\n  let s = 0;"
+                )
+                .unwrap();
+            }
+            writeln!(
+                source,
+                "  let x{i}: number | undefined = xs[{i}]; let y{i}: number | undefined = 1; do {{ y{i} = x{i}; x{i} = 1; x{i} = y{i}; }} while (c); G = x{i}; s += G ?? 0;"
+            )
+            .unwrap();
+        }
+        source.push_str("  return s;\n}\n");
+        source
+    };
+    let start = Instant::now();
+    accepted(&program(100));
+    let small_time = start.elapsed();
+    let start = Instant::now();
+    accepted(&program(1600));
+    let large_time = start.elapsed();
+    assert!(
+        large_time < small_time * 400 + Duration::from_secs(10),
+        "{small_time:?} for 100, {large_time:?} for 1,600"
+    );
+}
+
+/// A walk that runs past the re-walk budget forgets the walks and the
+/// answers of none given under it, so that a local copied from it is
+/// decided by its values (fail-safe): `main`'s cycle, walked after the
+/// budget is spent by the cycles before it in the rounds' order, keeps the
+/// rule's error at `H`.
+#[test]
+fn a_walk_past_the_rewalk_budget_keeps_the_error_of_a_store_copied_from_it() {
+    let program = |n: usize| {
+        let mut source = String::from(
+            "let G: number | undefined = 0;\nlet H: number | undefined = 0;\n\
+             export function main(): number {\n  const xs: number[] = [];\n  const c = false;\n  \
+             let x: number | undefined = xs[9]; let y: number | undefined = 1;\n  \
+             do { y = x; x = 1; x = y; } while (c);\n  H = y; G = x; return H + 1;\n}\n",
+        );
+        for i in 0..n {
+            if i % 16 == 0 {
+                if i > 0 {
+                    source.push_str("  return 0;\n}\n");
+                }
+                writeln!(source, "function f{i}(xs: number[], c: boolean): number {{").unwrap();
+            }
+            writeln!(
+                source,
+                "  let x{i}: number | undefined = xs[{i}]; let y{i}: number | undefined = 1; do {{ y{i} = x{i}; x{i} = 1; x{i} = y{i}; }} while (c); G = x{i};"
+            )
+            .unwrap();
+        }
+        if n > 0 {
+            source.push_str("  return 0;\n}\n");
+        }
+        source
+    };
+    for n in [0, 16, 360, 400, 640] {
+        assert_eq!(rejected(&program(n)), ["H"], "{n} cycles");
+    }
+}
+
+/// Past the budget of the walks walked again and forgotten, no local walk
+/// runs: a cycle of copies the walks accept (I-717's) is decided by its
+/// locals' values after the cycles before it spent the budget (fail-safe,
+/// the rule's error at the store's read), and accepted with none before.
+#[test]
+fn past_the_rewalk_budget_no_local_walk_runs() {
+    let program = |n: usize| {
+        let mut source = String::from(
+            "let G: number | undefined = 0;\n\
+             export function main(xs: number[], k: number): number {\n  \
+             let a = xs[0]; let b = xs[1];\n  if (a === undefined || b === undefined) { return 0; }\n  \
+             for (let i = 0; i < k; i++) { const t = a; a = b; b = t; }\n  G = a; return G + 1;\n}\n",
+        );
+        for i in 0..n {
+            if i % 16 == 0 {
+                if i > 0 {
+                    source.push_str("  return 0;\n}\n");
+                }
+                writeln!(source, "function f{i}(xs: number[], c: boolean): number {{").unwrap();
+            }
+            writeln!(
+                source,
+                "  let x{i}: number | undefined = xs[{i}]; let y{i}: number | undefined = 1; do {{ y{i} = x{i}; x{i} = 1; x{i} = y{i}; }} while (c); G = x{i};"
+            )
+            .unwrap();
+        }
+        if n > 0 {
+            source.push_str("  return 0;\n}\n");
+        }
+        source
+    };
+    accepted(&program(0));
+    assert_eq!(rejected(&program(640)), ["G"]);
+}
+
+/// A walk that runs past its function's step budget forgets the walks
+/// that ended inside it under an assumption of its reads: `w`'s walk ends
+/// inside `v`'s, assuming that `v` holds no missing read, before `v`'s
+/// copies spend the budget; `w` is then decided by its values, and its
+/// copy into `H` keeps the rule's error (fail-safe). Below the budget,
+/// the walks decide the same.
+#[test]
+fn a_walk_past_its_step_budget_forgets_the_walks_that_assumed_its_reads() {
+    let program = |k: usize| {
+        let mut source = String::from(
+            "let G: number | undefined = 0;\nlet H: number | undefined = 0;\n\
+             export function main(xs: number[], c: boolean, n: number): number {\n",
+        );
+        for i in 0..k {
+            writeln!(source, "  let a{i}: number | undefined = xs[{i}];").unwrap();
+        }
+        source.push_str(
+            "  let v: number | undefined = xs[9]; let w: number | undefined = 1;\n  do {\n    switch (n) {\n",
+        );
+        for i in 0..k {
+            writeln!(source, "      case {}: v = a{i}; break;", i + 1).unwrap();
+        }
+        source.push_str(
+            "      case 0: v = w; break;\n    }\n    switch (n) { case 0: w = v; break; default: break; }\n  } while (c);\n  \
+             H = w; const h = H + 1;\n  G = v; return h + G;\n}\n",
+        );
+        source
+    };
+    for k in [8, 1500] {
+        assert_eq!(rejected(&program(k)), ["H", "G"], "{k} copies");
+    }
+}
+
+/// A use at a slot with room for `undefined` whose value TypeScript types
+/// by the read (a literal it does not hold at the slot's type: a
+/// destructuring's source, a literal under `satisfies` of another type; an
+/// arrow's body of no written type) is a planned refusal (INT-147,
+/// D-809); a literal held at its contextual type takes the read. A tagged
+/// template's span is an argument of its tag: taken where the parameter
+/// has room for `undefined`, the rule's error where it has none. Beside
+/// an operand of the error type, the checker's error is the only one.
+#[test]
+fn a_value_typed_by_the_read_is_refused_and_a_held_one_takes_it() {
+    for body in [
+        "const [a] = [G]; return a.toFixed(1).length;",
+        "const { v } = { v: G }; return v.toFixed(1).length;",
+        "[H] = [G]; return H.toFixed(1).length;",
+        "({ v: H } = { v: G }); return H.toFixed(1).length;",
+        "const b = [G] satisfies unknown[]; return b[0].toFixed(1).length;",
+        "const o = { a: G } satisfies { a: unknown }; return o.a.toFixed(1).length;",
+        "const o = { G } satisfies { G: unknown }; return o.G.toFixed(1).length;",
+    ] {
+        let source = format!("{TAKEN_PREFIX}  {body}\n}}");
+        assert_eq!(refused(&source), ["G"], "{source}");
+        assert!(rejected(&source).is_empty(), "{source}");
+    }
+    let source = format!(
+        "{TAKEN_PREFIX}  const c: number | undefined = G; const o = {{ f: () => c }} satisfies {{ f: () => unknown }}; return o.f().toFixed(1).length;\n}}"
+    );
+    assert_eq!(refused(&source), ["c"], "{source}");
+    for body in [
+        "const o: { a?: number } = { a: G }; return o.a ?? 5;",
+        "const a: (number | undefined)[] = [G]; return a[0] ?? 7;",
+        "const o: { G?: number } = { G }; return o.G ?? 5;",
+        "const g = (): number | undefined => G; return g() ?? 2;",
+    ] {
+        accepted(&format!("{TAKEN_PREFIX}  {body}\n}}"));
+    }
+    let tagged = |parameter: &str| {
+        format!(
+            "let G: string | undefined = \"\";\nfunction tag(s: readonly string[], v: {parameter}): number {{ return 1; }}\nfunction f(ps: string[]): number {{ G = ps[5]; return tag`x${{G}}y`; }}"
+        )
+    };
+    accepted(&tagged("unknown"));
+    accepted(&tagged("string | undefined"));
+    assert_eq!(rejected(&tagged("string")), ["G"]);
+    let source = format!("{TAKEN_PREFIX}  H = G + nope; return H ?? 3;\n}}");
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect::<Vec<_>>(),
+        ["Cannot find name 'nope'."],
+        "{source}"
     );
 }

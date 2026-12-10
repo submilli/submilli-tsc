@@ -322,6 +322,11 @@ impl Lowerer<'_, '_> {
         // by its type (`missing_reads`).
         if declaration.type_(self.ast).is_some() {
             self.missing_facts.annotated.insert(name.span);
+        } else if super::missing_reads::is_auto_typed(self.ast, declaration) {
+            // A `let` of no written type and no initializer, whose slot
+            // holds what is assigned to it (`unknown`, INT-119): it holds a
+            // read assigned to it (I-693), by the rule's criterion.
+            self.missing_facts.auto_typed.insert(name.span);
         }
         let local = match kind {
             GlobalKind::Let => TypedStmtKind::Let {

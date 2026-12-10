@@ -26,9 +26,17 @@
 //!   undefined` as a read that may miss is (`missing_reads`); anywhere
 //!   else it is this rule's error (STC0041): "expected `T`, got `T |
 //!   undefined`", with the repair, check the place before using it. A
-//!   read TypeScript narrowed to `never` (`G === undefined` after the
-//!   store) is `undefined` there: the rule's error at `T`, a planned
-//!   refusal at a check (D-780).
+//!   use where TypeScript takes the read as `T | undefined` (an argument
+//!   of a parameter with room for it, a template's span, a string's `+`,
+//!   a store into another place of the rule or a local that holds a
+//!   read) takes it so (D-810); a store into another place makes that
+//!   place's reads decided in turn, in rounds to a fixed point. A use
+//!   whose value TypeScript types by the read (a literal it does not hold
+//!   at its contextual type, a template of a template literal type) is a
+//!   planned refusal (STC0025, INT-147, D-809). A read TypeScript
+//!   narrowed to `never` (`G === undefined` after the store) is the
+//!   place's plain read at a check or such a use (D-812), the rule's
+//!   error at `T`.
 //!
 //! Which reads a store reaches is the checker's flow walk read back
 //! (`getTypeAtFlowNode`), with its own narrowing primitives asked of
@@ -76,8 +84,8 @@ use submilli_front_end::{Diagnostic, Severity};
 use super::expressions::skip_parentheses;
 use super::script::Lowerer;
 use crate::prelude::{
-    AccessFlags, FlowFlags, FlowNodeId, FlowState, Node, SymbolFlags, SymbolId, SyntaxKind,
-    TypeFlags, TypeId, TypePredicateKind, is_type_node_kind,
+    AccessFlags, FlowFlags, FlowNodeId, FlowState, IterationUse, Node, SymbolFlags, SymbolId,
+    SyntaxKind, TypeFlags, TypeId, TypePredicateKind, is_type_node_kind,
 };
 
 /// The most flow nodes the walks of the reads of one flow container
@@ -96,6 +104,12 @@ pub(super) struct StoredReads {
     /// into a place whose type names `undefined`: the lowering retypes
     /// them as reads that may find no value (`missing_reads`).
     pub(super) checked: FxHashSet<Node>,
+    /// The uses (out of their parentheses) where a reached read goes that
+    /// TypeScript would take as `T | undefined` had the place the row's
+    /// type (an argument of an `unknown` parameter, a string conversion, a
+    /// store into another place of the rule; [`Lowerer::taken_use`]): the
+    /// post-pass takes the value there as `undefined` (I-693).
+    pub(super) taken: FxHashSet<Node>,
     /// The variables a closure reads (by their symbols): a closure's read
     /// of a function's local is the local's capture, which holds no read
     /// (`missing_reads`' `can_hold`).
@@ -103,6 +117,15 @@ pub(super) struct StoredReads {
     /// Whether each value, as it is written, is a store of the rule
     /// ([`Lowerer::is_storage_store`]).
     stores: FxHashMap<Node, bool>,
+    /// The values `stores` answered none of, in order: a local walk that
+    /// fails or runs again forgets those answered since it began
+    /// ([`Lowerer::forget_walks_since`]).
+    absent_stores: Vec<Node>,
+    /// Whether each value, as it is written, is stored into a place of the
+    /// rule whose declared type names `undefined`
+    /// ([`Lowerer::is_storage_slot`]): fixed, unlike `stores`, which a
+    /// round may answer anew.
+    slots: FxHashMap<Node, bool>,
     /// The flow nodes the walks of each flow container's reads visited,
     /// of [`MAX_FLOW_STEPS`].
     steps: FxHashMap<Node, usize>,
@@ -137,6 +160,101 @@ pub(super) struct StoredReads {
     local_steps: FxHashMap<Node, usize>,
     /// The local walks running inside one another.
     local_depth: usize,
+    /// The answers assumed for the reads of a running walk asked inside it
+    /// (a cycle of locals, I-717): none reached at first, then the walk's
+    /// own answer where it differs, until the walk agrees with them.
+    assumed: FxHashMap<Node, bool>,
+    /// The groups whose walk ended, in the order they ended: the ones
+    /// after a running walk began are walked again where its assumptions
+    /// did not hold.
+    walk_log: Vec<usize>,
+    /// The work of the rounds after the first, of [`MAX_FLOW_STEPS`]
+    /// ([`Lowerer::decide_stored_reads`]): each charged the stores it asks
+    /// again, the reads it may decide and the steps of the value and flow
+    /// walks it makes (the flow walks charged to each container's budget
+    /// too).
+    round_work: usize,
+    /// The steps of the walks of values (`value_sources`) and of the flow
+    /// walks (`charge_step`), which the rounds charge.
+    pub(super) walked_steps: usize,
+    /// The program's nodes, which a local walk walked again asks of again
+    /// ([`Lowerer::local_read_reached`]).
+    program_nodes: usize,
+    /// The work of the local walks walked again, each charged the
+    /// program's nodes (a bound of the answers it forgets and may ask
+    /// again), of [`MAX_FLOW_STEPS`]: past it, no local walk runs, and a
+    /// local is decided by its values.
+    rewalk_work: usize,
+}
+
+/// Where the logs a local walk forgets by stand when it begins
+/// ([`Lowerer::forget_walks_since`]).
+#[derive(Clone, Copy)]
+struct WalkMarks {
+    /// The ended walks' (`walk_log`).
+    walks: usize,
+    /// The stores' answers of none (`absent_stores`).
+    stores: usize,
+    /// The values' and locals' answers of none (`MissingFacts::absent`).
+    values: usize,
+}
+
+/// What the rule decides of a read a store of a missing value reaches
+/// ([`Lowerer::decide_read`]).
+enum Decision {
+    /// Checked, discarded, or going into a place whose type names
+    /// `undefined` or a local that holds a read: the post-pass decides it
+    /// as a read that may find no value (`missing_reads`).
+    Checked,
+    /// Going where TypeScript would take it as `T | undefined`, the use
+    /// given ([`Lowerer::taken_use`]): the post-pass takes the value there
+    /// as `undefined` (I-693).
+    Taken(Node),
+    /// Going where TypeScript infers the type of what holds it from it: a
+    /// planned refusal (STC0025, INT-147, D-809).
+    Refused(Inferred),
+    /// Under an error the checker reported, the program's root: nothing.
+    Covered,
+    /// Used at its type with no `undefined`: the rule's error (STC0041).
+    Rejected,
+}
+
+/// What holds a read TypeScript types by it ([`Decision::Refused`]).
+#[derive(Clone, Copy)]
+enum Inferred {
+    /// A function's own local holding a read TypeScript narrowed to
+    /// `never`, whose type is `never`.
+    NeverLocal,
+    /// A variable of the checker's auto type (no written type, no
+    /// initializer or `undefined` or `null`) that holds no read (a
+    /// module-level one, one with an initializer), which TypeScript
+    /// narrows to the read's type by the assignment.
+    AutoTypedPlace,
+    /// A `for…of` or `for…in` head's variable (its own declarator, not a
+    /// pattern's element, which the lowering holds), neither a place of
+    /// the rule nor a local that holds a read, which TypeScript narrows to
+    /// the read's type by the store and whose later reads nothing decides.
+    UnfollowedLocal,
+    /// A value whose type TypeScript infers from the read where the slot
+    /// it goes to has room for `undefined` (a literal's member, an arrow's
+    /// body of no written type, a template of a template literal type, an
+    /// assignment's value used beyond a check, a binding's default).
+    Value,
+}
+
+/// Where TypeScript takes a reached read ([`Lowerer::taken_use`]).
+enum Taken {
+    /// As `T | undefined`, at this use (out of its parentheses): the
+    /// post-pass takes the value there as `undefined`.
+    At(Node),
+    /// At a slot with room for `undefined` whose value TypeScript types by
+    /// the read ([`Lowerer::is_held_at_slot`]): a planned refusal.
+    Inferred,
+    /// Beside an operand of the error type: the checker's error there is
+    /// the program's root.
+    Covered,
+    /// Not at all: the read is at `T`.
+    No,
 }
 
 /// The reads of one function's own local in one flow container.
@@ -144,14 +262,42 @@ struct LocalGroup {
     symbol: SymbolId,
     container: Node,
     reads: Vec<Node>,
-    /// Whether its walk was taken (or is running).
-    walked: bool,
+    walk: LocalWalk,
+}
+
+/// Where the walk of a [`LocalGroup`] is ([`Lowerer::local_read_reached`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalWalk {
+    NotWalked,
+    /// Running: a read of the group asked inside it (a cycle of locals
+    /// whose values are each other's) is answered by the assumption kept
+    /// for it (`StoredReads::assumed`).
+    Running,
+    /// Its answers are known (`StoredReads::local_reads`).
+    Walked,
+    /// Its local holds no read that may find no value by its values: no
+    /// read of the group is reached (answered in O(1), with no answer per
+    /// read, as each round may ask it again).
+    HoldsNone,
+    /// Past its budget: its reads are decided by the local's values.
+    Failed,
+}
+
+/// What a local walk found ([`Lowerer::walk_local`]).
+enum LocalAnswer {
+    /// The local holds no read that may find no value: none reached.
+    HoldsNone,
+    /// The group's reads, and whether a store reaches each.
+    Reads(Vec<Node>, Vec<bool>),
 }
 
 /// The local walks that may run inside one another
 /// ([`Lowerer::local_read_reached`]): each store's value asks of the
-/// locals it reads, as deep as the source chains them.
-const MAX_LOCAL_WALK_DEPTH: usize = 8;
+/// locals it reads, as deep as the source chains them. Measured (I-717):
+/// 64,000 walks inside one another fit the compile thread's stack
+/// (`COMPILE_STACK_BYTES`), at most 17 KB each; 1,024 take at most
+/// 17 MB, past any chain of copies a program writes.
+const MAX_LOCAL_WALK_DEPTH: usize = 1024;
 
 /// What a walk of [`Lowerer::reached_reads`] takes as a store
 /// ([`Lowerer::assignment_stores`]): of a place of the rule, or of a
@@ -172,13 +318,39 @@ const MAX_STACKS_PER_FLOW_NODE: usize = 4;
 /// A read the rule decides: of a place a store of a missing value may
 /// reach, narrowed by TypeScript to a type with no `undefined` (`never`
 /// included).
+#[derive(Clone, Copy)]
 struct Candidate {
     read: Node,
+    /// The read's flow container ([`Lowerer::flow_container_of`]).
+    container: Node,
+    /// The variable at the root of the read's reference (`root_variable`).
+    root: SymbolId,
     /// TypeScript's type of the reference before narrowing, which names
     /// `undefined`.
     declared: TypeId,
     /// TypeScript's type of the read.
     narrowed: TypeId,
+}
+
+/// The stores of a missing value one round found into references of one
+/// root ([`StoredReads::new_stores`]): the flow containers they are in,
+/// the only ones whose reads they may reach (a walk of a read stays in
+/// the read's flow container, `flow_container_of`, which is the
+/// declaration's where TypeScript keeps a narrowing in a closure).
+#[derive(Default)]
+struct NewStores {
+    /// The parameters stored into, whose reads in a closure a store may
+    /// reach from anywhere in their function (`outer_parameter_store`).
+    parameters: FxHashSet<SymbolId>,
+    /// The stores' flow containers.
+    containers: FxHashSet<Node>,
+}
+
+impl NewStores {
+    /// Whether a store among them may reach the read `read`.
+    fn may_reach(&self, read: &Candidate) -> bool {
+        self.containers.contains(&read.container) || self.parameters.contains(&read.root)
+    }
 }
 
 /// One node of a walk's graph: whether it is a store of a missing value,
@@ -290,118 +462,108 @@ impl<'a> Lowerer<'_, 'a> {
             self.note_capture(*node, &containers);
         }
         self.note_local_reads(&nodes);
-        let mut stored_roots: FxHashSet<String> = FxHashSet::default();
-        for node in &nodes {
-            if let Some((target, value)) = self.store_target(*node)
-                && let Some(root) = reference_root(ast, target)
-            {
-                stored_roots.insert(root);
-                // A parameter's store, which a closure's read of it may
-                // be reached from anywhere (`outer_parameter_store`).
-                let name = skip_outer(ast, target);
-                if name.kind(ast) == SyntaxKind::Identifier {
-                    let symbol = self.variable_of(name);
-                    if self
-                        .variable_declaration(symbol)
-                        .is_some_and(|declaration| declaration.kind(ast) == SyntaxKind::Parameter)
-                    {
-                        self.stored_reads
-                            .parameter_stores
-                            .entry(symbol)
-                            .or_insert(value);
+        self.stored_reads.program_nodes = nodes.len();
+        // The stores of the rule, and the reads they reach, decided in
+        // rounds: a read taken where its place's type with `undefined` goes
+        // (another place of the rule, a local that holds a read) makes the
+        // value it is part of a store in turn, whose reads the next round
+        // decides (I-693). Each round adds a store or ends the rounds, and
+        // decides only the reads no round decided before.
+        let mut stores: Vec<Node> = nodes
+            .iter()
+            .copied()
+            .filter(|node| self.may_be_store(*node))
+            .collect();
+        let mut known: FxHashSet<Node> = FxHashSet::default();
+        let mut candidates: Option<FxHashMap<String, Vec<Candidate>>> = None;
+        let mut decided: FxHashSet<Node> = FxHashSet::default();
+        let mut diagnostics = Vec::new();
+        let mut first = true;
+        // (The store the last round found, where a limit failure points.)
+        let mut last_store = stores.first().copied();
+        // (The value walks' steps up to the round charged last.)
+        let mut values_charged = self.stored_reads.walked_steps;
+        loop {
+            // (Each round after the first asks the stores a round may yet
+            // find, and the values in them, again, and decides the reads
+            // of the new ones: charged that work, here and once the reads
+            // are known.)
+            let later = !std::mem::take(&mut first);
+            if later {
+                self.charge_round(stores.len(), &mut values_charged, last_store)?;
+            }
+            let new_roots = self.new_stores(&mut stores, &mut known, &mut last_store)?;
+            if new_roots.is_empty() {
+                break;
+            }
+            // (The candidate reads by their root, found once: none where
+            // no store is.)
+            let by_root = candidates.get_or_insert_with(|| self.candidate_reads(&nodes));
+            // (Only the reads a new store may reach: those whose walk is in
+            // its flow container, as a walk stays in its own; any read of a
+            // parameter a new store writes, `outer_parameter_store`. The
+            // others' walks are those of a round before.)
+            let reads: Vec<Candidate> = new_roots
+                .iter()
+                .filter_map(|(root, stores)| Some((by_root.get(root)?, stores)))
+                .flat_map(|(reads, stores)| reads.iter().filter(|read| stores.may_reach(read)))
+                .copied()
+                .collect();
+            if later {
+                self.charge_round(reads.len(), &mut values_charged, last_store)?;
+            } else {
+                values_charged = self.stored_reads.walked_steps;
+            }
+            let mut changed = false;
+            for (rep, declared, members) in self.candidate_groups(&reads)? {
+                let container = self.flow_container_of(rep);
+                let starts: Vec<FlowNodeId> = members
+                    .iter()
+                    .map(|member| member.read.flow_node(ast))
+                    .collect();
+                let reached =
+                    self.reached_reads(rep, container, declared, &starts, Walked::Place)?;
+                for (member, reached) in members.iter().zip(reached) {
+                    let Some(store) = reached else {
+                        continue;
+                    };
+                    if !decided.insert(member.read) {
+                        continue;
+                    }
+                    let span = self.node_span(member.read)?;
+                    if self.covering().is_within(span) {
+                        continue;
+                    }
+                    match self.decide_read(member) {
+                        Decision::Checked => {
+                            self.stored_reads.checked.insert(member.read);
+                            changed = true;
+                        }
+                        Decision::Taken(using) => {
+                            self.stored_reads.checked.insert(member.read);
+                            self.stored_reads.taken.insert(using);
+                            changed = true;
+                        }
+                        Decision::Refused(inferred) => {
+                            diagnostics.push(self.stored_read_refusal(member, inferred)?);
+                        }
+                        Decision::Covered => {}
+                        Decision::Rejected => {
+                            diagnostics.push(self.stored_read_error(member, span, store)?);
+                        }
                     }
                 }
             }
-        }
-        if stored_roots.is_empty() {
-            self.missing_facts.forget_values();
-            return Ok(Vec::new());
-        }
-        // The candidates by their flow container and reference, in source
-        // order (`nodes` is in the reverse of it within each parent).
-        // (Each group: its representative read, the reference's declared
-        // type, its reads.)
-        let mut groups: Vec<(Node, TypeId, Vec<Candidate>)> = Vec::new();
-        let mut by_key: FxHashMap<(Node, String, SymbolId), Vec<usize>> = FxHashMap::default();
-        for node in nodes.iter().rev() {
-            let Some(candidate) = self.candidate(*node) else {
-                continue;
-            };
-            let Some(root) = reference_root(ast, *node) else {
-                continue;
-            };
-            if !stored_roots.contains(&root) {
-                continue;
+            if !changed {
+                break;
             }
-            let container = self.flow_container_of(*node);
-            // (By the names TypeScript matches and the root's variable:
-            // references a bucket holds match but for an unusual form,
-            // and each comparison is charged as a step of the walks.)
-            let key = self.group_key(*node);
-            let root = self.root_variable(*node);
-            let candidates = by_key.entry((container, key, root)).or_default();
-            let mut placed = None;
-            for group in candidates.iter().copied() {
-                self.charge_step(container, *node, Walked::Place)?;
-                if let Some((rep, _, _)) = groups.get(group)
-                    && self.checker.is_matching_reference(*rep, *node)
-                {
-                    placed = Some(group);
-                    break;
-                }
-            }
-            match placed.and_then(|group| groups.get_mut(group)) {
-                Some((_, _, members)) => members.push(candidate),
-                None => {
-                    candidates.push(groups.len());
-                    groups.push((*node, candidate.declared, vec![candidate]));
-                }
-            }
-        }
-        let mut diagnostics = Vec::new();
-        for (rep, declared, members) in groups {
-            let container = self.flow_container_of(rep);
-            let starts: Vec<FlowNodeId> = members
-                .iter()
-                .map(|member| member.read.flow_node(ast))
-                .collect();
-            let reached = self.reached_reads(rep, container, declared, &starts, Walked::Place)?;
-            for (member, reached) in members.iter().zip(reached) {
-                let Some(store) = reached else {
-                    continue;
-                };
-                let span = self.node_span(member.read)?;
-                if self.covering().is_within(span) {
-                    continue;
-                }
-                // A read TypeScript narrowed to `never` (`G === undefined`
-                // after the store, whose type TypeScript gives as `T`) is
-                // `undefined` there under the row: no check retypes it
-                // yet, and at `T` it is the rule's error.
-                let never = self.is_never_type(member.narrowed);
-                let checked = self.is_checked_read(member.read);
-                if checked && !never {
-                    self.stored_reads.checked.insert(member.read);
-                } else if checked || self.takes_undefined_where_used(member) {
-                    // TypeScript takes the value as `T | undefined` there
-                    // (row `missing-read-storage`'s type of the place), a
-                    // use the post-pass does not retype yet: a planned
-                    // refusal (INT-145, I-693, I-704; D-801).
-                    let shown = self.shown_type(member);
-                    let construct = format!(
-                        "{}, which may hold the missing value of a read stored into it, where it is taken as `{} | undefined`",
-                        self.quoted_read(member.read),
-                        self.type_text(shown)
-                    );
-                    diagnostics.push(super::not_lowered(
-                        self.files,
-                        member.read,
-                        &construct,
-                        self.checked(),
-                    )?);
-                } else {
-                    diagnostics.push(self.stored_read_error(member, span, store)?);
-                }
+            // (The answers given before this round's reads were known to be
+            // such values: a value, a local or a local's read found to hold
+            // none may hold one now.)
+            self.forget_absent_answers();
+            if !later {
+                // (The first round's walks are not the rounds' to charge.)
+                values_charged = self.stored_reads.walked_steps;
             }
         }
         // (The answers of `may_hold_missing_read` given before the checked
@@ -409,6 +571,196 @@ impl<'a> Lowerer<'_, 'a> {
         // declared the locals whose values it follows.)
         self.missing_facts.forget_values();
         Ok(diagnostics)
+    }
+
+    /// Charges a round of the rule `work` steps and the value and flow
+    /// walks' steps since `values_charged`: past [`MAX_FLOW_STEPS`], the
+    /// limit failure at the last store found.
+    fn charge_round(
+        &mut self,
+        work: usize,
+        values_charged: &mut usize,
+        last_store: Option<Node>,
+    ) -> Result<(), CompilerFailure> {
+        let values = self
+            .stored_reads
+            .walked_steps
+            .saturating_sub(*values_charged);
+        *values_charged = self.stored_reads.walked_steps;
+        self.stored_reads.round_work = self
+            .stored_reads
+            .round_work
+            .saturating_add(work)
+            .saturating_add(values);
+        if self.stored_reads.round_work > MAX_FLOW_STEPS {
+            return Err(self.round_limit(last_store));
+        }
+        Ok(())
+    }
+
+    /// Whether `node` stores a value into a reference where the rule may
+    /// take it as a store ([`Self::store_target`]): an assignment's (`=`,
+    /// `??=`, `||=`, `&&=`) value, a variable's or a parameter's
+    /// initializer, a shorthand member's default, a pattern's element.
+    fn may_be_store(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        // (As `store_target` takes them.)
+        match node.kind(ast) {
+            SyntaxKind::BinaryExpression if is_storing_operator(ast, node) => true,
+            SyntaxKind::VariableDeclaration | SyntaxKind::Parameter => {
+                node.initializer(ast).is_some()
+            }
+            SyntaxKind::ShorthandPropertyAssignment
+                if node.object_assignment_initializer(ast).is_some() =>
+            {
+                true
+            }
+            _ => self.is_pattern_store(node),
+        }
+    }
+
+    /// The roots of the references the stores among `stores` (as
+    /// [`Self::may_be_store`] gives them) write a missing value to that
+    /// no round found before (`known`, by their values), the last of them
+    /// kept in `last_store`; a parameter's
+    /// store noted for the closures that read it
+    /// ([`Self::outer_parameter_store`]). `stores` keeps only those a later
+    /// round may find: a storage slot's value found to hold no missing
+    /// read, which a read the round takes may make one (a pattern's
+    /// element is a store or not whatever a round decides).
+    fn new_stores(
+        &mut self,
+        stores: &mut Vec<Node>,
+        known: &mut FxHashSet<Node>,
+        last_store: &mut Option<Node>,
+    ) -> Result<FxHashMap<String, NewStores>, CompilerFailure> {
+        let ast = self.ast;
+        let mut roots: FxHashMap<String, NewStores> = FxHashMap::default();
+        let mut later = Vec::new();
+        for node in std::mem::take(stores) {
+            let Some((target, value)) = self.store_target(node) else {
+                if self.may_be_storage_slot(node) {
+                    later.push(node);
+                }
+                continue;
+            };
+            if !known.insert(value) {
+                continue;
+            }
+            *last_store = Some(node);
+            let Some(root) = reference_root(ast, target) else {
+                continue;
+            };
+            let container = self.checker.get_control_flow_container(node);
+            let new = roots.entry(root).or_default();
+            new.containers.insert(container);
+            // A parameter's store, which a closure's read of it may be
+            // reached from anywhere in its function (`outer_parameter_store`).
+            let name = skip_outer(ast, target);
+            if name.kind(ast) == SyntaxKind::Identifier {
+                let symbol = self.variable_of(name);
+                if self
+                    .variable_declaration(symbol)
+                    .is_some_and(|declaration| declaration.kind(ast) == SyntaxKind::Parameter)
+                {
+                    new.parameters.insert(symbol);
+                    self.stored_reads
+                        .parameter_stores
+                        .entry(symbol)
+                        .or_insert(value);
+                }
+            }
+        }
+        *stores = later;
+        Ok(roots)
+    }
+
+    /// Whether the store `node` (as [`Self::may_be_store`] gives it) stores
+    /// its value into a storage slot ([`Self::is_storage_slot`]): a store a
+    /// round may find where its value is found to hold a missing read.
+    fn may_be_storage_slot(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        let value = match node.kind(ast) {
+            SyntaxKind::BinaryExpression if is_storing_operator(ast, node) => node.right(ast),
+            SyntaxKind::VariableDeclaration | SyntaxKind::Parameter => node.initializer(ast),
+            SyntaxKind::ShorthandPropertyAssignment => node.object_assignment_initializer(ast),
+            _ => return false,
+        };
+        value.is_some() && self.is_storage_slot(value)
+    }
+
+    /// The reads among `nodes` the rule may decide ([`Self::candidate`]),
+    /// by the root of their reference, in source order (`nodes` is in the
+    /// reverse of it within each parent).
+    fn candidate_reads(&mut self, nodes: &[Node]) -> FxHashMap<String, Vec<Candidate>> {
+        let ast = self.ast;
+        let mut by_root: FxHashMap<String, Vec<Candidate>> = FxHashMap::default();
+        for node in nodes.iter().rev() {
+            let Some(candidate) = self.candidate(*node) else {
+                continue;
+            };
+            let Some(root) = reference_root(ast, *node) else {
+                continue;
+            };
+            by_root.entry(root).or_default().push(candidate);
+        }
+        by_root
+    }
+
+    /// The reads `reads` by their flow container and the reference they
+    /// read (`isMatchingReference`), each group with its representative
+    /// read and the reference's declared type, in the order of `reads`.
+    fn candidate_groups(
+        &mut self,
+        reads: &[Candidate],
+    ) -> Result<Vec<(Node, TypeId, Vec<Candidate>)>, CompilerFailure> {
+        let mut groups: Vec<(Node, TypeId, Vec<Candidate>)> = Vec::new();
+        let mut by_key: FxHashMap<(Node, String, SymbolId), Vec<usize>> = FxHashMap::default();
+        for candidate in reads {
+            let (node, container) = (candidate.read, candidate.container);
+            // (By the names TypeScript matches and the root's variable:
+            // references a bucket holds match but for an unusual form,
+            // and each comparison is charged as a step of the walks.)
+            let key = self.group_key(node);
+            let root = candidate.root;
+            let candidates = by_key.entry((container, key, root)).or_default();
+            let mut placed = None;
+            for group in candidates.iter().copied() {
+                self.charge_step(container, node, Walked::Place)?;
+                if let Some((rep, _, _)) = groups.get(group)
+                    && self.checker.is_matching_reference(*rep, node)
+                {
+                    placed = Some(group);
+                    break;
+                }
+            }
+            match placed.and_then(|group| groups.get_mut(group)) {
+                Some((_, _, members)) => members.push(*candidate),
+                None => {
+                    candidates.push(groups.len());
+                    groups.push((node, candidate.declared, vec![*candidate]));
+                }
+            }
+        }
+        Ok(groups)
+    }
+
+    /// Forgets the answers that a value, a local or a local's read holds no
+    /// read that may find no value, given before the reads a round decided
+    /// (which are such values): the next round asks again, and an answer
+    /// that one does is kept (each answer only turns from none to one).
+    fn forget_absent_answers(&mut self) {
+        self.stored_reads.stores.retain(|_, stores| *stores);
+        self.stored_reads.absent_stores.clear();
+        self.stored_reads.local_reads.clear();
+        self.stored_reads.assumed.clear();
+        self.stored_reads.walk_log.clear();
+        for group in &mut self.stored_reads.local_groups {
+            if matches!(group.walk, LocalWalk::Walked | LocalWalk::HoldsNone) {
+                group.walk = LocalWalk::NotWalked;
+            }
+        }
+        self.missing_facts.forget_absent_values();
     }
 
     /// Notes the assignment patterns `node` makes known (the rule's walk
@@ -426,11 +778,18 @@ impl<'a> Lowerer<'_, 'a> {
         if node.kind(ast) == SyntaxKind::VariableDeclaration
             && super::patterns::is_pattern(ast, node.name(ast))
         {
+            let list = node.parent(ast);
             let source = if node.type_(ast).is_some() {
                 self.checker.begin_query();
                 Some(self.checker.get_type_from_type_node(node.type_(ast)))
             } else if node.initializer(ast).is_some() {
                 self.recorded_checker_type(skip_parentheses(ast, node.initializer(ast)))
+            } else if list.parent(ast).kind(ast) == SyntaxKind::ForOfStatement
+                && list.parent(ast).initializer(ast) == list
+            {
+                // A `for…of` declaration's pattern, of TypeScript's
+                // iterated type, as the head's assignment pattern (I-720).
+                self.iterated_checked(list.parent(ast))
             } else {
                 None
             };
@@ -476,9 +835,23 @@ impl<'a> Lowerer<'_, 'a> {
             .into_iter()
             .enumerate()
         {
-            let Some(element) = element.filter(|element| !element.rest) else {
+            let Some(element) = element else {
                 continue;
             };
+            if element.rest {
+                // A pattern nested under an array pattern's rest
+                // (`[...[G]] = xs`), of the rest's type (I-718).
+                if super::patterns::is_assignment_pattern(ast, element.target)
+                    || super::patterns::is_pattern(ast, element.target)
+                {
+                    let nested = source.and_then(|source| self.rest_read_type(source, index));
+                    self.stored_reads
+                        .patterns
+                        .entry(element.target)
+                        .or_insert(nested);
+                }
+                continue;
+            }
             if super::patterns::is_assignment_pattern(ast, element.target)
                 || super::patterns::is_pattern(ast, element.target)
             {
@@ -521,6 +894,15 @@ impl<'a> Lowerer<'_, 'a> {
     ) -> Option<TypeId> {
         self.checker.begin_query();
         let key = match element.key {
+            // (An array pattern over an iterable that is no array reads
+            // the iterated type, as `checkArrayLiteralAssignment` types
+            // its elements, I-722.)
+            None if !self.checker.is_array_like_type(source) => {
+                return self.destructured_iterated_type(
+                    source,
+                    IterationUse::DESTRUCTURING | IterationUse::POSSIBLY_OUT_OF_BOUNDS,
+                );
+            }
             None => {
                 let position = u32::try_from(index).ok()?;
                 self.checker
@@ -539,6 +921,45 @@ impl<'a> Lowerer<'_, 'a> {
             None,
         );
         (!read.is_nil()).then_some(read)
+    }
+
+    /// TypeScript's type of the rest at `index` of an array pattern over a
+    /// value of the type `source` (`checkArrayLiteralDestructuringElement
+    /// Assignment`): the tuples' elements from `index` on, or an array of
+    /// the iterated type.
+    fn rest_read_type(&mut self, source: TypeId, index: usize) -> Option<TypeId> {
+        let index = i32::try_from(index).ok()?;
+        self.checker.begin_query();
+        if self
+            .checker
+            .every_type(source, &mut |checker, ty| checker.is_tuple_type(ty))
+        {
+            let sliced = self.checker.map_type(source, &mut |checker, ty| {
+                checker.slice_tuple_type(ty, index, 0)
+            });
+            return (!sliced.is_nil()).then_some(sliced);
+        }
+        let element = self.destructured_iterated_type(source, IterationUse::DESTRUCTURING)?;
+        Some(self.checker.create_array_type(element))
+    }
+
+    /// The type an array pattern destructures from a value of the type
+    /// `source` by `using` (`checkIteratedTypeOrElementType`, reporting
+    /// nothing).
+    fn destructured_iterated_type(
+        &mut self,
+        source: TypeId,
+        using: IterationUse,
+    ) -> Option<TypeId> {
+        let undefined = self.checker.undefined_type;
+        let iterated = self.checker.get_iterated_type_or_element_type(
+            using,
+            source,
+            undefined,
+            Node::NIL,
+            false,
+        );
+        (!iterated.is_nil()).then_some(iterated)
     }
 
     /// TypeScript's type of the value a nested pattern with the default
@@ -948,10 +1369,30 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let stores = self.decide_storage_store(value);
         self.stored_reads.stores.insert(value, stores);
+        if !stores {
+            self.stored_reads.absent_stores.push(value);
+        }
         stores
     }
 
     fn decide_storage_store(&mut self, value: Node) -> bool {
+        self.is_storage_slot(value) && self.may_hold_missing_read(value)
+    }
+
+    /// Whether the value `value` (as written) is stored into a place of
+    /// the rule whose declared type names `undefined`, whatever it holds
+    /// ([`Self::is_storage_store`] less `may_hold_missing_read`). Decided
+    /// once per value.
+    fn is_storage_slot(&mut self, value: Node) -> bool {
+        if let Some(slot) = self.stored_reads.slots.get(&value) {
+            return *slot;
+        }
+        let slot = self.decide_storage_slot(value);
+        self.stored_reads.slots.insert(value, slot);
+        slot
+    }
+
+    fn decide_storage_slot(&mut self, value: Node) -> bool {
         let ast = self.ast;
         let parent = value.parent(ast);
         let declared = match parent.kind(ast) {
@@ -1010,7 +1451,6 @@ impl<'a> Lowerer<'_, 'a> {
             _ => return false,
         };
         declared.is_some_and(|declared| self.checker_names_undefined(declared))
-            && self.may_hold_missing_read(value)
     }
 
     /// The read `node`, where the rule decides it: a reference TypeScript
@@ -1054,8 +1494,12 @@ impl<'a> Lowerer<'_, 'a> {
         {
             return None;
         }
+        let container = self.flow_container_of(node);
+        let root = self.root_variable(node);
         Some(Candidate {
             read: node,
+            container,
+            root,
             declared,
             narrowed: facts.ty,
         })
@@ -1423,7 +1867,7 @@ impl<'a> Lowerer<'_, 'a> {
                     symbol,
                     container,
                     reads: Vec::new(),
-                    walked: false,
+                    walk: LocalWalk::NotWalked,
                 });
                 groups.len().saturating_sub(1)
             });
@@ -1451,33 +1895,169 @@ impl<'a> Lowerer<'_, 'a> {
             return Some(*reached);
         }
         let index = *self.stored_reads.local_group_of.get(&read)?;
-        let group = self.stored_reads.local_groups.get_mut(index)?;
-        if group.walked || self.stored_reads.local_depth >= MAX_LOCAL_WALK_DEPTH {
+        let group = self.stored_reads.local_groups.get(index)?;
+        match group.walk {
+            LocalWalk::Walked | LocalWalk::Failed => return None,
+            LocalWalk::HoldsNone => return Some(false),
+            // (A cycle of locals: the assumption, which the running walk
+            // checks against its answer when it ends.)
+            LocalWalk::Running => {
+                return Some(*self.stored_reads.assumed.entry(read).or_insert(false));
+            }
+            LocalWalk::NotWalked if self.stored_reads.local_depth >= MAX_LOCAL_WALK_DEPTH => {
+                return None;
+            }
+            LocalWalk::NotWalked => {}
+        }
+        let (symbol, container) = (group.symbol, group.container);
+        // (A walk past its function's step budget, or past the re-walk
+        // budget, fails before it answers anything: its work would be
+        // thrown away, D-813.)
+        if self.local_walks_spent(container) {
+            self.set_local_walk(index, LocalWalk::Failed);
             return None;
         }
-        group.walked = true;
-        let (symbol, container, reads) = (group.symbol, group.container, group.reads.clone());
-        self.stored_reads.local_depth = self.stored_reads.local_depth.saturating_add(1);
-        let reached = self.walk_local(symbol, container, &reads);
-        self.stored_reads.local_depth = self.stored_reads.local_depth.saturating_sub(1);
-        self.stored_reads
-            .local_reads
-            .extend(reads.into_iter().zip(reached?));
+        let marks = self.walk_marks();
+        // (Each walk again turns an assumption of none reached into one
+        // reached: at most once per read of the group, each charged to
+        // the local walks' budget.)
+        loop {
+            self.set_local_walk(index, LocalWalk::Running);
+            self.stored_reads.local_depth = self.stored_reads.local_depth.saturating_add(1);
+            let answer = self.walk_local(symbol, container, index);
+            self.stored_reads.local_depth = self.stored_reads.local_depth.saturating_sub(1);
+            let (reads, reached) = match answer {
+                None => {
+                    self.fail_local_walk(index, marks);
+                    return None;
+                }
+                // (The assumptions of its reads asked while it ran, each of
+                // none reached, hold.)
+                Some(LocalAnswer::HoldsNone) => {
+                    self.set_local_walk(index, LocalWalk::HoldsNone);
+                    self.stored_reads.walk_log.push(index);
+                    return Some(false);
+                }
+                Some(LocalAnswer::Reads(reads, reached)) => (reads, reached),
+            };
+            let mut held = true;
+            for (read, reached) in reads.iter().zip(&reached) {
+                if let Some(assumed) = self.stored_reads.assumed.get_mut(read)
+                    && *assumed != *reached
+                {
+                    *assumed = *reached;
+                    held = false;
+                }
+            }
+            if held {
+                self.stored_reads
+                    .local_reads
+                    .extend(reads.iter().copied().zip(reached));
+                self.set_local_walk(index, LocalWalk::Walked);
+                self.stored_reads.walk_log.push(index);
+                break;
+            }
+            // The walks that ended inside this one took a wrong assumption:
+            // walked again when asked, with the answers of none given under
+            // it (each answer only turns from none to one as an assumption
+            // does).
+            self.forget_walks_since(marks);
+            self.stored_reads.rewalk_work = self
+                .stored_reads
+                .rewalk_work
+                .saturating_add(self.stored_reads.program_nodes);
+            if self.local_walks_spent(container) {
+                self.set_local_walk(index, LocalWalk::Failed);
+                return None;
+            }
+        }
         self.stored_reads.local_reads.get(&read).copied()
     }
 
-    /// The walk of [`Self::local_read_reached`] of the reads `reads` of the
-    /// local `symbol` in the flow container `container`: whether a store
-    /// reaches each; none past the walk's budget.
+    /// Ends the walk of the local group `index` as failed, past its budget:
+    /// the walks that ended inside it, and the answers of none given while
+    /// it ran (a value, a store), took an assumption of none reached of its
+    /// reads that no answer checks; they are forgotten, so that each asks
+    /// again and meets the failed walk, which decides by the local's values
+    /// alone, fail-safe (D-813).
+    fn fail_local_walk(&mut self, index: usize, marks: WalkMarks) {
+        self.forget_walks_since(marks);
+        self.set_local_walk(index, LocalWalk::Failed);
+    }
+
+    /// Where the logs of the ended walks and of the answers of none stand:
+    /// a local walk's marks when it begins.
+    fn walk_marks(&self) -> WalkMarks {
+        WalkMarks {
+            walks: self.stored_reads.walk_log.len(),
+            stores: self.stored_reads.absent_stores.len(),
+            values: self.missing_facts.absent_mark(),
+        }
+    }
+
+    /// Forgets the walks that ended since `marks`, and every answer of none
+    /// given since (a value that may hold no missing read, a store found
+    /// to hold none; D-813): the logs' entries since the marks, so the work
+    /// is that of what was answered under the walk, not the memos' size.
+    fn forget_walks_since(&mut self, marks: WalkMarks) {
+        while self.stored_reads.walk_log.len() > marks.walks {
+            let Some(ended) = self.stored_reads.walk_log.pop() else {
+                break;
+            };
+            self.forget_local_walk(ended);
+        }
+        let reads = &mut self.stored_reads;
+        while reads.absent_stores.len() > marks.stores {
+            let Some(value) = reads.absent_stores.pop() else {
+                break;
+            };
+            reads.stores.remove(&value);
+        }
+        self.missing_facts.forget_absent_values_since(marks.values);
+    }
+
+    /// Whether a local walk in the flow container `container` would fail
+    /// at once: the local walks' steps there, or the work of the walks
+    /// walked again (`rewalk_work`), past [`MAX_FLOW_STEPS`].
+    fn local_walks_spent(&self, container: Node) -> bool {
+        self.stored_reads
+            .local_steps
+            .get(&container)
+            .is_some_and(|steps| *steps > MAX_FLOW_STEPS)
+            || self.stored_reads.rewalk_work > MAX_FLOW_STEPS
+    }
+
+    /// Sets the walk of the local group `index` to `walk`.
+    fn set_local_walk(&mut self, index: usize, walk: LocalWalk) {
+        if let Some(group) = self.stored_reads.local_groups.get_mut(index) {
+            group.walk = walk;
+        }
+    }
+
+    /// Forgets the walk of the local group `index` and its answers.
+    fn forget_local_walk(&mut self, index: usize) {
+        let Some(group) = self.stored_reads.local_groups.get_mut(index) else {
+            return;
+        };
+        group.walk = LocalWalk::NotWalked;
+        for read in &group.reads {
+            self.stored_reads.local_reads.remove(read);
+        }
+    }
+
+    /// The walk of [`Self::local_read_reached`] of the reads of the local
+    /// group `index`, of the local `symbol` in the flow container
+    /// `container`: none reached where the local holds no read that may
+    /// find no value, else whether a store reaches each; none past the
+    /// walk's budget.
     fn walk_local(
         &mut self,
         symbol: SymbolId,
         container: Node,
-        reads: &[Node],
-    ) -> Option<Vec<bool>> {
+        index: usize,
+    ) -> Option<LocalAnswer> {
         let ast = self.ast;
         let declaration = self.variable_declaration(symbol)?;
-        let rep = *reads.first()?;
         let may_hold = match declaration.kind(ast) {
             SyntaxKind::BindingElement => {
                 let default = declaration.initializer(ast);
@@ -1488,14 +2068,21 @@ impl<'a> Lowerer<'_, 'a> {
             _ => false,
         };
         if !may_hold {
-            return Some(vec![false; reads.len()]);
+            return Some(LocalAnswer::HoldsNone);
         }
+        let reads = self.stored_reads.local_groups.get(index)?.reads.clone();
+        // (Its reads, each asked and answered, are work of the walk: a
+        // later round's to charge, `charge_round`, as each round may walk
+        // the group again.)
+        self.stored_reads.walked_steps = self.stored_reads.walked_steps.saturating_add(reads.len());
+        let rep = *reads.first()?;
         let declared = self.checker.get_type_of_symbol(symbol);
         let starts: Vec<FlowNodeId> = reads.iter().map(|read| read.flow_node(ast)).collect();
         let reached = self
             .reached_reads(rep, container, declared, &starts, Walked::Local)
             .ok()?;
-        Some(reached.into_iter().map(|store| store.is_some()).collect())
+        let reached = reached.into_iter().map(|store| store.is_some()).collect();
+        Some(LocalAnswer::Reads(reads, reached))
     }
 
     /// Whether the walk of the read `rep` that reaches the start of its flow
@@ -1640,19 +2227,110 @@ impl<'a> Lowerer<'_, 'a> {
         self.checker.ty(ty).flags.intersects(TypeFlags::NEVER)
     }
 
-    /// Whether the read `read` is checked, or goes into a place whose type
-    /// names `undefined` that TypeScript does not narrow by it, where row
-    /// `missing-value` takes a read that may find no value as `undefined`
-    /// (`missing_reads`).
-    fn is_checked_read(&mut self, read: Node) -> bool {
-        // (A branch of `?:`, a `satisfies`, a comma's right operand and
-        // the operands a `??`, `||` or `&&` gives go where their value
-        // goes.)
+    /// What the rule decides of the read `candidate` a store of a missing
+    /// value reaches, by where its value is used (a branch of `?:`, a
+    /// `satisfies`, a comma's right operand and the operands a `??`, `||`
+    /// or `&&` gives go where their value goes, [`Self::value_use`]).
+    fn decide_read(&mut self, candidate: &Candidate) -> Decision {
+        let read = candidate.read;
         let (child, parent) = self.value_use(read);
-        self.is_at_check(read)
+        if self.is_at_check(read)
             || is_discarded(self.ast, child, parent)
+            || self.is_checked_cast(parent)
             || self.goes_into_undefined_place(child)
-            || self.goes_into_holding_local(child, parent)
+        {
+            return Decision::Checked;
+        }
+        if self.goes_into_holding_local(child, parent) {
+            // (A local that holds a read TypeScript narrowed to `never` is
+            // of the type TypeScript infers from it, `never`: INT-147.)
+            return if self.is_never_type(candidate.narrowed) {
+                Decision::Refused(Inferred::NeverLocal)
+            } else {
+                Decision::Checked
+            };
+        }
+        if let Some((symbol, _, _)) = self.stored_local(child, parent)
+            && self.checker.get_type_of_symbol(symbol) == self.checker.auto_type
+        {
+            // (A variable TypeScript types by its assignments, its declared
+            // type the checker's auto type, that holds no read: a
+            // module-level `let v;`, a `let v = undefined;`. TypeScript
+            // narrows it to the read's type by the store, and its reads
+            // by it, INT-147.)
+            return Decision::Refused(Inferred::AutoTypedPlace);
+        }
+        match self.taken_use(candidate) {
+            // (A loop head's variable, whose reads neither the rounds (a
+            // place of the rule) nor the post-pass (a local that holds a
+            // read) decide: TypeScript narrows it by the store, INT-147.)
+            Taken::At(_) if self.is_unfollowed_local(child, parent) => {
+                Decision::Refused(Inferred::UnfollowedLocal)
+            }
+            Taken::At(using) => Decision::Taken(using),
+            Taken::Inferred => Decision::Refused(Inferred::Value),
+            Taken::Covered => Decision::Covered,
+            Taken::No => Decision::Rejected,
+        }
+    }
+
+    /// Whether `child` of `parent` is stored into a `for…of` or `for…in`
+    /// head's own variable ([`Inferred::UnfollowedLocal`]).
+    fn is_unfollowed_local(&mut self, child: Node, parent: Node) -> bool {
+        let ast = self.ast;
+        self.stored_local(child, parent)
+            .is_some_and(|(symbol, declaration, _)| {
+                declaration.kind(ast) == SyntaxKind::VariableDeclaration
+                    && matches!(
+                        declaration.parent(ast).parent(ast).kind(ast),
+                        SyntaxKind::ForOfStatement | SyntaxKind::ForInStatement
+                    )
+                    && !self.is_storage_variable(symbol)
+                    // (TypeScript narrows no variable of `unknown` or `any`
+                    // by an assignment: its reads are checked at that type.)
+                    && {
+                        let declared = self.checker.get_type_of_symbol(symbol);
+                        !self
+                            .checker
+                            .ty(declared)
+                            .flags
+                            .intersects(TypeFlags::UNKNOWN | TypeFlags::ANY)
+                    }
+            })
+    }
+
+    /// Whether the value of the assignment `assignment` goes nowhere (an
+    /// expression statement's, a `for`'s incrementor's) or only to a check
+    /// ([`Self::is_at_check`]).
+    fn assignment_value_unused(&mut self, assignment: Node) -> bool {
+        let (child, parent) = self.value_use(assignment);
+        is_discarded(self.ast, child, parent) || self.is_at_check(assignment)
+    }
+
+    /// Whether `parent`, where a read's value is used ([`Self::value_use`]),
+    /// is a cast with a run-time check (row `checked-as`, O-40: TypeScript's
+    /// assignability does not prove it, `casts`), which
+    /// tests the value as a non-null assertion does (O-42): a missing one
+    /// fails it with `TypeError` where its type has no room for `undefined`
+    /// (I-723).
+    fn is_checked_cast(&mut self, parent: Node) -> bool {
+        let ast = self.ast;
+        if !matches!(
+            parent.kind(ast),
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+        ) || super::covering::is_const_assertion(ast, parent)
+        {
+            return false;
+        }
+        let source = self.recorded_checker_type(skip_parentheses(ast, parent.expression(ast)));
+        let target = self.recorded_checker_type(parent);
+        let (Some(source), Some(target)) = (source, target) else {
+            return false;
+        };
+        // (The lowering's criterion, `casts`: a check where TypeScript's
+        // assignability does not prove the cast.)
+        self.checker.begin_query();
+        !self.checker.is_type_assignable_to(source, target)
     }
 
     /// Whether the value of `node` (in parentheses or not) is checked
@@ -1696,6 +2374,8 @@ impl<'a> Lowerer<'_, 'a> {
             | SyntaxKind::DoStatement
             | SyntaxKind::ConditionalExpression => is_test_of(ast, parent, child),
             SyntaxKind::ForStatement => parent.condition(ast) == child,
+            // A `case` label, compared with the discriminant by `===`.
+            SyntaxKind::CaseClause => parent.expression(ast) == child,
             // (A `switch` without a `default` may cover every value, where
             // the row reads its discriminant as it is.)
             SyntaxKind::SwitchStatement => {
@@ -1728,18 +2408,14 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
-    /// Whether the read `child` (out of its parentheses) of `parent` is
-    /// stored into a function's own `let` or `const` no closure reads,
-    /// which holds a read that may find no value (`missing_reads`, row
-    /// `missing-value`): as its initializer, or as the value an assignment
-    /// (`=`, `??=`, `||=`, `&&=`) stores where its type names `undefined`.
-    fn goes_into_holding_local(&mut self, child: Node, parent: Node) -> bool {
+    /// The variable `child`, where a read's value is used under `parent`
+    /// ([`Self::value_use`]), is stored into: a declarator's initializer
+    /// or a storing assignment's (`=`, `??=`, `||=`, `&&=`) value into a
+    /// name. Its symbol, its declaration, and whether it is assigned.
+    fn stored_local(&mut self, child: Node, parent: Node) -> Option<(SymbolId, Node, bool)> {
         let ast = self.ast;
         let (name, assigned) = match parent.kind(ast) {
             SyntaxKind::VariableDeclaration if parent.initializer(ast) == child => {
-                if !is_local_statement_list(ast, parent.parent(ast)) {
-                    return false;
-                }
                 (parent.name(ast), false)
             }
             SyntaxKind::BinaryExpression
@@ -1747,15 +2423,31 @@ impl<'a> Lowerer<'_, 'a> {
             {
                 (skip_parentheses(ast, parent.left(ast)), true)
             }
-            _ => return false,
+            _ => return None,
         };
         if name.kind(ast) != SyntaxKind::Identifier {
-            return false;
+            return None;
         }
         let symbol = self.variable_of(name);
-        let Some(declaration) = self.variable_declaration(symbol) else {
+        let declaration = self.variable_declaration(symbol)?;
+        Some((symbol, declaration, assigned))
+    }
+
+    /// Whether the read `child` (out of its parentheses) of `parent` is
+    /// stored into a function's own `let` or `const` no closure reads,
+    /// which holds a read that may find no value (`missing_reads`, row
+    /// `missing-value`): as its initializer, or as the value an assignment
+    /// (`=`, `??=`, `||=`, `&&=`) stores where its type names `undefined`.
+    fn goes_into_holding_local(&mut self, child: Node, parent: Node) -> bool {
+        let ast = self.ast;
+        let Some((symbol, declaration, assigned)) = self.stored_local(child, parent) else {
             return false;
         };
+        if !is_local_statement_list(ast, parent.parent(ast))
+            && parent.kind(ast) == SyntaxKind::VariableDeclaration
+        {
+            return false;
+        }
         if declaration.kind(ast) != SyntaxKind::VariableDeclaration
             || is_module_level(ast, declaration)
             || self.stored_reads.captured.contains(&symbol)
@@ -1766,10 +2458,12 @@ impl<'a> Lowerer<'_, 'a> {
         // An unannotated local holds the read as it is; an annotated one,
         // and one assigned, only where its type names `undefined`
         // (`missing_reads`' `local`, `assign_local`).
-        (!assigned && !declaration.type_(ast).is_some()) || {
-            let declared = self.checker.get_type_of_symbol(symbol);
-            self.checker_names_undefined(declared)
-        }
+        (!assigned && !declaration.type_(ast).is_some())
+            || super::missing_reads::is_auto_typed(ast, declaration)
+            || {
+                let declared = self.checker.get_type_of_symbol(symbol);
+                self.checker_names_undefined(declared)
+            }
     }
 
     /// Where the value of `node` is used: `node` out of its parentheses,
@@ -1834,6 +2528,29 @@ impl<'a> Lowerer<'_, 'a> {
         self.checker.is_type_assignable_to(source, target)
     }
 
+    /// The planned refusal (STC0025, INT-147) of the read `candidate`
+    /// where what holds it is typed by it, as `inferred` says
+    /// ([`Decision::Refused`]).
+    fn stored_read_refusal(
+        &mut self,
+        candidate: &Candidate,
+        inferred: Inferred,
+    ) -> Result<Diagnostic, CompilerFailure> {
+        let shown = self.shown_type(candidate);
+        let holder = match inferred {
+            Inferred::NeverLocal => "a local TypeScript types `never` from it",
+            Inferred::AutoTypedPlace => "a variable of no type that TypeScript narrows by it",
+            Inferred::UnfollowedLocal => "a loop head's variable that TypeScript narrows by it",
+            Inferred::Value => "an expression TypeScript types by it",
+        };
+        let construct = format!(
+            "{}, which may hold the missing value of a read stored into it, as the value of {holder} where the place is `{} | undefined`",
+            self.quoted_read(candidate.read),
+            self.type_text(shown)
+        );
+        super::not_lowered(self.files, candidate.read, &construct, self.checked())
+    }
+
     /// The rule's error at the read `candidate`, at `span`.
     fn stored_read_error(
         &mut self,
@@ -1883,18 +2600,38 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
-    /// Whether TypeScript would take the reached read `candidate` where it
-    /// is used, had it the type with `undefined` the row gives the place
-    /// (O-137): an operand of `+` beside a string, a template's span, or
-    /// a value going into a slot (an argument, an assignment's or an
-    /// initializer's target, a result) whose type it is assignable to
-    /// (`unknown`, `any`, a union with `undefined`). A branch of `?:` and
-    /// a `satisfies` go where their value goes.
-    fn takes_undefined_where_used(&mut self, candidate: &Candidate) -> bool {
+    /// Where TypeScript would take the reached read `candidate`, had it the
+    /// type with `undefined` the row gives the place (O-137): an operand
+    /// of `+` beside a string, a template's span, or a value going into a
+    /// slot (an argument, an assignment's or an initializer's target, a
+    /// result) whose type it is assignable to (`unknown`, `any`, a union
+    /// with `undefined`, another place of the rule); the value it is used
+    /// as there, out of its parentheses (the read, or a carrier of it,
+    /// [`Self::value_use`]), which the post-pass takes as `undefined`
+    /// (`missing_reads`' `taken`, I-693).
+    fn taken_use(&mut self, candidate: &Candidate) -> Taken {
         let ast = self.ast;
         let (child, parent) = self.value_use(candidate.read);
+        let at = skip_parentheses(ast, child);
         match parent.kind(ast) {
-            SyntaxKind::TemplateSpan => return parent.expression(ast) == child,
+            // (A tagged template's span is an argument of its tag: below.)
+            SyntaxKind::TemplateSpan
+                if parent.parent(ast).parent(ast).kind(ast)
+                    != SyntaxKind::TaggedTemplateExpression =>
+            {
+                if parent.expression(ast) != child {
+                    return Taken::No;
+                }
+                // (A template TypeScript types by its spans, a template
+                // literal type in a const or template-literal context,
+                // `checkTemplateExpression`, is a value typed by the read:
+                // INT-147. Typed `string`, it takes any span.)
+                let template = parent.parent(ast);
+                return match self.recorded_checker_type(template) {
+                    Some(ty) if self.checker.ty(ty).flags == TypeFlags::STRING => Taken::At(at),
+                    _ => Taken::Inferred,
+                };
+            }
             SyntaxKind::BinaryExpression
                 if matches!(
                     parent.operator_token(ast).kind(ast),
@@ -1912,25 +2649,96 @@ impl<'a> Lowerer<'_, 'a> {
                     .expression(skip_parentheses(ast, other))
                     .map(|facts| facts.ty)
                 else {
-                    return false;
+                    return Taken::No;
                 };
-                return self
+                // (Beside an operand of the error type, the error the
+                // checker reported there is the program's root.)
+                if self.checker.is_error_type(other) {
+                    return Taken::Covered;
+                }
+                // (TypeScript's criterion of a string `+`,
+                // `isTypeAssignableToKind`: a union of string literals, a
+                // branded string, a type parameter constrained to one.)
+                self.checker.begin_query();
+                return if self
                     .checker
-                    .ty(other)
-                    .flags
-                    .intersects(TypeFlags::STRING_LIKE);
+                    .is_type_assignable_to_kind(other, TypeFlags::STRING_LIKE)
+                {
+                    Taken::At(at)
+                } else {
+                    Taken::No
+                };
             }
             _ => {}
         }
         self.checker.begin_query();
-        let Some(slot) = crate::generic_conversions::slot_type(self.checker, ast, child) else {
-            return false;
-        };
-        let undefined = self.checker.undefined_type;
-        let widened = self
-            .checker
-            .get_union_type(&[candidate.narrowed, undefined]);
-        self.checker.is_type_assignable_to(widened, slot)
+        let assignable = crate::generic_conversions::slot_type(self.checker, ast, child)
+            .is_some_and(|slot| {
+                let undefined = self.checker.undefined_type;
+                let widened = self
+                    .checker
+                    .get_union_type(&[candidate.narrowed, undefined]);
+                self.checker.is_type_assignable_to(widened, slot)
+            });
+        if !assignable {
+            Taken::No
+        } else if !self.is_held_at_slot(child, parent) {
+            Taken::Inferred
+        } else if parent.kind(ast) == SyntaxKind::BinaryExpression
+            && is_storing_operator(ast, parent)
+            && !self.assignment_value_unused(parent)
+        {
+            // (An assignment's own value, which TypeScript types by the
+            // read it stores (`show(H = G)`), used where no check takes
+            // it: a value typed by the read, INT-147.)
+            Taken::Inferred
+        } else {
+            Taken::At(at)
+        }
+    }
+
+    /// Whether the value `child` (out of its parentheses) of `parent` is
+    /// held at its slot's type, so that a value of that type with
+    /// `undefined` stays one where it goes: an argument (a tagged
+    /// template's span included), the value of a store or of a
+    /// declarator's or a parameter's initializer, a static field's
+    /// initializer, a result of a function with a written type, a
+    /// literal's member where the literal is held at the type its
+    /// contextual type comes from (D-769's criterion, `missing_reads`'
+    /// `literal_held_as_contextual`). Elsewhere (a literal TypeScript
+    /// types by its members, an arrow's body of no written type) the value
+    /// is used at the type the pin infers from it (INT-147).
+    fn is_held_at_slot(&mut self, child: Node, parent: Node) -> bool {
+        let ast = self.ast;
+        match parent.kind(ast) {
+            SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
+                parent.expression(ast) != child
+            }
+            SyntaxKind::TemplateSpan => parent.expression(ast) == child,
+            SyntaxKind::ReturnStatement => {
+                let function = crate::ast::get_containing_function(ast, parent);
+                function.is_some() && function.type_(ast).is_some()
+            }
+            SyntaxKind::ArrowFunction => parent.body(ast) == child && parent.type_(ast).is_some(),
+            SyntaxKind::PropertyAssignment => {
+                parent.initializer(ast) == child
+                    && self.literal_held_as_contextual(parent.parent(ast))
+            }
+            SyntaxKind::ShorthandPropertyAssignment => {
+                self.literal_held_as_contextual(parent.parent(ast))
+            }
+            SyntaxKind::ArrayLiteralExpression => self.literal_held_as_contextual(parent),
+            SyntaxKind::PropertyDeclaration => parent.initializer(ast) == child,
+            SyntaxKind::BinaryExpression => {
+                parent.right(ast) == child && is_storing_operator(ast, parent)
+            }
+            SyntaxKind::VariableDeclaration => {
+                parent.initializer(ast) == child
+                    && parent.name(ast).kind(ast) == SyntaxKind::Identifier
+            }
+            SyntaxKind::Parameter => parent.initializer(ast) == child,
+            _ => false,
+        }
     }
 
     /// One step of the rule's work in the flow container `container`, for
@@ -1949,7 +2757,9 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let steps = steps.entry(container).or_insert(0);
         *steps = steps.saturating_add(1);
-        if *steps > MAX_FLOW_STEPS {
+        let steps = *steps;
+        self.stored_reads.walked_steps = self.stored_reads.walked_steps.saturating_add(1);
+        if steps > MAX_FLOW_STEPS {
             return Err(self.flow_limit(read));
         }
         Ok(())
@@ -1988,6 +2798,22 @@ impl<'a> Lowerer<'_, 'a> {
             }
             key.push('.');
             node = node.expression(ast);
+        }
+    }
+
+    /// The limit failure of the rounds of the rule past [`MAX_FLOW_STEPS`]
+    /// of their work, at `store`, the store the last round found.
+    fn round_limit(&self, store: Option<Node>) -> CompilerFailure {
+        CompilerFailure::Limit {
+            stage: CompilerStage::Infer,
+            span: store.and_then(|store| self.node_span(store).ok()),
+            message: format!(
+                "the stores of places that may hold a missing value, each copied into the next, take more than {MAX_FLOW_STEPS} steps of the program's rounds to decide"
+            ),
+            help: vec![
+                "check a read that may find no value before storing it, or before copying the place it is stored into"
+                    .into(),
+            ],
         }
     }
 

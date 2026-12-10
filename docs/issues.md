@@ -12774,6 +12774,15 @@ said:
 - Owner: INT-145 (split from INT-144, D-801): lower these uses at `T | undefined` (the read as the
   place's plain read, the consumer at the union), and decide the reads of a
   place stored from such a read.
+- Fixed in INT-145 (D-810, D-811): each use that takes the read as `T |
+  undefined` takes it as it is (`console.log(G)` and `"v=" + G` give
+  `undefined` and `11`, `show(G)`, `String(G)`, `` `${G}` ``, `H = G; H ??
+  3`, `o.v = G; o.v ?? 6`, `let v; v = G; v ?? 4`, `case G:`), a store into
+  another narrowed place decides that place's reads in turn (`H = G; H +
+  1` is STC0041 at `H`); parity `1000_*`. The uses whose own type the pin
+  infers from the read (`id(G) ?? 2`, `{ ...{ a: G } }`, `[...[G]]`,
+  `f(...[G])` of an unannotated spread) keep the rule's error: I-724,
+  owner INT-147 (D-809).
 
 ## I-694 — A function's own local that holds a read, stored into a place TypeScript narrows, throws at the store
 
@@ -12959,6 +12968,12 @@ said:
   returned `undefined`), now STC0041 at `T`.
 - Owner: INT-145 (split from INT-144, D-801): retype a stored read narrowed to `never` as `undefined`
   (its type under the row) at a check and where `T | undefined` is taken.
+- Fixed in INT-145 (D-812): such a read is the place's plain read at its
+  declared type, and a carrier TypeScript typed `never` around it (a comma,
+  a conditional) is typed as its parts: each program runs as JavaScript
+  (`3`, `undefined`, `1`; parity `1000_*`). Held by a function's own local
+  (`const v = G` in the branch, typed `never`), STC0025, owner INT-147
+  (I-724).
 
 ## I-705 — A shorthand member's default in a destructuring assignment that may find no value loses its value
 
@@ -13199,6 +13214,20 @@ said:
   parts (a group's answer while its walk runs is the part's, kept when the
   part's walk ends), and measure whether the depth and budget need to be
   larger for a generated program's chains. Pick up with INT-145.
+- Fixed in INT-145 (D-813): the local walks are a least fixed point (a
+  read of a running walk is assumed reached by none, and the walk runs
+  again where its answer differs, forgetting the walks that ended inside
+  it), so both cycles are accepted and run (parity `1001_*`); the depth is
+  1,024 walks inside one another, measured (64,000 nested walks fit the
+  compile thread's 1 GiB stack at some 17 KB each), so a chain of 1,023
+  copies is followed. The step budget's fallback (a thousand locals and a
+  loop of 5,000 statements) stays: an adversarial program, fail-safe.
+  So does the re-walk budget's: each walk walked again is charged the
+  program's nodes (the bound of the answers it forgets and may ask
+  again), so a program of `N` nodes walks again some 4,194,304 / `N`
+  times in all, and past them a cycle of copies falls back to its
+  locals' values, an over-refusal that depends on the rest of the
+  program (found by INT-145's rust review, round 4; D-813).
 
 ## I-718 — A destructuring pattern nested under a rest is no stored read's store
 
@@ -13220,6 +13249,10 @@ said:
   type, a tuple's slice past the elements before it, as the checker's
   rest type of a destructuring), and a parity script, missing and
   present. Pick up with INT-145.
+- Fixed in INT-145 (D-814): a rest's nested pattern is noted with the
+  rest's type (a tuple's slice, or an array of the iterated type), so
+  `[...[G]] = xs; G ?? 9` runs to 9 and `G + 1` is STC0041; parity
+  `1001_*`.
 
 ## I-719 — A store past the reduce stacks a flow node keeps is refused where TypeScript narrows it
 
@@ -13258,6 +13291,9 @@ said:
   as the source, as the head's assignment pattern does, so the local
   holds the element and the rule decides the store (STC0041 at `G + 1`,
   `G ?? 0` accepted), with a parity script. Pick up with INT-145.
+- Fixed in INT-145 (D-814): a `for…of` declaration's pattern takes the
+  iterated type as its source; `G ?? 10` runs to 10 and `G + 1` is
+  STC0041; parity `1001_*`.
 
 ## I-721 — A widening cast of a stored read returned at a type with `undefined` throws `TypeError`
 
@@ -13274,6 +13310,12 @@ said:
   | undefined`): retype the cast where its value goes into such a place
   (the post-pass's `widen_parts`), or refuse it as I-693's uses are, with
   a parity script. Pick up with INT-145.
+- Closed in INT-145 as row `checked-as` (O-40) says, no defect of this
+  row: the closure reads `G` at its declared type `number | undefined`
+  (TypeScript narrows no module-level binding into a closure), so the cast
+  to `number | string` narrows and has O-40's run-time check, which throws
+  `TypeError` for `undefined` whatever stored it (`G = undefined` gives the
+  same). The rule takes no part: the read is no stored read.
 
 ## I-722 — A nested array pattern over a non-array iterable has no source
 
@@ -13292,6 +13334,10 @@ said:
 - Owner: INT-145: take an array pattern element's value over an iterable
   by the iterated type (as `iterated_checked` does for a `for…of` head),
   with a parity script, missing and present. Pick up with INT-145.
+- Fixed in INT-145 (D-814): an array pattern's element over a source
+  that is no array takes the iterated type (`getIteratedTypeOrElementType`
+  for destructuring), so `[[G]] = ss; G ?? 12` runs to 12 and `G + 1` is
+  STC0041; parity `1001_*`.
 
 ## I-723 — A narrowing cast of a stored read, as a statement, is refused
 
@@ -13309,3 +13355,206 @@ said:
   `satisfies`, parentheses) whose own value is discarded as a discard of
   its operand, with a test and a parity script, missing and present.
   Pick up with INT-145.
+- Fixed in INT-145 (D-811), otherwise than the owner line says: a cast
+  with a run-time check (row `checked-as`, O-40) tests the value, a
+  missing one included, as `!` does (O-42, D-803), so the read is checked
+  there and the program throws O-40's `TypeError` (`expected never, got
+  undefined`), as it does for any value (`G = 5; (G as never);` throws
+  `expected never, got number`). No STC0041. A cast proved by
+  assignability (no run-time check) was already followed (I-702).
+
+## I-724 — A stored read whose consumer's type the pin infers from it is read at `T`
+
+- Found by INT-145 (D-809), from I-693's and I-704's programs. Row
+  `missing-read-storage` takes a stored read as `T | undefined` where the
+  use's own type has room for `undefined` (D-810). Where the use's type is
+  the pin's inference from the read's narrowed type, it has none, and
+  every later use of the value follows it: `let G: number | undefined = 0;
+  function id<T>(x: T): T { return x; } function f(xs: number[]): number {
+  G = xs[5]; return id(G) ?? 2; }` (`T` inferred `number`), `const o = {
+  ...{ a: G } }; return o.a ?? 5;`, `const a = [...[G]]; return a[0] ??
+  7;`, `rest(...[G])` of `...a: (number | undefined)[]` (the spread's
+  literal is `number[]`), `let c: number | undefined = G; const g = () =>
+  c;` (the arrow's result inferred `number`), each STC0041; and a read
+  TypeScript narrows to `never` held by a function's own local (`if (G
+  === undefined) { const v = G; return v ?? 1; }`, `v: never`), STC0025;
+  and a store into a variable of the checker's auto type that holds no
+  read (a module-level `let v;`, a `let v = undefined;` or `let v =
+  null;`), which TypeScript narrows to the read's type by the store
+  (`v = G; return v ?? 8;`), STC0025 (found by INT-145's guard audit: taken
+  as `undefined` at the store, its later `??` was left out as the pin's
+  `number` says, returning `undefined`); and a literal not held at its
+  contextual type, which TypeScript types by the read (a destructuring's
+  source, `const [a] = [G]; a.toFixed(1)`, `({ v: H } = { v: G })`; a
+  literal under `satisfies` of another type, `{ a: G } satisfies { a:
+  unknown }`), or an arrow's body of no written type, STC0025 (found by
+  INT-145's behavior review, round 1: taken there, the literal held
+  `undefined` at the pin's `number`, so the tree was ill-typed); and,
+  found by INT-145's round-2 reviews, each STC0025 now: a template
+  TypeScript types as a template literal type (`const t: \`${number}\` =
+  \`${G}\``, `k(\`${G}\`)` of a template-literal parameter, `` `${G}` as
+  const ``), an assignment whose own value is used beyond a check
+  (`show(H = G)`, a chain `H = K = G`; `(H = G) ?? 4` takes it), a binding's default (`const {
+  a = G } = o` of `o: { a?: unknown }`, `const [a = G] = ys` of `ys:
+  unknown[]`; TypeScript types the binding by its default where the
+  property's type is not `unknown`), and a store into a `for…of` or
+  `for…in` head's own variable (`for (let v of us) { v = G; return v ??
+  4; }`, which TypeScript narrows to `number` by the store; a pattern's
+  element there is a held local and takes it, and so does a head of
+  `unknown`, which TypeScript does not narrow); and a `case` clause's
+  `let v;` (`case 0: let v; v = G; return v ?? 21;`, which the lowering
+  may declare around the `switch`), STC0025 as at the base (found by
+  INT-145's rust review, round 3: held in the post-pass, an internal
+  failure; JavaScript 21).
+- Pin: accepts each; JavaScript gives `2`, `5`, `7`, `13`, the closure's
+  `undefined`, `1`, `8`; the destructured `a` holds `undefined`; the
+  template forms `"undefined"`, `show(H = G)` 3, the defaults 1 and 5,
+  the loop head 4.
+- Owner: INT-147: run TypeScript's inference again with the read at the
+  union (a checker query the checker does not offer), or make the row a
+  change of the type the checker computes there (a `SUBMILLI
+  INTERVENTION`), with a parity script of each, missing and present.
+  Pick up after INT-145.
+
+## I-725 — A check's missing path whose value the pin's type of the check leaves out reaches a narrowed place
+
+- Found by INT-145's guard audit, by probing (row `missing-value`, at the
+  review base too). `function main(): number { const xs: number[] = [];
+  let k: number | null = 0; k = xs[5] ?? null; return k ?? 5; }` returns
+  `null`, where JavaScript returns 5; likewise a module-level `K`, a
+  `const k: number | null = xs[5] ?? null`, and a stored read's `G ??
+  null` (row `missing-read-storage`). TypeScript types `xs[5] ?? null` as
+  `number` (its left operand is never nullish), so it narrows `k` to
+  `number` by the store, and the lowering writes `k ?? 5` as its left
+  operand alone (INT-006's `sole_left_operand`); the `??`'s missing path
+  gives `null`, a value the pin's type of the check leaves out, which
+  the narrowed reads then carry.
+- Pin: accepts it; JavaScript returns 5.
+- Owner: INT-148: where a check's missing path gives a value the pin's
+  type of the check leaves out (`?? null`, `|| ""`), type the check's
+  value at the union in the tree and decide the reads of a place it is
+  stored into by the row's flow (as `missing-read-storage` decides a
+  stored read), or refuse the store as planned; with a parity script,
+  missing and present. Pick up after INT-147.
+
+## I-726 — A conditional of reads TypeScript narrows to `never` at a check throws
+
+- Found by INT-145's rust review (round 1), at the review base too (row
+  `missing-value`, I-669's class). `function main(): number { const xs:
+  number[] = []; const c = xs.length === 0; if (xs[0] === undefined) {
+  return (c ? xs[0] : xs[0]) ?? 5; } return 0; }`; likewise `(xs.length ?
+  k : k) ?? 5` of a `const k = xs[1]` checked `=== undefined`, `(c ?
+  xs[0] : fail()) ?? 5`, and with a stored read of row
+  `missing-read-storage` in the other branch (`(c ? xs[0] : G) ?? 5`,
+  which INT-145 accepts: the throw is the `xs[0]` read's).
+- Pin: accepts it; JavaScript returns 5.
+- Ours: `MissingValueError: index 0 is out of range for \`xs\``. INT-141
+  (D-781) makes a `Narrowed` read typed `never` a missing read at its own
+  check, but a conditional TypeScript types `never` around it is no
+  carrier the post-pass follows (`note_carrier` needs a decided type), so
+  the `??` keeps no missing path for it. A cast with no check around it
+  is fixed (INT-145: `(xs[0] as number) ?? 5`).
+- Owner: INT-148: a `never` carrier of such reads typed as its widened
+  parts (as `note_carrier` types one around a place's plain read, I-704),
+  its written type recorded so that the validator's widened-read rule
+  holds; with a parity script, missing and present.
+
+## I-727 — A `switch` with no `default` on a stored read narrowed to `never` is the rule's error
+
+- Found by INT-145's behavior review (round 2), at the review base too
+  (row `missing-read-storage`). `let G: number | undefined = 0; function
+  f(xs: number[]): number { G = xs[5]; if (G === undefined) { switch (G)
+  { case 1: return 1; } } return 7; }` gives STC0041 at the discriminant.
+- Pin: accepts it; JavaScript returns 7 (the missing value matches no
+  case and falls through).
+- Ours: the rule takes a `switch` discriminant as a check only with a
+  `default` (`is_at_check`), so the read narrowed to `never` is at no
+  check and no use that takes `undefined`: an over-refusal, no unsound
+  tree.
+- Owner: INT-148 (a check's missing path): a `switch` with no `default`
+  whose discriminant is a stored read takes the missing value as a
+  comparison does, its cases' `===` deciding it; with a test.
+
+## I-728 — A read that may find no value assigned to a `case` clause's `let v;` throws
+
+- Found by INT-145's rust review (round 3), at the review base too (row
+  `missing-value`). `const xs: number[] = []; function main(): number {
+  switch (xs.length) { case 0: let v; v = xs[5]; return v ?? 22; case 1:
+  v = 2; return v; } return 0; }`.
+- Pin: accepts it; JavaScript returns 22.
+- Ours: `MissingValueError` at the assignment: a `case` clause's `let`
+  of no type and no initializer is no local that holds a read
+  (`missing_reads::is_auto_typed`, D-811), as the lowering may declare it
+  around the `switch` (`guarded`), where holding it built a tree the back
+  end did not load ("type mismatch: expected anyref, found i32"). A `let`
+  outside a clause holds it (INT-145). Sound (it throws), not
+  JavaScript's result.
+- Owner: INT-148: hold the read in a clause's guarded slot (the slot,
+  its ready flag and the `maybe_missing_locals` entry the back end
+  loads), with the rule's stored-read form (I-724's clause `let v;`) in
+  turn; with a parity script, missing and present.
+
+## I-729 — A function's own local that holds a stored read throws where its use takes `undefined`
+
+- Found by INT-145's rust review (round 4), by probing; at the review
+  base too for a local with a type (row `missing-value`). `let G: number
+  | undefined = 1; const xs: number[] = []; function show(v: unknown):
+  number { return v === undefined ? 41 : 0; } export function main():
+  number { G = xs[5]; let v; v = G; return show(v); }`, and the same with
+  `let v: number | undefined;`.
+- Pin: accepts both (`v` narrowed to `number` by the store); JavaScript
+  returns 41.
+- Ours: `MissingValueError` ("`v` is missing: a read assigned to it found
+  no value") at `show(v)`: a local that holds a read is read at the type
+  TypeScript narrows it to, and a holding local's read is checked there
+  (row `missing-value`) whatever its use's own type, where a read of a
+  place of the rule is taken at a use with room for `undefined` (D-810).
+  A local of `unknown` (`let v: unknown;`), which TypeScript does not
+  narrow, returns 41. Sound (it throws), not JavaScript's result. So
+  does a template's span, `let v; v = G; return \`${v}\`.length;`
+  (JavaScript 9; INT-145's rust review, round 5).
+- Owner: INT-147: take a holding local's read at a use whose own type has
+  room for `undefined`, as D-810 takes a stored read's; with a parity
+  script, missing and present.
+
+## I-731 — A read that may find no value held as a `switch`'s discriminant throws where the `switch` takes `undefined`
+
+- Found by INT-145's rust review (round 7) and its fix check; at the
+  review base too (row `missing-value`). `const xs: number[] = []; function
+  f(k: number): number { const v = xs[5]; switch (v) { case k: return 1;
+  default: return 2; } }` (a label that is no literal, so the lowering
+  holds the discriminant in `#switch_n`), and `switch (xs[5]) { case k: …
+  default: … }`.
+- Pin: accepts both; JavaScript returns 2 (no label is `undefined`, the
+  `default` runs).
+- Ours: `MissingValueError` at the hold: the read is held in `#switch_n`
+  at its type with no `undefined`, and a hold of a missing value is
+  checked there (row `missing-value`), where a `switch` with a `default`
+  compares the value as JavaScript does. A stored read there is taken
+  (INT-145: the rule checks it, the hold and the `switch` typed with
+  `undefined`); taking a `missing-value` read the same way needs the
+  post-pass to know at the hold that its `switch` has a `default` and is
+  not exhaustive (absorbing it without that built a tree the validator
+  rejected for a `switch` with no `default`, INT-145's fix check). Sound
+  (it throws), not JavaScript's result.
+- Owner: INT-148 (a check's missing path): take a held discriminant of a
+  `switch` with a `default` as the `switch` arm takes a plain one, with a
+  test of each form with and without a `default` and a parity script,
+  missing and present.
+
+## I-730 — A stored read as a shorthand member's default in an assignment pattern is never taken
+
+- Found by INT-145's rust review (round 5), by probing; at the review base
+  too. `let G: number | undefined = 1; let H: number | undefined = 1;
+  const xs: number[] = []; export function main(o: { G?: number }):
+  number { H = xs[5]; ({ G = H } = o); return G ?? 3; }`.
+- Pin: accepts it; JavaScript returns 3 (`o.G` is `undefined`, so `G`
+  takes the default, `undefined`).
+- Ours: STC0041 at `H`: the default's value goes into the place `G`,
+  whose declared type names `undefined`, but `taken_use` finds no slot
+  type of a shorthand member's default (`is_held_at_slot` judges it as a
+  literal's member), so the read is not taken (D-810). An over-rejection,
+  no unsound tree.
+- Owner: INT-147: take the read at a shorthand default whose target's
+  declared type has room for `undefined` (its store into a place of the
+  rule then found in turn), with a parity script, missing and present.
