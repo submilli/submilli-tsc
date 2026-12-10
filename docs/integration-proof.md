@@ -84,7 +84,7 @@ in the table above.
 
 | Class | Workspace tests | Fixtures | Record |
 |---|---|---|---|
-| `wording`: the expected message is upstream's wording, ours is TypeScript's (and upstream's hints) | 35 | 701 | CD-002 (Approved): ported checks keep TypeScript's text. Adoption: upstream's tests and fixtures match codes or TypeScript's text; DIA-001 to DIA-003 add the hints. Since PRF-012 the class holds the `expect-error` fixtures of rows `catch-binding-error` and `throw-error-only`, which upstream words its own way (`expected \`Error\`, got \`number\``, where ours gives TS2322 for the binding's write) |
+| `wording`: the expected message is upstream's wording, ours is TypeScript's (and upstream's hints) | 35 | 701 | CD-002 (Approved): ported checks keep TypeScript's text. Adoption (SUB-2691, deferred upstream until DIA-005 and PRF-010): upstream's tests and fixtures match TypeScript's text plus the facts and repairs in `help` and `notes` (CD-002 adds no code to `Diagnostic`); DIA-001 to DIA-005 add the hints and close the parity table. Since PRF-012 the class holds the `expect-error` fixtures of rows `catch-binding-error` and `throw-error-only`, which upstream words its own way (`expected \`Error\`, got \`number\``, where ours gives TS2322 for the binding's write) |
 | `diagnostic-count`: an `expect-error` fixture's count differs (TypeScript reports its own set of errors) | — | 44 | CD-002; adoption as above |
 | `upstream-rejects`: an `expect-error` fixture TypeScript accepts | 1 | 125 | D-173: TypeScript is the target. I-682 (PRF-010): each restated or listed for the operator. Adoption: upstream's fixtures restated in TypeScript's terms |
 | `planned:<row>`: a test or `expect-error` fixture whose rule is a `Planned` row of ours, which TypeScript's check lacks until its PRF row builds it | 2 | 47 | rows `user-predicates` (11), `narrowing-across-calls` (8), `setter-only-read` (6), `regex-features` (6), `tuple-mutators` (3), `host-generics` (2 tests, 2 fixtures; O-98, I-677), `generic-limits`, `cast-targets` (2 each), `update-write-soundness`, `unary-numeric`, `static-field-init`, `rest-and-overrides`, `relational-same-type`, `method-parameter-variance`, `cast-erased` (1 each) |
@@ -222,7 +222,7 @@ SUB-2695 (the `js-*` fixtures).
 
 | Row | What | Upstream |
 |---|---|---|
-| CD-002 | Diagnostics content: TypeScript's message text for ported checks, hints as `help`, related locations as `notes` | Approved; upstream's tests and fixtures that match its own wording (class `wording`: 40 tests, 703 fixtures and 10 ECMA-262 cases) restated by code or by TypeScript's text. Upstream's server JSON drops `help` (`docs/diagnostics.md`): it should carry it |
+| CD-002 | Diagnostics content: TypeScript's message text for ported checks, hints as `help`, related locations as `notes` | Approved; upstream's tests and fixtures that match its own wording (class `wording`: 40 tests, 703 fixtures and 10 ECMA-262 cases) restated by TypeScript's text plus the hints in `help` and `notes` (no code in `Diagnostic`, CD-002; SUB-2691). Upstream's server JSON drops `help` (`docs/diagnostics.md`): it should carry it |
 | CD-031 | The constraint of an `infer` name | Approved, in upstream at the pin (SUB-2508); INT-079 builds ours |
 | CD-035 | The value of an overloaded package function | Approved; SUB-2645 |
 | CD-041 | A dependency's re-exported symbol under its own mangled name | Approved; SUB-2673, SUB-2675 |
