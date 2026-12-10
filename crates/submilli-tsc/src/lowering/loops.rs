@@ -658,11 +658,19 @@ impl<'l> Lowerer<'l, '_> {
     /// of the type the check recorded for the iterated value: no check
     /// again, and none of its errors).
     pub(super) fn iterated_type(&mut self, statement: Node) -> Step<TypeId> {
-        let ast = self.ast;
-        let expression = statement.expression(ast);
-        let Some(checked) = self.recorded_checker_type(expression) else {
-            return Err(self.refuse_kind(statement));
-        };
+        // A value TypeScript iterates no type of: the pin's error (TS2488)
+        // covers it, or, where a suppression directive hides that error,
+        // it is refused.
+        match self.iterated_checked(statement) {
+            Some(iterated) => Ok(iterated),
+            None => Err(self.refuse_kind(statement)),
+        }
+    }
+
+    /// TypeScript's type of the values the `for…of` `statement` iterates,
+    /// where it has one.
+    pub(super) fn iterated_checked(&mut self, statement: Node) -> Option<TypeId> {
+        let checked = self.recorded_checker_type(statement.expression(self.ast))?;
         self.checker.begin_query();
         let checked = self.checker.get_non_nullable_type(checked);
         let undefined = self.checker.undefined_type;
@@ -673,13 +681,7 @@ impl<'l> Lowerer<'l, '_> {
             Node::NIL,
             false,
         );
-        // A value TypeScript iterates no type of: the pin's error (TS2488)
-        // covers it, or, where a suppression directive hides that error,
-        // it is refused.
-        if iterated.is_nil() {
-            return Err(self.refuse_kind(statement));
-        }
-        Ok(iterated)
+        (!iterated.is_nil()).then_some(iterated)
     }
 
     /// The body of a `for…of` or a `for…in` whose loop binds `binding`: the

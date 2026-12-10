@@ -2406,9 +2406,17 @@ impl<'t> Validator<'t> {
                     ));
                 }
                 self.local(&ident.name)?;
+                // (A held value's written type is rebuilt from its storage,
+                // which names no alias of a union: a read at the alias is
+                // at its type, I-714.)
                 if let Some(declared) = self.temporaries.get(ident.name.as_str())
                     && **declared != expression.ty
-                    && self.held_temporaries.get(ident.name.as_str()) != Some(&expression.ty)
+                    && !self
+                        .held_temporaries
+                        .get(ident.name.as_str())
+                        .is_some_and(|written| {
+                            written.without_aliases() == expression.ty.without_aliases()
+                        })
                 {
                     return Err(invalid("a temporary is read at another type than its own"));
                 }

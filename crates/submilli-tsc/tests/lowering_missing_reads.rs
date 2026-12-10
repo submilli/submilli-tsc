@@ -1384,11 +1384,15 @@ fn a_chain_whose_read_may_miss_is_widened_at_each_check_and_place_and_nowhere_el
             true,
         ),
         ("return (xs[i]?.x as number | undefined) === 1;", true),
-        // Elsewhere: a `number`, an operand, `&&` outside a test.
+        // An `&&` whose value a check takes carries its left operand's
+        // missing value there (INT-144, I-696).
+        ("return (xs[i]?.x && 1) === 1;", true),
+        // Elsewhere: a `number`, an operand, `&&` whose value is an
+        // operand.
         ("const n: number = xs[i]?.x; return n > 1;", false),
         ("return xs[i]?.x + 1 > 2;", false),
         ("return h(xs[i]?.x);", false),
-        ("return (xs[i]?.x && 1) === 1;", false),
+        ("return (xs[i]?.x && 1) + 1 > 2;", false),
     ] {
         let source = format!(
             "{P}function g(n?: number): boolean {{ return n === undefined; }}\n\
@@ -1526,6 +1530,22 @@ fn a_chain_tests_a_read_only_where_it_may_miss_and_its_type_can_hold_the_missing
     let typed_ast = lowered(&never);
     assert_eq!(temporaries(&typed_ast, "#chain_").len(), 2, "{never}");
     assert_eq!(temporaries(&typed_ast, "#missing_").len(), 1, "{never}");
+    // So at each check row `missing-read-storage`'s `is_at_check` names:
+    // under `&&` to `===`, a non-null assertion (which throws there,
+    // O-42), a cast to `unknown`.
+    for check in [
+        "(c && v?.x) === undefined",
+        "v?.x! === 7",
+        "(v?.x)! === 7",
+        "(v?.x as unknown) === 7",
+    ] {
+        let source = format!(
+            "{P}function f(xs: P[], i: number, c: boolean): boolean {{ const v = xs[i]; return v?.x === undefined && {check}; }}"
+        );
+        let typed_ast = lowered(&source);
+        assert_eq!(temporaries(&typed_ast, "#chain_").len(), 2, "{source}");
+        assert_eq!(temporaries(&typed_ast, "#missing_").len(), 1, "{source}");
+    }
     // A chain whose type holds `undefined` (an optional member, `unknown`,
     // `void`) gives `undefined` itself: no missing value is held.
     for source in [
@@ -1920,4 +1940,440 @@ fn chains_nested_through_a_base_that_may_miss_walk_it_once() {
         },
         100,
     );
+}
+
+/// A local holds a read unless a closure reads it, by its symbol (I-699):
+/// another function's closure reading a local of its name, or a library's
+/// value of its name, leaves it holding; its own nested function's read
+/// of it does not.
+#[test]
+fn a_local_holds_a_read_unless_a_closure_reads_it_by_its_symbol() {
+    let a = "function a(xs: number[]): number { let v = xs[5]; return v ?? 1; }\n";
+    assert_eq!(held_names(a), ["v"]);
+    assert_eq!(
+        held_names(&format!(
+            "{a}function b(): number {{ let v = 0; const g = () => v; return g(); }}"
+        )),
+        ["v"]
+    );
+    assert_eq!(
+        held_names(
+            "function a(xs: number[]): number { let Math = xs[5]; return Math ?? 1; }\nfunction b(): number { const g = () => Math.abs(-2); return g(); }"
+        ),
+        ["Math"]
+    );
+    assert!(
+        held_names(
+            "function a(xs: number[]): number { let v = xs[5]; function inner(): number { return v ?? 3; } return inner(); }"
+        )
+        .is_empty()
+    );
+    // (A local a pattern binds, read by a nested function declaration:
+    // the binding element's span is the closure's capture.)
+    for pattern in ["let [v] = xs;", "let { k: v } = r;"] {
+        let source = format!(
+            "function a(xs: number[], r: Record<string, number>): number {{ {pattern} function inner(): number {{ return v ?? 3; }} return inner(); }}"
+        );
+        assert!(held_names(&source).is_empty(), "{source}");
+    }
+    assert!(
+        held_names(
+            "function a(xs: number[]): number { let v = xs[5]; const g = () => { const o = { v }; return o.v ?? 4; }; return g(); }"
+        )
+        .is_empty()
+    );
+}
+
+/// A literal under a `satisfies` whose type is the one where its value
+/// goes is held at it (I-703): its member takes the read; under one whose
+/// type is not, or with no type where it goes, it does not.
+#[test]
+fn a_literal_under_satisfies_of_its_places_type_takes_the_read() {
+    let wrap = |body: &str| format!("function f(xs: number[]): number {{ {body} }}");
+    for body in [
+        "const o: { v: number | undefined } = { v: xs[5] } satisfies { v: number | undefined }; return o.v ?? 4;",
+        "const o = ({ v: xs[5] } satisfies { v: number | undefined }) as { v: number | undefined }; return o.v ?? 5;",
+        "const o: { v: number | undefined } = { v: xs[5] } satisfies { v: number | undefined } satisfies { v: number | undefined }; return o.v ?? 9;",
+    ] {
+        assert_eq!(widened_texts(&wrap(body)), ["xs[5]"], "{body}");
+    }
+    for body in [
+        "const o = { v: xs[5] } satisfies { v: number | undefined }; return o.v ?? 4;",
+        "const o: { v: number } = { v: xs[5] } satisfies { v: number | undefined }; return o.v + 1;",
+    ] {
+        assert!(widened_texts(&wrap(body)).is_empty(), "{body}");
+    }
+}
+
+/// The checks and carriers of the post-pass (I-692, I-695, I-696, I-701):
+/// `instanceof`'s operand, a cast to `unknown`, an effect before a value,
+/// `||`'s right and `&&`'s operands into a check; `!` of the program's
+/// own read is no check (its `TypeError` is O-42's only for a stored
+/// read, whose place holds `undefined`).
+#[test]
+fn checks_and_carriers_widen_the_read_they_take() {
+    let wrap = |body: &str| {
+        format!(
+            "class K {{ v: number = 7; }}\nfunction effect(): number {{ return 1; }}\nfunction f(xs: number[], ks: K[], a: number | undefined, ok: true): number {{ {body} }}"
+        )
+    };
+    for (body, read) in [
+        ("return ks[5] instanceof K ? 1 : 2;", "ks[5]"),
+        ("return (xs[3] as unknown) === undefined ? 5 : 6;", "xs[3]"),
+        ("return (effect(), xs[5]) ?? 21;", "xs[5]"),
+        ("return (a || xs[7]) ?? 3;", "xs[7]"),
+        ("return (ok && xs[5]) ?? 19;", "xs[5]"),
+    ] {
+        assert!(
+            widened_texts(&wrap(body)).contains(&read.to_string()),
+            "{body}"
+        );
+    }
+    // `!` of a stored read: its place's read, widened, which the `!`
+    // tests at run time (O-42).
+    assert!(widened_texts(
+        "let G: number | undefined = 0;\nfunction f(xs: number[]): number { G = xs[5]; return G!; }"
+    )
+    .contains(&"G".to_string()));
+    // A parameter's literal default where the parameter has no written
+    // type: held at TypeScript's own type of it.
+    assert!(
+        widened_texts("function f(xs: number[], { a } = { a: xs[5] }): number { return a ?? 1; }")
+            .is_empty()
+    );
+    for body in [
+        "return xs[5]!;",
+        "return (effect(), xs[5]) + 1;",
+        "return (ok && xs[5]) + 1;",
+        "return (xs[3] as number) + 1;",
+    ] {
+        assert!(widened_texts(&wrap(body)).is_empty(), "{body}");
+    }
+}
+
+/// A `?.` read stored at a declared type of an alias of a union lowers:
+/// its held missing value is read at the alias, the written type of its
+/// storage the union (I-714).
+#[test]
+fn a_chains_missing_value_at_an_alias_of_a_union_lowers() {
+    for annotation in ["Side", "string", "Side | undefined"] {
+        let source = format!(
+            "type Side = \"left\" | \"right\";\nfunction f(arr: {{ tag: Side }}[]): number {{ const tag: {annotation} = arr[1]?.tag; return tag === undefined ? 1 : 2; }}"
+        );
+        lowered(&source);
+    }
+}
+
+/// An assignment pattern's default that reads what may be missing into a
+/// local typed with `undefined` holds the local (I-705): the choice is of
+/// TypeScript's assigned type, the present read or the default, which the
+/// local is narrowed to; a default that cannot miss, or one whose type
+/// holds `undefined` (no narrowing to a type without it), holds none.
+#[test]
+fn a_pattern_defaults_missing_read_into_a_local_with_undefined_holds_it() {
+    let wrap = |declare: &str, assign: &str| {
+        format!(
+            "function f(o: {{ q?: number; k?: number }}, a: (number | undefined)[], xs: number[], m: number | undefined): number {{ {declare} {assign} return q ?? 4; }}"
+        )
+    };
+    for declare in [
+        "let q: number | undefined = 1;",
+        "let q: number | undefined;",
+    ] {
+        for assign in [
+            "({ q = xs[5] } = o);",
+            "({ k: q = xs[5] } = o);",
+            "[q = xs[5]] = a;",
+        ] {
+            assert_eq!(
+                held_names(&wrap(declare, assign)),
+                ["q"],
+                "{declare} {assign}"
+            );
+        }
+    }
+    for assign in ["({ q = 3 } = o);", "({ q = m } = o);", "[q = 3] = a;"] {
+        assert!(
+            held_names(&wrap("let q: number | undefined = 1;", assign)).is_empty(),
+            "{assign}"
+        );
+    }
+    // A generic function's default is converted at the narrowed slot, as
+    // at the plain one.
+    for target in [
+        "(x: number) => number",
+        "((x: number) => number) | undefined",
+    ] {
+        lowered(&format!(
+            "function f(o: {{ f?: (x: number) => number }}): number {{ const id = <T,>(x: T): T => x; let h: {target} = (x) => x; ({{ f: h = id }} = o); return h(2); }}"
+        ));
+    }
+}
+
+/// A `for…of` head's assignment pattern takes each value apart as `[q] =
+/// …` does: a local it writes holds the element's read, and a `??` on it
+/// keeps its right operand; a head over tuples with the element writes
+/// no read that may miss.
+#[test]
+fn a_for_of_heads_pattern_holds_the_local_it_writes() {
+    for (parameter, head) in [
+        ("number[][]", "[q]"),
+        ("Record<string, number>[]", "{ k: q }"),
+    ] {
+        let source = format!(
+            "function f(vs: {parameter}): number {{ let s = 0; let q: number | undefined = 0; for ({head} of vs) {{ s += q ?? 4; }} return s; }}"
+        );
+        let typed_ast = lowered(&source);
+        assert_eq!(
+            held(&typed_ast, &source)
+                .into_iter()
+                .map(|(name, _, _)| name)
+                .collect::<Vec<_>>(),
+            ["q"],
+            "{head}"
+        );
+        assert!(
+            kinds(&typed_ast, &source)
+                .contains(&("q ?? 4".to_string(), "NullishCoalesce".to_string())),
+            "{head}"
+        );
+    }
+    let tuples = "function f(vs: [number][]): number { let s = 0; let q: number | undefined = 0; for ([q] of vs) { s += q; } return s; }";
+    assert!(held_names(tuples).is_empty());
+}
+
+/// A destructuring store into a property or an element TypeScript narrows
+/// nothing of takes a missing value as `undefined`, as a plain store does
+/// (row `missing-value`): an element with no default, and a default (no
+/// narrowing to a type without `undefined` there, unlike a function's own
+/// local's).
+#[test]
+fn a_destructuring_store_into_an_unnarrowed_reference_takes_undefined() {
+    let prefix = "class H { v: number | undefined = 0; }\nconst h = new H();\nfunction get(): H { return h; }\n";
+    for (parameters, store) in [
+        (
+            "xs: number[], a: (number | undefined)[]",
+            "let i = 1; i = 0; [a[i]] = xs;",
+        ),
+        ("r: Record<string, number>", "({ k: get().v } = r);"),
+        (
+            "o: { v?: number }, xs: number[]",
+            "({ v: get().v = xs[5] } = o);",
+        ),
+        (
+            "ys: (number | undefined)[], xs: number[], a: (number | undefined)[]",
+            "let i = 1; i = 0; [a[i] = xs[5]] = ys;",
+        ),
+    ] {
+        let source = format!("{prefix}function f({parameters}): number {{ {store} return 1; }}");
+        assert!(!widened_texts(&source).is_empty(), "{store}");
+    }
+    // A property whose type has no `undefined` takes none: the store
+    // throws (row `missing-value`).
+    let source = format!(
+        "{prefix}class N {{ v: number = 0; }}\nfunction f(xs: number[], n: N[]): number {{ let i = 1; i = 0; [n[i].v] = xs; return 1; }}"
+    );
+    assert!(widened_texts(&source).is_empty());
+}
+
+/// A discarded cast widens a stored read only (`discard_of`'s cast arm):
+/// a program's own read or a value of no read under a discarded cast is
+/// not widened, and a cast to a type that holds `undefined` (`unknown`)
+/// takes the stored read as it is, with no entry of its own.
+#[test]
+fn a_discarded_cast_widens_a_stored_read_only() {
+    assert!(
+        widened_texts("function f(n: number): number { (n as number | string); return 1; }")
+            .is_empty()
+    );
+    assert!(
+        widened_texts("function f(xs: number[]): number { (xs[5] as number | string); return 1; }")
+            .is_empty()
+    );
+    assert_eq!(
+        widened_texts(
+            "let G: number | undefined = 0;\nfunction f(xs: number[]): number { G = xs[5]; (G as unknown); return 1; }"
+        ),
+        ["xs[5]", "G"]
+    );
+}
+
+/// A carrier whose type holds `undefined` without naming it (`unknown`)
+/// forwards a stored read only (`forward`'s `carries_stored_read`): a
+/// program's own read under it is not widened (it throws, row
+/// `missing-value`, as `return xs[5]` into `unknown` does).
+#[test]
+fn an_unknown_carrier_forwards_no_read_of_the_programs_own() {
+    for source in [
+        "function h(v: unknown): number { return v === undefined ? 1 : 2; }\nfunction f(xs: number[], c: boolean, u: unknown): number { return h(c ? xs[5] : u); }",
+        "function f(xs: number[], c: boolean, u: unknown): number { const r: unknown = c ? xs[5] : u; return r === undefined ? 1 : 2; }",
+        "function h(v: unknown): number { return v === undefined ? 1 : 2; }\nfunction f(xs: number[], u: unknown): number { return h(xs[5] && u); }",
+    ] {
+        assert!(widened_texts(source).is_empty(), "{source}");
+    }
+}
+
+/// A program's own read on `&&`'s left goes where the `&&` goes (D-803):
+/// into a check (`?? 2`) it is taken as `undefined`, and the `&&` with it,
+/// so the check takes its right operand.
+#[test]
+fn a_reads_value_on_ands_left_reaches_the_check() {
+    assert_eq!(
+        widened_texts("function f(xs: number[]): number { return (xs[5] && 1) ?? 2; }"),
+        ["xs[5]", "xs[5] && 1"]
+    );
+}
+
+/// A local holding a `||`'s or an `&&`'s value names, in its message, the
+/// read the value may be (`origin_of` through `carried_parts`), not the
+/// operator.
+#[test]
+fn a_held_logical_values_message_names_its_read() {
+    let source =
+        "function f(a: number, xs: number[]): number {\n  const v = a || xs[7];\n  return v;\n}";
+    let typed_ast = lowered(source);
+    assert_eq!(
+        held(&typed_ast, source),
+        [(
+            "v".to_string(),
+            "`v` is missing: `xs[7]` on line 2 found no value".to_string(),
+            false
+        )]
+    );
+}
+
+/// A pattern's element whose read may find no value, into a place whose
+/// declared type has no `undefined` (a module-level binding, a field), is
+/// no store of row `missing-read-storage` (`decide_pattern_store`'s
+/// `target_names_undefined`): the read is not taken as `undefined`, and
+/// the store throws (row `missing-value`); into a place whose type names
+/// `undefined` it is.
+#[test]
+fn a_pattern_store_into_a_place_of_no_undefined_takes_no_undefined() {
+    for source in [
+        "let N = 0;\nfunction f(xs: number[]): number { [N] = xs; return N; }",
+        "class H { v: number = 0; }\nfunction f(xs: number[], h: H): number { [h.v] = xs; return h.v; }",
+    ] {
+        assert!(widened_texts(source).is_empty(), "{source}");
+    }
+    assert!(
+        !widened_texts(
+            "let G: number | undefined = 0;\nfunction f(xs: number[]): number { [G] = xs; return G ?? 1; }"
+        )
+        .is_empty()
+    );
+}
+
+/// At the lowering, a function's own local the lowering declared is a
+/// source by its declaration, not by the stores that reach the read: one
+/// that held a read keeps it after a store of a value, and a pattern's
+/// element is one whatever its read; so the `??` of each stays, with its
+/// widened local. A local that holds no read has its `??` dropped.
+#[test]
+fn a_lowered_local_is_a_source_by_its_declaration() {
+    for (source, check, widened_local) in [
+        (
+            "function f(xs: number[]): number { let v = xs[5]; v = 3; return v ?? 1; }",
+            true,
+            true,
+        ),
+        (
+            "function f(t: [number]): number { const [v] = t; return v ?? 1; }",
+            true,
+            false,
+        ),
+        (
+            "function f(n: number): number { const v = n; return v ?? 1; }",
+            false,
+            false,
+        ),
+    ] {
+        let typed_ast = lowered(source);
+        let all = kinds(&typed_ast, source);
+        assert_eq!(
+            all.contains(&("v ?? 1".to_string(), "NullishCoalesce".to_string())),
+            check,
+            "{source}: {all:?}"
+        );
+        assert_eq!(
+            widened_texts(source).contains(&"v".to_string()),
+            widened_local,
+            "{source}"
+        );
+    }
+}
+
+/// The types of the tree's choices (`Ternary`), in order.
+fn choice_types(typed_ast: &TypedAst) -> Vec<String> {
+    (0..typed_ast.exprs_len())
+        .filter_map(|index| {
+            let expr = typed_ast
+                .try_expr(ExprId(u32::try_from(index).unwrap()))
+                .unwrap();
+            matches!(expr.kind, TypedExprKind::Ternary { .. }).then(|| expr.ty.to_string())
+        })
+        .collect()
+}
+
+/// A default's choice of a holding local is the target less `undefined`
+/// only where the target's type names `undefined` (a type parameter
+/// that may be `undefined` is not named) and the present read is
+/// assignable to it (I-705).
+#[test]
+fn a_defaults_choice_is_narrowed_only_where_the_target_names_undefined_and_the_read_fits() {
+    for (source, choice) in [
+        // The target names `undefined`, the read fits: narrowed.
+        (
+            "function f(o: { q?: number }, t: number): number { let q: number | undefined = 1; ({ q = t } = o); return q; }",
+            "number",
+        ),
+        (
+            "function f<T extends string>(o: { q?: T }, t: T): number { let q: T | undefined = undefined; ({ q = t } = o); return 1; }",
+            "T",
+        ),
+        // The target names no `undefined`: the target's own.
+        (
+            "function f<T extends string | undefined>(o: { q?: T }, t: NonNullable<T>): number { let q: T | string = \"a\"; ({ q = t } = o); return 1; }",
+            "string | T",
+        ),
+        // The read does not fit the target less `undefined`: the target's
+        // own.
+        (
+            "function f<T extends number | undefined>(o: { q?: T }, t: NonNullable<T>): T | undefined { let q: T | undefined = undefined; ({ q = t } = o); return q; }",
+            "T | undefined",
+        ),
+        (
+            "function f(o: { q?: string }, t: number): number { let q: number | undefined = 1;\n// @ts-ignore\n({ q = t } = o); return 1; }",
+            "number | undefined",
+        ),
+    ] {
+        assert_eq!(choice_types(&lowered(source)), [choice], "{source}");
+    }
+}
+
+/// A pattern's element or a shorthand member's default into a function's
+/// own local the post-pass holds nothing in (a `for…of` loop variable) is
+/// no store of row `missing-read-storage` (`decide_pattern_store`'s and
+/// `decide_storage_store`'s place tests, `is_unnarrowed_pattern_store`'s
+/// member test): nothing is taken as `undefined`, and the store throws
+/// (row `missing-value`), as a plain store of the read into it does; into
+/// a place of the rule, the same stores are taken as `undefined`.
+#[test]
+fn a_pattern_store_into_a_loop_variable_takes_no_undefined() {
+    for (head, store, use_) in [
+        ("let q of ys", "[q] = xs;", "q + 1"),
+        ("let q of ys", "({ k: q } = r);", "q ?? 1"),
+        ("let q of ys", "({ q = xs[5] } = o);", "q + 1"),
+    ] {
+        let source = format!(
+            "function f(ys: (number | undefined)[], xs: number[], r: Record<string, number>, o: {{ q?: number }}): number {{ for ({head}) {{ {store} return {use_}; }} return 0; }}"
+        );
+        assert!(widened_texts(&source).is_empty(), "{source}");
+    }
+    for store in ["[G] = xs;", "({ k: G } = r);", "({ G = xs[5] } = o);"] {
+        let source = format!(
+            "let G: number | undefined = 0;\nfunction f(xs: number[], r: Record<string, number>, o: {{ G?: number }}): number {{ {store} return G ?? 1; }}"
+        );
+        assert!(!widened_texts(&source).is_empty(), "{source}");
+    }
 }

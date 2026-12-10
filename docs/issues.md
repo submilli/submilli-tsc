@@ -12722,7 +12722,7 @@ said:
 - Owner: INT-144 (D-782): the pattern's element reads recorded as row
   `missing-read-storage`'s stores, taken as `undefined`, and the rule
   deciding the reads they reach.
-
+- Fixed in INT-144 (D-804): an assignment pattern's element that may find no value (TypeScript's property lookup over the source's union members) is a store of the rule into a place whose declared type names `undefined` (`stored_reads::note_pattern`, `is_pattern_store`); the lowering stores `undefined` there (`assignment_patterns::note_pattern_store`) and the rule decides the reads it reaches (`tests/lowering_stored_reads.rs`, `a_patterns_element_into_each_place_kind_is_a_store`; parity script `996_*`).
 
 ## I-692 — A stored read under `void`, as a comma's operand or tested by `instanceof` is the rule's error
 
@@ -12746,6 +12746,7 @@ said:
   operand as a use that discards the value, and a comma's right operand
   checked where the comma's value is, each with the post-pass taking the
   read as `undefined` there.
+- Fixed in INT-144 (D-803): a discarded stored read (a statement, `void`, a comma's left operand), `instanceof`'s left operand and `!` (whose run-time test throws `TypeError`, O-42) are accepted; `(0, G) ?? 1` keeps only the pin's TS2695 (no rule error), `(0, G) + 1` is STC0041. `G ?? G ?? 19` stays STC0025: its right `G` is narrowed to `never` (I-704, INT-145). Tests: `discarding_testing_and_carrying_uses_accept_the_read`, `a_comma_operand_is_decided_where_its_value_goes`; parity script `997_*`.
 
 ## I-693 — A stored read where TypeScript takes it as `T | undefined` is not lowered yet
 
@@ -12770,7 +12771,7 @@ said:
   string conversion or a store into another narrowed place would need the
   consumer lowered at `T | undefined` (and, for a store, its reads decided
   in turn).
-- Owner: INT-144: lower these uses at `T | undefined` (the read as the
+- Owner: INT-145 (split from INT-144, D-801): lower these uses at `T | undefined` (the read as the
   place's plain read, the consumer at the union), and decide the reads of a
   place stored from such a read.
 
@@ -12790,6 +12791,7 @@ said:
 - Owner: INT-144: follow a function's own local by its declaration (its
   initializer and assignments, as `declaration_values` does) when the rule
   asks before the lowering.
+- Fixed in INT-144 (D-803): `value_sources` follows a function's own local by its declaration before the lowering declares it (`stored_reads::is_function_local`), a pattern's element where its read may miss. Tests: `a_holding_local_and_logical_operands_carry_the_read_to_the_store`; parity script `998_*`. INT-144's review (round 2) found the by-declaration answer flow-blind: a local checked (`if (v === undefined) return 0;`, `v ??= 0`) or overwritten (`v = 3`) before the store was taken as holding a missing read, and the store's later read at `T` was the rule's error (the base accepted these). Fixed (D-806): the rule walks a local's reads by their flow when it first asks of one (`stored_reads::local_read_reached`, `reached_reads`' local mode, a budget and a depth of its own), and `value_sources` takes the answer. Tests: `a_holding_local_checked_or_overwritten_before_a_store_is_present`; parity script `999_*`.
 
 ## I-695 — A cast to `unknown` of a read that may find no value does not carry it to a check
 
@@ -12804,6 +12806,7 @@ said:
 - Owner: INT-144: a cast to `unknown` of a read that may miss takes it as
   `undefined` where the cast's value reaches a check (the read widened, the
   cast from the union).
+- Fixed in INT-144 (D-803): a cast to `unknown` is a check (the post-pass's `Cast` arm absorbs where the target holds `undefined` without naming it; the rule's `is_at_check` takes a cast to `unknown` or `any`). Tests: `checks_and_carriers_widen_the_read_they_take`; parity script `998_*`.
 
 ## I-696 — A store's value of `||` or `&&` whose operand may find no value throws at the read
 
@@ -12822,6 +12825,7 @@ said:
 - Owner: INT-144: follow `||`'s right operand and `&&`'s right operand (and
   the left, whose falsy value either gives) as values, with the post-pass
   taking them as `undefined` at the store.
+- Fixed in INT-144 (D-803): `value_sources` follows `\|\|`'s right operand and `&&`'s operands; the post-pass carries them where the operator's value goes (`carried_parts`). Parity script `998_*`.
 
 ## I-697 — A closure's read of a parameter with a default is typed without `undefined` whatever the parameter holds
 
@@ -12850,6 +12854,7 @@ said:
   contextual type (D-769). Also at the review base.
 - Owner: INT-144, with I-691's destructuring stores: a binding element of
   a parameter or a captured local as a place of the rule.
+- Fixed in INT-144 (D-804): a binding element is its declarator's or parameter's kind of place (`stored_reads::binding_root`); a parameter's default written as a literal is held at the parameter's written type (`outer_literal_held_as_contextual`). Tests: `a_binding_element_is_its_declarations_kind_of_place`; parity script `996_*`.
 
 ## I-699 — A function's own local that holds a read is taken by name, so a closure's read of another local of that name rejects it
 
@@ -12866,6 +12871,7 @@ said:
   (`a_holding_local_is_one_no_closure_reads_by_name`).
 - Owner: INT-144: take a captured local by its symbol (the binding the
   closure reads), in the rule and the post-pass alike.
+- Fixed in INT-144 (D-805): the rule gives the post-pass each captured declaration's name span (`MissingFacts::captured`, from `note_capture` by symbol), replacing the by-name `free_names` and `captured_names`. Tests: `a_holding_local_is_one_no_closure_reads_by_its_symbol`, `a_local_holds_a_read_unless_a_closure_reads_it_by_its_symbol`; parity script `999_*`.
 
 ## I-700 — A store a `finally` block's path passes through is reached by the read after it
 
@@ -12880,6 +12886,7 @@ said:
   the read. Sound (an over-rejection).
 - Owner: INT-144: follow a reduce label's antecedents as the checker's
   `getTypeAtFlowReduceLabel` does (the normal completion's only).
+- Fixed in INT-144 (D-805): the rule's flow walk keeps the stack of reduce labels it is below (`ReduceStacks`, as `class_rules` does), so a `finally` block's start label takes the `try`'s normal completions only. Tests: `a_finally_blocks_normal_completion_reaches_only_its_normal_paths`, `patterns_and_finally_blocks_are_decided_in_linear_time`; parity script `999_*`.
 
 ## I-701 — A store of a read that may find no value as a comma's operand or under `void` throws at the store
 
@@ -12898,6 +12905,7 @@ said:
   base.
 - Owner: INT-144: take a store under a comma or `void` as a statement's
   store (its value unused), in the post-pass as the rule does.
+- Fixed in INT-144 (D-803): an effect-then-value's effect is discarded and its result carried where its value goes. Parity script `997_*`.
 
 ## I-702 — A stored read under `delete` or a widening cast at a check is the rule's error
 
@@ -12915,6 +12923,7 @@ said:
 - Owner: INT-144: follow a widening cast in the rule by the checker's
   relation of the operand's type to the target's, and take `delete`'s
   operand as no read.
+- Fixed in INT-144 (D-803): the rule climbs a cast TypeScript's assignability proves, to a type with no `undefined` (`is_widening_cast`, the lowering's criterion), and takes `delete`'s operand as no read. Parity scripts `997_*`, `998_*`.
 
 ## I-703 — A literal's member under `satisfies` whose type names `undefined` throws at a read that may find no value
 
@@ -12931,6 +12940,7 @@ said:
   number | undefined }`) runs (INT-141's round 4).
 - Owner: INT-144: record a literal member under `satisfies` as going into
   the `satisfies` type's member.
+- Fixed in INT-144 (D-805): a literal under a `satisfies` whose named type is identical to the type where its value goes is held there (`satisfies_its_place`). Note: TypeScript types `o.v` of the unannotated `const o = { v: xs[5] } satisfies { v: number \| undefined }` as `number` (the literal's own type), so that form keeps the row's throw at the read (the place's type has no `undefined`, D-768); the annotated form and the cast after the `satisfies` take the read. Tests: `a_literal_under_satisfies_of_its_places_type_takes_the_read`; parity script `998_*`.
 
 ## I-704 — A stored read TypeScript narrows to `never` at a check, or where `T | undefined` is taken, is not lowered yet
 
@@ -12947,7 +12957,7 @@ said:
   of type `never` (`decided_type`). Before round 5 such reads were
   accepted and read `undefined` at `T` (unsound: `const n: number = G`
   returned `undefined`), now STC0041 at `T`.
-- Owner: INT-144: retype a stored read narrowed to `never` as `undefined`
+- Owner: INT-145 (split from INT-144, D-801): retype a stored read narrowed to `never` as `undefined`
   (its type under the row) at a check and where `T | undefined` is taken.
 
 ## I-705 — A shorthand member's default in a destructuring assignment that may find no value loses its value
@@ -12963,6 +12973,7 @@ said:
   `4`). Also at the review base (`bf83dcb36`).
 - Owner: INT-144 (destructuring stores of a read that may find no
   value): lower the shorthand's default as `{ G: G = xs[5] }`'s.
+- Fixed in INT-144 (D-804): a shorthand member's default is a store of the rule (`store_target`, `decide_storage_store`), and the post-pass's `values_assigned_to` and `note_destructured` take the shorthand's variable by `getShorthandAssignmentValueSymbol`. Parity script `996_*`. INT-144's review (round 1) found the unsound half still open for a function's own local typed with `undefined` (`let q: number | undefined = 1; ({ q = xs[5] } = o); const n: number = q;` returned `undefined` at `number`; likewise `{ k: q = xs[5] }`, `[q = xs[5]] = a` and a `let` with no initializer): the default's choice was typed at the local's declared type, so the post-pass took the missing read as going into a place with `undefined` and held nothing. Fixed: where the target's type names `undefined` and neither the present read nor the default can be `undefined`, an assignment pattern's defaulted choice is typed at the target's type less `undefined`, the type TypeScript narrows the target to (`getAssignedType`'s `getTypeWithDefault`, reduced), so the local holds the read and a read at `number` throws "`q` is missing" (`narrowed_by_default`; test `a_pattern_defaults_missing_read_into_a_local_with_undefined_holds_it`). The same round found a nested pattern under a default (`({ a: [G] = xs } = o)`, `[[G] = xs] = a`) and a `for…of` head's assignment pattern (`for ([G] of xss)`, `for ({ k: q } of rs)`) still threw at the store: the rule now notes the nested pattern at the union of the read less `undefined` and the default (`with_default`, as `write_nested` holds it) and the head's pattern at the iterated type (`iterated_checked`), and the post-pass's `note_destructured` takes the head's pattern. Parity script `996_*` (ids 36–48). Round 2 found the narrowing applied to every target whose type names `undefined`: a property or an element TypeScript narrows nothing of (`({ v: get().v = xs[5] } = o)`, `[a[i] = xs[5]] = ys` of a `let i`) then threw at the default where the base stored `undefined`. Fixed: only a function's own local the post-pass holds is narrowed (`is_holding_local_target`); and an element with no default into such a reference takes the missing value as `undefined`, as a plain store does (`is_unnarrowed_pattern_store`; the base threw at `[a[i]] = xs`). Tests: `a_destructuring_store_into_an_unnarrowed_reference_takes_undefined`; parity script `996_*` (ids 49–53).
 
 ## I-706 — A `?.` call or member read whose value is discarded does not test a read that may find no value
 
@@ -12978,6 +12989,7 @@ said:
   base, `bf83dcb36`; the places threw at the store there).
 - Owner: INT-144: test a chain's base that may miss on the statement
   route as on the value route (INT-140's `?.` of a read that may miss).
+- Fixed in INT-144 (D-803): a discarded chain's held missing value (`#missing_n`) reads `undefined`, as its `?.` gives it (`discard_of`). Parity script `997_*`.
 
 ## I-707 — A contextually typed parameter's default that may find no value throws at the store
 
@@ -12993,6 +13005,7 @@ said:
   from the context, keeps row `missing-value`'s throw (D-768).
 - Owner: INT-144: decide a parameter's declared type from its symbol,
   written or contextual.
+- Fixed in INT-144 (D-804): a parameter's default is a store whatever types the parameter (`decide_storage_store`). Tests: `a_contextually_typed_parameters_default_is_a_store`; parity script `998_*`.
 
 ## I-708 — Upstream note: a checked cast to an alias of an object type skips the type's interface test
 
@@ -13117,6 +13130,7 @@ said:
 - Owner: INT-144 (stores of a read that may find no value into places of
   a declared type), with INT-140's held chain: the chain's temporary is
   read at the place's type.
+- Fixed in INT-144 (D-805): the validator compares a held value's read with its written type modulo alias labels (a union's alias is rebuilt from the storage without its name, which the back end does not read). The program now lowers and runs as row `missing-value` says (the annotated `Side` local's type has no `undefined`: `MissingValueError` at the store). Tests: `a_chains_missing_value_at_an_alias_of_a_union_lowers`; parity script `999_*`.
 
 ## I-715 — A missing element read on a `?.` chain's held receiver names no receiver in its run-time error
 
@@ -13133,5 +13147,165 @@ said:
   out of range for `maybe` (length 1); use `maybe[4] ?? …` or
   `maybe.at(4)`": the chain's receiver is a held temporary (D-403), which
   the back end names by no source text. Only the message differs.
-- Owner: INT-144 (the missing-value rows), with INT-140's held chain: the
-  element read of a held receiver names the receiver's source.
+- Owner: INT-146 (D-802, re-planned from INT-144): the element read of a
+  held receiver names the receiver's source.
+
+## I-716 — `class_rules`' O-161 walk may enter a flow node below each subset of the reduce labels around it
+
+- Found by INT-144's rust review (round 2), by reading: `class_rules`'
+  `reaches_super_write` keys its states by flow node and stack of reduce
+  labels (`reduce_stacks`, `push_reduce`), the walk `stored_reads`' copy
+  shared. Labeled jumps out of `k` nested `finally` blocks let a node be
+  entered below each subset of the labels around it (2^k states), which
+  made `stored_reads`' walk take 14.5 s for 40 functions of depth 17 and a
+  limit failure at depth 18 (fixed in INT-144 by at most four stacks per
+  flow node, D-805). The O-161 walk runs only for a read through `super`
+  of a static field the checker narrowed after a write through `super`;
+  a program that reaches it with such jumps was not built (TypeScript's
+  own narrowing gave the declared type back across the loops tried), so
+  the cost is unmeasured. Its checker queries have a budget
+  (`FLOW_QUERY_BUDGET`); its states do not.
+- Pin: no such walk (O-161 is Submilli's rule).
+- Owner: HRD-002 (budgets and adversarial closure): bound the states per
+  flow node as `stored_reads::ReduceStacks`' callers do, ideally by one
+  shared type for both walks (the review's clean-code note), with a
+  timing test of the shape once a program reaching it is found.
+
+## I-717 — A holding local decided past its flow walk is refused where TypeScript narrows it present
+
+- Found by INT-144's rust review (round 4), by probing. The rule's walks of
+  a function's own local (row `missing-read-storage`, D-806) fall back to
+  the local's values, fail-safe, where the walk is not taken: a local
+  asked while its own walk runs (a cycle of copies), past eight walks
+  inside one another, or past the local walks' step budget. Each fallback
+  gives STC0041 at a store's later read where TypeScript narrowed the
+  local present and the base accepted the program (it threw at the store,
+  which the program never reaches with no value):
+  - a cycle: `let a = xs[0]; let b = xs[1]; if (a === undefined || b ===
+    undefined) { return 0; } for (let i = 0; i < n; i++) { const t = a; a
+    = b; b = t; } G = a; return G + 1;` (and `a = b; b = a` in a loop);
+  - a chain of eight copies of a checked local, `const a1 = a0; … const
+    a8 = a7; G = a8; return G + 1;`
+    (`the_local_walks_nest_at_most_eight_deep`);
+  - past the budget: a thousand locals each overwritten (`a{i} = 1`),
+    then a loop of 5,000 statements, then `G = a0; s += G + 1;`
+    (`the_local_walks_past_their_budget_decide_by_the_values`).
+  An over-refusal: no unsound tree, the error names the read and the
+  repair (check it).
+- Pin: accepts each, and JavaScript runs each to a number.
+- Owner: INT-145 (the uses of stored reads, which follow a store into
+  another narrowed place in turn): decide a cycle of locals as one part,
+  as `missing_reads::declaration_holds` decides its strongly connected
+  parts (a group's answer while its walk runs is the part's, kept when the
+  part's walk ends), and measure whether the depth and budget need to be
+  larger for a generated program's chains. Pick up with INT-145.
+
+## I-718 — A destructuring pattern nested under a rest is no stored read's store
+
+- Found by INT-144's rust review (round 5), by probing. Row
+  `missing-read-storage`'s destructuring stores (INT-144, I-691) note each
+  element of an assignment pattern but a rest's (`note_pattern` skips
+  rests), so a pattern nested under a rest is not noted:
+  `let G: number | undefined = 0; function f(xs: number[]): number {
+  [...[G]] = xs; return G ?? 9; }` throws `MissingValueError` at the
+  store for `f([])` (the base's behavior: sound), where JavaScript stores
+  `undefined` and returns 9. (A shorthand member's default there, `[...[{
+  G = xs[5] }]] = os`, was widened as a store but no walk found it, an
+  unsound acceptance of `G + 1`, found by review round 8: fixed in
+  INT-144, the walk takes such a default in any pattern,
+  `a_shorthand_default_under_a_rest_is_a_store`, `996_*` 54 to 56.)
+- Pin: accepts it; JavaScript gives 9.
+- Owner: INT-145 (row `missing-read-storage`'s next forms): note a rest's
+  nested pattern with the rest's type as its source (an array's own
+  type, a tuple's slice past the elements before it, as the checker's
+  rest type of a destructuring), and a parity script, missing and
+  present. Pick up with INT-145.
+
+## I-719 — A store past the reduce stacks a flow node keeps is refused where TypeScript narrows it
+
+- Found by INT-144's rust review (round 7), by probing. Row
+  `missing-read-storage`'s flow walk keeps at most four stacks of reduce
+  labels per flow node (`MAX_STACKS_PER_FLOW_NODE`, D-805), past which the
+  node is walked below none, whose antecedents are a superset: paths a
+  `finally` block's reduce label would rule out are walked too, so a
+  check or a store on the way may be passed by. Program (STC0041 at `G`
+  from three levels up; nesting without the breaks is accepted):
+  `let G: number | undefined = 0; const XS: number[] = [1]; function
+  f(c: boolean): number { G = XS[5]; try { G = 1; } finally { L1: for
+  (;;) { try { XS.length; } finally { L2: for (;;) { try { XS.length; }
+  finally { L3: for (;;) { try { XS.length; } finally { if (c) { break L1;
+  } if (c) { break L2; } if (c) { break L3; } } } } } } } } return G + 1; }`
+  TypeScript narrows `G` to `1` after the `try`, and JavaScript returns
+  2. An over-refusal (fail-safe: no unsound tree).
+- Pin: accepts it.
+- Owner: HRD-002 (budgets and adversarial closure): keep the stacks per
+  node by a bound no ordinary program reaches (measured), or merge stacks
+  by the labels they share, with a test at the edge. Pick up with
+  HRD-002.
+
+## I-720 — A `for…of` declaration's pattern is no holding local's source
+
+- Found by INT-144's rust review (round 9). Row `missing-read-storage`'s
+  rule notes a declarator's binding pattern by its written type or its
+  initializer's (`note_pattern`), so a `for…of` declaration's pattern
+  (no initializer) has no source, and an element that may find no value
+  is no missing element: `for (const [v] of xss) { G = v; return G + 1; }`
+  (and `{ k: v }` of records) throws "`v` is missing" at run time where
+  JavaScript stores `undefined` (and returns `NaN`). Sound, and as at the
+  base.
+- Pin: accepts it; JavaScript returns `NaN`.
+- Owner: INT-145: take the iterated type (`loops`' `iterated_checked`)
+  as the source, as the head's assignment pattern does, so the local
+  holds the element and the rule decides the store (STC0041 at `G + 1`,
+  `G ?? 0` accepted), with a parity script. Pick up with INT-145.
+
+## I-721 — A widening cast of a stored read returned at a type with `undefined` throws `TypeError`
+
+- Found by INT-144's rust review (round 9), by probing. `let G: number |
+  undefined = 0; function f(xs: number[]): number { G = xs[5]; const h =
+  (): number | string | undefined => G as number | string; return h() ===
+  undefined ? 1 : 2; }` throws `TypeError: type mismatch` through
+  upstream's back end where JavaScript returns 1: the arrow's returned
+  cast carries the stored read into a result that names `undefined`, and
+  the tree's cast keeps its target without `undefined`. The base gives the
+  same result.
+- Pin: accepts it; JavaScript returns 1.
+- Owner: INT-145 (uses of a stored read where TypeScript takes it as `T
+  | undefined`): retype the cast where its value goes into such a place
+  (the post-pass's `widen_parts`), or refuse it as I-693's uses are, with
+  a parity script. Pick up with INT-145.
+
+## I-722 — A nested array pattern over a non-array iterable has no source
+
+- Found by INT-144's rust review (round 11), by probing. Row
+  `missing-read-storage`'s rule types a nested pattern's value as
+  `getIndexedAccessType(source, index)` (`element_read_type`), which has
+  no type for an iterable that is no array (`Set<number[]>`), where
+  TypeScript types it by iteration
+  (`checkArrayLiteralDestructuringElementAssignment`). So the inner
+  element that may find no value is not noted: `let G: number | undefined
+  = 0; function f(ss: Set<number[]>): number { [[G]] = ss; return G + 1;
+  }` throws `MissingValueError` at the store for `f(new Set([[]]))`
+  (sound, as at the base), where JavaScript stores `undefined` and returns
+  `NaN`; its array twin over `number[][]` gives STC0041.
+- Pin: accepts it; JavaScript returns `NaN`.
+- Owner: INT-145: take an array pattern element's value over an iterable
+  by the iterated type (as `iterated_checked` does for a `for…of` head),
+  with a parity script, missing and present. Pick up with INT-145.
+
+## I-723 — A narrowing cast of a stored read, as a statement, is refused
+
+- Found by INT-144's rust review (round 15), by probing. Row
+  `missing-read-storage`'s rule follows a stored read's value through a
+  cast only where the cast widens (`value_use`, `is_widening_cast`) and
+  takes as discarded only an expression statement's own expression
+  (`is_discarded`), so a narrowing cast whose value is thrown away is a
+  use: `let G: number | undefined = 0; function f(xs: number[]): number {
+  G = xs[5]; (G as never); return 1; }` gives STC0041, where JavaScript
+  evaluates the read, discards it and returns `1` (the base,
+  c6ea7892d, gives the same refusal).
+- Pin: accepts it; JavaScript returns `1`.
+- Owner: INT-145: take a cast (any form: `as`, angle-bracket,
+  `satisfies`, parentheses) whose own value is discarded as a discard of
+  its operand, with a test and a parity script, missing and present.
+  Pick up with INT-145.

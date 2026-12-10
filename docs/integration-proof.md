@@ -108,7 +108,7 @@ in the table above.
 | runs: `and-falsy-operand`, `checked-as` | — | 3 | rows `and-falsy-operand` (PRF-003, Planned), `checked-as` (O-40: the test admits what TypeScript's assignability admits; `interface_primitive_truthiness.ts`'s cast of a function to a weak type, TS2559, D-785) |
 | runs: `plus-object-operand`, `fixed-function-at-rest-type` | — | 3 | I-188 (SUB-2376), SUB-1828: back-end defects, in the parity ledger |
 | runs: `I-559`, `I-684` | — | 7 | INT-098; INT-143 (I-684, a `?.` of a type parameter's read that may miss) |
-| runs: `I-714`, `I-715` (PRF-012) | — | 2 | INT-144: a `?.` read stored at a narrower declared type fails the validator (I-714, at the base too); a missing element read on a held `?.` receiver names no receiver (I-715) |
+| runs: `I-714`, `I-715` (PRF-012) | — | 2 | a `?.` read stored at a narrower declared type failed the validator (I-714, at the base too; fixed in INT-144, D-805); a missing element read on a held `?.` receiver names no receiver (I-715, INT-146, D-802) |
 | runs and checks found by the review: `I-030`, `I-681` | — | 2 | I-030; I-681 (the pin's TS7031, row `binding-hole-implicit-any`) |
 | runs: `js-declared-field`, `js-static-field`, `js-spread-of-cast`, `js-narrowed-guard`: our run gives JavaScript's result, the fixture asserts upstream's own | — | 8 | adoption: upstream's runtime keeps a declared field (`useDefineForClassFields`), a subclass's own static, a spread of the value the cast holds, and a guard of the declared type only |
 

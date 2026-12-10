@@ -63,6 +63,12 @@ const NAMED: &[(&str, &[&str])] = &[
             "973_checks_of_stored_reads_in_more_forms.ts",
             "974_stored_reads_checked_through_conditionals_and_satisfies.ts",
             "975_stored_reads_in_literals_under_a_cast_and_type_queries.ts",
+            // (Likewise the module-level `G`, `O` and `L` of `996` to
+            // `999`, INT-144.)
+            "996_destructuring_stores_of_a_missing_read_take_undefined.ts",
+            "997_stored_reads_discarded_tested_or_deleted.ts",
+            "998_stored_reads_through_operands_casts_and_defaults.ts",
+            "999_stored_reads_by_symbol_after_finally_and_held_chains.ts",
         ],
     ),
     (
@@ -226,6 +232,10 @@ const NAMED: &[(&str, &[&str])] = &[
             // (`G && G > 0` in a test of `973`, whose `&&` the test reads
             // for its truth alone, INT-141.)
             "973_checks_of_stored_reads_in_more_forms.ts",
+            // (`G && h` of `998`, a `number` on the left whose `NaN` the
+            // pin's falsy part leaves out, of values that are no `NaN`:
+            // it runs as JavaScript, INT-144.)
+            "998_stored_reads_through_operands_casts_and_defaults.ts",
         ],
     ),
 ];

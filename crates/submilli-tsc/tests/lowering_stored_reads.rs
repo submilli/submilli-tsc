@@ -55,7 +55,7 @@ fn rejected(source: &str) -> Vec<String> {
 }
 
 /// The texts of the reads `source` refuses as not lowered yet: used where
-/// TypeScript takes them as `T | undefined` (STC0025, owner INT-144).
+/// TypeScript takes them as `T | undefined` (STC0025, owner INT-145).
 fn refused(source: &str) -> Vec<String> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
     diagnostics
@@ -287,7 +287,7 @@ fn a_call_ends_the_path_only_where_its_effects_signature_takes_undefined_out() {
 /// A read TypeScript narrows to `never` by a check of the place after the
 /// store (`G === undefined`) is `undefined` there under the row: at `T`
 /// the rule's error, naming the place's type; at a check or where `T |
-/// undefined` is taken, a planned refusal (INT-144, I-704). A read no
+/// undefined` is taken, a planned refusal (INT-145, I-704). A read no
 /// store of a missing value reaches is not decided.
 #[test]
 fn a_read_narrowed_to_never_after_the_store_is_decided() {
@@ -333,18 +333,18 @@ fn a_read_narrowed_to_never_after_the_store_is_decided() {
 }
 
 /// The uses that are no check, where TypeScript would not take the value
-/// as `T | undefined` either: a value at `T`, `!`'s assertion, an
-/// initializer of type `T`, a template's span into a `number`; the uses
+/// as `T | undefined` either: a value at `T`, an initializer of type `T`,
+/// a template's span into a `number` (`!`'s assertion tests the value at
+/// run time, O-42: accepted, INT-144, I-692); the uses
 /// where it would (an argument of an `unknown` parameter, a store
 /// into another place TypeScript narrows, a captured local's initializer
 /// of a type with `undefined`, a template's span, a string's `+`) are a
-/// planned refusal until the post-pass retypes them (INT-144, I-693).
+/// planned refusal until the post-pass retypes them (INT-145, I-693).
 #[test]
 fn uses_that_are_no_check_are_the_rules_error() {
     let prefix = "let G: number | undefined = 0;\nlet H: number | undefined = 0;\nfunction show(v: unknown): void {}\nfunction f(xs: number[]): number {\n  G = xs[5];\n";
     for (body, read) in [
         ("return G;", "G"),
-        ("return G!;", "G"),
         ("const n: number = G; return n;", "G"),
         ("return G * 2;", "G"),
     ] {
@@ -892,17 +892,28 @@ fn an_exported_binding_is_a_place() {
     );
 }
 
-/// A function's own local that holds a read is one no closure reads by
-/// its name anywhere (the post-pass takes a local by name, `free_names`):
-/// where one does, the read into it is the rule's error (I-699).
+/// A function's own local that holds a read is one no closure reads, by
+/// its symbol: a closure elsewhere that reads another local of its name,
+/// or a library's value of its name, leaves it one (I-699); where a
+/// closure reads it, it is a place, and the read into it is the rule's
+/// error.
 #[test]
-fn a_holding_local_is_one_no_closure_reads_by_name() {
+fn a_holding_local_is_one_no_closure_reads_by_its_symbol() {
     let a = "let G: number | undefined = 0;\nconst XS: number[] = [1];\nfunction a(): number { G = XS[5]; let v = G; return v ?? 1; }\n";
     accepted(a);
+    accepted(&format!(
+        "{a}function b(): number {{ let v = 0; const g = () => v; return g(); }}"
+    ));
+    accepted(&format!(
+        "{a}function b(): number {{ let v = 0; function h(): number {{ return v; }} return h(); }}"
+    ));
+    accepted(
+        "let G: number | undefined = 0;\nconst XS: number[] = [1];\nfunction a(): number { G = XS[5]; let Math = G; return Math ?? 1; }\nfunction b(): number { const g = () => Math.abs(-2); return g(); }",
+    );
     assert_eq!(
-        rejected(&format!(
-            "{a}function b(): number {{ let v = 0; const g = () => v; return g(); }}"
-        )),
+        rejected(
+            "let G: number | undefined = 0;\nconst XS: number[] = [1];\nfunction a(): number { G = XS[5]; let v = G; const g = () => v; return g() ?? 1; }"
+        ),
         ["G"]
     );
 }
@@ -1053,4 +1064,1124 @@ fn a_read_over_lines_is_named_as_the_place() {
     let found = errors(source);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(found[0].1.contains("the place may hold"), "{}", found[0].1);
+}
+
+/// A destructuring store (INT-144, I-691, I-705): a pattern's element
+/// that may find no value, into each place kind, takes `undefined`; a
+/// checked read after it is accepted, a read at `T` is the rule's error.
+#[test]
+fn a_patterns_element_into_each_place_kind_is_a_store() {
+    let prefix = "let G: number | undefined = 0;\nclass H { v: number | undefined = 0; }\n";
+    for (parameters, store, read) in [
+        ("xs: number[]", "[G] = xs;", "G"),
+        ("r: Record<string, number>", "({ k: G } = r);", "G"),
+        ("xs: number[], p: number | undefined", "[p] = xs;", "p"),
+        ("xs: number[], h: H", "[h.v] = xs;", "h.v"),
+        (
+            "xs: number[], a: (number | undefined)[]",
+            "[a[0]] = xs;",
+            "a[0]",
+        ),
+        (
+            "xs: number[]",
+            "let c: number | undefined = 0; const g = () => c; [c] = xs;",
+            "c",
+        ),
+        ("xss: number[][]", "[[G]] = xss;", "G"),
+        ("xss: Record<string, number>[]", "[{ k: G }] = xss;", "G"),
+        ("xs: number[]", "[, G] = xs;", "G"),
+        (
+            "o: { G?: number }, xs: number[]",
+            "({ G = xs[5] } = o);",
+            "G",
+        ),
+        ("r: Record<string, number>", "({ G } = r);", "G"),
+        ("o: { a: number[] }", "({ a: [G] } = o);", "G"),
+        (
+            "u: { a: number } | Record<string, number>",
+            "({ a: G } = u);",
+            "G",
+        ),
+        // A nested pattern under a default, of the read or the default.
+        (
+            "o: { a?: number[] }, xs: number[]",
+            "({ a: [G] = xs } = o);",
+            "G",
+        ),
+        (
+            "a: (number[] | undefined)[], xs: number[]",
+            "[[G] = xs] = a;",
+            "G",
+        ),
+    ] {
+        let function =
+            |body: &str| format!("{prefix}function f({parameters}): number {{ {store} {body} }}");
+        accepted(&function(&format!("return {read} ?? 1;")));
+        assert_eq!(
+            rejected(&function(&format!("return {read} + 1;"))),
+            [read],
+            "{store}"
+        );
+    }
+    // A `for…of` head's pattern, of the iterated type.
+    for (parameter, head) in [
+        ("number[][]", "[G]"),
+        ("Record<string, number>[]", "{ k: G }"),
+        ("number[][][]", "[[G]]"),
+    ] {
+        let function = |body: &str| {
+            format!(
+                "{prefix}function f(vs: {parameter}): number {{ for ({head} of vs) {{ {body} }} return 0; }}"
+            )
+        };
+        accepted(&function("return G ?? 1;"));
+        assert_eq!(rejected(&function("return G + 1;")), ["G"], "{head}");
+    }
+    // An element present by its type, one with a default, a pattern's
+    // rest, a union whose members all have the property, and a nested
+    // pattern's element present in the read and the default: no store.
+    for (parameters, store) in [
+        ("t: [number, number]", "[G] = t;"),
+        ("xs: number[]", "[G = 13] = xs;"),
+        (
+            "o: { a: number } | { a: number; b: string }",
+            "({ a: G } = o);",
+        ),
+        // (A nested pattern under a default whose values, the read's and
+        // the default's, are both tuples with the element.)
+        (
+            "ts: ([number] | undefined)[], t: [number]",
+            "[[G] = t] = ts;",
+        ),
+    ] {
+        accepted(&format!(
+            "{prefix}function f({parameters}): number {{ {store} return G + 1; }}"
+        ));
+    }
+    // A computed key's element, and a nested pattern's under one
+    // (TypeScript narrows nothing by them: the store's check only).
+    accepted(&format!(
+        "{prefix}function f(r: Record<string, number>, k: string): number {{ ({{ [k]: G }} = r); return G ?? 1; }}"
+    ));
+    accepted(&format!(
+        "{prefix}function f(r: Record<string, number[]>, k: string): number {{ ({{ [k]: [G] }} = r); return G ?? 1; }}"
+    ));
+    // A pattern's rest is no element that may miss.
+    accepted(
+        "let L: number[] | undefined = [];\nfunction f(xs: number[]): number { const [...r] = xs; L = r; return L.length; }",
+    );
+    // A place whose type has no `undefined` is no place of the rule: the
+    // store throws (row `missing-value`), no error of the rule.
+    assert!(
+        rejected("let N = 0;\nfunction f(xs: number[]): number { [N] = xs; return N; }").is_empty()
+    );
+    // A pattern declaring locals takes nothing into a place.
+    accepted(&format!(
+        "{prefix}function f(xs: number[]): number {{ const [a] = xs; return a ?? 1; }}"
+    ));
+}
+
+/// A binding element is its declarator's or its parameter's kind of place
+/// (I-698): a parameter's, a module-level declarator's and a captured
+/// local's are places; a function's own local's holds the read itself.
+#[test]
+fn a_binding_element_is_its_declarations_kind_of_place() {
+    let o = "const O: { a?: number } = {};\n";
+    for (declaration, read) in [
+        (
+            "function f({ a }: { a?: number }, xs: number[]): number { a = xs[5]; return a@; }",
+            "a",
+        ),
+        (
+            "let { a } = O;\nfunction f(xs: number[]): number { a = xs[5]; return a@; }",
+            "a",
+        ),
+        (
+            "function f(xs: number[]): number { let { a } = O; const g = () => a; a = xs[5]; return a@; }",
+            "a",
+        ),
+    ] {
+        accepted(&format!("{o}{}", declaration.replace('@', " ?? 4")));
+        assert_eq!(
+            rejected(&format!("{o}{}", declaration.replace('@', " + 1"))),
+            [read],
+            "{declaration}"
+        );
+    }
+    // A function's own local holds it: no error of the rule.
+    let local = "function f(xs: number[]): number { let { a } = O; a = xs[5]; return a + 1; }";
+    assert!(rejected(&format!("{o}{local}")).is_empty());
+    // A default written as a literal holding the read (the parameter is
+    // written with a type naming `undefined`).
+    accepted(
+        "function f(xs: number[], { a }: { a: number | undefined } = { a: xs[5] }): number { return a ?? 111; }",
+    );
+}
+
+/// A parameter's default is a store whatever types the parameter: its
+/// written type or its contextual one (I-707).
+#[test]
+fn a_contextually_typed_parameters_default_is_a_store() {
+    let arr = "const arr: number[] = [1];\n";
+    accepted(&format!(
+        "{arr}const g: (p?: number) => number = (p = arr[5]) => p ?? 2;"
+    ));
+    accepted(&format!(
+        "{arr}function h(cb: (p?: number) => number): number {{ return cb(); }}\nconst n = h((p = arr[5]) => (p === undefined ? 4 : p));"
+    ));
+    assert_eq!(
+        rejected(&format!(
+            "{arr}const g: (p?: number) => number = (p = arr[5]) => p + 1;"
+        )),
+        ["p"]
+    );
+}
+
+/// The uses that discard the value, test it or read no value (I-692,
+/// I-702): a statement, `void`, `delete`'s operand, `instanceof`'s left
+/// operand, `!` (which throws at run time, O-42), a cast to `unknown`
+/// (I-695); and the carriers whose value goes to a check (I-696,
+/// I-701): `||`'s and `??`'s right operand, `&&`'s operands, an effect
+/// before a value, a conditional's branch, `satisfies`, a widening cast.
+#[test]
+fn discarding_testing_and_carrying_uses_accept_the_read() {
+    let prefix = "let G: number | undefined = 0;\nclass K { v: number = 7; }\nlet O: K | undefined = new K();\nfunction effect(): number { return 1; }\nfunction f(xs: number[], ks: K[], c: boolean, o: { a?: number }): number {\n  G = xs[5]; O = ks[5]; o.a = xs[6];\n  ";
+    let function = |body: &str| format!("{prefix}{body}\n}}");
+    for body in [
+        "G; return 1;",
+        "void G; return 1;",
+        "delete o.a; return 1;",
+        "return O instanceof K ? O.v : 70;",
+        "return G! ?? 18;",
+        "return G!;",
+        "return (G as unknown) === undefined ? 1 : 2;",
+        "return (G || G) ?? 20;",
+        "const r = (c && G) ?? 19; return r === false ? 0 : r;",
+        "return (G && 1) ?? 19;",
+        "return (effect(), G) ?? 21;",
+        "return (c ? G : 1) ?? 6;",
+        "return (G satisfies number | undefined) ?? 6;",
+        "const r = (G as number | string) ?? 1; return typeof r === \"number\" ? r : 0;",
+        "let H: number | undefined = 0; return (H ?? G) ?? 1;",
+        "G = xs[5] || 1; return G + 1;",
+    ] {
+        accepted(&function(body));
+    }
+    for (body, read) in [
+        ("return O.v;", "O"),
+        ("return (G as number) + 1;", "G"),
+        ("return (G && 1) + 2;", "G"),
+        ("return (5 || G) + 1;", "G"),
+        ("return (effect(), G) + 1;", "G"),
+        ("return (c ? G : 1) + 1;", "G"),
+        ("let H: number | undefined = 0; return (H ?? G) + 1;", "G"),
+    ] {
+        assert_eq!(rejected(&function(body)), [read], "{body}");
+    }
+    // `instanceof`'s right operand is no check; a cast to `any` is one
+    // (the lowering refuses `any` itself, STC0025, not the rule).
+    assert_eq!(
+        rejected(
+            "class K { v: number = 7; }\nlet C: typeof K | undefined = K;\nfunction f(cs: (typeof K)[], o: object): boolean { C = cs[5]; return o instanceof C; }"
+        ),
+        ["C"]
+    );
+    assert!(rejected(&function("return (G as any) + 1;")).is_empty());
+}
+
+/// A store reaches the reads past a `finally` block only by its normal
+/// completion's paths, as `getTypeAtFlowReduceLabel` walks them (I-700):
+/// a store the `try` overwrites on every normal path is not reached; a
+/// read in the `finally` block itself is, from the `try`'s exceptions.
+#[test]
+fn a_finally_blocks_normal_completion_reaches_only_its_normal_paths() {
+    let prefix = "let G: number | undefined = 0;\nconst XS: number[] = [1];\n";
+    for body in [
+        "G = XS[5]; try { G = 1; } finally { XS.length; } return G + 1;",
+        "G = XS[5]; try { G = 1; } catch { G = 2; } finally { XS.length; } return G + 1;",
+        "G = XS[5]; try { if (XS.length > 3) { return 9; } G = 1; } finally { XS.length; } return G + 1;",
+        "G = XS[5]; try { try { G = 1; } finally { XS.length; } } finally { XS.length; } return G + 1;",
+        "G = 1; for (let i = 0; i < 2; i++) { G = XS[5]; try { G = 1; } finally { XS.length; } } return G + 1;",
+    ] {
+        accepted(&format!("{prefix}function f(): number {{ {body} }}"));
+    }
+    for body in [
+        "G = 1; try { if (XS.length > 3) { throw new Error(\"x\"); } G = XS[5]; } finally { XS.length; } return G + 1;",
+        "G = XS[5]; let n = 0; try { G = 1; } finally { n = G + 1; } return n;",
+        "G = 1; try { try { G = XS[5]; } finally { XS.length; } } finally { XS.length; } return G + 1;",
+        // A label inside the `finally` block, below its reduce label, is no
+        // target of it.
+        "G = 1; try { G = 2; } finally { G = XS[5]; if (XS.length > 2) { XS.length; } } return G + 1;",
+    ] {
+        assert_eq!(
+            rejected(&format!("{prefix}function f(): number {{ {body} }}")),
+            ["G"],
+            "{body}"
+        );
+    }
+}
+
+/// A function's own local holding a read before the store (I-694), and a
+/// store's value through `||` and `&&` (I-696): the read into the place.
+#[test]
+fn a_holding_local_and_logical_operands_carry_the_read_to_the_store() {
+    let prefix = "let G: number | undefined = 0;\nfunction f(xs: number[], xss: number[][], c: boolean, ok: true): number {\n  ";
+    for store in [
+        "const v = xs[5]; G = v;",
+        "const [v] = xs; G = v;",
+        "const [[w]] = xss; G = w;",
+        "G = (c && xs[5]) || xs[7];",
+        "G = ok && xs[5];",
+    ] {
+        accepted(&format!("{prefix}{store} return G ?? 4;\n}}"));
+        assert_eq!(
+            rejected(&format!("{prefix}{store} return G + 1;\n}}")),
+            ["G"],
+            "{store}"
+        );
+    }
+    // A tuple's element, and a local of a present value: no store.
+    accepted(&format!(
+        "{prefix}const t: [number] = [1]; const [v] = t; G = v; return G + 1;\n}}"
+    ));
+    accepted(&format!(
+        "{prefix}const v = xs.length; G = v; return G + 1;\n}}"
+    ));
+}
+
+/// Many destructuring stores, patterns nested deep, and `finally` blocks
+/// in a row and nested, are decided in time linear in the program (each
+/// pattern noted once, each flow node walked once per stack of reduce
+/// labels it is below).
+#[test]
+fn patterns_and_finally_blocks_are_decided_in_linear_time() {
+    fn program(n: usize) -> String {
+        let mut source =
+            String::from("let G: number | undefined = 0;\nconst XS: number[] = [1];\n");
+        for function in 0..n / 100 {
+            writeln!(
+                source,
+                "function f{function}(xs: number[], r: Record<string, number>): number {{\n  let s = 0;"
+            )
+            .unwrap();
+            for i in 0..100 {
+                let store = match i % 4 {
+                    0 => "[G] = xs;".to_string(),
+                    1 => format!("({{ k{i}: G }} = r);"),
+                    2 => "try { G = xs[1]; } finally { XS.length; }".to_string(),
+                    _ => format!(
+                        "{}G{} = {}xs{};",
+                        "[".repeat(8),
+                        "]".repeat(8),
+                        "[".repeat(7),
+                        "]".repeat(7)
+                    ),
+                };
+                writeln!(source, "  {store}\n  s += G ?? {i};").unwrap();
+            }
+            source.push_str("  return s;\n}\n");
+        }
+        source
+    }
+    let small = program(400);
+    let start = Instant::now();
+    accepted(&small);
+    let small_time = start.elapsed();
+    let large = program(3200);
+    let start = Instant::now();
+    accepted(&large);
+    let large_time = start.elapsed();
+    assert!(
+        large_time < small_time * 24 + Duration::from_secs(2),
+        "{small_time:?} for 400, {large_time:?} for 3200"
+    );
+    // `finally` blocks nested deep around a store, read after them.
+    let nested = |depth: usize| {
+        format!(
+            "let G: number | undefined = 0;\nconst XS: number[] = [1];\nfunction f(): number {{ G = XS[5]; {} G = 1; {} return G + 1; }}",
+            "try { ".repeat(depth),
+            "} finally { XS.length; } ".repeat(depth)
+        )
+    };
+    let start = Instant::now();
+    accepted(&nested(25));
+    let small_time = start.elapsed();
+    let start = Instant::now();
+    accepted(&nested(200));
+    let large_time = start.elapsed();
+    assert!(
+        large_time < small_time * 64 + Duration::from_secs(2),
+        "{small_time:?} for 25, {large_time:?} for 200"
+    );
+}
+
+/// A comma's operand is decided where its value goes (I-692, I-701): its
+/// left operand goes nowhere, its right one where the comma's value goes.
+/// (The pin reports a left operand with no effect, TS2695: no error of
+/// the rule joins it.)
+#[test]
+fn a_comma_operand_is_decided_where_its_value_goes() {
+    let prefix =
+        "let G: number | undefined = 0;\nfunction f(xs: number[]): number {\n  G = xs[5];\n  ";
+    for body in ["return (0, G) ?? 1;", "return (G, 0);"] {
+        let source = format!("{prefix}{body}\n}}");
+        assert!(rejected(&source).is_empty(), "{source}");
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        assert!(
+            diagnostics.iter().any(|diagnostic| diagnostic
+                .message
+                .starts_with("Left side of comma operator")),
+            "{diagnostics:?}"
+        );
+    }
+    assert_eq!(rejected(&format!("{prefix}return (0, G) + 1;\n}}")), ["G"]);
+    // (A left operand of an effect, which the pin takes as no error: its
+    // value is discarded, `is_discarded`, and the store is accepted.)
+    let prefix = "let G: number | undefined = 0;\nfunction effect(): number { return 1; }\nfunction f(xs: number[], c: boolean): number {\n  G = xs[5];\n  ";
+    for body in [
+        "((effect(), G), 0); return 1;",
+        "(c ? G : effect(), 0); return 2;",
+        "const r = ((effect(), G), 3); return r;",
+    ] {
+        accepted(&format!("{prefix}{body}\n}}"));
+    }
+}
+
+/// Every carrier the rule climbs (`value_use`: a conditional's branch, a
+/// comma's result, `??`'s and `||`'s right operand, `&&`'s operands, a
+/// widening cast) into every consumer that discards, tests or asserts the
+/// value: what the rule accepts, the post-pass decides, so no program
+/// fails inside the lowering (INT-144's review, round 1); the guard idioms
+/// `O && O.v;` and `O && (O.v = 2);` are accepted.
+#[test]
+fn every_carrier_into_each_consumer_is_decided_by_both_passes() {
+    let prefix = "let G: number | undefined = 0;\nlet H: number | undefined = 0;\nclass K { v: number = 7; }\nlet O: K | undefined = new K();\nfunction effect(): number { return 1; }\ntype P = number | string | K | undefined;\nfunction take(v: P): number { return v === undefined ? 1 : 2; }\nclass T { n = 1; constructor(v: P) {} }\nfunction f(xs: number[], ks: K[], c: boolean, s: string, h: number | undefined, u: unknown, w: void, hd: { v: P }[], i: number): number {\n  G = xs[5]; O = ks[5];\n  ";
+    // (With carriers whose other operand's type has room for `undefined`:
+    // `number | undefined`, `unknown`, `void`; and `satisfies` under a
+    // widening cast, I-702.)
+    let carriers = [
+        "G",
+        "(c ? G : 0)",
+        "(effect(), G)",
+        "(G && 1)",
+        "(H ?? G)",
+        "(H || G)",
+        "(G as number | string)",
+        "(<number | string>G)",
+        "(c ? (G as number | string) : 1)",
+        "(G && h)",
+        "(u && G)",
+        "(c ? G : u)",
+        "(c ? w : G)",
+        "(effect(), c ? G : u)",
+        "(G satisfies number)",
+        "((G satisfies number) as number | string)",
+    ];
+    let consumers = [
+        "{v}; return 1;",
+        "void {v}; return 1;",
+        "{v} && s; return 1;",
+        "c ? {v} : 0; return 1;",
+        "({v}, effect()); return 1;",
+        "{v}!; return 1;",
+        "return ({v})! as number;",
+        "return ({v} as unknown) === undefined ? 1 : 2;",
+        "return typeof {v} === \"number\" ? 1 : 2;",
+        "return ({v}) ?? 1;",
+        "return ({v}) === undefined ? 1 : 2;",
+        "switch ({v}) { default: return 1; }",
+        "if ({v}) { return 1; } return 2;",
+        // (Into a place whose type names `undefined`, which the post-pass
+        // absorbs the carrier into: an argument, a constructor's, a
+        // contextual literal's member and element, a member TypeScript
+        // narrows nothing of, a `satisfies` literal's member.)
+        "return take({v});",
+        "return new T({v}).n;",
+        "const o: { a?: P } = { a: {v} }; return o.a === undefined ? 1 : 2;",
+        "const a: P[] = [{v}]; return a.length;",
+        "hd[i + 0].v = {v}; return 1;",
+        "const o = { a: {v} } satisfies { a?: P }; return o.a === undefined ? 1 : 2;",
+    ];
+    for carrier in carriers {
+        for consumer in consumers {
+            let source = format!("{prefix}{}\n}}", consumer.replace("{v}", carrier));
+            let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+            assert!(
+                diagnostics
+                    .iter()
+                    .all(|diagnostic| !diagnostic.message.contains("internal compiler failure")),
+                "{source}\n{diagnostics:#?}"
+            );
+        }
+    }
+    for body in [
+        "O && O.v; return 1;",
+        "O && (O.v = 2); return 1;",
+        "G && s; return 1;",
+        "(G as number | string); return 1;",
+        "let v: number | undefined = (c ? G : 1)!; return v ?? 1;",
+        "return (G && 1)!;",
+        "const r = G && h; return r ?? 2;",
+        "return (c ? G : u) === undefined ? 1 : 2;",
+        "return typeof (G && u) === \"undefined\" ? 1 : 2;",
+        "const r = ((G satisfies number) as number | string) ?? 1; return r === 1 ? 1 : 0;",
+        "(G satisfies number) as number | string; return 1;",
+        "return take((G && 1));",
+        "return take((H || G));",
+        "return take((G as number | string));",
+        "return new T((G && 1)).n;",
+        "const o: { a?: P } = { a: (G && 1) }; return o.a === undefined ? 1 : 2;",
+        "const a: P[] = [(G as number | string)]; return a.length;",
+        "hd[i + 0].v = (G && 1); return 1;",
+    ] {
+        accepted(&format!("{prefix}{body}\n}}"));
+    }
+}
+
+/// A function's own local that may hold a read that may find no value is
+/// followed by its flow to a store of it (I-694): a check of it on the
+/// way (`=== undefined`, `??=`), or another value stored into it, decides
+/// it present, and the store is no store of the rule; with no check on
+/// some path, the store is one.
+#[test]
+fn a_holding_local_checked_or_overwritten_before_a_store_is_present() {
+    let prefix = "let G: number | undefined = 0;\nclass Acc { total: number | undefined = 0; }\n";
+    for body in [
+        "const v = xs[5]; if (v === undefined) { return 0; } G = v; return G + 1;",
+        "const v = xs[5]; if (v === undefined) { return 0; } a.total = v; return a.total + 1;",
+        "const v = xs[5]; if (v === undefined) { return 0; } p = v; return p + 1;",
+        "const [v] = xs; if (v === undefined) { return 0; } G = v; return G + 1;",
+        "let v = xs[5]; v ??= 0; G = v; return G + 1;",
+        "let v = xs[5]; v = 3; G = v; return G + 1;",
+        "let [v] = xs; v = 3; G = v; return G + 1;",
+        "const v = xs[5]; if (typeof v !== \"number\") { return 0; } G = v; return G + 1;",
+    ] {
+        accepted(&format!(
+            "{prefix}function f(xs: number[], a: Acc, p: number | undefined): number {{ {body} }}"
+        ));
+    }
+    for (body, read) in [
+        ("const v = xs[5]; G = v; return G + 1;", "G"),
+        (
+            "const v = xs[5]; if (c) { if (v === undefined) { return 0; } } G = v; return G + 1;",
+            "G",
+        ),
+        ("let v = xs[1]; v = xs[5]; G = v; return G + 1;", "G"),
+        (
+            "const [v] = xs; a.total = v; return a.total + 1;",
+            "a.total",
+        ),
+        (
+            "let v = 0; if (c) { v = 1; } const w: number = v; G = w; return G + 1;",
+            "",
+        ),
+    ] {
+        let source =
+            format!("{prefix}function f(xs: number[], a: Acc, c: boolean): number {{ {body} }}");
+        if read.is_empty() {
+            accepted(&source);
+        } else {
+            assert_eq!(rejected(&source), [read], "{body}");
+        }
+    }
+}
+
+/// Each kind of store into a function's own local the rule's walk of it
+/// takes (I-694, D-806), a positive (the store reaches the read stored
+/// into `G`: the rule's error at `G`'s read at `T`) and a negative (no
+/// value that may miss reaches it: accepted) each: a binding element's
+/// default, a shorthand member's default, a pattern's element with no
+/// default, a `&&=` (which keeps the value before it); a local whose
+/// value is another local checked before it; past the walks' depth (a
+/// chain of nine locals), in a local's own walk (`v = v`) and inside its
+/// own declaration (a sibling element's default, which the binder's flow
+/// reads before the pattern's assignments), a binding element is decided
+/// by its values, its default's among them; a `for`'s
+/// expression initializer and incrementor, which discard their values.
+#[test]
+fn each_store_into_a_holding_local_is_decided_by_its_flow() {
+    let prefix = "let G: number | undefined = 0;\nfunction f(xs: number[], ys: number[], t: [number], o: { v?: number }, o2: { v?: number; w?: number }): number { ";
+    let chain = |default: &str| {
+        let mut body = format!("const {{ v: v0 = {default} }} = o; ");
+        for i in 1..=9 {
+            write!(body, "const v{i} = v{}; ", i - 1).unwrap();
+        }
+        body + "G = v9; return G + 1;"
+    };
+    for (rejected_body, accepted_body) in [
+        (
+            "const { v = xs[5] } = o; G = v; return G + 1;",
+            "const { v = xs[5] } = o; if (v === undefined) { return 0; } G = v; return G + 1;",
+        ),
+        (
+            "let v = xs[5]; ({ v = xs[6] } = o); G = v; return G + 1;",
+            "let v = xs[5]; ({ v = 1 } = o); G = v; return G + 1;",
+        ),
+        (
+            "let v = xs[5]; [v] = ys; G = v; return G + 1;",
+            "let v = xs[5]; [v] = t; G = v; return G + 1;",
+        ),
+        (
+            "let v = xs[5]; v &&= 1; G = v; return G + 1;",
+            "let v = xs[5]; v ||= 1; G = v; return G + 1;",
+        ),
+        (
+            "const v = xs[5]; const w = v; G = w; return G + 1;",
+            "const v = xs[5]; if (v === undefined) { return 0; } const w = v; G = w; return G + 1;",
+        ),
+        (&chain("xs[5]"), &chain("1")),
+        (
+            "let { v = xs[5] } = o; v = v; G = v; return G + 1;",
+            "let { v = 1 } = o; v = v; G = v; return G + 1;",
+        ),
+        (
+            "const { v = xs[5], w = v } = o2; G = w; return G + 1;",
+            "const { v = 1, w = v } = o2; G = w; return G + 1;",
+        ),
+        (
+            "const [v = xs[5], w = v] = ys; G = w; return G + 1;",
+            "const [v = 1, w = v] = ys; G = w; return G + 1;",
+        ),
+        (
+            "const [v, w = v] = ys; G = w; return G + 1;",
+            "const [v, w = v] = t; G = w; return G + 1;",
+        ),
+    ] {
+        assert_eq!(
+            rejected(&format!("{prefix}{rejected_body} }}")),
+            ["G"],
+            "{rejected_body}"
+        );
+        accepted(&format!("{prefix}{accepted_body} }}"));
+    }
+    accepted(&format!(
+        "{prefix}G = xs[5]; for (let i = 0; i < 1; G) {{ i++; }} return 1; }}"
+    ));
+    accepted(&format!(
+        "{prefix}G = xs[5]; let i = 0; for (G; i < 1; i++) {{}} return 1; }}"
+    ));
+}
+
+/// The walks of a function's own locals run only where a store's value
+/// reads one, each on a budget of its own: a function of thousands of
+/// locals that may hold a read that may find no value, and no store of
+/// the rule, or with stores of reads beside them, lowers (the walks of
+/// every local beforehand took the place walks' budget: a limit failure).
+#[test]
+fn many_holding_locals_take_no_walk_unless_a_store_reads_them() {
+    let locals = |n: usize, stores: bool| {
+        let mut source = String::from(
+            "let S: number | undefined = 0;\nfunction take(n: number): void {}\nfunction f(xs: number[]): number {\n  let s = 0;\n",
+        );
+        for i in 0..n {
+            writeln!(source, "  const a{i} = xs[{i}];").unwrap();
+        }
+        for i in 0..n {
+            writeln!(source, "  take(a{i} ?? 0);").unwrap();
+            if stores {
+                writeln!(source, "  S = xs[{i}]; s += S ?? 0;").unwrap();
+            }
+        }
+        source.push_str("  return s;\n}\n");
+        source
+    };
+    accepted(&locals(2600, false));
+    accepted(&locals(1600, true));
+}
+
+/// The local walks nest at most eight deep (a store's value asks of the
+/// locals it reads, each walk of a store's local's reads): a chain of
+/// copies of a checked local is followed to the check through seven
+/// copies (eight locals walked), and past them decided by the first local's values (D-806's
+/// fail-safe: the rule's error); a chain of thousands lowers, with no
+/// recursion past the bound.
+#[test]
+fn the_local_walks_nest_at_most_eight_deep() {
+    let chain = |copies: usize| {
+        let mut source = String::from(
+            "let G: number | undefined = 0;\nfunction f(xs: number[]): number {\n  const a0 = xs[5];\n  if (a0 === undefined) { return 0; }\n",
+        );
+        for i in 1..=copies {
+            writeln!(source, "  const a{i} = a{};", i - 1).unwrap();
+        }
+        writeln!(source, "  G = a{copies};\n  return G + 1;\n}}").unwrap();
+        source
+    };
+    accepted(&chain(7));
+    assert_eq!(rejected(&chain(8)), ["G"]);
+    assert_eq!(rejected(&chain(3000)), ["G"]);
+}
+
+/// One walk of a holding local answers each of its reads (the walk's
+/// memo, `local_read_reached`): two stores of the same checked local are
+/// both present (the second asked after the walk ran, which a fresh walk
+/// could not take: decided by the values, the rule's error), and a store
+/// before the check is the rule's error while one after it is not.
+#[test]
+fn one_walk_of_a_holding_local_answers_each_of_its_reads() {
+    let prefix = "let G: number | undefined = 0;\nlet H: number | undefined = 0;\nfunction f(xs: number[]): number { ";
+    accepted(&format!(
+        "{prefix}const v = xs[5]; if (v === undefined) {{ return 0; }} G = v; H = v; return G + H; }}"
+    ));
+    assert_eq!(
+        rejected(&format!(
+            "{prefix}const v = xs[5]; G = v; if (v === undefined) {{ return 0; }} H = v; return G + H; }}"
+        )),
+        ["G"]
+    );
+}
+
+/// A nested pattern under a default takes apart the read's value with the
+/// default's (the outer pattern's source, kept over the inner `=`'s own):
+/// where the read may find no value and the default is a tuple, the
+/// nested element is a store (of the read's element that may miss).
+#[test]
+fn a_nested_patterns_source_under_a_default_is_the_reads_with_the_defaults() {
+    let prefix = "let G: number | undefined = 0;\n";
+    for (parameters, store) in [
+        ("a: (number[] | undefined)[], t: [number]", "[[G] = t] = a;"),
+        ("o: { a?: number[] }, t: [number]", "({ a: [G] = t } = o);"),
+    ] {
+        let function =
+            |body: &str| format!("{prefix}function f({parameters}): number {{ {store} {body} }}");
+        accepted(&function("return G ?? 1;"));
+        assert_eq!(rejected(&function("return G + 1;")), ["G"], "{store}");
+    }
+}
+
+/// A shorthand member's default in a pattern nested under a rest is a
+/// store of the rule by its value, as in any pattern (I-718): its read at
+/// `T` after the store is the rule's error, its check accepted.
+#[test]
+fn a_shorthand_default_under_a_rest_is_a_store() {
+    let prefix = "let G: number | undefined = 0;\nfunction f(os: { G?: number }[], xs: number[]): number { [...[{ G = xs[5] }]] = os; ";
+    assert_eq!(rejected(&format!("{prefix}return G + 1; }}")), ["G"]);
+    assert_eq!(
+        rejected(&format!("{prefix}const n: number = G; return n; }}")),
+        ["G"]
+    );
+    accepted(&format!("{prefix}return G ?? 9; }}"));
+}
+
+/// A stored read on `&&`'s left that the lowering steps through
+/// (`sole_left_operand`, an `&&` of its left operand's type) is the
+/// lowered read's, decided where its value goes (`stepped_read`): a check
+/// after it is accepted.
+#[test]
+fn a_stored_read_on_ands_left_of_its_own_type_is_the_lowered_reads() {
+    let prefix = "let Z: 0 | undefined = 0;\nfunction f(zs: 0[]): number { Z = zs[5]; ";
+    accepted(&format!("{prefix}return (Z && 1) ?? 5; }}"));
+    accepted(&format!(
+        "{prefix}const r = Z && 1; return r === undefined ? 1 : 2; }}"
+    ));
+}
+
+/// A program's own read on `&&`'s left is a value the `&&` may be (D-803,
+/// `value_sources`): stored into a place, it is a store of the rule.
+#[test]
+fn a_reads_value_on_ands_left_is_a_store() {
+    let prefix = "let G: number | undefined = 0;\nfunction f(xs: number[]): number { ";
+    assert_eq!(
+        rejected(&format!("{prefix}G = xs[5] && 1; return G + 1; }}")),
+        ["G"]
+    );
+    accepted(&format!("{prefix}G = xs[5] && 1; return G ?? 2; }}"));
+}
+
+/// A binding element of a place (a module-level or a captured local,
+/// I-698) whose read may find no value is a store of the rule at its
+/// declaration: a read of it at `T` is the rule's error, a checked one
+/// accepted.
+#[test]
+fn a_binding_element_of_a_place_is_a_store() {
+    let module = "const R: Record<string, number> = {};\nconst XS: number[] = [];\n";
+    for declaration in [
+        "let { k: a }: Record<string, number | undefined> = R;",
+        "let [a]: (number | undefined)[] = XS;",
+    ] {
+        assert_eq!(
+            rejected(&format!("{module}{declaration}\nconst n: number = a;\n")),
+            ["a"],
+            "{declaration}"
+        );
+        accepted(&format!(
+            "{module}{declaration}\nconst n: number = a ?? 7;\n"
+        ));
+    }
+    let captured = |use_: &str| {
+        format!(
+            "function f(r: Record<string, number>): number {{ let {{ k: a }}: Record<string, number | undefined> = r; const g = (): number | undefined => a; {use_} }}"
+        )
+    };
+    assert_eq!(
+        rejected(&captured("const n: number = a; return n + (g() ?? 0);")),
+        ["a"]
+    );
+    accepted(&captured(
+        "const n: number = a ?? 7; return n + (g() ?? 0);",
+    ));
+}
+
+/// A pattern's key of a lone surrogate is the name its member is declared
+/// by (`element_may_miss` reads the name as the checker's own encoding,
+/// `port_text`): a member declared by it is present, no store; the same
+/// key read through an index signature may find no value, a store; in an
+/// assignment pattern and a declarator's.
+#[test]
+fn a_lone_surrogate_key_names_its_member() {
+    let prefix = "let G: number | undefined = 0;\n";
+    for (member, store) in [
+        ("{ \"\\ud800\": number }", false),
+        ("Record<string, number>", true),
+    ] {
+        for body in [
+            "({ \"\\ud800\": G } = o); return G + 1;",
+            "const { \"\\ud800\": a } = o; G = a; return G + 1;",
+        ] {
+            let source = format!("{prefix}function f(o: {member}): number {{ {body} }}");
+            if store {
+                assert_eq!(rejected(&source), ["G"], "{source}");
+            } else {
+                accepted(&source);
+            }
+        }
+    }
+}
+
+/// A value that reads a local that is no function's own (a module-level
+/// binding, a parameter's pattern's element) is no holding local's: such a
+/// local's missing value throws at its binding (its type has no
+/// `undefined`), so the store of it is no stored read; a function's own
+/// local, the same pattern, holds the read and the store is one.
+#[test]
+fn a_store_of_a_local_no_function_holds_is_no_stored_read() {
+    for source in [
+        "let G: number | undefined = 0;\nconst XS: number[] = [];\nconst [b] = XS;\nfunction f(): number { G = b; return G + 1; }",
+        "let G: number | undefined = 0;\nfunction f(xs: number[], { a = xs[5] }: { a?: number }): number { G = a; return G + 1; }",
+        "let G: number | undefined = 0;\nconst XS: number[] = [];\nconst O: { a?: number } = {};\nlet { a = XS[5] } = O;\nfunction f(): number { G = a; return G + 1; }",
+    ] {
+        accepted(source);
+    }
+    assert_eq!(
+        rejected(
+            "let G: number | undefined = 0;\nfunction f(xs: number[]): number { const [b] = xs; G = b; return G + 1; }"
+        ),
+        ["G"]
+    );
+}
+
+/// Patterns of error programs lower with the pin's errors alone: a nested
+/// pattern of a property the source has not (TS2339, no type to take
+/// apart), a shorthand member that names no binding (TS18004, no symbol)
+/// beside stores of the rule.
+#[test]
+fn patterns_of_error_programs_lower_with_the_pins_errors_alone() {
+    for (source, error) in [
+        (
+            "let G: number | undefined = 0;\nfunction f(o: { a: number[] }): number { ({ b: [G] } = o); return G + 1; }",
+            "Property 'b' does not exist",
+        ),
+        (
+            "let G: number | undefined = 0;\nfunction f(o: { zz?: number }, xs: number[]): number { let q: number | undefined = 0; ({ zz = xs[5], q } = o); G = q; return G ?? 1; }",
+            "No value exists in scope for the shorthand property 'zz'",
+        ),
+        (
+            "let G: number | undefined = 0;\nfunction f(o: { zz?: number; q?: number }, xs: number[]): number { let q: number | undefined = 0; ({ zz, q } = o); G = q; return G ?? xs[0]; }",
+            "No value exists in scope for the shorthand property 'zz'",
+        ),
+    ] {
+        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains(error)),
+            "{source}\n{diagnostics:#?}"
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| !diagnostic.message.contains("internal compiler failure")),
+            "{source}\n{diagnostics:#?}"
+        );
+    }
+}
+
+/// Only an `=`'s left operand is a destructuring pattern
+/// (`note_pattern`): an array literal under another operator (`[p] +
+/// ""`) stores nothing into its element, so a closure's read of the
+/// parameter is no stored read's; the same literal under `=` is a store.
+/// A shorthand member's default in a literal that is no pattern (the
+/// pin's TS1312) stores nothing either.
+#[test]
+fn only_a_destructuring_target_stores_into_its_elements() {
+    let function = |body: &str| {
+        format!(
+            "function f(xs: number[], p: number | undefined = 1): number {{ const g = () => p + 1; {body} p = 2; return g(); }}"
+        )
+    };
+    assert!(rejected(&function("const s = [p] + \"\"; s;")).is_empty());
+    assert_eq!(rejected(&function("[p] = xs;")), ["p"]);
+    for body in [
+        "const o = { p = xs[5] }; o;",
+        "// @ts-ignore\n  const o = { p = xs[5] }; o;",
+    ] {
+        let source = function(body);
+        assert!(rejected(&source).is_empty(), "{source}");
+    }
+}
+
+/// A cast decides a stored read by whether it widens (`is_widening_cast`):
+/// a cast that narrows is a use at the read's type (the rule's error,
+/// though a check follows it); a cast to a type with `undefined` carries
+/// the read to where its value goes (a narrowing cast after it, to a
+/// place of no `undefined`, keeps the store's check there: accepted, as
+/// D-803's climb past a proven cast); a cast to `unknown` is a check.
+#[test]
+fn each_cast_is_decided_by_whether_it_widens() {
+    let prefix = "let G: number | undefined = 0;\nfunction h(u: unknown): number { return typeof u === \"number\" ? u : 0; }\nfunction f(xs: number[]): number { G = xs[5]; ";
+    assert_eq!(
+        rejected(&format!("{prefix}return (G as 5) ?? 1; }}")),
+        ["G"]
+    );
+    accepted(&format!(
+        "{prefix}const n: number = (G as number | undefined) as number; return n; }}"
+    ));
+    accepted(&format!("{prefix}return h(G as unknown); }}"));
+    // (An angle-bracket cast widens as `as` does.)
+    accepted(&format!(
+        "{prefix}const r = (<number | string>G) ?? 1; return typeof r === \"number\" ? r : 0; }}"
+    ));
+    // (A const assertion of a read, which TypeScript reports and here is
+    // ignored, is no widening cast: the read at `T` is the rule's error,
+    // not carried to the check after it.)
+    for cast in ["(G as const)", "<const>G"] {
+        assert_eq!(
+            rejected(&format!("{prefix}// @ts-ignore\n  return {cast} ?? 1; }}")),
+            ["G"],
+            "{cast}"
+        );
+    }
+}
+
+/// A pattern's source of `any` or `unknown` (or of the error type) takes
+/// nothing apart (`note_pattern`'s filter): its elements are no reads
+/// that may find no value, so a local they write is no holding local and
+/// its store into a place is no stored read (the `any` is refused, the
+/// `unknown` an error the program ignores).
+#[test]
+fn a_pattern_of_an_open_source_notes_no_missing_element() {
+    let prefix = "let G: number | undefined = 0;\n";
+    for body in [
+        "function f(a: any): number { let v: number; [v] = a; G = v; return G + 1; }",
+        "function f(a: any): number { let v: number; ({ k: v } = a); G = v; return G + 1; }",
+        "function f(u: unknown): number { let v: number; // @ts-ignore\n  ({ k: v } = u); G = v; return G + 1; }",
+        "function f(u: unknown): number { let v: number; // @ts-ignore\n  [v] = u; G = v; return G + 1; }",
+    ] {
+        let source = format!("{prefix}{body}");
+        assert!(rejected(&source).is_empty(), "{source}");
+    }
+    assert_eq!(
+        rejected(&format!(
+            "{prefix}function f(xs: number[]): number {{ let v: number; [v] = xs; G = v; return G + 1; }}"
+        )),
+        ["G"]
+    );
+}
+
+/// A local whose values by its declaration hold no read that may find no
+/// value takes no walk (`walk_local`'s gate), as the post-pass holds no
+/// such read in it (an unannotated local's slot names no `undefined`: a
+/// later store of a missing read into it throws there, `can_hold`): its
+/// store into a place is no stored read; so too a binding element whose
+/// pattern's read is present. A local whose slot names `undefined` holds
+/// the store's read, and its walk finds the store.
+#[test]
+fn a_local_that_holds_no_missing_read_by_its_declaration_takes_no_walk() {
+    let prefix = "let G: number | undefined = 0;\nfunction f(xs: number[], p: number, t: [number], ys: number[]): number { ";
+    for body in [
+        "let a = p; a = xs[5]; G = a; return G + 1; }",
+        "let a = p; [a] = xs; G = a; return G + 1; }",
+        // (A binding element holding no such read by its pattern.)
+        "let [v] = t; v = xs[5]; G = v; return G + 1; }",
+        "let [v] = t; [v] = ys; G = v; return G + 1; }",
+    ] {
+        accepted(&format!("{prefix}{body}"));
+    }
+    assert_eq!(
+        rejected(&format!(
+            "{prefix}let a: number | undefined = p; a = xs[5]; G = a; return G + 1; }}"
+        )),
+        ["G"]
+    );
+}
+
+/// Pattern defaults that read each other (one declaration's, or two
+/// `var`s') end: the walk of a binding element's default into the other
+/// element's meets each node once (`value_sources`' `from`), and the
+/// program has the pin's errors and no internal failure.
+#[test]
+fn pattern_defaults_that_read_each_other_end_with_the_pins_errors() {
+    for source in [
+        "let G: number | undefined = 0;\nexport function f(o: { a?: number; b?: number }): number {\n  const { a = b, b = a } = o;\n  G = a;\n  return G + 1;\n}\n",
+        "let G: number | undefined = 0;\nexport function f(o: { a?: number }, o2: { b?: number }): number {\n  var { a = b }: { a?: number } = o;\n  var { b = a }: { b?: number } = o2;\n  G = a;\n  return G + 1;\n}\n",
+    ] {
+        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("in its own initializer")),
+            "{source}\n{diagnostics:#?}"
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| !diagnostic.message.contains("internal compiler failure")),
+            "{source}\n{diagnostics:#?}"
+        );
+    }
+}
+
+/// A local a closure reads holds no read that may find no value (its
+/// store throws, the post-pass's `can_hold`), so a store of it is no
+/// stored read: accepted, as the base accepted it; the same local with no
+/// closure is the rule's error.
+#[test]
+fn a_local_a_closure_reads_is_no_stored_read() {
+    let prefix = "let G: number | undefined = 0;\nfunction f(xs: number[]): number { ";
+    for declaration in ["let a = xs[5];", "const [a] = xs;"] {
+        accepted(&format!(
+            "{prefix}{declaration} const g = () => a; G = a; return G + 1 + g(); }}"
+        ));
+        assert_eq!(
+            rejected(&format!("{prefix}{declaration} G = a; return G + 1; }}")),
+            ["G"],
+            "{declaration}"
+        );
+    }
+}
+
+/// The local walks of a flow container share a step budget of their own
+/// (`MAX_FLOW_STEPS`): past it a local is decided by its values (D-806's
+/// fail-safe: the rule's error), no limit failure. Each local walk below
+/// crosses a loop of 5,000 statements: 600 locals stay within the budget
+/// (each overwritten before its store, accepted), 1,000 go past it.
+#[test]
+fn the_local_walks_past_their_budget_decide_by_the_values() {
+    let program = |locals: usize| {
+        let mut source = String::from(
+            "let G: number | undefined = 0;\nfunction f(xs: number[], c: boolean): number {\n  let s = 0;\n  let x = 0;\n",
+        );
+        for i in 0..locals {
+            writeln!(source, "  let a{i} = xs[{i}];\n  a{i} = 1;").unwrap();
+        }
+        source.push_str("  while (c) {\n");
+        for _ in 0..5000 {
+            source.push_str("    x = 1;\n");
+        }
+        source.push_str("  }\n  G = a0;\n  s += G + 1;\n");
+        for i in 1..locals {
+            writeln!(source, "  G = a{i};\n  s += G ?? 0;").unwrap();
+        }
+        source.push_str("  return s + x;\n}\n");
+        source
+    };
+    accepted(&program(600));
+    assert_eq!(rejected(&program(1000)), ["G"]);
+}
+
+/// A declarator's binding pattern takes apart a value of its written type
+/// where it has one: an element of `number[]` may find no value though
+/// the initializer is a tuple, an element of `[number]` cannot though the
+/// initializer is an array.
+#[test]
+fn a_typed_binding_patterns_written_type_decides_its_elements() {
+    let prefix = "let G: number | undefined = 0;\n";
+    assert_eq!(
+        rejected(&format!(
+            "{prefix}function f(t: [number]): number {{ const [a]: number[] = t; G = a; return G + 1; }}"
+        )),
+        ["G"]
+    );
+    accepted(&format!(
+        "{prefix}function f(t: number[]): number {{ const [a]: [number] = t as [number]; G = a; return G + 1; }}"
+    ));
+}
+
+/// Labeled jumps out of `finally` blocks nested deep (each a subset of the
+/// reduce labels around a node) are walked in time linear in the depth:
+/// past a few stacks at a node, the node is walked below none.
+#[test]
+fn labeled_jumps_out_of_nested_finally_blocks_are_walked_in_linear_time() {
+    let program = |depth: usize, functions: usize| {
+        let mut source =
+            String::from("let G: number | undefined = 0;\nconst XS: number[] = [1];\n");
+        for function in 0..functions {
+            let mut open = String::new();
+            let mut breaks = String::new();
+            for level in 1..=depth {
+                write!(
+                    open,
+                    "L{level}: for (;;) {{ try {{ XS.length; }} finally {{ "
+                )
+                .unwrap();
+                write!(breaks, "if (c) {{ break L{level}; }} ").unwrap();
+            }
+            writeln!(
+                source,
+                "function f{function}(c: boolean): number {{ G = XS[5]; {open}{breaks}{} return G ?? 1; }}",
+                "} } ".repeat(depth)
+            )
+            .unwrap();
+        }
+        source
+    };
+    // (Past the stacks a node keeps, the walk still reaches each path:
+    // the stored read's use at `T` after the loops is the rule's error.)
+    let unchecked = program(24, 1).replace("return G ?? 1;", "return G + 1;");
+    assert_eq!(rejected(&unchecked), ["G"]);
+    // (At the bound, a node's stacks each walked as their own: a store in
+    // the `try` before a `finally` of three labeled levels decides `G`
+    // present; past it, four, the node is walked below none and the store
+    // before the `try` reaches: the fail-safe error, I-719.)
+    let overwritten = |depth: usize| {
+        let mut open = String::new();
+        let mut breaks = String::new();
+        for level in 1..=depth {
+            write!(
+                open,
+                "M{level}: for (;;) {{ try {{ XS.length; }} finally {{ "
+            )
+            .unwrap();
+            write!(breaks, "if (c) {{ break M{level}; }} ").unwrap();
+        }
+        format!(
+            "let G: number | undefined = 0;\nconst XS: number[] = [1];\nfunction f(c: boolean): number {{ G = XS[5]; try {{ G = 1; }} finally {{ {open}{breaks}{} }} return G + 1; }}",
+            "} break; } ".repeat(depth)
+        )
+    };
+    accepted(&overwritten(3));
+    assert_eq!(rejected(&overwritten(4)), ["G"]);
+    // (A node's stacks counted without its copy below none: inside an
+    // outer labeled block that the innermost `finally` breaks out of, the
+    // three levels still keep each stack, and the store in the `try`
+    // decides `G` present at the block's end.)
+    accepted(
+        &overwritten(3)
+            .replace("G = XS[5]; try", "let r = 0; O: { G = XS[5]; try")
+            .replace(
+                "if (c) { break M1; }",
+                "if (c) { break O; } if (c) { break M1; }",
+            )
+            .replace(" return G + 1; }", " r = G + 1; } return r + (G ?? 0); }"),
+    );
+    let start = Instant::now();
+    accepted(&program(6, 4));
+    let small_time = start.elapsed();
+    let start = Instant::now();
+    accepted(&program(24, 16));
+    let large_time = start.elapsed();
+    assert!(
+        large_time < small_time * 64 + Duration::from_secs(2),
+        "{small_time:?} for 4 of depth 6, {large_time:?} for 16 of depth 24"
+    );
 }

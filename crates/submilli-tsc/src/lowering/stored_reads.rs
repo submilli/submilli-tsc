@@ -76,8 +76,8 @@ use submilli_front_end::{Diagnostic, Severity};
 use super::expressions::skip_parentheses;
 use super::script::Lowerer;
 use crate::prelude::{
-    FlowFlags, FlowNodeId, FlowState, Node, SymbolFlags, SymbolId, SyntaxKind, TypeFlags, TypeId,
-    TypePredicateKind, is_type_node_kind,
+    AccessFlags, FlowFlags, FlowNodeId, FlowState, Node, SymbolFlags, SymbolId, SyntaxKind,
+    TypeFlags, TypeId, TypePredicateKind, is_type_node_kind,
 };
 
 /// The most flow nodes the walks of the reads of one flow container
@@ -100,8 +100,6 @@ pub(super) struct StoredReads {
     /// of a function's local is the local's capture, which holds no read
     /// (`missing_reads`' `can_hold`).
     captured: FxHashSet<SymbolId>,
-    /// The names of `captured`'s variables.
-    captured_names: FxHashSet<String>,
     /// Whether each value, as it is written, is a store of the rule
     /// ([`Lowerer::is_storage_store`]).
     stores: FxHashMap<Node, bool>,
@@ -111,7 +109,65 @@ pub(super) struct StoredReads {
     /// The value of a store of a missing value into each parameter (its
     /// default, or an assignment), one of them.
     parameter_stores: FxHashMap<SymbolId, Node>,
+    /// The object and array literals that are an assignment's pattern
+    /// (`[G] = xs`, a pattern nested in one), each with TypeScript's type
+    /// of the value it takes apart where the rule knows it: the right
+    /// operand's, the element's read of it a nested pattern takes apart
+    /// (none past a default, or of a `for…of`'s head).
+    patterns: FxHashMap<Node, Option<TypeId>>,
+    /// The elements of those patterns (no rest, no default) whose read may
+    /// find no value: no value of the type the pattern takes apart has
+    /// the property they read (an array's element, a tuple's past its
+    /// fixed elements, a key read through an index signature).
+    missing_elements: FxHashSet<Node>,
+    /// Whether each such element is a store of the rule
+    /// ([`Lowerer::is_pattern_store`]).
+    pattern_stores: FxHashMap<Node, bool>,
+    /// The reads of each function's own local no closure reads, by the
+    /// local and their flow container ([`Lowerer::note_local_reads`]), and
+    /// the group of each read.
+    local_groups: Vec<LocalGroup>,
+    local_group_of: FxHashMap<Node, usize>,
+    /// Of each read of a walked group, whether a value that may hold a
+    /// read that may find no value, stored into its local, reaches it with
+    /// no check of it on the way ([`Lowerer::local_read_reached`]).
+    local_reads: FxHashMap<Node, bool>,
+    /// The flow nodes the local walks of each flow container visited, of
+    /// their own [`MAX_FLOW_STEPS`].
+    local_steps: FxHashMap<Node, usize>,
+    /// The local walks running inside one another.
+    local_depth: usize,
 }
+
+/// The reads of one function's own local in one flow container.
+struct LocalGroup {
+    symbol: SymbolId,
+    container: Node,
+    reads: Vec<Node>,
+    /// Whether its walk was taken (or is running).
+    walked: bool,
+}
+
+/// The local walks that may run inside one another
+/// ([`Lowerer::local_read_reached`]): each store's value asks of the
+/// locals it reads, as deep as the source chains them.
+const MAX_LOCAL_WALK_DEPTH: usize = 8;
+
+/// What a walk of [`Lowerer::reached_reads`] takes as a store
+/// ([`Lowerer::assignment_stores`]): of a place of the rule, or of a
+/// function's own local.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Walked {
+    Place,
+    Local,
+}
+
+/// The stacks of `finally` blocks' reduce labels a walk takes one flow node
+/// below, at most: past them it walks the node below none, whose
+/// antecedents are all its own (a superset of each stack's, fail-safe).
+/// Labeled jumps out of nested `finally` blocks would otherwise enter a
+/// node below each subset of the reduce labels around it.
+const MAX_STACKS_PER_FLOW_NODE: usize = 4;
 
 /// A read the rule decides: of a place a store of a missing value may
 /// reach, narrowed by TypeScript to a type with no `undefined` (`never`
@@ -131,6 +187,58 @@ struct WalkNode {
     /// The value of the store of a missing value the node is, if it is.
     store: Option<Node>,
     successors: Vec<usize>,
+}
+
+/// The stacks of `finally` blocks' reduce labels a flow walk is below, as
+/// the checker's `FlowState::reduce_labels` (`getTypeAtFlowReduceLabel`
+/// replaces its target's antecedents while it walks the reduce label's
+/// antecedent): each stack by its index, 0 for none, as its innermost
+/// reduce label and the index of the stack around it (`class_rules`'
+/// `reduce_stacks`, the same walk).
+struct ReduceStacks {
+    stacks: Vec<(FlowNodeId, usize)>,
+}
+
+impl Default for ReduceStacks {
+    fn default() -> Self {
+        Self {
+            stacks: vec![(FlowNodeId::NIL, 0)],
+        }
+    }
+}
+
+impl ReduceStacks {
+    /// The stack of `reduce` on the stack `below`, a new one: the walk
+    /// pushes at a reduce label's node below a stack, each such node of
+    /// its graph once (`reached_reads` queues a node when first met), so
+    /// no stack is pushed twice.
+    fn push(&mut self, below: usize, reduce: FlowNodeId) -> usize {
+        let index = self.stacks.len();
+        self.stacks.push((reduce, below));
+        index
+    }
+
+    /// Where the label `label` is the target of the innermost reduce label
+    /// of the stack `below`, the antecedents it takes and the stack the walk
+    /// is below past it. (An outer reduce label's target met below an inner
+    /// one takes its own antecedents: a superset, as `class_rules` does.)
+    fn replaced<'f>(
+        &self,
+        ast: &'f crate::ast::Ast,
+        below: usize,
+        label: FlowNodeId,
+    ) -> Option<(&'f [FlowNodeId], usize)> {
+        if below == 0 {
+            return None;
+        }
+        let &(reduce, around) = self.stacks.get(below)?;
+        reduce
+            .get_flow(ast)
+            .antecedents
+            .split_first()
+            .filter(|(target, _)| **target == label)
+            .map(|(_, replaced)| (replaced, around))
+    }
 }
 
 impl<'a> Lowerer<'_, 'a> {
@@ -163,6 +271,9 @@ impl<'a> Lowerer<'_, 'a> {
             if is_type_node_kind(kind) && kind != SyntaxKind::ExpressionWithTypeArguments {
                 continue;
             }
+            // (A node's parent is popped before it: a pattern is known
+            // before its elements.)
+            self.note_pattern(node);
             let inner = if is_local_container(ast, node) {
                 node
             } else {
@@ -178,6 +289,7 @@ impl<'a> Lowerer<'_, 'a> {
         for node in &nodes {
             self.note_capture(*node, &containers);
         }
+        self.note_local_reads(&nodes);
         let mut stored_roots: FxHashSet<String> = FxHashSet::default();
         for node in &nodes {
             if let Some((target, value)) = self.store_target(*node)
@@ -230,7 +342,7 @@ impl<'a> Lowerer<'_, 'a> {
             let candidates = by_key.entry((container, key, root)).or_default();
             let mut placed = None;
             for group in candidates.iter().copied() {
-                self.charge_step(container, *node)?;
+                self.charge_step(container, *node, Walked::Place)?;
                 if let Some((rep, _, _)) = groups.get(group)
                     && self.checker.is_matching_reference(*rep, *node)
                 {
@@ -253,7 +365,7 @@ impl<'a> Lowerer<'_, 'a> {
                 .iter()
                 .map(|member| member.read.flow_node(ast))
                 .collect();
-            let reached = self.reached_reads(rep, container, declared, &starts)?;
+            let reached = self.reached_reads(rep, container, declared, &starts, Walked::Place)?;
             for (member, reached) in members.iter().zip(reached) {
                 let Some(store) = reached else {
                     continue;
@@ -274,7 +386,7 @@ impl<'a> Lowerer<'_, 'a> {
                     // TypeScript takes the value as `T | undefined` there
                     // (row `missing-read-storage`'s type of the place), a
                     // use the post-pass does not retype yet: a planned
-                    // refusal (INT-144, I-693, I-704).
+                    // refusal (INT-145, I-693, I-704; D-801).
                     let shown = self.shown_type(member);
                     let construct = format!(
                         "{}, which may hold the missing value of a read stored into it, where it is taken as `{} | undefined`",
@@ -297,6 +409,280 @@ impl<'a> Lowerer<'_, 'a> {
         // declared the locals whose values it follows.)
         self.missing_facts.forget_values();
         Ok(diagnostics)
+    }
+
+    /// Notes the assignment patterns `node` makes known (the rule's walk
+    /// pops a node before its children): an `=`'s left operand that is an
+    /// object or an array literal, of TypeScript's type of the right
+    /// operand, or a `for…of` head, of its iterated type; and, of a
+    /// pattern, the patterns its elements nest (of their read's type, with
+    /// a default's), and the elements whose read may find no value
+    /// ([`Self::element_may_miss`]).
+    fn note_pattern(&mut self, node: Node) {
+        let ast = self.ast;
+        // A declarator's binding pattern (`const [a] = xs`), of its written
+        // type or its initializer's: a function's own local it binds may
+        // hold its element's read (I-694, `may_hold_missing_read`).
+        if node.kind(ast) == SyntaxKind::VariableDeclaration
+            && super::patterns::is_pattern(ast, node.name(ast))
+        {
+            let source = if node.type_(ast).is_some() {
+                self.checker.begin_query();
+                Some(self.checker.get_type_from_type_node(node.type_(ast)))
+            } else if node.initializer(ast).is_some() {
+                self.recorded_checker_type(skip_parentheses(ast, node.initializer(ast)))
+            } else {
+                None
+            };
+            self.stored_reads.patterns.insert(node.name(ast), source);
+            return;
+        }
+        if node.kind(ast) == SyntaxKind::BinaryExpression
+            && node.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+            && super::patterns::is_assignment_pattern(ast, node.left(ast))
+        {
+            // (A pattern nested with a default, `[[G] = d] = xs`, is noted
+            // by the pattern around it, first.)
+            let source = self.recorded_checker_type(skip_parentheses(ast, node.right(ast)));
+            self.stored_reads
+                .patterns
+                .entry(node.left(ast))
+                .or_insert(source);
+            return;
+        }
+        // A `for…of` head's assignment pattern (`for ([G] of xss)`), of
+        // TypeScript's iterated type.
+        if node.kind(ast) == SyntaxKind::ForOfStatement
+            && super::patterns::is_assignment_pattern(ast, node.initializer(ast))
+        {
+            let source = self.iterated_checked(node);
+            self.stored_reads
+                .patterns
+                .insert(node.initializer(ast), source);
+            return;
+        }
+        let Some(source) = self.stored_reads.patterns.get(&node).copied() else {
+            return;
+        };
+        // (The error type is an `any`, filtered with it.)
+        let source = source.filter(|source| {
+            !self
+                .checker
+                .ty(*source)
+                .flags
+                .intersects(TypeFlags::ANY | TypeFlags::UNKNOWN)
+        });
+        for (index, element) in super::patterns::pattern_elements(ast, node)
+            .into_iter()
+            .enumerate()
+        {
+            let Some(element) = element.filter(|element| !element.rest) else {
+                continue;
+            };
+            if super::patterns::is_assignment_pattern(ast, element.target)
+                || super::patterns::is_pattern(ast, element.target)
+            {
+                let nested = source
+                    .and_then(|source| self.element_read_type(source, &element, index))
+                    .and_then(|read| match element.default {
+                        None => Some(read),
+                        Some(default) => self.with_default(read, default),
+                    });
+                self.stored_reads
+                    .patterns
+                    .entry(element.target)
+                    .or_insert(nested);
+            } else if element.default.is_none()
+                && source.is_some_and(|source| self.element_may_miss(source, &element, index))
+            {
+                self.stored_reads.missing_elements.insert(element.node);
+            }
+        }
+    }
+
+    /// Whether the element `element` of a pattern (an assignment's, a
+    /// declarator's), with no default and no rest, reads what may find no
+    /// value ([`Self::element_may_miss`]): known for each pattern the
+    /// rule's walk met.
+    pub(super) fn is_missing_element(&self, element: Node) -> bool {
+        self.stored_reads.missing_elements.contains(&element)
+    }
+
+    /// TypeScript's type of the read of the pattern element `element`, at
+    /// `index` of its pattern, of a value of the type `source`
+    /// (`getIndexedAccessType` of its index or its key's literal type, a
+    /// computed key's own type); none where the source has no such
+    /// property.
+    fn element_read_type(
+        &mut self,
+        source: TypeId,
+        element: &super::patterns::PatternElement,
+        index: usize,
+    ) -> Option<TypeId> {
+        self.checker.begin_query();
+        let key = match element.key {
+            None => {
+                let position = u32::try_from(index).ok()?;
+                self.checker
+                    .get_number_literal_type(crate::jsnum::Number(f64::from(position)))
+            }
+            // (A computed key of no literal type, `[k]` of a `string`,
+            // reads by its type, as `checkObjectLiteralDestructuringPropertyAssignment`
+            // types the nested pattern's value.)
+            Some(key) => self.checker.get_literal_type_from_property_name(key),
+        };
+        let read = self.checker.get_indexed_access_type_or_undefined(
+            source,
+            key,
+            AccessFlags::EXPRESSION_POSITION,
+            Node::NIL,
+            None,
+        );
+        (!read.is_nil()).then_some(read)
+    }
+
+    /// TypeScript's type of the value a nested pattern with the default
+    /// `default` takes apart, whose element reads a value of the type
+    /// `read`: the read less `undefined`, or the default (as the lowering
+    /// holds it, `write_nested`); none where the default has no recorded
+    /// type.
+    fn with_default(&mut self, read: TypeId, default: Node) -> Option<TypeId> {
+        let default = self.recorded_checker_type(skip_parentheses(self.ast, default))?;
+        self.checker.begin_query();
+        let present = self.checker.get_non_undefined_type(read);
+        Some(self.checker.get_union_type(&[present, default]))
+    }
+
+    /// Whether the read of the pattern element `element`, at `index` of its
+    /// pattern, of a value of the type `source` may find no value, as row
+    /// `missing-value` reads it: a value of a member of `source` has no
+    /// property it reads (an array's element, a string's, a tuple's past
+    /// its fixed elements, a key an index signature reads), or its key has
+    /// no name.
+    fn element_may_miss(
+        &mut self,
+        source: TypeId,
+        element: &super::patterns::PatternElement,
+        index: usize,
+    ) -> bool {
+        let name = match element.key {
+            None => index.to_string(),
+            Some(_) => match self.key_text(element) {
+                Some(name) => name,
+                None => return true,
+            },
+        };
+        let name = crate::sources::port_text(&name);
+        self.union_members(source).into_iter().any(|member| {
+            let apparent = self.checker.get_apparent_type_exported(member);
+            self.checker
+                .get_type_of_property_of_type_exported(apparent, &name)
+                .is_nil()
+        })
+    }
+
+    /// Whether the assignment pattern's element `element` (no rest, no
+    /// default) is a store of the rule: its read may find no value
+    /// ([`Self::element_may_miss`]), and its target is a place of the rule
+    /// whose declared type names `undefined`. Decided once per element.
+    pub(super) fn is_pattern_store(&mut self, element: Node) -> bool {
+        // (Asked of every node, `store_target`: no entry kept for a node
+        // that is no missing element.)
+        if !self.stored_reads.missing_elements.contains(&element) {
+            return false;
+        }
+        if let Some(stores) = self.stored_reads.pattern_stores.get(&element) {
+            return *stores;
+        }
+        let stores = self.decide_pattern_store(element);
+        self.stored_reads.pattern_stores.insert(element, stores);
+        stores
+    }
+
+    fn decide_pattern_store(&mut self, element: Node) -> bool {
+        let target = self.pattern_target(element);
+        self.is_storage_place(target) && self.target_names_undefined(target)
+    }
+
+    /// Whether the assignment pattern's element `element` (no rest, no
+    /// default) whose read may find no value writes a property or an
+    /// element TypeScript narrows nothing of (`a[i]` of a key that is no
+    /// constant, `get().v`), whose type names `undefined`: the write takes
+    /// the missing value as `undefined`, as `a[i] = xs[5]` does (row
+    /// `missing-value`), and no read of the rule follows it. (Its one
+    /// caller takes it beside [`Self::is_pattern_store`], a storage
+    /// place's; the place test keeps the two apart by name only.)
+    pub(super) fn is_unnarrowed_pattern_store(&mut self, element: Node) -> bool {
+        if !self.stored_reads.missing_elements.contains(&element) {
+            return false;
+        }
+        let target = self.pattern_target(element);
+        matches!(
+            skip_outer(self.ast, target).kind(self.ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) && !self.is_storage_place(target)
+            && self.target_names_undefined(target)
+    }
+
+    /// The target the pattern's element `element` writes (as written): a
+    /// property's value, a shorthand member's name, a binding element's
+    /// name, or the element itself.
+    fn pattern_target(&self, element: Node) -> Node {
+        let ast = self.ast;
+        match element.kind(ast) {
+            SyntaxKind::PropertyAssignment => element.initializer(ast),
+            SyntaxKind::ShorthandPropertyAssignment | SyntaxKind::BindingElement => {
+                element.name(ast)
+            }
+            _ => element,
+        }
+    }
+
+    /// Whether the declared type of the target `target` (as written) names
+    /// `undefined`.
+    fn target_names_undefined(&mut self, target: Node) -> bool {
+        let ast = self.ast;
+        let reference = skip_outer(ast, target);
+        let declared = if reference.kind(ast) == SyntaxKind::Identifier {
+            let symbol = self.variable_of(reference);
+            self.checker.get_type_of_symbol(symbol)
+        } else {
+            match self.recorded_checker_type(reference) {
+                Some(declared) => declared,
+                None => return false,
+            }
+        };
+        self.checker_names_undefined(declared)
+    }
+
+    /// The pattern element whose target the assignment's flow node names
+    /// (`target`, in parentheses or under `!`, as written), where it is an
+    /// element of an assignment pattern the rule noted: an array's element,
+    /// a property's value, a shorthand member's name; and a shorthand
+    /// member of a default in any pattern.
+    fn pattern_element_of(&self, target: Node) -> Option<Node> {
+        let ast = self.ast;
+        let (child, parent) = outside_wrappers(ast, target);
+        let (element, pattern) = match parent.kind(ast) {
+            SyntaxKind::ArrayLiteralExpression => (child, parent),
+            SyntaxKind::PropertyAssignment if parent.initializer(ast) == child => {
+                (parent, parent.parent(ast))
+            }
+            // (A shorthand member's default is a store by its value, in
+            // whatever pattern holds it, as `store_target` takes it: under a
+            // rest too, `[...[{ G = xs[5] }]] = os`, I-718.)
+            SyntaxKind::ShorthandPropertyAssignment
+                if parent.object_assignment_initializer(ast).is_some() =>
+            {
+                return Some(parent);
+            }
+            SyntaxKind::ShorthandPropertyAssignment => (parent, parent.parent(ast)),
+            _ => return None,
+        };
+        self.stored_reads
+            .patterns
+            .contains_key(&pattern)
+            .then_some(element)
     }
 
     /// Notes the variable `node` reads, where it is a name read in another
@@ -327,9 +713,19 @@ impl<'a> Lowerer<'_, 'a> {
         // another container than any read of the program.)
         if containers.get(&node) != containers.get(&declaration) {
             self.stored_reads.captured.insert(symbol);
-            self.stored_reads
-                .captured_names
-                .insert(node.text(ast).to_string());
+            // The post-pass knows a local (a `let` or `const` statement's,
+            // a pattern's element of one) by its name's span (I-699). (A
+            // library's declaration, whose span is in no file of the
+            // lowering, declares no local.)
+            if matches!(
+                declaration.kind(ast),
+                SyntaxKind::VariableDeclaration | SyntaxKind::BindingElement
+            ) && let name = declaration.name(ast)
+                && name.kind(ast) == SyntaxKind::Identifier
+                && let Ok(span) = self.node_span(name)
+            {
+                self.missing_facts.captured.insert(span);
+            }
         }
     }
 
@@ -401,6 +797,30 @@ impl<'a> Lowerer<'_, 'a> {
                     && !self.checker.is_symbol_assigned(symbol)))
     }
 
+    /// Whether a closure reads the local `symbol` (which then holds no
+    /// read that may find no value: its store throws, `missing_reads`'
+    /// `can_hold`).
+    pub(super) fn is_captured(&self, symbol: SymbolId) -> bool {
+        self.stored_reads.captured.contains(&symbol)
+    }
+
+    /// Whether the target `target` (in parentheses or under `!`, as
+    /// written) is a function's own local no closure reads, which holds a
+    /// read stored into it itself (`missing_reads`' `can_hold`) rather
+    /// than being a place of the rule.
+    pub(super) fn is_holding_local_target(&mut self, target: Node) -> bool {
+        let ast = self.ast;
+        let reference = skip_outer(ast, target);
+        if reference.kind(ast) != SyntaxKind::Identifier {
+            return false;
+        }
+        let symbol = self.variable_of(reference);
+        !self.stored_reads.captured.contains(&symbol)
+            && self
+                .variable_declaration(symbol)
+                .is_some_and(|declaration| is_function_local(ast, declaration))
+    }
+
     /// The variable the name `name` reads or writes: the checker's recorded
     /// symbol of the read (a shorthand member's name reads the variable, not
     /// the member), else the symbol at the name.
@@ -470,19 +890,25 @@ impl<'a> Lowerer<'_, 'a> {
         let Some(declaration) = self.variable_declaration(symbol) else {
             return false;
         };
-        match declaration.kind(self.ast) {
+        // (A binding element is its declarator's or its parameter's kind of
+        // place, I-698: `function f({ a }: { a?: number })`'s `a` is a
+        // parameter.)
+        let root = binding_root(self.ast, declaration);
+        match root.kind(self.ast) {
             SyntaxKind::Parameter => true,
             SyntaxKind::VariableDeclaration => {
-                is_module_level(self.ast, declaration)
-                    || self.stored_reads.captured.contains(&symbol)
+                is_module_level(self.ast, root) || self.stored_reads.captured.contains(&symbol)
             }
             _ => false,
         }
     }
 
-    /// The target of the store `node` is, where it stores a value of the
-    /// rule ([`Self::is_storage_store`]): an assignment's (`=`, `??=`,
-    /// `||=`, `&&=`) target, a variable's name, a parameter's name.
+    /// The target of the store `node` is, and the value (or the pattern
+    /// element) it stores, where it stores a value of the rule
+    /// ([`Self::is_storage_store`], [`Self::is_pattern_store`]): an
+    /// assignment's (`=`, `??=`, `||=`, `&&=`) target, a variable's name, a
+    /// parameter's name, a shorthand member's name in a pattern by its
+    /// default, a pattern element's target by its read.
     fn store_target(&mut self, node: Node) -> Option<(Node, Node)> {
         let ast = self.ast;
         let (target, value) = match node.kind(ast) {
@@ -492,7 +918,16 @@ impl<'a> Lowerer<'_, 'a> {
             SyntaxKind::VariableDeclaration | SyntaxKind::Parameter => {
                 (node.name(ast), node.initializer(ast))
             }
-            _ => return None,
+            SyntaxKind::ShorthandPropertyAssignment
+                if node.object_assignment_initializer(ast).is_some() =>
+            {
+                (node.name(ast), node.object_assignment_initializer(ast))
+            }
+            _ => {
+                return self
+                    .is_pattern_store(node)
+                    .then(|| (self.pattern_target(node), node));
+            }
         };
         (value.is_some() && self.is_storage_store(value)).then_some((target, value))
     }
@@ -503,8 +938,10 @@ impl<'a> Lowerer<'_, 'a> {
     /// (`may_hold_missing_read`): the store takes it as `undefined`
     /// (`missing_reads`), and the rule decides the reads it reaches. Of an
     /// assignment's value (`=`, `??=`, `||=`, `&&=`; the right operand of a
-    /// logical one), a module-level or captured variable's initializer, a
-    /// parameter's written default. Decided once per value.
+    /// logical one), a module-level or captured variable's initializer
+    /// (written with a type), a parameter's default (its type written or
+    /// contextual), a shorthand member's default in a pattern. Decided once
+    /// per value.
     pub(super) fn is_storage_store(&mut self, value: Node) -> bool {
         if let Some(stores) = self.stored_reads.stores.get(&value) {
             return *stores;
@@ -536,14 +973,31 @@ impl<'a> Lowerer<'_, 'a> {
                     Some(self.checker.get_type_of_expression(reference))
                 }
             }
+            // A shorthand member's default in an assignment pattern (`({ G
+            // = xs[5] } = o)`), stored into the name where the read is
+            // `undefined`. (In a literal that is no pattern, `{ p = xs[5]
+            // }`, the pin's TS1312, it stores nothing.)
+            SyntaxKind::ShorthandPropertyAssignment
+                if parent.object_assignment_initializer(ast) == value =>
+            {
+                let name = parent.name(ast);
+                if !crate::ast::is_assignment_target(ast, name) || !self.is_storage_place(name) {
+                    return false;
+                }
+                let symbol = self.variable_of(name);
+                Some(self.checker.get_type_of_symbol(symbol))
+            }
             SyntaxKind::VariableDeclaration | SyntaxKind::Parameter
                 if parent.initializer(ast) == value =>
             {
                 let name = parent.name(ast);
+                // (A local's declared type is its initializer's but where it
+                // is written; a parameter's is its symbol's, written or
+                // contextual, I-707: `(p = arr[5]) => …` at `(p?: number)
+                // => number`.)
                 if name.kind(ast) != SyntaxKind::Identifier
                     || (parent.kind(ast) == SyntaxKind::VariableDeclaration
-                        && !self.is_storage_place(name))
-                    || !parent.type_(ast).is_some()
+                        && (!self.is_storage_place(name) || !parent.type_(ast).is_some()))
                 {
                     return false;
                 }
@@ -680,6 +1134,7 @@ impl<'a> Lowerer<'_, 'a> {
         container: Node,
         declared: TypeId,
         starts: &[FlowNodeId],
+        walked: Walked,
     ) -> Result<Vec<Option<Node>>, CompilerFailure> {
         let ast = self.ast;
         let member = matches!(
@@ -694,11 +1149,31 @@ impl<'a> Lowerer<'_, 'a> {
             flow_container: container,
             ..FlowState::default()
         };
-        let mut index: FxHashMap<FlowNodeId, usize> = FxHashMap::default();
+        // Each graph node is a flow node with the stack of `finally`
+        // blocks' reduce labels it is walked below ([`ReduceStacks`]).
+        let mut index: FxHashMap<(FlowNodeId, usize), usize> = FxHashMap::default();
+        let mut stacks_at: FxHashMap<FlowNodeId, usize> = FxHashMap::default();
         let mut nodes: Vec<WalkNode> = Vec::new();
-        let mut pending: Vec<FlowNodeId> = Vec::new();
-        let mut of = |at: FlowNodeId, nodes: &mut Vec<WalkNode>, pending: &mut Vec<FlowNodeId>| {
+        let mut pending: Vec<(FlowNodeId, usize)> = Vec::new();
+        let mut of = |at: (FlowNodeId, usize),
+                      nodes: &mut Vec<WalkNode>,
+                      pending: &mut Vec<(FlowNodeId, usize)>| {
+            // (Past [`MAX_STACKS_PER_FLOW_NODE`] stacks at a flow node, the
+            // node below none.)
+            let (flow, below) = at;
+            let at = if below != 0
+                && !index.contains_key(&at)
+                && stacks_at.get(&flow).copied().unwrap_or(0) >= MAX_STACKS_PER_FLOW_NODE
+            {
+                (flow, 0)
+            } else {
+                at
+            };
             *index.entry(at).or_insert_with(|| {
+                if at.1 != 0 {
+                    let count = stacks_at.entry(flow).or_insert(0);
+                    *count = count.saturating_add(1);
+                }
                 nodes.push(WalkNode {
                     store: None,
                     successors: Vec::new(),
@@ -709,22 +1184,24 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let reads: Vec<Option<usize>> = starts
             .iter()
-            .map(|start| (!start.is_nil()).then(|| of(*start, &mut nodes, &mut pending)))
+            .map(|start| (!start.is_nil()).then(|| of((*start, 0), &mut nodes, &mut pending)))
             .collect();
+        let mut stacks = ReduceStacks::default();
         let mut next: Vec<FlowNodeId> = Vec::new();
-        while let Some(at_flow) = pending.pop() {
-            self.charge_step(container, rep)?;
-            let at = of(at_flow, &mut nodes, &mut pending);
+        while let Some((at_flow, below)) = pending.pop() {
+            self.charge_step(container, rep, walked)?;
+            let at = of((at_flow, below), &mut nodes, &mut pending);
             let data = at_flow.get_flow(ast);
             let flags = data.flags;
             let mut store = None;
+            let mut next_below = below;
             next.clear();
             if flags.intersects(FlowFlags::ASSIGNMENT) {
                 let target = data.node;
                 if target.is_nil() {
                     next.push(data.antecedent);
                 } else if self.checker.is_matching_reference(rep, target) {
-                    let (stores, keeps_old) = self.assignment_stores(target);
+                    let (stores, keeps_old) = self.assignment_stores(target, walked);
                     store = stores;
                     if keeps_old {
                         next.push(data.antecedent);
@@ -749,9 +1226,21 @@ impl<'a> Lowerer<'_, 'a> {
                 if self.call_keeps_undefined(&mut flow, data.node) {
                     next.push(data.antecedent);
                 }
+            } else if flags.intersects(FlowFlags::REDUCE_LABEL) {
+                // A `finally` block's normal completion: its start label
+                // takes the antecedents of the `try`'s normal completion
+                // only, as `getTypeAtFlowReduceLabel` walks it (I-700).
+                next_below = stacks.push(below, at_flow);
+                next.push(data.antecedent);
             } else if flags.intersects(FlowFlags::LABEL) {
-                next.extend(data.antecedents.iter().copied());
-            } else if flags.intersects(FlowFlags::ARRAY_MUTATION | FlowFlags::REDUCE_LABEL) {
+                match stacks.replaced(ast, below, at_flow) {
+                    Some((replaced, around)) => {
+                        next_below = around;
+                        next.extend(replaced.iter().copied());
+                    }
+                    None => next.extend(data.antecedents.iter().copied()),
+                }
+            } else if flags.intersects(FlowFlags::ARRAY_MUTATION) {
                 next.push(data.antecedent);
             } else if flags.intersects(FlowFlags::START) {
                 let start = data.node;
@@ -767,7 +1256,7 @@ impl<'a> Lowerer<'_, 'a> {
                 if antecedent.is_nil() {
                     continue;
                 }
-                let before = of(antecedent, &mut nodes, &mut pending);
+                let before = of((antecedent, next_below), &mut nodes, &mut pending);
                 if let Some(node) = nodes.get_mut(before) {
                     node.successors.push(at);
                 }
@@ -809,38 +1298,204 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Whether the assignment of a matching reference whose flow node names
     /// `target` (its target, or a variable's declaration) stores a missing
-    /// value ([`Self::is_storage_store`]), and whether the value before it
-    /// may stay (a `&&=`, which keeps a falsy one).
-    fn assignment_stores(&mut self, target: Node) -> (Option<Node>, bool) {
+    /// value, and whether the value before it may stay (a `&&=`, which
+    /// keeps a falsy one). Of a place of the rule ([`Walked::Place`]): a
+    /// store of the rule ([`Self::is_storage_store`],
+    /// [`Self::is_pattern_store`]). Of a function's own local
+    /// ([`Walked::Local`]): a value that may hold a read that may find no
+    /// value (`missing_reads`' `value_holds`), an element of a pattern
+    /// whose read may, a binding element's (with its default) too.
+    fn assignment_stores(&mut self, target: Node, walked: Walked) -> (Option<Node>, bool) {
         let ast = self.ast;
-        if target.kind(ast) == SyntaxKind::VariableDeclaration {
-            let value = target.initializer(ast);
-            return (
-                (value.is_some() && self.is_storage_store(value)).then_some(value),
-                false,
-            );
+        match target.kind(ast) {
+            SyntaxKind::VariableDeclaration => {
+                let value = target.initializer(ast);
+                return (
+                    (value.is_some() && self.stores_value(value, walked)).then_some(value),
+                    false,
+                );
+            }
+            // A binding element's read or default, of a place (a module-level
+            // or captured local's, a parameter's: I-698) or of a function's
+            // own local. (A place's default is no store of the rule: the
+            // element's declared type drops `undefined` by it, so its
+            // missing value throws at the store, row `missing-value`.)
+            SyntaxKind::BindingElement => {
+                let default = target.initializer(ast);
+                let stores = if default.is_some() {
+                    self.stores_value(default, walked).then_some(default)
+                } else {
+                    match walked {
+                        Walked::Place => self.is_pattern_store(target),
+                        Walked::Local => self.stored_reads.missing_elements.contains(&target),
+                    }
+                    .then_some(target)
+                };
+                return (stores, false);
+            }
+            _ => {}
         }
-        let mut child = target;
-        let mut parent = target.parent(ast);
-        while matches!(
-            parent.kind(ast),
-            SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
-        ) {
-            child = parent;
-            parent = parent.parent(ast);
+        // A pattern element's read (`[G] = xs`) or a shorthand member's
+        // default (`({ G = xs[5] } = o)`).
+        if let Some(element) = self.pattern_element_of(target) {
+            let default = (element.kind(ast) == SyntaxKind::ShorthandPropertyAssignment)
+                .then(|| element.object_assignment_initializer(ast))
+                .filter(|default| default.is_some());
+            let stores = match default {
+                Some(default) => self.stores_value(default, walked).then_some(default),
+                None => match walked {
+                    Walked::Place => self.is_pattern_store(element),
+                    Walked::Local => self.stored_reads.missing_elements.contains(&element),
+                }
+                .then_some(element),
+            };
+            return (stores, false);
         }
+        let (child, parent) = outside_wrappers(ast, target);
         if parent.kind(ast) != SyntaxKind::BinaryExpression
             || parent.left(ast) != child
             || !is_storing_operator(ast, parent)
         {
-            // (A pattern's element, a `for…of` or `for…in` variable, an
-            // update or a compound assignment: no value of the rule.)
+            // (A binding pattern's element of a place, a `for…of` or
+            // `for…in` variable, an update or a compound assignment: no
+            // value of the rule.)
             return (None, false);
         }
         let keeps_old =
             parent.operator_token(ast).kind(ast) == SyntaxKind::AmpersandAmpersandEqualsToken;
         let value = parent.right(ast);
-        (self.is_storage_store(value).then_some(value), keeps_old)
+        (self.stores_value(value, walked).then_some(value), keeps_old)
+    }
+
+    /// Whether the value `value` an assignment writes stores a missing
+    /// value, of the walk's kind ([`Self::assignment_stores`]).
+    fn stores_value(&mut self, value: Node, walked: Walked) -> bool {
+        match walked {
+            Walked::Place => self.is_storage_store(value),
+            Walked::Local => self.value_holds(value),
+        }
+    }
+
+    /// Notes the reads of each function's own local no closure reads, by
+    /// the local and their flow container, in source order, for
+    /// [`Self::local_read_reached`] (I-694): each group is walked when
+    /// the rule first asks of one of its reads. A read inside the local's
+    /// own declaration (a sibling element's default, `{ a = xs[5], b = a
+    /// }`) is no group's: the binder assigns a pattern's elements after
+    /// all its defaults (`bindInitializedVariableFlow`), so no store would
+    /// reach it, and it is decided by the local's values.
+    fn note_local_reads(&mut self, nodes: &[Node]) {
+        let ast = self.ast;
+        let mut by_key: FxHashMap<(SymbolId, Node), usize> = FxHashMap::default();
+        // (Each declaration's root once: a pattern nests as deep as the
+        // source, and each read would climb it.)
+        let mut roots: FxHashMap<Node, Node> = FxHashMap::default();
+        for node in nodes.iter().rev() {
+            if node.kind(ast) != SyntaxKind::Identifier || node.flow_node(ast).is_nil() {
+                continue;
+            }
+            let Some(symbol) = self
+                .checker
+                .typed_facts()
+                .expression(*node)
+                .and_then(|facts| facts.symbol)
+            else {
+                continue;
+            };
+            // (A local a closure reads takes no walk: `value_sources` asks
+            // `is_captured` first; skipped here only to keep no group.)
+            if self.stored_reads.captured.contains(&symbol)
+                || !self
+                    .variable_declaration(symbol)
+                    .is_some_and(|declaration| {
+                        let root = *roots
+                            .entry(declaration)
+                            .or_insert_with(|| binding_root(ast, declaration));
+                        is_function_local_root(ast, root) && !is_inside(ast, *node, root)
+                    })
+            {
+                continue;
+            }
+            let container = self.flow_container_of(*node);
+            let groups = &mut self.stored_reads.local_groups;
+            let group = *by_key.entry((symbol, container)).or_insert_with(|| {
+                groups.push(LocalGroup {
+                    symbol,
+                    container,
+                    reads: Vec::new(),
+                    walked: false,
+                });
+                groups.len().saturating_sub(1)
+            });
+            if let Some(LocalGroup { reads, .. }) = groups.get_mut(group) {
+                reads.push(*node);
+            }
+            self.stored_reads.local_group_of.insert(*node, group);
+        }
+    }
+
+    /// Whether a value that may hold a read that may find no value, stored
+    /// into a function's own local, reaches its read `read` with no check
+    /// of it on the way, as TypeScript's flow narrows it (I-694, D-806):
+    /// one walk of the local's reads in the read's flow container
+    /// ([`Walked::Local`]), from the stores into it, when first asked (a
+    /// local that may hold no such read by its values reaches none). None
+    /// where the walk is not taken: a read of no such local, one asked
+    /// while its local's walk runs or past [`MAX_LOCAL_WALK_DEPTH`] walks
+    /// inside one another (each store's value asks of the locals it
+    /// reads), or one whose walk went past its budget (the local walks'
+    /// own [`MAX_FLOW_STEPS`] per container): the caller then decides by
+    /// the local's values alone, fail-safe.
+    pub(super) fn local_read_reached(&mut self, read: Node) -> Option<bool> {
+        if let Some(reached) = self.stored_reads.local_reads.get(&read) {
+            return Some(*reached);
+        }
+        let index = *self.stored_reads.local_group_of.get(&read)?;
+        let group = self.stored_reads.local_groups.get_mut(index)?;
+        if group.walked || self.stored_reads.local_depth >= MAX_LOCAL_WALK_DEPTH {
+            return None;
+        }
+        group.walked = true;
+        let (symbol, container, reads) = (group.symbol, group.container, group.reads.clone());
+        self.stored_reads.local_depth = self.stored_reads.local_depth.saturating_add(1);
+        let reached = self.walk_local(symbol, container, &reads);
+        self.stored_reads.local_depth = self.stored_reads.local_depth.saturating_sub(1);
+        self.stored_reads
+            .local_reads
+            .extend(reads.into_iter().zip(reached?));
+        self.stored_reads.local_reads.get(&read).copied()
+    }
+
+    /// The walk of [`Self::local_read_reached`] of the reads `reads` of the
+    /// local `symbol` in the flow container `container`: whether a store
+    /// reaches each; none past the walk's budget.
+    fn walk_local(
+        &mut self,
+        symbol: SymbolId,
+        container: Node,
+        reads: &[Node],
+    ) -> Option<Vec<bool>> {
+        let ast = self.ast;
+        let declaration = self.variable_declaration(symbol)?;
+        let rep = *reads.first()?;
+        let may_hold = match declaration.kind(ast) {
+            SyntaxKind::BindingElement => {
+                let default = declaration.initializer(ast);
+                self.stored_reads.missing_elements.contains(&declaration)
+                    || (default.is_some() && self.value_holds(default))
+            }
+            SyntaxKind::VariableDeclaration => self.declaration_holds(declaration),
+            _ => false,
+        };
+        if !may_hold {
+            return Some(vec![false; reads.len()]);
+        }
+        let declared = self.checker.get_type_of_symbol(symbol);
+        let starts: Vec<FlowNodeId> = reads.iter().map(|read| read.flow_node(ast)).collect();
+        let reached = self
+            .reached_reads(rep, container, declared, &starts, Walked::Local)
+            .ok()?;
+        Some(reached.into_iter().map(|store| store.is_some()).collect())
     }
 
     /// Whether the walk of the read `rep` that reaches the start of its flow
@@ -990,9 +1645,12 @@ impl<'a> Lowerer<'_, 'a> {
     /// `missing-value` takes a read that may find no value as `undefined`
     /// (`missing_reads`).
     fn is_checked_read(&mut self, read: Node) -> bool {
-        // (A branch of `?:` and a `satisfies` go where their value goes.)
-        let (child, parent) = value_use(self.ast, read);
+        // (A branch of `?:`, a `satisfies`, a comma's right operand and
+        // the operands a `??`, `||` or `&&` gives go where their value
+        // goes.)
+        let (child, parent) = self.value_use(read);
         self.is_at_check(read)
+            || is_discarded(self.ast, child, parent)
             || self.goes_into_undefined_place(child)
             || self.goes_into_holding_local(child, parent)
     }
@@ -1002,30 +1660,36 @@ impl<'a> Lowerer<'_, 'a> {
     /// as `undefined`: the left operand of `??` or `||`, an operand of
     /// `===`, `!==`, `==` or `!=`, of `!`, of `typeof`, a test (`&&` and
     /// `||` in one), a `switch`'s discriminant with a `default`, the base
-    /// of `?.`, the operand of a cast to a type that names `undefined`.
+    /// of `?.`, the operand of a cast to a type that names `undefined`, the
+    /// left operand of `instanceof`, the operand of `!` as a non-null
+    /// assertion (which the runtime checks, O-42).
     pub(super) fn is_at_check(&mut self, node: Node) -> bool {
         let ast = self.ast;
-        // A branch of `?:` and a `satisfies` are checked where their value
-        // is (`(c ? G : 0) ?? 1`).
-        let (child, parent) = value_use(ast, node);
+        // A branch of `?:`, a `satisfies`, a comma's right operand and the
+        // operands a `??`, `||` or `&&` gives are checked where their value
+        // is (`(c ? G : 0) ?? 1`, `G ?? G ?? 1`, I-692).
+        let (child, parent) = self.value_use(node);
         match parent.kind(ast) {
             SyntaxKind::BinaryExpression => {
                 let operator = parent.operator_token(ast).kind(ast);
                 let left = parent.left(ast) == child;
                 match operator {
-                    SyntaxKind::QuestionQuestionToken => left,
-                    SyntaxKind::BarBarToken => left || self.is_in_test(parent),
-                    SyntaxKind::AmpersandAmpersandToken => self.is_in_test(parent),
+                    // (`value_use` climbs `??`'s and `||`'s right operand
+                    // and both of `&&`'s, which go where the operator's
+                    // value goes.)
+                    SyntaxKind::QuestionQuestionToken | SyntaxKind::BarBarToken => left,
                     SyntaxKind::EqualsEqualsEqualsToken
                     | SyntaxKind::ExclamationEqualsEqualsToken
                     | SyntaxKind::EqualsEqualsToken
                     | SyntaxKind::ExclamationEqualsToken => true,
+                    SyntaxKind::InstanceOfKeyword => left,
                     _ => false,
                 }
             }
             SyntaxKind::PrefixUnaryExpression => {
                 parent.operator(ast) == SyntaxKind::ExclamationToken
             }
+            SyntaxKind::NonNullExpression => true,
             SyntaxKind::TypeOfExpression => true,
             SyntaxKind::IfStatement
             | SyntaxKind::WhileStatement
@@ -1048,10 +1712,17 @@ impl<'a> Lowerer<'_, 'a> {
             | SyntaxKind::CallExpression => {
                 parent.expression(ast) == child && parent.question_dot_token(ast).is_some()
             }
+            // A cast to a type that names `undefined`, or to `unknown` or
+            // `any`, which holds it (I-695).
             SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression => {
                 self.checker.begin_query();
                 let ty = self.checker.get_type_from_type_node(parent.type_(ast));
                 self.checker_names_undefined(ty)
+                    || self
+                        .checker
+                        .ty(ty)
+                        .flags
+                        .intersects(TypeFlags::UNKNOWN | TypeFlags::ANY)
             }
             _ => false,
         }
@@ -1088,15 +1759,7 @@ impl<'a> Lowerer<'_, 'a> {
         if declaration.kind(ast) != SyntaxKind::VariableDeclaration
             || is_module_level(ast, declaration)
             || self.stored_reads.captured.contains(&symbol)
-        {
-            return false;
-        }
-        // (The post-pass takes a local of a name some root reads free, a
-        // class member's read of a local around its class, as captured:
-        // `missing_reads`' `free_names`. A name a closure reads somewhere
-        // covers it.)
-        if !is_local_statement_list(ast, declaration.parent(ast))
-            || self.stored_reads.captured_names.contains(name.text(ast))
+            || !is_local_statement_list(ast, declaration.parent(ast))
         {
             return false;
         }
@@ -1109,36 +1772,66 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
-    /// Whether the value of `node` is tested where it is: the condition of
-    /// an `if`, a loop or a `?:`, or (through `&&`, `||` and `!`) a part of
-    /// one, or the left operand of `||`.
-    fn is_in_test(&self, node: Node) -> bool {
+    /// Where the value of `node` is used: `node` out of its parentheses,
+    /// the branches of `?:`, the `satisfies`, the casts that carry it
+    /// ([`Self::is_widening_cast`], I-702), the commas it is the right
+    /// operand of, the `??`s and `||`s it is the right operand of and the
+    /// `&&`s it is an operand of, which give their value where they are,
+    /// and what holds it there. Each step is one node up: as deep as the
+    /// source nests.
+    fn value_use(&mut self, node: Node) -> (Node, Node) {
         let ast = self.ast;
         let mut node = node;
-        // (Each step is one parent out: as deep as the source nests.)
         loop {
             let (child, parent) = outside_parentheses(ast, node);
-            match parent.kind(ast) {
-                SyntaxKind::IfStatement
-                | SyntaxKind::WhileStatement
-                | SyntaxKind::DoStatement
-                | SyntaxKind::ConditionalExpression => return is_test_of(ast, parent, child),
-                SyntaxKind::ForStatement => return parent.condition(ast) == child,
-                SyntaxKind::PrefixUnaryExpression
-                    if parent.operator(ast) == SyntaxKind::ExclamationToken =>
-                {
-                    return true;
+            let carries = match parent.kind(ast) {
+                SyntaxKind::ConditionalExpression => parent.condition(ast) != child,
+                SyntaxKind::SatisfiesExpression => true,
+                SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression => {
+                    self.is_widening_cast(parent)
                 }
                 SyntaxKind::BinaryExpression => match parent.operator_token(ast).kind(ast) {
-                    SyntaxKind::BarBarToken if parent.left(ast) == child => return true,
-                    SyntaxKind::BarBarToken | SyntaxKind::AmpersandAmpersandToken => {
-                        node = parent;
-                    }
-                    _ => return false,
+                    SyntaxKind::CommaToken
+                    | SyntaxKind::QuestionQuestionToken
+                    | SyntaxKind::BarBarToken => parent.right(ast) == child,
+                    SyntaxKind::AmpersandAmpersandToken => true,
+                    _ => false,
                 },
-                _ => return false,
+                _ => false,
+            };
+            if !carries {
+                return (child, parent);
             }
+            node = parent;
         }
+    }
+
+    /// Whether the cast `cast` gives its operand's value where it is, a
+    /// missing one included, as the post-pass carries it (`missing_reads`,
+    /// I-690): TypeScript's assignability proves it, so it tests nothing
+    /// at run time (`casts`, the same question), and its type holds no
+    /// `undefined` (a cast to one that does is a check, [`Self::is_at_check`]).
+    fn is_widening_cast(&mut self, cast: Node) -> bool {
+        let ast = self.ast;
+        if super::covering::is_const_assertion(ast, cast) {
+            return false;
+        }
+        let source = self.recorded_checker_type(skip_parentheses(ast, cast.expression(ast)));
+        let target = self.recorded_checker_type(cast);
+        let (Some(source), Some(target)) = (source, target) else {
+            return false;
+        };
+        if self.may_hold_undefined(target)
+            || self
+                .checker
+                .ty(target)
+                .flags
+                .intersects(TypeFlags::UNKNOWN | TypeFlags::ANY)
+        {
+            return false;
+        }
+        self.checker.begin_query();
+        self.checker.is_type_assignable_to(source, target)
     }
 
     /// The rule's error at the read `candidate`, at `span`.
@@ -1199,7 +1892,7 @@ impl<'a> Lowerer<'_, 'a> {
     /// a `satisfies` go where their value goes.
     fn takes_undefined_where_used(&mut self, candidate: &Candidate) -> bool {
         let ast = self.ast;
-        let (child, parent) = value_use(ast, candidate.read);
+        let (child, parent) = self.value_use(candidate.read);
         match parent.kind(ast) {
             SyntaxKind::TemplateSpan => return parent.expression(ast) == child,
             SyntaxKind::BinaryExpression
@@ -1242,8 +1935,19 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// One step of the rule's work in the flow container `container`, for
     /// the read `read`: past [`MAX_FLOW_STEPS`] a limit failure.
-    fn charge_step(&mut self, container: Node, read: Node) -> Result<(), CompilerFailure> {
-        let steps = self.stored_reads.steps.entry(container).or_insert(0);
+    /// (The local walks have a budget of their own: past it, a local is
+    /// decided by its values, [`Self::local_read_reached`].)
+    fn charge_step(
+        &mut self,
+        container: Node,
+        read: Node,
+        walked: Walked,
+    ) -> Result<(), CompilerFailure> {
+        let steps = match walked {
+            Walked::Place => &mut self.stored_reads.steps,
+            Walked::Local => &mut self.stored_reads.local_steps,
+        };
+        let steps = steps.entry(container).or_insert(0);
         *steps = steps.saturating_add(1);
         if *steps > MAX_FLOW_STEPS {
             return Err(self.flow_limit(read));
@@ -1330,6 +2034,22 @@ fn skip_outer(ast: &crate::ast::Ast, node: Node) -> Node {
     node
 }
 
+/// `node` out of its parentheses and `!`s, and what holds it there: a
+/// write's target as the flow node names it, in its place.
+fn outside_wrappers(ast: &crate::ast::Ast, node: Node) -> (Node, Node) {
+    let mut child = node;
+    let mut parent = node.parent(ast);
+    // (Each step is one wrapper out: as deep as the source nests.)
+    while matches!(
+        parent.kind(ast),
+        SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
+    ) {
+        child = parent;
+        parent = parent.parent(ast);
+    }
+    (child, parent)
+}
+
 /// Whether `list` is the declaration list of a variable statement or of a
 /// `for` loop's initializer, whose locals the post-pass decides as locals
 /// that hold a read (`missing_reads`' `local`).
@@ -1340,23 +2060,25 @@ fn is_local_statement_list(ast: &crate::ast::Ast, list: Node) -> bool {
             || (holder.kind(ast) == SyntaxKind::ForStatement && holder.initializer(ast) == list))
 }
 
-/// Where the value of `node` is used: `node` out of its parentheses, the
-/// branches of `?:` and the `satisfies` it is in, which give their value
-/// where they are, and what holds it there. Each step is one node up: as
-/// deep as the source nests.
-fn value_use(ast: &crate::ast::Ast, node: Node) -> (Node, Node) {
-    let mut node = node;
-    loop {
-        let (child, parent) = outside_parentheses(ast, node);
-        let carries = match parent.kind(ast) {
-            SyntaxKind::ConditionalExpression => parent.condition(ast) != child,
-            SyntaxKind::SatisfiesExpression => true,
-            _ => false,
-        };
-        if !carries {
-            return (child, parent);
+/// Whether the value `child` (out of its parentheses) of `parent` goes
+/// nowhere: an expression statement's, a `for`'s expression initializer
+/// or incrementor, `void`'s operand, a comma's left operand (I-692); or
+/// is no read: `delete`'s operand (I-702).
+fn is_discarded(ast: &crate::ast::Ast, child: Node, parent: Node) -> bool {
+    match parent.kind(ast) {
+        SyntaxKind::ExpressionStatement
+        | SyntaxKind::VoidExpression
+        | SyntaxKind::DeleteExpression => true,
+        // (A `for`'s expression initializer and incrementor are effect
+        // statements, `loops`' `lower_for_effect`.)
+        SyntaxKind::ForStatement => {
+            parent.initializer(ast) == child || parent.incrementor(ast) == child
         }
-        node = parent;
+        SyntaxKind::BinaryExpression => {
+            parent.operator_token(ast).kind(ast) == SyntaxKind::CommaToken
+                && parent.left(ast) == child
+        }
+        _ => false,
     }
 }
 
@@ -1396,6 +2118,37 @@ fn reference_root(ast: &crate::ast::Ast, node: Node) -> Option<String> {
             _ => return None,
         }
     }
+}
+
+/// Whether the declaration `declaration` (a declarator, a binding element
+/// of one) declares a local of a function, not a module-level binding.
+pub(super) fn is_function_local(ast: &crate::ast::Ast, declaration: Node) -> bool {
+    is_function_local_root(ast, binding_root(ast, declaration))
+}
+
+/// Whether the declarator or parameter `root` ([`binding_root`]) declares
+/// a function's own local: a declarator not of the module level.
+fn is_function_local_root(ast: &crate::ast::Ast, root: Node) -> bool {
+    root.kind(ast) == SyntaxKind::VariableDeclaration && !is_module_level(ast, root)
+}
+
+/// Whether the node `node` lies inside the node `outer` of the same file.
+fn is_inside(ast: &crate::ast::Ast, node: Node, outer: Node) -> bool {
+    outer.pos(ast) <= node.pos(ast) && node.end(ast) <= outer.end(ast)
+}
+
+/// The declarator or the parameter that declares the binding element
+/// `declaration` (through the patterns it nests in), or `declaration`
+/// itself where it is no binding element. Each step is one pattern out: as
+/// deep as the source nests.
+fn binding_root(ast: &crate::ast::Ast, declaration: Node) -> Node {
+    let mut node = declaration;
+    while node.kind(ast) == SyntaxKind::BindingElement {
+        // (A binding element's parent is its pattern, whose parent is the
+        // declarator, the parameter or the binding element it names.)
+        node = node.parent(ast).parent(ast);
+    }
+    node
 }
 
 /// Whether the variable declaration `declaration` is a module-level

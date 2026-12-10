@@ -47,7 +47,7 @@ use super::dispatch::Temporary;
 use super::expressions::{Assigned, skip_parentheses};
 use super::patterns::{Declared, Held, PatternElement, Read, is_assignment_pattern};
 use super::script::{Lowerer, Step, Stop};
-use crate::prelude::{Checker, IterationUse, Node, SyntaxKind, TypeFacts, TypeId};
+use crate::prelude::{Checker, IterationUse, Node, SyntaxKind, TypeFacts, TypeFlags, TypeId};
 
 impl Lowerer<'_, '_> {
     /// The assignment `node` whose target is a pattern, as a statement at
@@ -250,6 +250,7 @@ impl Lowerer<'_, '_> {
         let (value, reached) = self.reach(|lowerer| {
             lowerer.written_value(element, read, (&declared_ty, declared), into)
         })?;
+        self.note_pattern_store(element, value);
         let span = self.span(element.node)?;
         let statement =
             self.write_statement(element.node, assigned, ident, (value, reached), span)?;
@@ -317,6 +318,7 @@ impl Lowerer<'_, '_> {
         }
         let read_checked = read.checked;
         let value = self.written_value(element, read, (&declared_ty, declared), into)?;
+        self.note_pattern_store(element, value);
         let ty = self.expression_type(value)?;
         let held = self.hold(element.node, value, ty, declared, into)?;
         let temporary = Temporary {
@@ -333,6 +335,19 @@ impl Lowerer<'_, '_> {
         let written = self.write_member(target, &temporary, span, statements);
         self.pattern_targets.remove(&target);
         written
+    }
+
+    /// Notes the value `value` the element `element` writes as a store of
+    /// row `missing-read-storage` where the rule decided it is one
+    /// (`stored_reads`' `is_pattern_store`), or one into a reference
+    /// TypeScript narrows nothing of (`is_unnarrowed_pattern_store`): the
+    /// post-pass takes its missing value as `undefined`, as a plain
+    /// store's. (An element with a default or a rest is neither: the
+    /// rule notes no such element as one whose read may find no value.)
+    fn note_pattern_store(&mut self, element: &PatternElement, value: ExprId) {
+        if self.is_pattern_store(element.node) || self.is_unnarrowed_pattern_store(element.node) {
+            self.missing_facts.storage_stores.insert(value);
+        }
     }
 
     /// The value the element `element` writes to a target of the type
@@ -364,6 +379,24 @@ impl Lowerer<'_, '_> {
             // which converts no generic function (D-339's fail-safe).
             let present_ty = self.lower_type_at(present, at)?;
             self.refuse_generic_flow(at, (&present_ty, present), target)?;
+            // The choice into a function's own local is of the type
+            // TypeScript narrows it to, where the read and the default
+            // cannot be `undefined`: a missing read in the default reaches
+            // a place of no `undefined`, and the local holds it, as `q =
+            // xs[5]`'s does (I-705).
+            if let Some(narrowed) =
+                self.narrowed_by_default(element.target, present, default, target_checked)
+            {
+                let narrowed_ty = self.lower_type_at(narrowed, at)?;
+                return self.defaulted(
+                    at,
+                    read,
+                    default,
+                    (&narrowed_ty, narrowed),
+                    Some(present),
+                    into,
+                );
+            }
             return self.defaulted(
                 at,
                 read,
@@ -427,6 +460,48 @@ impl Lowerer<'_, '_> {
         let destructured = self.destructure(pattern, &held, into);
         self.leave();
         destructured
+    }
+
+    /// The type of an element's choice between its present read, of the
+    /// type `present`, and its default `default`, written to `written`, a
+    /// function's own local that holds a read itself
+    /// (`is_holding_local_target`), where its type `target` names
+    /// `undefined` and neither the read nor the default can be
+    /// `undefined`: the target's less `undefined`, the type TypeScript
+    /// narrows the local to by the assignment (`getAssignedType`'s
+    /// `getTypeWithDefault`, reduced by `getAssignmentReducedType`); else
+    /// none (the target's own is the choice's: a place of the rule, or a
+    /// reference TypeScript narrows nothing of, takes a missing default as
+    /// `undefined`).
+    fn narrowed_by_default(
+        &mut self,
+        written: Node,
+        present: TypeId,
+        default: Node,
+        target: TypeId,
+    ) -> Option<TypeId> {
+        if !self.is_holding_local_target(written) {
+            return None;
+        }
+        let default_checked = self.recorded_checker_type(skip_parentheses(self.ast, default))?;
+        // (A read or a default that may be `undefined` is not assignable to
+        // the target less `undefined`, below. An `any` or `unknown`
+        // default is TypeScript's own reading, no narrowing: the choice
+        // `getTypeWithDefault` makes of it is `any`, or `unknown`, not the
+        // target less `undefined`.)
+        let open = TypeFlags::ANY | TypeFlags::UNKNOWN;
+        if !self.checker_names_undefined(target)
+            || self.checker.ty(default_checked).flags.intersects(open)
+        {
+            return None;
+        }
+        self.checker.begin_query();
+        let narrowed = self.checker.get_non_undefined_type(target);
+        (self.checker.is_type_assignable_to(present, narrowed)
+            && self
+                .checker
+                .is_type_assignable_to(default_checked, narrowed))
+        .then_some(narrowed)
     }
 
     /// TypeScript's type of what the assignment pattern's element
