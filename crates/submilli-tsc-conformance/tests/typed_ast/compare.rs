@@ -1057,6 +1057,20 @@ mod tests {
     }
 
     #[test]
+    fn a_question_dot_of_a_variable_read_again_is_its_whole_chain() {
+        // `o?.p` of a parameter never assigned is a conditional at the
+        // chain's span holding its test and its member read (D-816): the
+        // chain is of TypeScript's type, `undefined` in it.
+        let source = "function f(o: { p: number } | undefined) {\nconst n = o?.p;\n}\n";
+        assert!(ours(source, 2).contains(&"o?.p: number | undefined".to_string()));
+        assert!(!ours(source, 2).contains(&"o?.p: number".to_string()));
+        // Held in a temporary (an assigned parameter), the same.
+        let source = "function f(o: { p: number } | undefined) {\no = o;\nconst n = o?.p;\n}\n";
+        assert!(ours(source, 3).contains(&"o?.p: number | undefined".to_string()));
+        assert!(!ours(source, 3).contains(&"o?.p: number".to_string()));
+    }
+
+    #[test]
     fn a_literal_at_a_text_that_is_not_it_is_the_lowering_s() {
         let number = TypedExprKind::Number(1.0);
         let bigint = TypedExprKind::BigInt("1".to_string());

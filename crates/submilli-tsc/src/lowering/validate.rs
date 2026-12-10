@@ -67,8 +67,8 @@ use submilli_front_end::typed_ast::{
 use submilli_front_end::types::{EnumValue, LiteralF64, TupleType};
 use submilli_front_end::{
     BinOp, EnumVariantPayload, ExprId, GenericParameters, Ident, MangledName, Member, MemberKey,
-    PredicateKind, Shape, StmtId, Type, TypePredicate, TypedAst, TypedSwitchCase, TypedSwitchValue,
-    UnmatchedCases, mangle,
+    PredicateKind, Shape, Span, StmtId, Type, TypePredicate, TypedAst, TypedSwitchCase,
+    TypedSwitchValue, UnmatchedCases, mangle,
 };
 
 use super::elements::unlabeled;
@@ -6896,6 +6896,16 @@ impl<'t> Validator<'t> {
                         _ => return Ok(false),
                     }
                 }
+                // A `?.` of a variable read again (`chains`' named form,
+                // D-816): the rest of the chain, which reads the variable
+                // narrowed, at the chain's span, beside the `undefined` the
+                // chain gives where the `?.` finds none. (A conditional the
+                // source wrote has an `else` of its own span.)
+                (TypedExprKind::Ternary { then_, else_, .. }, _)
+                    if self.at_span(*else_, read.span)? && self.is_undefined(*then_)? =>
+                {
+                    id = *else_;
+                }
                 // A receiver held while its key runs (`held_key`,
                 // INT-031): the held value, at the same step.
                 (TypedExprKind::Sequence { .. }, _) if held.is_some() => {
@@ -7007,6 +7017,23 @@ impl<'t> Validator<'t> {
                 _ => return Ok(false),
             }
         }
+    }
+
+    /// Whether `id` is `undefined`, a chain's value where its `?.` finds
+    /// none, the only one a narrowed read through the named form reaches
+    /// (`lowering_chains`' `a_narrowed_read_through_…`, an asserted chain's
+    /// among them): `true` is a `delete`'s value, never a receiver, and a
+    /// read that may miss is never read again (D-816).
+    fn is_undefined(&self, id: ExprId) -> Result<bool, CompilerFailure> {
+        Ok(matches!(
+            self.typed_ast.try_expr(id).map_err(arena)?.kind,
+            TypedExprKind::Undefined
+        ))
+    }
+
+    /// Whether the expression `id` is at `span`.
+    fn at_span(&self, id: ExprId, span: Span) -> Result<bool, CompilerFailure> {
+        Ok(self.typed_ast.try_expr(id).map_err(arena)?.span == span)
     }
 
     /// Whether `id` is a read of an optional chain's held value

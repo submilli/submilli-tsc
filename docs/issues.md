@@ -4166,6 +4166,9 @@ INT-030.
   (`CAUSES_FUZZ_SEED=9113`, 2026-12-02; the base refuses it too) meets the
   same through `vcPick(!!z)(({ w: h.c, v: h.a }).v)` of a union of two
   function types (`String(vcPick(true)(a))` of an `a: T` alone shows it).
+  INT-146's seed (`CAUSES_FUZZ=20000 CAUSES_FUZZ_SEED=146`, 2026-12-10)
+  meets `vcMixed(!!(g1))(a)` of an `a: T`, its one refused script, in a
+  program with no `?.` (INT-146 changes only `?.`).
 
 ## I-259 — STC0036's bound text names a union bound whose generic member takes type arguments
 
@@ -13164,6 +13167,14 @@ said:
   the back end names by no source text. Only the message differs.
 - Owner: INT-146 (D-802, re-planned from INT-144): the element read of a
   held receiver names the receiver's source.
+- Fixed in INT-146 (D-816): a `?.` of a variable that is a constant
+  reference reads the variable again, so the back end names it (I-715's
+  `maybe` is a `const`); tests `a_question_dot_of_a_constant_reference_reads_the_variable_again`
+  and the others of `tests/lowering_chains.rs`, parity
+  `1002_chain_receivers_read_as_themselves_name_them.ts` (the program
+  itself, at the top level, and each receiver form, missing and present).
+  The held receivers left (a member chain, an assigned `let`, a narrowed
+  variable) are upstream's: I-732, SUB-2702 (D-817).
 
 ## I-716 — `class_rules`' O-161 walk may enter a flow node below each subset of the reduce labels around it
 
@@ -13558,3 +13569,76 @@ said:
 - Owner: INT-147: take the read at a shorthand default whose target's
   declared type has room for `undefined` (its store into a place of the
   rule then found in turn), with a parity script, missing and present.
+
+## I-732 — A missing element read on a front end's held temporary names no receiver (upstream)
+
+- Upstream note (D-190, D-817). Program: `interface Box { maybe?:
+  number[] } const xs: number[] = [1]; const b: Box = { maybe: xs };
+  b.maybe?.[4].toFixed(0);` (and a `let` assigned after its declaration,
+  or a variable the checker narrowed at the `?.`, each tested by a `?.`).
+- JavaScript: a `TypeError` (`.toFixed` of `undefined`); row
+  `missing-value` throws the read's `MissingValueError`, whose message
+  names the receiver as the plain read's does: "index 4 is out of range
+  for `b.maybe` (length 1); use `b.maybe[4] ?? …` or `b.maybe.at(4)`"
+  (upstream's own front end writes the same through its `OptionalChain`'s
+  `chain_receiver_name`).
+- The back end at `19268bf9`: "index 4 is out of range (length 1); use
+  `?? …` at the read, or `.at(4)`": the `?.` holds the member's value in
+  `#chain_0` (D-403), and `receiver_name` (`codegen/bounds.rs`) follows the
+  rest's `Narrowed` to a `LocalNarrowRef` whose path root `#chain_0` is no
+  identifier.
+- Proposed fix: `receiver_name` follows a `LocalRef` or `LocalNarrowRef`
+  root of a front end's temporary (a name starting with `#`) to the value
+  of the `Const` that declares it, within its bound of 8 steps. No
+  contract change.
+- Upstream issue: SUB-2702 (filed 2026-12-10, the Submilli team's
+  `interpreter` project). Row `held-receiver-names`; parity
+  `1003_held_chain_receivers_name_their_receiver.ts` in the ledger.
+
+## I-733 — A `?.` of a defaulted parameter that holds a read that may find no value throws
+
+- Found by INT-146's probes; at the review base too (the held form is
+  unchanged). `const arrs: number[][] = [[1]]; function f(p: number[] |
+  undefined = arrs[5]): string { return String(p?.[0]); }` with `f()`.
+- Pin: accepts it; JavaScript returns `"undefined"` (the default's
+  element is missing, so `p` is `undefined` and the chain gives
+  `undefined`).
+- Ours: `MissingValueError: `p` on line 3 found no value`: the default is
+  a store of row `missing-read-storage` (I-707), the rule checks the read
+  `p` (`?.` is a check), but the chain's held value of the widened slot is
+  then read as the missing value rather than taken as `undefined`. Sound
+  (it throws), not JavaScript's result.
+- Owner: INT-148 (a check's missing path): take the held value of a `?.`
+  that tests a checked stored read as `undefined`, with a test and a parity
+  script, missing and present.
+
+## I-734 — A `?.` of a local that holds a read that may find no value throws inside a conversion
+
+- Found by INT-146's probes; at the review base too. `const xs: number[]
+  = [1]; function f(i: number): string { const a = xs[i]; return
+  String(a?.toFixed(1)); }` with `f(5)`.
+- Pin: accepts it; JavaScript returns `"undefined"`.
+- Ours: `MissingValueError: `xs[i]` on line 3 found no value`: the `?.`
+  tests the read `a` holds (INT-140, D-775) and gives `undefined` there,
+  but the local's own read into the chain's held value is decided as a
+  read at `number`. Sound, not JavaScript's result.
+- Owner: INT-148 (a check's missing path), with a test and a parity
+  script, missing and present.
+
+## I-735 — The `path-narrowing-across-calls` detector fires on a call in another branch
+
+- Found by INT-146 (parity `1004_*`'s first form, 2026-12-10): `function
+  f(o: O | undefined): string { if (o?.inner?.s === undefined) return "u"
+  + String(o?.inner?.s); return "s" + o?.inner?.s; }`.
+- TypeScript: accepted; JavaScript runs it as the lowering does (no call
+  runs between the test and the last read: `String(…)` is in the other
+  branch).
+- The detector (`causes::narrowing`, row `path-narrowing-across-calls`)
+  takes a call as between a test and a read by position alone (after the
+  test, ending before the read, in the same flow container), so the
+  `then` branch's call counts for the read after the `if`. An over-firing
+  detector may explain a fuzz run whose difference has another cause
+  (D-295: a detector's precision is minor). The script was written with
+  the present branch first.
+- Owner: PRF-005 (the row's rule, whose criterion the detector follows:
+  a call on the flow path between the test and the read).

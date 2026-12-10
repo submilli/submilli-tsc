@@ -36,6 +36,16 @@
 //! at a check or a place whose type names it, `MissingValueError`
 //! elsewhere.
 //!
+//! A `?.` that tests a variable that is a constant reference, which the
+//! checker did not narrow there, holds nothing: the test reads the
+//! variable and the rest reads it again, narrowed as a held value is
+//! ([`NamedValue`], I-715, D-816), so that the back end names the
+//! receiver in the errors of the rest's reads, as it names a plain read's:
+//!
+//! ```text
+//! maybe === undefined ? undefined : narrowed(maybe: number[])[4]
+//! ```
+//!
 //! The contract's `OptionalChain` is not produced: its parts would repeat
 //! the decisions of every route of a member, an element and a call, which
 //! the held form takes as they are, and a part list cannot hold a member
@@ -56,8 +66,8 @@ use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind};
 use submilli_front_end::{BinOp, ExprId, Ident, Span, StmtId, Type};
 
 use super::dispatch::Temporary;
-use super::expressions::skip_parentheses;
-use super::script::{Lowerer, Step, Stop};
+use super::expressions::{global_read, local_read, skip_parentheses};
+use super::script::{Binding, Lowerer, Step, Stop};
 use crate::ast::{is_optional_chain, is_outermost_optional_chain};
 use crate::prelude::{Node, SignatureId, SyntaxKind, TypeFacts, TypeFlags, TypeId};
 
@@ -210,9 +220,9 @@ impl ChainState {
 struct Hole {
     /// The expression the `?.` tests (parentheses skipped).
     node: Node,
-    temporary: Temporary,
-    /// The scope the temporary is declared in, which the narrowed read's
-    /// path names.
+    held: Held,
+    /// The scope the hole is read in, which a held temporary is declared
+    /// in, and its narrowed read's path names.
     scope: ScopeId,
     /// The value's type without `null` and `undefined`, as the rest reads
     /// it.
@@ -223,10 +233,51 @@ struct Hole {
     /// member was read off (`#object_n`), which the call passes as `this`
     /// ([`Lowerer::chain_hole_receiver`]).
     receiver: Option<Temporary>,
-    /// Whether the rest reads the held value as it is: a dispatched call's
-    /// value, which no `?.` tested (`continue_after_call`); otherwise
-    /// narrowed to `view`.
-    plain: bool,
+}
+
+/// Where the rest of a chain reads a hole's value from.
+#[derive(Clone)]
+enum Held {
+    /// A temporary that holds the value a `?.` tested (`#chain_n`), read
+    /// narrowed to the hole's view.
+    Viewed(Temporary),
+    /// A temporary that holds a dispatched call's value, which no `?.`
+    /// tested (`#called_n`, `continue_after_call`), read as it is.
+    Plain(Temporary),
+    /// The variable the `?.` tests, read again narrowed to the hole's view
+    /// ([`NamedValue`]).
+    Variable(NamedValue),
+}
+
+/// A variable a chain's `?.` tests that the rest of the chain reads again
+/// where it reads the value, rather than a temporary that holds it (I-715,
+/// D-816): a name of a local, a parameter or a top-level variable that is
+/// a constant reference by TypeScript's criterion (`isConstantReference`:
+/// a `const`, or a parameter or a function's `let` that nothing assigns
+/// after its declaration), so each read of it is the value the `?.`
+/// tested, whatever runs between them; and one the checker did not narrow
+/// at the `?.`, so that its read there is the plain read at its declared
+/// type, as a held value's is. The back end names such a receiver in the
+/// errors of the reads of the rest (`index 4 is out of range for `maybe``),
+/// which it cannot do for a temporary.
+#[derive(Clone)]
+struct NamedValue {
+    /// The variable's plain read (a `LocalRef` or a `GlobalRef`).
+    read: TypedExprKind,
+    /// Its declared type in the tree, which the read has.
+    ty: Type,
+    /// The binding it names, which the narrowed read's path names.
+    root: BindingId,
+}
+
+/// The value a chain's `?.` tests, as its held form takes it.
+enum TestedValue {
+    /// The value lowered, to be held (`#chain_n`), with the receiver held
+    /// before it (`#object_n`) for a call's `?.` of a member.
+    Lowered((ExprId, Type), Option<HeldReceiver>),
+    /// A variable the test and the rest read for the value ([`NamedValue`]),
+    /// not lowered yet.
+    Named(NamedValue),
 }
 
 /// The receiver of a call's `?.` of a member, held before the member is
@@ -581,11 +632,19 @@ impl Lowerer<'_, '_> {
         // ([`Self::call_receiver`]).
         let receiver_node = self.call_receiver(first);
         let head = head.as_slice();
-        // The value the first `?.` tests sits below every held form (the
-        // receiver it reads off beside it).
-        let (mut value, mut receiver) = self.descend(top, levels.saturating_sub(1), |lowerer| {
-            lowerer.chain_value(first, receiver_node)
-        })?;
+        // A variable the rest of the chain reads again is lowered where the
+        // test reads it ([`NamedValue`]). Any other value the first `?.`
+        // tests sits below every held form (the receiver it reads off
+        // beside it).
+        let mut value = match self.named_value(first)? {
+            Some(named) => TestedValue::Named(named),
+            None => {
+                let (value, receiver) = self.descend(top, levels.saturating_sub(1), |lowerer| {
+                    lowerer.chain_value(first, receiver_node)
+                })?;
+                TestedValue::Lowered(value, receiver)
+            }
+        };
         let mut above = levels;
         // Each `?.` but the last, whose rest ends at the next one's value.
         for (&tested, &last) in head.iter().zip(head.iter().skip(1)) {
@@ -597,6 +656,7 @@ impl Lowerer<'_, '_> {
             // none.
             if self.tests_only_nullish(tested)? {
                 let absent = self.absent_end(tested, end);
+                let value = self.only_nullish_value(top, tested, value)?;
                 return self.absent_chain(top, absent, value);
             }
             let recorded = self.raw_type(last)?;
@@ -610,20 +670,20 @@ impl Lowerer<'_, '_> {
             } else {
                 ty
             };
-            let held = receiver.take();
             let absent = self.absent_end(tested, ChainEnd::Value);
             let (kind, ty) = self.descend(top, above, |lowerer| {
-                lowerer.held_segment(top, absent, tested, (value, held), ty, |lowerer| {
+                lowerer.held_segment(top, absent, tested, value, ty, |lowerer| {
                     lowerer.lower_expression(last)
                 })
             })?;
             let span = self.span(last)?;
-            value = (self.push_expr(kind, span, ty.clone())?, ty);
+            value = TestedValue::Lowered((self.push_expr(kind, span, ty.clone())?, ty), None);
         }
         // The last `?.`, whose rest ends the chain (or is the chain from a
         // call's `?.` that passes a receiver on), at the chain's level.
         if self.tests_only_nullish(last_tested)? {
             let absent = self.absent_end(last_tested, end);
+            let value = self.only_nullish_value(top, last_tested, value)?;
             return self.absent_chain(top, absent, value);
         }
         let ty = match end {
@@ -631,7 +691,7 @@ impl Lowerer<'_, '_> {
             ChainEnd::Delete => Type::Boolean,
         };
         let absent = self.absent_end(last_tested, end);
-        self.held_segment(top, absent, last_tested, (value, receiver), ty, |lowerer| {
+        self.held_segment(top, absent, last_tested, value, ty, |lowerer| {
             if tail.is_empty() {
                 return lowerer.lower_chain_end_value(top, end);
             }
@@ -644,6 +704,59 @@ impl Lowerer<'_, '_> {
             let span = lowerer.span(top)?;
             Ok((lowerer.push_expr(kind, span, ty.clone())?, ty))
         })
+    }
+
+    /// The value `value` of `tested`, which a `?.` of the chain ending at
+    /// `top` tests and which is only ever nullish, lowered for
+    /// [`Self::absent_chain`]: a variable read again ([`NamedValue`]) is
+    /// lowered here, a level below `top`, where the `EffectThen` takes it.
+    fn only_nullish_value(
+        &mut self,
+        top: Node,
+        tested: Node,
+        value: TestedValue,
+    ) -> Step<(ExprId, Type)> {
+        match value {
+            TestedValue::Lowered(value, _) => Ok(value),
+            TestedValue::Named(_) => {
+                self.descend(top, 1, |lowerer| lowerer.lower_expression(tested))
+            }
+        }
+    }
+
+    /// The variable `tested` the first `?.` of a chain tests, where the
+    /// rest of the chain reads it again for the value ([`NamedValue`]);
+    /// `None` for any other value, which a temporary holds: a value that
+    /// is no name, or a read that may find no value (`ChainState::missing`,
+    /// whose missing value the held form names), a name of no variable of
+    /// the script (one of the global scope, a variable a closure reads
+    /// before its declaration), a guarded local's use (`guarded`), a read
+    /// the checker narrowed, or a variable that is no constant reference.
+    fn named_value(&mut self, tested: Node) -> Step<Option<NamedValue>> {
+        if tested.kind(self.ast) != SyntaxKind::Identifier
+            || self.chains.missing.contains_key(&tested)
+        {
+            return Ok(None);
+        }
+        let Some(symbol) = self.expression_facts(tested).and_then(|facts| facts.symbol) else {
+            return Ok(None);
+        };
+        let Some(binding) = self.binding(symbol).cloned() else {
+            return Ok(None);
+        };
+        if self.use_guard(tested).is_some()
+            || self.narrowed_to(tested)?.is_some()
+            || !self.checker.is_constant_reference(tested)
+        {
+            return Ok(None);
+        }
+        let ident = self.ident(tested)?;
+        let (read, ty, root) = match binding {
+            Binding::Local(ty, scope) => local_read(ident, ty, scope),
+            Binding::Global(mangled, ty) => global_read(ident, mangled, ty),
+            Binding::Function(_) => return Ok(None),
+        };
+        Ok(Some(NamedValue { read, ty, root }))
     }
 
     /// The type of the chain that ends at `top` in its value: TypeScript's.
@@ -751,15 +864,14 @@ impl Lowerer<'_, '_> {
         let scope = self.current_scope();
         self.chains.holes.push(Hole {
             node: call,
-            temporary: Temporary {
+            held: Held::Plain(Temporary {
                 name,
                 ty: call_ty.clone(),
-            },
+            }),
             scope,
             view: call_ty.clone(),
             reads: 0,
             receiver: None,
-            plain: true,
         });
         let Link { top, end, tail, .. } = link;
         let built = if tail.is_empty() {
@@ -1071,11 +1183,16 @@ impl Lowerer<'_, '_> {
         node: Node,
         end: ChainEnd,
         tested: Node,
-        (value, receiver): ((ExprId, Type), Option<HeldReceiver>),
+        value: TestedValue,
         ty: Type,
         rest: impl FnOnce(&mut Self) -> Step<(ExprId, Type)>,
     ) -> Step<(TypedExprKind, Type)> {
-        let (value, value_ty) = value;
+        let ((value, value_ty), receiver) = match value {
+            TestedValue::Lowered(value, receiver) => (value, receiver),
+            TestedValue::Named(named) => {
+                return self.named_segment(node, end, tested, named, ty, rest);
+            }
+        };
         let HeldParts {
             span,
             read,
@@ -1092,7 +1209,14 @@ impl Lowerer<'_, '_> {
                 let test = self.chain_nullish_test(node, span, &temporary, absent)?;
                 let absent = self.absent_value(node, span, &ty, end, tested)?;
                 let held = receiver.as_ref().map(|(_, held)| held.clone());
-                let present = self.with_hole(node, tested, read, (temporary, held), view, rest)?;
+                let present = self.with_hole(
+                    node,
+                    tested,
+                    read,
+                    (Held::Viewed(temporary), held),
+                    view,
+                    rest,
+                )?;
                 let otherwise = self.push_expr(
                     TypedExprKind::Ternary {
                         cond: test,
@@ -1113,6 +1237,70 @@ impl Lowerer<'_, '_> {
             None => vec![declared],
         };
         Ok((TypedExprKind::Sequence { stmts, result }, ty))
+    }
+
+    /// [`Self::held_segment`] of a variable read again ([`NamedValue`]):
+    /// `variable === undefined ? undefined : rest`, the test reading the
+    /// variable, the rest reading it again narrowed to the value without
+    /// `null` and `undefined`, as it reads a held value. Its parts are built
+    /// at the levels of the held form's, whose `Sequence` this form has
+    /// not: the measure counts one level more than the tree has.
+    fn named_segment(
+        &mut self,
+        node: Node,
+        end: ChainEnd,
+        tested: Node,
+        named: NamedValue,
+        ty: Type,
+        rest: impl FnOnce(&mut Self) -> Step<(ExprId, Type)>,
+    ) -> Step<(TypedExprKind, Type)> {
+        let span = self.span(tested)?;
+        let recorded = self.tested_type(tested)?;
+        let read = self.checker.get_non_nullable_type(recorded);
+        let view = self.lower_type_at(read, tested)?;
+        let absent = self.absent_kinds(recorded, &named.ty);
+        self.enter(node)?;
+        let built = self
+            .named_test(node, span, tested, &named, absent)
+            .and_then(|test| {
+                let absent = self.absent_value(node, span, &ty, end, tested)?;
+                let present = self.with_hole(
+                    node,
+                    tested,
+                    read,
+                    (Held::Variable(named), None),
+                    view,
+                    rest,
+                )?;
+                Ok((test, absent, present))
+            });
+        self.leave();
+        let (cond, then_, else_) = built?;
+        Ok((TypedExprKind::Ternary { cond, then_, else_ }, ty))
+    }
+
+    /// The test of a variable read again ([`NamedValue`]), a level below
+    /// the current one, as [`Self::chain_nullish_test`] tests a held value:
+    /// the first read is the variable's own lowering, which notes what the
+    /// tree cannot tell of it as a held value's lowering does; another is
+    /// its plain read again.
+    fn named_test(
+        &mut self,
+        node: Node,
+        span: Span,
+        tested: Node,
+        named: &NamedValue,
+        absent: Absent,
+    ) -> Step<ExprId> {
+        let mut first = Some(tested);
+        let mut read = |lowerer: &mut Self| match first.take() {
+            Some(tested) => lowerer.lower_expression(tested).map(|(read, _)| read),
+            None => lowerer.push_expr(named.read.clone(), span, named.ty.clone()),
+        };
+        self.enter(node)?;
+        let built = self.nullish_test_at(node, span, absent, &mut read);
+        self.leave();
+        built
     }
 
     /// What a held form of the value of `tested` (lowered at the tree
@@ -1243,7 +1431,7 @@ impl Lowerer<'_, '_> {
                 node,
                 tested,
                 parts.read,
-                (parts.temporary, None),
+                (Held::Viewed(parts.temporary), None),
                 parts.view,
                 present,
             );
@@ -1251,7 +1439,12 @@ impl Lowerer<'_, '_> {
         let span = parts.span;
         let held = parts.temporary.clone();
         let test = self.enter(node).and_then(|()| {
-            let test = self.equals_absent(node, span, &held, kind.clone(), kind_ty.clone());
+            let test = self.equals_absent(
+                node,
+                span,
+                (kind.clone(), kind_ty.clone()),
+                &mut |lowerer: &mut Self| lowerer.read_temporary(span, &held),
+            );
             self.leave();
             test
         })?;
@@ -1288,7 +1481,7 @@ impl Lowerer<'_, '_> {
         node: Node,
         tested: Node,
         read: TypeId,
-        (temporary, receiver): (Temporary, Option<Temporary>),
+        (held, receiver): (Held, Option<Temporary>),
         view: Type,
         rest: impl FnOnce(&mut Self) -> Step<(ExprId, Type)>,
     ) -> Step<ExprId> {
@@ -1296,12 +1489,11 @@ impl Lowerer<'_, '_> {
         let scope = self.current_scope();
         self.chains.holes.push(Hole {
             node: tested,
-            temporary,
+            held,
             scope,
             view,
             reads: 0,
             receiver,
-            plain: false,
         });
         let built = rest(self);
         let hole = self.chains.holes.pop();
@@ -1348,39 +1540,55 @@ impl Lowerer<'_, '_> {
             .rev()
             .find(|hole| hole.node == node)?;
         hole.reads = hole.reads.saturating_add(1);
-        let temporary = hole.temporary.clone();
-        let view = hole.view.clone();
-        if hole.plain {
-            return Some(self.span(node).and_then(|span| {
+        let (held, view, scope) = (hole.held.clone(), hole.view.clone(), hole.scope);
+        Some(self.read_hole(node, held, view, scope))
+    }
+
+    /// The read of the hole of `node`, held as `held`, in the scope
+    /// `scope`, at the current level: a dispatched call's temporary as it
+    /// is; else the temporary, or the variable read again, viewed as
+    /// `view` (the read a level below the view).
+    fn read_hole(
+        &mut self,
+        node: Node,
+        held: Held,
+        view: Type,
+        scope: ScopeId,
+    ) -> Step<(ExprId, Type)> {
+        let span = self.span(node)?;
+        let (read, read_ty, root) = match held {
+            Held::Plain(temporary) => {
                 self.enter(node)?;
                 let read = self.read_temporary(span, &temporary);
                 self.leave();
-                Ok((read?, temporary.ty))
-            }));
-        }
-        let path = ReferencePath::root(BindingId::Local {
-            name: temporary.name.name.clone(),
-            decl_scope: hole.scope,
-        });
-        Some(self.span(node).and_then(|span| {
-            self.enter(node)?;
-            let narrowed = self.enter(node).and_then(|()| {
-                let local = TypedExprKind::LocalRef {
+                return Ok((read?, temporary.ty));
+            }
+            Held::Viewed(temporary) => (
+                TypedExprKind::LocalRef {
                     ident: Ident {
                         name: temporary.name.name.clone(),
                         span,
                     },
                     boxed: false,
-                };
-                let narrowed = self.wrap_narrowed(node, local, temporary.ty.clone(), view, path);
-                self.leave();
-                narrowed
-            });
+                },
+                temporary.ty,
+                BindingId::Local {
+                    name: temporary.name.name,
+                    decl_scope: scope,
+                },
+            ),
+            Held::Variable(named) => (named.read, named.ty, named.root),
+        };
+        self.enter(node)?;
+        let narrowed = self.enter(node).and_then(|()| {
+            let narrowed = self.wrap_narrowed(node, read, read_ty, view, ReferencePath::root(root));
             self.leave();
-            let (kind, ty) = narrowed?;
-            let id = self.push_expr(kind, span, ty.clone())?;
-            Ok((id, ty))
-        }))
+            narrowed
+        });
+        self.leave();
+        let (kind, ty) = narrowed?;
+        let id = self.push_expr(kind, span, ty.clone())?;
+        Ok((id, ty))
     }
 
     /// The type of the step `step`'s own read, which TypeScript's record of
@@ -1627,7 +1835,9 @@ impl Lowerer<'_, '_> {
         absent: Absent,
     ) -> Step<ExprId> {
         self.enter(node)?;
-        let built = self.nullish_test_at(node, span, held, absent);
+        let built = self.nullish_test_at(node, span, absent, &mut |lowerer: &mut Self| {
+            lowerer.read_temporary(span, held)
+        });
         self.leave();
         built
     }
@@ -1657,24 +1867,36 @@ impl Lowerer<'_, '_> {
                     .any(|member| matches!(member.peel(), Type::Null)),
         };
         let span = self.span(node)?;
-        self.nullish_test_at(node, span, held, absent)
+        self.nullish_test_at(node, span, absent, &mut |lowerer: &mut Self| {
+            lowerer.read_temporary(span, held)
+        })
     }
 
-    /// [`Self::chain_nullish_test`] at the current level.
+    /// [`Self::chain_nullish_test`] at the current level, of the value
+    /// `read` reads (each time it is called, a read of its own).
     fn nullish_test_at(
         &mut self,
         node: Node,
         span: Span,
-        held: &Temporary,
         absent: Absent,
+        read: &mut impl FnMut(&mut Self) -> Step<ExprId>,
     ) -> Step<ExprId> {
         match (absent.undefined, absent.null) {
             (true, true) => self.enter(node).and_then(|()| {
                 let built = self
-                    .equals_absent(node, span, held, TypedExprKind::Undefined, Type::Undefined)
+                    .equals_absent(
+                        node,
+                        span,
+                        (TypedExprKind::Undefined, Type::Undefined),
+                        read,
+                    )
                     .and_then(|undefined| {
-                        let null =
-                            self.equals_absent(node, span, held, TypedExprKind::Null, Type::Null)?;
+                        let null = self.equals_absent(
+                            node,
+                            span,
+                            (TypedExprKind::Null, Type::Null),
+                            read,
+                        )?;
                         Ok((undefined, null))
                     });
                 self.leave();
@@ -1689,10 +1911,15 @@ impl Lowerer<'_, '_> {
                     Type::Boolean,
                 )
             }),
-            (true, false) => {
-                self.equals_absent(node, span, held, TypedExprKind::Undefined, Type::Undefined)
+            (true, false) => self.equals_absent(
+                node,
+                span,
+                (TypedExprKind::Undefined, Type::Undefined),
+                read,
+            ),
+            (false, true) => {
+                self.equals_absent(node, span, (TypedExprKind::Null, Type::Null), read)
             }
-            (false, true) => self.equals_absent(node, span, held, TypedExprKind::Null, Type::Null),
             // A defence: a testing `?.` holds a value `getNonNullableType`
             // changed, which the checker's facts say may be nullish; a
             // dispatch's held callee holds `undefined`.
@@ -1700,18 +1927,18 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// `#chain_n === <absent>` at the current level, its operands a level
+    /// `#chain_n === <absent>` at the current level (the value `read`
+    /// reads, compared with `absent` of its type), its operands a level
     /// below it.
     fn equals_absent(
         &mut self,
         node: Node,
         span: Span,
-        held: &Temporary,
-        absent: TypedExprKind,
-        absent_ty: Type,
+        (absent, absent_ty): (TypedExprKind, Type),
+        read: &mut impl FnMut(&mut Self) -> Step<ExprId>,
     ) -> Step<ExprId> {
         self.enter(node)?;
-        let operands = self.read_temporary(span, held).and_then(|lhs| {
+        let operands = read(self).and_then(|lhs| {
             let rhs = self.push_expr(absent, span, absent_ty)?;
             Ok((lhs, rhs))
         });

@@ -490,8 +490,9 @@ fn a_call_of_a_member_ending_a_chain_in_parentheses_under_bang_continues_the_cha
         );
         let typed_ast = lowered(&source);
         assert_eq!(asserted_absent(&typed_ast), 1, "{source}");
-        // The call is in the chain: one held value, `x`'s.
-        assert_eq!(declared(&typed_ast, "chain"), 1, "{source}");
+        // The call is in the chain: no held value of its own (`x`, which
+        // nothing assigns, is read again, I-715).
+        assert_eq!(declared(&typed_ast, "chain"), 0, "{source}");
     }
 }
 
@@ -518,7 +519,8 @@ fn a_call_of_a_member_ending_a_chain_under_satisfies_continues_the_chain() {
     let typed_ast = lowered(
         "type F = (i: number) => unknown;\nfunction t(x: { at: F } | undefined): string {\n  return String((x?.at satisfies unknown)?.(1));\n}\nfunction main(): number {\n  return 0;\n}\n",
     );
-    assert_eq!(declared(&typed_ast, "chain"), 1);
+    // (`x`, which nothing assigns, is read again, I-715: no held value.)
+    assert_eq!(declared(&typed_ast, "chain"), 0);
     assert_eq!(asserted_absent(&typed_ast), 0);
 }
 

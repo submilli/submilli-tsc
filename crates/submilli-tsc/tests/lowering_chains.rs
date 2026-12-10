@@ -3,13 +3,18 @@
 //! temporary (`#chain_n`), a `Ternary` on whether it is `undefined` (or
 //! `null`), `undefined` there (`true` for a `delete`) and the rest of the
 //! chain on the held value viewed as present otherwise; a `?.` of a value
-//! never nullish is the plain access. The parity crate runs such programs
+//! never nullish is the plain access. A `?.` of a variable that is a
+//! constant reference, which the checker did not narrow there, tests the
+//! variable and the rest reads it again (I-715, D-816), so the back end
+//! names it in the errors of the rest. The parity crate runs such programs
 //! through upstream's back end (`submilli-tsc-contract-parity/tests/
 //! lowering/554_*.ts` to `564_*.ts`); these tests hold the tree's form.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 mod common;
+
+use std::fmt::Write as _;
 
 use common::typecheck_to_typed_ast;
 use submilli_front_end::typed_ast::{TypedExpr, TypedExprKind, TypedStmtKind};
@@ -88,8 +93,9 @@ fn ternaries(typed_ast: &TypedAst) -> Vec<(ExprId, ExprId, ExprId)> {
 
 #[test]
 fn a_testing_question_dot_holds_its_value_and_tests_it() {
-    let source =
-        "function f(o: { p: number } | undefined): number | undefined {\n  return o?.p;\n}\n";
+    // (`v` is assigned after its declaration: no constant reference, so a
+    // temporary holds its value.)
+    let source = "function f(o: { p: number } | undefined): number | undefined {\n  let v = o;\n  v = o;\n  return v?.p;\n}\n";
     let typed_ast = lowered(source);
     assert_eq!(held(&typed_ast), ["#chain_0"]);
     let [(cond, then_, else_)] = ternaries(&typed_ast)[..] else {
@@ -133,6 +139,205 @@ fn a_testing_question_dot_holds_its_value_and_tests_it() {
     );
 }
 
+/// The `?.` test and the rest's read of the variable `name` in the tree of
+/// a chain that reads it again: whether the one `Ternary` tests
+/// `name === undefined` and its `else` reads `name` narrowed (by a path of
+/// the variable itself) as the receiver of its member.
+fn reads_the_variable_again(typed_ast: &TypedAst, name: &str) -> bool {
+    let [(cond, _, else_)] = ternaries(typed_ast)[..] else {
+        return false;
+    };
+    let reads = |id: ExprId| match &expr(typed_ast, id).kind {
+        TypedExprKind::LocalRef { ident, .. } => ident.name == name,
+        TypedExprKind::GlobalRef { name: read, .. } => read.name == name,
+        _ => false,
+    };
+    let tested = matches!(&expr(typed_ast, cond).kind,
+        TypedExprKind::Binary { op: BinOp::Eq, lhs, .. } if reads(*lhs));
+    let receiver = match &expr(typed_ast, else_).kind {
+        TypedExprKind::FieldAccess { receiver, .. }
+        | TypedExprKind::IndexAccess { receiver, .. }
+        | TypedExprKind::InterfacePropertyAccess { receiver, .. } => Some(*receiver),
+        _ => None,
+    };
+    let viewed = receiver.is_some_and(|receiver| {
+        matches!(&expr(typed_ast, receiver).kind,
+            TypedExprKind::Narrowed { source, path, .. }
+                if reads(*source) && path.chain.is_empty() && path.root.render() == name)
+    });
+    tested && viewed
+}
+
+#[test]
+fn a_question_dot_of_a_constant_reference_reads_the_variable_again() {
+    // I-715, D-816: a `const`, a parameter or a `let` nothing assigns after
+    // its declaration, a destructured `const`, a top-level `const` (in a
+    // function and at the top level): no temporary; the test reads the
+    // variable, and the rest reads it narrowed as the held value is.
+    let types = "interface O {\n  p: number;\n}\n";
+    for (declarations, read, name) in [
+        ("", "o?.p", "o"),
+        ("  const c: O | undefined = o;\n", "c?.p", "c"),
+        ("  let l: O | undefined = o;\n", "l?.p", "l"),
+        ("  const { d } = { d: o };\n", "d?.p", "d"),
+    ] {
+        let source = format!(
+            "{types}function f(o: O | undefined): number | undefined {{\n{declarations}  return {read};\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        assert_eq!(held(&typed_ast), [] as [String; 0], "{source}");
+        assert!(reads_the_variable_again(&typed_ast, name), "{source}");
+    }
+    // (Of a value the checker does not narrow by the initializer.)
+    let pick = "function pick(): O | undefined {\n  return { p: 1 };\n}\n";
+    for source in [
+        format!(
+            "{types}{pick}const t: O | undefined = pick();\nfunction f(): number | undefined {{\n  return t?.p;\n}}\n"
+        ),
+        format!("{types}{pick}const t: O | undefined = pick();\nconst u = t?.p;\n"),
+    ] {
+        let typed_ast = lowered(&source);
+        assert_eq!(held(&typed_ast), [] as [String; 0], "{source}");
+        assert!(reads_the_variable_again(&typed_ast, "t"), "{source}");
+    }
+    // An element read, which the back end names by its receiver.
+    let source =
+        "function f(xs: number[] | undefined): number | undefined {\n  return xs?.[4];\n}\n";
+    let typed_ast = lowered(source);
+    assert_eq!(held(&typed_ast), [] as [String; 0]);
+    assert!(reads_the_variable_again(&typed_ast, "xs"));
+}
+
+#[test]
+fn a_question_dot_of_a_variable_no_constant_reference_holds_its_value() {
+    // A temporary holds what JavaScript reads once: a parameter or a `let`
+    // assigned after its declaration (here or in a closure), a variable the
+    // checker narrowed at the `?.`, a member, a call.
+    let types = "interface O {\n  p: number;\n}\n";
+    for (body, read) in [
+        ("  o = o;\n", "o?.p"),
+        (
+            "  let l = o;\n  const set = () => {\n    l = undefined;\n  };\n  set();\n",
+            "l?.p",
+        ),
+        (
+            "  const n: O | string | undefined = o;\n  if (typeof n === \"string\") {\n    return 0;\n  }\n",
+            "n?.p",
+        ),
+        ("  const h = { o };\n", "h.o?.p"),
+        ("  const g = () => o;\n", "g()?.p"),
+        // A closure that reads a `const` declared after it (no binding of
+        // the tree yet where the closure is lowered, `closures`).
+        (
+            "  const g = () => later?.p;\n  const later: O | undefined = o;\n",
+            "g()",
+        ),
+    ] {
+        let source = format!(
+            "{types}function f(o: O | undefined): number | undefined {{\n{body}  return {read};\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        assert!(!held(&typed_ast).is_empty(), "{source}");
+    }
+    // A guarded local's use (a `case` clause's `const` read by a function
+    // the case block declares, which may run before it, `guarded`).
+    let source = format!(
+        "{types}function f(k: number, o: O | undefined): number | undefined {{\n  switch (k) {{\n    case 0:\n      const l: O | undefined = o;\n      function g(): number | undefined {{\n        return l?.p;\n      }}\n      return g();\n    default:\n      return 0;\n  }}\n}}\n"
+    );
+    let typed_ast = lowered(&source);
+    assert_eq!(held(&typed_ast).len(), 1, "{source}");
+    // A `const` holding a read that may find no value (row `missing-value`,
+    // INT-140), whose held form names the read where it finds none.
+    let source = "function f(xs: number[], i: number): string {\n  const a = xs[i];\n  return a?.toFixed(1) ?? \"u\";\n}\n";
+    let typed_ast = lowered(source);
+    assert_eq!(held(&typed_ast).len(), 1, "{source}");
+}
+
+#[test]
+fn many_constant_references_tested_are_read_again_in_bounded_time() {
+    // Each `?.` asks the checker whether its variable is a constant
+    // reference (`isConstantReference`, whose assignment marks are made
+    // once per function): 40 functions of 200 `const`s each and 40 of 200
+    // parameters each, every variable tested and read again. (A function
+    // of thousands is the pin's TS2563, too large for its flow analysis.)
+    let types = "interface O {\n  p: number;\n}\n";
+    let (functions, count) = (40, 200);
+    let (mut consts, mut reads) = (String::new(), String::new());
+    for i in 0..count {
+        let _ = write!(
+            consts,
+            "  const c{i}: O | undefined = o;\n  s += c{i}?.p ?? 0;\n"
+        );
+        let _ = writeln!(reads, "  s += p{i}?.p ?? 0;");
+    }
+    let params: Vec<String> = (0..count).map(|i| format!("p{i}: O | undefined")).collect();
+    let params = params.join(", ");
+    let source: String = std::iter::once(types.to_string())
+        .chain((0..functions).map(|n| {
+            format!(
+                "function f{n}(o: O | undefined): number {{\n  let s = 0;\n{consts}  return s;\n}}\nfunction g{n}({params}): number {{\n  let s = 0;\n{reads}  return s;\n}}\n"
+            )
+        }))
+        .collect();
+    let started = std::time::Instant::now();
+    let typed_ast = lowered(&source);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    assert_eq!(held(&typed_ast), [] as [String; 0]);
+    assert_eq!(ternaries(&typed_ast).len(), 2 * functions * count);
+}
+
+#[test]
+fn a_narrowed_read_through_a_question_dot_of_a_variable_read_again_is_valid() {
+    // A later `?.` of a chain whose first `?.` reads its variable again
+    // holds that conditional; a narrowing of the whole chain (not of the
+    // variable) gives a narrowed read whose path the validator follows
+    // through the conditional's rest to the variable (I-715's review).
+    let types = "interface I { s?: string }\ninterface O { inner?: I }\n";
+    let bodies = [
+        "function f(o: O | undefined): string {\n  delete o?.inner?.s;\n  return String(o?.inner?.s);\n}\n",
+        "const xo: O | undefined = pick();\nfunction pick(): O | undefined { return undefined; }\nfunction f(): string {\n  delete xo?.inner?.s;\n  return String(xo?.inner?.s);\n}\n",
+        "function f(o: O | undefined): string {\n  if (o?.inner?.s === undefined) return String(o?.inner?.s);\n  return \"s\";\n}\n",
+        "function f(c: { a?: { flag?: boolean } } | undefined): string {\n  if (!c?.a?.flag) return String(c?.a?.flag);\n  return \"t\";\n}\n",
+        "function f(c: { a?: { name?: string } } | undefined): string {\n  if (c?.a?.name === undefined) return c?.a?.name ?? \"anon\";\n  return \"n\";\n}\n",
+        "function f(m: { xs?: number[] } | undefined): string {\n  if (m?.xs?.[0] === undefined) return String(m?.xs?.[0]);\n  return \"x\";\n}\n",
+        "function f(o: { a?: { k?: number } } | undefined): string {\n  switch (o?.a?.k) {\n    case undefined:\n      return \"u\" + String(o?.a?.k);\n    default:\n      return \"d\";\n  }\n}\n",
+        "function f(o: { a?: { b?: number } } | undefined): string {\n  if (o?.a!.b === undefined) return String(o?.a!.b);\n  return \"b\";\n}\n",
+        "function f(o: { a?: { b?: number } } | undefined): string {\n  if ((o?.a)!.b === undefined) return String((o?.a)!.b);\n  return \"b\";\n}\n",
+        "function f(o: { a?: { b?: { c?: number } } } | undefined): string {\n  if (o?.a!.b?.c === undefined) return String(o?.a!.b?.c);\n  return \"c\";\n}\n",
+        "function f(xs: ({ p?: number } | undefined)[], i: number): string {\n  const x = xs[i];\n  if (x?.p === undefined) return String(x?.p);\n  return \"p\";\n}\n",
+        "function f(o: { a?: { b?: number } } | undefined): boolean {\n  return delete o?.a?.b;\n}\n",
+        // One `?.`: the narrowed read is the conditional itself.
+        "function f(o: { p?: number } | undefined): string {\n  if (o?.p === undefined) return String(o?.p);\n  return \"p\";\n}\n",
+    ];
+    for body in bodies {
+        let source = format!("{types}{body}");
+        let typed_ast = lowered(&source);
+        assert!(!ternaries(&typed_ast).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn a_constant_reference_only_ever_nullish_is_read_and_then_undefined() {
+    // A variable read again whose type is only `null` (the declared type,
+    // no narrowing): the chain is its read, then `undefined`; at the last
+    // `?.`, or at the first of two (the head's).
+    for body in ["return p?.[0];", "return p?.[0]?.[1];"] {
+        let source = format!("function f(p: null): number | undefined {{\n  {body}\n}}\n");
+        let typed_ast = lowered(&source);
+        assert!(ternaries(&typed_ast).is_empty(), "{source}");
+        assert!(held(&typed_ast).is_empty(), "{source}");
+        assert!(
+            exprs(&typed_ast).iter().any(|expression| matches!(
+                &expression.kind,
+                TypedExprKind::EffectThen { effect, result }
+                    if matches!(&expr(&typed_ast, *effect).kind, TypedExprKind::LocalRef { ident, .. } if ident.name == "p")
+                        && matches!(expr(&typed_ast, *result).kind, TypedExprKind::Undefined)
+            )),
+            "{source}"
+        );
+    }
+}
+
 #[test]
 fn a_value_that_may_be_null_and_undefined_is_tested_for_what_its_type_holds() {
     for (declared, tests) in [
@@ -141,32 +346,54 @@ fn a_value_that_may_be_null_and_undefined_is_tested_for_what_its_type_holds() {
         // An alias of the union, which the declaration names.
         ("M", "undefined null"),
     ] {
-        let source = format!(
-            "type M = {{ p: number }} | null | undefined;\nfunction f(o: {declared}): number | undefined {{\n  return o?.p;\n}}\n"
-        );
-        let typed_ast = lowered(&source);
-        let [(cond, ..)] = ternaries(&typed_ast)[..] else {
-            panic!("{source}: one test");
-        };
-        let compared = |id: ExprId| match &expr(&typed_ast, id).kind {
-            TypedExprKind::Binary {
-                op: BinOp::Eq, rhs, ..
-            } => match expr(&typed_ast, *rhs).kind {
-                TypedExprKind::Undefined => "undefined",
-                TypedExprKind::Null => "null",
+        // Read again (`o` never assigned), and held (`o = o;`): the test
+        // reads the variable, or the temporary.
+        for (assigned, read) in [("", "o"), ("o = o;\n  ", "#chain_")] {
+            let source = format!(
+                "type M = {{ p: number }} | null | undefined;\nfunction f(o: {declared}): number | undefined {{\n  {assigned}return o?.p;\n}}\n"
+            );
+            let typed_ast = lowered(&source);
+            let [(cond, ..)] = ternaries(&typed_ast)[..] else {
+                panic!("{source}: one test");
+            };
+            let reads = |id: ExprId| match &expr(&typed_ast, id).kind {
+                TypedExprKind::Binary {
+                    op: BinOp::Eq, lhs, ..
+                } => {
+                    matches!(&expr(&typed_ast, *lhs).kind,
+                    TypedExprKind::LocalRef { ident, .. } if ident.name.starts_with(read))
+                }
+                _ => false,
+            };
+            let compared = |id: ExprId| match &expr(&typed_ast, id).kind {
+                TypedExprKind::Binary {
+                    op: BinOp::Eq, rhs, ..
+                } => match expr(&typed_ast, *rhs).kind {
+                    TypedExprKind::Undefined => "undefined",
+                    TypedExprKind::Null => "null",
+                    _ => "other",
+                },
                 _ => "other",
-            },
-            _ => "other",
-        };
-        let found = match &expr(&typed_ast, cond).kind {
-            TypedExprKind::Binary {
-                op: BinOp::Or,
-                lhs,
-                rhs,
-            } => format!("{} {}", compared(*lhs), compared(*rhs)),
-            _ => compared(cond).to_string(),
-        };
-        assert_eq!(found, tests, "{source}");
+            };
+            let found = match &expr(&typed_ast, cond).kind {
+                TypedExprKind::Binary {
+                    op: BinOp::Or,
+                    lhs,
+                    rhs,
+                } => format!("{} {}", compared(*lhs), compared(*rhs)),
+                _ => compared(cond).to_string(),
+            };
+            assert_eq!(found, tests, "{source}");
+            let each_reads = match &expr(&typed_ast, cond).kind {
+                TypedExprKind::Binary {
+                    op: BinOp::Or,
+                    lhs,
+                    rhs,
+                } => reads(*lhs) && reads(*rhs),
+                _ => reads(cond),
+            };
+            assert!(each_reads, "{source}");
+        }
     }
 }
 
@@ -190,6 +417,7 @@ fn each_testing_question_dot_holds_the_value_the_chain_has_there() {
     // `a?.b?.c`: two held values, the second the first's held form; `a?.b.c`
     // and `a?.b!.c`: one, whose rest reads `b` and `c`.
     let types = "interface C {\n  c: number;\n}\ninterface B {\n  b?: C;\n  d: C;\n}\n";
+    // (`a` is assigned after its declaration, so a temporary holds it.)
     for (chain, holds) in [
         ("a?.b?.c", 2),
         ("a?.d.c", 1),
@@ -200,16 +428,23 @@ fn each_testing_question_dot_holds_the_value_the_chain_has_there() {
         ("a?.d?.c", 1),
     ] {
         let source = format!(
-            "{types}function f(a: B | undefined): number | undefined {{\n  return {chain};\n}}\n"
+            "{types}function f(a: B | undefined): number | undefined {{\n  a = a;\n  return {chain};\n}}\n"
         );
         let typed_ast = lowered(&source);
         assert_eq!(held(&typed_ast).len(), holds, "{source}");
+        assert_eq!(ternaries(&typed_ast).len(), holds, "{source}");
+        // (A parameter nothing assigns is read again: one temporary less.)
+        let source = format!(
+            "{types}function f(a: B | undefined): number | undefined {{\n  return {chain};\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        assert_eq!(held(&typed_ast).len(), holds - 1, "{source}");
         assert_eq!(ternaries(&typed_ast).len(), holds, "{source}");
     }
     // The second held value is the first's held form: where the first finds
     // no value, the second finds `undefined`.
     let source = format!(
-        "{types}function f(a: B | undefined): number | undefined {{\n  return a?.b?.c;\n}}\n"
+        "{types}function f(a: B | undefined): number | undefined {{\n  a = a;\n  return a?.b?.c;\n}}\n"
     );
     let typed_ast = lowered(&source);
     let values: Vec<&TypedExprKind> = (0..typed_ast.stmts_len())
@@ -228,6 +463,26 @@ fn each_testing_question_dot_holds_the_value_the_chain_has_there() {
         .collect();
     assert!(matches!(values[0], TypedExprKind::LocalRef { .. }));
     assert!(matches!(values[1], TypedExprKind::Sequence { .. }));
+    // So of a variable read again, whose form is its `Ternary`.
+    let source = format!(
+        "{types}function f(a: B | undefined): number | undefined {{\n  return a?.b?.c;\n}}\n"
+    );
+    let typed_ast = lowered(&source);
+    let values: Vec<&TypedExprKind> = (0..typed_ast.stmts_len())
+        .filter_map(|index| {
+            match &typed_ast
+                .try_stmt(StmtId(u32::try_from(index).unwrap()))
+                .unwrap()
+                .kind
+            {
+                TypedStmtKind::Const { name, value, .. } if name.name.starts_with("#chain_") => {
+                    Some(&expr(&typed_ast, *value).kind)
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    assert!(matches!(values[..], [TypedExprKind::Ternary { .. }]));
 }
 
 #[test]
@@ -267,7 +522,7 @@ fn a_chain_steps_read_is_of_its_own_type() {
             !exprs(&typed_ast)
                 .iter()
                 .any(|expression| matches!(&expression.kind, TypedExprKind::Narrowed { source, .. }
-                    if !matches!(&expr(&typed_ast, *source).kind, TypedExprKind::LocalRef { ident, .. } if ident.name.starts_with("#chain_")))),
+                    if !matches!(&expr(&typed_ast, *source).kind, TypedExprKind::LocalRef { ident, .. } if ident.name == "o"))),
             "{source}"
         );
         let [(_, _, else_)] = ternaries(&typed_ast)[..] else {
@@ -312,7 +567,7 @@ fn a_member_the_value_decides_is_decided_inside_the_chain() {
     // INT-030's dispatch, on the held value viewed as present.
     let source = "function f(x: string | string[] | undefined): number | undefined {\n  return x?.length;\n}\n";
     let typed_ast = lowered(source);
-    assert_eq!(held(&typed_ast), ["#chain_0"]);
+    assert_eq!(held(&typed_ast), [] as [String; 0]);
     let dispatched = (0..typed_ast.stmts_len()).any(|index| {
         matches!(
             &typed_ast.try_stmt(StmtId(u32::try_from(index).unwrap())).unwrap().kind,
@@ -406,7 +661,8 @@ fn a_long_chain_is_walked_once_and_meets_the_typed_height() {
         "?.e".repeat(500)
     );
     let typed_ast = lowered(&source);
-    assert_eq!(held(&typed_ast).len(), 501);
+    // (`a` is read again: one temporary per `?.` after it.)
+    assert_eq!(held(&typed_ast).len(), 500);
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
 }
 
@@ -415,16 +671,17 @@ fn a_value_nullish_by_void_or_a_type_parameter_is_tested() {
     // TypeScript's criterion: `getNonNullableType` changes the type (a
     // `void`, a type parameter of no bound), not `isNullableType`.
     for (source, tests) in [
+        // (Each parameter assigned, so that a temporary holds it.)
         (
-            "function f(o: { p: number } | void): number | undefined {\n  return o?.p;\n}\n",
+            "function f(o: { p: number } | void): number | undefined {\n  o = o;\n  return o?.p;\n}\n",
             1,
         ),
         (
-            "function f<T>(x: T): string | undefined {\n  return x?.toString();\n}\n",
+            "function f<T>(x: T): string | undefined {\n  x = x;\n  return x?.toString();\n}\n",
             1,
         ),
         (
-            "function f(g: (() => number) | void): number | undefined {\n  return g?.();\n}\n",
+            "function f(g: (() => number) | void): number | undefined {\n  g = g;\n  return g?.();\n}\n",
             1,
         ),
         // `T[K]`: tested by the checker's facts of it, as `T`'s value.
@@ -437,8 +694,9 @@ fn a_value_nullish_by_void_or_a_type_parameter_is_tested() {
         assert_eq!(held(&typed_ast).len(), tests, "{source}");
     }
     // A type parameter's value may be `undefined` or `null`: both tested.
-    let typed_ast =
-        lowered("function f<T>(x: T): string | undefined {\n  return x?.toString();\n}\n");
+    let typed_ast = lowered(
+        "function f<T>(x: T): string | undefined {\n  x = x;\n  return x?.toString();\n}\n",
+    );
     // (`toString` of it is decided by the value inside: the chain's own
     // test is the `||` of the held value's two.)
     let tests_both = ternaries(&typed_ast).into_iter().any(|(cond, ..)| {
@@ -452,6 +710,20 @@ fn a_value_nullish_by_void_or_a_type_parameter_is_tested() {
         };
         matches!(&expr(&typed_ast, *lhs).kind, TypedExprKind::Binary { lhs, .. }
             if matches!(&expr(&typed_ast, *lhs).kind, TypedExprKind::LocalRef { ident, .. } if ident.name == "#chain_0"))
+    });
+    assert!(tests_both);
+    // So of a variable read again: its test reads the variable, the `||`'s
+    // second operand too.
+    let typed_ast =
+        lowered("function f<T>(x: T): string | undefined {\n  return x?.toString();\n}\n");
+    assert_eq!(held(&typed_ast), [] as [String; 0]);
+    let reads_x = |id: ExprId| {
+        matches!(&expr(&typed_ast, id).kind, TypedExprKind::Binary { lhs, .. }
+            if matches!(&expr(&typed_ast, *lhs).kind, TypedExprKind::LocalRef { ident, .. } if ident.name == "x"))
+    };
+    let tests_both = ternaries(&typed_ast).into_iter().any(|(cond, ..)| {
+        matches!(&expr(&typed_ast, cond).kind,
+            TypedExprKind::Binary { op: BinOp::Or, lhs, rhs } if reads_x(*lhs) && reads_x(*rhs))
     });
     assert!(tests_both);
 }
@@ -615,9 +887,10 @@ fn a_call_question_dot_of_a_signatures_member_passes_the_receiver_through_its_vi
 #[test]
 fn a_call_question_dot_after_another_holds_the_rest_where_its_receiver_is() {
     // `x?.h.at?.(1)`: the receiver `x?.h` is read inside the first `?.`'s
-    // rest, so the call's held form is that rest, nested in it.
+    // rest, so the call's held form is that rest, nested in it. (`x` is
+    // assigned, so that a temporary holds it too.)
     let source = format!(
-        "{HOLDER}function f(x: {{ h: H }} | undefined): string | undefined {{\n  return x?.h.at?.(1)?.toFixed(2);\n}}\n"
+        "{HOLDER}function f(x: {{ h: H }} | undefined): string | undefined {{\n  x = x;\n  return x?.h.at?.(1)?.toFixed(2);\n}}\n"
     );
     let typed_ast = lowered(&source);
     assert_eq!(held_receivers(&typed_ast), ["#object_1"]);

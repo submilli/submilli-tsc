@@ -100,3 +100,4 @@ packages/modules/static_setter_writes_its_field	SUB-2676	load	type mismatch: exp
 982_aliased_object_type_tests.ts	SUB-2688	result	3	1\n2\n3\n
 985_literal_field_test_of_a_host_value.ts	SUB-2689	result	1	1\n
 986_required_object_member_of_a_structural_value.ts	SUB-2526	result	1	1\n
+1003_held_chain_receivers_name_their_receiver.ts	SUB-2702	result	4	1: a member\n2: a member's member\n3: a `let` assigned after its declaration\n4: a variable the checker narrowed\n

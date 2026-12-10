@@ -222,6 +222,12 @@ fn a_built_ins_member_by_a_key_of_one_name_is_read_at_its_constraint() {
         // the member's own type, not the chain's.
         (
             "<T extends number[], K extends \"length\">(t: T | undefined, k: K)",
+            "t = t;\n  return t?.[k] ?? -1;",
+            Some(Type::union(vec![Type::Number, Type::Undefined])),
+        ),
+        // The same, `t` read again (never assigned, D-816).
+        (
+            "<T extends number[], K extends \"length\">(t: T | undefined, k: K)",
             "return t?.[k] ?? -1;",
             Some(Type::union(vec![Type::Number, Type::Undefined])),
         ),
@@ -238,11 +244,13 @@ fn a_built_ins_member_by_a_key_of_one_name_is_read_at_its_constraint() {
                 "{source}"
             );
         }
+        // (The chain: its held form's sequence, or the conditional of a
+        // variable read again.)
         if let Some(ty) = ty {
             assert!(
                 expressions(&typed_ast).iter().any(|expression| matches!(
                     expression.kind,
-                    TypedExprKind::Sequence { .. }
+                    TypedExprKind::Sequence { .. } | TypedExprKind::Ternary { .. }
                 ) && expression.ty == ty),
                 "{source}"
             );

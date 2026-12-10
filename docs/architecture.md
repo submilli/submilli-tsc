@@ -170,7 +170,9 @@ the type each step is read at while its chain is lowered, through
 holds the member's receiver first, `#object_<n>`, which the call passes
 as `this`, `CallClosure.receiver`, the rest of the chain from such a
 call held inside an earlier `?.`'s rest, where the receiver is read;
-INT-054, D-433),
+INT-054, D-433; a variable that is a constant reference, not narrowed at
+the `?.`, is tested and read again instead of held, `NamedValue`, so the
+back end names it in the errors of the rest; INT-146, D-816),
 `classes` (a class of the top level with no `extends` and no type
 parameters: its entry built with the script's types, its
 `TypedClassDecl` with its members' bodies lowered after the top level,

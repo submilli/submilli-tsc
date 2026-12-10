@@ -18,7 +18,7 @@
 //! expression that is no name and no member calls the function it holds
 //! (`calls`).
 
-use submilli_front_end::narrowing::BindingId;
+use submilli_front_end::narrowing::{BindingId, ScopeId};
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{BinOp, ExprId, GenericParameters, Ident, MangledName, Type, UnOp};
 
@@ -1430,7 +1430,7 @@ impl Lowerer<'_, '_> {
 
     /// What the use `node` of a local tests first, where it is a guarded
     /// local's use that may run before its declaration (`guarded`).
-    fn use_guard(&self, node: Node) -> Option<super::guarded::GuardTest> {
+    pub(super) fn use_guard(&self, node: Node) -> Option<super::guarded::GuardTest> {
         let symbol = self.expression_facts(node).and_then(|facts| facts.symbol)?;
         self.guard_at(node, symbol)
     }
@@ -1519,25 +1519,8 @@ impl Lowerer<'_, '_> {
                     lowerer.narrowed_read(node, read, ty, narrowed, root)
                 });
             }
-            Binding::Local(ty, scope) => (
-                TypedExprKind::LocalRef {
-                    ident: ident.clone(),
-                    boxed: false,
-                },
-                ty,
-                BindingId::Local {
-                    name: ident.name,
-                    decl_scope: scope,
-                },
-            ),
-            Binding::Global(mangled, ty) => (
-                TypedExprKind::GlobalRef {
-                    mangled: mangled.clone(),
-                    name: ident,
-                },
-                ty,
-                BindingId::Global(mangled),
-            ),
+            Binding::Local(ty, scope) => local_read(ident, ty, scope),
+            Binding::Global(mangled, ty) => global_read(ident, mangled, ty),
         };
         // Where the checker narrowed the read, the `Narrowed` around it
         // (`narrowing`).
@@ -3046,4 +3029,41 @@ impl Lowerer<'_, '_> {
         }
         inside
     }
+}
+
+/// The plain read of the local `ident` names, of the declared type `ty`,
+/// declared in `scope`, with the binding it names.
+pub(super) fn local_read(
+    ident: Ident,
+    ty: Type,
+    scope: ScopeId,
+) -> (TypedExprKind, Type, BindingId) {
+    (
+        TypedExprKind::LocalRef {
+            ident: ident.clone(),
+            boxed: false,
+        },
+        ty,
+        BindingId::Local {
+            name: ident.name,
+            decl_scope: scope,
+        },
+    )
+}
+
+/// The plain read of the top-level variable `ident` names, of the mangled
+/// name `mangled` and the declared type `ty`, with the binding it names.
+pub(super) fn global_read(
+    ident: Ident,
+    mangled: MangledName,
+    ty: Type,
+) -> (TypedExprKind, Type, BindingId) {
+    (
+        TypedExprKind::GlobalRef {
+            mangled: mangled.clone(),
+            name: ident,
+        },
+        ty,
+        BindingId::Global(mangled),
+    )
 }

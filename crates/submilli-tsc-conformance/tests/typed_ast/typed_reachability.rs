@@ -315,12 +315,18 @@ impl Reachable {
         let add =
             |kind: &TypedExprKind| matches!(kind, TypedExprKind::Binary { op: BinOp::Add, .. });
         let template = add(&expr.kind) && holder.is_some_and(add);
-        self.inner
-            .insert(if (parent.held_inner || piece || template) && !part {
+        // (Ours.) A conditional at the span of what it holds is a `?.` the
+        // lowering writes as a test of a variable it reads again (D-816):
+        // the conditional is the chain the source wrote, and its test and
+        // arms, at the chain's span, are the lowering's.
+        let chain = holder.is_some_and(|kind| matches!(kind, TypedExprKind::Ternary { .. }));
+        self.inner.insert(
+            if (parent.held_inner || piece || template || chain) && !part {
                 id
             } else {
                 parent.id
-            });
+            },
+        );
     }
 }
 

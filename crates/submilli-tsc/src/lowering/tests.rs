@@ -12230,7 +12230,9 @@ fn a_chain_of_identity_casts_and_satisfies_fits_the_documented_stack() {
 // ----------------------------------------------------------------------
 
 /// The held form of `o?.p` of an `o` of `source`: its `Sequence`, its
-/// `Ternary` and the view of its held value.
+/// `Ternary` and the view of its held value. (The sources of these tests
+/// assign the variable a `?.` tests, `o = o;`, so that a temporary holds it:
+/// a constant reference is read again, with no held form, I-715.)
 fn chain_parts(typed_ast: &TypedAst) -> (ExprId, ExprId, ExprId) {
     let sequence = expression_ids(typed_ast, |e| {
         matches!(e.kind, TypedExprKind::Sequence { .. })
@@ -12289,7 +12291,8 @@ fn wider_view(typed_ast: &TypedAst, view: ExprId) -> Type {
 fn an_optional_chains_held_form_is_valid_and_each_defect_found() {
     // `Sequence { const #chain_0 = o; #chain_0 === undefined ? undefined :
     // (#chain_0 as { p: number }).p }`.
-    let source = "function f(o: { p: number } | undefined): number | undefined { return o?.p; }";
+    let source =
+        "function f(o: { p: number } | undefined): number | undefined { o = o; return o?.p; }";
     let (typed_ast, externals) = lowered_tree(source);
     assert_eq!(defect_with(&typed_ast, &externals), "valid");
     let not_tested = "an optional chain's held value is not tested";
@@ -12380,7 +12383,7 @@ fn an_optional_chains_held_form_is_valid_and_each_defect_found() {
         "an optional chain's test outside its held form"
     );
     // A view outside the branch its own test proved.
-    let source = "function g(x: number | undefined, y: number | undefined): number { return 0; }\nfunction f(a: { p: number } | undefined, b: { p: number } | undefined): number { return g(a?.p, b?.p); }";
+    let source = "function g(x: number | undefined, y: number | undefined): number { return 0; }\nfunction f(a: { p: number } | undefined, b: { p: number } | undefined): number { a = a; b = b; return g(a?.p, b?.p); }";
     assert_eq!(
         defect_after(source, |t| {
             let views = chain_views(t);
@@ -12400,8 +12403,7 @@ fn an_optional_chains_held_form_is_valid_and_each_defect_found() {
     );
     // A value that may be `null` and `undefined` is tested for both, in
     // that order.
-    let source =
-        "function f(o: { p: number } | null | undefined): number | undefined { return o?.p; }";
+    let source = "function f(o: { p: number } | null | undefined): number | undefined { o = o; return o?.p; }";
     let (typed_ast, externals) = lowered_tree(source);
     assert_eq!(defect_with(&typed_ast, &externals), "valid");
     assert_eq!(
@@ -12461,8 +12463,7 @@ fn asserted_absent_parts(typed_ast: &TypedAst) -> (ExprId, ExprId, StmtId, ExprI
 fn each_clause_of_an_asserted_chains_absent_value_is_held() {
     // `(x?.g!)(4)` (INT-084, I-396): where the `?.` finds no value, the `!`
     // of `undefined` held at the chain's type or `undefined`.
-    let source =
-        "function f(x: { g?: (i: number) => number } | undefined): number { return (x?.g!)(4); }";
+    let source = "function f(x: { g?: (i: number) => number } | undefined): number { x = x; return (x?.g!)(4); }";
     let not_tested = "an optional chain's held value is not tested";
     // Of the chain's type.
     assert_eq!(
@@ -12561,7 +12562,8 @@ fn each_clause_of_an_asserted_chains_absent_value_is_held() {
 
 #[test]
 fn each_clause_of_an_optional_chains_held_form_is_held() {
-    let source = "function f(o: { p: number } | undefined): number | undefined { return o?.p; }";
+    let source =
+        "function f(o: { p: number } | undefined): number | undefined { o = o; return o?.p; }";
     let not_tested = "an optional chain's held value is not tested";
     // The test's `Ternary` is of its sequence's type.
     assert_eq!(
@@ -12606,8 +12608,7 @@ fn each_clause_of_an_optional_chains_held_form_is_held() {
     // (The branch the test proves the value absent in is the absent value
     // alone, a literal: no view can be there, `chain_form`.)
     // An `||` tests one held value.
-    let source =
-        "function f(o: { p: number } | null | undefined): number | undefined { return o?.p; }";
+    let source = "function f(o: { p: number } | null | undefined): number | undefined { o = o; return o?.p; }";
     assert_eq!(
         defect_after(source, |t| {
             let (_, ternary, _) = chain_parts(t);
@@ -12630,20 +12631,20 @@ fn each_clause_of_an_optional_chains_held_form_is_held() {
     // which may be either, for both, and viewed as its non-nullable form
     // (`T & {}`).
     for source in [
-        "function f(o: { p: number } | void): number | undefined { return o?.p; }",
-        "function f<T>(x: T): string | undefined { return x?.toString(); }",
-        "function f<T>(x: T | undefined): string | undefined { return x?.toString(); }",
+        "function f(o: { p: number } | void): number | undefined { o = o; return o?.p; }",
+        "function f<T>(x: T): string | undefined { x = x; return x?.toString(); }",
+        "function f<T>(x: T | undefined): string | undefined { x = x; return x?.toString(); }",
         "function f<T, K extends keyof T>(o: T, k: K): string | undefined { return o[k]?.toString(); }",
         // Conditional types and `NoInfer<T>` beside `undefined` or `null`:
         // viewed as `X & {}` (`getNonNullableType`), an intersection.
-        "function f<T>(x: Exclude<T, null> | undefined): string | undefined { return x?.toString(); }",
-        "function f<T>(x: Exclude<T, undefined> | null): string | undefined { return x?.toString(); }",
-        "type D<T> = T extends null ? never : T;\nfunction f<T>(x: D<T> | undefined): string | undefined { return x?.toString(); }",
-        "function f<T>(x: NoInfer<T> | undefined): string | undefined { return x?.toString(); }",
-        "function f<F extends () => unknown>(x: ReturnType<F> | undefined): string | undefined { return x?.toString(); }",
-        "function g<T>(x: Exclude<T, null>): string | undefined { return x?.toString(); }",
+        "function f<T>(x: Exclude<T, null> | undefined): string | undefined { x = x; return x?.toString(); }",
+        "function f<T>(x: Exclude<T, undefined> | null): string | undefined { x = x; return x?.toString(); }",
+        "type D<T> = T extends null ? never : T;\nfunction f<T>(x: D<T> | undefined): string | undefined { x = x; return x?.toString(); }",
+        "function f<T>(x: NoInfer<T> | undefined): string | undefined { x = x; return x?.toString(); }",
+        "function f<F extends () => unknown>(x: ReturnType<F> | undefined): string | undefined { x = x; return x?.toString(); }",
+        "function g<T>(x: Exclude<T, null>): string | undefined { x = x; return x?.toString(); }",
         // `unknown` (under a directive: the pin's TS18046), viewed as `{}`.
-        "function f(x: unknown): string | undefined {\n  // @ts-ignore\n  return x?.toString();\n}",
+        "function f(x: unknown): string | undefined {\n  x = x;\n  // @ts-ignore\n  return x?.toString();\n}",
     ] {
         let (typed_ast, externals) = lowered_tree(source);
         assert_eq!(defect_with(&typed_ast, &externals), "valid", "{source}");
@@ -12651,7 +12652,7 @@ fn each_clause_of_an_optional_chains_held_form_is_held() {
     // `unknown`'s view is `{}`, no other object.
     assert_eq!(
         defect_after(
-            "function f(x: unknown): string | undefined {\n  // @ts-ignore\n  return x?.toString();\n}",
+            "function f(x: unknown): string | undefined {\n  x = x;\n  // @ts-ignore\n  return x?.toString();\n}",
             |t| {
                 let (.., view) = chain_parts(t);
                 let mut other = t.try_expr(view).unwrap().ty.clone();
@@ -12675,7 +12676,7 @@ fn each_clause_of_an_optional_chains_held_form_is_held() {
     // member the value holds.
     assert_eq!(
         defect_after(
-            "function f<T>(x: Exclude<T, null> | undefined): string | undefined { return x?.toString(); }",
+            "function f<T>(x: Exclude<T, null> | undefined): string | undefined { x = x; return x?.toString(); }",
             |t| {
                 let (.., view) = chain_parts(t);
                 let mut other = t.try_expr(view).unwrap().ty.clone();
@@ -12691,7 +12692,7 @@ fn each_clause_of_an_optional_chains_held_form_is_held() {
     // A type parameter's view stands for a type parameter the value holds.
     assert_eq!(
         defect_after(
-            "function f<T, U>(x: T | undefined, u: U): string | undefined { return x?.toString(); }",
+            "function f<T, U>(x: T | undefined, u: U): string | undefined { x = x; return x?.toString(); }",
             |t| {
                 // The view's `NonNullable<T>` (or `T & {}`) made `U`'s.
                 let (.., view) = chain_parts(t);
@@ -12715,7 +12716,7 @@ fn a_narrowed_path_through_an_optional_chains_held_values_reads_them() {
     // After `delete o?.inner?.s`, the read `o?.inner?.s` is narrowed (to
     // `undefined`): its `Narrowed` path `o.inner.s` reads through the
     // chain's held forms and their narrowed temporaries to `o`.
-    let source = "interface I { s?: string }\ninterface O { inner?: I }\nfunction f(o: O | undefined): string | undefined {\n  delete o?.inner?.s;\n  return o?.inner?.s;\n}";
+    let source = "interface I { s?: string }\ninterface O { inner?: I }\nfunction f(o: O | undefined): string | undefined {\n  o = o;\n  delete o?.inner?.s;\n  return o?.inner?.s;\n}";
     let (typed_ast, externals) = lowered_tree(source);
     assert_eq!(defect_with(&typed_ast, &externals), "valid");
     let renamed = |t: &mut TypedAst, id: ExprId, rename: &dyn Fn(&mut ReferencePath)| {
@@ -12756,6 +12757,79 @@ fn a_narrowed_path_through_an_optional_chains_held_values_reads_them() {
                     decl_scope: ScopeId(2),
                 };
             });
+        }),
+        not_its_path
+    );
+}
+
+#[test]
+fn a_narrowed_path_through_a_question_dot_of_a_variable_read_again_reads_it() {
+    // `o` is never assigned: the first `?.` reads it again (D-816), a
+    // conditional the second `?.` holds; the narrowed read `o?.inner?.s`
+    // after the `delete` reads through the conditional's rest to `o`.
+    let source = "interface I { s?: string }\ninterface O { inner?: I }\nfunction f(o: O | undefined): string | undefined {\n  delete o?.inner?.s;\n  return o?.inner?.s;\n}";
+    let (typed_ast, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    // The conditionals of `o` (`o === undefined ? … : Narrowed(o).inner`).
+    let of_o = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(&e.kind, TypedExprKind::Ternary { cond, .. }
+                if matches!(&t.try_expr(*cond).unwrap().kind,
+                    TypedExprKind::Binary { lhs, .. }
+                        if matches!(&t.try_expr(*lhs).unwrap().kind,
+                            TypedExprKind::LocalRef { ident, .. } if ident.name == "o")))
+        })
+    };
+    assert_eq!(of_o(&typed_ast).len(), 2, "{source}");
+    let not_its_path = "a narrowed read's path is not the reference its source reads";
+    // The path names a member the rest does not read.
+    assert_eq!(
+        defect_after(source, |t| {
+            let outer = expression_ids(t, |e| {
+                matches!(&e.kind, TypedExprKind::Narrowed { path, .. }
+                    if matches!(&path.root, BindingId::Local { name, .. } if name == "o")
+                        && path.chain.len() == 2)
+            })[0];
+            let TypedExprKind::Narrowed { inner, .. } = t.try_expr(outer).unwrap().kind else {
+                panic!("a narrowed read")
+            };
+            for id in [outer, inner] {
+                match &mut t.try_expr_mut(id).unwrap().kind {
+                    TypedExprKind::Narrowed { path, .. }
+                    | TypedExprKind::LocalNarrowRef { path, .. } => {
+                        path.chain[0] = PathElem::Field("q".to_string());
+                    }
+                    _ => {}
+                }
+            }
+        }),
+        not_its_path
+    );
+    // A conditional whose `else` is not at its span is the source's: no
+    // chain's rest to follow.
+    assert_eq!(
+        defect_after(source, |t| {
+            for id in of_o(t) {
+                let TypedExprKind::Ternary { else_, .. } = t.try_expr(id).unwrap().kind else {
+                    continue;
+                };
+                t.try_expr_mut(else_).unwrap().span.start += 1;
+            }
+        }),
+        not_its_path
+    );
+    // Nor one whose `then` is no chain's value where its `?.` finds none
+    // (here a string, of a type the chain's own holds).
+    assert_eq!(
+        defect_after(source, |t| {
+            for id in of_o(t) {
+                let TypedExprKind::Ternary { then_, .. } = t.try_expr(id).unwrap().kind else {
+                    continue;
+                };
+                let absent = t.try_expr_mut(then_).unwrap();
+                absent.kind = TypedExprKind::String("none".to_string());
+                absent.ty = Type::String;
+            }
         }),
         not_its_path
     );
