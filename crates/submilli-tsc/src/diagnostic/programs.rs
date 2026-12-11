@@ -200,11 +200,22 @@ fn an_unavailable_name_comes_before_the_errors_that_follow_from_it() {
     assert_eq!(codes, [Code::Ts(2322), Code::Stc(Stc::CheckerOnlyName)]);
     // A call's use is its callee: the pin's TS2349 at `globalThis` follows
     // from it, the TS2304 of an argument does not.
+    // (Of the pin's, the count of notes that say so: the TS2304 has its
+    // own hints, DIA-002.)
     let source = "globalThis(nope);\n";
     let found = structured(source);
+    let follows_notes = |d: &Diagnostic| {
+        d.help
+            .iter()
+            .filter(|help| matches!(help, Help::Note { text } if text.starts_with("this error follows from")))
+            .count()
+    };
     let shown: Vec<(Code, &str, usize)> = found
         .iter()
-        .map(|d| (d.code, at(source, d.span), d.help.len()))
+        .map(|d| match d.code {
+            Code::Ts(_) => (d.code, at(source, d.span), follows_notes(d)),
+            Code::Stc(_) => (d.code, at(source, d.span), d.help.len()),
+        })
         .collect();
     assert_eq!(
         shown,
@@ -242,7 +253,7 @@ fn an_unavailable_name_comes_before_the_errors_that_follow_from_it() {
     let source = "const a = globalThis[\"nope\"];\nconst k: string = \"x\";\nconst b = globalThis[k];\nconst c = globalThis[nope];\n";
     let shown: Vec<(Code, &str, usize)> = structured(source)
         .iter()
-        .map(|d| (d.code, at(source, d.span), d.help.len()))
+        .map(|d| (d.code, at(source, d.span), follows_notes(d)))
         .collect();
     for access in ["globalThis[\"nope\"]", "globalThis[k]"] {
         assert!(
@@ -283,7 +294,7 @@ fn an_unavailable_name_comes_before_the_errors_that_follow_from_it() {
     );
     let nope = found.iter().find(|d| at(source, d.span) == "nope");
     assert_eq!(
-        nope.map(|d| (d.code, d.help.len())),
+        nope.map(|d| (d.code, follows_notes(d))),
         Some((Code::Ts(2339), 0)),
         "{found:?}"
     );
@@ -305,7 +316,7 @@ fn an_unavailable_name_comes_before_the_errors_that_follow_from_it() {
     let in_objects: Vec<(Code, usize)> = found
         .iter()
         .filter(|d| matches!(d.code, Code::Ts(2304 | 2695 | 2362)))
-        .map(|d| (d.code, d.help.len()))
+        .map(|d| (d.code, follows_notes(d)))
         .collect();
     assert!(in_objects.len() >= 4, "{found:?}");
     assert!(in_objects.iter().all(|(_, notes)| *notes == 0), "{found:?}");

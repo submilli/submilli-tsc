@@ -19,7 +19,9 @@ Stages, in order:
                submilli-front-end, the engine) at CONTRACT_PIN of
                scripts/fetch-references.sh, in the manifests and the locks,
                and no feature of submilli-front-end in cargo's resolution
-               (scripts/check-contract.py selftest and check)
+               (scripts/check-contract.py selftest and check); the parity
+               table docs/diagnostics-parity.tsv is the runtime's diagnostics
+               at that pin (scripts/diagnostics-parity.py selftest and check)
   fmt          cargo fmt --check
   codegen      the generated AST files match tools/ts_ast_codegen
   clippy       cargo clippy --workspace --all-targets -D warnings, and the
@@ -116,7 +118,12 @@ stage_refs() {
 # The contract is upstream's crate at the pin (D-224, INT-018).
 stage_interventions() { python3 scripts/check-interventions.py selftest && python3 scripts/check-interventions.py check; }
 
-stage_contract() { python3 scripts/check-contract.py selftest && python3 scripts/check-contract.py check; }
+# The parity table's generated columns are the runtime's diagnostics at
+# the contract pin (DIA-002, principle 8 of docs/diagnostics.md).
+stage_contract() {
+  python3 scripts/check-contract.py selftest && python3 scripts/check-contract.py check &&
+    python3 scripts/diagnostics-parity.py selftest && python3 scripts/diagnostics-parity.py check
+}
 
 stage_fmt() { cargo fmt --all --check; }
 

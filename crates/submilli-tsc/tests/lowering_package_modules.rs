@@ -1490,3 +1490,34 @@ fn a_test_reads_the_statics_of_its_owners_modules_classes() {
         ]
     );
 }
+
+#[test]
+fn a_tests_unknown_name_is_imported_from_its_owner_only_by_what_the_package_exports() {
+    // DIA-002's import suggestions: `start` is the package's (its entry
+    // module's) export, so its import names the package; `origin` is a
+    // module's the test reads by its path, which the package does not
+    // export, so no import names the package for it.
+    let diagnostics = match check_test("const a = start();\nconst b = origin();\n") {
+        Ok(checked) => checked.diagnostics,
+        Err(error) => error.diagnostics,
+    };
+    let help_of = |name: &str| {
+        diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.message == format!("Cannot find name '{name}'."))
+            .map(|diagnostic| diagnostic.help.clone())
+            .unwrap()
+    };
+    assert!(
+        help_of("start")
+            .iter()
+            .any(|help| help.ends_with("`import { start } from \"@acme/p\";`")),
+        "{diagnostics:?}"
+    );
+    assert!(
+        !help_of("origin")
+            .iter()
+            .any(|help| help.contains("import {")),
+        "{diagnostics:?}"
+    );
+}

@@ -69,6 +69,7 @@ mod front_end;
 pub mod frontend;
 mod generic_conversions;
 mod global_scope;
+mod hints;
 mod lowering;
 mod memory_fs;
 mod modules;

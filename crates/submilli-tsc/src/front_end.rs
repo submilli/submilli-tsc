@@ -215,6 +215,9 @@ pub fn check(
                 // The check is over: the questions after it keep its records
                 // (D-392).
                 pool.checker().settle_typed_facts();
+                // The hints of the pin's diagnostics, each of its
+                // projection (DIA-002), before anything is added.
+                crate::hints::attach(program, pool, &files, scope, &reported, &mut projected)?;
                 submilli_checks(
                     program,
                     pool,

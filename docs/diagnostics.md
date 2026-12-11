@@ -209,9 +209,9 @@ that knows no kind still reads it.
 
 | Family | Codes | Hints |
 |---|---|---|
-| Unknown member | TS2339, TS2551 | `DidYouMean`; `Candidates { Members }` grouped methods then properties, ranked by similarity, capped at 20 with the total; `Declaration` of the receiver type with doc summaries |
-| Unknown name | TS2304, TS2552 | `DidYouMean`; `Candidates { Names }` from the scope chain and the prelude; for a known global the runtime lacks (`Date`), `Note` with the replacement (`Temporal`) |
-| Unknown export or package | TS2305, TS2724, TS2307 | `Candidates { Exports }` of the module; for a package, `Candidates { Packages }` loaded for this compilation |
+| Unknown member (DIA-002, `src/hints/members.rs`) | TS2339, TS2551, TS2550, TS2812, TS2576, TS7053 (an element access by a literal key) | `DidYouMean`: the pin's TS2551 suggestion, else an equivalent the receiver has (`add` → `set` of a `Map`, D-830), else the runtime's near miss (Levenshtein within `max(2, len/3)`); `Candidates { Members }`, the top 20 by similarity (case folded, then name) of the members the access may name, methods (`name()`: a method, a namespace's function, a property of a written function type) then properties, with the total (no name over 256 bytes, D-832); `Declaration` of the receiver's apparent type's declaration lifted as declared (its type parameters, D-831: `interface Map<K, V>`, `class … extends …` with `// from Base` on inherited members and `private`/`protected` marked, a namespace's type by its qualified name, index, call and construct signatures, optional members with `?`, getters of no setter `readonly`, a class's static side with its constructors (`private constructor(x: number);`, one that takes parameters or is not public) and `static`, `type X =` of a type literal), each member with its doc summary (the caller's comment, or the runtime declaration's), cut at 64 KiB (its header at 4 KiB); `Note`s: a union to narrow (`"x" in value` only for a union of object types, else `typeof`; with the `Declaration` of its first member lacking the name), `X.new` to construct and an instance member read on its class (for a receiver named by names, no union or intersection (D-836), not an abstract class's nor one of a non-public constructor; "or declare it `static`" for the caller's class only), the pin's `lib` advice (TS2550, TS2812) answered; TS2576: a `Rewrite` of the access to the class's bare name where that name is the class's at the access, the static is accessible there and the receiver runs nothing (a name, `this`, a property access of names reading no accessor), else a `Note` |
+| Unknown name (DIA-002, `src/hints/names.rs`) | TS2304, TS2552, TS2503, TS2833, TS2583, TS2584, TS2591–TS2593, TS2868 (TS2580–TS2582 and TS2867 need a wildcard `types` option, which `submilli` mode never sets) | `DidYouMean`: the pin's TS2552 or TS2833 suggestion unless it is a name only the checker may use (`Symbol`, `Function`, …: a `Note` says so, I-028), else the runtime's near miss; `Candidates { Names }` of the names in scope of the meaning the reference reads (a value, a type with the type keywords, a namespace), imports among them by what they import, without the checker's own names, `arguments` (O-59) and a `let`, `const` or class whose own declaration the reference runs in (`const id = v4();`); a `Rewrite` at the file's start (after a `#!` line) importing it from each loaded package that exports it in that meaning (`import { v4 } from "submilli:uuid";`), or the module itself for a namespace read, of a value or of a type (`uuid.v4()`, `let a: uuid.Uuid`: `import * as uuid from "submilli:uuid";`, each import's replacement ending its line, with no near miss, as the runtime gives none); for a global the runtime lacks (`Date`, `WeakMap`, `WeakSet`, `Promise`), a `Note` with the replacement and no near miss; the pin's `lib` and `@types` advice answered by a `Note` |
+| Unknown export or package (DIA-006) | TS2305, TS2724, TS2614, TS2694, TS2307 | `Candidates { Exports }` of the module; for a package, `Candidates { Packages }` loaded for this compilation |
 | Call arity and arguments | TS2554, TS2555, TS2345, TS2769 | `Signature` of the callee (every overload for TS2769) with parameter names and doc summary; the failing argument as the primary span; for a missing argument, `Rewrite` inserting a placeholder named after the parameter |
 | Assignability | TS2322, TS2741, TS2739, TS2353 | `FieldDiff` (missing, extra, mismatched with expected and actual); `Related` to the declaration of the expected type; for an excess field, `DidYouMean` and the valid fields |
 | Possibly null or undefined | TS2532, TS18047, TS18048, TS2531 | the expression named; `Rewrite`s for `x!` (runtime-checked), `x ?? fallback` and a guard `if (x !== undefined) { … }`, each labeled with its runtime effect |
@@ -302,7 +302,8 @@ async function f() { await 1; }                      // accepted
 
 Targets, by issue:
 
-- `m.add`: did you mean `set`, plus the method list of `Map` (DIA-002).
+- `m.add`: did you mean `set`, plus the method list of `Map` (DIA-002, done:
+  the probe's golden `tests/goldens/probe.txt`).
 - `greet(users[0])`: the signature `greet(user: User, loud: boolean): string`
   and a `Rewrite` inserting `, loud` (DIA-003).
 - `users.find(...).name`: names `users.find(x => x.id === 1)` and offers the
@@ -322,6 +323,22 @@ Every line also gets the excerpt and caret of the text renderer (DIA-001, done:
 - DIA-005 keeps an evaluation set of at least 60 model-typical mistakes with
   goldens and checks that each error has a location, an excerpt and at least
   one actionable help.
+- The parity table (`docs/diagnostics-parity.tsv`, DIA-002) has a row per
+  error site of the runtime at the contract pin (`scripts/diagnostics-parity.py
+  write` makes the generated columns from `~/git/submilli-public`: the site,
+  the severity, the message pattern and the `expect-error` fixtures that
+  meet it; `check` fails when the table is not the pin's). The manual columns
+  keep across a rewrite: `family` (F1 unknown member, F2 unknown name, F3
+  unknown export, F4 unknown package, …), `code` (ours), `facts` and
+  `repairs` (the runtime's), `carried` (the message or the help kinds that
+  carry them), `owner` (the issue that carries the row; DIA-005 until a
+  family's issue fills it) and `check`: `fixture@@code@@kind:text@@…`, several
+  joined by ` ;; `, each a diagnostic of `code` in the fixture
+  (`crates/submilli-tsc/tests/parity/fixtures`: the runtime's own, copied at
+  the pin, and `own/` for a site the runtime tests in no fixture) whose help
+  of `kind` holds `text` (`message:text` for the message). The test
+  `hints::tests::the_parity_rows_of_member_and_name_hints_are_carried`
+  checks every row DIA-002 owns; DIA-005 extends it to every row.
 - The parity table is tested: for each row, the runtime's own fixture (an
   `expect-error` fixture or a diagnostic snapshot) compiles here and its
   diagnostic carries every fact and repair the row lists, checked on the

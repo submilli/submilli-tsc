@@ -237,10 +237,12 @@ impl Help {
             Help::Rewrite {
                 replacement, label, ..
             } => {
+                // A replacement that ends its line (an import) is shown
+                // without the line's end.
                 if replacement.is_empty() {
                     format!("{label}: remove it")
                 } else {
-                    format!("{label}: `{replacement}`")
+                    format!("{label}: `{}`", replacement.trim_end())
                 }
             }
             Help::Note { text } => text.clone(),

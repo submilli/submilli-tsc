@@ -30,8 +30,7 @@ use submilli_front_end::doc_comment::{DocComment, RawDoc, parse_doc_comment};
 use super::script::{Lowerer, Step};
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::prelude::{Node, SyntaxKind};
-use crate::scanner_util::is_white_space_like;
-use crate::sources::text_of;
+use crate::sources::{last_doc_comment, text_of};
 
 impl Lowerer<'_, '_> {
     /// The documentation comment of the declaration or member
@@ -146,37 +145,6 @@ impl Lowerer<'_, '_> {
             return Ok(None);
         }
         self.doc_of(documented)
-    }
-}
-
-/// The byte range, within `trivia` (whitespace and comments, then
-/// anything), of the last documentation comment before the first
-/// character that is no trivia: `/**` not followed by `/`, to its `*/`.
-fn last_doc_comment(trivia: &str) -> Option<(usize, usize)> {
-    let mut last = None;
-    let mut at = 0;
-    loop {
-        let rest = trivia.get(at..)?;
-        // The pin's whitespace, which holds the byte-order mark.
-        let skipped = rest.trim_start_matches(is_white_space_like);
-        at = trivia.len().saturating_sub(skipped.len());
-        if let Some(after) = skipped.strip_prefix("//") {
-            let line = after
-                .find(['\n', '\r', '\u{2028}', '\u{2029}'])
-                .unwrap_or(after.len());
-            at = at.saturating_add(2).saturating_add(line);
-        } else if let Some(after) = skipped.strip_prefix("/*") {
-            // Unterminated, it would be the file's last trivia, before no
-            // token.
-            let close = after.find("*/")?;
-            let end = at.saturating_add(2).saturating_add(close).saturating_add(2);
-            if after.starts_with('*') && !after.starts_with("*/") {
-                last = Some((at, end));
-            }
-            at = end;
-        } else {
-            return last;
-        }
     }
 }
 

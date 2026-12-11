@@ -308,46 +308,33 @@ fixes an entry removes it in the same change. IDs are never reused.
   dismantling of caller-supplied contract values, or a bound on their
   depth at the API.
 
-## I-028 — The pin's messages suggest a `lib` option Submilli has not
+## I-028 — The pin's messages name the renderer's hidden types
 
-- Repro: `"a".anchor("x")` or `new WeakMap()` through the API (found by
-  INT-002, 2026-11-08).
-- Observed: "Property 'anchor' does not exist on type '"a"'. Do you need to
-  change your target library? Try changing the 'lib' compiler option to
-  'es2015' or later." (TS2550), and TS2583 for `WeakMap`, `Promise`,
-  `Symbol`, ...; TS2584 for `document` names the `dom` library.
-- Pin behavior: the same text (the pin suggests the library that declares
-  the name); Submilli has no `lib` option, and its global scope is the
-  runtime's declarations (D-025).
-- Owner: DIA-002 (name hints): name the runtime's replacement where one
-  exists (upstream's `OMITTED_GLOBALS`: `Date` → `Temporal`) and drop the
-  `lib` advice, as structured help; the message text stays the pin's
-  (CD-002).
-- Also (the INT-002 review, round 4): the pin's spelling suggestions name
-  checker-only names, which STC0027 then rejects: `const x = Symbl;` gets
-  "Did you mean 'Symbol'?" (TS2552), `let f: Functon;` 'Function',
-  `globalThi` 'globalThis', `Pik` 'Pick'. DIA-002's candidates leave out
-  `global_scope::CHECKER_ONLY` and reserved names; the message text stays
-  the pin's (CD-002).
-- Also (the INT-002 review, round 11): `const p = process.env;` (and
-  `require`, `Buffer`) says "Do you need to install type definitions for
-  node? Try `npm i --save-dev @types/node` and then add 'node' to the types
-  field in your tsconfig." (TS2580 and its siblings): DIA-002 drops that
-  advice the same way.
-- Also (the INT-002 review, round 12): a message names the renderer's own
-  types, `__submilli_hidden_1_Token` (a class of a type-only package or a
-  hidden type) and `__submilli_unresolved_0_K` (a placeholder, D-104);
-  DIA-002's help names the declaration instead.
-- Also (the INT-128 review, round 1): a class or enum a package exports
-  as a type alone (`class Hidden {}`, `export type { Hidden }`, CD-039)
-  is rendered under its hidden name, so a consumer's messages print it:
-  `const n: number = make();` gives "Type '__submilli_hidden_2_Hidden' is
-  not assignable to type 'number'." and `class M implements C` "Class 'M'
-  incorrectly implements class '__submilli_hidden_2_C'", where TypeScript
-  names `Hidden` and `C`. Before INT-128 the export was refused. The same
-  repair (DIA-002), or the renderer declaring the class under its own
-  name, unexported, beside `export type { Hidden }` (upstream's renderer's
-  form).
+- Done by DIA-002 (D-830), its first parts: the `lib` advice (TS2550,
+  TS2583, TS2584, ... for `"a".anchor("x")`, `new WeakMap()`) and the
+  `@types` advice (TS2580, TS2591, TS2593 for `process`, `require`,
+  `describe`) are answered by a `Note` that Submilli has neither, with the
+  runtime's replacement where it has one (`Date` → `Temporal`, `WeakMap` →
+  `Map`); the pin's suggestion of a name only the checker may use
+  (`Symbl` → 'Symbol', `Functon` → 'Function', `globalThi`) gets a `Note`
+  that it is not available instead of a `DidYouMean`, and the candidates
+  leave those names out. The message text stays the pin's (CD-002).
+- Remaining (the INT-002 review, round 12): a message names the
+  renderer's own types, `__submilli_hidden_1_Token` (a class of a
+  type-only package or a hidden type) and `__submilli_unresolved_0_K` (a
+  placeholder, D-104), where TypeScript names the declaration.
+- Remaining (the INT-128 review, round 1): a class or enum a package
+  exports as a type alone (`class Hidden {}`, `export type { Hidden }`,
+  CD-039) is rendered under its hidden name, so a consumer's messages
+  print it: `const n: number = make();` gives "Type
+  '__submilli_hidden_2_Hidden' is not assignable to type 'number'." and
+  `class M implements C` "Class 'M' incorrectly implements class
+  '__submilli_hidden_2_C'", where TypeScript names `Hidden` and `C`.
+  Before INT-128 the export was refused.
+- Pin behavior: the pin names the declaration (`Hidden`, `C`).
+- Owner: DIA-006 (split from DIA-002, D-829): a help naming the
+  declaration, or the renderer declaring the class under its own name,
+  unexported, beside `export type { Hidden }` (upstream's renderer's form).
 
 ## I-030 — On-demand global types of rejected constructs are not found, unlocated
 
@@ -370,8 +357,8 @@ fixes an entry removes it in the same change. IDs are never reused.
   the unlocated TS2318 first and then their own error (upstream: "expected
   `number`, got `string`"). A valid program gets none. Declaring the types
   is not the fix before PRF-001's gate: the TS2318 is what rejects `async`
-  and generators today. Owner: DIA-002 (locate or drop the diagnostic with
-  the gate in place), with PRF-001.
+  and generators today. Owner: PRF-001 (locate or drop the diagnostic
+  once the gate rejects the constructs first; moved from DIA-002, D-829).
 
 ## I-034 — Upstream note: inference does not register `runtime_types`
 
@@ -620,8 +607,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   import of an owner's module of no default export (D-179) names the
   rendered file too: `Module '"submilli:///declarations/test.002.util-strings"'
   has no default export.`
-- Owner: DIA-002 (member and name hints): a message naming a module's
-  program path names its `ModulePath` instead.
+- Owner: DIA-006 (export, module and package hints; split from DIA-002,
+  D-829): a message naming a module's program path names its `ModulePath`
+  instead.
 
 ## I-062 — Many calls in one body take quadratic time
 
@@ -679,8 +667,8 @@ fixes an entry removes it in the same change. IDs are never reused.
   Did you mean to use 'import nope from "@acme/calc"' instead?"; in
   `submilli` mode that default import binds the namespace (D-144).
 - Pin behavior: the same text, which is right in `pin` mode.
-- Owner: DIA-002 (member and name hints): drop or rewrite the suggestion
-  in `submilli` mode, with I-056.
+- Owner: DIA-006 (split from DIA-002, D-829): drop or rewrite the
+  suggestion in `submilli` mode, with I-056.
 
 ## I-057 — Content-mapper residue of the pin's resolver has no owner
 
@@ -708,7 +696,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   `types-scope`).
 - Pin behavior: the same messages (TS6137's suggestion is TypeScript's for
   `@types` packages).
-- Owner: DIA-002 (name hints): the hint says the file exists in another
+- Owner: DIA-006 (split from DIA-002, D-829): the hint says the file exists in another
   case or behind a link, and for `@types/…` that the scope is TypeScript's.
 
 ## I-055 — A re-export from a package is dropped upstream
@@ -850,7 +838,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   `Temporal``: `command_line::file_module` strips only `.ts`.
 - Pin behavior: no STC0033 (the pin has no such rule); the export is the
   pin's.
-- Owner: DIA-002 (hints and names in messages): name the file, or strip
+- Owner: DIA-006 (hints and names in messages; split from DIA-002, D-829): name the file, or strip
   `.d.ts`, where the command line names a file's module.
 
 ## I-073 — Upstream note: a function's `toString` gives no source text
@@ -11722,7 +11710,8 @@ said:
 - Ours: TS1362 "'C' cannot be used as a value because it was exported
   using 'export type'.": the renderer writes the declaration's type-only
   export, the same rejection under the other code.
-- Owner: DIA-002 (the pin's diagnostics through the global scope): render
+- Owner: DIA-006 (the pin's diagnostics through the global scope; split
+  from DIA-002, D-829): render
   the `import type` form for such a name, or record the code's difference.
   Condition: none.
 
@@ -13596,3 +13585,33 @@ said:
 - Owner: DIA-004 (every STC diagnostic's text and repair): decode each
   name where a refusal writes it (D-786's literal-form names), not the
   whole message, so quoted source text stays as written.
+
+## I-738 — The pin's check of a defaulted parameter pattern is quadratic in its names
+
+- Found by DIA-002's rust review, round 3 (2026-12-11): `function f({a0,
+  a1, …, aK} = { x: 1 }) {}`. With K = 4,000 the check takes 30 s and
+  3.45 GB, the same with `// @ts-ignore` on the line (the hints are not
+  its cause); K = 20,000 passes 4 GB.
+- TypeScript at the pin: the same algorithm (each binding element's
+  default type is checked against the initializer's, the work is the
+  pin's own, so `pin` mode keeps it); a base cost, not a defect of
+  DIA-002.
+- Owner: HRD-002 (budgets and adversarial closure: a source of this
+  shape must end within the program's work and memory budgets).
+
+## I-739 — A destructuring assignment's missing member gets no member hints
+
+- Found while fixing DIA-002's rust review, round 18 (2026-12-11):
+  `let y = 0; ({ zz: y } = { alpha: 1 });` and its computed form
+  `({ ["zz"]: y } = { alpha: 1 });` give the pin's TS2339 "Property 'zz'
+  does not exist on type '{ alpha: number; }'." with no help, where the
+  declaration `let { zz: y } = { alpha: 1 };` lists `members: alpha`.
+- TypeScript at the pin: the same TS2339 (no hints are TypeScript's);
+  the gap is the hint layer's: `members::access` reads a receiver for a
+  binding element only, and the assignment pattern's type is the
+  checker's `getTypeOfAssignmentPattern`, which checks the destructuring
+  again (a query whose diagnostics the hints must not add, D-836's
+  minor).
+- Owner: DIA-006 (it extends the same layer next): read the pattern's
+  source type from the check's record of the assignment, with the
+  property assignment as the accessibility place.

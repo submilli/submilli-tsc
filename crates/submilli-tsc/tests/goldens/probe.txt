@@ -6,6 +6,91 @@ error[TS2551]: Property 'pussh' does not exist on type 'User[]'. Did you mean 'p
    |       ^^^^^
  4 | const n = users.lenght;
    |
+help: did you mean `push`?
+   |
+help: members: push(), keys(), pop(), with(), at(), every(), fill(), find(), flat(), join(), map(), shift(), slice(), some(), sort(), splice(), toJson(), unshift(), values(), length (39)
+   |
+help: interface Array<T> {
+  [key: number]: T;
+  /** The number of elements in the array. Writing a smaller length removes the elements past it, as in JavaScript; writing a larger one throws a `RangeError`, since … */
+  length: number;
+  /** Returns the element at `index`, or `undefined` if out of range. Negative indices count from the end (`-1` is the last element). */
+  at(index: number): T | undefined;
+  /** Returns a new array containing this array's elements followed by each of `items`, in order. An array item contributes its elements; any other item is appended a… */
+  concat(...items: (T | readonly T[])[]): T[];
+  /** Copies the slots `[start, end)` to `target`, in place (overlap-safe), and returns the array. The length never changes; the copy is truncated at the end of the a… */
+  copyWithin(target: number, start?: number | undefined, end?: number | undefined): T[];
+  /** Returns a live `Iterator<[number, T]>` of index/element pairs. */
+  entries(): Iterator<[number, T]>;
+  /** Returns `true` if `predicate` returned a truthy value for every element. Short-circuits on the first falsy one. An empty array returns `true`. */
+  every(predicate: (arg0: T, arg1: number, arg2: T[]) => unknown): boolean;
+  /** Sets every slot in `[start, end)` to `value`, in place, and returns the array. */
+  fill(value: T, start?: number | undefined, end?: number | undefined): T[];
+  /** Returns a new array of the elements for which `predicate` returned a truthy value. Order is preserved; the receiver is not modified. */
+  filter(predicate: (arg0: T, arg1: number, arg2: T[]) => unknown): T[];
+  /** Returns the first element for which `callback` returns a truthy value, or `undefined` if none match. Short-circuits on the first match. */
+  find(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): T | undefined;
+  /** Returns the index of the first element for which `callback` returns a truthy value, or `-1` if none match. */
+  findIndex(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): number;
+  /** Returns the last element for which `callback` returns a truthy value, or `undefined` if none match. Scans from the end; short-circuits on the first match. */
+  findLast(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): T | undefined;
+  /** Returns the index of the last element for which `callback` returns a truthy value, or `-1` if none match. Scans from the end. */
+  findLastIndex(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): number;
+  /** Maps each element to an array via `callback`, then flattens the results one level. */
+  flatMap<U>(callback: (arg0: T, arg1: number, arg2: T[]) => U[]): U[];
+  /** Calls `callback(value, index, array)` once for each element in order. */
+  forEach(callback: (arg0: T, arg1: number, arg2: T[]) => void): void;
+  /** Returns `true` if some element at or after `fromIndex` equals `elem`. Equality dispatches through each element's `equals`. */
+  includes(elem: T, fromIndex?: number | undefined): boolean;
+  /** Returns the index of the first element equal to `elem` at or after `fromIndex`, or `-1` if not present. Equality dispatches through each element's `equals`. */
+  indexOf(elem: T, fromIndex?: number | undefined): number;
+  /** Joins the elements using `separator`. */
+  join(separator?: string | undefined): string;
+  /** Returns a live `Iterator<number>` of the indices — length is re-read on every step. */
+  keys(): Iterator<number>;
+  /** Returns the index of the last element equal to `elem`, or `-1`. Scans backwards from `fromIndex` (inclusive). */
+  lastIndexOf(elem: T, fromIndex?: number | undefined): number;
+  /** Returns a new array produced by applying `callback` to each element. */
+  map<U>(callback: (arg0: T, arg1: number, arg2: T[]) => U): U[];
+  /** Removes the last element and returns it, or `undefined` if the array is empty. Shortens the array by one when non-empty. */
+  pop(): T | undefined;
+  /** Appends `items` to the end of the array, in argument order. */
+  push(...items: T[]): number;
+  /** Reduces the array to a single value. Calls `callback(acc, value, index, array)` for each element left-to-right, threading the result as the next `acc`. */
+  reduce<U>(callback: (arg0: U, arg1: T, arg2: number, arg3: T[]) => U, initial: U): U;
+  /** Reduces the array right-to-left. Calls `callback(acc, value, index, array)` for each element from the last to the first, threading the result as the next `acc`. */
+  reduceRight<U>(callback: (arg0: U, arg1: T, arg2: number, arg3: T[]) => U, initial: U): U;
+  /** Reverses the array in place and returns it. */
+  reverse(): T[];
+  /** Removes and returns the first element, shifting the rest forward. Returns `undefined` when the array is empty. */
+  shift(): T | undefined;
+  /** Returns a new array of the elements from `start` (inclusive) to `end` (exclusive). The receiver is not modified. */
+  slice(start?: number | undefined, end?: number | undefined): T[];
+  /** Returns `true` if `predicate` returned a truthy value for at least one element. Short-circuits on the first match. */
+  some(predicate: (arg0: T, arg1: number, arg2: T[]) => unknown): boolean;
+  /** Sorts the array in place and returns it. With no `compareFn`, elements are compared by their string form (`[1, 2, 10]` sorts to `[1, 10, 2]`) — pass `(a, b) => … */
+  sort(compareFn?: ((arg0: T, arg1: T) => number) | undefined): T[];
+  /** Removes `deleteCount` elements at `start`, inserts `items` there (in place), and returns the removed elements. */
+  splice(start: number, deleteCount?: number | undefined, ...items: T[]): T[];
+  /** Returns the JSON representation of this array — `"["` + elements' `toJson()` joined with `","` + `"]"`. */
+  toJson(): string;
+  /** Returns a new array with the elements in reverse order; the receiver is not modified. */
+  toReversed(): T[];
+  /** Returns a new sorted array; the receiver is not modified. Comparator semantics match `sort`: no `compareFn` compares by string form — pass `(a, b) => a - b` for… */
+  toSorted(compareFn?: ((arg0: T, arg1: T) => number) | undefined): T[];
+  /** Returns a new array with `deleteCount` elements removed at `start` and `items` inserted there; the receiver is not modified. */
+  toSpliced(start: number, deleteCount?: number | undefined, ...items: T[]): T[];
+  /** Returns the elements joined with commas. */
+  toString(): string;
+  /** Prepends `items` (keeping their argument order) and returns the new length. */
+  unshift(...items: T[]): number;
+  /** Returns a live `Iterator<T>` over the elements — unlike Map/Set cursors it sees pushes made during iteration. */
+  values(): Iterator<T>;
+  /** Returns a copy of the array with the slot at `index` replaced by `value`; the receiver is not modified. Negative `index` counts from the end. An out-of-range in… */
+  with(index: number, value: T): T[];
+  flat<A, D extends number = 1>(this: A, depth?: D | undefined): FlatArray<A, D>[];
+}
+   |
 note: 'push' is declared here.
   --> submilli:///declarations/submilli.globals.d.ts:23:1
    |
@@ -21,6 +106,91 @@ error[TS2551]: Property 'lenght' does not exist on type 'User[]'. Did you mean '
 4 | const n = users.lenght;
   |                 ^^^^^^
 5 | const u: User = { id: 3, nme: "c" };
+  |
+help: did you mean `length`?
+  |
+help: members: concat(), at(), every(), find(), flat(), keys(), push(), reduce(), shift(), sort(), unshift(), with(), entries(), fill(), filter(), findLast(), flatMap(), forEach(), join(), length (39)
+  |
+help: interface Array<T> {
+  [key: number]: T;
+  /** The number of elements in the array. Writing a smaller length removes the elements past it, as in JavaScript; writing a larger one throws a `RangeError`, since … */
+  length: number;
+  /** Returns the element at `index`, or `undefined` if out of range. Negative indices count from the end (`-1` is the last element). */
+  at(index: number): T | undefined;
+  /** Returns a new array containing this array's elements followed by each of `items`, in order. An array item contributes its elements; any other item is appended a… */
+  concat(...items: (T | readonly T[])[]): T[];
+  /** Copies the slots `[start, end)` to `target`, in place (overlap-safe), and returns the array. The length never changes; the copy is truncated at the end of the a… */
+  copyWithin(target: number, start?: number | undefined, end?: number | undefined): T[];
+  /** Returns a live `Iterator<[number, T]>` of index/element pairs. */
+  entries(): Iterator<[number, T]>;
+  /** Returns `true` if `predicate` returned a truthy value for every element. Short-circuits on the first falsy one. An empty array returns `true`. */
+  every(predicate: (arg0: T, arg1: number, arg2: T[]) => unknown): boolean;
+  /** Sets every slot in `[start, end)` to `value`, in place, and returns the array. */
+  fill(value: T, start?: number | undefined, end?: number | undefined): T[];
+  /** Returns a new array of the elements for which `predicate` returned a truthy value. Order is preserved; the receiver is not modified. */
+  filter(predicate: (arg0: T, arg1: number, arg2: T[]) => unknown): T[];
+  /** Returns the first element for which `callback` returns a truthy value, or `undefined` if none match. Short-circuits on the first match. */
+  find(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): T | undefined;
+  /** Returns the index of the first element for which `callback` returns a truthy value, or `-1` if none match. */
+  findIndex(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): number;
+  /** Returns the last element for which `callback` returns a truthy value, or `undefined` if none match. Scans from the end; short-circuits on the first match. */
+  findLast(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): T | undefined;
+  /** Returns the index of the last element for which `callback` returns a truthy value, or `-1` if none match. Scans from the end. */
+  findLastIndex(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): number;
+  /** Maps each element to an array via `callback`, then flattens the results one level. */
+  flatMap<U>(callback: (arg0: T, arg1: number, arg2: T[]) => U[]): U[];
+  /** Calls `callback(value, index, array)` once for each element in order. */
+  forEach(callback: (arg0: T, arg1: number, arg2: T[]) => void): void;
+  /** Returns `true` if some element at or after `fromIndex` equals `elem`. Equality dispatches through each element's `equals`. */
+  includes(elem: T, fromIndex?: number | undefined): boolean;
+  /** Returns the index of the first element equal to `elem` at or after `fromIndex`, or `-1` if not present. Equality dispatches through each element's `equals`. */
+  indexOf(elem: T, fromIndex?: number | undefined): number;
+  /** Joins the elements using `separator`. */
+  join(separator?: string | undefined): string;
+  /** Returns a live `Iterator<number>` of the indices — length is re-read on every step. */
+  keys(): Iterator<number>;
+  /** Returns the index of the last element equal to `elem`, or `-1`. Scans backwards from `fromIndex` (inclusive). */
+  lastIndexOf(elem: T, fromIndex?: number | undefined): number;
+  /** Returns a new array produced by applying `callback` to each element. */
+  map<U>(callback: (arg0: T, arg1: number, arg2: T[]) => U): U[];
+  /** Removes the last element and returns it, or `undefined` if the array is empty. Shortens the array by one when non-empty. */
+  pop(): T | undefined;
+  /** Appends `items` to the end of the array, in argument order. */
+  push(...items: T[]): number;
+  /** Reduces the array to a single value. Calls `callback(acc, value, index, array)` for each element left-to-right, threading the result as the next `acc`. */
+  reduce<U>(callback: (arg0: U, arg1: T, arg2: number, arg3: T[]) => U, initial: U): U;
+  /** Reduces the array right-to-left. Calls `callback(acc, value, index, array)` for each element from the last to the first, threading the result as the next `acc`. */
+  reduceRight<U>(callback: (arg0: U, arg1: T, arg2: number, arg3: T[]) => U, initial: U): U;
+  /** Reverses the array in place and returns it. */
+  reverse(): T[];
+  /** Removes and returns the first element, shifting the rest forward. Returns `undefined` when the array is empty. */
+  shift(): T | undefined;
+  /** Returns a new array of the elements from `start` (inclusive) to `end` (exclusive). The receiver is not modified. */
+  slice(start?: number | undefined, end?: number | undefined): T[];
+  /** Returns `true` if `predicate` returned a truthy value for at least one element. Short-circuits on the first match. */
+  some(predicate: (arg0: T, arg1: number, arg2: T[]) => unknown): boolean;
+  /** Sorts the array in place and returns it. With no `compareFn`, elements are compared by their string form (`[1, 2, 10]` sorts to `[1, 10, 2]`) — pass `(a, b) => … */
+  sort(compareFn?: ((arg0: T, arg1: T) => number) | undefined): T[];
+  /** Removes `deleteCount` elements at `start`, inserts `items` there (in place), and returns the removed elements. */
+  splice(start: number, deleteCount?: number | undefined, ...items: T[]): T[];
+  /** Returns the JSON representation of this array — `"["` + elements' `toJson()` joined with `","` + `"]"`. */
+  toJson(): string;
+  /** Returns a new array with the elements in reverse order; the receiver is not modified. */
+  toReversed(): T[];
+  /** Returns a new sorted array; the receiver is not modified. Comparator semantics match `sort`: no `compareFn` compares by string form — pass `(a, b) => a - b` for… */
+  toSorted(compareFn?: ((arg0: T, arg1: T) => number) | undefined): T[];
+  /** Returns a new array with `deleteCount` elements removed at `start` and `items` inserted there; the receiver is not modified. */
+  toSpliced(start: number, deleteCount?: number | undefined, ...items: T[]): T[];
+  /** Returns the elements joined with commas. */
+  toString(): string;
+  /** Prepends `items` (keeping their argument order) and returns the new length. */
+  unshift(...items: T[]): number;
+  /** Returns a live `Iterator<T>` over the elements — unlike Map/Set cursors it sees pushes made during iteration. */
+  values(): Iterator<T>;
+  /** Returns a copy of the array with the slot at `index` replaced by `value`; the receiver is not modified. Negative `index` counts from the end. An out-of-range in… */
+  with(index: number, value: T): T[];
+  flat<A, D extends number = 1>(this: A, depth?: D | undefined): FlatArray<A, D>[];
+}
   |
 note: 'length' is declared here.
  --> submilli:///declarations/submilli.globals.d.ts:2:1
@@ -62,6 +232,92 @@ error[TS2551]: Property 'toUppercase' does not exist on type '"abc"'. Did you me
     |                 ^^^^^^^^^^^
  10 | const m = new Map<string, number>();
     |
+help: did you mean `toUpperCase`?
+    |
+help: members: toUpperCase(), toLowerCase(), concat(), repeat(), replace(), toString(), charAt(), codePointAt(), equals(), iterator(), localeCompare(), normalize(), padStart(), replaceAll(), search(), slice(), substr(), substring(), toJson(), toWellFormed() (39)
+    |
+help: interface String {
+  readonly [key: number]: string;
+  /** The number of UTF-16 code units in the string. */
+  readonly length: number;
+  /** Returns the code unit at `index` as a single-character string. Negative `index` counts from the end. Returns `undefined` on out-of-range. Use `charAt` for the `… */
+  at(index: number): string | undefined;
+  /** Returns the UTF-16 code unit at `index` as a single-character string. Returns `""` if `index` is negative or beyond the string length. */
+  charAt(index: number): string;
+  /** Returns the UTF-16 code unit at `index` as an integer (0..65535), or `NaN` if out of range. */
+  charCodeAt(index: number): number;
+  /** Returns the Unicode code point starting at `index`, decoding surrogate pairs into values up to 0x10FFFF. Returns `undefined` if `index` is out of range. */
+  codePointAt(index: number): number | undefined;
+  /** Returns a new string with each of `strings` appended, in order. The receiver is not modified. */
+  concat(...strings: string[]): string;
+  /** Returns `true` if the substring ending at `endPosition` ends with `search`. */
+  endsWith(search: string, endPosition?: number | undefined): boolean;
+  /** Returns `true` when both strings have identical code units. */
+  equals(other: string): boolean;
+  /** Returns `true` if `search` occurs at or after `fromIndex`. */
+  includes(search: string, fromIndex?: number | undefined): boolean;
+  /** Returns the index of the first occurrence of `search` at or after `fromIndex`, or `-1` if none. An empty `search` returns `min(fromIndex, length)`. */
+  indexOf(search: string, fromIndex?: number | undefined): number;
+  /** Returns `true` when the string contains no lone surrogates (it round-trips losslessly through UTF-8). */
+  isWellFormed(): boolean;
+  /** Returns an `Iterator<string>` of CODE POINTS — surrogate pairs arrive as one two-unit string. Drives `for-of` over a string. */
+  iterator(): Iterator<string>;
+  /** Returns the index of the last occurrence of `search` at or before `fromIndex`, or `-1` if none. */
+  lastIndexOf(search: string, fromIndex?: number | undefined): number;
+  /** Compares this string with `other` by the Unicode root collation, the order `Intl.Collator` gives for the root or an English locale: lower case before upper case… */
+  localeCompare(other: string): number;
+  /** Find the next match of `re` in this string. Global patterns return full-match strings; other patterns return the full match and captures. */
+  match(re: string | RegExp): RegExpMatchArray | null;
+  /** Find every non-overlapping match of `re` in this string. Zero-length matches advance by one to avoid infinite loops, per ECMA-262. */
+  matchAll(re: string | RegExp): Iterator<RegExpExecArray>;
+  /** Returns a new string in the specified Unicode normalization form. */
+  normalize(form?: string | undefined): string;
+  /** Pads this string with `padString` on the right until the result reaches `targetLength` code units. Returns this string unchanged when no padding is needed or wh… */
+  padEnd(targetLength: number, padString?: string | undefined): string;
+  /** Pads this string with `padString` on the left until the result reaches `targetLength` code units. Returns this string unchanged when no padding is needed or whe… */
+  padStart(targetLength: number, padString?: string | undefined): string;
+  /** Returns a new string containing `count` copies of this string concatenated. Zero `count` (or an empty receiver) returns `""`; a negative `count` throws a `Range… */
+  repeat(count: number): string;
+  /** Replace the first match of `search` with `replacement`. For a `RegExp` `search`, the replacement may reference numbered captures (`$1`, `$2`) and named captures… */
+  replace(search: string | RegExp, replacement: string | ((arg0: string, arg1?: unknown, arg2?: unknown, arg3?: unknown, arg4?: unknown, arg5?: unknown, arg6?: unknown, arg7?: unknown) => string)): string;
+  /** Replace every non-overlapping match of `search` with `replacement`. Replacement-token semantics match `replace`. */
+  replaceAll(search: string | RegExp, replacement: string | ((arg0: string, arg1?: unknown, arg2?: unknown, arg3?: unknown, arg4?: unknown, arg5?: unknown, arg6?: unknown, arg7?: unknown) => string)): string;
+  /** Index of the first match of `re` in this string, or `-1` if no match. */
+  search(re: string | RegExp): number;
+  /** Returns a new string containing the code units from `start` (inclusive) to `end` (exclusive). Negative values count from the end. The receiver is not modified. */
+  slice(start?: number | undefined, end?: number | undefined): string;
+  /** Split this string into pieces by matches of `separator`. For an empty string `separator`, returns each code unit as a separate part. For a `RegExp` `separator`,… */
+  split(separator: string | RegExp, limit?: number | undefined): string[];
+  /** Returns `true` if the substring starting at `position` begins with `search`. */
+  startsWith(search: string, position?: number | undefined): boolean;
+  /** Returns `length` code units starting at `start`; a negative `start` counts from the end. Deprecated in JavaScript in favour of `slice`. */
+  substr(start: number, length?: number | undefined): string;
+  /** Like `slice`, but negative values clamp to `0`, and `start` and `end` are swapped when `start > end`. */
+  substring(start?: number | undefined, end?: number | undefined): string;
+  /** Returns this string wrapped in `"…"` with JSON escapes applied (`\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`, and `\u00XX` for control codepoints). */
+  toJson(): string;
+  /** Returns a new string with every character converted to its Unicode lowercase form. */
+  toLowerCase(): string;
+  /** Returns this string unchanged (identity). */
+  toString(): string;
+  /** Returns a new string with every character converted to its Unicode uppercase form. */
+  toUpperCase(): string;
+  /** Returns a copy with every lone surrogate replaced by U+FFFD (`�`); well-formed strings come back unchanged. */
+  toWellFormed(): string;
+  /** Returns a new string with Unicode whitespace removed from both ends. */
+  trim(): string;
+  /** Returns a new string with Unicode whitespace removed from the end. */
+  trimEnd(): string;
+  /** The older name of `trimStart`: returns a new string with Unicode whitespace removed from the start. */
+  trimLeft(): string;
+  /** The older name of `trimEnd`: returns a new string with Unicode whitespace removed from the end. */
+  trimRight(): string;
+  /** Returns a new string with Unicode whitespace removed from the start. */
+  trimStart(): string;
+  /** Returns this primitive value unchanged. */
+  valueOf(): string;
+}
+    |
 note: 'toUpperCase' is declared here.
    --> submilli:///declarations/submilli.globals.d.ts:251:1
     |
@@ -77,6 +333,35 @@ error[TS2339]: Property 'add' does not exist on type 'Map<string, number>'.
 11 | m.add("x", 1);
    |   ^^^
 12 | const r: string = users.find(x => x.id === 1).name;
+   |
+help: did you mean `set`?
+   |
+help: members: get(), has(), set(), keys(), clear(), values(), delete(), forEach(), entries(), iterator(), size
+   |
+help: class Map<K, V> {
+  /** The number of entries currently in the map. */
+  readonly size: number;
+  /** Removes every entry. */
+  clear(): void;
+  /** Removes `key` from the map. Returns `true` when something was actually removed. */
+  delete(key: K): boolean;
+  /** Returns a lazy `Iterator<[K, V]>` over the entries — the same cursor `for-of` uses. */
+  entries(): Iterator<[K, V]>;
+  /** Calls `callback(value, key, map)` once for each entry in insertion order, including entries the callback adds. */
+  forEach(callback: (arg0: V, arg1: K, arg2: Map<K, V>) => void): void;
+  /** Returns the value associated with `key`, or `undefined` if the key is not present. */
+  get(key: K): V | undefined;
+  /** Returns `true` when `key` is present. */
+  has(key: K): boolean;
+  /** Returns a fresh `Iterator<[K, V]>` over the entries in insertion order. It walks the map live: entries added later are visited, entries deleted first are skippe… */
+  iterator(): Iterator<[K, V]>;
+  /** Returns a lazy `Iterator<K>` over the keys in insertion order. It walks the map live: keys added later are visited, keys deleted first are skipped. */
+  keys(): Iterator<K>;
+  /** Associates `value` with `key`, overwriting any prior value. */
+  set(key: K, value: V): Map<K, V>;
+  /** Returns a lazy `Iterator<V>` over the values in insertion order. It walks the map live: entries added later are visited, entries deleted first are skipped. */
+  values(): Iterator<V>;
+}
 
 error[TS2532]: Object is possibly 'undefined'.
   --> probe.ts:12:19

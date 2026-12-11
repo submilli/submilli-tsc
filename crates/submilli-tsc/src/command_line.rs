@@ -192,6 +192,11 @@ pub(crate) fn check_with_budget<R>(
         let mut reported =
             Files::of(program, &modules, CompilerStage::Infer)?.project_all(diagnostics)?;
         if !semantic_phase_skipped(program, &roots) {
+            // As `front_end::check`: the check is over (D-392), and the
+            // pin's diagnostics in the caller's files get their hints
+            // (DIA-002) before anything is added.
+            pool.checker().settle_typed_facts();
+            crate::hints::attach(program, pool, &sources, &scope, diagnostics, &mut reported)?;
             // (A file's id is its index.)
             let name = |file: FileId| {
                 usize::try_from(file.0)
