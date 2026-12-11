@@ -309,10 +309,12 @@ That the pinned back end rejects or misruns a correct tree is not itself a
 finding against the lowering (D-190). A difference of the runtime library
 from JavaScript that a reviewer finds by probing beyond what the issue
 lowers and tests is minor: it is recorded the same way, and calls for no
-sweep of the library (D-195). In the lowering, work or memory that grows
-faster than the source but ends (a type, a name or a declaration written
-out at each use) is no finding until HRD-002 (D-204); a hang, a stack
-overflow or a panic stays major. A `not-lowered` refusal (STC0025) whose
+sweep of the library (D-195). In the lowering and in the diagnostics (a hint, a note, a lifted
+declaration, a candidate search: the DIA rows and any row's hints,
+D-842), work or memory that grows faster than the source but ends (a
+type, a name or a declaration written out at each use; a checker route
+a hint walks unpriced) is no finding until HRD-002 (D-204, D-842); a
+hang, a stack overflow or a panic stays major. A `not-lowered` refusal (STC0025) whose
 owner is missing or wrong is minor: it gets its owner before the issue is
 done (D-259). Everything else is minor.
 
