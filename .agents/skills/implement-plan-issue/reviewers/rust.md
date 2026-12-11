@@ -62,9 +62,12 @@ Check, in this order:
    Ratchet honesty: no count rose in any file; no site was moved into a file
    with an allowance; no new `allow`; a module at zero got its inner `deny`.
    Write adversarial inputs for the touched area and run them. In the
-   lowering, work or memory that grows faster than the source but ends
-   (copies at each use) is no finding until HRD-002 (D-204); a hang, a
-   stack overflow or a panic is.
+   lowering and in the diagnostics (hints, notes, lifted declarations,
+   candidate searches; D-842), work or memory that grows faster than the
+   source but ends (copies at each use, a checker route a hint walks
+   unpriced) is no finding until HRD-002 (D-204); report it as minor with
+   its program, for `docs/issues.md` under HRD-002. A hang, a stack
+   overflow or a panic is major.
 3. Go-isms in added or rewritten code (docs/refactor-rules.md table): nil
    sentinels instead of `Option`, panicking accessors, Go stdlib emulation,
    stored closures over a closed set, god structs, `Rc<RefCell>` webs.
