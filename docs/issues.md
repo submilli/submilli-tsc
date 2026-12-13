@@ -13574,3 +13574,18 @@ said:
   contextual type the check computed for the node (the typed facts'
   `contextual` covers only nodes the check recorded it for).
 - Owner: HRD-002.
+
+## I-746 — A help's code span breaks on a type that contains a backtick
+
+- Found by DIA-007's guard audit (2026-12-14): every hint family quotes a
+  printed type as `` `{type}` ``, so a template literal type renders as
+  ``` ``data-${string}`` ``` (`declare const a: { [k: `data-${string}`]:
+  string }; declare const n: string; a[n]` gives "its index signatures
+  take keys of type ``data-${string}``"). As Markdown the double backticks
+  open a code span that swallows the type's own backticks. The text is
+  exact; only a Markdown reader shows it wrong. DIA-002's and DIA-003's
+  notes quote types the same way.
+- The fix: one quoting helper for every help's code span, which picks a
+  fence longer than the longest backtick run in the text and pads it
+  with spaces (`` `` `data-${string}` `` ``), then the goldens again.
+- Owner: DIA-005 (its LLM evaluation set renders the helps).

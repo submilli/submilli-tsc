@@ -860,6 +860,12 @@ fn carries(diagnostics: &[Diagnostic], code: &str, needles: &[&str]) -> bool {
                 if kind == "message" {
                     return diagnostic.message.contains(text);
                 }
+                if kind == "chain" {
+                    return diagnostic
+                        .chain
+                        .iter()
+                        .any(|chained| chained.message.contains(text));
+                }
                 diagnostic.help.iter().any(|help| match (kind, help) {
                     ("name", Help::DidYouMean { name }) => name == text,
                     ("candidate", Help::Candidates { items, .. }) => {
@@ -935,10 +941,11 @@ fn fixture_diagnostics(fixture: &str) -> Vec<Diagnostic> {
 }
 
 /// Principle 8 (D-089): each row of the table the hints' codes own
-/// (`DIA-002`, `DIA-003`, `DIA-006`) names a check, and the runtime's fixture it
+/// (`DIA-002`, `DIA-003`, `DIA-006`, `DIA-007`) names a check, and the runtime's fixture it
 /// names compiles here to a diagnostic of the row's code that carries the
 /// facts and repairs, on the structured help. A check is
-/// `fixture@@code@@kind:text…`, several joined by ` ;; `; a check of the
+/// `fixture@@code@@kind:text…` (`message:` and `chain:` the pin's
+/// message and chain), several joined by ` ;; `; a check of the
 /// code `-` holds where the fixture has no TypeScript diagnostic (a
 /// program TypeScript accepts).
 #[test]
@@ -952,7 +959,7 @@ fn the_parity_rows_of_the_hints_are_carried() {
     let mut checked = 0;
     for line in lines.filter(|line| !line.is_empty()) {
         let row: Vec<&str> = line.split('\t').collect();
-        if !matches!(row[owner], "DIA-002" | "DIA-003" | "DIA-006") {
+        if !matches!(row[owner], "DIA-002" | "DIA-003" | "DIA-006" | "DIA-007") {
             continue;
         }
         if row[check] == "-" {
@@ -1143,12 +1150,15 @@ fn an_element_access_by_a_literal_key_has_the_member_hints() {
     // TS7053 under `noImplicitAny`, where the pin has no suggestion.
     let helps = one("const o = { alpha: 1, beta: 2 };\no[\"zz\"];\n", "TS7053");
     assert_eq!(helps, ["[candidates] members: beta, alpha"]);
-    // By a variable key: no member is named.
+    // By a variable key: no member is named (no near miss); its keys
+    // and the runtime's record-read repairs are DIA-007's
+    // (`tests_checks`).
     let helps = one(
         "const o = { alpha: 1, beta: 2 };\ndeclare const k: string;\no[k];\n",
         "TS7053",
     );
-    assert!(helps.is_empty(), "{helps:?}");
+    assert!(!has(&helps, "did_you_mean", ""), "{helps:?}");
+    assert_eq!(helps[0], "[candidates] members: alpha, beta");
 }
 
 #[test]

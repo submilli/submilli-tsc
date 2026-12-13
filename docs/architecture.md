@@ -68,7 +68,12 @@ specifier names nothing; a note naming each name the global scope's
 renderer made in a message; of a call, an assignment and a value that may
 be `null` or `undefined`, DIA-003, D-847: the callee's signature as
 declared, the missing arguments, the field-level difference and the
-expected type's declaration, the `?.`, `!`, `??` and guard repairs; the
+expected type's declaration, the `?.`, `!`, `??` and guard repairs; of a
+tuple read past its end, an index of no `number` type, a dynamic key, a
+read before assignment, an uninitialized property and a cast of no
+overlap, DIA-007, D-851: `.at(i)`, a pattern's default, the index's type,
+the receiver's keys, an initial value, `| undefined`, the constructor's
+assignment and the cast through `unknown`; the
 command line the same), reports the
 names only the checker may use (`unavailable`, STC0027, D-106), the import checks
 (`modules`: STC0028 for a type-only package, STC0029 for a cycle) and the

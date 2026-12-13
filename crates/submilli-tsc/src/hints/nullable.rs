@@ -36,7 +36,7 @@ use submilli_front_end::compiler_error::CompilerFailure;
 use super::Hinter;
 use crate::ast::{is_entity_name_expression, skip_parentheses};
 use crate::diagnostic::Help;
-use crate::prelude::{ContextFlags, Node, SyntaxKind, TypeFlags};
+use crate::prelude::{ContextFlags, Node, SyntaxKind, TypeFlags, TypeId};
 
 /// What a value may be that the check rejects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,6 +276,16 @@ impl Hinter<'_, '_, '_, '_> {
     /// past parentheses, a `new`'s callee or a tag (TS1209, TS1358), nor
     /// an operand of arithmetic.
     fn takes_undefined(&mut self, top: Node) -> bool {
+        let undefined = self.checker.undefined_type;
+        self.takes_value(top, undefined)
+    }
+
+    /// Whether the use of the value `top` takes a value of the type
+    /// `value` (which holds `undefined`): as [`Self::takes_undefined`]
+    /// says, by the place, else by the place's contextual type, to which
+    /// `value` must be assignable (DIA-007: the `.at(i)` of a tuple read
+    /// past its end, of its elements' type or `undefined`).
+    pub(super) fn takes_value(&mut self, top: Node, value: TypeId) -> bool {
         let ast = self.ast;
         let mut child = top;
         let mut parent = child.parent(ast);
@@ -350,8 +360,7 @@ impl Hinter<'_, '_, '_, '_> {
         if contextual.is_nil() {
             return place;
         }
-        let undefined = self.checker.undefined_type;
-        self.work.charge(512) && self.checker.is_type_assignable_to(undefined, contextual)
+        self.work.charge(512) && self.checker.is_type_assignable_to(value, contextual)
     }
 
     /// The runtime's note for a read of `Map.get` (`m.get(k)`): it gives

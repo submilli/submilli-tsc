@@ -65,7 +65,10 @@
 )]
 
 mod assign;
+mod bounds;
 mod calls;
+mod casts;
+mod definite;
 mod exports;
 mod lift;
 mod members;
@@ -92,6 +95,15 @@ mod tests;
     clippy::arithmetic_side_effects
 )]
 mod tests_calls;
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::arithmetic_side_effects
+)]
+mod tests_checks;
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -133,6 +145,10 @@ const WORK: u64 = 40_000_000;
 /// (a static read through an instance), TS7053 (an element access by a
 /// literal key the receiver has not, under `noImplicitAny`).
 const MEMBER_CODES: [i32; 6] = [2339, 2551, 2550, 2812, 2576, 7053];
+
+/// TS7053 (an element access by a key that names no member), whose key of
+/// no literal gets the receiver's keys (DIA-007).
+const DYNAMIC_KEY_CODE: i32 = 7053;
 
 /// The codes of an unknown name: TS2304, TS2552 (with the pin's
 /// suggestion), TS2503 and TS2833 (a namespace, the second with the pin's
@@ -183,6 +199,23 @@ const ASSIGN_CODES: [i32; 6] = [2322, 2741, 2739, 2740, 2353, 2561];
 /// (TS2721, TS2722, TS2723).
 const NULLABLE_CODES: [i32; 9] = [2531, 2532, 2533, 18047, 18048, 18049, 2721, 2722, 2723];
 
+/// The codes of a tuple's bounds (DIA-007): TS2493 (no element at the
+/// index, of an element access or a destructuring) and TS2514 (a
+/// negative index).
+const BOUNDS_CODES: [i32; 2] = [2493, 2514];
+
+/// The code of an index of no `number` type, of a receiver of `number`
+/// indexes (DIA-007).
+const INDEX_TYPE_CODE: i32 = 7015;
+
+/// The codes of definite assignment (DIA-007): TS2454 (a variable read
+/// before it is assigned) and TS2564 (a property neither initialized nor
+/// assigned in the constructor).
+const DEFINITE_CODES: [i32; 2] = [2454, 2564];
+
+/// The code of a cast of no overlap (DIA-007).
+const CAST_CODE: i32 = 2352;
+
 /// Which family of hints a code takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Family {
@@ -194,6 +227,10 @@ enum Family {
     Call,
     Assign,
     Nullable,
+    Bounds,
+    IndexType,
+    Definite,
+    Cast,
 }
 
 impl Family {
@@ -214,6 +251,14 @@ impl Family {
             Some(Self::Assign)
         } else if NULLABLE_CODES.contains(&code) {
             Some(Self::Nullable)
+        } else if BOUNDS_CODES.contains(&code) {
+            Some(Self::Bounds)
+        } else if code == INDEX_TYPE_CODE {
+            Some(Self::IndexType)
+        } else if DEFINITE_CODES.contains(&code) {
+            Some(Self::Definite)
+        } else if code == CAST_CODE {
+            Some(Self::Cast)
         } else {
             None
         }
@@ -275,6 +320,7 @@ pub(crate) fn attach(
         export_declarations: FxHashMap::default(),
         exporters: None,
         caller_tokens: None,
+        constructed: FxHashMap::default(),
     };
     for (root, indexes) in by_file {
         let Located { nodes, enclosing } = locate(ast, root, reported, &indexes);
@@ -287,6 +333,14 @@ pub(crate) fn attach(
             };
             let mut related = Vec::new();
             let mut helps = match (Family::of(diagnostic.code), nodes.get(&index)) {
+                // TS7053 of an element access by a key of no literal
+                // (DIA-007); TS2576 there is a static member's, as of a
+                // literal key.
+                (Some(Family::Member), Some(&node))
+                    if diagnostic.code == DYNAMIC_KEY_CODE && is_dynamic_access(ast, node) =>
+                {
+                    hinter.dynamic_key(node)
+                }
                 (Some(Family::Member), Some(&node)) => hinter.member(diagnostic, root, node)?,
                 // The pin's advice to install Node.js's types for a module
                 // specifier is a package's.
@@ -320,6 +374,15 @@ pub(crate) fn attach(
                     _ => Vec::new(),
                 },
                 (Some(Family::Nullable), Some(&node)) => hinter.nullable(diagnostic, root, node)?,
+                (Some(Family::Bounds), Some(&node)) => {
+                    hinter.tuple_bounds(diagnostic, root, node)?
+                }
+                (Some(Family::IndexType), Some(&node)) => hinter.index_type(node),
+                (Some(Family::Definite), Some(&node)) if diagnostic.code == 2454 => {
+                    hinter.unassigned(node, &mut related)?
+                }
+                (Some(Family::Definite), Some(&node)) => hinter.uninitialized(root, node)?,
+                (Some(Family::Cast), Some(&node)) => hinter.cast(root, node)?,
                 _ => Vec::new(),
             };
             if let Some(target) = projected.get(index)
@@ -351,6 +414,14 @@ fn names_rendered(diagnostic: &Diagnostic) -> bool {
             .chain
             .iter()
             .any(|chained| names(&chained.message))
+}
+
+/// Whether `node` is an element access whose key is no literal (`o[k]`),
+/// at which the pin reports TS7053 of a key that names no member it can
+/// see (a literal key's is at the access too, and is a member's).
+fn is_dynamic_access(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ElementAccessExpression
+        && !members::is_literal_key(ast, node.argument_expression(ast))
 }
 
 /// Whether `node` is a string literal, as a module specifier is.
@@ -504,6 +575,9 @@ struct Hinter<'h, 'c, 'p, 'd> {
     /// The names of the renderer's forms the caller's files write
     /// themselves, read once (`rendered`).
     caller_tokens: Option<std::collections::BTreeSet<String>>,
+    /// Whether each class has a constructor with a body, found once
+    /// (`definite`).
+    constructed: FxHashMap<Node, bool>,
 }
 
 impl Hinter<'_, '_, '_, '_> {

@@ -282,6 +282,83 @@ impl Hinter<'_, '_, '_, '_> {
         Ok(helps)
     }
 
+    /// The hints of TS7053 at the element access `access` by a key of no
+    /// literal (`o[k]`, DIA-007): the runtime's record-read facts and
+    /// repairs, beside the pin's message, which names the key's type and
+    /// the receiver's. A receiver of index signatures gets their key
+    /// types; one of none gets its keys and the runtime's repairs (index
+    /// it by one of them, or give it a type of arbitrary keys).
+    pub(super) fn dynamic_key(&mut self, access: Node) -> Vec<Help> {
+        let ast = self.ast;
+        let object = access.expression(ast);
+        self.checker.begin_query();
+        let Some(receiver) = self.recorded_type(object) else {
+            return Vec::new();
+        };
+        let receiver = self.checker.get_non_nullable_type(receiver);
+        if self.checker_only(receiver) {
+            return Vec::new();
+        }
+        let apparent = self.checker.get_apparent_type(receiver);
+        let infos = self.checker.get_index_infos_of_type(apparent).to_vec();
+        if !self.work.charge_each(infos.len(), 512) {
+            return Vec::new();
+        }
+        if !infos.is_empty() {
+            let mut keys = Vec::with_capacity(infos.len());
+            for info in infos {
+                let key_type = self.checker.index_info(info).key_type;
+                let Some(written) = self.written_type(key_type) else {
+                    return Vec::new();
+                };
+                keys.push(format!("`{written}`"));
+            }
+            return vec![Help::Note {
+                text: format!("its index signatures take keys of type {}", keys.join(", ")),
+            }];
+        }
+        let members = self.members_of(
+            receiver,
+            &Access {
+                receiver,
+                object,
+                access: Some(access),
+                place: Some(access),
+                is_super: object.kind(ast) == SyntaxKind::SuperKeyword,
+                others: Vec::new(),
+            },
+        );
+        let items = members
+            .iter()
+            .take(CANDIDATES)
+            .map(|member| shown_name(&member.name))
+            .collect();
+        let mut helps: Vec<Help> = candidates(CandidateKind::Members, items, members.len())
+            .into_iter()
+            .collect();
+        // A type of arbitrary keys that takes the key: `string` for a
+        // string or number key (a number names a string key), else every
+        // property key (a `symbol`), written out: the prelude has no
+        // `PropertyKey`.
+        let string_number = {
+            let (string, number) = (self.checker.string_type, self.checker.number_type);
+            self.checker.get_union_type(&[string, number])
+        };
+        let named = self.work.charge(512)
+            && self
+                .recorded_type(access.argument_expression(ast))
+                .is_none_or(|key| self.checker.is_type_assignable_to(key, string_number));
+        let key = if named {
+            "string"
+        } else {
+            "string | number | symbol"
+        };
+        helps.push(Help::Note {
+            text: format!("the key may name a key it does not have, and it has no index signature: index it by one of its keys, or give it a type of arbitrary keys (`Record<{key}, V>`, or a `Map<{key}, V>`)"),
+        });
+        helps
+    }
+
     /// The rewrite of the instance `access` reads the static `missing`
     /// through: its receiver's expression replaced by the class's name.
     fn static_rewrite(
@@ -1163,7 +1240,7 @@ impl Hinter<'_, '_, '_, '_> {
 
 /// Whether the key `node` names its member by its text: a string, a
 /// template without substitutions or a number literal.
-fn is_literal_key(ast: &crate::ast::Ast, node: Node) -> bool {
+pub(super) fn is_literal_key(ast: &crate::ast::Ast, node: Node) -> bool {
     matches!(
         node.kind(ast),
         SyntaxKind::StringLiteral

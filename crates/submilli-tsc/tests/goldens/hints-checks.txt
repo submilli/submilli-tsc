@@ -1,0 +1,48 @@
+=== TS2493
+const pair: [number, string] = [1, "a"];
+const third = pair[2];
+const [x, y, z] = pair;
+--- TS2493 Tuple type '[number, string]' of length '2' has no element at index '2'.
+[rewrite] read it with `.at`: it gives `undefined` past the tuple's end, a value of type `string | number | undefined`: `.at(2)`
+--- TS2493 Tuple type '[number, string]' of length '2' has no element at index '2'.
+[rewrite] give it a default, which it takes where the tuple has no element at the index (replace `fallback` with the value): ` = fallback`
+=== TS2514
+const pair: [number, string] = [1, "a"];
+const last = pair[-1];
+--- TS2514 A tuple type cannot be indexed with a negative value.
+[rewrite] read it with `.at`: it counts a negative index from the end (`-1` is the last element), a value of type `string | number | undefined`: `.at(-1)`
+=== TS7015
+const xs: number[] = [1];
+declare const key: string;
+const v = xs[key];
+--- TS7015 Element implicitly has an 'any' type because index expression is not of type 'number'.
+[note] the index is of type `string`, and `number[]` is indexed by a `number`
+=== TS2454
+let total: number;
+console.log(total);
+--- TS2454 Variable 'total' is used before being assigned.
+[note] assign `total` on every path before reading it, or declare it with `| undefined`
+[rewrite] give it the initial value `0`: ` = 0`
+[rewrite] declare it with `| undefined`: each read of `total` then handles `undefined`: ` | undefined`
+(related) `total` is declared here, with no value
+=== TS2564
+class Counter {
+  count: number;
+  constructor() {}
+}
+--- TS2564 Property 'count' has no initializer and is not definitely assigned in the constructor.
+[rewrite] give it the initial value `0`: ` = 0`
+[note] or assign `this.count` on every path through the constructor
+=== TS2352
+const s: string = "hi";
+const n = s as number;
+--- TS2352 Conversion of type 'string' to type 'number' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+[note] re-check the target type: a value of a type is usually used as it is, with no cast
+[rewrite] for a deliberate reinterpretation, cast through `unknown` (checked: a `TypeError` at run time where the value is not of the target type): ` as unknown`
+=== TS7053
+const limits = { low: 1, high: 9 };
+declare const name: string;
+const limit = limits[name];
+--- TS7053 Element implicitly has an 'any' type because expression of type 'string' can't be used to index type '{ low: number; high: number; }'.
+[candidates] members: low, high
+[note] the key may name a key it does not have, and it has no index signature: index it by one of its keys, or give it a type of arbitrary keys (`Record<string, V>`, or a `Map<string, V>`)
