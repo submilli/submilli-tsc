@@ -32,6 +32,17 @@
 //!   replacement of a global it lacks (`Date` → `Temporal`) and the pin's
 //!   `lib` and `@types` advice answered.
 //!
+//! - **Calls** (`calls`, DIA-003): the callee's signature as declared
+//!   (every overload where none matched), the parameter the failing
+//!   argument is passed to, the missing arguments as placeholders.
+//! - **Assignments** (`assign`, DIA-003): the field-level difference of
+//!   the value the check recorded and the type it was checked against,
+//!   the expected type's declaration, an excess field's near miss and the
+//!   valid fields.
+//! - **Possibly `null` or `undefined`** (`nullable`, DIA-003): the
+//!   expression named, with the runtime-checked `!`, a `??` fallback and a
+//!   guard.
+//!
 //! All the hints of one program share one budget of work ([`WORK`],
 //! `rank::Work`, D-830): a program that spends it gets no more hints.
 
@@ -53,10 +64,13 @@
     clippy::cast_precision_loss
 )]
 
+mod assign;
+mod calls;
 mod exports;
 mod lift;
 mod members;
 mod names;
+mod nullable;
 mod packages;
 mod rank;
 mod rendered;
@@ -77,6 +91,15 @@ mod tests;
     clippy::string_slice,
     clippy::arithmetic_side_effects
 )]
+mod tests_calls;
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::arithmetic_side_effects
+)]
 mod tests_modules;
 
 use std::collections::BTreeMap;
@@ -87,7 +110,7 @@ use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::{FileId, Span};
 
 use crate::ast::Ast;
-use crate::diagnostic::{CandidateKind, Diagnostic, Help};
+use crate::diagnostic::{CandidateKind, Diagnostic, Help, Related};
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY, RESERVED_PREFIX};
 use crate::modules::Resolution;
@@ -142,6 +165,24 @@ const PACKAGE_CODES: [i32; 2] = [2307, 6137];
 /// The code of a value a package exports as a type alone (I-649).
 const TYPE_ONLY_CODE: i32 = 1362;
 
+/// The codes of a call (DIA-003): TS2554 and TS2555 (the argument
+/// count), TS2575 (a count no overload takes), TS2556 (a spread argument
+/// of no tuple type), TS2345 (an argument's type), TS2769 (no overload
+/// matches).
+const CALL_CODES: [i32; 6] = [2554, 2555, 2575, 2556, 2345, 2769];
+
+/// The codes of an assignment (DIA-003): TS2322 (a type not assignable),
+/// TS2741 (a property missing), TS2739 and TS2740 (several missing),
+/// TS2353 and TS2561 (an object literal's excess property, the second
+/// with the pin's suggestion).
+const ASSIGN_CODES: [i32; 6] = [2322, 2741, 2739, 2740, 2353, 2561];
+
+/// The codes of a value possibly `null` or `undefined` (DIA-003): of an
+/// expression (TS2531 `null`, TS2532 `undefined`, TS2533 both), of a
+/// name or a property path (TS18047, TS18048, TS18049) and of a callee
+/// (TS2721, TS2722, TS2723).
+const NULLABLE_CODES: [i32; 9] = [2531, 2532, 2533, 18047, 18048, 18049, 2721, 2722, 2723];
+
 /// Which family of hints a code takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Family {
@@ -150,6 +191,9 @@ enum Family {
     Export,
     Package,
     TypeOnly,
+    Call,
+    Assign,
+    Nullable,
 }
 
 impl Family {
@@ -164,6 +208,12 @@ impl Family {
             Some(Self::Package)
         } else if code == TYPE_ONLY_CODE {
             Some(Self::TypeOnly)
+        } else if CALL_CODES.contains(&code) {
+            Some(Self::Call)
+        } else if ASSIGN_CODES.contains(&code) {
+            Some(Self::Assign)
+        } else if NULLABLE_CODES.contains(&code) {
+            Some(Self::Nullable)
         } else {
             None
         }
@@ -178,10 +228,12 @@ fn advises_lib(code: i32) -> bool {
 
 /// Adds the hints of each of `reported` (the pin's diagnostics, in the
 /// order the front end projected them) to its projection in `projected`,
-/// the same index of it. Each is located at its node in the caller's
-/// file; one of no file of the caller's, or of a node it has no hint for,
-/// is left as it is. A message of any code that names a name the renderer
-/// makes gets a note of what it stands for (DIA-006, `rendered`).
+/// the same index of it: its helps, and the related locations a hint
+/// names (the expected type's declaration, DIA-003). Each is located at
+/// its node in the caller's file; one of no file of the caller's, or of
+/// a node it has no hint for, is left as it is. A message of any code
+/// that names a name the renderer makes gets a note of what it stands
+/// for (DIA-006, `rendered`).
 ///
 /// # Errors
 ///
@@ -225,7 +277,7 @@ pub(crate) fn attach(
         caller_tokens: None,
     };
     for (root, indexes) in by_file {
-        let nodes = locate(ast, root, reported, &indexes);
+        let Located { nodes, enclosing } = locate(ast, root, reported, &indexes);
         for index in indexes {
             if hinter.work.spent() {
                 return Ok(());
@@ -233,6 +285,7 @@ pub(crate) fn attach(
             let Some(diagnostic) = reported.get(index) else {
                 continue;
             };
+            let mut related = Vec::new();
             let mut helps = match (Family::of(diagnostic.code), nodes.get(&index)) {
                 (Some(Family::Member), Some(&node)) => hinter.member(diagnostic, root, node)?,
                 // The pin's advice to install Node.js's types for a module
@@ -246,6 +299,27 @@ pub(crate) fn attach(
                 (Some(Family::TypeOnly), Some(&node)) => {
                     hinter.type_only_export(node).into_iter().collect()
                 }
+                (Some(Family::Call), Some(&node)) => {
+                    hinter.call(diagnostic, root, At::Exact(node), &mut related)?
+                }
+                // Excess arguments: a span no node ends at exactly.
+                (Some(Family::Call), None) => match enclosing.get(&index) {
+                    Some(&node) => {
+                        hinter.call(diagnostic, root, At::Enclosing(node), &mut related)?
+                    }
+                    None => Vec::new(),
+                },
+                (Some(Family::Assign), Some(&node)) => {
+                    hinter.assignment(diagnostic, node, &mut related)?
+                }
+                // A `return`'s keyword: the statement holds it.
+                (Some(Family::Assign), None) => match enclosing.get(&index) {
+                    Some(&node) if node.kind(ast) == SyntaxKind::ReturnStatement => {
+                        hinter.assignment(diagnostic, node, &mut related)?
+                    }
+                    _ => Vec::new(),
+                },
+                (Some(Family::Nullable), Some(&node)) => hinter.nullable(diagnostic, root, node)?,
                 _ => Vec::new(),
             };
             if let Some(target) = projected.get(index)
@@ -261,6 +335,7 @@ pub(crate) fn attach(
             }
             if let Some(target) = projected.get_mut(index) {
                 target.help.extend(helps);
+                target.related.extend(related);
             }
         }
     }
@@ -286,15 +361,38 @@ fn is_specifier_like(ast: &Ast, node: Node) -> bool {
     )
 }
 
+/// Where a diagnostic of the call family is reported (`calls`).
+#[derive(Clone, Copy, Debug)]
+enum At {
+    /// The node whose span is the diagnostic's.
+    Exact(Node),
+    /// The deepest node that holds the diagnostic's span, which no node
+    /// has exactly (the pin's span of excess arguments, from the first
+    /// one's token to the last one's end).
+    Enclosing(Node),
+}
+
+/// The nodes the diagnostics of one file are reported at.
+struct Located {
+    /// The deepest node that holds a diagnostic's start and ends at its
+    /// end, by the diagnostic's index.
+    nodes: FxHashMap<usize, Node>,
+    /// For a diagnostic of no such node, the deepest node that holds its
+    /// span (a `return`'s keyword, excess arguments).
+    enclosing: FxHashMap<usize, Node>,
+}
+
 /// The node each of the diagnostics `indexes` of `reported` (all in the
 /// file `root`) is reported at: the deepest node that holds its start
-/// and ends at its end. One walk of the file's nodes, an explicit stack.
+/// and ends at its end, else the deepest node that holds its span. A
+/// walk of the file's nodes for each, an explicit stack; the second walk
+/// finds the diagnostics a node holds by a binary search of their starts.
 fn locate(
     ast: &Ast,
     root: Node,
     reported: &[crate::prelude::Diagnostic],
     indexes: &[usize],
-) -> FxHashMap<usize, Node> {
+) -> Located {
     let mut by_end: FxHashMap<i32, Vec<(usize, i32)>> = FxHashMap::default();
     for &index in indexes {
         if let Some(diagnostic) = reported.get(index) {
@@ -304,7 +402,7 @@ fn locate(
                 .push((index, diagnostic.pos));
         }
     }
-    let mut found = FxHashMap::default();
+    let mut nodes = FxHashMap::default();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         if node != root
@@ -315,7 +413,7 @@ fn locate(
                 // A parent is met before its children: the last is the
                 // deepest.
                 if pos <= start {
-                    found.insert(index, node);
+                    nodes.insert(index, node);
                 }
             }
         }
@@ -324,7 +422,55 @@ fn locate(
             false
         });
     }
-    found
+    // The others, by start: of the families that read a node holding
+    // the span (a call's excess arguments, a `return`'s keyword).
+    let mut unmatched: Vec<(i32, i32, usize)> = indexes
+        .iter()
+        .filter(|index| !nodes.contains_key(index))
+        .filter_map(|&index| {
+            let diagnostic = reported.get(index)?;
+            matches!(
+                Family::of(diagnostic.code),
+                Some(Family::Call | Family::Assign)
+            )
+            .then_some((diagnostic.pos, diagnostic.end, index))
+        })
+        .collect();
+    let mut enclosing = FxHashMap::default();
+    if unmatched.is_empty() {
+        return Located { nodes, enclosing };
+    }
+    unmatched.sort_unstable();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if node != root {
+            let (pos, end) = (node.pos(ast), node.end(ast));
+            let first = unmatched.partition_point(|&(start, _, _)| start < pos);
+            // A node that holds no start holds no span, nor do its
+            // children.
+            if unmatched
+                .get(first)
+                .is_none_or(|&(start, _, _)| start > end)
+            {
+                continue;
+            }
+            for &(start, stop, index) in unmatched.get(first..).unwrap_or(&[]) {
+                if start > end {
+                    break;
+                }
+                // The nodes that hold a span are a chain met from the
+                // outermost: the last is the deepest.
+                if stop <= end {
+                    enclosing.insert(index, node);
+                }
+            }
+        }
+        node.for_each_child(ast, |child| {
+            stack.push(child);
+            false
+        });
+    }
+    Located { nodes, enclosing }
 }
 
 /// The state of the hints of one program.

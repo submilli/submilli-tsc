@@ -294,7 +294,7 @@ fn check_flattens_a_message_chain_in_json() {
     let output = run(&dir, &["check", "--json", "c.ts"]);
     assert_eq!(
         text(&output.stdout),
-        "{\"schema\":1,\"diagnostics\":[{\"code\":\"TS2322\",\"severity\":\"error\",\"span\":{\"file\":\"c.ts\",\"start\":41,\"end\":42},\"start\":{\"line\":2,\"column\":5},\"end\":{\"line\":2,\"column\":6},\"message\":\"Type '{ x: { y: number; }; }' is not assignable to type '{ x: { y: string; }; }'.\",\"chain\":[{\"depth\":1,\"message\":\"The types of 'x.y' are incompatible between these types.\"},{\"depth\":2,\"message\":\"Type 'number' is not assignable to type 'string'.\"}],\"related\":[],\"help\":[],\"rule\":null}]}\n"
+        "{\"schema\":1,\"diagnostics\":[{\"code\":\"TS2322\",\"severity\":\"error\",\"span\":{\"file\":\"c.ts\",\"start\":41,\"end\":42},\"start\":{\"line\":2,\"column\":5},\"end\":{\"line\":2,\"column\":6},\"message\":\"Type '{ x: { y: number; }; }' is not assignable to type '{ x: { y: string; }; }'.\",\"chain\":[{\"depth\":1,\"message\":\"The types of 'x.y' are incompatible between these types.\"},{\"depth\":2,\"message\":\"Type 'number' is not assignable to type 'string'.\"}],\"related\":[],\"help\":[{\"kind\":\"field_diff\",\"missing\":[],\"extra\":[],\"mismatched\":[{\"name\":\"x\",\"expected\":\"{ y: string; }\",\"actual\":\"{ y: number; }\"}],\"text\":\"`x`: expected `{ y: string; }`, got `{ y: number; }`\"}],\"rule\":null}]}\n"
     );
     let output = run(&dir, &["check", "c.ts"]);
     assert_eq!(
@@ -307,7 +307,9 @@ fn check_flattens_a_message_chain_in_json() {
          1 | declare let a: { x: { y: number } };\n\
          2 | let b: { x: { y: string } } = a;\n\
          \x20 |     ^\n\
-         3 | \n"
+         3 | \n\
+         \x20 |\n\
+         help: `x`: expected `{ y: string; }`, got `{ y: number; }`\n"
     );
     assert_eq!(output.status.code(), Some(1));
     assert_api_agrees(&dir, "c.ts");

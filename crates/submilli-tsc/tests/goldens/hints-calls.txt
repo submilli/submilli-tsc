@@ -1,0 +1,180 @@
+=== TS2554
+/** Greets a user. */
+function greet(name: string, loud: boolean) {}
+greet("u");
+--- TS2554 Expected 2 arguments, but got 1.
+[signature] /** Greets a user. */
+greet(name: string, loud: boolean): void
+[rewrite] add the missing argument, a placeholder named after its parameter: `, loud`
+(related) An argument for 'loud' was not provided.
+=== TS2555
+function log(first: string, ...rest: number[]) {}
+log();
+--- TS2555 Expected at least 1 arguments, but got 0.
+[signature] log(first: string, ...rest: number[]): void
+[rewrite] add the missing argument, a placeholder named after its parameter: `first`
+(related) An argument for 'first' was not provided.
+=== TS2575
+declare function pick(a: string): string;
+declare function pick(a: number, b: number, c: number): number;
+pick(1, 2);
+--- TS2575 No overload expects 2 arguments, but overloads do exist that expect either 1 or 3 arguments.
+[signature] pick(a: string): string
+[signature] pick(a: number, b: number, c: number): number
+=== TS2556
+function add(a: number, b: number) {}
+const xs = [1, 2];
+add(...xs);
+--- TS2556 A spread argument must either have a tuple type or be passed to a rest parameter.
+[signature] add(a: number, b: number): void
+=== TS2345
+interface User { name: string; age: number }
+function save(user: User) {}
+declare const u: { name: string; age: string };
+save(u);
+--- TS2345 Argument of type '{ name: string; age: string; }' is not assignable to parameter of type 'User'.
+[signature] save(user: User): void
+[note] this argument is passed to parameter `user` of `save`
+[field_diff] `age`: expected `number`, got `string`
+(related) the expected type `User` is declared here
+=== TS2769
+declare function pick(a: string): string;
+declare function pick(a: number): number;
+pick(true);
+--- TS2769 No overload matches this call.
+[signature] pick(a: string): string
+[signature] pick(a: number): number
+(related) The last overload is declared here.
+=== TS2322
+interface Point { x: number; y: number }
+declare const v: { x: number; y: string };
+function f(): Point {
+  return v;
+}
+--- TS2322 Type '{ x: number; y: string; }' is not assignable to type 'Point'.
+[field_diff] `y`: expected `number`, got `string`
+(related) the expected type `Point` is declared here
+=== TS2741
+interface Point { x: number; y: number }
+const p: Point = { x: 1 };
+--- TS2741 Property 'y' is missing in type '{ x: number; }' but required in type 'Point'.
+[field_diff] missing: `y: number`
+[declaration] interface Point {
+  x: number;
+  y: number;
+}
+(related) 'y' is declared here.
+(related) the expected type `Point` is declared here
+=== TS2739
+interface Point { x: number; y: number; z: number }
+const p: Point = { x: 1 };
+--- TS2739 Type '{ x: number; }' is missing the following properties from type 'Point': y, z
+[field_diff] missing: `y: number`, `z: number`
+[declaration] interface Point {
+  x: number;
+  y: number;
+  z: number;
+}
+(related) the expected type `Point` is declared here
+=== TS2740
+interface Wide { a: number; b: number; c: number; d: number; e: number; f: number; g: number }
+const w: Wide = { a: 1 };
+--- TS2740 Type '{ a: number; }' is missing the following properties from type 'Wide': b, c, d, e, and 2 more.
+[field_diff] missing: `b: number`, `c: number`, `d: number`, `e: number`, `f: number`, `g: number`
+[declaration] interface Wide {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+  g: number;
+}
+(related) the expected type `Wide` is declared here
+=== TS2353
+interface Point { x: number; y: number }
+const p: Point = { x: 1, y: 2, zzzz: 3 };
+--- TS2353 Object literal may only specify known properties, and 'zzzz' does not exist in type 'Point'.
+[rewrite] remove `zzzz`: remove it
+[candidates] members: x, y
+(related) the expected type `Point` is declared here
+=== TS2561
+interface Opts { width: number; height?: number }
+const o: Opts = { width: 1, heigth: 2 };
+--- TS2561 Object literal may only specify known properties, but 'heigth' does not exist in type 'Opts'. Did you mean to write 'height'?
+[did_you_mean] did you mean `height`?
+[rewrite] rename `heigth`: `height`
+[rewrite] remove `heigth`: remove it
+[candidates] members: height, width
+(related) the expected type `Opts` is declared here
+=== TS2531
+declare function find(): { name: string } | null;
+find().name;
+--- TS2531 Object is possibly 'null'.
+[rewrite] read it only where it is not `null` (the read gives `undefined` where it is): `find()?.`
+[rewrite] assert it is not `null` (checked: a `TypeError` at run time where it is): `find()!`
+[rewrite] use a fallback where it is `null` (replace `fallback` with the value): `(find() ?? fallback)`
+[note] or store it in a `const` and check that first: `const value = find(); if (value !== null) { … }`
+=== TS2532
+const scores = new Map<string, { best: number }>();
+scores.get("ada").best;
+--- TS2532 Object is possibly 'undefined'.
+[note] `Map.get` gives `undefined` for a key the map has not: check `has(key)` first, or handle the `undefined`
+[rewrite] read it only where it is not `undefined` (the read gives `undefined` where it is): `scores.get("ada")?.`
+[rewrite] assert it is not `undefined` (checked: a `TypeError` at run time where it is): `scores.get("ada")!`
+[rewrite] use a fallback where it is `undefined` (replace `fallback` with the value): `(scores.get("ada") ?? fallback)`
+[note] or store it in a `const` and check that first: `const value = scores.get("ada"); if (value !== undefined) { … }`
+=== TS2533
+declare function find(): { name: string } | null | undefined;
+find().name;
+--- TS2533 Object is possibly 'null' or 'undefined'.
+[rewrite] read it only where it is not `null` or `undefined` (the read gives `undefined` where it is): `find()?.`
+[rewrite] assert it is not `null` or `undefined` (checked: a `TypeError` at run time where it is): `find()!`
+[rewrite] use a fallback where it is `null` or `undefined` (replace `fallback` with the value): `(find() ?? fallback)`
+[note] or store it in a `const` and check that first: `const value = find(); if (value !== null && value !== undefined) { … }`
+=== TS18047
+interface User { name: string }
+declare const user: User | null;
+user.name;
+--- TS18047 'user' is possibly 'null'.
+[rewrite] read it only where it is not `null` (the read gives `undefined` where it is): `user?.`
+[rewrite] assert it is not `null` (checked: a `TypeError` at run time where it is): `user!`
+[rewrite] use a fallback where it is `null` (replace `fallback` with the value): `(user ?? fallback)`
+[note] or check it first: inside `if (user !== null) { … }` the check narrows `user`
+=== TS18048
+declare const count: number | undefined;
+const next = count + 1;
+--- TS18048 'count' is possibly 'undefined'.
+[rewrite] assert it is not `undefined` (checked: a `TypeError` at run time where it is): `count!`
+[rewrite] use `0` where it is `undefined`: `(count ?? 0)`
+[note] or check it first: inside `if (count !== undefined) { … }` the check narrows `count`
+=== TS18049
+declare const label: string | null | undefined;
+label.length;
+--- TS18049 'label' is possibly 'null' or 'undefined'.
+[rewrite] read it only where it is not `null` or `undefined` (the read gives `undefined` where it is): `label?.`
+[rewrite] assert it is not `null` or `undefined` (checked: a `TypeError` at run time where it is): `label!`
+[rewrite] use `""` where it is `null` or `undefined`: `(label ?? "")`
+[note] or check it first: inside `if (label !== null && label !== undefined) { … }` the check narrows `label`
+=== TS2721
+declare const done: (() => void) | null;
+done();
+--- TS2721 Cannot invoke an object which is possibly 'null'.
+[rewrite] assert it is not `null` (checked: a `TypeError` at run time where it is): `done!`
+[rewrite] call it only where it is not `null` (the call gives `undefined` where it is): `done?.`
+[note] or check it first: inside `if (done !== null) { … }` the check narrows `done`
+=== TS2722
+interface Hooks { onExit?(): void }
+declare const hooks: Hooks;
+hooks.onExit();
+--- TS2722 Cannot invoke an object which is possibly 'undefined'.
+[rewrite] assert it is not `undefined` (checked: a `TypeError` at run time where it is): `hooks.onExit!`
+[rewrite] call it only where it is not `undefined` (the call gives `undefined` where it is): `hooks.onExit?.`
+[note] or check it first: inside `if (hooks.onExit !== undefined) { … }` the check narrows `hooks.onExit`
+=== TS2723
+declare const done: (() => void) | null | undefined;
+done();
+--- TS2723 Cannot invoke an object which is possibly 'null' or 'undefined'.
+[rewrite] assert it is not `null` or `undefined` (checked: a `TypeError` at run time where it is): `done!`
+[rewrite] call it only where it is not `null` or `undefined` (the call gives `undefined` where it is): `done?.`
+[note] or check it first: inside `if (done !== null && done !== undefined) { … }` the check narrows `done`

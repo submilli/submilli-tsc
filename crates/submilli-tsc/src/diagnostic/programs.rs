@@ -415,6 +415,8 @@ fn the_text_renderer_shows_a_checked_programs_diagnostics() {
          2 | let b: { x: { y: string } } = a;\n\
          \x20 |     ^\n\
          3 | const k = globalThis;\n\
+         \x20 |\n\
+         help: `x`: expected `{ y: string; }`, got `{ y: number; }`\n\
          \n\
          error[STC0027]: `globalThis` is not available in Submilli\n\
          \x20--> c.ts:3:11\n\

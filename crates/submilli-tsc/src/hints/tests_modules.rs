@@ -987,6 +987,41 @@ fn a_message_naming_a_placeholder_names_the_type_it_stands_for() {
 }
 
 #[test]
+fn an_argument_of_a_parameter_of_a_placeholder_type_names_the_type_it_stands_for() {
+    // I-114 (DIA-003): `validate` takes a type of a package this
+    // compilation does not load; the pin's TS2345 names its placeholder,
+    // and the call's hints name what it stands for, its parameter and the
+    // signature.
+    let mut u = uuid_package("@acme/u", false);
+    let json = serde_json::to_string(&u.values.get("validate").unwrap().clone())
+        .unwrap()
+        .replace(
+            "\"ty\":\"String\"",
+            "\"ty\":{\"Array\":{\"InterfaceRef\":{\"mangled\":\"@acme/units#Unit\",\"package\":\"@acme/units\",\"name\":\"Unit\",\"args\":[]}}}",
+        );
+    u.values
+        .insert("validate".to_string(), serde_json::from_str(&json).unwrap());
+    let found = script_with(
+        "import { validate } from \"@acme/u\";\nconst ok = validate(\"a\".split(\",\"));\n",
+        &[u],
+    );
+    let helps = one_of(&found, "TS2345");
+    assert!(
+        has(
+            &helps,
+            "note",
+            "stands for `Unit` of `@acme/units`, a type no package of this compilation declares"
+        ),
+        "{found:?}"
+    );
+    assert!(
+        has(&helps, "note", "parameter `string` of `validate`"),
+        "{helps:?}"
+    );
+    assert!(has(&helps, "signature", "validate("), "{helps:?}");
+}
+
+#[test]
 fn a_callers_own_name_of_the_reserved_form_gets_no_note() {
     let found = structured(
         "interface __submilli_Q { a: number }\ndeclare const q: __submilli_Q;\nconst n: number = q;\n",
@@ -1189,13 +1224,19 @@ fn a_destructuring_assignments_key_lists_the_assigned_values_members() {
     let found = structured("let y = 0;\n({ a: ({ zz: y }) } = { a: { alpha: 1 } });\n");
     assert!(helps_of(&found, "TS2339").is_empty(), "{found:?}");
     // An object literal that is no assignment's target is no pattern:
-    // its key reads nothing (the pin's TS2353 has no member hint).
-    for helps in helps_of(
-        &structured("const o: { alpha: number } = { zz: 1 };\nconsole.log(o);\n"),
-        "TS2353",
-    ) {
-        assert!(!has(&helps, "candidates", "alpha"), "{helps:?}");
-    }
+    // its key reads nothing; the pin's TS2353 has the excess field's
+    // hints (DIA-003), no member hint of a pattern.
+    assert_eq!(
+        helps_of(
+            &structured("const o: { alpha: number } = { zz: 1 };\nconsole.log(o);\n"),
+            "TS2353",
+        ),
+        [[
+            "[rewrite] remove `zz`: remove it",
+            "[candidates] members: alpha",
+            "[field_diff] missing: `alpha: number`"
+        ]]
+    );
 }
 
 #[test]

@@ -52,7 +52,7 @@ fn hints(source: &str, code: &str) -> Vec<Vec<String>> {
 
 /// [`hints`] of the check alone (the command line's: no lowering, whose
 /// own work a timing of the hints should not count).
-fn checked_hints(source: &str, code: &str) -> Vec<Vec<String>> {
+pub(super) fn checked_hints(source: &str, code: &str) -> Vec<Vec<String>> {
     let source = source.to_string();
     let diagnostics = crate::compile_thread::run("dia002-check", move || {
         let fs = crate::memory_fs::MemoryFs::new([("/main.ts".to_string(), source)]);
@@ -935,14 +935,14 @@ fn fixture_diagnostics(fixture: &str) -> Vec<Diagnostic> {
 }
 
 /// Principle 8 (D-089): each row of the table the hints' codes own
-/// (`DIA-002`, `DIA-006`) names a check, and the runtime's fixture it
+/// (`DIA-002`, `DIA-003`, `DIA-006`) names a check, and the runtime's fixture it
 /// names compiles here to a diagnostic of the row's code that carries the
 /// facts and repairs, on the structured help. A check is
 /// `fixture@@code@@kind:text…`, several joined by ` ;; `; a check of the
 /// code `-` holds where the fixture has no TypeScript diagnostic (a
 /// program TypeScript accepts).
 #[test]
-fn the_parity_rows_of_member_and_name_hints_are_carried() {
+fn the_parity_rows_of_the_hints_are_carried() {
     let mut lines = PARITY.lines();
     let header: Vec<&str> = lines.next().unwrap().split('\t').collect();
     let column = |name: &str| header.iter().position(|column| *column == name).unwrap();
@@ -952,7 +952,7 @@ fn the_parity_rows_of_member_and_name_hints_are_carried() {
     let mut checked = 0;
     for line in lines.filter(|line| !line.is_empty()) {
         let row: Vec<&str> = line.split('\t').collect();
-        if !matches!(row[owner], "DIA-002" | "DIA-006") {
+        if !matches!(row[owner], "DIA-002" | "DIA-003" | "DIA-006") {
             continue;
         }
         if row[check] == "-" {
@@ -996,7 +996,7 @@ fn the_parity_rows_of_member_and_name_hints_are_carried() {
             }
         }
     }
-    assert!(checked >= 30, "{checked} checks");
+    assert!(checked >= 75, "{checked} checks");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

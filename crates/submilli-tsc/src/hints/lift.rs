@@ -424,6 +424,36 @@ impl Hinter<'_, '_, '_, '_> {
         }
     }
 
+    /// `signature` as `signature_to_string` writes it, its printing
+    /// priced first (`signature_cost`) and what the printer made after:
+    /// `None` once the budget is spent.
+    pub(super) fn written_signature(&mut self, signature: SignatureId) -> Option<String> {
+        let mark = self.made();
+        self.signature_cost(signature, mark);
+        if self.work.spent() {
+            return None;
+        }
+        let before = self.made();
+        let written = self.checker.signature_to_string(signature);
+        self.spend_made(count(written.len()), before);
+        (!self.work.spent()).then_some(written)
+    }
+
+    /// `ty` as `type_to_string` writes it, its printing priced first
+    /// (`print_cost`) and what the printer made after: `None` once the
+    /// budget is spent.
+    pub(super) fn written_type(&mut self, ty: TypeId) -> Option<String> {
+        let mark = self.made();
+        self.print_cost(vec![Reach::Type(ty)], mark);
+        if self.work.spent() {
+            return None;
+        }
+        let before = self.made();
+        let written = self.checker.type_to_string(ty);
+        self.spend_made(count(written.len()), before);
+        (!self.work.spent()).then_some(written)
+    }
+
     /// Spends the work of printing `signature` as a line, which writes
     /// its type parameters and parameters in full: each parameter asked
     /// whether it is optional (`isOptionalParameter`, which finds its
@@ -924,6 +954,15 @@ impl Hinter<'_, '_, '_, '_> {
         let Some(declaration) = self.checker.sym(member).declarations.first().copied() else {
             return Ok(None);
         };
+        self.declaration_summary(declaration)
+    }
+
+    /// The doc summary of `declaration` (an overload's own, DIA-003), one
+    /// line.
+    pub(super) fn declaration_summary(
+        &mut self,
+        declaration: Node,
+    ) -> Result<Option<String>, CompilerFailure> {
         let ast = self.ast;
         let root = crate::ast::get_source_file_of_node(ast, declaration);
         if root.is_nil() {
@@ -982,10 +1021,15 @@ impl Hinter<'_, '_, '_, '_> {
     fn library_summary(&mut self, root: Node, declaration: Node) -> Option<String> {
         let ast = self.ast;
         let owner = declaration.parent(ast);
-        if !matches!(
-            owner.kind(ast),
-            SyntaxKind::InterfaceDeclaration | SyntaxKind::ClassDeclaration
-        ) {
+        // A call or construct signature has no name to look its doc up by
+        // (a signature help's, DIA-003).
+        let named = declaration.name(ast);
+        if named.is_nil()
+            || !matches!(
+                owner.kind(ast),
+                SyntaxKind::InterfaceDeclaration | SyntaxKind::ClassDeclaration
+            )
+        {
             return None;
         }
         // The rendered file's index, found once per file.
@@ -1007,7 +1051,7 @@ impl Hinter<'_, '_, '_, '_> {
         let Symbol::Type(symbol) = entry.symbol else {
             return None;
         };
-        let name = text_of(declaration.name(ast).text(ast));
+        let name = text_of(named.text(ast));
         let doc = match &symbol.kind {
             TypeKind::Interface {
                 methods,

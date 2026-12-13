@@ -1405,24 +1405,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   before the arguments). The arguments are lowered first now; the same
   test holds it.
 
-## I-114 — The placeholder of an unsupplied type shows in the pin's own messages
-
-- Repro: a caller's package `@acme/kit` with `absentIn(x: Thing[]):
-  number`, where `Thing` is an interface of `@t/a`, which is not
-  supplied; `import * as kit from "@acme/kit"; const a =
-  kit.absentIn("a".split(","));` (found by the INT-005 review, round 3;
-  the base's behavior).
-- Result: TS2345 "Argument of type 'string[]' is not assignable to
-  parameter of type '__submilli_unresolved_4_Thing[]'.": the pin prints
-  the checker's name of the type, which is the placeholder the global
-  scope declares for it. The reader has neither the type's name and
-  package nor the fix.
-- The lowering's own error for such a type names the type and its
-  package and says the host must supply the declaration (INT-005).
-- Owner: DIA-003 (call and assignment hints), which rewrites what these
-  messages show of a type; the placeholder's meaning is kept by the
-  global scope (`GlobalScope::unsupplied`) for it.
-
 ## I-115 — Upstream note: the run-time check of an interface whose members fan out is refused at 32,768 steps
 
 - Program: a caller's package of twelve interfaces, `interface F0 { l:
@@ -13542,3 +13524,53 @@ said:
   type, `InstanceType<typeof import("./m3").C>["ix"]` or
   `import("./m3").C["ix"]`).
 - Owner: DIA-005.
+
+## I-743 — A lifted declaration leaves out its symbol-keyed members
+
+- Found by DIA-003's round-1 fixes (2026-12-13): `declare const k:
+  unique symbol; interface I { [k]: number; a: string } const x: I = {
+  a: "s" };`. The pin reports TS2741 "Property '[k]' is missing". The
+  field difference names `[k]: number`, but the lifted declaration of `I`
+  is `interface I { a: string; }`, as `hints::lift` skips every member of
+  an internal name, including a symbol key the program declares.
+- TypeScript at the pin gives no help; the gap is a lift that omits the
+  very member the diagnostic names.
+- The fix: in the lift's member lines, write a symbol key as the pin
+  names it (`symbol_to_string`, `[k]`) and skip only the checker's own
+  names.
+- Owner: DIA-005 (its check that every help is actionable).
+
+## I-744 — The hints' enclosing walk is linear in the depth for each diagnostic of no node
+
+- Found by DIA-003's rust review, round 3 (2026-12-13): a file of 4,000
+  nested blocks around 50,000 calls `f(1, 2, 3);` of `function f(a:
+  number)` (each TS2554 over its two excess arguments, a span no node
+  has). `locate`'s second walk visits every ancestor of each such
+  diagnostic and, at each, the diagnostics it holds: 1.85 s against
+  1.34 s with the errors suppressed. The fix of round 3 limits the walk
+  to the families that read the node (calls, `return`) and skips the
+  subtrees that hold no such diagnostic's start, so flat files cost no
+  more than the check; nesting still costs depth × diagnostics, bounded
+  by the parser's nesting limit (D-842: no finding until HRD-002).
+- The fix: walk each diagnostic down from the deepest holder of its
+  start (a search by position through the children), not every holder
+  of every diagnostic.
+- Owner: HRD-002.
+
+## I-745 — A hint's contextual-type query walks up the expressions around its node
+
+- Found by DIA-003's rust review, round 4 (2026-12-13): `declare const
+  u: { n: number } | undefined; type A = (number | undefined | A)[];
+  const x: A = [u.n, [u.n, …]]` nested d deep. Each TS18048 asks
+  `getContextualType` (whether the `?.` rewrite's use takes
+  `undefined`, `hints::nullable::takes_undefined`; the assignment
+  hints' `against_contextual` too). After the check the contextual
+  stack is empty, so each query walks up the nesting: hints cost +0.15 s
+  at depth 900 and +0.57 s at 1,800 against the same file with the
+  errors suppressed. Each query is charged a constant (round 4), not its
+  walk; finite, bounded by the parser's nesting limit (D-842: no finding
+  until HRD-002).
+- The fix: charge the query by the depth it walks, or record the
+  contextual type the check computed for the node (the typed facts'
+  `contextual` covers only nodes the check recorded it for).
+- Owner: HRD-002.
