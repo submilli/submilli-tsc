@@ -103,7 +103,7 @@ pub(crate) const MAX_PLAIN_NAME_BYTES: usize = 1_024;
 /// The directory of the program paths of the module names the program
 /// cannot read as written. No name read as written is in it, under any
 /// case: a name whose path folds to [`RESERVED_PATH`] is encoded too.
-const ENCODED_DIRECTORY: &str = "/__submilli_modules";
+pub(crate) const ENCODED_DIRECTORY: &str = "/__submilli_modules";
 
 /// The folded prefix of the program paths that only encoded names have.
 const RESERVED_PATH: &str = "/__submilli_";
@@ -250,6 +250,12 @@ impl ModuleTable {
         self.modules.get(file_name)
     }
 
+    /// The modules of the table, in path order (the hints of TS2307,
+    /// DIA-006).
+    pub(crate) fn module_paths(&self) -> impl Iterator<Item = &ModulePath> {
+        self.paths.keys()
+    }
+
     /// The program path of the module the relative `specifier` (upstream's
     /// literal text) of the file `containing_file` names: the module at the
     /// path `ModulePath::resolve_relative` gives against the file's module,
@@ -366,12 +372,31 @@ pub(crate) struct TestModuleTable {
     /// The module file of each owner's module, by the program path the
     /// table gives `src/<module>` (bounded, D-135).
     files: BTreeMap<String, String>,
+    /// The test's own path (`tests/paths.test`) and the package under
+    /// test, for the hints of TS2307 (DIA-006).
+    facts: TestFacts,
+}
+
+/// What the hints of a package test's imports know of it (DIA-006): its
+/// own path, its owner, and the names each of the owner's non-entry
+/// modules declares without exporting (upstream's "`x` is not exported
+/// from …").
+#[derive(Debug)]
+pub(crate) struct TestFacts {
+    pub(crate) importer: ModulePath,
+    pub(crate) owner: String,
+    pub(crate) unexported: BTreeMap<ModulePath, BTreeSet<String>>,
 }
 
 impl TestModuleTable {
     /// The table of a test at `importer` of the modules `files` (paths
-    /// under `src/` with their module files' program paths).
-    pub(crate) fn new(importer: &ModulePath, files: &BTreeMap<ModulePath, String>) -> Self {
+    /// under `src/` with their module files' program paths), with what the
+    /// hints know of the test (`facts`).
+    pub(crate) fn new(
+        importer: &ModulePath,
+        files: &BTreeMap<ModulePath, String>,
+        facts: TestFacts,
+    ) -> Self {
         let modules: Vec<(ModulePath, Option<&String>)> = std::iter::once((importer.clone(), None))
             .chain(
                 files
@@ -397,12 +422,18 @@ impl TestModuleTable {
             table,
             importer,
             files,
+            facts,
         }
     }
 
     /// The program path of the test file.
     pub(crate) fn importer(&self) -> &str {
         &self.importer
+    }
+
+    /// What the hints know of the test.
+    pub(crate) fn facts(&self) -> &TestFacts {
+        &self.facts
     }
 
     /// The module file the relative `specifier` (literal text) of the
@@ -451,6 +482,11 @@ impl Resolution {
                 Rc::new(SubmilliResolver::new(&options, Rc::clone(&resolution)));
             resolver
         })
+    }
+
+    /// The modules a relative specifier may name.
+    pub(crate) fn modules(&self) -> &Modules {
+        &self.modules
     }
 
     /// The modules of an API compile, none for the command line's.
@@ -546,6 +582,91 @@ fn file_target(containing_file: &str, specifier: &str) -> Option<FileTarget> {
             .count()
     };
     Some(FileTarget { path, root, shared })
+}
+
+/// Why the relative specifier of a command line's file names no file
+/// where a file of its path is (I-059, DIA-006's hints of TS2307): the
+/// resolver takes a module by the exact case of the names its specifier
+/// writes, through no symbolic link (D-139).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FileMiss {
+    /// The segment `written` of the target's path is `found` on disk, in
+    /// another case; `last` when it is the file's own name.
+    Case {
+        written: String,
+        found: String,
+        last: bool,
+    },
+    /// The segment `segment` of the target's path is a symbolic link.
+    Link { segment: String },
+}
+
+/// The [`FileMiss`] of the relative `specifier` (in the port form) of the
+/// command line's file `containing_file`, read from `fs`: the first of the
+/// segments the specifier writes (those [`FileTarget::shared`] leaves) that
+/// is a link, or that no entry of its directory names but one in another
+/// case does. `None` when the target is no module path, or each segment is
+/// as written (the file is missing). With it, the number of directory
+/// entries it read, which its caller charges.
+pub(crate) fn file_miss(
+    fs: &dyn Fs,
+    containing_file: &str,
+    specifier: &str,
+) -> (Option<FileMiss>, usize) {
+    let mut read_entries = 0_usize;
+    let miss = file_miss_counting(fs, containing_file, specifier, &mut read_entries);
+    (miss, read_entries)
+}
+
+/// [`file_miss`], adding each directory's entries to `read_entries`.
+fn file_miss_counting(
+    fs: &dyn Fs,
+    containing_file: &str,
+    specifier: &str,
+    read_entries: &mut usize,
+) -> Option<FileMiss> {
+    let target = file_target(containing_file, specifier)?;
+    let below = target.path.get(target.root..)?;
+    let segments: Vec<&str> = below.split('/').collect();
+    let last = segments.len().saturating_sub(1);
+    let mut directory_end = target.root;
+    for (index, segment) in segments.iter().enumerate() {
+        let directory = target.path.get(..directory_end)?;
+        if index >= target.shared {
+            let read = fs.get_accessible_entries(directory);
+            *read_entries = read_entries
+                .saturating_add(read.files.len())
+                .saturating_add(read.directories.len());
+            let names = if index == last {
+                &read.files
+            } else {
+                &read.directories
+            };
+            if read
+                .symlinks
+                .as_ref()
+                .is_some_and(|links| links.contains(*segment))
+            {
+                return Some(FileMiss::Link {
+                    segment: (*segment).to_string(),
+                });
+            }
+            if !names.iter().any(|name| name == segment) {
+                let lower = segment.to_lowercase();
+                let found = names.iter().find(|name| name.to_lowercase() == lower)?;
+                return Some(FileMiss::Case {
+                    written: (*segment).to_string(),
+                    found: found.clone(),
+                    last: index == last,
+                });
+            }
+        }
+        let separator = usize::from(index > 0);
+        directory_end = directory_end
+            .saturating_add(separator)
+            .saturating_add(segment.len());
+    }
+    None
 }
 
 /// The entries of each directory the command line's resolver looked in,
@@ -1224,6 +1345,42 @@ mod tests {
                 "{from} {specifier}"
             );
         }
+    }
+
+    #[test]
+    fn a_relative_miss_reads_only_the_segments_the_specifier_wrote() {
+        let fs = crate::memory_fs::MemoryFs::new([
+            ("/w/a.ts".to_string(), String::new()),
+            ("/w/x.ts".to_string(), String::new()),
+        ]);
+        // The importer's directory `W` is `w` on disk, but the specifier
+        // `./x` wrote no directory: the shared segment is not read.
+        assert_eq!(file_miss(&fs, "/W/a.ts", "./x").0, None);
+        // `../w/X` wrote `w` and `X.ts`: both are read, `X.ts` is `x.ts`.
+        assert_eq!(
+            file_miss(&fs, "/W/a.ts", "../w/X"),
+            (
+                Some(FileMiss::Case {
+                    written: "X.ts".to_string(),
+                    found: "x.ts".to_string(),
+                    last: true,
+                }),
+                3
+            )
+        );
+        // `../W/x` names the importer's own directory as it is written there.
+        assert_eq!(file_miss(&fs, "/W/a.ts", "../W/x").0, None);
+        // From `w/a.ts`, `../W/x` wrote the directory in another case.
+        assert_eq!(
+            file_miss(&fs, "/w/a.ts", "../W/x").0,
+            Some(FileMiss::Case {
+                written: "W".to_string(),
+                found: "w".to_string(),
+                last: false,
+            })
+        );
+        // Each segment as written, the file missing: no miss to explain.
+        assert_eq!(file_miss(&fs, "/w/a.ts", "./nope").0, None);
     }
 
     #[test]

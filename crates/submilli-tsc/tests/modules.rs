@@ -717,7 +717,8 @@ fn an_import_from_a_type_only_package_is_an_error() {
                     "main".to_string(),
                     message.to_string(),
                     "meter".to_string(),
-                    Vec::new(),
+                    // DIA-006: the module's exports.
+                    vec!["exports: Unit".to_string()],
                 )
             })
             .into_iter()

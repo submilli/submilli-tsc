@@ -1306,3 +1306,155 @@ fn check_checks_a_declaration_file_as_the_pin_does() {
     assert_eq!(output.status.code(), Some(1));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// DIA-006 (I-059): a relative import that names no file says why: a name
+// in another case than on disk, a symbolic link on the way, a `..` past
+// the root.
+#[test]
+fn check_says_why_a_relative_import_names_no_file() {
+    let dir = project(&[
+        ("util.ts", "export const x = 1;\n"),
+        ("lib/u.ts", "export const y = 1;\n"),
+        ("a.ts", "import { x } from \"./Util\";\nconsole.log(x);\n"),
+        ("b.ts", "import { y } from \"./Lib/u\";\nconsole.log(y);\n"),
+        (
+            "d.ts",
+            "import { y } from \"./lib/nope\";\nconsole.log(y);\n",
+        ),
+    ]);
+    let output = run(&dir, &["check", "a.ts"]);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("error[TS2307]: Cannot find module './Util'")
+            && stdout.contains("help: did you mean `./util`?\n")
+            && stdout.contains(
+                "help: `./Util` names `Util.ts`, which is `util.ts` on disk: a module is named by the exact case of its file's names\n"
+            ),
+        "{stdout}"
+    );
+    // A directory in another case: no file name to suggest.
+    let stdout = text(&run(&dir, &["check", "b.ts"]).stdout);
+    assert!(
+        stdout.contains("help: `./Lib/u` names `Lib`, which is `lib` on disk")
+            && !stdout.contains("did you mean"),
+        "{stdout}"
+    );
+    // A file that is missing, each segment as written: no help.
+    let stdout = text(&run(&dir, &["check", "d.ts"]).stdout);
+    assert!(
+        stdout.contains("error[TS2307]: Cannot find module './lib/nope'")
+            && !stdout.contains("help"),
+        "{stdout}"
+    );
+    // A symbolic link on the way.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("util.ts"), dir.join("link.ts")).unwrap();
+        std::fs::write(
+            dir.join("e.ts"),
+            "import { x } from \"./link\";\nconsole.log(x);\n",
+        )
+        .unwrap();
+        let stdout = text(&run(&dir, &["check", "e.ts"]).stdout);
+        assert!(
+            stdout.contains(
+                "help: `link.ts` on the way of `./link` is a symbolic link: a module is named by its file's own path, through no link\n"
+            ),
+            "{stdout}"
+        );
+    }
+    // A `..` past the root.
+    let up = "../".repeat(64);
+    std::fs::write(
+        dir.join("f.ts"),
+        format!("import {{ x }} from \"{up}x\";\nconsole.log(x);\n"),
+    )
+    .unwrap();
+    let stdout = text(&run(&dir, &["check", "f.ts"]).stdout);
+    assert!(
+        stdout
+            .contains("x` climbs above the root: a relative import may not use `..` to leave it\n"),
+        "{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// DIA-006: each relative miss of the command line reads its directories;
+// their entries are charged to the hints' budget, so many misses beside
+// many files end in bounded time (2,000 imports of a directory of 2,000
+// files).
+#[test]
+fn check_says_why_at_the_edges_of_a_relative_miss() {
+    let dir = project(&[
+        ("util.TS", "export const x = 1;\n"),
+        ("a.ts", "import { x } from \"./Util\";\nconsole.log(x);\n"),
+        ("x.d.ts", "export declare const x: number;\n"),
+        ("b.ts", "import { x } from \"./x.d\";\nconsole.log(x);\n"),
+        (
+            "g.d.ts",
+            "declare module \"foo\" { const x: number; export const y: number; export {}; }\n",
+        ),
+        ("e.ts", "import { x } from \"foo\";\nconsole.log(x);\n"),
+    ]);
+    // A file of `.TS`, no module's: the case, but no specifier to write.
+    let stdout = text(&run(&dir, &["check", "a.ts"]).stdout);
+    assert!(
+        stdout.contains("help: `./Util` names `Util.ts`, which is `util.TS` on disk")
+            && !stdout.contains("did you mean"),
+        "{stdout}"
+    );
+    // A declaration file's name names no module: no help.
+    let stdout = text(&run(&dir, &["check", "b.ts"]).stdout);
+    assert!(
+        stdout.contains("error[TS2307]: Cannot find module './x.d'") && !stdout.contains("help"),
+        "{stdout}"
+    );
+    // A name an ambient module declares unexported: the note, no rewrite.
+    let stdout = text(&run(&dir, &["check", "e.ts", "g.d.ts"]).stdout);
+    assert!(
+        stdout.contains("error[TS2459]")
+            && stdout.contains("help: add `export` to `x` in `foo`")
+            && stdout.contains("exports: y"),
+        "{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_bounds_the_reads_of_many_relative_misses() {
+    let mut files: Vec<(String, String)> = (0..2000)
+        .map(|i| (format!("f{i}.ts"), "export const x = 1;\n".to_string()))
+        .collect();
+    let mut imports = String::new();
+    for i in 0..2000 {
+        imports.push_str("import { x as x");
+        imports.push_str(&i.to_string());
+        imports.push_str(" } from \"./F");
+        imports.push_str(&i.to_string());
+        imports.push_str("\";\n");
+    }
+    files.push(("main.ts".to_string(), imports));
+    let borrowed: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    let dir = project(&borrowed);
+    let started = std::time::Instant::now();
+    let output = run(&dir, &["check", "--json", "main.ts"]);
+    let elapsed = started.elapsed();
+    let stdout = text(&output.stdout);
+    assert_eq!(stdout.matches("\"code\":\"TS2307\"").count(), 2000);
+    // The first gets the case's help.
+    assert!(
+        stdout.contains("which is `f0.ts` on disk"),
+        "{}",
+        stdout.get(..2000).unwrap_or("")
+    );
+    // Each miss reads the 2,000 entries of the directory, charged to the
+    // hints' budget: it runs out before the last miss.
+    assert!(!stdout.contains("which is `f1999.ts` on disk"));
+    let helped = stdout.matches("on disk: a module is named by").count();
+    assert!(helped > 0 && helped < 2000, "{helped}");
+    assert!(elapsed < std::time::Duration::from_secs(30), "{elapsed:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -511,7 +511,8 @@ fn a_two_module_package_checks_through_the_facade_against_stub_declarations() {
             error(
                 span_of(lib_file, lib, "missing"),
                 "Module '\"./util\"' has no exported member 'missing'.",
-                &[],
+                // DIA-006: the module's exports (upstream's `exports_help`).
+                &["exports: helper"],
                 Vec::new()
             ),
             error(

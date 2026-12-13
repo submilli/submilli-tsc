@@ -53,10 +53,13 @@
     clippy::cast_precision_loss
 )]
 
+mod exports;
 mod lift;
 mod members;
 mod names;
+mod packages;
 mod rank;
+mod rendered;
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -66,6 +69,15 @@ mod rank;
     clippy::arithmetic_side_effects
 )]
 mod tests;
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::arithmetic_side_effects
+)]
+mod tests_modules;
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -77,7 +89,8 @@ use submilli_front_end::{FileId, Span};
 use crate::ast::Ast;
 use crate::diagnostic::{CandidateKind, Diagnostic, Help};
 use crate::frontend::diagnosticwriter::FileLike;
-use crate::global_scope::GlobalScope;
+use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY, RESERVED_PREFIX};
+use crate::modules::Resolution;
 use crate::prelude::{Checker, Node, SymbolFlags, SymbolId, SyntaxKind, TypeId};
 use crate::program::{CheckerPool, Program};
 use crate::sources::{Files, text_of};
@@ -112,11 +125,31 @@ const NAME_CODES: [i32; 10] = [2304, 2552, 2503, 2833, 2583, 2584, 2591, 2592, 2
 /// which Submilli has not (I-028).
 const ADVICE_CODES: [i32; 8] = [2550, 2812, 2583, 2584, 2591, 2592, 2593, 2868];
 
+/// The codes of an unknown export (DIA-006): TS2305 (no exported member),
+/// TS2724 (with the pin's suggestion), TS2614 (with its default import),
+/// TS2459 and TS2460 (a name the module declares, unexported or exported
+/// under another name), TS2694 (a namespace's or an enum's member named
+/// in a type).
+const EXPORT_CODES: [i32; 6] = [2305, 2724, 2614, 2459, 2460, 2694];
+
+/// The codes of a module specifier that names nothing (DIA-006): TS2307
+/// and TS6137 (an `@types` package). TS2591 (and TS2580, under a wildcard
+/// `types`, which `submilli` mode never sets) at a module specifier, the
+/// pin's for a Node.js module's name, is a name code the name family
+/// hands over by its node.
+const PACKAGE_CODES: [i32; 2] = [2307, 6137];
+
+/// The code of a value a package exports as a type alone (I-649).
+const TYPE_ONLY_CODE: i32 = 1362;
+
 /// Which family of hints a code takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Family {
     Member,
     Name,
+    Export,
+    Package,
+    TypeOnly,
 }
 
 impl Family {
@@ -125,6 +158,12 @@ impl Family {
             Some(Self::Member)
         } else if NAME_CODES.contains(&code) {
             Some(Self::Name)
+        } else if EXPORT_CODES.contains(&code) {
+            Some(Self::Export)
+        } else if PACKAGE_CODES.contains(&code) {
+            Some(Self::Package)
+        } else if code == TYPE_ONLY_CODE {
+            Some(Self::TypeOnly)
         } else {
             None
         }
@@ -141,7 +180,8 @@ fn advises_lib(code: i32) -> bool {
 /// order the front end projected them) to its projection in `projected`,
 /// the same index of it. Each is located at its node in the caller's
 /// file; one of no file of the caller's, or of a node it has no hint for,
-/// is left as it is.
+/// is left as it is. A message of any code that names a name the renderer
+/// makes gets a note of what it stands for (DIA-006, `rendered`).
 ///
 /// # Errors
 ///
@@ -151,6 +191,7 @@ pub(crate) fn attach(
     pool: &mut CheckerPool<'_>,
     files: &Files<'_>,
     scope: &GlobalScope<'_>,
+    resolution: &Resolution,
     reported: &[crate::prelude::Diagnostic],
     projected: &mut [Diagnostic],
 ) -> Result<(), CompilerFailure> {
@@ -158,7 +199,8 @@ pub(crate) fn attach(
     // The diagnostics of each file to hint, by index.
     let mut by_file: BTreeMap<Node, Vec<usize>> = BTreeMap::new();
     for (index, diagnostic) in reported.iter().enumerate() {
-        if Family::of(diagnostic.code).is_some() && files.is_source(diagnostic.file) {
+        let renders = projected.get(index).is_some_and(names_rendered);
+        if (Family::of(diagnostic.code).is_some() || renders) && files.is_source(diagnostic.file) {
             by_file.entry(diagnostic.file).or_default().push(index);
         }
     }
@@ -168,8 +210,10 @@ pub(crate) fn attach(
     let mut hinter = Hinter {
         checker: pool.checker(),
         ast,
+        program,
         files,
         scope,
+        resolution,
         work: Work::new(WORK),
         members: FxHashMap::default(),
         lifted: FxHashMap::default(),
@@ -178,6 +222,7 @@ pub(crate) fn attach(
         base_walks: FxHashMap::default(),
         export_declarations: FxHashMap::default(),
         exporters: None,
+        caller_tokens: None,
     };
     for (root, indexes) in by_file {
         let nodes = locate(ast, root, reported, &indexes);
@@ -185,14 +230,31 @@ pub(crate) fn attach(
             if hinter.work.spent() {
                 return Ok(());
             }
-            let (Some(diagnostic), Some(&node)) = (reported.get(index), nodes.get(&index)) else {
+            let Some(diagnostic) = reported.get(index) else {
                 continue;
             };
-            let helps = match Family::of(diagnostic.code) {
-                Some(Family::Member) => hinter.member(diagnostic, root, node)?,
-                Some(Family::Name) => hinter.name(diagnostic, root, node)?,
-                None => Vec::new(),
+            let mut helps = match (Family::of(diagnostic.code), nodes.get(&index)) {
+                (Some(Family::Member), Some(&node)) => hinter.member(diagnostic, root, node)?,
+                // The pin's advice to install Node.js's types for a module
+                // specifier is a package's.
+                (Some(Family::Name), Some(&node)) if is_specifier_like(ast, node) => {
+                    hinter.package(diagnostic, root, node)?
+                }
+                (Some(Family::Name), Some(&node)) => hinter.name(diagnostic, root, node)?,
+                (Some(Family::Export), Some(&node)) => hinter.export(diagnostic, node)?,
+                (Some(Family::Package), Some(&node)) => hinter.package(diagnostic, root, node)?,
+                (Some(Family::TypeOnly), Some(&node)) => {
+                    hinter.type_only_export(node).into_iter().collect()
+                }
+                _ => Vec::new(),
             };
+            if let Some(target) = projected.get(index)
+                && names_rendered(target)
+            {
+                let texts = std::iter::once(target.message.as_str())
+                    .chain(target.chain.iter().map(|chained| chained.message.as_str()));
+                helps.extend(hinter.rendered_names(texts));
+            }
             // A diagnostic whose hints the budget cut off gets none.
             if hinter.work.spent() {
                 return Ok(());
@@ -203,6 +265,25 @@ pub(crate) fn attach(
         }
     }
     Ok(())
+}
+
+/// Whether the message or the chain of `diagnostic` names a name the
+/// renderer makes (`rendered`).
+fn names_rendered(diagnostic: &Diagnostic) -> bool {
+    let names = |text: &str| text.contains(RESERVED_PREFIX) || text.contains(LIBRARY_DIRECTORY);
+    names(&diagnostic.message)
+        || diagnostic
+            .chain
+            .iter()
+            .any(|chained| names(&chained.message))
+}
+
+/// Whether `node` is a string literal, as a module specifier is.
+fn is_specifier_like(ast: &Ast, node: Node) -> bool {
+    matches!(
+        node.kind(ast),
+        SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
+    )
 }
 
 /// The node each of the diagnostics `indexes` of `reported` (all in the
@@ -250,8 +331,11 @@ fn locate(
 struct Hinter<'h, 'c, 'p, 'd> {
     checker: &'h mut Checker<'c>,
     ast: &'p Ast,
+    program: &'p Program,
     files: &'h Files<'p>,
     scope: &'h GlobalScope<'d>,
+    /// The modules a relative specifier may name (`packages`).
+    resolution: &'h Resolution,
     work: Work,
     /// The members of each receiver type, read once (`members`).
     members: FxHashMap<TypeId, Rc<[members::Member]>>,
@@ -271,6 +355,9 @@ struct Hinter<'h, 'c, 'p, 'd> {
     export_declarations: FxHashMap<Node, usize>,
     /// The packages that export each name, read once (`names`).
     exporters: Option<names::Exporters>,
+    /// The names of the renderer's forms the caller's files write
+    /// themselves, read once (`rendered`).
+    caller_tokens: Option<std::collections::BTreeSet<String>>,
 }
 
 impl Hinter<'_, '_, '_, '_> {

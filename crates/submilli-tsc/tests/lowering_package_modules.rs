@@ -1521,3 +1521,84 @@ fn a_tests_unknown_name_is_imported_from_its_owner_only_by_what_the_package_expo
         "{diagnostics:?}"
     );
 }
+
+/// The message and help of each diagnostic of a package test's `source`
+/// of the owner `modules` (built for its tests).
+fn test_helps(modules: &[(&str, &str)], source: &str) -> Vec<(String, Vec<String>)> {
+    match check_test_of(modules, PackageSurface::WithTestModules, source) {
+        Ok(checked) => checked.diagnostics,
+        Err(error) => error.diagnostics,
+    }
+    .into_iter()
+    .map(|diagnostic| (diagnostic.message, diagnostic.help))
+    .collect()
+}
+
+#[test]
+fn a_tests_relative_import_that_names_no_module_says_why() {
+    // DIA-006 (upstream's `populate_test_module_import`): the test
+    // `tests/geo.test` imports its owner's `src/` modules by path.
+    let owner = [
+        ("lib", "export const a = 1;\n"),
+        (
+            "util",
+            "export const u = 1;\nconst hidden = 2;\nexport const h = hidden;\n",
+        ),
+    ];
+    let helps_of = |source: &str| {
+        let found = test_helps(&owner, source);
+        assert_eq!(found.len(), 1, "{source}: {found:?}");
+        found.into_iter().next().unwrap().1
+    };
+    // The entry module: by the package's name.
+    assert_eq!(
+        helps_of("import { a } from \"../src/lib\";\nconsole.log(a);\n"),
+        ["`../src/lib` is the package's entry module: import it by name: `\"@acme/p\"`"]
+    );
+    // A near miss among the modules of `src/`.
+    assert_eq!(
+        helps_of("import { u } from \"../src/utl\";\nconsole.log(u);\n"),
+        ["did you mean `../src/util`?", "modules: ../src/util"]
+    );
+    // Outside `src/`.
+    assert_eq!(
+        helps_of("import { u } from \"../lib/x\";\nconsole.log(u);\n"),
+        [
+            "`../lib/x` resolves to `lib/x`, outside the package's `src/`: move shared code into `src/` (e.g. `../src/x`) or import the other package by name"
+        ]
+    );
+    // Past the package's root.
+    assert_eq!(
+        helps_of("import { u } from \"../../x\";\nconsole.log(u);\n"),
+        [
+            "`../../x` climbs above the package root: a test may import only its own package's `src/` modules by relative path; import another package by name: `import { … } from \"@org/pkg\"`"
+        ]
+    );
+    // A name the module declares and does not export.
+    let helps = helps_of("import { hidden } from \"../src/util\";\nconsole.log(hidden);\n");
+    assert!(
+        helps.contains(&"`hidden` is not exported from `../src/util`: add `export` to `hidden` in `src/util`; non-entry exports reach only this package's tests, never programs or `submilli docs`".to_string()),
+        "{helps:?}"
+    );
+    // A name it does not declare: no such note.
+    let helps = helps_of("import { nope } from \"../src/util\";\nconsole.log(nope);\n");
+    assert!(
+        !helps
+            .iter()
+            .any(|help| help.contains("is not exported from")),
+        "{helps:?}"
+    );
+    // An owner of its entry module alone.
+    let alone = [("lib", "export const a = 1;\n")];
+    let found = test_helps(
+        &alone,
+        "import { u } from \"../src/util\";\nconsole.log(u);\n",
+    );
+    assert_eq!(
+        found.first().map(|(_, helps)| helps.clone()),
+        Some(vec![
+            "`src/` has no modules besides the entry module".to_string()
+        ]),
+        "{found:?}"
+    );
+}

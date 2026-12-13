@@ -196,7 +196,17 @@ pub(crate) fn check_with_budget<R>(
             // pin's diagnostics in the caller's files get their hints
             // (DIA-002) before anything is added.
             pool.checker().settle_typed_facts();
-            crate::hints::attach(program, pool, &sources, &scope, diagnostics, &mut reported)?;
+            // (The command line's modules are its files, D-139.)
+            let resolution = Resolution::new(Modules::Files, &scope);
+            crate::hints::attach(
+                program,
+                pool,
+                &sources,
+                &scope,
+                &resolution,
+                diagnostics,
+                &mut reported,
+            )?;
             // (A file's id is its index.)
             let name = |file: FileId| {
                 usize::try_from(file.0)
@@ -359,7 +369,11 @@ fn file_module(file_name: &str) -> &str {
             .split_once(":/")
             .map_or(file_name, |(_, rest)| rest),
     };
-    below_root.strip_suffix(".ts").unwrap_or(below_root)
+    // A declaration file's module is its name without `.d.ts` (I-072).
+    below_root
+        .strip_suffix(".d.ts")
+        .or_else(|| below_root.strip_suffix(".ts"))
+        .unwrap_or(below_root)
 }
 
 /// A failure before the program loads: no location.
@@ -500,5 +514,7 @@ mod tests {
         assert_eq!(file_module("/work/a.ts"), "work/a");
         assert_eq!(file_module("c:/work/a.ts"), "work/a");
         assert_eq!(file_module("/work/a.d.css"), "work/a.d.css");
+        // A declaration file's module has no `.d` (I-072).
+        assert_eq!(file_module("/work/g.d.ts"), "work/g");
     }
 }

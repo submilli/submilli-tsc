@@ -146,6 +146,8 @@ pub enum CandidateKind {
     Names,
     Exports,
     Packages,
+    /// The modules of a package (DIA-006).
+    Modules,
     Overloads,
 }
 
@@ -158,6 +160,7 @@ impl CandidateKind {
             CandidateKind::Names => "names",
             CandidateKind::Exports => "exports",
             CandidateKind::Packages => "packages",
+            CandidateKind::Modules => "modules",
             CandidateKind::Overloads => "overloads",
         }
     }

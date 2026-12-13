@@ -84,7 +84,7 @@ const FINALIZER: &str = "finalizer";
 /// The global namespace of the hidden declarations, and the start of each
 /// one's name in it.
 const HIDDEN_NAMESPACE: &str = "__submilli_hidden";
-const HIDDEN_PREFIX: &str = "__submilli_hidden_";
+pub(crate) const HIDDEN_PREFIX: &str = "__submilli_hidden_";
 /// The start of a module namespace's exported name.
 const NAMESPACE_PREFIX: &str = "__submilli_ns_";
 /// The start of a module's local name of an import.
@@ -109,6 +109,16 @@ const INVALID_INDEX_MEMBER: &str = "__submilli_index";
 
 /// The file a declaration is rendered into.
 pub(super) type FileIndex = usize;
+
+/// A hidden declaration (`__submilli_hidden_<n>_<name>`), as a message
+/// that names it is explained (DIA-006): the package that declares it,
+/// its own name, and whether the package exports it as a type alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Hidden {
+    pub(crate) package: String,
+    pub(crate) name: String,
+    pub(crate) type_only: bool,
+}
 
 /// One rendered declaration of a mangled name: where it is, and the
 /// declaration itself, which says what a reference to it may write (its
@@ -301,6 +311,9 @@ pub(super) struct Renderer<'d> {
     /// names: package, declaration, name; and the name of each mangled one.
     /// (Of each mangled name, its first: with its index in `hidden`.)
     hidden: Vec<(&'d str, &'d TypeSymbol, String)>,
+    /// What each hidden declaration stands for, by its reserved name, for
+    /// the hints of a message that names one (DIA-006).
+    hidden_shown: BTreeMap<String, Hidden>,
     hidden_names: BTreeMap<&'d str, (&'d TypeSymbol, String, usize)>,
     /// Each class declaration given a place (kept or not), and each one
     /// [`Renderer::rehide`] makes a place's: the declarations rendered.
@@ -410,6 +423,7 @@ impl<'d> Renderer<'d> {
             shadowed_names: BTreeMap::new(),
             module_namespaces: Vec::new(),
             hidden: Vec::new(),
+            hidden_shown: BTreeMap::new(),
             hidden_names: BTreeMap::new(),
             classes: Vec::new(),
             unimplemented_abstract: BTreeMap::new(),
@@ -438,6 +452,12 @@ impl<'d> Renderer<'d> {
 
     pub(super) fn into_entries(self) -> Entries<'d> {
         self.entries
+    }
+
+    /// The hidden declarations, each by its reserved name, with the
+    /// package that declares it and its own name (`Temporal.Duration`).
+    pub(super) fn hidden_declarations(&mut self) -> BTreeMap<String, Hidden> {
+        std::mem::take(&mut self.hidden_shown)
     }
 
     /// The placeholders that stand for a type no supplied package
@@ -606,6 +626,14 @@ impl<'d> Renderer<'d> {
         );
         self.add_global(symbol, vec![HIDDEN_NAMESPACE.to_string(), name.clone()])?;
         self.hidden.push((package, symbol, name.clone()));
+        self.hidden_shown.insert(
+            name.clone(),
+            Hidden {
+                package: package.to_string(),
+                name: symbol.name.clone(),
+                type_only: symbol.type_only,
+            },
+        );
         self.hidden_names
             .entry(symbol.mangled_name.as_str())
             .or_insert((symbol, name.clone(), index));

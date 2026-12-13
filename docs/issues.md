@@ -308,34 +308,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   dismantling of caller-supplied contract values, or a bound on their
   depth at the API.
 
-## I-028 — The pin's messages name the renderer's hidden types
-
-- Done by DIA-002 (D-830), its first parts: the `lib` advice (TS2550,
-  TS2583, TS2584, ... for `"a".anchor("x")`, `new WeakMap()`) and the
-  `@types` advice (TS2580, TS2591, TS2593 for `process`, `require`,
-  `describe`) are answered by a `Note` that Submilli has neither, with the
-  runtime's replacement where it has one (`Date` → `Temporal`, `WeakMap` →
-  `Map`); the pin's suggestion of a name only the checker may use
-  (`Symbl` → 'Symbol', `Functon` → 'Function', `globalThi`) gets a `Note`
-  that it is not available instead of a `DidYouMean`, and the candidates
-  leave those names out. The message text stays the pin's (CD-002).
-- Remaining (the INT-002 review, round 12): a message names the
-  renderer's own types, `__submilli_hidden_1_Token` (a class of a
-  type-only package or a hidden type) and `__submilli_unresolved_0_K` (a
-  placeholder, D-104), where TypeScript names the declaration.
-- Remaining (the INT-128 review, round 1): a class or enum a package
-  exports as a type alone (`class Hidden {}`, `export type { Hidden }`,
-  CD-039) is rendered under its hidden name, so a consumer's messages
-  print it: `const n: number = make();` gives "Type
-  '__submilli_hidden_2_Hidden' is not assignable to type 'number'." and
-  `class M implements C` "Class 'M' incorrectly implements class
-  '__submilli_hidden_2_C'", where TypeScript names `Hidden` and `C`.
-  Before INT-128 the export was refused.
-- Pin behavior: the pin names the declaration (`Hidden`, `C`).
-- Owner: DIA-006 (split from DIA-002, D-829): a help naming the
-  declaration, or the renderer declaring the class under its own name,
-  unexported, beside `export type { Hidden }` (upstream's renderer's form).
-
 ## I-030 — On-demand global types of rejected constructs are not found, unlocated
 
 - Repro: through the API, `async function f(): Promise<number> { return 1; }`,
@@ -583,34 +555,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   (`a_class_whose_parent_no_package_declares_is_an_internal_failure`);
   INT-063 and INT-064 own the rest of the class metadata (D-412).
 
-## I-056 — An encoded module path is printed in messages
-
-- Repro: through `infer_package_checked`, modules `lib`, `a` and `A`, and
-  `lib` = `import * as m from "./A"; const q: number = m;` (found by the
-  INT-003 review, round 3, 2026-11-09).
-- Observed: `Type 'typeof import("/__submilli_modules/2")' is not
-  assignable to type 'number'.`: a module whose name the program cannot
-  read as written (here, one that folds into an earlier one's) has the
-  program path `/__submilli_modules/<n>.ts` (D-135), which the pin's type
-  printer writes where it names the module.
-- Pin behavior: the pin prints the file's specifier; upstream names the
-  module by its `ModulePath`.
-- Also (INT-013 review, round 9, 2026-11-10): a test module's type that
-  no package places is its hidden declaration, whose reserved name the type
-  printer writes (`Type '__submilli_hidden_0_Point' is not assignable …`).
-- Also (INT-013 review, round 1, 2026-11-09): a package test's module is
-  the module file the global scope renders it as (D-150), which a type's
-  display names: `Type 'typeof import("submilli:///declarations/test.000.geo")'
-  is not assignable to type 'number'.` (TS2305 names the specifier,
-  `'"../src/geo"'`).
-- Also (INT-014 review, round 1, 2026-11-11): TS1192 for a test's default
-  import of an owner's module of no default export (D-179) names the
-  rendered file too: `Module '"submilli:///declarations/test.002.util-strings"'
-  has no default export.`
-- Owner: DIA-006 (export, module and package hints; split from DIA-002,
-  D-829): a message naming a module's program path names its `ModulePath`
-  instead.
-
 ## I-062 — Many calls in one body take quadratic time
 
 - Repro: `import { v4 } from "submilli:uuid";` followed by n lines of
@@ -658,18 +602,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   extension (CD-027, `Proposed`), and the construct is `not-lowered` until
   it is approved and built; no checker rule (D-173, D-190).
 
-## I-066 — TS2614's hint names a default import, which binds a namespace
-
-- Repro: a dependency with a value keyed `default` (its module exports it,
-  I-039), then `import { nope } from "@acme/calc";` (found by the INT-013
-  review, round 6, 2026-11-09).
-- Observed: TS2614 "Module '"@acme/calc"' has no exported member 'nope'.
-  Did you mean to use 'import nope from "@acme/calc"' instead?"; in
-  `submilli` mode that default import binds the namespace (D-144).
-- Pin behavior: the same text, which is right in `pin` mode.
-- Owner: DIA-006 (split from DIA-002, D-829): drop or rewrite the
-  suggestion in `submilli` mode, with I-056.
-
 ## I-057 — Content-mapper residue of the pin's resolver has no owner
 
 - Repro: `rg extra_extensions crates/submilli-tsc-program/src` and the
@@ -683,21 +615,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Pin behavior: content mappers are deleted (DEL-001), so the fields carry
   nothing.
 - Owner: CLN-004 (callerless code), which deletes them with their tests.
-
-## I-059 — TS2307 and TS6137 do not say why or point at the fix
-
-- Repro: through the command line, `import { b } from "./B"` beside `b.ts`,
-  or `import { r } from "./l/r"` where `l` is a symbolic link; through the
-  API, `import { g } from "@types/x"` of a package named `@types/x` (found
-  by the INT-003 review, round 4, 2026-11-09).
-- Observed: the pin's TS2307 "Cannot find module './B'…" with no word of
-  the case or the link (D-139); TS6137 "Consider importing 'x' instead of
-  '@types/x'", which names a package the compile need not have (row
-  `types-scope`).
-- Pin behavior: the same messages (TS6137's suggestion is TypeScript's for
-  `@types` packages).
-- Owner: DIA-006 (split from DIA-002, D-829): the hint says the file exists in another
-  case or behind a link, and for `@types/…` that the scope is TypeScript's.
 
 ## I-055 — A re-export from a package is dropped upstream
 
@@ -827,19 +744,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: HRD-002 (budgets and adversarial closure): measure the bound in a
   debug build too, or document that the stack bounds hold for release
   builds only.
-
-## I-072 — STC0033 on a declaration file names a module that does not exist
-
-- Repro: `g.d.ts` holding `import { Temporal } from "temporal";\nexport {
-  Temporal };\n`, then `submilli-tsc check g.d.ts` (found by the PRF-011
-  review, round 3, 2026-11-11; at `40d98b63c` the command line refused a
-  declaration file before the check).
-- Observed: `g.d.ts(2,10): error STC0033: module `…/g.d` does not export
-  `Temporal``: `command_line::file_module` strips only `.ts`.
-- Pin behavior: no STC0033 (the pin has no such rule); the export is the
-  pin's.
-- Owner: DIA-006 (hints and names in messages; split from DIA-002, D-829): name the file, or strip
-  `.d.ts`, where the command line names a file's module.
 
 ## I-073 — Upstream note: a function's `toString` gives no source text
 
@@ -5060,7 +4964,13 @@ INT-030.
   with their depth (`type N = N[]; function f(xs: N): N { let a: N = [];
   [[[a = []] = []] = []] = xs; return a; }` nested d deep: 0.01 s at 12,
   0.11 s at 16, over 100 s and 10 GB at 50), the check alone (the CLI),
-  at the base too; the lowering adds nothing of its order.
+  at the base too; the lowering adds nothing of its order. The object
+  form has the same cause (`checkDestructuringAssignment` checks
+  `<pattern> = d` and then the pattern again; found by DIA-006's rust
+  review, round 2): `({ a: { a: … { z: y } … = {} as any } = {} as any }
+  = v)` under `// @ts-ignore` takes 0.06 s at depth 16, 0.21 s at 18 and
+  1.07 s at 20, the check alone. DIA-006's member hint of such a pattern
+  reads at most 8 types and 32 levels.
 - Owner: HRD-002 (budgets: work and memory end within a budget as a
   limit). Until then, a test of the lowering stays at depth 300 or less.
 - INT-068 (2026-11-25): the rule of row `static-method-value-this`
@@ -11700,21 +11610,6 @@ said:
   own body, and a class's intersection with an object type at a call.
   Condition: none beyond INT-098's order.
 
-## I-649 — A re-export of an `import type` name is rendered as `export type`
-
-- Program (the INT-128 review, round 1): a package's `import type { C }
-  from "./m"; export { C };` and a consumer's `import { C } from
-  "@test/imp"; new C();`.
-- TypeScript: TS1361 "'C' cannot be used as a value because it was
-  imported using 'import type'."
-- Ours: TS1362 "'C' cannot be used as a value because it was exported
-  using 'export type'.": the renderer writes the declaration's type-only
-  export, the same rejection under the other code.
-- Owner: DIA-006 (the pin's diagnostics through the global scope; split
-  from DIA-002, D-829): render
-  the `import type` form for such a name, or record the code's difference.
-  Condition: none.
-
 ## I-650 — An export name holding `#` takes a class static's or a closure cache's mangled name
 
 - Program (found by INT-133's behavior review, round 2, 2026-12-07): a
@@ -13599,19 +13494,51 @@ said:
 - Owner: HRD-002 (budgets and adversarial closure: a source of this
   shape must end within the program's work and memory budgets).
 
-## I-739 — A destructuring assignment's missing member gets no member hints
 
-- Found while fixing DIA-002's rust review, round 18 (2026-12-11):
-  `let y = 0; ({ zz: y } = { alpha: 1 });` and its computed form
-  `({ ["zz"]: y } = { alpha: 1 });` give the pin's TS2339 "Property 'zz'
-  does not exist on type '{ alpha: number; }'." with no help, where the
-  declaration `let { zz: y } = { alpha: 1 };` lists `members: alpha`.
-- TypeScript at the pin: the same TS2339 (no hints are TypeScript's);
-  the gap is the hint layer's: `members::access` reads a receiver for a
-  binding element only, and the assignment pattern's type is the
-  checker's `getTypeOfAssignmentPattern`, which checks the destructuring
-  again (a query whose diagnostics the hints must not add, D-836's
-  minor).
-- Owner: DIA-006 (it extends the same layer next): read the pattern's
-  source type from the check's record of the assignment, with the
-  property assignment as the accessibility place.
+## I-740 — A destructuring assignment's pattern inside an array or a `for…of` head lists no members
+
+- Found by DIA-006's rust review, round 4 (2026-12-13):
+  `let zz = 0; [{ zz }] = [{ alpha: 1 }]; for ({ zz } of [{ alpha: 1 }]) {}
+  ({ a: [{ zz }] } = { a: [{ alpha: 1 }] });`. The pin reports
+  TS2339 "Property 'zz' does not exist on type '{ alpha: number; }'" at
+  each `zz`, as it does for `({ zz } = { alpha: 1 })`. DIA-006's member
+  hint (I-739) lists `alpha` only there, because its walk
+  (`members::assigned_types`) reads `=` assignments and the properties
+  of outer object patterns, not an array literal's elements or a
+  `for…of` head.
+- TypeScript at the pin gives no help; the gap is only a missing hint.
+- The fix: read an array pattern's element as the check does
+  (`checkArrayLiteralDestructuringElementAssignment`: a tuple's element
+  by index, else the iterated type) and a `for…of` head's iterated type.
+- Owner: DIA-005 (its check that every error carries an actionable
+  help).
+
+## I-741 — The specifiers `.` and `..` get the package list, not a relative import's hint
+
+- Found by DIA-006's rust review, round 6 (2026-12-13): `import { a6 }
+  from "."; import { a7 } from "..";`. The pin reports TS2307. The hint
+  lists the loaded packages and the catalog note, because it uses
+  upstream's `is_relative_specifier`, which accepts only `./` and `../`,
+  where TypeScript's `pathIsRelative` also reads `.` and `..` as relative.
+- TypeScript at the pin gives no help; the gap is only a hint that names
+  packages instead of the relative import's reason (no sibling modules
+  in a script, a package's modules, `..` past the root).
+- The fix: give `.` and `..` the relative branch of
+  `hints::packages`, by TypeScript's criterion.
+- Owner: DIA-005 (its check that every error carries an actionable
+  help).
+
+## I-742 — An import type's qualifier through a class names no namespace and gets no help
+
+- Found by DIA-006's rust review, round 6 (2026-12-13): `m3.ts` holds
+  `export class C { ix = 1; }`, and `export type T8 =
+  import("./m3").C.zz;` gives TS2694 "Namespace … has no exported
+  member 'C'". `C` is exported, but as a class, not a namespace, which
+  is the meaning the check looks an earlier name up with. The
+  namespace-meaning list of `./m3` is empty, so the diagnostic has no
+  help.
+- The fix: where the missing name is an export of another meaning, a
+  note that it is exported but is no namespace (for a class's member
+  type, `InstanceType<typeof import("./m3").C>["ix"]` or
+  `import("./m3").C["ix"]`).
+- Owner: DIA-005.

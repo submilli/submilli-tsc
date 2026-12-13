@@ -1,0 +1,177 @@
+=== TS2305
+import { v4x } from "submilli:uuid";
+--- TS2305 Module '"submilli:uuid"' has no exported member 'v4x'.
+[did_you_mean] did you mean `v4`?
+[candidates] exports: v4, v7, validate
+[declaration] function v4(): string;
+=== TS2305
+import { readFileSync } from "submilli:fs";
+--- TS2305 Module '"submilli:fs"' has no exported member 'readFileSync'.
+[did_you_mean] did you mean `readText`?
+[candidates] exports: readBytes, readText, read, DirEntry, append, exists, lines, maxReadSize, remove, FileWriter, Peek, bytes, isEmpty, list, mkdir, peek, size, write, writeText, writer (31)
+[declaration] function readText(path: string): string;
+=== TS2305
+import { fs } from "submilli:fs";
+--- TS2305 Module '"submilli:fs"' has no exported member 'fs'.
+[rewrite] `submilli:fs` is a module: import it as a namespace: `* as fs`
+[candidates] exports: Info, cwd, info, list, Peek, Stat, bytes, copy, lines, move, peek, read, size, stat, exists, mkdir, write, append, isEmpty, remove (31)
+=== TS2724
+import { Inf } from "submilli:fs";
+--- TS2724 '"submilli:fs"' has no exported member named 'Inf'. Did you mean 'Info'?
+[did_you_mean] did you mean `Info`?
+[candidates] exports: Info, info, cwd, lines, list, size, Peek, Stat, copy, move, peek, read, stat, write, append, bytes, exists, mkdir, writer, DirEntry (31)
+[declaration] interface Info {
+  /** `"read_write"`, or `"read_only"` when every write to the root throws a `PermissionDeniedError`. */
+  readonly access: string;
+  /** The root's mode: `"none"` / `"ephemeral"` / `"per_session"` / `"named"`. */
+  readonly mode: string;
+  /** The named volumes mounted below the root, sorted by path; empty when there are none. Paths under a mount's `path` read and write that volume. */
+  readonly mounts: Array<MountInfo>;
+  /** The most bytes the files in the root may hold, or `-1` when no limit applies. A write that would pass it throws a `QuotaExceededError`. A named volume's limit i… */
+  readonly sizeLimit: number;
+  /** The named volume backing the root under `mode: "named"`; `""` otherwise, and for a directory `submilli run --vfs` exposes. */
+  readonly volume: string;
+}
+=== TS2614
+// with @acme/d
+import { nope } from "@acme/d";
+--- TS2614 Module '"@acme/d"' has no exported member 'nope'. Did you mean to use 'import nope from "@acme/d"' instead?
+[note] in Submilli, `import nope from "@acme/d"` binds the package's namespace, not a default export (a package has none): import one of its exports by name, or the namespace and read `nope.<export>`
+[candidates] exports: v4, v7, validate
+=== TS2694
+type X = Temporal.Nope;
+--- TS2694 Namespace 'Temporal' has no exported member 'Nope'.
+[did_you_mean] did you mean `Now`?
+[candidates] exports: Now, Instant, PlainDate, PlainTime, Duration, PlainDateTime, PlainMonthDay, ZonedDateTime, DurationFields, PlainYearMonth, PlainDateFields, PlainTimeFields, SinceUntilOptions, InstantConstructor, InstantRoundOptions, PlainMonthDayFields, DurationConstructor, DurationRoundOptions, DurationTotalOptions, PlainDateTimeFields (34)
+=== TS2694
+enum E { A, B }
+type T = E.C;
+--- TS2694 Namespace 'E' has no exported member 'C'.
+[did_you_mean] did you mean `A`?
+[candidates] exports: A, B
+=== TS2459
+// lib.ts
+import { x } from "./a";
+export const y = x;
+// a.ts
+const x = 1;
+export const z = 2;
+--- TS2459 Module '"./a"' declares 'x' locally, but it is not exported.
+[rewrite] `x` is declared in `./a` but not exported: insert at the start of its declaration: `export`
+[candidates] exports: z
+=== TS2460
+// lib.ts
+import { x } from "./a";
+export const y = x;
+// a.ts
+const x = 1;
+export { x as w };
+--- TS2460 Module '"./a"' declares 'x' locally, but it is exported as 'w'.
+[did_you_mean] did you mean `w`?
+[candidates] exports: w
+[declaration] const x: 1;
+=== TS2339
+import * as uuid from "submilli:uuid";
+uuid.v5();
+--- TS2339 Property 'v5' does not exist on type 'typeof import("submilli:uuid")'.
+[did_you_mean] did you mean `v4`?
+[candidates] members: v4(), v7(), validate()
+[declaration] function v4(): string;
+=== TS2339
+let y = 0;
+({ zz: y } = { alpha: 1 });
+--- TS2339 Property 'zz' does not exist on type '{ alpha: number; }'.
+[candidates] members: alpha
+=== TS2307
+import { x } from "./util";
+--- TS2307 Cannot find module './util' or its corresponding type declarations.
+[note] this package has no sibling modules: `./util` refers to another file, but this is a single-file program; inline the code you need, or import from a package specifier (e.g. `submilli:http`): relative-path imports require a multi-file package
+=== TS2307
+import { x } from "../x";
+--- TS2307 Cannot find module '../x' or its corresponding type declarations.
+[note] `../x` climbs above the package's top-level module: a relative import may not use `..` to leave the package; import a package specifier (e.g. `submilli:http`) or a module at or below the root instead
+=== TS2307
+import { x } from "@nope/pkg";
+--- TS2307 Cannot find module '@nope/pkg' or its corresponding type declarations.
+[candidates] packages: submilli:fs, submilli:git, submilli:ws, submilli:llm, submilli:url, submilli:code, submilli:cost, submilli:http, submilli:uuid, submilli:crypto, submilli:human, submilli:number, submilli:secrets, submilli:session, submilli:temporal, submilli:embedding, submilli:security, submilli:variables
+[note] the packages listed are those loaded for this compilation, not the full catalog: use your package-discovery tool to list available packages, or check the blueprint configuration
+=== TS2307
+import { x } from "submilli:fss";
+--- TS2307 Cannot find module 'submilli:fss' or its corresponding type declarations.
+[did_you_mean] did you mean `submilli:fs`?
+[candidates] packages: submilli:fs, submilli:ws, submilli:cost, submilli:git, submilli:llm, submilli:url, submilli:code, submilli:http, submilli:uuid, submilli:human, submilli:session, submilli:crypto, submilli:number, submilli:secrets, submilli:security, submilli:temporal, submilli:variables, submilli:embedding
+[note] the packages listed are those loaded for this compilation, not the full catalog: use your package-discovery tool to list available packages, or check the blueprint configuration
+=== TS2307
+import { x } from "@mcp/github";
+--- TS2307 Cannot find module '@mcp/github' or its corresponding type declarations.
+[note] MCP server `github` is unavailable: `@mcp/github` is absent from the discovered catalog; check the blueprint's `mcp:` block and discovery warnings
+[note] no MCP servers are currently available; declared servers may need authentication or may have failed discovery
+=== TS2307
+import { x } from "@tools";
+--- TS2307 Cannot find module '@tools' or its corresponding type declarations.
+[note] `@tools` is unavailable: this session offers no application tools; application tools exist only in an HTTP session whose harness declared them, under a blueprint with a `tools.call` rule
+=== TS2307
+import { x } from "submilli:test";
+--- TS2307 Cannot find module 'submilli:test' or its corresponding type declarations.
+[note] `submilli:test` is only available to test files run via `submilli build test`; it is not importable from a program run with `submilli run`
+=== TS2307
+import { x } from "submilli:agents";
+--- TS2307 Cannot find module 'submilli:agents' or its corresponding type declarations.
+[note] package `submilli:agents` is not available in this harness: `submilli:agents` exists only where the harness running the program provides it
+=== TS2307
+import { x } from "@functions/a";
+--- TS2307 Cannot find module '@functions/a' or its corresponding type declarations.
+[note] package `@functions/a` is not available: `@functions` is only available to a program when the harness provides functions, and functions cannot import `@functions`
+=== TS2307
+import * as T from "temporal";
+--- TS2307 Cannot find module 'temporal' or its corresponding type declarations.
+[note] `Temporal` is built in: remove the import and use it directly; the prelude namespaces (`JSON`, `Math`, `Temporal`) are in scope in every module, never imported
+=== TS2307
+// lib.ts
+import { x } from "./utl";
+export const y = x;
+// util.ts
+export const x = 1;
+--- TS2307 Cannot find module './utl' or its corresponding type declarations.
+[did_you_mean] did you mean `./util`?
+[candidates] modules: ./util
+=== TS2307
+// lib.ts
+import { x } from "../up";
+export const y = x;
+--- TS2307 Cannot find module '../up' or its corresponding type declarations.
+[note] `../up` climbs above the package root: a relative import may not use `..` to leave the package; import a package specifier or a module at or below the root instead
+=== TS2591
+import { readFileSync } from "fs";
+--- TS2591 Cannot find name 'fs'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig.
+[did_you_mean] did you mean `submilli:fs`?
+[candidates] packages: submilli:fs, submilli:ws, submilli:cost, submilli:git, submilli:llm, submilli:url, submilli:code, submilli:http, submilli:uuid, submilli:human, submilli:crypto, submilli:number, submilli:secrets, submilli:session, submilli:security, submilli:temporal, submilli:variables, submilli:embedding
+[note] the packages listed are those loaded for this compilation, not the full catalog: use your package-discovery tool to list available packages, or check the blueprint configuration
+[note] Submilli has no Node.js modules and no `@types` packages, so installing type definitions does not help: `fs` is no package of this compilation; import a Submilli package instead
+=== TS6137
+import { x } from "@types/node";
+--- TS6137 Cannot import type declaration files. Consider importing 'node' instead of '@types/node'.
+[note] Submilli has no `@types` packages: TypeScript reads a specifier of the `@types` scope as its declaration package, so no program imports one (row `types-scope`)
+=== TS1362
+// with @test/imp
+import { C } from "@test/imp";
+new C();
+--- TS1362 'C' cannot be used as a value because it was exported using 'export type'.
+[note] `@test/imp` exports `C` as a type only, so its value is not available: use `C` in types, or import the value from a package that exports it
+=== TS2322
+// with @test/hid
+import { make } from "@test/hid";
+const n: number = make();
+--- TS2322 Type '__submilli_hidden_2_Hidden' is not assignable to type 'number'.
+[note] `__submilli_hidden_2_Hidden` is the compiler's name for `Hidden`, declared by the package `@test/hid`, which exports it as a type only
+=== TS2322
+// lib.ts
+import * as m from "./A";
+const q: number = m;
+export const k = q;
+// a.ts
+export const x = 1;
+// A.ts
+export const y = 1;
+--- TS2322 Type 'typeof import("/__submilli_modules/2")' is not assignable to type 'number'.
+[note] `/__submilli_modules/2` is the compiler's path of this package's module `A`

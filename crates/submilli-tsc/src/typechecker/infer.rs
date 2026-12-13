@@ -51,7 +51,7 @@ use submilli_front_end::{
 
 use crate::front_end::{self, SCRIPT_PATH, SourceModule};
 use crate::global_scope::{GlobalScope, check_well_formed};
-use crate::modules::{ModuleTable, Modules, TestModuleTable};
+use crate::modules::{ModuleTable, Modules, TestFacts, TestModuleTable};
 use crate::sources::Edit;
 use crate::syntax_tree::SyntaxTree;
 
@@ -210,7 +210,17 @@ pub(crate) fn infer_script_structured(
     let (path, importable) = match test_modules {
         None => (SCRIPT_PATH.to_string(), Modules::Script),
         Some(test) => {
-            let table = TestModuleTable::new(test.importer, scope.test_module_files());
+            let facts = TestFacts {
+                importer: test.importer.clone(),
+                owner: test.owner.to_string(),
+                unexported: test
+                    .modules
+                    .iter()
+                    .filter(|(_, module)| !module.unexported.is_empty())
+                    .map(|(path, module)| (path.clone(), module.unexported.clone()))
+                    .collect(),
+            };
+            let table = TestModuleTable::new(test.importer, scope.test_module_files(), facts);
             (table.importer().to_string(), Modules::Test(table))
         }
     };

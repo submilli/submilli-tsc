@@ -17,18 +17,27 @@ use submilli_front_end::compiler_error::CompilerFailure;
 
 use super::rank::{COMPARED_BYTES, count};
 use super::{CANDIDATES, Hinter, advises_lib, candidates, is_name_like, shown_name};
+use crate::ast::{skip_parentheses, try_get_property_name_text};
 use crate::diagnostic::{CandidateKind, Help};
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::global_scope::{CHECKER_ONLY, RESERVED_PREFIX};
 use crate::prelude::{
     ModifierFlags, Node, ObjectFlags, SignatureFlags, SignatureKind, SymbolFlags, SymbolId,
-    SyntaxKind, TypeData, TypeFlags, TypeId,
+    SyntaxKind, TypeData, TypeFacts, TypeFlags, TypeId,
 };
 use crate::sources::text_of;
 
 /// The most construct signatures whose instance an instance-member note
 /// looks in.
 const CONSTRUCTS: usize = 20;
+
+/// The most patterns a destructuring assignment's member hint looks out
+/// through (`({ a: { b: { zz } } } = v)`): deeper ones get none.
+const ASSIGNED_DEPTH: usize = 32;
+
+/// The most types a destructuring assignment's pattern is read from
+/// (each default on its way adds one).
+const ASSIGNED_TYPES: usize = 8;
 
 /// One member of a receiver.
 #[derive(Clone, Debug)]
@@ -81,6 +90,10 @@ struct Access {
     /// asks it); `None` for a type's.
     place: Option<Node>,
     is_super: bool,
+    /// The other types the check read the member of at the same node (a
+    /// pattern under a default, read from the outer property's type and
+    /// from the default's); the diagnostic's message names which.
+    others: Vec<TypeId>,
 }
 
 impl Hinter<'_, '_, '_, '_> {
@@ -106,7 +119,8 @@ impl Hinter<'_, '_, '_, '_> {
             return Ok(Vec::new());
         };
         let missing = text_of(node.text(ast));
-        let receiver = self.checker.get_non_nullable_type(access.receiver);
+        let receiver = self.reported_receiver(diagnostic, &access);
+        let receiver = self.checker.get_non_nullable_type(receiver);
         // A receiver only the checker may name (`Symbol`'s, STC0027 says
         // so) has no members to offer.
         if self.checker_only(receiver) {
@@ -127,13 +141,27 @@ impl Hinter<'_, '_, '_, '_> {
         // A private name's near miss would be another, which the members
         // leave out: none but the pin's (TypeScript gives no other).
         let private = node.kind(ast) == SyntaxKind::PrivateIdentifier;
-        let near = match pins {
+        // `submilli:fs`'s namespace: Node.js's name's equivalent first,
+        // as of an import (`fs.readFileSync` → `readText`).
+        let equivalent = super::exports::fs_equivalent(&missing)
+            .filter(|_| self.is_fs_namespace(receiver))
+            .filter(|name| members.iter().any(|member| member.name == *name))
+            .map(str::to_string);
+        let near = match equivalent.or(pins) {
             Some(name) => Some(name),
             None if private => None,
             None => self.near_miss(&missing, &members),
         };
         // Quoted where it is no identifier, as the list shows it; a
         // private name as written.
+        // A module's namespace (`import * as fs from "submilli:fs"`): the
+        // near miss's declaration (DIA-006, the runtime's "module
+        // declarations").
+        let module_export = near
+            .as_ref()
+            .filter(|_| self.is_module_namespace(receiver))
+            .and_then(|near| members.iter().find(|member| member.name == *near))
+            .map(|member| member.symbol);
         if let Some(name) = near {
             let name = if private { name } else { shown_name(&name) };
             helps.push(Help::DidYouMean { name });
@@ -239,6 +267,11 @@ impl Hinter<'_, '_, '_, '_> {
             )
             .collect();
         helps.extend(candidates(CandidateKind::Members, items, total));
+        if let Some(symbol) = module_export
+            && let Some(help) = self.export_declaration(symbol)?
+        {
+            helps.push(help);
+        }
         // The receiver's declaration, of a receiver that is no union.
         if lacking.is_none() && !self.checker.ty(receiver).flags.intersects(TypeFlags::UNION) {
             let apparent = self.checker.get_apparent_type(receiver);
@@ -360,6 +393,7 @@ impl Hinter<'_, '_, '_, '_> {
                     access: Some(parent),
                     place: Some(parent),
                     is_super: object.kind(ast) == SyntaxKind::SuperKeyword,
+                    others: Vec::new(),
                 })
             }
             // By a literal key only: `o[k]` names no member.
@@ -373,6 +407,7 @@ impl Hinter<'_, '_, '_, '_> {
                     access: Some(parent),
                     place: Some(parent),
                     is_super: object.kind(ast) == SyntaxKind::SuperKeyword,
+                    others: Vec::new(),
                 })
             }
             // The check reports a member of a qualified name only where it
@@ -391,6 +426,7 @@ impl Hinter<'_, '_, '_, '_> {
                     access: None,
                     place: Some(parent),
                     is_super: false,
+                    others: Vec::new(),
                 })
             }
             SyntaxKind::LiteralType => {
@@ -408,6 +444,7 @@ impl Hinter<'_, '_, '_, '_> {
                     access: None,
                     place: None,
                     is_super: false,
+                    others: Vec::new(),
                 })
             }
             SyntaxKind::BindingElement
@@ -426,8 +463,160 @@ impl Hinter<'_, '_, '_, '_> {
             {
                 self.destructured(parent.parent(ast))
             }
+            // A destructuring assignment's property (`({ zz: y } = v)`,
+            // `({ zz } = v)`, `({ ["zz"]: y } = v)`; I-739).
+            SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment
+                if parent.name(ast) == node =>
+            {
+                self.assigned(parent)
+            }
+            SyntaxKind::ComputedPropertyName
+                if parent.expression(ast) == node
+                    && is_literal_key(ast, node)
+                    && parent.parent(ast).kind(ast) == SyntaxKind::PropertyAssignment
+                    && parent.parent(ast).name(ast) == parent =>
+            {
+                self.assigned(parent.parent(ast))
+            }
             _ => None,
         }
+    }
+
+    /// The access of the property `property` of an object literal that is
+    /// a destructuring assignment's target (I-739): the type of the value
+    /// it destructures, which the check recorded for the assignment's
+    /// right operand, or, for a pattern nested in a property of an outer
+    /// one (`({ a: { zz } } = v)`), the type of that property of the outer
+    /// pattern's; its members' accessibility asked at the property.
+    fn assigned(&mut self, property: Node) -> Option<Access> {
+        let ast = self.ast;
+        let pattern = property.parent(ast);
+        if pattern.kind(ast) != SyntaxKind::ObjectLiteralExpression {
+            return None;
+        }
+        let mut types = self.assigned_types(pattern, 0).into_iter();
+        let receiver = types.next()?;
+        Some(Access {
+            receiver,
+            others: types.collect(),
+            object: pattern,
+            access: None,
+            place: Some(property),
+            is_super: false,
+        })
+    }
+
+    /// The types of the value the object literal `pattern` destructures
+    /// as an assignment's target (see [`Self::assigned`]), at most
+    /// [`ASSIGNED_TYPES`]: the check reads a pattern under a default
+    /// twice, from the outer property's type and from the default's, and
+    /// reports a missing member of each (the outer's first here). Empty
+    /// where it is no target, or nested past [`ASSIGNED_DEPTH`].
+    fn assigned_types(&mut self, pattern: Node, depth: usize) -> Vec<TypeId> {
+        let ast = self.ast;
+        if depth > ASSIGNED_DEPTH {
+            return Vec::new();
+        }
+        self.work.spend(1);
+        // A parenthesized pattern is no target (TS2364), so the pattern's
+        // parent is the assignment or the outer property.
+        let parent = pattern.parent(ast);
+        match parent.kind(ast) {
+            SyntaxKind::BinaryExpression
+                if parent.left(ast) == pattern
+                    && parent.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken =>
+            {
+                // The assigned value: the whole assignment's right operand,
+                // or a default (`d`) where the pattern is an outer one's.
+                let right = self.recorded_type(skip_parentheses(ast, parent.right(ast)));
+                // `{ a: <pattern> = d }` of an outer pattern: the check
+                // reads the pattern from `a`'s type, less `undefined` under
+                // `strictNullChecks` (`checkDestructuringAssignment`), and,
+                // checking the assignment `<pattern> = d` itself, from
+                // `d`'s.
+                let holder = parent.parent(ast);
+                let mut types = if holder.kind(ast) == SyntaxKind::PropertyAssignment
+                    && holder.initializer(ast) == parent
+                {
+                    self.outer_property_types(holder, depth)
+                } else {
+                    Vec::new()
+                };
+                if self.checker.strict_null_checks {
+                    for ty in &mut types {
+                        *ty = self
+                            .checker
+                            .get_type_with_facts(*ty, TypeFacts::NE_UNDEFINED);
+                    }
+                }
+                if let Some(right) = right
+                    && !types.contains(&right)
+                    && types.len() < ASSIGNED_TYPES
+                {
+                    types.push(right);
+                }
+                types
+            }
+            // `{ a: <pattern> }` of an outer pattern: the type of its `a`.
+            SyntaxKind::PropertyAssignment if parent.initializer(ast) == pattern => {
+                self.outer_property_types(parent, depth)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The types of the property `property` (`a: …`, `["a"]: …`) of an
+    /// outer pattern that is an assignment's target, one per type of the
+    /// outer's ([`Self::assigned_types`]); empty where the outer literal is
+    /// no target or its key no literal.
+    fn outer_property_types(&mut self, property: Node, depth: usize) -> Vec<TypeId> {
+        let ast = self.ast;
+        let outer = property.parent(ast);
+        if outer.kind(ast) != SyntaxKind::ObjectLiteralExpression {
+            return Vec::new();
+        }
+        let Some(key) = try_get_property_name_text(ast, property.name(ast)) else {
+            return Vec::new();
+        };
+        // A key no program names is no interned name: no such property.
+        let Some(name) = ast.names.find(&text_of(&key)) else {
+            return Vec::new();
+        };
+        let mut types = Vec::new();
+        for outer_type in self.assigned_types(outer, depth.saturating_add(1)) {
+            self.work.spend(1);
+            let outer_type = self.checker.get_non_nullable_type(outer_type);
+            let apparent = self.checker.get_apparent_type(outer_type);
+            let ty = self.checker.get_type_of_property_of_type(apparent, &name);
+            if !ty.is_nil() && !types.contains(&ty) {
+                types.push(ty);
+            }
+        }
+        types
+    }
+
+    /// The type of `access` whose member `diagnostic` reports missing:
+    /// of several the check read at the node, the one its message names
+    /// (`type '{1}'`), else the first.
+    fn reported_receiver(
+        &mut self,
+        diagnostic: &crate::prelude::Diagnostic,
+        access: &Access,
+    ) -> TypeId {
+        if access.others.is_empty() {
+            return access.receiver;
+        }
+        let Some(named) = diagnostic.message_args.get(1) else {
+            return access.receiver;
+        };
+        for &ty in std::iter::once(&access.receiver).chain(&access.others) {
+            let shown = self.checker.type_to_string(ty);
+            self.work.spend(count(shown.len()));
+            if shown == *named {
+                return ty;
+            }
+        }
+        access.receiver
     }
 
     /// The access of the binding element `element` of an object
@@ -445,6 +634,38 @@ impl Hinter<'_, '_, '_, '_> {
             access: None,
             place: Some(element),
             is_super: false,
+            others: Vec::new(),
+        })
+    }
+
+    /// Whether `receiver` is a module's namespace object (`typeof
+    /// import("submilli:fs")`).
+    fn is_module_namespace(&self, receiver: TypeId) -> bool {
+        let symbol = self.checker.ty(receiver).symbol;
+        !symbol.is_nil()
+            && self
+                .checker
+                .sym(symbol)
+                .flags
+                .intersects(SymbolFlags::VALUE_MODULE)
+    }
+
+    /// Whether `receiver` is `submilli:fs`'s namespace object: its
+    /// symbol is the module `declare module "submilli:fs"` declares.
+    fn is_fs_namespace(&mut self, receiver: TypeId) -> bool {
+        if !self.is_module_namespace(receiver) {
+            return false;
+        }
+        let ast = self.ast;
+        let symbol = self.checker.ty(receiver).symbol;
+        let declarations = &self.checker.sym(symbol).declarations;
+        self.work.spend(count(declarations.len()));
+        declarations.iter().any(|declaration| {
+            declaration.kind(ast) == SyntaxKind::ModuleDeclaration && {
+                let name = declaration.name(ast);
+                name.kind(ast) == SyntaxKind::StringLiteral
+                    && name.text(ast) == super::exports::FS_PACKAGE
+            }
         })
     }
 

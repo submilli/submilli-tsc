@@ -82,7 +82,7 @@ use submilli_tsc_core::options::SubmilliScope;
 pub(crate) use entries::{Entries, Entry, Key, Meaning, Symbol, path_of};
 pub(crate) use internal::{CHECKER_ONLY, PLACEHOLDER_PREFIX};
 pub(crate) use names::RESERVED_PREFIX;
-pub(crate) use render::viewed_collection;
+pub(crate) use render::{HIDDEN_PREFIX, Hidden, viewed_collection};
 pub(crate) use runtime::RuntimeDeclarations;
 pub(crate) use well_formed::check_well_formed;
 
@@ -142,6 +142,13 @@ pub(crate) struct GlobalScope<'d> {
     /// The placeholders of the aliases that are circular, each with the
     /// alias's mangled name.
     circular: BTreeMap<String, String>,
+    /// The hidden declarations, by reserved name (DIA-006).
+    hidden: BTreeMap<String, Hidden>,
+    /// The (package, name) of each hidden declaration (DIA-006).
+    hidden_names: BTreeSet<(String, String)>,
+    /// The packages a program may import, by name (the prelude and the
+    /// type-only ones are not), in name order (DIA-006).
+    loaded: Vec<&'d str>,
     /// The functions and methods the packages list as generic at run time
     /// (`PackageDeclaration::runtime_generics`), whose calls pass their
     /// type arguments.
@@ -275,6 +282,11 @@ impl<'d> GlobalScope<'d> {
         renderer.charge_file(&internal)?;
         let unsupplied = renderer.unsupplied();
         let circular = renderer.circular();
+        let hidden = renderer.hidden_declarations();
+        let hidden_names = hidden
+            .values()
+            .map(|hidden| (hidden.package.clone(), hidden.name.clone()))
+            .collect();
         let entries = renderer.into_entries();
         let submilli_scope = SubmilliScope {
             packages: by_name
@@ -319,6 +331,13 @@ impl<'d> GlobalScope<'d> {
                 .map(|(_, declaration)| declaration.package_name.as_str()),
             unsupplied,
             circular,
+            hidden,
+            hidden_names,
+            loaded: by_name
+                .keys()
+                .copied()
+                .filter(|name| *name != PRELUDE_PACKAGE && is_importable_name(name))
+                .collect(),
             runtime_generics: by_name
                 .values()
                 .chain(type_only.values())
@@ -422,6 +441,31 @@ impl<'d> GlobalScope<'d> {
     /// TypeScript reads as `any`.
     pub(crate) fn circular(&self, placeholder: &str) -> Option<&str> {
         self.circular.get(placeholder).map(String::as_str)
+    }
+
+    /// The hidden declaration of the reserved name `name`.
+    pub(crate) fn hidden(&self, name: &str) -> Option<&Hidden> {
+        self.hidden.get(name)
+    }
+
+    /// Whether the package `package` declares a type `name` the renderer
+    /// hid: one its declarations name that it does not export by that
+    /// name (a module's type its signatures name, `entry-visibility`).
+    pub(crate) fn hides(&self, package: &str, name: &str) -> bool {
+        self.hidden_names
+            .contains(&(package.to_string(), name.to_string()))
+    }
+
+    /// The packages a program may import (the prelude and the type-only
+    /// ones are not), in name order: upstream's `packages_by_name` (its
+    /// "packages loaded for this compilation").
+    pub(crate) fn loaded_packages(&self) -> &[&'d str] {
+        &self.loaded
+    }
+
+    /// The package under test of a package test's compile.
+    pub(crate) fn test_owner(&self) -> Option<&'d str> {
+        self.test_owner
     }
 
     /// The side table, which the lowering reads (`lowering::declared`).

@@ -217,7 +217,15 @@ pub fn check(
                 pool.checker().settle_typed_facts();
                 // The hints of the pin's diagnostics, each of its
                 // projection (DIA-002), before anything is added.
-                crate::hints::attach(program, pool, &files, scope, &reported, &mut projected)?;
+                crate::hints::attach(
+                    program,
+                    pool,
+                    &files,
+                    scope,
+                    &resolution,
+                    &reported,
+                    &mut projected,
+                )?;
                 submilli_checks(
                     program,
                     pool,

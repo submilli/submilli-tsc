@@ -875,11 +875,72 @@ fn carries(diagnostics: &[Diagnostic], code: &str, needles: &[&str]) -> bool {
     })
 }
 
-/// Principle 8 (D-089): each row of the table this issue's codes own
-/// (`DIA-002`) names a check, and the runtime's fixture it names compiles
-/// here to a diagnostic of the row's code that carries the facts and
-/// repairs, on the structured help. A check is `fixture@@code@@kind:text…`,
-/// several joined by ` ;; `.
+/// The modules of the fixture directory `dir` (each `.ts` or `.subm` file
+/// below it, by its path without the extension), in path order.
+fn fixture_modules(dir: &std::path::Path) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(at) = pending.pop() {
+        for entry in std::fs::read_dir(&at).unwrap_or_else(|_| panic!("{}", at.display())) {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let relative = path
+                .strip_prefix(dir)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            if let Some(module) = relative
+                .strip_suffix(".ts")
+                .or_else(|| relative.strip_suffix(".subm"))
+            {
+                found.push((module.to_string(), std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The diagnostics of the parity check's `fixture`: a script (a file), a
+/// package `@acme/p` of a directory's modules (`package:<dir>`, its root
+/// `lib`), or a package test (`test:<dir>`: the owner's modules below
+/// `src/`, the one test file below `tests/`).
+fn fixture_diagnostics(fixture: &str) -> Vec<Diagnostic> {
+    if let Some(dir) = fixture.strip_prefix("package:") {
+        let modules = fixture_modules(&std::path::Path::new(FIXTURES).join(dir));
+        let modules: Vec<(&str, &str)> = modules
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        return super::tests_modules::package_with(&modules, &[]);
+    }
+    if let Some(dir) = fixture.strip_prefix("test:") {
+        let all = fixture_modules(&std::path::Path::new(FIXTURES).join(dir));
+        let owner: Vec<(&str, &str)> = all
+            .iter()
+            .filter_map(|(path, text)| Some((path.strip_prefix("src/")?, text.as_str())))
+            .collect();
+        let (importer, source) = all
+            .iter()
+            .find(|(path, _)| path.starts_with("tests/"))
+            .unwrap_or_else(|| panic!("{fixture}: no test"));
+        return super::tests_modules::package_test(&owner, importer, source);
+    }
+    let path = format!("{FIXTURES}/{fixture}");
+    structured(&std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("{path}")))
+}
+
+/// Principle 8 (D-089): each row of the table the hints' codes own
+/// (`DIA-002`, `DIA-006`) names a check, and the runtime's fixture it
+/// names compiles here to a diagnostic of the row's code that carries the
+/// facts and repairs, on the structured help. A check is
+/// `fixture@@code@@kind:text…`, several joined by ` ;; `; a check of the
+/// code `-` holds where the fixture has no TypeScript diagnostic (a
+/// program TypeScript accepts).
 #[test]
 fn the_parity_rows_of_member_and_name_hints_are_carried() {
     let mut lines = PARITY.lines();
@@ -891,7 +952,7 @@ fn the_parity_rows_of_member_and_name_hints_are_carried() {
     let mut checked = 0;
     for line in lines.filter(|line| !line.is_empty()) {
         let row: Vec<&str> = line.split('\t').collect();
-        if row[owner] != "DIA-002" {
+        if !matches!(row[owner], "DIA-002" | "DIA-006") {
             continue;
         }
         if row[check] == "-" {
@@ -903,12 +964,18 @@ fn the_parity_rows_of_member_and_name_hints_are_carried() {
             let fixture = parts.next().unwrap();
             let code = parts.next().unwrap();
             let needles: Vec<&str> = parts.collect();
-            let diagnostics = compiled.entry(fixture.to_string()).or_insert_with(|| {
-                let path = format!("{FIXTURES}/{fixture}");
-                structured(&std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("{path}")))
-            });
+            let diagnostics = compiled
+                .entry(fixture.to_string())
+                .or_insert_with(|| fixture_diagnostics(fixture));
             checked += 1;
-            if !carries(diagnostics, code, &needles) {
+            let holds = if code == "-" {
+                !diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.code.to_string().starts_with("TS"))
+            } else {
+                carries(diagnostics, code, &needles)
+            };
+            if !holds {
                 let shown: Vec<String> = diagnostics
                     .iter()
                     .map(|diagnostic| {
@@ -1109,11 +1176,15 @@ fn a_numeric_or_template_literal_key_names_a_member() {
     // no hints (the pin's message names `alphx`, the key `k`).
     let source = "const o = { alpha: 1, kk: 2 };\nconst k = \"alphx\";\nconst { [k]: x } = o;\n";
     assert!(one(source, "TS2339").is_empty(), "{source}");
-    // A destructuring assignment's computed key is no binding element's
-    // (I-739): no hints, as of its plain key.
+    // A destructuring assignment's key, plain or a computed literal, names
+    // a member of the assigned value (I-739).
     for key in ["zz", "[\"zz\"]"] {
         let source = format!("let y = 0;\n({{ {key}: y }} = {{ alpha: 1 }});\n");
-        assert!(one(&source, "TS2339").is_empty(), "{source}");
+        assert_eq!(
+            one(&source, "TS2339"),
+            ["[candidates] members: alpha"],
+            "{source}"
+        );
     }
 }
 
