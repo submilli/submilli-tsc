@@ -416,9 +416,11 @@ fn the_tables_are_the_same_in_any_order_of_tagged_templates() {
 #[test]
 fn the_cooked_and_raw_strings_are_javascripts() {
     // Each as JavaScript gives `s` and `s.raw` (node 24): escapes cooked
-    // and kept raw, an escape no string holds `undefined` (row
-    // `template-invalid-escape`), a line terminator `\r\n` or `\r` a line
-    // feed in both, a line continuation nothing cooked.
+    // and kept raw, a line terminator `\r\n` or `\r` a line feed in both,
+    // a line continuation nothing cooked. An escape no string holds is the
+    // syntax gate's error at its part since PRF-001 (row
+    // `template-invalid-escape`, O-142, STC0045), so no cooked string the
+    // lowering writes is missing.
     type Case<'c> = (&'c str, &'c [Option<&'c str>], &'c [&'c str]);
     let cases: &[Case<'_>] = &[
         ("``", &[Some("")], &[""]),
@@ -428,13 +430,6 @@ fn the_cooked_and_raw_strings_are_javascripts() {
         ("`\\${1}`", &[Some("${1}")], &["\\${1}"]),
         ("`a\\\nb`", &[Some("ab")], &["a\\\nb"]),
         ("`a\r\nb\rc`", &[Some("a\nb\nc")], &["a\nb\nc"]),
-        ("`\\unicode`", &[None], &["\\unicode"]),
-        (
-            "`\\x4${1}\\u{110000}`",
-            &[None, None],
-            &["\\x4", "\\u{110000}"],
-        ),
-        ("`\\01`", &[None], &["\\01"]),
         ("`\\u0041${1}é`", &[Some("A"), Some("é")], &["\\u0041", "é"]),
     ];
     for (template, cooked, raw) in cases {
@@ -452,6 +447,31 @@ fn the_cooked_and_raw_strings_are_javascripts() {
                 .collect::<Vec<_>>(),
         );
         assert_eq!(objects, vec![expected], "{template:?}");
+    }
+    // One error at each part that has such an escape.
+    for (template, parts) in [
+        ("`\\unicode`", &["`\\unicode`"][..]),
+        ("`\\x4${1}\\u{110000}`", &["`\\x4${", "}\\u{110000}`"][..]),
+        ("`\\01`", &["`\\01`"][..]),
+    ] {
+        let source = format!(
+            "function tag(s: readonly string[], ...v: number[]): number {{\n  return s.length;\n}}\nfunction main(): number {{\n  return tag{template};\n}}\n"
+        );
+        let found = located(&source);
+        assert_eq!(
+            found
+                .iter()
+                .map(|(at, message, _)| (at.as_str(), message.as_str()))
+                .collect::<Vec<_>>(),
+            parts
+                .iter()
+                .map(|part| (
+                    *part,
+                    "Invalid escape sequences in tagged templates are excluded from this language profile."
+                ))
+                .collect::<Vec<_>>(),
+            "{template:?}"
+        );
     }
 }
 

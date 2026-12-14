@@ -1,0 +1,40 @@
+types: 21 of 77 tsc entries compared, 9 differ
+
+line 5: a
+  tsc:  Date[]
+  ours: <error>[]
+
+line 6: a
+  tsc:  Date[]
+  ours: <error>[]
+
+line 7: a
+  tsc:  Date[]
+  ours: <error>[]
+
+line 14: a
+  tsc:  Date[]
+  ours: <error>[]
+
+line 15: a
+  tsc:  Date[]
+  ours: <error>[]
+
+line 16: a
+  tsc:  Date[]
+  ours: <error>[]
+
+line 17: a
+  tsc:  Date[]
+  ours: <error>[]
+
+line 18: a
+  tsc:  Date[]
+  ours: <error>[]
+
+line 34: a
+  tsc:  Date[]
+  ours: <error>[]
+
+errors:
+line 32: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

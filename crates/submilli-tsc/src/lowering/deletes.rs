@@ -18,12 +18,12 @@
 //! (`dispatch`'s `hold_for_key`), as JavaScript runs it.
 //!
 //! What TypeScript accepts besides is no optional property, and O-77 allows
-//! none of it (row `delete`, which PRF-001 rejects with STC0008): a required
+//! none of it (row `delete`, which PRF-013 rejects with STC0008): a required
 //! property whose type holds `undefined`, `any` or `unknown`, a key read
 //! through an index signature, a key of no one literal type, an element of
 //! an array or a tuple (an optional tuple element too, and one an object
 //! type beside the array in a union or an intersection declares optional:
-//! its removal makes a hole). Until PRF-001 each is refused as "the
+//! its removal makes a hole). Until PRF-013 each is refused as "the
 //! `delete` of `<x>`", with a note of why and of the repairs (a key of no
 //! one literal type has its own). A `delete` in an optional chain
 //! (`delete o?.p`) is `true` where a `?.` finds no value, and this

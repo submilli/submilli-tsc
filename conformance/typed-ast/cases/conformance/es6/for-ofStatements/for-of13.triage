@@ -1,0 +1,1 @@
+line 2 missed: row named-iterator-protocol a `for…of` of an `Iterator` value (tsc's TS2488)

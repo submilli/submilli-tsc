@@ -490,8 +490,9 @@ impl Lowerer<'_, '_> {
         })
     }
 
-    /// Refuses the first decorator of `node` (row `decorators`, which
-    /// PRF-001 rejects).
+    /// Refuses the first decorator of `node` (row `decorators`, which the
+    /// syntax gate rejects since PRF-001: the refusal is dropped beside
+    /// its error, D-859).
     pub(super) fn refuse_decorators(&mut self, node: Node) -> Step<()> {
         let ast = self.ast;
         if let Some(decorator) = node
@@ -728,7 +729,7 @@ impl Lowerer<'_, '_> {
         // TS1341, under a suppression directive, PRF-002): a `SyntaxError`
         // in JavaScript. By a string (`get "constructor"()`), which
         // TypeScript accepts and JavaScript rejects as that early error, it
-        // is lowered as TypeScript means it (D-380's rule; I-339, PRF-001).
+        // is lowered as TypeScript means it (D-380's rule; I-339).
         if !is_static
             && matches!(kind, SyntaxKind::GetAccessor | SyntaxKind::SetAccessor)
             && name == "constructor"

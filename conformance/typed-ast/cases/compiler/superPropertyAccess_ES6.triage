@@ -1,0 +1,1 @@
+line 25 extra: row accessor-half-redefinition the setter alone over the base's getter and setter pair (O-156, STC0037)

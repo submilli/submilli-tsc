@@ -390,6 +390,7 @@ dependencies = [
  "rustc-hash 2.1.2",
  "serde_json",
  "submilli-front-end",
+ "submilli-tsc",
  "submilli-tsc-binder",
  "submilli-tsc-checker",
  "submilli-tsc-core",

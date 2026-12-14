@@ -1,4 +1,5 @@
 types: 0 of 4 tsc entries compared, 0 differ
 
 errors:
+line 2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 5: ours: `declare` is not allowed in a script (tsc accepts)

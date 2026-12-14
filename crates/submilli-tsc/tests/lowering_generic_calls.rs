@@ -23,8 +23,9 @@ use submilli_front_end::{
     PackageDeclaration, Param, PredicateKind, Span, Type, TypeKind, TypePredicate, TypeSymbol,
     TypedAst, ValueKind, ValueSymbol,
 };
+use submilli_tsc::Features;
 use submilli_tsc::SyntaxTree;
-use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
+use submilli_tsc::typechecker::infer::infer_with_features;
 
 const FILE: FileId = FileId(4);
 
@@ -111,7 +112,7 @@ fn inferred_with(
         .collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
     let transitive: Vec<&PackageDeclaration> = transitive.iter().collect();
-    infer_with_transitive_checked(source, "main", &tree, &refs, &transitive).unwrap()
+    infer_with_features(Features::ALL, source, "main", &tree, &refs, &transitive).unwrap()
 }
 
 // ---------------------------------------------------------------------

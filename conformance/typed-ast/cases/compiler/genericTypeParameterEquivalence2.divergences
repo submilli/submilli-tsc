@@ -1,0 +1,10 @@
+types: 31 of 100 tsc entries compared, 1 differ
+
+line 57: length2
+  tsc:  <A_1>(ar: A_1[]) => number
+  ours: <A_1>(arg0: A_1[]) => number
+
+errors:
+line 10: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 41: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 56: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

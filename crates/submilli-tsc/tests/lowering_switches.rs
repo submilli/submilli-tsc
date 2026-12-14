@@ -650,14 +650,14 @@ fn switches_in_a_program_with_errors_add_no_error_of_the_lowerings() {
     // A `switch` an error covers whole is searched for what the walk
     // refuses for its syntax; the names its clauses declare are no new
     // errors.
-    let source = "function main(): number {\n  let t = 0;\n  for (const z of 5) {\n    switch (t) {\n      case 1:\n        let j = 1;\n        t += j;\n        break;\n      default:\n        var v = 2;\n    }\n  }\n  return t;\n}\n";
+    let source = "function main(): number {\n  let t = 0;\n  for (const z of 5) {\n    switch (t) {\n      case 1:\n        let j = 1;\n        t += j;\n        break;\n      default:\n        const o = { get v() { return 2; } };\n    }\n  }\n  return t;\n}\n";
     let found = located(source);
     assert_eq!(found.len(), 2, "{found:#?}");
     assert_eq!(
         found[1],
         (
-            "var v = 2;".to_string(),
-            not_lowered("a `VariableStatement`")
+            "get v() { return 2; }".to_string(),
+            not_lowered("a `GetAccessor`")
         )
     );
 }
@@ -1016,14 +1016,14 @@ fn a_shared_scope_tests_each_use_where_javascript_checks_it() {
 
 #[test]
 fn a_shared_scope_keeps_each_refusal_of_its_names_as_its_root() {
-    // A `var` of a clause is refused with its names (row `var`), its use
+    // A `var` of a clause is the syntax gate's error (row `var`), its use
     // from another clause no second error.
     let source = "function f(k: number): number {\n  switch (k) {\n    case 1:\n      var v: number | undefined = 1;\n      let w: number | undefined = 2;\n      return w;\n    case 2:\n      return (v ?? 0) + (w ?? 0);\n  }\n  return 0;\n}\nfunction main(): number { return f(1); }\n";
     assert_eq!(
         located(source),
         [(
-            "var v: number | undefined = 1;".to_string(),
-            not_lowered("a `VariableStatement`")
+            "var".to_string(),
+            "'var' declarations are excluded from this language profile.".to_string()
         )]
     );
     // A name whose type has no lowering: the declaration's own error, its
@@ -1035,12 +1035,12 @@ fn a_shared_scope_keeps_each_refusal_of_its_names_as_its_root() {
     );
     // A function of a clause the lowering refuses: its error alone, its
     // call from another clause none.
-    let source = "function f(k: number): number {\n  switch (k) {\n    case 1:\n      function g(): number { var u = 1; return u; }\n      return 1;\n    case 2:\n      return g();\n  }\n  return 0;\n}\nfunction main(): number { return f(1); }\n";
+    let source = "function f(k: number): number {\n  switch (k) {\n    case 1:\n      function g(): number { const o = { get u() { return 1; } }; return o.u; }\n      return 1;\n    case 2:\n      return g();\n  }\n  return 0;\n}\nfunction main(): number { return f(1); }\n";
     assert_eq!(
         located(source),
         [(
-            "var u = 1;".to_string(),
-            not_lowered("a `VariableStatement`")
+            "get u() { return 1; }".to_string(),
+            not_lowered("a `GetAccessor`")
         )]
     );
     // One whose header is refused is left out where the case block

@@ -2,10 +2,10 @@
 // A tagged template's template object (INT-045, CD-016): one object per
 // site, the same at each evaluation (in a loop, in a function called
 // twice, in a closure made at each call), another at another site with
-// the same strings; its elements the cooked strings, `undefined` where an
-// escape is invalid (row `template-invalid-escape`), and its hidden `raw`
-// the raw strings, which `in` sees and `Object.keys`, `JSON.stringify`
-// and a spread do not.
+// the same strings; its elements the cooked strings (an escape no string
+// holds is the syntax gate's error, row `template-invalid-escape`), and
+// its hidden `raw` the raw strings, which `in` sees and `Object.keys`,
+// `JSON.stringify` and a spread do not.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -61,9 +61,8 @@ function main(): number {
   check(rawOf(raw) === "missing", 12);
   check(Object.is(raw, rawOf(id`a\n${1}b${2}`)) === false, 13);
   check(Object.is(rawOf(one()), rawOf(one())), 14);
-  const bad = id`\unicode${1}\x4`;
-  check(String(bad[0]) === "undefined" && String(bad[1]) === "undefined", 15);
-  check(JSON.stringify(rawOf(bad)) === "[\"\\\\unicode\",\"\\\\x4\"]", 16);
+  // (Checks 15 and 16, of an escape no string holds, left with PRF-001:
+  // the syntax gate rejects it, row `template-invalid-escape`, O-142.)
   check(id`\uD800`[0].charCodeAt(0) === 0xd800 && id`\uD800`[0].length === 1, 17);
   check(id`\u{1F600}`[0] === "😀", 18);
   return failed;

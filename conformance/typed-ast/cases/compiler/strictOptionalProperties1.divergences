@@ -1,0 +1,35 @@
+types: 128 of 468 tsc entries compared, 2 differ
+
+line 79: [1, 2]
+  tsc:  readonly [1, 2]
+  ours: [1, 2]
+
+line 168: value
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null
+
+errors:
+line 71: ours: Array literal holes are excluded from this language profile. (tsc accepts)
+line 72: ours: Array literal holes are excluded from this language profile. (tsc accepts)
+line 80: ours: Array literal holes are excluded from this language profile. (tsc accepts)
+line 81: ours: Array literal holes are excluded from this language profile. (tsc accepts)
+line 82: ours: Array literal holes are excluded from this language profile. (tsc accepts)
+line 83: ours: Array literal holes are excluded from this language profile. (tsc accepts)
+line 124: ours: `declare` is not allowed in a script (tsc accepts)
+line 125: ours: `declare` is not allowed in a script (tsc accepts)
+line 126: ours: `declare` is not allowed in a script (tsc accepts)
+line 127: ours: `declare` is not allowed in a script (tsc accepts)
+line 129: ours: `declare` is not allowed in a script (tsc accepts)
+line 130: ours: `declare` is not allowed in a script (tsc accepts)
+line 131: ours: `declare` is not allowed in a script (tsc accepts)
+line 132: ours: `declare` is not allowed in a script (tsc accepts)
+line 134: ours: `declare` is not allowed in a script (tsc accepts)
+line 141: ours: `declare` is not allowed in a script (tsc accepts)
+line 148: ours: `declare` is not allowed in a script (tsc accepts)
+line 180: ours: `declare` is not allowed in a script (tsc accepts)
+line 191: ours: `declare` is not allowed in a script (tsc accepts)
+line 192: ours: `declare` is not allowed in a script (tsc accepts)
+line 202: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 203: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 204: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 205: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

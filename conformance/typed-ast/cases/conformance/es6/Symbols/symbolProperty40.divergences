@@ -1,0 +1,8 @@
+types: 0 of 34 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: `Symbol` is not available in Submilli (tsc accepts)
+line 4: ours: `Symbol` is not available in Submilli (tsc accepts)
+line 9: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 10: ours: `Symbol` is not available in Submilli (tsc accepts)
+line 11: ours: `Symbol` is not available in Submilli (tsc accepts)

@@ -1,1 +1,4 @@
 types: 0 of 21 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: 'import =' declarations are excluded from this language profile. (tsc accepts)

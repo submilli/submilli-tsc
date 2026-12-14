@@ -545,13 +545,14 @@ fn an_instanceof_of_no_constructor_named_as_itself_stays_refused() {
     ] {
         assert_eq!(messages(source), [not_lowered(construct)], "{source}");
     }
-    // Through an alias the import is refused on its own, and the test is
-    // the class's (`lowering_host_classes.rs` holds the classes the host
-    // makes the objects of, which lower since INT-071).
+    // Through an alias the import is the syntax gate's error alone (row
+    // `import-equals`, PRF-001), and the test is the class's
+    // (`lowering_host_classes.rs` holds the classes the host makes the
+    // objects of, which lower since INT-071).
     let source = "import D = Temporal.Duration;\nfunction f(x: unknown): boolean {\n  return x instanceof D;\n}\n";
     assert_eq!(
         messages(source),
-        [not_lowered("an `ImportEqualsDeclaration`")]
+        ["'import =' declarations are excluded from this language profile."]
     );
 }
 

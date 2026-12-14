@@ -1,0 +1,5 @@
+types: 2 of 7 tsc entries compared, 0 differ
+
+errors:
+line 2: tsc TS2488: Type 'Iterator<string>' must have a '[Symbol.iterator]()' method that returns an iterator. (we accept)
+line 1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

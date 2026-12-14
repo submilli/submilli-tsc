@@ -216,7 +216,8 @@ fn detect_here(source: &str, request: &ScriptRequest<'_>) -> Result<Detected, Co
                 let files = Files::of(program, modules, CompilerStage::Infer)?;
                 let root = files.only()?;
                 // TypeScript's errors and the Submilli checks', as `TscFrontEnd`
-                // reports them before it lowers (`front_end::check`).
+                // reports them before it lowers (`front_end::check`), every
+                // feature on: a cause is of a form the lowering reaches (D-857).
                 let mut reported = files.project_all(diagnostics)?;
                 // (The check is over, as `front_end::check` settles it: D-392.)
                 pool.checker().settle_typed_facts();
@@ -227,6 +228,7 @@ fn detect_here(source: &str, request: &ScriptRequest<'_>) -> Result<Detected, Co
                     scope,
                     submilli_front_end::mangle::USER_PACKAGE,
                     resolution,
+                    crate::features::Features::ALL,
                     &mut reported,
                 )?;
                 let type_errors = crate::diagnostic::has_errors(&reported);

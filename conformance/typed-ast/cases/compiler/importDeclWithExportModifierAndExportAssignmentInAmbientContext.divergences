@@ -1,1 +1,5 @@
 types: 0 of 5 tsc entries compared, 0 differ
+
+errors:
+line 6: ours: 'import =' declarations are excluded from this language profile. (tsc accepts)
+line 7: ours: 'export =' assignments are excluded from this language profile. (tsc accepts)

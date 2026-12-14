@@ -21,7 +21,11 @@ use submilli_front_end::{
     PackageRequest, PackageSurface, Param, ScriptRequest, Sources, Span, Type, TypedAst, ValueKind,
     ValueSymbol, VirtualDispatch, mangle,
 };
-use submilli_tsc::TscFrontEnd;
+use submilli_tsc::{FeaturedFrontEnd, Features};
+
+/// The front end with every feature on: the lowering's tests read the
+/// forms the gate rejects while a feature is off (D-857).
+const FRONT_END: FeaturedFrontEnd = FeaturedFrontEnd(Features::ALL);
 
 fn function(package: &str, name: &str, generics: GenericParameters, ret: Type) -> ValueSymbol {
     ValueSymbol {
@@ -94,7 +98,7 @@ fn checked_with(source: &str, mcp: &PackageDeclaration) -> (TypedAst, Vec<String
         mcp: &mcp,
         ..ScriptRequest::new(&prelude, &host)
     };
-    match TscFrontEnd
+    match FRONT_END
         .parse_script(source.to_string(), FileId(0))
         .check(&request)
     {
@@ -343,7 +347,7 @@ fn built(source: &str) -> PackageDeclaration {
     let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
     let host: Vec<&PackageDeclaration> = host.iter().collect();
     let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
-    let checked = TscFrontEnd
+    let checked = FRONT_END
         .check_package(&PackageRequest {
             name,
             root_module: &root,

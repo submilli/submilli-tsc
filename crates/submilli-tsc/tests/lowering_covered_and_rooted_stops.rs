@@ -581,7 +581,7 @@ fn nested_covered_closures_are_walked_and_searched_in_bounded_time() {
     let depth = 200;
     let mut source = String::from("const f = (x) => x;\nconst g = ");
     for _ in 0..depth {
-        source.push_str("(y = f(1)) => { for (var i = 0; i < 1; i++) {} return ");
+        source.push_str("(y = f(1)) => { const o = { get v(): number { return 1; } }; return ");
     }
     source.push('1');
     for _ in 0..depth {
@@ -592,7 +592,7 @@ fn nested_covered_closures_are_walked_and_searched_in_bounded_time() {
     assert_eq!(
         found
             .iter()
-            .filter(|(_, message)| *message == not_lowered("a `VariableDeclarationList`"))
+            .filter(|(_, message)| *message == not_lowered("a `GetAccessor`"))
             .count(),
         depth
     );

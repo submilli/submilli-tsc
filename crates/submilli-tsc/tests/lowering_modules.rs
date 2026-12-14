@@ -548,24 +548,28 @@ fn what_an_export_list_names_that_the_script_does_not_declare_has_no_entry() {
 #[test]
 fn an_export_the_pin_rejects_is_its_error_alone() {
     for (source, expected) in [
-        // `export =` in a module of ECMAScript's.
+        // `export =` in a module of ECMAScript's, and the syntax gate's
+        // error of its row (`export-equals`, PRF-001).
         (
             "const x = 1;\nexport = x;\nfunction main(): number {\n  return x;\n}\n",
-            "Export assignment cannot be used when targeting ECMAScript modules. Consider using 'export default' or another module format instead.",
+            &[
+                "Export assignment cannot be used when targeting ECMAScript modules. Consider using 'export default' or another module format instead.",
+                "'export =' assignments are excluded from this language profile.",
+            ][..],
         ),
         // `export` in a block.
         (
             "function main(): number {\n  export const x = 1;\n  return x;\n}\n",
-            "Modifiers cannot appear here.",
+            &["Modifiers cannot appear here."][..],
         ),
         // A module no package of the compile is.
         (
             "export * from \"@t/nowhere\";\nfunction main(): number {\n  return 1;\n}\n",
-            "Cannot find module '@t/nowhere' or its corresponding type declarations.",
+            &["Cannot find module '@t/nowhere' or its corresponding type declarations."][..],
         ),
     ] {
         let diagnostics = refused(source);
-        assert_eq!(messages(&diagnostics), [expected], "{source}");
+        assert_eq!(messages(&diagnostics), expected, "{source}");
     }
     // An interface part exported where its first is not: the pin's
     // error at each.
@@ -1038,10 +1042,13 @@ fn the_covered_search_refuses_a_modifier_but_export_alone_at_the_top_level() {
 fn export_equals_under_a_directive_is_refused_by_its_kind() {
     let source =
         "const x = 1;\n// @ts-ignore\nexport = x;\nfunction main(): number {\n  return x;\n}\n";
+    // The syntax gate's error of the row `export-equals` (PRF-001), which
+    // a directive does not hide; the lowering's refusal of it dropped
+    // (D-859).
     let diagnostics = refused(source);
     assert_eq!(
         messages(&diagnostics),
-        [not_lowered("an `ExportAssignment`")]
+        ["'export =' assignments are excluded from this language profile."]
     );
     assert!(!diagnostics[0].help.iter().any(|help| help.contains("O-74")));
 }

@@ -50,8 +50,12 @@ use common::ledger::{Ledger, NO_RESULT};
 use common::on_big_stack;
 use common::stated::Stated;
 use submilli_front_end::{CheckedPackage, ModulePath, PackageDeclaration, Severity};
-use submilli_tsc::TscFrontEnd;
+use submilli_tsc::{FeaturedFrontEnd, Features};
 use submilli_tsc_contract_parity::up;
+
+/// `TscFrontEnd` with every feature on: these tests read what the lowering
+/// does with the forms the gate rejects while a feature is off (D-857).
+const FRONT_END: FeaturedFrontEnd = FeaturedFrontEnd(Features::ALL);
 
 const CASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/packages");
 
@@ -534,7 +538,7 @@ fn declaration_differences(
         return Vec::new();
     }
     let ours = match check_package_with_options(
-        &TscFrontEnd,
+        &FRONT_END,
         name,
         modules,
         stdlib,

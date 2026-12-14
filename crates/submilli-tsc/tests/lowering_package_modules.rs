@@ -19,7 +19,11 @@ use submilli_front_end::{
     CheckedPackage, CompileError, FileId, FrontEnd, ModulePath, PackageDeclaration, PackageModule,
     PackageRequest, PackageSurface, ScriptRequest, Sources,
 };
-use submilli_tsc::TscFrontEnd;
+use submilli_tsc::{FeaturedFrontEnd, Features};
+
+/// The front end with every feature on: the lowering's tests read the
+/// forms the gate rejects while a feature is off (D-857).
+const FRONT_END: FeaturedFrontEnd = FeaturedFrontEnd(Features::ALL);
 
 /// The check of the package `name` of `modules` (each a module path and its
 /// text; the root module `lib`), against the runtime's declarations,
@@ -59,7 +63,7 @@ fn check_package_for(
     let (prelude, host): (Vec<_>, Vec<_>) = (prelude.iter().collect(), host.iter().collect());
     let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
     let root = ModulePath::from("lib");
-    TscFrontEnd.check_package(&PackageRequest {
+    FRONT_END.check_package(&PackageRequest {
         name,
         root_module: &root,
         modules: &modules,
@@ -110,7 +114,7 @@ fn check_script(
     let [prelude, host, stdlib] = runtime_groups();
     let (prelude, host): (Vec<_>, Vec<_>) = (prelude.iter().collect(), host.iter().collect());
     let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
-    TscFrontEnd
+    FRONT_END
         .parse_script(source.to_string(), FileId(0))
         .check(&ScriptRequest {
             stdlib: &stdlib,
@@ -285,7 +289,7 @@ fn check_test_of(
     let [prelude, host, stdlib] = runtime_groups();
     let (prelude, host): (Vec<_>, Vec<_>) = (prelude.iter().collect(), host.iter().collect());
     let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
-    TscFrontEnd
+    FRONT_END
         .parse_script(source.to_string(), FileId(0))
         .check(&ScriptRequest {
             owner: submilli_front_end::ScriptOwner::Test(submilli_front_end::PackageTest {

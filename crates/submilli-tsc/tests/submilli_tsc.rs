@@ -161,6 +161,7 @@ fn assert_api_agrees(dir: &Path, file: &str) {
         .filter(|diagnostic| {
             !diagnostic.message.starts_with(LOWERING_ERROR)
                 && !SCRIPT_RULES.contains(&diagnostic.message.as_str())
+                && !diagnostic.message.ends_with(GATE_ERROR)
         })
         .map(|diagnostic| {
             (
@@ -191,6 +192,10 @@ fn assert_api_agrees(dir: &Path, file: &str) {
 
 /// The start of the lowering's STC0025 message (`lowering`).
 const LOWERING_ERROR: &str = "this compiler cannot lower ";
+
+/// The end of each message of the syntax gate (PRF-001), which the command
+/// line does not run (D-857).
+const GATE_ERROR: &str = " this language profile.";
 
 /// The messages of a script's rules (STC0032).
 const SCRIPT_RULES: [&str; 1] = ["`declare` is not allowed in a script"];

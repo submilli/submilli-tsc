@@ -23,8 +23,9 @@ use submilli_front_end::{
     PackageDeclaration, Span, Type, TypeKind, TypePredicate, TypeSymbol, TypedAst, TypedExprKind,
     ValueKind, ValueSymbol, mangle,
 };
+use submilli_tsc::Features;
 use submilli_tsc::SyntaxTree;
-use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
+use submilli_tsc::typechecker::infer::infer_with_features;
 
 const FILE: FileId = FileId(4);
 
@@ -1667,7 +1668,7 @@ fn inferred_with(source: &str, extra: &[PackageDeclaration]) -> (TypedAst, Vec<D
     assert_eq!(diagnostics, []);
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain(extra.iter().cloned()).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
-    infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap()
+    infer_with_features(Features::ALL, source, "main", &tree, &refs, &[]).unwrap()
 }
 
 const IMPORT: &str = "import * as types from \"@acme/types\";\n";
@@ -2181,7 +2182,8 @@ fn a_callers_recursive_alias_over_a_utility_type_is_a_synthesized_alias() {
     assert_eq!(parsed, []);
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain([growing]).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
-    let failure = infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap_err();
+    let failure =
+        infer_with_features(Features::ALL, &source, "main", &tree, &refs, &[]).unwrap_err();
     assert!(
         matches!(
             failure.fatal,

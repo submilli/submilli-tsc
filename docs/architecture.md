@@ -74,7 +74,14 @@ read before assignment, an uninitialized property and a cast of no
 overlap, DIA-007, D-851: `.at(i)`, a pattern's default, the index's type,
 the receiver's keys, an initial value, `| undefined`, the constructor's
 assignment and the cast through `unknown`; the
-command line the same), reports the
+command line the same), reports
+the syntax gate's errors first (`gate`, PRF-001, D-856 to D-859: the
+rows of `docs/divergences.md` §2 a syntax walk decides, and the
+constructs of §3's Cargo features, `features`, that the build has off;
+`Features::BUILT` in the product, every feature on in the lowering's
+tests; the lowering runs as without the gate, and its refusals around a
+rejected construct are dropped after it, those around a construct a
+feature lifted noted), the
 names only the checker may use (`unavailable`, STC0027, D-106), the import checks
 (`modules`: STC0028 for a type-only package, STC0029 for a cycle) and the
 rules of what an import binds and a script declares (`bindings`, INT-013,
@@ -377,7 +384,7 @@ so the target's read and write are the routes' own; a `Sequence` in every
 position; INT-034, D-277), `deletes` (`delete` of an optional
 property: a `DeleteField` of the receiver as it is, by the checker's
 `Optional` flag of the resolved property, a key of one literal type run
-after the receiver while it is held; INT-035, CD-009, D-310), `refused` (what of INT-045 no tree holds, D-319: a read or a type of the `arguments` object, which O-59 rejects, refused with the rest parameter's repair until PRF-001; a function with properties, which O-84 rejects, refused at its name with the repair until PRF-001, INT-053, D-355; a value of the type of a tagged template's strings, `TemplateStringsArray`, which the contract has no type for, owner EXT-001, D-341), `templates` (tagged templates, INT-045, CD-016, D-341: the call of the tag with the site's `TemplateObject` first and the substitutions after it, through every call path by the call's arguments, `Argument`, `call_arguments`, and its callee, `callee_of`; one node a site, which the validator holds), `higher_order` (higher-order inference, INT-051, D-345, D-347: a call whose generic result TypeScript infers from a generic argument, `pipe(id)`, lowered at the one instance its result is given where it is used, a call's callee through parentheses, a `!` or a comma, a conditional callee's branch or a flow to a plain function type, with every type inside the call the checker's instance at the instance's type arguments, `at_instance` with a mapper of the result's type parameters, `instance_mapping`, but those a generic function type or closure inside binds again, and memos of its own; held as a generic value, or at a generic type whose own type parameters it infers, the defence of row `generic-value-conversions`' STC0036, whose reading it shares, `generic_conversions::higher_order`), `generic_values` (generic function values, INT-038, D-323: a
+after the receiver while it is held; INT-035, CD-009, D-310), `refused` (what of INT-045 no tree holds, D-319: a read or a type of the `arguments` object, which O-59 rejects, refused with the rest parameter's repair until PRF-013; a function with properties, which O-84 rejects, refused at its name with the repair until PRF-013, INT-053, D-355; a value of the type of a tagged template's strings, `TemplateStringsArray`, which the contract has no type for, owner EXT-001, D-341), `templates` (tagged templates, INT-045, CD-016, D-341: the call of the tag with the site's `TemplateObject` first and the substitutions after it, through every call path by the call's arguments, `Argument`, `call_arguments`, and its callee, `callee_of`; one node a site, which the validator holds), `higher_order` (higher-order inference, INT-051, D-345, D-347: a call whose generic result TypeScript infers from a generic argument, `pipe(id)`, lowered at the one instance its result is given where it is used, a call's callee through parentheses, a `!` or a comma, a conditional callee's branch or a flow to a plain function type, with every type inside the call the checker's instance at the instance's type arguments, `at_instance` with a mapper of the result's type parameters, `instance_mapping`, but those a generic function type or closure inside binds again, and memos of its own; held as a generic value, or at a generic type whose own type parameters it infers, the defence of row `generic-value-conversions`' STC0036, whose reading it shares, `generic_conversions::higher_order`), `generic_values` (generic function values, INT-038, D-323: a
 generic function type written, by fresh names (one per type parameter,
 `generic_parameter_names`), wherever it is since INT-049 (D-328: inside
 other types, declarations, type arguments and runtime tests; a flow of a
@@ -566,7 +573,7 @@ module (`get_target_of_alias_declaration`, `check_import_declaration`).
 The hook table of `docs/divergences.md` places every row (PRF-000,
 D-853), and `scripts/check-hook-table.py` keeps it complete. A `strict`
 row's diagnostics come from the profile layer after the check,
-`front_end::submilli_checks` (`unavailable`, `modules`, `bindings`,
+`front_end::submilli_checks` (`gate`, `unavailable`, `modules`, `bindings`,
 `generic_conversions`, `class_rules`, `namespace_rules`, `pattern_rules`,
 `array_rules`, `exception_rules`), and one from the lowering
 (`lowering/stored_reads`, D-779): the layer reads the syntax, the recorded

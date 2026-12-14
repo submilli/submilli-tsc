@@ -331,6 +331,17 @@ fixes an entry removes it in the same change. IDs are never reused.
   is not the fix before PRF-001's gate: the TS2318 is what rejects `async`
   and generators today. Owner: PRF-001 (locate or drop the diagnostic
   once the gate rejects the constructs first; moved from DIA-002, D-829).
+- PRF-001 (D-859): the gate rejects each construct at its location first
+  (STC0015, STC0016, STC0017, STC0005), and each unlocated TS2318 of a type
+  a rejected construct needs gets a note naming that construct and a
+  related location at the gate's error (`gate::relate_global_types`;
+  `tests/gate.rs`, `an_unlocated_global_type_error_points_at_the_construct`).
+  The pin's diagnostic stays (D-852's inclusion invariant). Left: the
+  types a feature that is on needs (`async`, `using`, `generators`), which
+  its extension declares with its runtime support (owner EXT-001), and
+  the TS2318 that error elaboration gives beside an accepted construct's
+  own error, which no construct of the gate's causes (owner DIA-005, whose
+  check that every error has a location finds it).
 
 ## I-034 — Upstream note: inference does not register `runtime_types`
 
@@ -583,6 +594,13 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: PRF-001: declare the `ImportAttributes` type the pin looks up,
   so the attributes are checked as TypeScript checks them; refusing them
   needs an operator decision (D-173, D-190).
+- Fixed in PRF-001: the internal file declares `interface ImportAttributes
+  { [key: string]: string; }` (lib.es5's declaration), which user code
+  cannot name (STC0027, row `absent-globals`), so the attributes are
+  checked as the pin checks them and the import has no unlocated error.
+  Tests: `tests/global_scope.rs`
+  (`checker_only_names_are_caught_however_they_are_reached`) and
+  `tests/gate.rs` (`an_imports_attributes_give_no_unlocated_error`).
 
 ## I-067 — `instanceof` of a function that is no class is accepted
 
@@ -682,6 +700,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   without bound.
 - Owner: PRF-001 (the syntax gate): a directive is a comment in `submilli`
   mode, or an error naming the gate; decided with the gate's row.
+- Decided in PRF-001 (D-860): a directive stays TypeScript's (D-173: no
+  operator row rejects or ignores it), and the API, whose files the caller
+  gives, reads none; the command line's unbounded read through links is
+  a budget of the loader's: owner HRD-002 (a bound on the files a compile
+  reads).
 
 ## I-052 — The command line does not run the lowering
 
@@ -1747,7 +1770,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   signature (`dispatch::interface_signature_call`; `h.f(2)` of an `f:
   NumFn`, of one receiver or a union's). The operator rejects an
   interface with a call signature plus fields in `submilli` mode (O-84,
-  row `function-expando`, PRF-001's rule).
+  row `function-expando`, PRF-013's rule).
 
 ## I-133 — Nested conditional types take the checker exponential time
 
@@ -2895,7 +2918,8 @@ INT-030.
   level. And a `var` that is no statement's body but is inside a
   statement refused whole, read by a closure created before it: in a
   `for`'s head (`for (var x = 1;;) ;`) or in a block inside it (`for
-  (;;) { var x = 1; }`); `var` itself is row `var`, PRF-001.
+  (;;) { var x = 1; }`); `var` itself is row `var`, the syntax gate's
+  error since PRF-001.
 - Fixed in INT-022 (D-359): the loops lower, so their bodies are walked
   (`do const x = 1; while (c); return x;` and the top-level `do` are the
   pin's TS1156 alone; `do var x = 1; …`, `for (const k of [1]) var x = 1;`
@@ -2928,6 +2952,11 @@ INT-030.
   (`a_labels_declaration_is_the_binders_error_with_its_names`).
 - Left: `with`, which stays refused, needs its body's names noted.
 - Owner: PRF-001 (`with`, row `with`) (D-359).
+- Closed by PRF-001: row `with` is the pin's (TS1101, "'with' statements
+  are not allowed in strict mode", and TS2410 in every `submilli`
+  program), so a closure's read of a name its body declares is covered by
+  the pin's error (`tests/gate.rs`,
+  `a_with_is_the_pins_error_and_a_closures_read_of_its_names_none`).
 
 ## I-203 — Many statements with an unresolved name are quadratic
 
@@ -5069,10 +5098,11 @@ INT-030.
   TypeScript's meaning where JavaScript has an early error TypeScript does
   not report (I-288).
 - A gap of TypeScript itself, not of the lowering (D-173). Never reported
-  to microsoft/TypeScript (AGENTS.md). Owner: PRF-001 (the syntax gate),
-  which may propose JavaScript's early error as a rule of the layer, a
-  `Proposed` row first (rule 4: a rejection TypeScript does not make needs
-  the operator).
+  to microsoft/TypeScript (AGENTS.md). PRF-001 proposed JavaScript's early
+  error as a rule of the layer: row `early-error-rest-pattern`, `Proposed`
+  (rule 4: a rejection TypeScript does not make needs the operator).
+  Owner: PRF-013, once the operator approves the row; until then the
+  program keeps TypeScript's acceptance.
 
 
 ## I-296 — A string's element read past its end under `??` traps
@@ -5882,8 +5912,9 @@ INT-030.
   back end runs (`4`).
 - A defect of TypeScript itself; recorded here only (no report to
   microsoft/TypeScript).
-- Owner: PRF-001 (as I-295: it may propose JavaScript's early error as a
-  rule, rule 4).
+- PRF-001 proposed JavaScript's early error as a rule (row
+  `early-error-constructor-accessor`, `Proposed`, rule 4). Owner: PRF-013,
+  once the operator approves the row.
 
 ## I-341 — A member of a value typed `this & { … }` is an internal failure
 
@@ -6350,7 +6381,9 @@ INT-030.
   Left: two variadic elements or an optional element after one
   (`[...T, ...U]`, `[...U, B?]`), which the contract's tuple cannot write
   (CD-034, `Proposed`, owner INT-124), and a rest element (`[...number[],
-  B]`, row `tuple-rest`, owner PRF-001).
+  B]`, row `tuple-rest`: the syntax gate's error since PRF-001 with the
+  feature `tuple-rest` off; its contract form with the feature on, owner
+  EXT-001).
 
 ## I-397 — Upstream note: an absent optional field named after a member every object inherits reads `undefined`
 
@@ -9906,7 +9939,10 @@ said:
   `ArrayConstructor` used as `(n: number) => unknown`" (a value of
   generic call signatures at a slot of plain ones, INT-047's defence in
   `lowering::generic_values`). So nothing runs.
-- Owner: PRF-001 and INT-047, whichever lifts its refusal first: the
+- Owner: EXT-001 (the construct signature's contract form with the
+  feature `class-values`; PRF-001 gates the written forms, PRF-013 the
+  forms only the checker tells) and INT-047, whichever lifts its refusal
+  first: the
   length form is then rejected where an `ArrayConstructor` value reaches
   a construct or call signature that takes it (the conversion), or by the
   call's resolved signature when its declaration is one of the
@@ -10809,7 +10845,7 @@ said:
   part dropped.
 - Owner: INT-127.
 
-## I-614 — The parameters of a function with an error get no `parameter_initializations`
+## I-614 — The parameters of a function whose declaration or class has an error get no `parameter_initializations`
 
 - Program (INT-028's conformance; 13 cases, e.g.
   `conformance/es6/defaultParameters/emitDefaultParametersFunction.ts`):
@@ -10820,6 +10856,14 @@ said:
   undefined ? 5 : y`), but `parameter_initializations` lists none of
   them, where it lists those of the functions without an error; so the
   parameter is its incoming slot `number | undefined`.
+- Where (corrected by PRF-001's behavior review, 2026-12-14): an error in
+  the function's parameters, or in its class or a base class, loses them;
+  one in its body alone does not (`function g(b: number = 2) { const s:
+  string = 1; return b; }` keeps `b`'s). A method of no error loses them
+  where its class has one: `class C1 { m(x: number) { return 1; } m(x:
+  number) { return 2; } } class C2 extends C1 { constructor(v2: number =
+  6) { super(); } }` (TS2393 in `C1`) lists none, `C2`'s constructor's
+  included (`compiler/optionalParamArgsTest.ts`).
 - Owner: INT-127.
 
 ## I-615 — A `let` of a literal-typed `const` assigned by a compound-like assignment
@@ -11407,7 +11451,9 @@ said:
   declaration's name is no root of it (`covering`). A class value alone
   at such a place is the checker's error alone since INT-071 (D-737,
   `classes::is_place_rejected`).
-- Owner: PRF-001 (the constructor's type): with the type written, the
+- Owner: PRF-013 (the constructor's type, feature `class-values`, a form
+  only the checker tells; EXT-001 its contract form): with the type
+  written, the
   refusal is gone; until then the program has an error either way, and
   the refusal names a type the repair of the error removes.
 
@@ -13589,3 +13635,78 @@ said:
   fence longer than the longest backtick run in the text and pads it
   with spaces (`` `` `data-${string}` `` ``), then the goldens again.
 - Owner: DIA-005 (its LLM evaluation set renders the helps).
+
+## I-747 — The syntax gate's recovery drops by position, not by cause
+
+- Found by PRF-001's behavior review, round 1 (2026-12-14). D-859 drops
+  each STC0025 refusal that lies within a rejected construct or holds a
+  gate error, and notes the runtime on each that holds a lifted token.
+- Program, no feature on: `export default function () { var x = 1;
+  return x; }`. TypeScript: accepted. Ours: STC0007 alone; the refusal of
+  the default export (O-74, PRF-008), an independent root, holds the
+  `var`'s error and is dropped, so the user meets it only after fixing the
+  `var`.
+- Program, every feature on: `export default function () { const g =
+  async () => 1; return g; }`. Ours: the default export's refusal notes
+  that the runtime does not run async functions, though its cause is the
+  default export.
+- The fix: relate a refusal to the gate's construct by cause (the node the
+  lowering refused, against the construct the gate keeps), as DIA-001's
+  nested-span cause relation does for the pin's errors, and keep or note
+  only by that.
+- Owner: DIA-005 (its evaluation set counts the turns a mistake costs;
+  take it up when a case there meets a dropped root).
+
+## I-748 — A `var` gets no rewrite to `let`
+
+- Found by PRF-001's behavior review, round 1 (2026-12-14): a rewrite of
+  the keyword to `let` does not compile where the name is read after its
+  block (`for (var i = 0; …) {} return i;`, `if (c) { var x = 1; } else {
+  x = 2; }`) or declared twice (`var a = 1; var a = 2;`): TS2304, TS2451.
+  PRF-001 gives the row's repair ("use `let` or `const`") as a note and no
+  `Rewrite`.
+- The fix: offer the `Rewrite` where the `let` binds every use as the
+  `var` did (every reference inside the declaring block and after the
+  declaration, one declaration of the name in its function), else the
+  note; a golden per case.
+- Owner: DIA-004 (a concrete `Rewrite` per STC code).
+
+## I-749 — Many references to an undeclared global name take quadratic time in the name hints
+
+- Found by PRF-001's rust review, round 1 (2026-12-14): 20,000 references
+  to `eval`, `require` or `Symbol` (or to an undeclared `foo`) take 10.7
+  s, 13.4 s and 1.0 s, against 0.74 s, 0.80 s and 0.08 s at 5,000. The
+  time is the TS2304 hint's "names: …" list built for each diagnostic
+  (DIA-002) and the STC0027 path of `unavailable`, not the gate (linear:
+  5,000 to 20,000 rejected constructs scale 4×).
+- The fix: build each scope's candidate list once per program and share
+  it across the diagnostics of one name.
+- Owner: HRD-002 (D-842: no finding until then).
+
+## I-750 — A global function declared in many modules of a package costs the lowering quadratic time
+
+- Found by PRF-001's rust review, round 3 (2026-12-14): a package of N
+  modules, each `declare global { function gf(x: "k<i>"): void; }`, takes
+  6.8 s at 32,000 modules against 4.0 s for the same signatures in one
+  module and 1.4 s for distinct names; the profile puts the time in
+  `lowering::declarations::ScriptTypes::find` (3,467 of the samples),
+  with the gate at 7 since PRF-001's fix. The same signatures in one
+  module also grow faster than the source (1.26 s at 16,000, 4.0 s at
+  32,000). PRF-001 does not change `ScriptTypes::find`.
+- The fix: find the declarations of each scope once, by symbol, not by a
+  search over the program's declarations per declaration.
+- Owner: HRD-002 (D-204: no finding until then).
+
+## I-751 — The pin's check of deep array literals with holes is quadratic
+
+- Found by PRF-001's own audit of the gate's per-node work (2026-12-14):
+  `const v = [[[…[1, , , …, 1]…]]];`, 100,000 holes in the innermost of
+  1,800 nested literals, takes 45 s in `submilli` mode against 0.7 s for
+  the same holes in a flat literal beside the same nesting; the profile
+  is the pin's `check_array_literal` (each level's
+  `check_expression_for_mutable_location` re-walks the inner elements).
+  The gate asks whether a literal is an assignment pattern once per chain
+  of nested literals (PRF-001), so it adds no such cost.
+- The fix: none in the pin's algorithm (refactor rules); a work budget
+  for the check (HRD-002).
+- Owner: HRD-002.

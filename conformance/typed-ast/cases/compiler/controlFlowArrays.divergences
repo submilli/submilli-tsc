@@ -1,0 +1,286 @@
+types: 153 of 363 tsc entries compared, 70 differ
+
+line 4: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 5: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 6: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 7: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 12: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 13: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 14: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 15: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 20: x
+  tsc:  any
+  ours: unknown
+
+line 21: x
+  tsc:  any
+  ours: unknown
+
+line 22: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 27: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 29: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 32: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 38: x
+  tsc:  any
+  ours: unknown
+
+line 40: x
+  tsc:  any
+  ours: unknown
+
+line 41: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 44: x
+  tsc:  any
+  ours: unknown
+
+line 45: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 51: x
+  tsc:  any
+  ours: unknown
+
+line 53: x
+  tsc:  any
+  ours: unknown
+
+line 56: x
+  tsc:  any
+  ours: unknown
+
+line 57: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 63: x
+  tsc:  any
+  ours: unknown
+
+line 65: x
+  tsc:  any
+  ours: unknown
+
+line 67: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 74: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 75: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 77: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 79: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 84: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 86: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 90: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 96: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 98: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 102: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 105: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 109: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 114: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 115: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 116: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 122: x
+  tsc:  any
+  ours: unknown
+
+line 123: x
+  tsc:  any
+  ours: unknown
+
+line 124: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 125: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 139: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 140: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 141: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 142: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 147: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 150: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 156: x
+  tsc:  any
+  ours: unknown
+
+line 157: y
+  tsc:  any
+  ours: unknown
+
+line 158: x = [], x
+  tsc:  any[]
+  ours: unknown[]
+
+line 158: x
+  tsc:  any
+  ours: unknown
+
+line 158: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 159: x.push("hello"), x
+  tsc:  any[]
+  ours: unknown[]
+
+line 159: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 159: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 160: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 165: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 166: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 167: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 168: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 173: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 174: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 175: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 176: x
+  tsc:  any[]
+  ours: unknown[]
+
+line 184: arr
+  tsc:  any[]
+  ours: unknown[]
+
+line 185: arr
+  tsc:  any[]
+  ours: unknown[]
+
+errors:
+line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 131: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 182: ours: `declare` is not allowed in a script (tsc accepts)

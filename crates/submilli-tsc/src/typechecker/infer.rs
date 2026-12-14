@@ -49,6 +49,7 @@ use submilli_front_end::{
     TypedAst,
 };
 
+use crate::features::Features;
 use crate::front_end::{self, SCRIPT_PATH, SourceModule};
 use crate::global_scope::{GlobalScope, check_well_formed};
 use crate::modules::{ModuleTable, Modules, TestFacts, TestModuleTable};
@@ -97,13 +98,37 @@ pub fn infer_with_transitive_checked<'a>(
         packages,
         transitive,
         None,
+        Features::BUILT,
+    )
+}
+
+/// [`infer_with_transitive_checked`] with the gate of `features` lifted in
+/// the place of the built ones, for the tests (D-857).
+#[cfg(any(test, feature = "test-support"))]
+pub fn infer_with_features<'a>(
+    features: Features,
+    source: &'a str,
+    package_name: &'a str,
+    ast: &'a SyntaxTree,
+    packages: &'a [&'a PackageDeclaration],
+    transitive: &'a [&'a PackageDeclaration],
+) -> Result<(TypedAst, Vec<Diagnostic>), CompileError> {
+    infer_with_transitive_for_owner_checked(
+        None,
+        source,
+        package_name,
+        ast,
+        packages,
+        transitive,
+        None,
+        features,
     )
 }
 
 /// Infer a script with the import access of its engine-assigned owner. Ordinary
 /// scripts and external package consumers cannot import lifecycle entry points.
 /// `test_modules` lets a package's test file import its package's non-entry
-/// modules by relative path.
+/// modules by relative path. The gate of `features` is lifted.
 pub(crate) fn infer_with_transitive_for_owner_checked<'a>(
     owning_package: Option<&str>,
     source: &'a str,
@@ -112,6 +137,7 @@ pub(crate) fn infer_with_transitive_for_owner_checked<'a>(
     packages: &'a [&'a PackageDeclaration],
     transitive: &'a [&'a PackageDeclaration],
     test_modules: Option<TestModules<'a>>,
+    features: Features,
 ) -> Result<(TypedAst, Vec<Diagnostic>), CompileError> {
     crate::compile_thread::run("submilli-tsc-infer", || {
         infer_script(
@@ -122,6 +148,7 @@ pub(crate) fn infer_with_transitive_for_owner_checked<'a>(
             packages,
             transitive,
             test_modules,
+            features,
         )
     })
     .unwrap_or_else(|failure| Err(failure.into()))
@@ -160,7 +187,7 @@ pub(crate) struct TestModule {
 /// shows the owner its own `finalizer` and renders the test's modules
 /// (`GlobalScope::for_owner`). The test-support oracle repeats this setup
 /// for a script of no test owner (`oracle::with_script_program`): a change
-/// of one is a change of the other.
+/// of one is a change of the other. The gate of `features` is lifted.
 pub(crate) fn infer_script(
     owning_package: Option<&str>,
     source: &str,
@@ -169,6 +196,7 @@ pub(crate) fn infer_script(
     packages: &[&PackageDeclaration],
     transitive: &[&PackageDeclaration],
     test_modules: Option<TestModules<'_>>,
+    features: Features,
 ) -> Result<(TypedAst, Vec<Diagnostic>), CompileError> {
     let (typed_ast, diagnostics) = infer_script_structured(
         owning_package,
@@ -178,6 +206,7 @@ pub(crate) fn infer_script(
         packages,
         transitive,
         test_modules,
+        features,
     )?;
     Ok((typed_ast, crate::diagnostic::project_all(&diagnostics)))
 }
@@ -192,6 +221,7 @@ pub(crate) fn infer_script_structured(
     packages: &[&PackageDeclaration],
     transitive: &[&PackageDeclaration],
     test_modules: Option<TestModules<'_>>,
+    features: Features,
 ) -> Result<(TypedAst, Vec<crate::diagnostic::Diagnostic>), CompileError> {
     let file = ast.file();
     ast.validate_source(source, file)
@@ -236,6 +266,7 @@ pub(crate) fn infer_script_structured(
         &scope,
         importable,
         PackageSurface::Public,
+        features,
     )?;
     Ok((typed_ast, diagnostics))
 }
@@ -287,6 +318,7 @@ pub fn infer_package_checked<'a>(
             &external_packages,
             &transitive_packages,
             PackageSurface::Public,
+            Features::BUILT,
         )
     })
     .unwrap_or_else(|failure| Err(failure.into()))
@@ -295,7 +327,7 @@ pub fn infer_package_checked<'a>(
 /// `infer_package_checked` on the calling thread, of the modules' texts
 /// `sources`, each made of the caller's by its file's `edits` (a `config`
 /// module's substitution, `package_config`; none for any other), for the
-/// build `surface`.
+/// build `surface`, with the gate of `features` lifted.
 pub(crate) fn infer_modules(
     package_name: &str,
     root_module: &ModulePath,
@@ -304,6 +336,7 @@ pub(crate) fn infer_modules(
     external_packages: &BTreeMap<String, PackageDeclaration>,
     transitive_packages: &BTreeMap<String, PackageDeclaration>,
     surface: PackageSurface,
+    features: Features,
 ) -> Result<(TypedAst, PackageDeclaration, Vec<Diagnostic>), CompileError> {
     check_declaration_types(
         external_packages
@@ -374,6 +407,7 @@ pub(crate) fn infer_modules(
         &scope,
         Modules::Package(table),
         surface,
+        features,
     )?;
     Ok((
         typed_ast,

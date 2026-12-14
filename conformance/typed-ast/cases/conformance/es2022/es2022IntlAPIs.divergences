@@ -1,0 +1,9 @@
+types: 8 of 39 tsc entries compared, 2 differ
+
+line 2: ['short', 'long', 'shortOffset', 'longOffset', 'shortGeneric', 'longGeneric']
+  tsc:  readonly ["short", "long", "shortOffset", "longOffset", "shortGeneric", "longGeneric"]
+  ours: ["short", "long", "shortOffset", "longOffset", "shortGeneric", "longGeneric"]
+
+line 10: ['calendar', 'collation', 'currency', 'numberingSystem', 'timeZone', 'unit']
+  tsc:  readonly ["calendar", "collation", "currency", "numberingSystem", "timeZone", "unit"]
+  ours: ["calendar", "collation", "currency", "numberingSystem", "timeZone", "unit"]

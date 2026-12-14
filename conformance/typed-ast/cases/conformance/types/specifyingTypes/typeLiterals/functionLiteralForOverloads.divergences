@@ -1,0 +1,7 @@
+types: 0 of 24 tsc entries compared, 0 differ
+
+errors:
+line 13: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 16: ours: the generic function type `<T>(x: T) => T` is used as `{ <T>(x: T): string; <T>(x: T): number; }`, which has several call signatures (tsc accepts)
+line 18: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 21: ours: the generic function type `<T>(x: string | number) => string | number` is used as `{ <T>(x: string): T; <T>(x: number): T; }`, which has several call signatures (tsc accepts)

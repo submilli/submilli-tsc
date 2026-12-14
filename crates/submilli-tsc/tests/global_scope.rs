@@ -791,6 +791,11 @@ fn checker_only_names_are_caught_however_they_are_reached() {
         ("export { Symbol };", "Symbol", "Symbol"),
         ("type M = ImportMeta;", "ImportMeta", "ImportMeta"),
         (
+            "type A = ImportAttributes;",
+            "ImportAttributes",
+            "ImportAttributes",
+        ),
+        (
             "type S = SymbolConstructor;",
             "SymbolConstructor",
             "SymbolConstructor",

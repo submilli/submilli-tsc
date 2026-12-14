@@ -5,14 +5,14 @@
 
 use std::fmt;
 
-/// A Submilli diagnostic code, `STC0001` to `STC0043` but the retired ones
-/// (STC0020, STC0023, STC0026, STC0030, STC0031, STC0034, STC0035).
+/// A Submilli diagnostic code, `STC0001` to `STC0053` but the retired ones
+/// (STC0004, STC0012, STC0020, STC0021, STC0023, STC0026, STC0030, STC0031,
+/// STC0034, STC0035).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Stc {
     InternalFailure,
     CompilerLimit,
     SplitSurrogatePair,
-    Jsx,
     Decorators,
     Namespaces,
     Var,
@@ -20,7 +20,6 @@ pub enum Stc {
     ImportEquals,
     ExportEquals,
     Require,
-    With,
     RuntimeEvaluation,
     DynamicImport,
     AsyncAwait,
@@ -28,7 +27,6 @@ pub enum Stc {
     Using,
     Overloads,
     Symbols,
-    JsdocTypes,
     SuppressionDirective,
     IntrinsicAsValue,
     NotLowered,
@@ -45,15 +43,24 @@ pub enum Stc {
     StoredMissingRead,
     UnreachableCatch,
     ThrowOfNoError,
+    ArrayHole,
+    InvalidTemplateEscape,
+    ReservedNamespace,
+    TaggedTemplates,
+    Labels,
+    ObjectAccessors,
+    GenericClosures,
+    ConstructSignatures,
+    TupleRest,
+    NestedClasses,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 36] = [
+    pub const ALL: [Stc; 43] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
-        Stc::Jsx,
         Stc::Decorators,
         Stc::Namespaces,
         Stc::Var,
@@ -61,7 +68,6 @@ impl Stc {
         Stc::ImportEquals,
         Stc::ExportEquals,
         Stc::Require,
-        Stc::With,
         Stc::RuntimeEvaluation,
         Stc::DynamicImport,
         Stc::AsyncAwait,
@@ -69,7 +75,6 @@ impl Stc {
         Stc::Using,
         Stc::Overloads,
         Stc::Symbols,
-        Stc::JsdocTypes,
         Stc::SuppressionDirective,
         Stc::IntrinsicAsValue,
         Stc::NotLowered,
@@ -86,6 +91,16 @@ impl Stc {
         Stc::StoredMissingRead,
         Stc::UnreachableCatch,
         Stc::ThrowOfNoError,
+        Stc::ArrayHole,
+        Stc::InvalidTemplateEscape,
+        Stc::ReservedNamespace,
+        Stc::TaggedTemplates,
+        Stc::Labels,
+        Stc::ObjectAccessors,
+        Stc::GenericClosures,
+        Stc::ConstructSignatures,
+        Stc::TupleRest,
+        Stc::NestedClasses,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -95,7 +110,6 @@ impl Stc {
             Stc::InternalFailure => 1,
             Stc::CompilerLimit => 2,
             Stc::SplitSurrogatePair => 3,
-            Stc::Jsx => 4,
             Stc::Decorators => 5,
             Stc::Namespaces => 6,
             Stc::Var => 7,
@@ -103,7 +117,6 @@ impl Stc {
             Stc::ImportEquals => 9,
             Stc::ExportEquals => 10,
             Stc::Require => 11,
-            Stc::With => 12,
             Stc::RuntimeEvaluation => 13,
             Stc::DynamicImport => 14,
             Stc::AsyncAwait => 15,
@@ -111,7 +124,6 @@ impl Stc {
             Stc::Using => 17,
             Stc::Overloads => 18,
             Stc::Symbols => 19,
-            Stc::JsdocTypes => 21,
             Stc::SuppressionDirective => 22,
             Stc::IntrinsicAsValue => 24,
             Stc::NotLowered => 25,
@@ -128,6 +140,16 @@ impl Stc {
             Stc::StoredMissingRead => 41,
             Stc::UnreachableCatch => 42,
             Stc::ThrowOfNoError => 43,
+            Stc::ArrayHole => 44,
+            Stc::InvalidTemplateEscape => 45,
+            Stc::ReservedNamespace => 46,
+            Stc::TaggedTemplates => 47,
+            Stc::Labels => 48,
+            Stc::ObjectAccessors => 49,
+            Stc::GenericClosures => 50,
+            Stc::ConstructSignatures => 51,
+            Stc::TupleRest => 52,
+            Stc::NestedClasses => 53,
         }
     }
 
@@ -138,7 +160,6 @@ impl Stc {
             Stc::InternalFailure => "internal compiler failure",
             Stc::CompilerLimit => "compiler limit",
             Stc::SplitSurrogatePair => "surrogate pair split by a line continuation",
-            Stc::Jsx => "JSX",
             Stc::Decorators => "decorators",
             Stc::Namespaces => "namespaces",
             Stc::Var => "`var`",
@@ -146,7 +167,6 @@ impl Stc {
             Stc::ImportEquals => "`import =`",
             Stc::ExportEquals => "`export =`",
             Stc::Require => "`require`",
-            Stc::With => "`with`",
             Stc::RuntimeEvaluation => "runtime evaluation",
             Stc::DynamicImport => "dynamic import",
             Stc::AsyncAwait => "async and await",
@@ -154,7 +174,6 @@ impl Stc {
             Stc::Using => "`using`",
             Stc::Overloads => "overloads",
             Stc::Symbols => "symbols",
-            Stc::JsdocTypes => "JSDoc types",
             Stc::SuppressionDirective => "suppression directive",
             Stc::IntrinsicAsValue => "intrinsic used as a value",
             Stc::NotLowered => "construct not lowered yet",
@@ -175,6 +194,16 @@ impl Stc {
             }
             Stc::UnreachableCatch => "a catch clause no error reaches",
             Stc::ThrowOfNoError => "a thrown value of no `Error` class",
+            Stc::ArrayHole => "array literal hole",
+            Stc::InvalidTemplateEscape => "invalid escape in a tagged template",
+            Stc::ReservedNamespace => "a binding named `namespace`",
+            Stc::TaggedTemplates => "tagged templates",
+            Stc::Labels => "labeled statements",
+            Stc::ObjectAccessors => "accessors of object literals",
+            Stc::GenericClosures => "generic function expressions and call signatures",
+            Stc::ConstructSignatures => "construct signatures and constructor types",
+            Stc::TupleRest => "rest elements of tuple types",
+            Stc::NestedClasses => "class expressions and nested classes",
         }
     }
 
@@ -187,7 +216,6 @@ impl Stc {
     pub const fn rows(self) -> &'static [&'static str] {
         match self {
             Stc::InternalFailure | Stc::CompilerLimit | Stc::SplitSurrogatePair => &[],
-            Stc::Jsx => &["jsx"],
             Stc::Decorators => &["decorators"],
             Stc::Namespaces => &["feature:namespaces"],
             Stc::Var => &["var"],
@@ -195,15 +223,13 @@ impl Stc {
             Stc::ImportEquals => &["import-equals"],
             Stc::ExportEquals => &["export-equals"],
             Stc::Require => &["require"],
-            Stc::With => &["with"],
             Stc::RuntimeEvaluation => &["runtime-evaluation"],
             Stc::DynamicImport => &["dynamic-import"],
             Stc::AsyncAwait => &["feature:async"],
             Stc::Generators => &["feature:generators"],
-            Stc::Using => &["using"],
+            Stc::Using => &["feature:using"],
             Stc::Overloads => &["feature:overloads"],
             Stc::Symbols => &["feature:symbols"],
-            Stc::JsdocTypes => &["jsdoc-types"],
             Stc::SuppressionDirective => &["suppression-directives"],
             Stc::IntrinsicAsValue => &["product-intrinsics"],
             Stc::NotLowered => &["not-lowered"],
@@ -234,6 +260,16 @@ impl Stc {
             Stc::StoredMissingRead => &["missing-read-storage"],
             Stc::UnreachableCatch => &["typed-multi-catch"],
             Stc::ThrowOfNoError => &["throw-error-only"],
+            Stc::ArrayHole => &["array-holes"],
+            Stc::InvalidTemplateEscape => &["template-invalid-escape"],
+            Stc::ReservedNamespace => &["reserved-namespace"],
+            Stc::TaggedTemplates => &["feature:tagged-templates"],
+            Stc::Labels => &["feature:labels"],
+            Stc::ObjectAccessors => &["feature:object-accessors"],
+            Stc::GenericClosures => &["feature:generic-closures"],
+            Stc::ConstructSignatures => &["feature:class-values"],
+            Stc::TupleRest => &["feature:tuple-rest"],
+            Stc::NestedClasses => &["feature:nested-classes"],
         }
     }
 

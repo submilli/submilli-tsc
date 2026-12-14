@@ -14,7 +14,7 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::runtime;
+use common::{runtime, with_runtime_note};
 use common::{typecheck_checked, typecheck_to_typed_ast};
 use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::narrowing::{BindingId, ReferencePath};
@@ -28,8 +28,9 @@ use submilli_front_end::{
     MethodSig, PackageDeclaration, Param, PropertySig, Severity, Shape, Span, Type, TypeKind,
     TypePredicate, TypeSymbol, TypedAst, ValueKind, ValueSymbol,
 };
+use submilli_tsc::Features;
 use submilli_tsc::SyntaxTree;
-use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
+use submilli_tsc::typechecker::infer::infer_with_features;
 
 const FILE: FileId = FileId(4);
 
@@ -2286,6 +2287,12 @@ fn each_construct_beside_the_global_scopes_lowering_is_refused_at_its_guard() {
         let (text, context) = needle.split_once('|').unwrap_or((needle, ""));
         let start = source.find(&format!("{text}{context}")).expect(needle);
         let mut expected = not_lowered(source, text, construct);
+        // An object literal's accessor is a construct the feature
+        // `object-accessors` lifts the gate of (PRF-001, D-859).
+        if text.starts_with("get ") || text.starts_with("set ") {
+            expected =
+                with_runtime_note(expected, "accessors of object literals", "object-accessors");
+        }
         expected.span = Span::new(
             FILE,
             u32::try_from(start).unwrap(),
@@ -3090,7 +3097,7 @@ fn with_kit(source: &str) -> (TypedAst, Vec<Diagnostic>) {
     assert_eq!(diagnostics, []);
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain([kit()]).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
-    infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap()
+    infer_with_features(Features::ALL, source, "main", &tree, &refs, &[]).unwrap()
 }
 
 const IMPORT: &str = "import * as kit from \"@acme/kit\";\n";
@@ -3114,7 +3121,7 @@ fn a_property_of_an_interface_of_the_global_scope_is_written_by_name() {
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain([declaration]).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
     let (typed_ast, diagnostics) =
-        infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap();
+        infer_with_features(Features::ALL, &source, "main", &tree, &refs, &[]).unwrap();
     assert_eq!(diagnostics, []);
     let written = typed_ast
         .stmt_ids()
@@ -3478,7 +3485,7 @@ fn a_spliced_default_is_a_level_below_its_call() {
         let (tree, _) = SyntaxTree::parse(&source, FILE).unwrap();
         let all: Vec<PackageDeclaration> = runtime().into_iter().chain([kit()]).collect();
         let refs: Vec<&PackageDeclaration> = all.iter().collect();
-        infer_with_transitive_checked(&source, "main", &tree, &refs, &[])
+        infer_with_features(Features::ALL, &source, "main", &tree, &refs, &[])
             .map(|(_, diagnostics)| diagnostics)
             .map_err(|error| match error.fatal {
                 Some(CompilerFailure::Limit { message, .. }) => message,
@@ -3616,7 +3623,8 @@ fn kit_limit_of(source: &str) -> String {
     assert_eq!(diagnostics, []);
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain([kit()]).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
-    let failure = infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap_err();
+    let failure =
+        infer_with_features(Features::ALL, source, "main", &tree, &refs, &[]).unwrap_err();
     match failure.fatal {
         Some(CompilerFailure::Limit { message, .. }) => message,
         other => panic!("{other:?} {:?}", failure.diagnostics),
@@ -3805,7 +3813,11 @@ fn the_small_rules_of_calls_and_interfaces() {
     let diagnostics = refused(source);
     assert_eq!(
         diagnostics[0],
-        not_lowered(source, "symbol", "the type `symbol`")
+        with_runtime_note(
+            not_lowered(source, "symbol", "the type `symbol`"),
+            "symbols",
+            "symbols"
+        )
     );
 }
 
@@ -3989,7 +4001,7 @@ fn a_declared_callable_of_any_arity_is_lowered() {
             runtime().into_iter().chain([wide(parameters)]).collect();
         let refs: Vec<&PackageDeclaration> = all.iter().collect();
         let (typed_ast, diagnostics) =
-            infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap();
+            infer_with_features(Features::ALL, &source, "main", &tree, &refs, &[]).unwrap();
         assert_eq!(diagnostics, [], "{parameters} parameters");
         // The method call and the function call pass every argument.
         let passed: Vec<usize> = expressions(&typed_ast)
@@ -4073,7 +4085,8 @@ fn a_call_costs_its_arguments_not_its_callees_parameters() {
         let (tree, diagnostics) = SyntaxTree::parse(&source, FILE).unwrap();
         assert_eq!(diagnostics, []);
         let started = std::time::Instant::now();
-        let inferred = infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap();
+        let inferred =
+            infer_with_features(Features::ALL, &source, "main", &tree, &refs, &[]).unwrap();
         (inferred, started.elapsed())
     };
     // Accepted: each call passes one argument and leaves eleven out.
@@ -4445,7 +4458,7 @@ fn an_interface_has_its_runtime_test_whatever_its_members_types() {
             runtime().into_iter().chain([odd(member.clone())]).collect();
         let refs: Vec<&PackageDeclaration> = all.iter().collect();
         let (typed_ast, diagnostics) =
-            infer_with_transitive_checked(source, "main", &tree, &refs, &[])
+            infer_with_features(Features::ALL, source, "main", &tree, &refs, &[])
                 .unwrap_or_else(|error| panic!("{name}: {error:?}"));
         assert_eq!(diagnostics, [], "{name}");
         let Some(FieldNarrowingTest::Interface(test)) = typed_ast.runtime_type_tests.get(&odd_ref)
@@ -4494,7 +4507,7 @@ fn a_prelude_without_a_carrier_interface_asks_the_relation_nothing() {
             }
         }
         let refs: Vec<&PackageDeclaration> = all.iter().collect();
-        match infer_with_transitive_checked(source, "main", &tree, &refs, &[]) {
+        match infer_with_features(Features::ALL, source, "main", &tree, &refs, &[]) {
             Ok((_, diagnostics)) => diagnostics.into_iter().map(|d| d.message).collect(),
             Err(error) => vec![format!("{error:?}")],
         }
@@ -4574,7 +4587,7 @@ fn the_type_of_a_function_named_as_an_interface_is_the_functions() {
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain([package]).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
     let (typed_ast, diagnostics) =
-        infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap();
+        infer_with_features(Features::ALL, &source, "main", &tree, &refs, &[]).unwrap();
     assert_eq!(diagnostics, []);
     let [g, h] = typed_ast.functions.as_slice() else {
         panic!("{:#?}", typed_ast.functions.len());
@@ -4784,7 +4797,7 @@ fn an_operator_on_a_value_kept_as_an_alias_reference_is_typescripts() {
         let (tree, diagnostics) = SyntaxTree::parse(&source, FILE).unwrap();
         assert_eq!(diagnostics, []);
         let (typed_ast, diagnostics) =
-            infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap();
+            infer_with_features(Features::ALL, &source, "main", &tree, &refs, &[]).unwrap();
         assert_eq!(diagnostics, [], "{statement}");
         assert_eq!(typed_ast.globals[0].ty, result, "{statement}");
         // The operand is the value as it is kept.
@@ -4817,7 +4830,7 @@ fn an_operand_check_reads_a_value_kept_as_an_alias_reference_as_typescript_does(
         let (tree, diagnostics) = SyntaxTree::parse(&source, FILE).unwrap();
         assert_eq!(diagnostics, []);
         let (typed_ast, diagnostics) =
-            infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap();
+            infer_with_features(Features::ALL, &source, "main", &tree, &refs, &[]).unwrap();
         assert_eq!(diagnostics, [], "{body}");
         assert!(
             expressions(&typed_ast)
@@ -4876,7 +4889,7 @@ fn an_operand_of_an_aliased_union_or_an_enum_is_read_as_typescript_does() {
         );
         let (tree, diagnostics) = SyntaxTree::parse(&source, FILE).unwrap();
         assert_eq!(diagnostics, []);
-        let outcome = infer_with_transitive_checked(&source, "main", &tree, &refs, &[]);
+        let outcome = infer_with_features(Features::ALL, &source, "main", &tree, &refs, &[]);
         let (_, diagnostics) = outcome.unwrap_or_else(|error| panic!("{body}: {error:?}"));
         assert_eq!(diagnostics, [], "{parameter}: {body}");
     }
@@ -4913,8 +4926,9 @@ fn a_member_of_a_union_of_interfaces_is_decided_by_the_value() {
         assert_eq!(diagnostics, []);
         let all = runtime();
         let refs: Vec<&PackageDeclaration> = all.iter().collect();
-        let (_, diagnostics) = infer_with_transitive_checked(source, "main", &tree, &refs, &[])
-            .unwrap_or_else(|error| panic!("{source}: {error:?}"));
+        let (_, diagnostics) =
+            infer_with_features(Features::ALL, source, "main", &tree, &refs, &[])
+                .unwrap_or_else(|error| panic!("{source}: {error:?}"));
         assert_eq!(diagnostics, [], "{source}");
     }
     // A union whose members have the member of one interface (literals of
@@ -4924,7 +4938,7 @@ fn a_member_of_a_union_of_interfaces_is_decided_by_the_value() {
     let all = runtime();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
     let (_, diagnostics) =
-        infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap();
+        infer_with_features(Features::ALL, source, "main", &tree, &refs, &[]).unwrap();
     assert_eq!(diagnostics, []);
 }
 
@@ -4944,7 +4958,7 @@ fn a_member_two_interfaces_declare_of_their_intersection_is_read_by_name() {
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain([package]).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
     let (_, diagnostics) =
-        infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap();
+        infer_with_features(Features::ALL, &source, "main", &tree, &refs, &[]).unwrap();
     assert_eq!(diagnostics, []);
 }
 
@@ -4967,7 +4981,7 @@ fn a_member_a_type_has_from_its_base_types_is_the_bases() {
         let all = runtime();
         let refs: Vec<&PackageDeclaration> = all.iter().collect();
         let (typed_ast, diagnostics) =
-            infer_with_transitive_checked(source, "main", &tree, &refs, &[])
+            infer_with_features(Features::ALL, source, "main", &tree, &refs, &[])
                 .unwrap_or_else(|error| panic!("{source}: {error:?}"));
         assert_eq!(diagnostics, [], "{source}");
         let array = submilli_front_end::mangle::prelude("Array");
@@ -4995,7 +5009,7 @@ fn with_package(source: &str, package: PackageDeclaration) -> (TypedAst, Vec<Str
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain([package]).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
     let (typed_ast, diagnostics) =
-        infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap();
+        infer_with_features(Features::ALL, source, "main", &tree, &refs, &[]).unwrap();
     let messages = diagnostics
         .into_iter()
         .map(|diagnostic| diagnostic.message)
@@ -5295,7 +5309,7 @@ fn with_signatures(source: &str) -> (TypedAst, Vec<Diagnostic>) {
     assert_eq!(diagnostics, []);
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain([signatures()]).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
-    infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap()
+    infer_with_features(Features::ALL, source, "main", &tree, &refs, &[]).unwrap()
 }
 
 #[test]
@@ -5491,7 +5505,7 @@ fn an_index_signature_whose_key_holds_a_generic_function_type_is_in_the_test() {
             runtime().into_iter().chain([declaration.clone()]).collect();
         let refs: Vec<&PackageDeclaration> = all.iter().collect();
         let (typed_ast, diagnostics) =
-            infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap();
+            infer_with_features(Features::ALL, source, "main", &tree, &refs, &[]).unwrap();
         assert_eq!(diagnostics, []);
         let fn_ref = Type::InterfaceRef {
             mangled: submilli_front_end::mangle::package_symbol("@acme/sig", "Fn"),
@@ -5642,7 +5656,7 @@ fn a_view_of_a_class_with_no_alias_in_the_prelude_reads_the_classs_members() {
     }
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
     let (typed_ast, diagnostics) =
-        infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap();
+        infer_with_features(Features::ALL, source, "main", &tree, &refs, &[]).unwrap();
     assert_eq!(diagnostics, []);
     let kinds: Vec<&TypedExprKind> = (0..typed_ast.exprs_len())
         .map(|index| {

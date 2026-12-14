@@ -27,8 +27,9 @@ use submilli_front_end::{
     MangledName, MethodSig, ObjectField, Package, PackageDeclaration, Param, PropertySig, Span,
     Type, TypeKind, TypeSymbol, TypedAst, ValueKind, ValueSymbol, Visibility, mangle,
 };
+use submilli_tsc::Features;
 use submilli_tsc::SyntaxTree;
-use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
+use submilli_tsc::typechecker::infer::infer_with_features;
 
 const FILE: FileId = FileId(4);
 const KIT: &str = "@acme/kit";
@@ -46,7 +47,7 @@ fn try_inferred_with(
     assert_eq!(diagnostics, []);
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain(extra.iter().cloned()).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
-    match infer_with_transitive_checked(source, "main", &tree, &refs, &[]) {
+    match infer_with_features(Features::ALL, source, "main", &tree, &refs, &[]) {
         Ok(inferred) => Ok(inferred),
         Err(error) => Err(error
             .fatal

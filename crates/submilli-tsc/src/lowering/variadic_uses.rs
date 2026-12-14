@@ -6,7 +6,7 @@
 //! TypeScript holds there may be a function of the parameters it reads the
 //! tuple as (`(s: string, ...xs: number[]) => …`, D-316's form), which runs
 //! with the arguments packed otherwise: no tree converts one to the other.
-//! Such a tuple is row `tuple-rest`'s (the operator's O-65, owner PRF-001),
+//! Such a tuple is row `tuple-rest`'s (the operator's O-65, owner PRF-013),
 //! whose note the refusal gives, as the tuple's own type gets it.
 //!
 //! A type argument is asked about where the lowering binds it to its
@@ -55,7 +55,7 @@
     clippy::cast_precision_loss
 )]
 
-use super::script::Lowerer;
+use super::script::{Lowerer, TUPLE_REST_NOTE};
 use crate::prelude::{
     ElementFlags, Node, SignatureId, SymbolFlags, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId,
 };
@@ -359,9 +359,8 @@ impl<'l> Lowerer<'l, '_> {
         };
         let note = format!(
             "{how}, whose values a function of its elements as parameters is not called as; a \
-             tuple of a rest element is behind the Cargo feature `tuple-rest`, off (row \
-             `tuple-rest`, the operator's O-65, owner PRF-001); give {name} a tuple of fixed \
-             elements as its type argument"
+             tuple of a rest element has no form in the runtime's typed AST \
+             ({TUPLE_REST_NOTE}); give {name} a tuple of fixed elements as its type argument"
         );
         self.refuse_shape(node, &construct, note)
     }

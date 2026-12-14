@@ -47,6 +47,12 @@ use crate::sources::{Files, literal_text};
 /// lowering returns is one the contract admits.
 pub(super) const MAX_TYPED_HEIGHT: u32 = 1024;
 
+/// Who owns a tuple of a rest element, as a refusal's note names them:
+/// the contract form is EXT-001's, and the Cargo feature lifts only the
+/// syntax gate, beside which PRF-013 rejects the forms only the checker
+/// tells (row `tuple-rest`, O-65).
+pub(super) const TUPLE_REST_NOTE: &str = "row `tuple-rest`, the operator's O-65: its contract form is EXT-001's, and the Cargo feature `tuple-rest` lifts the syntax gate only, beside which PRF-013 rejects the forms only the checker tells";
+
 /// The levels of the tree above an unevaluated module's top-level
 /// statement: the `if (false)` and its block (`leave_out_unevaluated`).
 const UNEVALUATED_LEVELS: u32 = 2;
@@ -3807,10 +3813,11 @@ impl Lowerer<'_, '_> {
                     }
                     super::types::Outside::Overloads => {
                         "a type of several call signatures (an overloaded function's value, or a \
-                         type literal of repeated call signatures) is behind the Cargo feature \
-                         `overloads`, off (row `overloads`, the operator's O-48, owner PRF-001); \
-                         call an overloaded function where it is named, or use a function type \
-                         of one signature"
+                         type literal of repeated call signatures) has no form in the runtime's \
+                         typed AST (row `overloads`, the operator's O-48: its contract form is \
+                         EXT-001's, and the Cargo feature `overloads` lifts the syntax gate \
+                         only); call an overloaded function where it is named, or use a \
+                         function type of one signature"
                             .to_string()
                     }
                     super::types::Outside::ConstrainedInfer => {
@@ -3824,28 +3831,26 @@ impl Lowerer<'_, '_> {
                         "`{text}` binds a type parameter that its declaration writes as a \
                          variadic element beside fixed ones (`[string, ...A]`), or passes where \
                          this compiler cannot decide whether it is one, to a type argument that \
-                         may make that element a rest element; a tuple of a rest \
-                         element is behind the Cargo feature `tuple-rest`, off (row \
-                         `tuple-rest`, the operator's O-65, owner PRF-001); give that type \
-                         parameter a tuple of fixed elements"
+                         may make that element a rest element; a tuple of a rest element has \
+                         no form in the runtime's typed AST ({TUPLE_REST_NOTE}); give that \
+                         type parameter a tuple of fixed elements"
                     ),
                     super::types::Outside::RestTuple if self.checker.is_tuple_type(t) => {
                         let elements = self.elements_text(t);
                         format!(
                             "a tuple of a rest element (`{text}`, as an array makes a variadic \
-                             element) is behind the Cargo feature `tuple-rest`, off (row \
-                             `tuple-rest`, the operator's O-65, owner PRF-001); give the value \
-                             the array type its elements are of (`{elements}`), or a tuple of \
-                             fixed elements"
+                             element) has no form in the runtime's typed AST \
+                             ({TUPLE_REST_NOTE}); give the value the array type its elements \
+                             are of (`{elements}`), or a tuple of fixed elements"
                         )
                     }
                     // (A type that holds one: the tuple is a part of it.)
                     super::types::Outside::RestTuple => format!(
                         "`{text}` holds a tuple of a rest element (`[string, ...number[]]`, as \
-                         an array makes a variadic element), which is behind the Cargo feature \
-                         `tuple-rest`, off (row `tuple-rest`, the operator's O-65, owner \
-                         PRF-001); give that tuple the array type its elements are of \
-                         (`(string | number)[]`), or a tuple of fixed elements"
+                         an array makes a variadic element), which has no form in the \
+                         runtime's typed AST ({TUPLE_REST_NOTE}); give that tuple the array \
+                         type its elements are of (`(string | number)[]`), or a tuple of fixed \
+                         elements"
                     ),
                     _ => "the runtime's typed AST has a tuple of one variadic element with \
                           required elements alone after it (`[string, ...U, boolean]`), and no \

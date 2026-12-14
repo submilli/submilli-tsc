@@ -22,8 +22,9 @@ use submilli_front_end::{
     PackageDeclaration, Param, Span, StmtId, Type, TypeKind, TypeSymbol, TypedAst, ValueKind,
     ValueSymbol,
 };
+use submilli_tsc::Features;
 use submilli_tsc::SyntaxTree;
-use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
+use submilli_tsc::typechecker::infer::infer_with_features;
 
 const FILE: FileId = FileId(4);
 
@@ -739,7 +740,7 @@ fn with_defaults(source: &str) -> (TypedAst, Vec<Diagnostic>) {
     assert_eq!(diagnostics, []);
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain([defaults()]).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
-    infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap()
+    infer_with_features(Features::ALL, source, "main", &tree, &refs, &[]).unwrap()
 }
 
 const IMPORT: &str = "import * as d from \"@acme/defaults\";\n";

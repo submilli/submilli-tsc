@@ -46,6 +46,7 @@ use submilli_front_end::{
     Severity, Sources, Span,
 };
 
+use crate::features::Features;
 use crate::front_end::has_errors;
 use crate::package_config;
 use crate::sources::Edit;
@@ -55,17 +56,37 @@ use crate::typechecker::infer::{
 };
 
 /// This compiler's front end: the pin's checker in `submilli` mode over the
-/// declarations a request supplies, and the lowering to the `TypedAst`.
+/// declarations a request supplies, and the lowering to the `TypedAst`,
+/// with the Cargo features it was built with (`Features::BUILT`, O-48).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TscFrontEnd;
 
 impl FrontEnd for TscFrontEnd {
     fn parse_script(&self, source: String, file: FileId) -> Box<dyn ParsedScript> {
-        Box::new(TscParsedScript::parse(source, file))
+        Box::new(TscParsedScript::parse(source, file, Features::BUILT))
     }
 
     fn check_package(&self, request: &PackageRequest<'_>) -> Result<CheckedPackage, CompileError> {
-        check_package(request)
+        check_package(request, Features::BUILT)
+    }
+}
+
+/// [`TscFrontEnd`] with the features `0` in the place of the built ones,
+/// for the tests (D-857): a test of the lowering checks with every
+/// feature on, a test of the gate with the features it names. No product
+/// path has it: the API keeps upstream's signatures (O-48).
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Debug)]
+pub struct FeaturedFrontEnd(pub Features);
+
+#[cfg(any(test, feature = "test-support"))]
+impl FrontEnd for FeaturedFrontEnd {
+    fn parse_script(&self, source: String, file: FileId) -> Box<dyn ParsedScript> {
+        Box::new(TscParsedScript::parse(source, file, self.0))
+    }
+
+    fn check_package(&self, request: &PackageRequest<'_>) -> Result<CheckedPackage, CompileError> {
+        check_package(request, self.0)
     }
 }
 
@@ -79,10 +100,12 @@ struct TscParsedScript {
     /// The syntax diagnostics, or a failed parse's diagnostics with its
     /// failure among them (`CompileError::into_diagnostics`).
     diagnostics: Vec<Diagnostic>,
+    /// The features its check lifts the gate of.
+    features: Features,
 }
 
 impl TscParsedScript {
-    fn parse(source: String, file: FileId) -> Self {
+    fn parse(source: String, file: FileId, features: Features) -> Self {
         let (tree, diagnostics) = match SyntaxTree::parse(&source, file) {
             Ok((tree, diagnostics)) => (Ok(tree), diagnostics),
             Err(error) => {
@@ -95,6 +118,7 @@ impl TscParsedScript {
             file,
             tree,
             diagnostics,
+            features,
         }
     }
 }
@@ -137,23 +161,25 @@ impl ParsedScript for TscParsedScript {
             source,
             tree,
             diagnostics: syntax,
+            features,
             ..
         } = *self;
         let tree = tree?;
         crate::compile_thread::run("submilli-tsc-check", || {
-            check_script(&source, &tree, syntax, request)
+            check_script(&source, &tree, syntax, request, features)
         })
         .unwrap_or_else(|failure| Err(failure.into()))
     }
 }
 
 /// [`ParsedScript::check`] on the calling thread, after the parse's `syntax`
-/// diagnostics.
+/// diagnostics, with the gate of `features` lifted.
 fn check_script(
     source: &str,
     tree: &SyntaxTree,
     syntax: Vec<Diagnostic>,
     request: &ScriptRequest<'_>,
+    features: Features,
 ) -> Result<CheckedScript, CompileError> {
     let test = request.owner.test();
     let modules: BTreeMap<_, TestModule> = test
@@ -185,6 +211,7 @@ fn check_script(
         &importable,
         request.transitive,
         test_modules,
+        features,
     )
     .map_err(|error| error.with_prior_diagnostics(&syntax))?;
     // TypeScript checks nothing of a program with a syntax error: it has
@@ -256,17 +283,25 @@ fn test_module(
 /// and declaration (INT-007) with its TypeScript diagnostics and, beside
 /// them, never instead of them (INT-026), the lowering's errors. A syntax
 /// error, or a package of no root module, gives `Err` with the errors, as
-/// upstream's front end does.
-fn check_package(request: &PackageRequest<'_>) -> Result<CheckedPackage, CompileError> {
-    crate::compile_thread::run("submilli-tsc-check", || check_package_here(request))
-        .unwrap_or_else(|failure| Err(failure.into()))
+/// upstream's front end does. The gate of `features` is lifted.
+fn check_package(
+    request: &PackageRequest<'_>,
+    features: Features,
+) -> Result<CheckedPackage, CompileError> {
+    crate::compile_thread::run("submilli-tsc-check", || {
+        check_package_here(request, features)
+    })
+    .unwrap_or_else(|failure| Err(failure.into()))
 }
 
 /// [`check_package`] on the calling thread. The request's declarations are
 /// checked against the type limits before anything copies them (the
 /// engine's front end checks a package's dependencies and transitive
 /// declarations so, "before cloning them into the inference registries").
-fn check_package_here(request: &PackageRequest<'_>) -> Result<CheckedPackage, CompileError> {
+fn check_package_here(
+    request: &PackageRequest<'_>,
+    features: Features,
+) -> Result<CheckedPackage, CompileError> {
     // The install-time overrides of a package of no `config` module name no
     // parameter (`package_config`, as upstream's front end checks them
     // first).
@@ -373,6 +408,7 @@ fn check_package_here(request: &PackageRequest<'_>) -> Result<CheckedPackage, Co
         &importable,
         &transitive,
         request.surface,
+        features,
     )
     .map_err(|error| error.with_prior_diagnostics(&diagnostics))?;
     diagnostics.append(&mut checked);

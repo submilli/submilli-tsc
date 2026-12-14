@@ -19,8 +19,12 @@ use common::back_end::{Run, Runtime, load_ours_with, run_ours, run_ours_with, st
 use common::ledger::Ledger;
 use common::on_big_stack;
 use submilli_front_end::FrontEnd;
-use submilli_tsc::TscFrontEnd;
+use submilli_tsc::{FeaturedFrontEnd, Features};
 use submilli_tsc_contract_parity::{contract, up};
+
+/// `TscFrontEnd` with every feature on: these tests read what the lowering
+/// does with the forms the gate rejects while a feature is off (D-857).
+const FRONT_END: FeaturedFrontEnd = FeaturedFrontEnd(Features::ALL);
 
 /// A left-deep chain of `k` ones: its typed tree is `k + 2` levels (the
 /// body, the `return`, `k - 1` additions and a literal).
@@ -1912,7 +1916,7 @@ fn nested_in_switch_label(k: usize) -> String {
 /// (`tree_height::check_typed`, as the engine's `desugar` takes it): its
 /// failure, `None` where it holds or nothing is published.
 fn contract_measure(source: &str) -> Option<String> {
-    let parsed = TscFrontEnd.parse_script(source.to_string(), contract::FileId(0));
+    let parsed = FRONT_END.parse_script(source.to_string(), contract::FileId(0));
     let stdlib = stdlib();
     let stdlib: Vec<&contract::PackageDeclaration> = stdlib.iter().collect();
     let checked = parsed.check(&up::script_request(&stdlib)).ok()?;
@@ -1923,7 +1927,7 @@ fn contract_measure(source: &str) -> Option<String> {
 
 /// What `source` gives past a bound: ours, each error printed.
 fn refused(source: &str) -> Vec<String> {
-    let parsed = TscFrontEnd.parse_script(source.to_string(), contract::FileId(0));
+    let parsed = FRONT_END.parse_script(source.to_string(), contract::FileId(0));
     let stdlib = stdlib();
     let stdlib: Vec<&contract::PackageDeclaration> = stdlib.iter().collect();
     match parsed.check(&up::script_request(&stdlib)) {
@@ -4742,7 +4746,7 @@ fn package_height(k: usize, evaluated: bool) -> String {
         .map(|(path, text)| (path.clone(), text.as_str()))
         .collect();
     let stdlib = stdlib();
-    match common::back_end::check_package_with(&TscFrontEnd, "@t/h", &modules, &stdlib, &[], &[]) {
+    match common::back_end::check_package_with(&FRONT_END, "@t/h", &modules, &stdlib, &[], &[]) {
         Ok(checked) if checked.diagnostics.is_empty() => {
             match up::tree_height::check_typed(&checked.typed_ast, up::CompilerStage::Infer) {
                 Ok(()) => "Ok".to_string(),

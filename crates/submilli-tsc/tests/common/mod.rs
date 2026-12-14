@@ -6,7 +6,7 @@ use submilli_front_end::compiler_error::CompileError;
 use submilli_front_end::{
     CheckedScript, Diagnostic, FileId, FrontEnd, PackageDeclaration, ScriptRequest, TypedAst,
 };
-use submilli_tsc::TscFrontEnd;
+use submilli_tsc::{FeaturedFrontEnd, Features};
 
 /// The runtime's prelude, host and standard-library declarations at the
 /// contract pin (`declarations/`, kept equal to upstream's by the parity
@@ -38,10 +38,20 @@ pub fn runtime_groups() -> [Vec<PackageDeclaration>; 3] {
 }
 
 /// `source` through `TscFrontEnd` as the engine runs a front end, against
-/// the runtime's declarations: the checked script, or the compile's error
-/// with a limit's span cut to its first line, as the engine's entry points
-/// cut it.
+/// the runtime's declarations, with every feature on (the lowering's tests
+/// read the forms the gate rejects while a feature is off, D-857): the
+/// checked script, or the compile's error with a limit's span cut to its
+/// first line, as the engine's entry points cut it.
 pub fn check_script(source: &str, file: FileId) -> Result<CheckedScript, CompileError> {
+    check_script_with(Features::ALL, source, file)
+}
+
+/// [`check_script`] with the features `features` on.
+pub fn check_script_with(
+    features: Features,
+    source: &str,
+    file: FileId,
+) -> Result<CheckedScript, CompileError> {
     let [prelude, host, stdlib] = runtime_groups();
     let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
     let host: Vec<&PackageDeclaration> = host.iter().collect();
@@ -50,7 +60,7 @@ pub fn check_script(source: &str, file: FileId) -> Result<CheckedScript, Compile
         stdlib: &stdlib,
         ..ScriptRequest::new(&prelude, &host)
     };
-    TscFrontEnd
+    FeaturedFrontEnd(features)
         .parse_script(source.to_string(), file)
         .check(&request)
         .map_err(|error| {
@@ -257,4 +267,26 @@ pub fn described_calls(typed_ast: &TypedAst) -> Vec<String> {
             Some(format!("{call}: {}", expr.ty))
         })
         .collect()
+}
+
+/// The note of a refusal of a construct a Cargo feature lets through
+/// (PRF-001, D-859): `construct` as the note names it, and the feature;
+/// for `class-values`, whose nodes the runtime's contract has, that this
+/// compiler does not lower it yet.
+pub fn runtime_note(construct: &str, feature: &str) -> String {
+    let what = if feature == "class-values" {
+        format!("this compiler does not lower {construct} yet (owner EXT-001)")
+    } else {
+        format!("the runtime does not run {construct} yet")
+    };
+    format!(
+        "{what}: the Cargo feature `{feature}` lifts this compiler's syntax gate only (`docs/divergences.md` §3)"
+    )
+}
+
+/// `diagnostic` with [`runtime_note`] of `construct` and `feature` after its
+/// help.
+pub fn with_runtime_note(mut diagnostic: Diagnostic, construct: &str, feature: &str) -> Diagnostic {
+    diagnostic.help.push(runtime_note(construct, feature));
+    diagnostic
 }

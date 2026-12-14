@@ -27,6 +27,7 @@ fn structured_with(source: &str, extra: &[PackageDeclaration]) -> Vec<Diagnostic
             &packages,
             &[],
             None,
+            crate::features::Features::ALL,
         )
     })
     .unwrap()

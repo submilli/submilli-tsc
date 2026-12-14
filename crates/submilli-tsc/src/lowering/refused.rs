@@ -4,7 +4,7 @@
 //! gives inside such a function and its arrow functions). In `submilli`
 //! mode the operator rejects it (O-59, row `arguments`: its `any` elements
 //! are unsound; a rest parameter holds the arguments), so it needs no
-//! contract form: until PRF-001's rule reports the row's own diagnostic,
+//! contract form: until PRF-013's rule reports the row's own diagnostic,
 //! the lowering refuses each read of it, and a type of it (`typeof
 //! arguments`, a closure that returns it), as "the `arguments` object",
 //! with the repair. A read the pin rejects (`arguments.length` of the
@@ -14,7 +14,7 @@
 //! assignments, which TypeScript types into the function's own type), which
 //! no tree holds either: the operator rejects it in `submilli` mode (O-84,
 //! row `function-expando`: a function is no object to hold fields), so
-//! until PRF-001's rule reports the row's own diagnostic, the lowering
+//! until PRF-013's rule reports the row's own diagnostic, the lowering
 //! refuses the function, at its name (a function expression or an arrow
 //! function whole), as "a function with properties", with the repair
 //! (INT-053, D-355). Its reads, calls and the writes of its properties are

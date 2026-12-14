@@ -327,7 +327,7 @@ fn a_variadic_tuple_of_a_type_parameter_is_lowered_and_one_the_contract_lacks_is
     // `Implemented`), lowered with no diagnostic; two variadic elements
     // or an optional element after one has no form (CD-034, `Proposed`,
     // owner INT-124), and a rest element (`[...number[], boolean]`) is
-    // row `tuple-rest`'s (O-65, owner PRF-001): each refused with its
+    // row `tuple-rest`'s (O-65; its contract form EXT-001's): each refused with its
     // note, one refusal at its type.
     let lowered_source = "function f<U extends number[]>(u: U): number {\n  const t: [...U] = [...u];\n  return t.length;\n}\nfunction main(): void {}\n";
     lowered(lowered_source);
@@ -345,7 +345,7 @@ fn a_variadic_tuple_of_a_type_parameter_is_lowered_and_one_the_contract_lacks_is
         (
             "function f(xs: number[]): number {\n  const v: [...number[], boolean] = [...xs, true];\n  return v.length;\n}\nfunction main(): void {}\n",
             "[...number[], boolean]",
-            "row `tuple-rest`, the operator's O-65, owner PRF-001",
+            "row `tuple-rest`, the operator's O-65: its contract form is EXT-001's",
         ),
     ] {
         let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);

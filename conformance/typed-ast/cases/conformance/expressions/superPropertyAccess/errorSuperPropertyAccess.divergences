@@ -1,0 +1,40 @@
+types: 23 of 193 tsc entries compared, 9 differ
+
+line 57: super
+  tsc:  SomeBase
+  ours: SomeDerived1
+
+line 87: super
+  tsc:  SomeBase
+  ours: SomeDerived2
+
+line 107: SomeDerived3
+  tsc:  SomeDerived3
+  ours: boolean
+
+line 109: super.publicStaticMember
+  tsc:  number
+  ours: void
+
+line 110: super.privateStaticMember
+  tsc:  number
+  ours: void
+
+line 114: super.publicStaticMember
+  tsc:  number
+  ours: void
+
+line 115: super.privateStaticMember
+  tsc:  number
+  ours: void
+
+line 120: super.publicStaticMember
+  tsc:  number
+  ours: void
+
+line 121: super.privateStaticMember
+  tsc:  number
+  ours: void
+
+errors:
+line 75: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

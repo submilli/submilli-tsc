@@ -22,12 +22,32 @@ serde_json = "=1.0.150"
 unicode-width = "=0.2.2"
 
 [features]
+# The language forms the runtime does not run yet, each lifting the syntax
+# gate of one (`features`, `gate`; `docs/divergences.md` §3, D-010, D-021),
+# all off by default (the operator's O-48); the checker is the pin's
+# either way. `using` needs `symbols` (O-88).
+async = []
+namespaces = []
+generators = []
+overloads = []
+symbols = []
+using = ["symbols"]
+tagged-templates = []
+labels = []
+object-accessors = []
+generic-closures = []
+class-values = []
+tuple-rest = []
+nested-classes = []
 # The audit of the checker's typed facts, which the lowering then holds
 # every script to (`lowering::lower`, D-230). Only `[dev-dependencies]`
 # turn it on: this crate's below, and the parity crate's.
 test-support = ["submilli-tsc-checker/test-support"]
 
 [dev-dependencies]
+# The facade's own integration tests check with features other than the
+# built ones (`compile::FeaturedFrontEnd`, `test-support`, D-857).
+submilli-tsc = { path = ".", features = ["test-support"] }
 # `Names::next_sequence` for the boundary's tests.
 submilli-tsc-syntax = { path = "../submilli-tsc-syntax", features = ["test-support"] }
 # The audit of the typed facts in every test that lowers (D-230).

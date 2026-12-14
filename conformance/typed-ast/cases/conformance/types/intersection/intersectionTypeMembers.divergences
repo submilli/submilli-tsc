@@ -1,0 +1,26 @@
+types: 15 of 113 tsc entries compared, 5 differ
+
+line 18: xyz.x
+  tsc:  A & B & C
+  ours: { a: string; b: string; c: string }
+
+line 19: xyz.x
+  tsc:  A & B & C
+  ours: { a: string; b: string; c: string }
+
+line 20: xyz.x
+  tsc:  A & B & C
+  ours: { a: string; b: string; c: string }
+
+line 35: de
+  tsc:  D & E
+  ours: { nested: { different: { e: number }; doublyNested: { d: string; f: string }; other: { g: number } } }
+
+line 55: defg
+  tsc:  D & E & F & G
+  ours: { nested: { different: { e: number }; doublyNested: { d: string; f: string; g: string; h: string }; other: { g: number } } }
+
+errors:
+line 8: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 17: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 25: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

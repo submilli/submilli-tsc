@@ -1,0 +1,9 @@
+types: 5 of 71 tsc entries compared, 1 differ
+
+line 29: super
+  tsc:  MyBase
+  ours: MyDerived
+
+errors:
+line 19: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 33: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

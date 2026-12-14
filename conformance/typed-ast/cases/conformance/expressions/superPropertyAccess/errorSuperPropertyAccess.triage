@@ -1,0 +1,3 @@
+line 57, 87 type: artifact a write through `super` (`super.p = v`) is JavaScript's `[[Set]]` on the instance: the tree's receiver at `super`'s span is `this`, typed by the class, where tsc types `super` by the base class
+line 107 type: artifact the own property a static field written through `super` gives the class (`static_shadows`, D-428) has a `boolean` global of whether it is present (`#<present>`), which the tree reads at the class's name, where tsc types the class
+line 109-110, 114-115, 120-121 type: artifact a static accessor's write is its setter's call at the target's span (`void`), where tsc types the target by the property

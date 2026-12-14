@@ -1,0 +1,9 @@
+types: 7 of 19 tsc entries compared, 1 differ
+
+line 5: b
+  tsc:  any
+  ours: { a: string; b: string; x: number }
+
+errors:
+line 3: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 4: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

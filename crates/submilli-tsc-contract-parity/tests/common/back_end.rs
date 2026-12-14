@@ -13,13 +13,17 @@ use submilli_front_end::{
     CheckedPackage, CheckedScript, CompileError, Diagnostic, FileId, FrontEnd, ModulePath,
     PackageDeclaration, PackageRequest, PackageSurface, ParsedScript, ScriptRequest,
 };
-use submilli_tsc::TscFrontEnd;
+use submilli_tsc::{FeaturedFrontEnd, Features};
 use submilli_tsc_contract_parity::up;
 use up::runtime::{
     InMemorySessionKv, StoreData, Vfs, install_runtime_host_functions, install_runtime_store_bound,
     install_tenant_limits,
 };
 use wasmtime::{Engine, Linker, Module};
+
+/// `TscFrontEnd` with every feature on: these tests read what the lowering
+/// does with the forms the gate rejects while a feature is off (D-857).
+const FRONT_END: FeaturedFrontEnd = FeaturedFrontEnd(Features::ALL);
 
 /// A run: `main`'s result, or the failure that ended the run, and what the
 /// run printed on the console until then.
@@ -246,7 +250,7 @@ pub fn compile_ours(
 ) -> Result<(Vec<u8>, up::TypeInfoTable), Run> {
     let refused = Arc::new(Mutex::new(None));
     let parsed = Box::new(Watched {
-        parsed: TscFrontEnd.parse_script(source.to_string(), FileId(0)),
+        parsed: FRONT_END.parse_script(source.to_string(), FileId(0)),
         refused: Arc::clone(&refused),
     });
     let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
@@ -286,7 +290,7 @@ pub fn compile_test_ours(
     };
     let refused = Arc::new(Mutex::new(None));
     let parsed = Box::new(Watched {
-        parsed: TscFrontEnd.parse_script(source.to_string(), FileId(0)),
+        parsed: FRONT_END.parse_script(source.to_string(), FileId(0)),
         refused: Arc::clone(&refused),
     });
     let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
@@ -428,7 +432,7 @@ pub fn compile_package_ours_with(
         |request| {
             // Our check alone first: a refusal of ours is told apart from the
             // engine's failure on our tree.
-            match TscFrontEnd.check_package(request) {
+            match FRONT_END.check_package(request) {
                 Ok(checked) if checked.diagnostics.is_empty() => {}
                 Ok(checked) => return Err(Run::Refused(messages(&checked.diagnostics))),
                 Err(error) => {
@@ -437,7 +441,7 @@ pub fn compile_package_ours_with(
             }
             // The engine's warnings of a package (its rules of doc comments on
             // exports) stop nothing, as upstream's fixture runner keeps them.
-            up::compile::compile_package_request(&TscFrontEnd, request)
+            up::compile::compile_package_request(&FRONT_END, request)
                 .map_err(|error| Run::Rejected(format!("{error:?}")))
         },
     )

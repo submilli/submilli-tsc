@@ -664,9 +664,13 @@ fn a_declare_in_a_script_is_an_error() {
     let source = "declare const x: number;\ndeclare function f(): void;\nexport declare let y: string;\nclass C {\n  declare z: number;\n}\ndeclare global {\n  interface G {}\n}\nconsole.log(x, y, C);\n";
     let found = script(source, Vec::new(), &[]);
     let message = "`declare` is not allowed in a script";
+    // (The global augmentation is the syntax gate's too, with the feature
+    // `namespaces` off, as the product builds: PRF-001.)
+    let namespaces = "Namespaces and global augmentations are excluded from this language profile.";
     assert_eq!(
         located(&found),
         [
+            ("main", namespaces, "declare global"),
             ("main", message, "declare"),
             ("main", message, "declare"),
             ("main", message, "declare"),
@@ -675,11 +679,11 @@ fn a_declare_in_a_script_is_an_error() {
         ]
     );
     assert_eq!(
-        found[0].3,
+        found[1].3,
         [
             "`declare` describes what something else provides, and nothing provides a script's: give the declaration its value without `declare`, or remove an ambient block (`declare global`, `declare module`)"
         ]
     );
     let found = package(&[("lib", source)], Vec::new(), Vec::new());
-    assert_eq!(found, []);
+    assert_eq!(located(&found), [("lib", namespaces, "declare global")]);
 }

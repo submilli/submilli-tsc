@@ -32,7 +32,8 @@ Stages, in order:
   clippy       cargo clippy --workspace --all-targets -D warnings, and the
                harness targets that --all-targets skips (baselines, soak, typed_ast,
                submilli_mode)
-  test         cargo test --release --workspace
+  test         cargo test --release --workspace, and the syntax gate's tests
+               with every Cargo feature on (--all-features)
   baselines    the suites of the `baselines` test other than the corpus (support,
                units_*, project_checks)
   typed        the TypeScript conformance on the `TypedAst` (INT-028, D-233): the
@@ -155,7 +156,13 @@ stage_clippy() {
       --test submilli_mode -- -D warnings
 }
 
-stage_test() { cargo test --release --locked --workspace --no-fail-fast; }
+# The syntax gate is built two ways (PRF-001, D-857): the product's
+# features off (the workspace run) and every Cargo feature on.
+stage_test() {
+  cargo test --release --locked --workspace --no-fail-fast &&
+  cargo test --release --locked -p submilli-tsc --all-features --no-fail-fast \
+      --lib --test gate
+}
 
 # `baselines` is `test = false`, so --workspace skips it; the corpus
 # (compiler_runner::test_local) is the conformance stage.

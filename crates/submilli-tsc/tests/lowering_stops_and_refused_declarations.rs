@@ -375,10 +375,10 @@ fn a_class_value_of_a_rooted_class_is_refused_as_the_fixed_program_refuses_it() 
     // A member of a namespace merged with the class, read through its name:
     // the namespace's (its refusal the root), as in the fixed program.
     rooted_as_fixed(
-        "class C { a!: S; constructor(n: number) {} }\nnamespace C { export var x = 1; }\nconst c = new C(C.x);",
+        "class C { a!: S; constructor(n: number) {} }\nnamespace C { export const x = 1; }\nconst c = new C(C.x);",
     );
     covered_as_fixed(
-        "class C { a = f(1); constructor(n: number) {} }\nnamespace C { export var x = 1; }\nconst c = new C(C.x);",
+        "class C { a = f(1); constructor(n: number) {} }\nnamespace C { export const x = 1; }\nconst c = new C(C.x);",
     );
 }
 

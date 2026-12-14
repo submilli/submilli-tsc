@@ -22,6 +22,7 @@ fn script_with(source: &str, extra: &[PackageDeclaration]) -> Vec<Diagnostic> {
             &packages,
             &[],
             None,
+            crate::features::Features::ALL,
         )
     })
     .unwrap()
@@ -85,6 +86,7 @@ fn package_checked(
             &scope,
             crate::modules::Modules::Package(table),
             surface,
+            crate::features::Features::ALL,
         )
     })
     .unwrap()
@@ -143,6 +145,7 @@ pub(super) fn package_test(
                 owner,
                 modules: &test_modules,
             }),
+            crate::features::Features::ALL,
         )
     })
     .unwrap()

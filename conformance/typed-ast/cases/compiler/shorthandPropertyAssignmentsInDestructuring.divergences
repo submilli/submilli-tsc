@@ -1,0 +1,27 @@
+types: 77 of 265 tsc entries compared, 4 differ
+
+line 49: y
+  tsc:  any
+  ours: unknown
+
+line 54: y
+  tsc:  any
+  ours: unknown
+
+line 100: z
+  tsc:  any
+  ours: unknown
+
+line 106: z
+  tsc:  any
+  ours: unknown
+
+errors:
+line 2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 7: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 13: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 19: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 25: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 31: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 37: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 43: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

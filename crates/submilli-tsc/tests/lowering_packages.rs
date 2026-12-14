@@ -21,7 +21,11 @@ use submilli_front_end::{
     TypeKind, ValueKind, Visibility,
     typed_ast::{TypedExprKind, TypedStmtKind, TypedTypeDecl},
 };
-use submilli_tsc::TscFrontEnd;
+use submilli_tsc::{FeaturedFrontEnd, Features};
+
+/// The front end with every feature on: the lowering's tests read the
+/// forms the gate rejects while a feature is off (D-857).
+const FRONT_END: FeaturedFrontEnd = FeaturedFrontEnd(Features::ALL);
 
 /// The check of the package `name` of `modules` (each a module path and its
 /// text; the root module `lib`), against the runtime's declarations and
@@ -70,7 +74,7 @@ fn check_surface(
     let (prelude, host): (Vec<_>, Vec<_>) = (prelude.iter().collect(), host.iter().collect());
     let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
     let root = ModulePath::from("lib");
-    TscFrontEnd.check_package(&PackageRequest {
+    FRONT_END.check_package(&PackageRequest {
         name,
         root_module: &root,
         modules: &modules,
@@ -489,10 +493,16 @@ fn an_import_equals_of_an_own_module_has_the_checkers_error_alone() {
         .iter()
         .map(|diagnostic| diagnostic.message.as_str())
         .collect();
-    assert_eq!(messages.len(), 1, "{messages:?}");
+    // The checker's error and the syntax gate's of the row `import-equals`
+    // (PRF-001); the lowering adds none.
+    assert_eq!(messages.len(), 2, "{messages:?}");
     assert!(
         messages[0].starts_with("Import assignment cannot be used"),
         "{messages:?}"
+    );
+    assert_eq!(
+        messages[1],
+        "'import =' declarations are excluded from this language profile."
     );
 }
 
@@ -759,7 +769,7 @@ fn script_diagnostics_against(
         dependencies: &dependencies,
         ..ScriptRequest::new(&prelude, &host)
     };
-    match TscFrontEnd
+    match FRONT_END
         .parse_script(source.to_string(), FileId(0))
         .check(&request)
     {
@@ -785,7 +795,7 @@ fn script_tree(modules: &[(&str, &str)], source: &str) -> submilli_front_end::Ty
         dependencies: &dependencies,
         ..ScriptRequest::new(&prelude, &host)
     };
-    let checked = TscFrontEnd
+    let checked = FRONT_END
         .parse_script(source.to_string(), FileId(0))
         .check(&request)
         .unwrap();
@@ -3045,7 +3055,7 @@ fn a_static_accessor_half_named_outside_its_class_is_a_malformed_declaration() {
         dependencies: &dependencies,
         ..ScriptRequest::new(&prelude, &host)
     };
-    let failure = TscFrontEnd
+    let failure = FRONT_END
         .parse_script(source.to_string(), FileId(0))
         .check(&request)
         .err()
@@ -3829,7 +3839,7 @@ fn a_writable_static_of_a_runtime_class_gets_no_own_property_below_a_package_cla
     let modules = [PackageModule { path: &root, file }];
     let (prelude, host): (Vec<_>, Vec<_>) = (prelude.iter().collect(), host.iter().collect());
     let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
-    let checked = TscFrontEnd
+    let checked = FRONT_END
         .check_package(&PackageRequest {
             name: "@acme/p",
             root_module: &root,

@@ -337,7 +337,7 @@ fn a_static_field_is_written_as_its_global_and_a_this_type_is_the_class() {
 
 /// What this part does not lower, each a program, the text its refusal is
 /// at and the construct it names, by owner.
-const REFUSED: [(&str, &str, &str); 21] = [
+const REFUSED: [(&str, &str, &str); 18] = [
     // The operator's decisions (D-430): a base the prelude declares as an
     // interface (CD-025) and a class's index signature (CD-024), rejected
     // for now, EXT-001's. The soundness rows' forms are their rules'
@@ -375,22 +375,7 @@ const REFUSED: [(&str, &str, &str); 21] = [
         "x",
         "the static field `x` of the class `C` of no initializer",
     ),
-    // PRF-001 (row `decorators`).
-    (
-        "function dec(t: unknown, c: unknown): void {}\n@dec\nclass C {\n  x = 1;\n}\nfunction main(): number { return new C().x; }",
-        "@dec",
-        "a decorator",
-    ),
-    (
-        "function dec(t: unknown, c: unknown): void {}\nclass C {\n  @dec\n  m(): number {\n    return 1;\n  }\n}\nfunction main(): number { return new C().m(); }",
-        "@dec",
-        "a decorator",
-    ),
-    (
-        "function dec(t: unknown, c: unknown): void {}\nclass C {\n  constructor(@dec public x: number) {}\n}\nfunction main(): number { return new C(1).x; }",
-        "@dec",
-        "a decorator",
-    ),
+    // (A decorator is the syntax gate's, row `decorators`: below.)
     // EXT-001: a private name beside a member of its string (CD-028's
     // contract, D-744; private names lower since INT-130), a
     // constructor's `return` of a value (CD-029) and `instanceof` of a
@@ -528,6 +513,22 @@ fn what_this_part_does_not_lower_is_refused_with_its_owner() {
         assert_eq!(
             found,
             [(at.to_string(), not_lowered(construct))],
+            "{source}"
+        );
+    }
+    // A decorator is the syntax gate's one error (row `decorators`,
+    // PRF-001): the lowering's refusal of it is dropped (D-859).
+    for source in [
+        "function dec(t: unknown, c: unknown): void {}\n@dec\nclass C {\n  x = 1;\n}\nfunction main(): number { return new C().x; }",
+        "function dec(t: unknown, c: unknown): void {}\nclass C {\n  @dec\n  m(): number {\n    return 1;\n  }\n}\nfunction main(): number { return new C().m(); }",
+        "function dec(t: unknown, c: unknown): void {}\nclass C {\n  constructor(@dec public x: number) {}\n}\nfunction main(): number { return new C(1).x; }",
+    ] {
+        assert_eq!(
+            located(source),
+            [(
+                "@dec".to_string(),
+                "Decorators are excluded from this language profile.".to_string()
+            )],
             "{source}"
         );
     }

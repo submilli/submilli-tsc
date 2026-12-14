@@ -193,6 +193,7 @@ fn check_submilli_here(
         &importable,
         request.transitive,
         None,
+        crate::features::Features::BUILT,
     )?;
     Ok(Some(diagnostics))
 }

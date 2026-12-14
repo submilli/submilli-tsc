@@ -1,0 +1,13 @@
+types: 48 of 157 tsc entries compared, 2 differ
+
+line 31: prop1
+  tsc:  any
+  ours: unknown
+
+line 54: prop2
+  tsc:  any
+  ours: unknown
+
+errors:
+line 56: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 78: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

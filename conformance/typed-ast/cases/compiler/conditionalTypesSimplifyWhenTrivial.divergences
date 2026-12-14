@@ -1,0 +1,27 @@
+types: 24 of 76 tsc entries compared, 4 differ
+
+line 25: fn5
+  tsc:  <Params>(params: Pick<Params, ExcludeWithDefault<keyof Params, never>>) => Params
+  ours: <Params_3>(arg0: Pick<Params_3, ExcludeWithDefault<keyof Params_3, never, never>>) => Params_3
+
+line 25: <Params>( params: Pick<Params, ExcludeWithDefault<keyof Params, never>>, ): Params => params
+  tsc:  <Params>(params: Pick<Params, ExcludeWithDefault<keyof Params, never>>) => Params
+  ours: <Params_3>(arg0: Pick<Params_3, ExcludeWithDefault<keyof Params_3, never, never>>) => Params_3
+
+line 34: fn7
+  tsc:  <Params>(params: Pick<Params, ExtractWithDefault<keyof Params, keyof Params>>) => Params
+  ours: <Params_4>(arg0: Pick<Params_4, ExtractWithDefault<keyof Params_4, keyof Params_4, never>>) => Params_4
+
+line 34: <Params>( params: Pick<Params, ExtractWithDefault<keyof Params, keyof Params>>, ): Params => params
+  tsc:  <Params>(params: Pick<Params, ExtractWithDefault<keyof Params, keyof Params>>) => Params
+  ours: <Params_4>(arg0: Pick<Params_4, ExtractWithDefault<keyof Params_4, keyof Params_4, never>>) => Params_4
+
+errors:
+line 6: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 15: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 19: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 30: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 39: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 50: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 59: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 63: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

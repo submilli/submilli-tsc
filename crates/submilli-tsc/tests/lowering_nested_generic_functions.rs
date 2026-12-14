@@ -2482,7 +2482,8 @@ fn a_callers_interface_that_holds_a_generic_member_is_read_past_the_rules_walk()
     // member: refused (round 13's candidate took a package's interface as
     // plain past the walk, and it ran with no type arguments); at 1 level
     // STC0036.
-    use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
+    use submilli_tsc::Features;
+    use submilli_tsc::typechecker::infer::infer_with_features;
     let package = generic_handlers();
     for interface in ["HandlerP", "Handler"] {
         for depth in [1, 70] {
@@ -2499,7 +2500,7 @@ fn a_callers_interface_that_holds_a_generic_member_is_read_past_the_rules_walk()
                 .collect();
             let refs: Vec<&submilli_front_end::PackageDeclaration> = all.iter().collect();
             let found: Vec<String> =
-                match infer_with_transitive_checked(&source, "main", &tree, &refs, &[]) {
+                match infer_with_features(Features::ALL, &source, "main", &tree, &refs, &[]) {
                     Ok((_, diagnostics)) => diagnostics.into_iter().map(|d| d.message).collect(),
                     Err(error) => {
                         assert!(error.fatal.is_none(), "{:?}", error.fatal);

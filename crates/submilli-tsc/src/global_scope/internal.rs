@@ -23,7 +23,7 @@ use super::render::{
 use submilli_front_end::compiler_error::CompilerFailure;
 
 /// The names user code cannot name (STC0027), besides placeholders.
-pub(crate) const CHECKER_ONLY: [&str; 9] = [
+pub(crate) const CHECKER_ONLY: [&str; 10] = [
     "Function",
     "CallableFunction",
     "NewableFunction",
@@ -33,6 +33,7 @@ pub(crate) const CHECKER_ONLY: [&str; 9] = [
     "globalThis",
     "TemplateStringsArray",
     "ImportMeta",
+    "ImportAttributes",
 ];
 
 /// The values the internal file declares for upstream's intrinsics.
@@ -97,10 +98,12 @@ declare const JSON: {
 declare function assert(condition: boolean, message?: string): void;
 // Global types the pin's checker loads by name for constructs it checks:
 // `TemplateStringsArray` for a tagged template, `ImportMeta` for
-// `import.meta`; as TypeScript's library declares them. Upstream knows
-// neither ("unknown type").
+// `import.meta`, `ImportAttributes` for an import's `with { … }`
+// (`checkImportAttributes`, I-063); as TypeScript's library declares them.
+// Upstream knows none of them ("unknown type").
 interface TemplateStringsArray extends ReadonlyArray<string> { readonly raw: readonly string[]; }
 interface ImportMeta {}
+interface ImportAttributes { [key: string]: string; }
 "#;
 
 /// What upstream's checker gives the prelude's interfaces that their

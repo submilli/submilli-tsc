@@ -1,78 +1,74 @@
 # The owner of each construct the lowering refuses (INT-028): the construct's class, the row of
 # docs/plan.md that lowers it or the profile row's owner that rejects it, and what it is.
-`…`	PRF-001	row `dynamic-import`: `import.meta`
+`…`	INT-098	a meta-property the lowering does not express: `import.meta`, `new.target` outside a class form
 `…` of the value `…` that is no class	PRF-008	row `class-forms`: `instanceof` of no class
 `…` outside a class	PRF-008	row `this-outside-class`
-a `ClassDeclaration`	PRF-001	Cargo feature `nested-classes`: a class that is a statement's body
-a `ConstructSignature`	PRF-001	Cargo feature `class-values` (row `construct-signatures`, O-64)
-a `Constructor`	PRF-001	Cargo feature `overloads`: a constructor of no body
+a `ClassDeclaration`	EXT-001	Cargo feature `nested-classes` (on in the run): a class that is a statement's body
+a `ConstructSignature`	EXT-001	Cargo feature `class-values` (on in the run; row `construct-signatures`, O-64)
+a `Constructor`	EXT-001	Cargo feature `overloads` (on in the run): a constructor of no body
 a `DebuggerStatement`	INT-098	`debugger`
 a `DeclareKeyword`	INT-098	a `declare` the lowering does not take, such as a function's of a body (the pin's TS1183)
-a `FunctionDeclaration`	PRF-001	Cargo features `overloads` and `async`: an overload or an `async` function
-a `GetAccessor`	PRF-001	row `object-literal-accessors`
+a `FunctionDeclaration`	EXT-001	Cargo features `overloads` and `async` (on in the run): an overload or an `async` function
+a `GetAccessor`	EXT-001	Cargo feature `object-accessors` (on in the run; row `object-literal-accessors`)
 a `HeritageClause`	PRF-008	row `class-forms`
-a `MethodDeclaration`	PRF-001	Cargo feature `async`: an `async` method
+a `MethodDeclaration`	EXT-001	Cargo feature `async` (on in the run): an `async` method
 a `MethodSignature`	INT-098	a method signature the lowering does not express
-a `ModuleDeclaration`	PRF-001	Cargo feature `namespaces`
-a `Parameter`	PRF-001	rows `decorators` and `class-forms`: a decorated parameter or a parameter property's pattern
+a `ModuleDeclaration`	EXT-001	Cargo feature `namespaces` (on in the run)
+a `Parameter`	PRF-008	row `class-forms`: a parameter property's pattern or modifier
 a `PropertyAccessExpression`	INT-098	a member read the lowering does not express
 a `PropertyDeclaration`	PRF-008	row `class-forms`
 a `PropertySignature`	INT-098	a property signature the lowering does not express
-a `SetAccessor`	PRF-001	row `object-literal-accessors`
+a `SetAccessor`	EXT-001	Cargo feature `object-accessors` (on in the run; row `object-literal-accessors`)
 a `StringLiteral`	INT-098	a class member's initializer the lowering does not reach
 a `TypeAliasDeclaration`	INT-098	a type alias where the lowering does not lift it
-a `VariableDeclarationList`	PRF-001	row `var`: a `var` loop head
-a `VariableStatement`	PRF-001	row `var`: a `var` declaration (also a `let` or `const` that is a statement's body, the pin's TS1156)
-a `WithStatement`	PRF-001	row `with`
-a `YieldExpression`	PRF-001	Cargo feature `generators`
+a `VariableDeclarationList`	EXT-001	Cargo feature `using` (on in the run): a `using` loop head
+a `VariableStatement`	EXT-001	Cargo feature `using` (on in the run): a `using` declaration (also a `let` or `const` that is a statement's body, the pin's TS1156)
+a `WithStatement`	INT-098	row `with`, the pin's error (TS1101, TS2410), refused where a directive hides it
+a `YieldExpression`	EXT-001	Cargo feature `generators` (on in the run)
 a `…` of a value in the constructor of the class `…`	PRF-008	row `class-forms`: a constructor's `return` of a value
-a `…` of a value of type `…`	PRF-001	Cargo feature `class-values`: a `new` of a class value
+a `…` of a value of type `…`	EXT-001	Cargo feature `class-values` (on in the run): a `new` of a class value
 a `…` parameter	PRF-008	row `this-outside-class`: a `this` parameter
 a call of `…`, a member some values of a union hold by name as a generic method	INT-047	a member of a union held as a generic method (row `generic-value-conversions`, O-141, I-453)
-a call of a callee that is not a name	PRF-001	row `tagged-templates`: a tag that is not a name
+a call of a callee that is not a name	EXT-001	Cargo feature `tagged-templates` (on in the run): a tag that is not a name
 a call of a value of type `…`	INT-098	a call of a value the lowering does not express
 a call that packs its arguments into `…`	INT-126	variadic tuples' call forms
 a cast to `…`	PRF-006	row `cast-targets`
-a class expression	PRF-001	Cargo feature `nested-classes` (O-68)
-a decorator	PRF-001	row `decorators`
+a class expression	EXT-001	Cargo feature `nested-classes` (on in the run; O-68)
 a default export (`…`)	PRF-008	row `default-exports`
-a function with properties	PRF-001	row `function-expando`
-a hole in an array literal	PRF-001	row `array-holes`
+a function with properties	PRF-013	row `function-expando`
 a rest parameter of the type `…`	INT-124	variadic rest parameters
 a use of `…` before `…`, which it needs, is declared	INT-098	a use before a declaration it needs
 a value of the type `…` used as `…`	INT-098	a value used at a type the lowering does not convert
 a value of the type `…`, which may hold a generic function, passed to a member of a union	INT-047	row `generic-value-conversions`
 a write through `…`	INT-098	a write through a form the lowering does not express
-an `AsteriskToken`	PRF-001	Cargo feature `generators`
-an `AsyncKeyword`	PRF-001	Cargo feature `async`
-an `AwaitExpression`	PRF-001	Cargo feature `async`
-an `AwaitKeyword`	PRF-001	Cargo feature `async`
-an `EnumDeclaration`	PRF-001	row `enum-forms`
+an `AsteriskToken`	EXT-001	Cargo feature `generators` (on in the run)
+an `AsyncKeyword`	EXT-001	Cargo feature `async` (on in the run)
+an `AwaitExpression`	EXT-001	Cargo feature `async` (on in the run)
+an `AwaitKeyword`	EXT-001	Cargo feature `async` (on in the run)
+an `EnumDeclaration`	PRF-013	row `enum-forms`
 an `ExportKeyword`	INT-129	an export of a script: a case that is a module is checked as a package of its file by INT-129
-an `Identifier`	PRF-001	row `var`: a `var` loop head
+an `Identifier`	INT-098	an empty `var` loop head (the pin's TS1123), the gate's `var` error beside it
 an `ImportDeclaration`	INT-129	an import a script cannot load: a case that is a module is checked as a package of its file by INT-129
-an `ImportEqualsDeclaration`	PRF-001	row `import-equals`
-an `ImportKeyword`	PRF-001	row `dynamic-import`
-an `InterfaceDeclaration`	INT-098	an interface where the lowering does not lift it
+an `ImportKeyword`	INT-098	an `import` the pin rejects (TS1326, type arguments) beside its error
 an import of the relative module `…`	INT-129	a script's relative import, refused at its specifier, where the pin's TS2307 covers it (since INT-134; before, at the statement); a case that is a module is checked as a package of its file by INT-129
 an index signature of the class `…`	PRF-008	row `class-forms`
 an instantiation expression of a value of type `…`	INT-101	instantiation expressions
 an interface merged with the class `…`	PRF-008	row `interface-merging`
 an update through `…`	INT-098	an update through a form the lowering does not express
-the `…` object	PRF-001	row `arguments`
-the `…` of `…`	PRF-001	row `delete`
+the `…` object	PRF-013	row `arguments`
+the `…` of `…`	PRF-013	row `delete`
 the base `…` of the class `…`, which names no class	PRF-008	row `class-forms`: a base that is no class declaration
 the base `…` of the class `…`, which the global scope declares as no class	PRF-008	row `class-forms`
-the class `…` declared below the top level	PRF-001	Cargo feature `nested-classes` (O-68)
-the class `…` read as a value	PRF-001	Cargo feature `class-values`
+the class `…` declared below the top level	EXT-001	Cargo feature `nested-classes` (on in the run; O-68)
+the class `…` read as a value	EXT-001	Cargo feature `class-values` (on in the run)
 the computed name `…` of a member of the class `…`	PRF-008	row `class-forms`: a computed member name that is no literal
 the element `…` of a class	INT-098	an element read of a class value
 the element `…` of a class's instance	INT-098	an element read of an instance
 the element `…` of a union of types	INT-098	an element read of a union the lowering does not express
-the enum `…` as a value	PRF-001	row `enum-forms`
-the enum `…` declared as the body of a statement	PRF-001	row `enum-forms`
-the enum `…` of number and string members	PRF-001	row `enum-forms`
-the enum member `…` computed at run time	PRF-001	row `enum-forms`
+the enum `…` as a value	EXT-001	an enum's object read as a value (D-214, row `enum-forms`)
+the enum `…` declared as the body of a statement	EXT-001	an enum declared as the body of a statement (D-214, row `enum-forms`)
+the enum `…` of number and string members	PRF-013	row `enum-forms` (O-66)
+the enum member `…` computed at run time	EXT-001	an enum member computed at run time (D-214, row `enum-forms`)
 the index signatures of the interface `…`	INT-098	several index signatures of an interface
 the member `…` of a base read through `…`	INT-098	a base's member read through `super`
 the member `…` of a union of types	INT-098	a member read of a union the lowering does not express
@@ -80,16 +76,16 @@ the member `…` of a utility type over a type parameter	INT-101	utility views o
 the member `…` of an instance of a class	INT-098	an instance member read the lowering does not express
 the member `…` of an object type	INT-098	a member read the lowering does not express, such as one of `any`
 the method `…` of a value of the type `…` read as a value	INT-098	a method of a value read as a value
-the method `…` of the class `…` read as a value	PRF-001	Cargo feature `class-values`
+the method `…` of the class `…` read as a value	EXT-001	Cargo feature `class-values` (on in the run)
 the method `…` read as a value	INT-098	a method read as a value
-the namespace `…` read as a value	PRF-001	Cargo feature `namespaces`
+the namespace `…` read as a value	EXT-001	Cargo feature `namespaces` (on in the run)
 the operator `…`	PRF-003	rows `loose-eq-as-strict`, `eq-null`: `==` and `!=`
 the operator `…` on `…` and `…`	PRF-002	row `any-ban`: an operator on `any`
-the overloads of `…` of the class `…`	PRF-001	Cargo feature `overloads`
-the overloads of `…` of the interface `…`	PRF-001	Cargo feature `overloads`
-the overloads of `…` that the interface `…` inherits	PRF-001	Cargo feature `overloads`
-the overloads of the call signature of the interface `…`	PRF-001	Cargo feature `overloads`
-the overloads of the constructor of the class `…`	PRF-001	Cargo feature `overloads`
+the overloads of `…` of the class `…`	EXT-001	Cargo feature `overloads` (on in the run)
+the overloads of `…` of the interface `…`	EXT-001	Cargo feature `overloads` (on in the run)
+the overloads of `…` that the interface `…` inherits	EXT-001	Cargo feature `overloads` (on in the run)
+the overloads of the call signature of the interface `…`	EXT-001	Cargo feature `overloads` (on in the run)
+the overloads of the constructor of the class `…`	EXT-001	Cargo feature `overloads` (on in the run)
 the private name `…` beside a member named by its text, of the class `…`	EXT-001	contract shape: a class keys its members by name (CD-028, D-744)
 the read of `…` in a pattern, of a value of the type `…`	INT-098	a pattern's read of a value the lowering does not express
 the reference to `…`	INT-098	a read of a name the lowering refuses with its declaration
@@ -100,7 +96,7 @@ the static member `…` that no class declares, written as `…`	INT-098	a stati
 the static member that no class declares, written as `…`	INT-098	a static member no class declares
 the type `…`	INT-098	a type the lowering does not express: conditional, template and constructor types, `typeof` a class, and others
 the type `…`, of `any`	PRF-002	row `any-ban`: `any` is rejected in `submilli` mode
-the type `…`, of `symbol`	PRF-001	row `symbols`: the feature is off
+the type `…`, of `symbol`	EXT-001	Cargo feature `symbols` (on in the run)
 the type `…` & `…`	INT-098	a type the lowering does not express
 the type argument `…` for `…`	INT-098	a type argument the lowering does not express
-the type of a tagged template's strings	PRF-001	row `tagged-templates`
+the type of a tagged template's strings	EXT-001	row `tagged-templates`: `TemplateStringsArray` (D-341)

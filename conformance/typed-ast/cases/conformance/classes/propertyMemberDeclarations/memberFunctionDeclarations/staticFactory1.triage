@@ -1,0 +1,1 @@
+line 4 type: artifact a static method that reads `this` has a copy in each subclass (`static_copies`, D-435), lowered with `this` the subclass: the comparison pairs tsc's entry with the subclass's copy at the same span

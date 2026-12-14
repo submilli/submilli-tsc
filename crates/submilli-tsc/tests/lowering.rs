@@ -57,6 +57,17 @@ fn not_lowered(source: &str, needle: &str, construct: &str) -> Diagnostic {
     }
 }
 
+/// The STC0025 error of an object literal's accessor at the first
+/// `needle` of `source`, which the feature `object-accessors` lets through
+/// (every feature is on here) and the runtime does not run (D-859).
+fn accessor_refused(source: &str, needle: &str) -> Diagnostic {
+    common::with_runtime_note(
+        not_lowered(source, needle, "a `GetAccessor`"),
+        "accessors of object literals",
+        "object-accessors",
+    )
+}
+
 fn mangled(name: &str) -> MangledName {
     submilli_front_end::mangle::package_symbol("main", name)
 }
@@ -191,12 +202,16 @@ fn a_construct_outside_the_subset_is_an_error_at_it_and_the_rest_is_still_report
             // (The array literal lowers since INT-019, a `for` since
             // INT-022, a `switch` since INT-055, a class of the top level
             // since INT-024.)
-            not_lowered(
-                source,
-                "class K {}",
-                "the class `K` declared below the top level"
+            common::with_runtime_note(
+                not_lowered(
+                    source,
+                    "class K {}",
+                    "the class `K` declared below the top level"
+                ),
+                "class expressions and nested classes",
+                "nested-classes"
             ),
-            not_lowered(source, "get v() { return \"a\"; }", "a `GetAccessor`"),
+            accessor_refused(source, "get v() { return \"a\"; }"),
             not_lowered(
                 source,
                 "zq",
@@ -367,10 +382,10 @@ fn a_refused_type_declaration_is_the_one_error_of_the_types_that_name_it() {
     let source = "function f(): number {\n  interface B {\n    new (): number;\n  }\n  const n: B | null = null;\n  return 1;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(
-            source,
-            "new (): number;",
-            "a `ConstructSignature`"
+        [common::with_runtime_note(
+            not_lowered(source, "new (): number;", "a `ConstructSignature`"),
+            "construct signatures",
+            "class-values"
         )]
     );
 }
@@ -669,17 +684,17 @@ fn a_function_type_with_more_than_one_call_signature_is_refused() {
     ] {
         let annotation = format!("{{ {members} }}");
         let source = format!("function f(g: {annotation}): number {{\n  return 1;\n}}\n");
-        assert_eq!(
-            refused(&source),
-            [not_lowered(
-                &source,
-                &annotation,
-                &format!("the type `{text}`")
-            )],
-            "{members}"
-        );
+        let expected = not_lowered(&source, &annotation, &format!("the type `{text}`"));
+        // A construct signature the feature lets through notes the runtime.
+        let expected = if members.contains("new") {
+            common::with_runtime_note(expected, "construct signatures", "class-values")
+        } else {
+            expected
+        };
+        assert_eq!(refused(&source), [expected], "{members}");
     }
-    // Two call signatures alone: row `overloads`'s (O-48, PRF-001).
+    // Two call signatures alone: row `overloads`'s (O-48; the runtime's
+    // support, EXT-001).
     let source = "function f(g: { (): void; (x: number): void }): number {\n  return 1;\n}\n";
     let found = refused(source);
     assert_eq!(found.len(), 1, "{found:#?}");
@@ -756,7 +771,7 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 60] = [
+const GUARDS: [(&str, &str, &str); 58] = [
     // An inferred return type of a generic function type, or that holds
     // one inside it, lowers (INT-038, INT-049).
     (
@@ -869,12 +884,7 @@ const GUARDS: [(&str, &str, &str); 60] = [
     ),
     // (A `this` parameter is O-60's refusal, with its repair note: INT-039,
     // `tests/lowering_methods.rs`.)
-    ("var x = 1;\n", "var x = 1;", "a `VariableStatement`"),
-    (
-        "function f(): number {\n  var x = 1;\n  return 1;\n}\n",
-        "var x = 1;",
-        "a `VariableStatement`",
-    ),
+    // (A `var` is the gate's, row `var`: below.)
     // A `let` without an initializer lowers (INT-022), and a pattern
     // (INT-057), a computed key in it too (INT-060), a default in an array
     // pattern of a `Set` and an object rest beside a computed key of no
@@ -1043,9 +1053,29 @@ fn each_construct_outside_the_subset_is_refused_at_its_guard() {
             continue;
         }
         let diagnostics = refused(source);
+        // A construct a Cargo feature lets through (every feature is on
+        // here) notes that the runtime does not run it (D-859).
+        let expected = not_lowered(source, needle, construct);
+        let expected = match construct {
+            "a `FunctionDeclaration`" => {
+                common::with_runtime_note(expected, "overload signatures", "overloads")
+            }
+            "the type `symbol`" => common::with_runtime_note(expected, "symbols", "symbols"),
+            _ => expected,
+        };
+        assert_eq!(diagnostics[0], expected, "{source}");
+    }
+    // A `var` is the gate's one error (row `var`, PRF-001), the
+    // lowering's refusal of its statement dropped (D-859).
+    for source in [
+        "var x = 1;\n",
+        "function f(): number {\n  var x = 1;\n  return 1;\n}\n",
+    ] {
+        let diagnostics = refused(source);
+        let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
         assert_eq!(
-            diagnostics[0],
-            not_lowered(source, needle, construct),
+            messages,
+            ["'var' declarations are excluded from this language profile."],
             "{source}"
         );
     }
@@ -1068,20 +1098,12 @@ fn a_refused_declaration_is_the_one_error_of_its_reads() {
     let source = "const s = ({ get v() { return \"a\"; } }).v;\nfunction main(): string {\n  const t = s;\n  return s;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(
-            source,
-            "get v() { return \"a\"; }",
-            "a `GetAccessor`"
-        )]
+        [accessor_refused(source, "get v() { return \"a\"; }")]
     );
     let source = "function main(): number {\n  let [x] = [({ get v() { return 1; } }).v];\n  x = 1;\n  return x;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(
-            source,
-            "get v() { return 1; }",
-            "a `GetAccessor`"
-        )]
+        [accessor_refused(source, "get v() { return 1; }")]
     );
     // An assignment's target is lowered before its value, so a refused
     // target is the one error, whatever the value holds (`=` and `%=`).
@@ -1094,11 +1116,7 @@ fn a_refused_declaration_is_the_one_error_of_its_reads() {
         );
         assert_eq!(
             refused(&source),
-            [not_lowered(
-                &source,
-                "get v() { return 1; }",
-                "a `GetAccessor`"
-            )],
+            [accessor_refused(&source, "get v() { return 1; }")],
             "{assignment}"
         );
     }
@@ -1119,10 +1137,14 @@ fn a_call_of_a_refused_function_is_no_second_error() {
     ] {
         assert_eq!(
             refused(source),
-            [not_lowered(
-                source,
-                "symbol | undefined",
-                "the type `symbol | undefined`"
+            [common::with_runtime_note(
+                not_lowered(
+                    source,
+                    "symbol | undefined",
+                    "the type `symbol | undefined`"
+                ),
+                "symbols",
+                "symbols"
             )],
             "{source}"
         );
@@ -1139,7 +1161,7 @@ fn a_refused_destructuring_is_the_one_error_of_its_names_reads() {
     assert_eq!(
         refused(source),
         [
-            not_lowered(source, "get v() { return 1; }", "a `GetAccessor`"),
+            accessor_refused(source, "get v() { return 1; }"),
             Diagnostic {
                 notes: vec![(
                     not_lowered(source, "at: { length: arity }", "").span,
@@ -1158,11 +1180,7 @@ fn a_refused_destructuring_is_the_one_error_of_its_names_reads() {
         "const [x] = [({ get v() { return 1; } }).v];\nfunction main(): number {\n  return x;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(
-            source,
-            "get v() { return 1; }",
-            "a `GetAccessor`"
-        )]
+        [accessor_refused(source, "get v() { return 1; }")]
     );
 }
 
@@ -1171,20 +1189,12 @@ fn a_call_or_copy_of_a_refused_declaration_is_no_new_error() {
     let source = "function g(k: number, { [({ get v() { return k; } }).v]: n, ...r }: { a: number; [n: number]: number }): number {\n  return 1;\n}\nfunction main(): number {\n  return g(0, { a: 1 });\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(
-            source,
-            "get v() { return k; }",
-            "a `GetAccessor`"
-        )]
+        [accessor_refused(source, "get v() { return k; }")]
     );
     let source = "const a = ({ get v() { return [1]; } }).v;\nconst b = a;\nfunction main(): number {\n  const c = a;\n  return 1;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(
-            source,
-            "get v() { return [1]; }",
-            "a `GetAccessor`"
-        )]
+        [accessor_refused(source, "get v() { return [1]; }")]
     );
 }
 

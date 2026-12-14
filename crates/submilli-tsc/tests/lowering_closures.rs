@@ -1530,8 +1530,9 @@ fn a_variable_read_ahead_whose_declaration_the_lowering_refuses_is_one_error() {
     // type; the closure's read before it is no second error.
     for (source, expected) in [
         (
+            // (A `var` is the syntax gate's error: row `var`, PRF-001.)
             "function main(): number { const g = (): number => v; var v = 1; return g(); }",
-            not_lowered("a `VariableStatement`"),
+            "'var' declarations are excluded from this language profile.".to_string(),
         ),
         // (A documentation comment lowers since INT-118: its name is
         // declared with its doc, `lowering_docs`.)
@@ -1555,7 +1556,8 @@ fn a_variable_read_ahead_whose_declaration_the_lowering_refuses_is_one_error() {
         assert_eq!(
             found
                 .iter()
-                .filter(|message| message.starts_with("this compiler"))
+                .filter(|message| message.starts_with("this compiler")
+                    || message.ends_with(" this language profile."))
                 .collect::<Vec<_>>(),
             [&expected],
             "{source}\n{found:#?}"
@@ -2898,36 +2900,27 @@ fn a_closures_read_before_a_statement_body_declaration_is_that_errors() {
         );
     }
     // A `var` is the function's name whatever statement holds it (no
-    // error of the pin's): the refusal of its statement is the one error,
-    // in the body of a statement the lowering walks (every loop since
-    // INT-022), in a block inside it and in a loop's head (I-202), and in
-    // the body of one it does not.
-    for (statement, refused) in [
-        ("if (true) var x = 1;", "a `VariableStatement`"),
-        ("for (;;) var x = 1;", "a `VariableStatement`"),
-        (
-            "for (const k in { a: 1 }) var x = 1;",
-            "a `VariableStatement`",
-        ),
-        ("for (const k of [1]) var x = 1;", "a `VariableStatement`"),
-        ("do var x = 1; while (false);", "a `VariableStatement`"),
-        ("for (;;) { var x = 1; break; }", "a `VariableStatement`"),
-        (
-            "while (true) { if (true) { var x = 1; } break; }",
-            "a `VariableStatement`",
-        ),
-        ("for (var x = 1; ; ) break;", "a `VariableDeclarationList`"),
-        ("for (var x of [1]) {}", "a `VariableDeclarationList`"),
-        // (A `switch`'s clauses, INT-055.)
-        ("switch (1) { case 1: var x = 1; }", "a `VariableStatement`"),
-        (
-            "switch (1) { default: { switch (2) { case 2: var x = 1; } } }",
-            "a `VariableStatement`",
-        ),
+    // error of the pin's): the syntax gate's error at it is the one error
+    // (row `var`, PRF-001; the lowering's refusal of its statement is
+    // dropped, D-859), in the body of a statement the lowering walks
+    // (every loop since INT-022), in a block inside it and in a loop's
+    // head (I-202), and in the body of one it does not.
+    for statement in [
+        "if (true) var x = 1;",
+        "for (;;) var x = 1;",
+        "for (const k in { a: 1 }) var x = 1;",
+        "for (const k of [1]) var x = 1;",
+        "do var x = 1; while (false);",
+        "for (;;) { var x = 1; break; }",
+        "while (true) { if (true) { var x = 1; } break; }",
+        "for (var x = 1; ; ) break;",
+        "for (var x of [1]) {}",
+        "switch (1) { case 1: var x = 1; }",
+        "switch (1) { default: { switch (2) { case 2: var x = 1; } } }",
     ] {
         assert_eq!(
             read_before(statement),
-            [not_lowered(refused)],
+            ["'var' declarations are excluded from this language profile."],
             "{statement}"
         );
     }

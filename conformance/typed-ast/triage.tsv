@@ -11,6 +11,12 @@ extra	*	a call whose generic result `*` TypeScript infers from a generic argumen
 extra	*	a call in an optional chain of a value of the generic function type `*`			row generic-value-conversions an optional call of a generic function value (STC0036)
 extra	*	method `*` declares type parameters, but `*`, which it implements, does not			row generic-value-conversions G3: a generic method over a method of no type parameters (STC0036)
 extra	*	the value of `super(…)` is used: TypeScript types it `void`, but it is the instance			row super-call-value the value of `super(…)` (O-152)
+extra	*	Decorators are excluded from this language profile.			row decorators a decorator (STC0005, the syntax gate)
+extra	*	'var' declarations are excluded from this language profile.			row var a `var` (STC0007, the syntax gate)
+extra	*	'import =' declarations are excluded from this language profile.			row import-equals an `import =` (STC0009, the syntax gate)
+extra	*	'export =' assignments are excluded from this language profile.			row export-equals an `export =` (STC0010, the syntax gate)
+extra	*	Array literal holes are excluded from this language profile.			row array-holes a hole in an array literal (STC0044, the syntax gate)
+extra	*	Invalid escape sequences in tagged templates are excluded from this language profile.			row template-invalid-escape an escape no string holds in a tagged template (STC0045, the syntax gate)
 #
 # Evolving types: the slot of `let x;` and of `let xs = []` is `unknown` and `unknown[]` (O-05,
 # INT-119), where tsc writes the declaration's `any` and `any[]`, and where it reports TS7034 and

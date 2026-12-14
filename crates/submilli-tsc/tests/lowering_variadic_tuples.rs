@@ -297,12 +297,12 @@ fn two_variadic_elements_and_a_rest_element_are_refused_with_their_notes() {
         (
             "function f<U extends unknown[]>(...args: [...U, ...number[]]): number { return args.length; }\nfunction main(): void {}\n",
             "[...U, ...number[]]",
-            "row `tuple-rest`, the operator's O-65, owner PRF-001",
+            "row `tuple-rest`, the operator's O-65: its contract form is EXT-001's",
         ),
         (
             "function f(xs: number[]): number { const v: [...number[], boolean] = [...xs, true]; return v.length; }\nfunction main(): void {}\n",
             "[...number[], boolean]",
-            "row `tuple-rest`, the operator's O-65, owner PRF-001",
+            "row `tuple-rest`, the operator's O-65: its contract form is EXT-001's",
         ),
     ] {
         let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);

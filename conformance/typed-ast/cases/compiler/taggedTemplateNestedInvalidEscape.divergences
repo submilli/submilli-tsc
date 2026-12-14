@@ -2,3 +2,7 @@ types: 0 of 24 tsc entries compared, 0 differ
 
 errors:
 line 1: ours: `TemplateStringsArray` is not available in Submilli (tsc accepts)
+line 5: ours: Invalid escape sequences in tagged templates are excluded from this language profile. (tsc accepts)
+line 8: ours: Invalid escape sequences in tagged templates are excluded from this language profile. (tsc accepts)
+line 11: ours: Invalid escape sequences in tagged templates are excluded from this language profile. (tsc accepts)
+line 14: ours: Invalid escape sequences in tagged templates are excluded from this language profile. (tsc accepts)

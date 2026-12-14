@@ -410,11 +410,11 @@ fn a_result_held_as_a_generic_value_is_rejected_and_nothing_inside_it_refused() 
     // reported beside it: it stays once the call is repaired.
     assert_eq!(
         messages(&program(
-            "  const h = pipe(<U,>(x: U) => {\n    const a = [1, , 2];\n    return x;\n  });\n  return h(3);"
+            "  const h = pipe(<U,>(x: U) => {\n    const a = { get v() { return 1; } };\n    return x;\n  });\n  return h(3);"
         )),
         [
             "a call whose generic result `<U>(a: U) => U` TypeScript infers from a generic argument is held as a value".to_string(),
-            not_lowered("a hole in an array literal"),
+            not_lowered("a `GetAccessor`"),
         ]
     );
     // In a generic function of a type parameter of the argument's name

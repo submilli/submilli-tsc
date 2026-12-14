@@ -1,0 +1,1 @@
+line 29 type: artifact the target of a destructuring assignment is a `var` the lowering refuses (the gate's STC0007 reports it), so the tree binds no name there and the comparison pairs tsc's target with the read of the pattern's held value (the whole array or object, or the loop's element) at the element's span

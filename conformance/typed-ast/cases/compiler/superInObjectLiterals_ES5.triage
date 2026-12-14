@@ -1,0 +1,1 @@
+line 7, 10, 14, 39, 42, 46 extra: row super-object-literal `super` in an object literal's method or accessor (O-154, STC0037)

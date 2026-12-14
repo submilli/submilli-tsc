@@ -39,9 +39,17 @@ fn infer_test(
         owner,
         modules,
     });
-    let (_, diagnostics) =
-        infer_with_transitive_for_owner_checked(owner, source, "main", &tree, &refs, &[], test)
-            .unwrap();
+    let (_, diagnostics) = infer_with_transitive_for_owner_checked(
+        owner,
+        source,
+        "main",
+        &tree,
+        &refs,
+        &[],
+        test,
+        crate::features::Features::ALL,
+    )
+    .unwrap();
     diagnostics
         .iter()
         .filter(|diagnostic| !diagnostic.message.starts_with("this compiler cannot lower"))
@@ -262,6 +270,7 @@ fn a_tests_import_of_its_owners_module_is_read_through_its_declarations() {
         &refs,
         &[],
         Some(test),
+        crate::features::Features::ALL,
     )
     .unwrap();
     assert_eq!(diagnostics, []);

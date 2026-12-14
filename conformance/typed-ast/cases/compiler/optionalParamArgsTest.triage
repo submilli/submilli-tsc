@@ -1,0 +1,1 @@
+line 18, 26, 31, 34, 38 type: owner INT-127 I-614 the parameters of a function whose class, or base class, has an error (TS2393 at lines 31 and 34) get no `parameter_initializations`, so a default's slot `T | undefined` is the parameter's type

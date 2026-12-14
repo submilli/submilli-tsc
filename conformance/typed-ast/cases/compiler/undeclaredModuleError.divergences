@@ -1,0 +1,9 @@
+types: 8 of 42 tsc entries compared, 2 differ
+
+line 2: accept
+  tsc:  (stat: fs.Stats, name: string) => boolean
+  ours: (arg0: <error>, arg1: string) => boolean
+
+line 2: callback
+  tsc:  (error: Error, results: { name: string; stat: fs.Stats; }[]) => void
+  ours: (arg0: Error, arg1: { name: string; stat: <error> }[]) => void

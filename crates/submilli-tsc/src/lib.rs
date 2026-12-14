@@ -65,8 +65,10 @@ pub mod compile;
 mod compile_thread;
 pub mod diagnostic;
 mod exception_rules;
+pub mod features;
 mod front_end;
 pub mod frontend;
+mod gate;
 mod generic_conversions;
 mod global_scope;
 mod hints;
@@ -87,7 +89,10 @@ mod this_construct;
 pub mod typechecker;
 mod unavailable;
 
+#[cfg(any(test, feature = "test-support"))]
+pub use compile::FeaturedFrontEnd;
 pub use compile::TscFrontEnd;
+pub use features::{Feature, Features};
 pub use syntax_tree::SyntaxTree;
 pub use typechecker::{infer, infer_package};
 

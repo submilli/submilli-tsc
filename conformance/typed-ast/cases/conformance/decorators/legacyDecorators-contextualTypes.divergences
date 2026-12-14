@@ -1,0 +1,15 @@
+types: 0 of 80 tsc entries compared, 0 differ
+
+errors:
+line 1: ours: Decorators are excluded from this language profile. (tsc accepts)
+line 3: ours: Decorators are excluded from this language profile. (tsc accepts)
+line 5: ours: Decorators are excluded from this language profile. (tsc accepts)
+line 8: ours: Decorators are excluded from this language profile. (tsc accepts)
+line 12: ours: Decorators are excluded from this language profile. (tsc accepts)
+line 15: ours: Decorators are excluded from this language profile. (tsc accepts)
+line 18: ours: Decorators are excluded from this language profile. (tsc accepts)
+line 21: ours: Decorators are excluded from this language profile. (tsc accepts)
+line 25: ours: Decorators are excluded from this language profile. (tsc accepts)
+line 28: ours: Decorators are excluded from this language profile. (tsc accepts)
+line 31: ours: Decorators are excluded from this language profile. (tsc accepts)
+line 32: ours: Decorators are excluded from this language profile. (tsc accepts)

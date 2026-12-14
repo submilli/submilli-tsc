@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::{check_script, placeholders};
+use common::{check_script, placeholders, runtime_note};
 use submilli_front_end::typed_ast::TypedStmtKind;
 use submilli_front_end::{Diagnostic, FileId, Severity, Span};
 
@@ -1252,11 +1252,17 @@ fn a_construct_not_lowered_is_reported_beside_the_errors_never_instead() {
             ),
         ]
     );
-    for diagnostic in &checked.diagnostics[2..] {
+    // Each with the note of the feature that lifts its gate (PRF-001,
+    // D-859).
+    for (diagnostic, (construct, feature)) in checked.diagnostics[2..].iter().zip([
+        ("class expressions and nested classes", "nested-classes"),
+        ("accessors of object literals", "object-accessors"),
+    ]) {
         assert_eq!(
             diagnostic.help,
             [
-                "even once the program's errors are fixed, it cannot be compiled to run until the lowering supports this construct"
+                "even once the program's errors are fixed, it cannot be compiled to run until the lowering supports this construct".to_string(),
+                runtime_note(construct, feature)
             ]
         );
     }
@@ -1463,10 +1469,10 @@ const ROUND_1: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "function g(x): number {\n  var v = 1;\n  return v;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        "function g(x): number {\n  const o = { get v() { return 1; } };\n  return o.v;\n}\nfunction main(): number {\n  return 0;\n}\n",
         &[
             "Parameter 'x' implicitly has an 'any' type.",
-            "this compiler cannot lower a `VariableStatement` to the runtime's typed AST yet",
+            "this compiler cannot lower a `GetAccessor` to the runtime's typed AST yet",
         ],
     ),
     (

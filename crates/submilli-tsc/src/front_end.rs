@@ -47,6 +47,7 @@ use submilli_front_end::{
 use crate::ast::{Ast, source_file_info};
 use crate::bindings::Compile;
 use crate::boundary::{self, ProgramFailure};
+use crate::features::Features;
 use crate::flags::ModuleDetectionKind;
 use crate::frontend::compiler::{ProgramInput, ProgramOptions, new_cached_fs_compiler_host};
 use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY};
@@ -178,6 +179,7 @@ pub fn check(
     scope: &GlobalScope<'_>,
     importable: Modules,
     surface: PackageSurface,
+    features: Features,
 ) -> Result<Checked, CompileError> {
     let resolution = Resolution::new(importable, scope);
     // A package's modules lower together, a script, or a package's test
@@ -211,6 +213,7 @@ pub fn check(
             // (Each with its code: the lowering tells an argument's own
             // errors apart.)
             let mut projected = files.project_all(&reported)?;
+            let mut gate = crate::gate::Gate::default();
             if !syntax_errors {
                 // The check is over: the questions after it keep its records
                 // (D-392).
@@ -226,13 +229,14 @@ pub fn check(
                     &reported,
                     &mut projected,
                 )?;
-                submilli_checks(
+                gate = submilli_checks(
                     program,
                     pool,
                     &files,
                     scope,
                     package_name,
                     &resolution,
+                    features,
                     &mut projected,
                 )?;
             }
@@ -241,24 +245,31 @@ pub fn check(
                 return Ok(Ok((TypedAst::with_package(package_name), None, projected)));
             }
             // Errors or not, the program is lowered (INT-026): what an
-            // error covers adds no error of the lowering's. A lowering
-            // that fails keeps the diagnostics before it.
-            Ok(
-                match crate::lowering::lower(pool, &files, scope, package_name, unit, &projected) {
-                    Ok((typed_ast, declaration, lowered)) => {
-                        projected.extend(lowered);
-                        Ok((typed_ast, declaration, projected))
-                    }
-                    Err(crate::lowering::LoweringFailure {
-                        failure,
-                        diagnostics,
-                    }) => {
-                        projected.extend(diagnostics);
-                        Err(CompileError::from(failure)
-                            .with_prior_diagnostics(&crate::diagnostic::project_all(&projected)))
-                    }
-                },
-            )
+            // error covers adds no error of the lowering's. The syntax
+            // gate's errors cover nothing: the lowering runs as without
+            // the gate, and its refusals around a construct the gate
+            // rejected are dropped after it (D-859). A lowering that fails
+            // keeps the diagnostics before it.
+            let covering = gate.without_errors(&projected);
+            let lowered =
+                crate::lowering::lower(pool, &files, scope, package_name, unit, &covering);
+            drop(covering);
+            Ok(match lowered {
+                Ok((typed_ast, declaration, mut lowered)) => {
+                    gate.recover(&mut lowered);
+                    projected.extend(lowered);
+                    Ok((typed_ast, declaration, projected))
+                }
+                Err(crate::lowering::LoweringFailure {
+                    failure,
+                    mut diagnostics,
+                }) => {
+                    gate.recover(&mut diagnostics);
+                    projected.extend(diagnostics);
+                    Err(CompileError::from(failure)
+                        .with_prior_diagnostics(&crate::diagnostic::project_all(&projected)))
+                }
+            })
         },
     )
     .map_err(|failure| located(failure, modules))?;
@@ -275,7 +286,10 @@ pub type Checked = (
 
 /// The checks of a checked program beside TypeScript's (without a
 /// syntactic diagnostic), added to `reported`, the pin's diagnostics: the
-/// STC0027 errors, each before the pin's errors that follow from it
+/// syntax gate's errors, with the features `features` lifted (`gate`,
+/// whose record of the constructs it rejected is returned for the
+/// lowering's refusals, D-859), the STC0027 errors but at a reference the
+/// gate rejects, each before the pin's errors that follow from it
 /// (`unavailable::relate`), then the import checks (`modules`), the
 /// Submilli rules of imports and scripts (`bindings`), of generic function
 /// values (`generic_conversions`), of the class forms TypeScript types
@@ -292,9 +306,14 @@ pub(crate) fn submilli_checks(
     scope: &GlobalScope<'_>,
     package_name: &str,
     resolution: &Resolution,
+    features: Features,
     reported: &mut Vec<crate::diagnostic::Diagnostic>,
-) -> Result<(), CompilerFailure> {
-    let unavailable = crate::unavailable::check(program, pool, files, scope)?;
+) -> Result<crate::gate::Gate, CompilerFailure> {
+    let mut gate = crate::gate::check(program, pool, files, features)?;
+    gate.relate_global_types(reported);
+    gate.place(reported);
+    let mut unavailable = crate::unavailable::check(program, pool, files, scope)?;
+    unavailable.retain(|(diagnostic, _)| !gate.reports_at(diagnostic.span));
     crate::unavailable::relate(reported, unavailable);
     reported.extend(crate::modules::type_only_imports(
         files,
@@ -319,7 +338,7 @@ pub(crate) fn submilli_checks(
     reported.extend(crate::pattern_rules::check(program, pool, files)?);
     reported.extend(crate::array_rules::check(program, pool, files)?);
     reported.extend(crate::exception_rules::check(program, pool, files)?);
-    Ok(())
+    Ok(gate)
 }
 
 /// Whether `diagnostics` has an error.

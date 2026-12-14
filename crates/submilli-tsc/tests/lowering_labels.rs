@@ -693,15 +693,15 @@ fn labels_in_a_program_with_errors_add_no_error_of_the_lowerings() {
     // A labeled statement an error covers whole is searched for what the
     // walk refuses for its syntax; the names a label's declaration
     // declares there are no new errors.
-    let source = "function f(): number {\n  let t = 0;\n  for (const z of 5) {\n    l: { var v = 1; break l; }\n    n: m: const w = 2;\n    t = w;\n  }\n  return t;\n}\nfunction main(): number { return 0; }\n";
+    let source = "function f(): number {\n  let t = 0;\n  for (const z of 5) {\n    l: { const k = { get w() { return 1; } }; break l; }\n    n: m: const w = 2;\n    t = w;\n  }\n  return t;\n}\nfunction main(): number { return 0; }\n";
     let found = located(source);
     assert_eq!(found.len(), 3, "{found:#?}");
     assert_eq!(found[1].0, "m");
     assert_eq!(
         found[2],
         (
-            "var v = 1;".to_string(),
-            not_lowered("a `VariableStatement`")
+            "get w() { return 1; }".to_string(),
+            not_lowered("a `GetAccessor`")
         )
     );
 }

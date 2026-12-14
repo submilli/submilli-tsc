@@ -8,8 +8,12 @@ use std::collections::BTreeMap;
 
 use common::on_big_stack;
 use submilli_front_end::FrontEnd;
-use submilli_tsc::TscFrontEnd;
+use submilli_tsc::{FeaturedFrontEnd, Features};
 use submilli_tsc_contract_parity::{contract, up};
+
+/// `TscFrontEnd` with every feature on: these tests read what the lowering
+/// does with the forms the gate rejects while a feature is off (D-857).
+const FRONT_END: FeaturedFrontEnd = FeaturedFrontEnd(Features::ALL);
 
 #[test]
 fn a_parse_reports_the_modules_the_engines_parse_reports() {
@@ -44,7 +48,7 @@ fn a_parse_reports_the_modules_the_engines_parse_reports() {
             .imports()
             .unwrap()
     });
-    let ours = TscFrontEnd
+    let ours = FRONT_END
         .parse_script(source.clone(), contract::FileId(0))
         .imports()
         .unwrap();

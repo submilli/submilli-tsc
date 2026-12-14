@@ -1,0 +1,8 @@
+types: 1 of 19 tsc entries compared, 1 differ
+
+line 4: new this()
+  tsc:  Base
+  ours: Derived
+
+errors:
+line 11: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

@@ -1,0 +1,8 @@
+types: 0 of 45 tsc entries compared, 0 differ
+
+errors:
+line 1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 8: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 13: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 18: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 22: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

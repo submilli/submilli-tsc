@@ -1,0 +1,9 @@
+types: 4 of 17 tsc entries compared, 2 differ
+
+line 14: x
+  tsc:  any
+  ours: unknown
+
+line 25: x
+  tsc:  any
+  ours: unknown

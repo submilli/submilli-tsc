@@ -261,10 +261,11 @@ fn a_part_of_a_value_is_what_decides_its_type() {
         &format!(
             "const xs: number[] = [];\nconst [a, ...r] = [...xs, {SYM}, f(1)];\nconst o = {{ r }};"
         ),
-        // An empty spread, a spread of a hole, a spread of a spread, a
-        // pattern longer than its value.
+        // An empty spread, a spread of an `undefined` element (a hole is
+        // the syntax gate's error, row `array-holes`), a spread of a
+        // spread, a pattern longer than its value.
         &format!("const [a, b] = [...[], {SYM}, f(1)];\nconst o = {{ b }};"),
-        &format!("const [a, b] = [...[{SYM}, , 1], f(1)];\nconst o = {{ a }};"),
+        &format!("const [a, b] = [...[{SYM}, undefined, 1], f(1)];\nconst o = {{ a }};"),
         &format!("const [a, b] = [...[...[{SYM}]], f(1)];\nconst o = {{ b }};"),
         &format!("const [a, b, c = {SYM}] = [1, f(1)];\nconst o = {{ c }};"),
         // A key a later spread writes again is no part of the literal.

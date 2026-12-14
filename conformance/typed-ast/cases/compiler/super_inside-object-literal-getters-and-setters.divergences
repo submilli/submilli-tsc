@@ -1,0 +1,8 @@
+types: 0 of 34 tsc entries compared, 0 differ
+
+errors:
+line 2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 5: ours: `super` is only valid inside a class method or constructor body (tsc accepts)
+line 8: ours: `super` is only valid inside a class method or constructor body (tsc accepts)
+line 19: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 21: ours: `super` is only valid inside a class method or constructor body (tsc accepts)

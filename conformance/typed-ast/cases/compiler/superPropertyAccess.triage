@@ -1,0 +1,1 @@
+line 29 type: artifact a write through `super` (`super.p = v`) is JavaScript's `[[Set]]` on the instance: the tree's receiver at `super`'s span is `this`, typed by the class, where tsc types `super` by the base class

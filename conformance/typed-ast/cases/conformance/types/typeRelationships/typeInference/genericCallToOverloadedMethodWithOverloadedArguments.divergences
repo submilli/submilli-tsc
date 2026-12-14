@@ -1,0 +1,22 @@
+types: 0 of 115 tsc entries compared, 0 differ
+
+errors:
+line 6: ours: `declare` is not allowed in a script (tsc accepts)
+line 8: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 9: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 19: ours: `declare` is not allowed in a script (tsc accepts)
+line 20: ours: `declare` is not allowed in a script (tsc accepts)
+line 22: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 34: ours: `declare` is not allowed in a script (tsc accepts)
+line 36: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 37: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 48: ours: `declare` is not allowed in a script (tsc accepts)
+line 49: ours: `declare` is not allowed in a script (tsc accepts)
+line 51: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 64: ours: `declare` is not allowed in a script (tsc accepts)
+line 65: ours: `declare` is not allowed in a script (tsc accepts)
+line 67: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 79: ours: `declare` is not allowed in a script (tsc accepts)
+line 80: ours: `declare` is not allowed in a script (tsc accepts)
+line 81: ours: `declare` is not allowed in a script (tsc accepts)
+line 83: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

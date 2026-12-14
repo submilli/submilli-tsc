@@ -23,8 +23,9 @@ use submilli_front_end::{
     BinOp, Diagnostic, ExprId, FileId, MangledName, PackageDeclaration, Span, Type, TypedAst, UnOp,
     ValueKind, ValueSymbol,
 };
+use submilli_tsc::Features;
 use submilli_tsc::SyntaxTree;
-use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
+use submilli_tsc::typechecker::infer::infer_with_features;
 
 const FILE: FileId = FileId(4);
 
@@ -1223,7 +1224,7 @@ fn with_state(source: &str) -> (TypedAst, Vec<Diagnostic>) {
     assert_eq!(diagnostics, []);
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain([state()]).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
-    infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap()
+    infer_with_features(Features::ALL, source, "main", &tree, &refs, &[]).unwrap()
 }
 
 #[test]

@@ -402,10 +402,10 @@ pub(crate) fn find(
 /// trivia, which is so skipped once, not once per name: nodes of
 /// distinct `pos` start at distinct tokens, whose trivia are apart.
 #[derive(Default)]
-struct TokenStarts(BTreeMap<(i32, bool, bool, bool), i32>);
+pub(crate) struct TokenStarts(BTreeMap<(i32, bool, bool, bool), i32>);
 
 impl TokenStarts {
-    fn of(&mut self, ast: &Ast, node: Node, root: Node) -> i32 {
+    pub(crate) fn of(&mut self, ast: &Ast, node: Node, root: Node) -> i32 {
         let key = (
             node.pos(ast),
             node_is_missing(ast, node),

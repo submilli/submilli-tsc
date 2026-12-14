@@ -18,5 +18,5 @@ line 20: arg
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
-line 5: ours: `declare` is not allowed in a script (tsc accepts)
+line 5: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 28: ours: `declare` is not allowed in a script (tsc accepts)

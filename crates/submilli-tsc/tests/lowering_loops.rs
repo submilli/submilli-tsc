@@ -568,21 +568,6 @@ fn a_loop_head_the_lowering_takes_by_no_syntax_of_its_own_is_refused_at_it() {
     // written each pass lowers since INT-059, `lowering_assignment_patterns`.)
     for (statement, at, construct) in [
         (
-            "for (var i = 0; i < 1; i++) {}",
-            "var i = 0",
-            "a `VariableDeclarationList`",
-        ),
-        (
-            "for (var x of [1]) {}",
-            "var x",
-            "a `VariableDeclarationList`",
-        ),
-        (
-            "for (var k in { a: 1 }) {}",
-            "var k",
-            "a `VariableDeclarationList`",
-        ),
-        (
             "for (let { [({ get v() { return \"a\"; } }).v as \"a\"]: a } = { a: 1 }; a < 1; ) {}",
             "get v() { return \"a\"; }",
             "a `GetAccessor`",
@@ -819,14 +804,14 @@ fn loops_in_a_program_with_errors_add_no_error_of_the_lowerings() {
     assert_eq!(found.len(), 1, "{found:#?}");
     // What the lowering refuses for its syntax is still reported beside
     // them, in a loop the error covers too.
-    let source = "function main(): number {\n  for (const x of 5) { var v = x; }\n  return 0;\n}\n";
+    let source = "function main(): number {\n  for (const x of 5) { const o = { get v() { return x; } }; }\n  return 0;\n}\n";
     let found = located(source);
     assert_eq!(found.len(), 2, "{found:#?}");
     assert_eq!(
         found[1],
         (
-            "var v = x;".to_string(),
-            not_lowered("a `VariableStatement`")
+            "get v() { return x; }".to_string(),
+            not_lowered("a `GetAccessor`")
         )
     );
 }

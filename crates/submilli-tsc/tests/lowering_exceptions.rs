@@ -409,24 +409,28 @@ fn what_of_a_catch_clause_stays_refused_is_refused_with_its_owner() {
 #[test]
 fn a_var_of_a_try_read_by_an_earlier_closure_is_the_vars_error_alone() {
     // I-202: a `var` is the function's name wherever it is (row `var`,
-    // PRF-001, refused with its statement); a closure's read of it before
-    // it, in a `try`'s block, its clauses' (a later one too) or its `finally`, is
-    // that error's.
+    // the syntax gate's error at its keyword since PRF-001, the
+    // lowering's refusal of its statement dropped, D-859); a closure's
+    // read of it before it, in a `try`'s block, its clauses' (a later one
+    // too) or its `finally`, is that error's.
     for (statement, var) in [
-        ("try { var x = 1; } catch { }", "var x = 1;"),
-        ("try { } catch (e) { var x = 1; }", "var x = 1;"),
+        ("try { var x = 1; } catch { }", "var"),
+        ("try { } catch (e) { var x = 1; }", "var"),
         (
             "try { } catch (e: TypeError) { } catch (e) { var x = 1; }",
-            "var x = 1;",
+            "var",
         ),
-        ("try { } finally { if (true) { var x = 1; } }", "var x = 1;"),
+        ("try { } finally { if (true) { var x = 1; } }", "var"),
     ] {
         let source = format!(
             "function f(): number {{\n  const g = (): number => x;\n  {statement}\n  return g();\n}}\nfunction main(): number {{ return f(); }}\n"
         );
         assert_eq!(
             located(&source),
-            [(var.to_string(), not_lowered("a `VariableStatement`"))],
+            [(
+                var.to_string(),
+                "'var' declarations are excluded from this language profile.".to_string()
+            )],
             "{statement}"
         );
     }
@@ -461,7 +465,7 @@ fn throw_and_try_in_a_program_with_errors_add_no_error_of_the_lowerings() {
     // A `try` an error covers whole is searched for what the walk refuses
     // for its syntax: in its block, its clause's variable and block, its
     // `finally` and a thrown value.
-    let source = "function main(): number {\n  let t = 0;\n  for (const z of 5) {\n    try { var v = 1; } catch ({ [({ get v() { return \"a\"; } }).v as \"a\"]: a, b = (t as any) }) { t = 3; } finally { class L {} }\n    throw (t as any);\n  }\n  return t;\n}\n";
+    let source = "function main(): number {\n  let t = 0;\n  for (const z of 5) {\n    try { const k = { get w() { return 1; } }; } catch ({ [({ get v() { return \"a\"; } }).v as \"a\"]: a, b = (t as any) }) { t = 3; } finally { class L {} }\n    throw (t as any);\n  }\n  return t;\n}\n";
     let found = located(source);
     let refused: Vec<(String, String)> = found
         .into_iter()
@@ -471,8 +475,8 @@ fn throw_and_try_in_a_program_with_errors_add_no_error_of_the_lowerings() {
         refused,
         [
             (
-                "var v = 1;".to_string(),
-                not_lowered("a `VariableStatement`")
+                "get w() { return 1; }".to_string(),
+                not_lowered("a `GetAccessor`")
             ),
             (
                 "get v() { return \"a\"; }".to_string(),
@@ -741,7 +745,7 @@ fn several_catch_clauses_in_a_program_with_errors_add_no_error_of_the_lowerings(
     }
     // A `try` an error covers whole is searched for what the walk refuses
     // for its syntax in every clause, in order.
-    let source = "function main(): number {\n  let t = 0;\n  for (const z of 5) {\n    try { t = 1; } catch (e: TypeError) { var v = 1; } catch ({ [({ get v() { return \"a\"; } }).v as \"a\"]: a }: RangeError) { t = 2; } catch (e) { class L {} }\n  }\n  return t;\n}\n";
+    let source = "function main(): number {\n  let t = 0;\n  for (const z of 5) {\n    try { t = 1; } catch (e: TypeError) { const k = { get w() { return 1; } }; } catch ({ [({ get v() { return \"a\"; } }).v as \"a\"]: a }: RangeError) { t = 2; } catch (e) { class L {} }\n  }\n  return t;\n}\n";
     let refused: Vec<(String, String)> = located(source)
         .into_iter()
         .filter(|(_, message)| message.starts_with("this compiler"))
@@ -750,8 +754,8 @@ fn several_catch_clauses_in_a_program_with_errors_add_no_error_of_the_lowerings(
         refused,
         [
             (
-                "var v = 1;".to_string(),
-                not_lowered("a `VariableStatement`")
+                "get w() { return 1; }".to_string(),
+                not_lowered("a `GetAccessor`")
             ),
             (
                 "get v() { return \"a\"; }".to_string(),

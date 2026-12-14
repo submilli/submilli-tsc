@@ -1,0 +1,16 @@
+types: 2 of 43 tsc entries compared, 0 differ
+
+errors:
+line 5: ours: expected `Error`, got `T` (tsc accepts)
+line 7: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 10: ours: expected `Error`, got `"a"` (tsc accepts)
+line 17: ours: expected `Error`, got `number` (tsc accepts)
+line 20: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 22: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 24: ours: expected `Error`, got `null` (tsc accepts)
+line 26: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 27: ours: expected `Error`, got `number` (tsc accepts)
+line 32: ours: expected `Error`, got `T` (tsc accepts)
+line 36: ours: expected `Error`, got `this` (tsc accepts)
+line 40: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 43: ours: expected `Error`, got `{ id: number; biz(): never; }` (tsc accepts)

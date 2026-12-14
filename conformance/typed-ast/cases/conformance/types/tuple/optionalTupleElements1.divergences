@@ -1,0 +1,7 @@
+types: 49 of 106 tsc entries compared, 0 differ
+
+errors:
+line 38: ours: Array literal holes are excluded from this language profile. (tsc accepts)
+line 41: ours: Array literal holes are excluded from this language profile. (tsc accepts)
+line 42: ours: Array literal holes are excluded from this language profile. (tsc accepts)
+line 43: ours: Array literal holes are excluded from this language profile. (tsc accepts)

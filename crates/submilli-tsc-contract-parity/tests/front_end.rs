@@ -13,8 +13,12 @@ use submilli_front_end::{
     CompileError, Diagnostic, FileId, FrontEnd, ModulePath, PackageDeclaration, PackageRequest,
     PackageSurface, Severity, Span,
 };
-use submilli_tsc::TscFrontEnd;
+use submilli_tsc::{FeaturedFrontEnd, Features};
 use submilli_tsc_contract_parity::up;
+
+/// `TscFrontEnd` with every feature on: these tests read what the lowering
+/// does with the forms the gate rejects while a feature is off (D-857).
+const FRONT_END: FeaturedFrontEnd = FeaturedFrontEnd(Features::ALL);
 
 /// The engine's script request against the runtime's declarations and the
 /// core standard library, as its callers make one.
@@ -30,7 +34,7 @@ fn compile(source: &str) -> Result<up::CompiledScript, CompileError> {
     on_big_stack(move || {
         with_request(|request| {
             up::compile::compile_parsed_script(
-                TscFrontEnd.parse_script(source, FileId(0)),
+                FRONT_END.parse_script(source, FileId(0)),
                 "script.ts",
                 request,
             )
@@ -52,7 +56,7 @@ fn the_engine_runs_its_submilli_rules_on_our_tree() {
     // tree, as on its own front end's.
     let source = "const n: number = 1;\nconsole.log(n);\n";
     with_request(|request| {
-        let checked = TscFrontEnd
+        let checked = FRONT_END
             .parse_script(source.to_string(), FileId(0))
             .check(request)
             .unwrap();
@@ -84,7 +88,7 @@ fn the_engine_runs_its_submilli_rules_on_our_tree() {
     let checked = on_big_stack(|| {
         with_request(|request| {
             up::compile::check_parsed_script(
-                TscFrontEnd.parse_script(source.to_string(), FileId(0)),
+                FRONT_END.parse_script(source.to_string(), FileId(0)),
                 request,
             )
         })
@@ -102,7 +106,7 @@ fn the_engines_rules_report_beside_typescripts_errors_and_nothing_runs() {
     // beside it; the program is never compiled to Wasm.
     let source = "const n: number = \"a\";\n";
     with_request(|request| {
-        let checked = TscFrontEnd
+        let checked = FRONT_END
             .parse_script(source.to_string(), FileId(0))
             .check(request)
             .unwrap();
@@ -124,7 +128,7 @@ fn the_engines_rules_report_beside_typescripts_errors_and_nothing_runs() {
     let checked = on_big_stack(|| {
         with_request(|request| {
             up::compile::check_parsed_script(
-                TscFrontEnd.parse_script(source.to_string(), FileId(0)),
+                FRONT_END.parse_script(source.to_string(), FileId(0)),
                 request,
             )
         })
@@ -256,7 +260,7 @@ fn the_engine_compiles_a_package_through_our_front_end() {
         surface: PackageSurface::Public,
     };
     let compiled =
-        on_big_stack(|| up::compile::compile_package_request(&TscFrontEnd, &request)).unwrap();
+        on_big_stack(|| up::compile::compile_package_request(&FRONT_END, &request)).unwrap();
     assert_eq!(messages(&compiled.warnings), Vec::<String>::new());
     assert!(!compiled.wasm.is_empty());
     assert_eq!(

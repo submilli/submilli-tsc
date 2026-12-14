@@ -1,0 +1,7 @@
+types: 1 of 21 tsc entries compared, 0 differ
+
+errors:
+line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 6: ours: Decorators are excluded from this language profile. (tsc accepts)
+line 7: ours: Decorators are excluded from this language profile. (tsc accepts)
+line 8: ours: Decorators are excluded from this language profile. (tsc accepts)

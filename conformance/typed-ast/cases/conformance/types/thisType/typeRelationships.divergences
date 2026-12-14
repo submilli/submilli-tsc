@@ -1,0 +1,50 @@
+types: 51 of 136 tsc entries compared, 11 differ
+
+line 8: this.self
+  tsc:  this
+  ours: C
+
+line 18: this.self
+  tsc:  this
+  ours: C
+
+line 24: this.self
+  tsc:  this
+  ours: D
+
+line 25: this.foo()
+  tsc:  this
+  ours: D
+
+line 28: this.self1
+  tsc:  this
+  ours: D
+
+line 29: this.self2
+  tsc:  this
+  ours: D
+
+line 30: this.self3
+  tsc:  this
+  ours: D
+
+line 31: this.self
+  tsc:  this
+  ours: D
+
+line 32: this.self
+  tsc:  this
+  ours: D
+
+line 33: this.self
+  tsc:  this
+  ours: D
+
+line 34: this.self
+  tsc:  this
+  ours: D
+
+errors:
+line 12: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 13: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 14: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

@@ -1,0 +1,28 @@
+types: 6 of 25 tsc entries compared, 6 differ
+
+line 2: x
+  tsc:  any
+  ours: unknown
+
+line 2: y
+  tsc:  any
+  ours: unknown
+
+line 2: z
+  tsc:  any
+  ours: unknown
+
+line 2: a1
+  tsc:  any
+  ours: unknown
+
+line 2: a2
+  tsc:  any
+  ours: unknown
+
+line 2: a3
+  tsc:  any
+  ours: unknown
+
+errors:
+line 1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

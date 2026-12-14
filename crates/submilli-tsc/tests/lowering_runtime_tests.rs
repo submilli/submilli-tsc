@@ -26,8 +26,9 @@ use submilli_front_end::{
     MethodSig, ObjectField, Package, PackageDeclaration, Param, PropertySig, Shape, Span, Type,
     TypeKind, TypeSymbol, TypedAst, ValueKind, ValueSymbol, Visibility, mangle,
 };
+use submilli_tsc::Features;
 use submilli_tsc::SyntaxTree;
-use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
+use submilli_tsc::typechecker::infer::infer_with_features;
 
 const FILE: FileId = FileId(4);
 
@@ -52,7 +53,7 @@ fn try_inferred_with(
     assert_eq!(diagnostics, []);
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain(extra.iter().cloned()).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
-    match infer_with_transitive_checked(source, "main", &tree, &refs, &[]) {
+    match infer_with_features(Features::ALL, source, "main", &tree, &refs, &[]) {
         Ok(inferred) => Ok(inferred),
         Err(error) => Err(error
             .fatal
@@ -2226,7 +2227,8 @@ fn a_script_with_an_error_builds_its_runtime_tests_and_meets_their_limit() {
     let (tree, _) = SyntaxTree::parse(&refused, FILE).unwrap();
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain([chain(1025)]).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
-    let failed = infer_with_transitive_checked(&refused, "main", &tree, &refs, &[]).unwrap_err();
+    let failed =
+        infer_with_features(Features::ALL, &refused, "main", &tree, &refs, &[]).unwrap_err();
     assert!(
         matches!(failed.fatal, Some(CompilerFailure::Limit { .. })),
         "{failed:?}"

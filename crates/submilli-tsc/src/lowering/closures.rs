@@ -848,9 +848,10 @@ impl Lowerer<'_, '_> {
                 // effect, no read of this block names it, the pin's
                 // TS2304; a `var` there is the function's name.) A `var`
                 // is the function's name wherever it is, in a loop's head
-                // or a block inside the statement too (row `var`, PRF-001,
-                // refused with its statement; I-202, INT-022): the
-                // `let` and `const` of such a block are its own.
+                // or a block inside the statement too (row `var`, the
+                // syntax gate's error since PRF-001, refused with its
+                // statement; I-202, INT-022): the `let` and `const` of such
+                // a block are its own.
                 _ => {
                     let mut bodies = vec![(node, false)];
                     while let Some((next, in_block)) = bodies.pop() {

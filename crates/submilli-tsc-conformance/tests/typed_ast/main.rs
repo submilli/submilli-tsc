@@ -58,10 +58,14 @@ use std::path::{Path, PathBuf};
 
 use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::{Diagnostic, FileId, FrontEnd, ScriptRequest, Severity};
-use submilli_tsc::TscFrontEnd;
+use submilli_tsc::{FeaturedFrontEnd, Features};
 use submilli_tsc_conformance::baseline::type_symbol::{TypeWriterResult, new_type_writer_walker};
 
 use corpus::{Case, CaseFile};
+
+/// `TscFrontEnd` with every feature on: these tests read what the lowering
+/// does with the forms the gate rejects while a feature is off (D-857).
+const FRONT_END: FeaturedFrontEnd = FeaturedFrontEnd(Features::ALL);
 
 /// The file id of a case's script.
 pub(crate) const CASE_FILE: FileId = FileId(0);
@@ -214,7 +218,7 @@ fn run_case(case: &Case, request: &ScriptRequest<'_>) -> Outcome {
 /// A script's outcome: its check through `TscFrontEnd`, and for a tree
 /// with no refusal, the oracle's and the comparison.
 fn check_case(source: &str, request: &ScriptRequest<'_>) -> Outcome {
-    let parsed = TscFrontEnd.parse_script(source.to_string(), CASE_FILE);
+    let parsed = FRONT_END.parse_script(source.to_string(), CASE_FILE);
     let syntax = parsed
         .diagnostics()
         .iter()
@@ -524,12 +528,14 @@ fn rel(path: &Path) -> String {
 /// The tree `TscFrontEnd` lowers of `source`, a script checked as a case is.
 #[cfg(test)]
 fn lower(source: &str) -> submilli_front_end::TypedAst {
-    corpus::with_request(&corpus::runtime_declarations(), |request| match TscFrontEnd
-        .parse_script(source.to_string(), CASE_FILE)
-        .check(request)
-    {
-        Ok(checked) => checked.typed_ast,
-        Err(error) => panic!("no tree of {source:?}: {error:?}"),
+    corpus::with_request(&corpus::runtime_declarations(), |request| {
+        match FRONT_END
+            .parse_script(source.to_string(), CASE_FILE)
+            .check(request)
+        {
+            Ok(checked) => checked.typed_ast,
+            Err(error) => panic!("no tree of {source:?}: {error:?}"),
+        }
     })
 }
 

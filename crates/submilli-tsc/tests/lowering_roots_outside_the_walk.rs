@@ -720,16 +720,24 @@ fn the_walks_guards_by_their_programs() {
         found[1].0 == "symbol" && found[1].1.contains("`symbol`"),
         "{found:#?}"
     );
-    // Fail-safe, refused beside the alias as at the base: a literal of a
-    // hole (refused for its hole too). (`typeof` of a qualified name and a
-    // variable of a pattern are followed since INT-106.)
+    // A literal of a hole: the syntax gate's error at the hole (row
+    // `array-holes`, PRF-001), which drops the lowering's refusal of the
+    // literal (D-859), beside the alias's. (`typeof` of a qualified name
+    // and a variable of a pattern are followed since INT-106.)
     let source = program(&format!(
         "{SYMBOL}const s = 1 as unknown as S;\nconst o = [s, , s];"
     ));
     let found = located(&source);
-    assert!(
-        found.first() == Some(&alias_refusal()) && found.iter().any(|(text, _)| text == "[s, , s]"),
-        "{source}\n{found:#?}"
+    assert_eq!(
+        found,
+        [
+            (
+                ",".to_string(),
+                "Array literal holes are excluded from this language profile.".to_string()
+            ),
+            alias_refusal()
+        ],
+        "{source}"
     );
 }
 

@@ -1,0 +1,13 @@
+types: 4 of 48 tsc entries compared, 1 differ
+
+line 22: obj
+  tsc:  A<T> & B<U>
+  ours: { a: T; b: U }
+
+errors:
+line 2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 10: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 11: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 12: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 26: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 27: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

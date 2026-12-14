@@ -1,4 +1,5 @@
 types: 0 of 12 tsc entries compared, 0 differ
 
 errors:
+line 3: ours: 'export =' assignments are excluded from this language profile. (tsc accepts)
 line 13: ours: `Function` is not available in Submilli (tsc accepts)
