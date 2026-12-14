@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""Run a `cargo test` command; rerun alone the wall-clock tests that failed in it (D-870).
+
+Many tests compare the time of a small and a large program (linear work,
+D-204). The workspace run executes each test binary on every core at once,
+so such a test can fail because a sibling took its CPU, not because the work
+grew. When every failure of the run is such a test, each one is run again
+alone, single-threaded, from the binary cargo built (at most twice); the
+command passes if each passes alone. Any other failure (an assertion of a
+test that measures no time, a crashed binary, a build error, a doc test, an
+unparsed output) fails as before, and so does a timing test that fails alone:
+superlinear work fails alone too.
+
+Usage:
+  scripts/retry-timing-tests.py run -- <cargo test command...>
+  scripts/retry-timing-tests.py selftest
+"""
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ATTEMPTS = 2
+RUNNING = re.compile(r"^\s+Running (?:unittests )?(\S+) \((\S+)\)\s*$")
+DOC_TESTS = re.compile(r"^\s+Doc-tests ")
+FAILURE = re.compile(r"^---- (\S+) stdout ----\s*$")
+PANIC = re.compile(r"panicked at (\S+?):\d+:\d+:\s*$")
+RESULT = re.compile(r"^test result: (ok|FAILED)\. \d+ passed; (\d+) failed;")
+TARGETS_FAILED = re.compile(r"^error: (\d+) targets? failed:\s*$")
+TIMING = ("Instant::now", ".elapsed()")
+
+
+@dataclass
+class Target:
+    source: str
+    binary: str
+    failures: list = field(default_factory=list)  # [name, panic file or None]
+    failed: int = 0
+    finished: bool = False
+
+
+def parse(lines):
+    """The test targets of a cargo test output and cargo's count of failed targets."""
+    targets, current, targets_failed = [], None, None
+    last_failure = None
+    for line in lines:
+        if m := RUNNING.match(line):
+            current = Target(m.group(1), m.group(2))
+            targets.append(current)
+            last_failure = None
+        elif DOC_TESTS.match(line):
+            current, last_failure = None, None
+        elif current is not None and (m := FAILURE.match(line)):
+            last_failure = [m.group(1), None]
+            current.failures.append(last_failure)
+        elif last_failure is not None and last_failure[1] is None and (m := PANIC.search(line)):
+            last_failure[1] = m.group(1)
+        elif current is not None and (m := RESULT.match(line)):
+            current.failed, current.finished = int(m.group(2)), True
+            last_failure = None
+        elif m := TARGETS_FAILED.match(line):
+            targets_failed = int(m.group(1))
+    return targets, targets_failed
+
+
+def crate_dir(root, path):
+    """The nearest directory holding a Cargo.toml above a file, under the root."""
+    d = (root / path).resolve().parent
+    root = root.resolve()
+    while d == root or root in d.parents:
+        if (d / "Cargo.toml").is_file():
+            return d
+        if d == root:
+            break
+        d = d.parent
+    return None
+
+
+def body_of(text, name):
+    """The text of `fn name(` up to the next `#[test]`, or None."""
+    m = re.search(r"\bfn " + re.escape(name) + r"\s*\(", text)
+    if not m:
+        return None
+    rest = text[m.end():]
+    n = re.search(r"^\s*#\[test\]", rest, re.M)
+    return rest[: n.start()] if n else rest
+
+
+def is_timing(root, crate, target, name, panic_file):
+    short = name.rsplit("::", 1)[-1]
+    for path in (root / panic_file, crate / target.source):
+        try:
+            body = body_of(path.read_text(errors="replace"), short)
+        except OSError:
+            continue
+        if body is not None:
+            return any(t in body for t in TIMING)
+    return False
+
+
+def retry_plan(root, lines, code):
+    """The (crate dir, binary, test name) to rerun, or a reason not to retry."""
+    if code == 0:
+        return None, "passed"
+    targets, targets_failed = parse(lines)
+    failing = [t for t in targets if not t.finished or t.failed]
+    if not failing:
+        return None, "no failed test target (a build error?)"
+    if targets_failed != len(failing):
+        return None, f"cargo counts {targets_failed} failed targets, the output shows {len(failing)}"
+    plan = []
+    for t in failing:
+        if not t.finished:
+            return None, f"{t.binary} gave no result (a crash?)"
+        if t.failed != len(t.failures):
+            return None, f"{t.binary}: {t.failed} failed, {len(t.failures)} reported"
+        for name, panic_file in t.failures:
+            crate = crate_dir(root, panic_file) if panic_file else None
+            if crate is None or not is_timing(root, crate, t, name, panic_file):
+                return None, f"{name} is not a timing test"
+            plan.append((crate, root / t.binary, name))
+    return plan, None
+
+
+def rerun(plan):
+    ok = True
+    for crate, binary, name in plan:
+        env = dict(os.environ, CARGO_MANIFEST_DIR=str(crate))
+        passed = False
+        for attempt in range(1, ATTEMPTS + 1):
+            r = subprocess.run(
+                [str(binary), "--exact", name, "--test-threads=1"],
+                cwd=crate, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+            if r.returncode == 0:
+                passed = True
+                break
+            sys.stdout.write(r.stdout)
+        verdict = f"passed alone (attempt {attempt})" if passed else f"FAILED alone {ATTEMPTS} times"
+        print(f"timing-retry: {name} ({binary.name}): failed under load, {verdict}", flush=True)
+        ok = ok and passed
+    return ok
+
+
+def run(root, command):
+    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    lines = []
+    for line in proc.stdout:
+        sys.stdout.write(line)
+        lines.append(line.rstrip("\n"))
+    code = proc.wait()
+    plan, reason = retry_plan(root, lines, code)
+    if plan is None:
+        if code != 0:
+            print(f"timing-retry: no retry: {reason}", flush=True)
+        return code
+    return 0 if rerun(plan) else code
+
+
+def selftest():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        crate = root / "crates" / "c"
+        (crate / "tests").mkdir(parents=True)
+        (crate / "Cargo.toml").write_text("[package]\n")
+        (crate / "tests" / "t.rs").write_text(
+            "#[test]\nfn linear() {\n    let s = Instant::now();\n    assert!(s.elapsed() < LIMIT);\n}\n"
+            "#[test]\nfn plain() {\n    assert_eq!(1, 2);\n}\n"
+        )
+        deps = root / "target" / "release" / "deps"
+        deps.mkdir(parents=True)
+        calls = root / "calls"
+        binary = deps / "t-0"
+        # The fake binary exits with the code in the file `exit` and logs its arguments and cwd.
+        binary.write_text(f'#!/bin/sh\necho "$PWD $*" >> {calls}\nexit $(cat {root}/exit)\n')
+        binary.chmod(0o755)
+
+        def output(*failures, result=True, targets=1):
+            out = ["   Compiling c", "     Running tests/t.rs (target/release/deps/t-0)", "running 2 tests"]
+            for name, panic in failures:
+                out += [f"---- {name} stdout ----", "", f"thread '{name}' (1) panicked at {panic}:", "big"]
+            if result:
+                out.append(f"test result: FAILED. 1 passed; {len(failures)} failed; 0 ignored;")
+            if targets:
+                out += [f"error: {targets} target{'s' if targets > 1 else ''} failed:", "    `-p c --test t`"]
+            return out
+
+        linear = ("linear", "crates/c/tests/t.rs:4:5")
+        plain = ("plain", "crates/c/tests/t.rs:8:5")
+        cases = [
+            ("timing failure passes alone", output(linear), "0", 0, 1),
+            ("timing failure fails alone twice", output(linear), "101", 101, 2),
+            ("other failure", output(plain), "0", 101, 0),
+            ("timing and other failures", output(linear, plain), "0", 101, 0),
+            ("binary gave no result", output(linear, result=False), "0", 101, 0),
+            ("cargo counts another failed target", output(linear, targets=2), "0", 101, 0),
+            ("no failed target (build error)", ["error[E0425]: cannot find value", "error: could not compile"], "0", 101, 0),
+            ("doc test failure", ["     Running tests/t.rs (target/release/deps/t-0)",
+                                  "test result: ok. 2 passed; 0 failed; 0 ignored;",
+                                  "   Doc-tests c", "---- src/lib.rs - linear (line 3) stdout ----",
+                                  "test result: FAILED. 0 passed; 1 failed; 0 ignored;",
+                                  "error: 1 target failed:"], "0", 101, 0),
+            ("panic outside a crate", output(("linear", "/elsewhere/t.rs:4:5")), "0", 101, 0),
+        ]
+        bad, all_calls = 0, []
+        for title, lines, exit_alone, want, want_calls in cases:
+            (root / "exit").write_text(exit_alone)
+            calls.write_text("")
+            plan, _ = retry_plan(root, lines, 101)
+            got = 101 if plan is None else (0 if rerun_quiet(plan) else 101)
+            made = calls.read_text().splitlines()
+            all_calls += made
+            n = len(made)
+            if (got, n) != (want, want_calls):
+                print(f"selftest: {title}: exit {got} after {n} reruns, expected {want} after {want_calls}")
+                bad += 1
+        want_call = f"{crate.resolve()} --exact linear --test-threads=1"
+        if not all_calls or any(c != want_call for c in all_calls):
+            print(f"selftest: reruns {all_calls!r}, expected each {want_call!r}")
+            bad += 1
+        plan, reason = retry_plan(root, ["anything"], 0)
+        if plan is not None or reason != "passed":
+            print("selftest: a passing command was retried")
+            bad += 1
+    print(f"retry-timing-tests selftest: {'ok' if not bad else f'{bad} failed'}")
+    return 1 if bad else 0
+
+
+def rerun_quiet(plan):
+    saved = sys.stdout
+    try:
+        sys.stdout = open(os.devnull, "w")
+        return rerun(plan)
+    finally:
+        sys.stdout.close()
+        sys.stdout = saved
+
+
+def main(argv):
+    if argv[1:2] == ["selftest"]:
+        return selftest()
+    if argv[1:3] == ["run", "--"] and len(argv) > 3:
+        return run(Path.cwd(), argv[3:])
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

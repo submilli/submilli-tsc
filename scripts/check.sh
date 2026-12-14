@@ -12,7 +12,9 @@ Stages, in order:
   plan         docs/plan.md table, owner references, decision ids (scripts/check-plan.py)
   selftest     self-tests of the floor comparison (scripts/conformance-compare-test.py)
                and of the gate's reporting of both modes and the `typed` and
-               `interventions` stages' calls (scripts/conformance-selftest.sh)
+               `interventions` stages' calls (scripts/conformance-selftest.sh),
+               and of the `test` stage's rerun of timing tests
+               (scripts/retry-timing-tests.py selftest)
   refs         the pinned TypeScript checkout exists at the pin
   interventions  every change to a crate ported from the pin is marked
                `SUBMILLI INTERVENTION (<id>)` and listed in docs/interventions.md
@@ -34,7 +36,9 @@ Stages, in order:
                submilli_mode)
   test         cargo test --release --workspace, and the syntax gate's tests
                with every language feature off (--no-default-features) and
-               every Cargo feature on (--all-features)
+               every Cargo feature on (--all-features); a run whose only failures
+               are wall-clock tests reruns each alone, single-threaded, and
+               passes if each passes alone (scripts/retry-timing-tests.py, D-870)
   baselines    the suites of the `baselines` test other than the corpus (support,
                units_*, project_checks)
   typed        the TypeScript conformance on the `TypedAst` (INT-028, D-233): the
@@ -112,7 +116,10 @@ gate() {
 
 stage_plan() { python3 scripts/check-plan.py; }
 
-stage_selftest() { python3 scripts/conformance-compare-test.py && scripts/conformance-selftest.sh; }
+stage_selftest() {
+  python3 scripts/conformance-compare-test.py && scripts/conformance-selftest.sh &&
+    python3 scripts/retry-timing-tests.py selftest
+}
 
 stage_refs() {
   local head
@@ -159,12 +166,15 @@ stage_clippy() {
 
 # The syntax gate is built three ways (PRF-001, D-857, PRF-014): the
 # product's default features (the workspace run), every language feature
-# off (--no-default-features) and every Cargo feature on.
+# off (--no-default-features) and every Cargo feature on. A run whose only
+# failures are tests that measure wall-clock time reruns each alone, and
+# passes if each passes alone (scripts/retry-timing-tests.py, D-870).
+timed_cargo_test() { python3 scripts/retry-timing-tests.py run -- cargo test "$@"; }
 stage_test() {
-  cargo test --release --locked --workspace --no-fail-fast &&
-  cargo test --release --locked -p submilli-tsc --no-default-features --no-fail-fast \
+  timed_cargo_test --release --locked --workspace --no-fail-fast &&
+  timed_cargo_test --release --locked -p submilli-tsc --no-default-features --no-fail-fast \
       --lib --test gate &&
-  cargo test --release --locked -p submilli-tsc --all-features --no-fail-fast \
+  timed_cargo_test --release --locked -p submilli-tsc --all-features --no-fail-fast \
       --lib --test gate
 }
 
