@@ -11,10 +11,15 @@ Usage: scripts/check.sh [--conformance] [--only STAGES]
 Stages, in order:
   plan         docs/plan.md table, owner references, decision ids (scripts/check-plan.py)
   selftest     self-tests of the floor comparison (scripts/conformance-compare-test.py)
+               and of the gate's reporting of both modes and the `typed` and
+               `interventions` stages' calls (scripts/conformance-selftest.sh)
   refs         the pinned TypeScript checkout exists at the pin
   interventions  every change to a crate ported from the pin is marked
                `SUBMILLI INTERVENTION (<id>)` and listed in docs/interventions.md
-               (scripts/check-interventions.py selftest and check; D-231)
+               (scripts/check-interventions.py selftest and check; D-231), and
+               the hook table of docs/divergences.md places every row that
+               changes what `submilli` mode reports (scripts/check-hook-table.py
+               selftest and check; D-853)
   contract     every git dependency on submilli-runtime (the contract crate
                submilli-front-end, the engine) at CONTRACT_PIN of
                scripts/fetch-references.sh, in the manifests and the locks,
@@ -25,13 +30,15 @@ Stages, in order:
   fmt          cargo fmt --check
   codegen      the generated AST files match tools/ts_ast_codegen
   clippy       cargo clippy --workspace --all-targets -D warnings, and the
-               harness targets that --all-targets skips (baselines, soak, typed_ast)
+               harness targets that --all-targets skips (baselines, soak, typed_ast,
+               submilli_mode)
   test         cargo test --release --workspace
   baselines    the suites of the `baselines` test other than the corpus (support,
                units_*, project_checks)
   typed        the TypeScript conformance on the `TypedAst` (INT-028, D-233): the
                pin's single-file cases through TscFrontEnd against the pin's
-               `.types`, ratcheted by conformance/typed-ast/ (the `typed_ast` test)
+               `.types`, ratcheted by conformance/typed-ast/ (the `typed_ast` test);
+               the unit tests of the `submilli_mode` runner
   soak         1,000 corpus configurations in one process: resident memory
                flat after the warm-up, live heap back to the byte
                (crates/submilli-tsc-conformance/tests/soak.rs)
@@ -45,7 +52,10 @@ Stages, in order:
                beside the engine, the detectors of the run-time causes and
                the differential fuzz, which need node on the PATH; D-238)
   conformance  only with --conformance: the corpus floor in pin mode
-               (scripts/conformance.sh; conformance/baseline.tsv.gz, exclusions.tsv)
+               (scripts/conformance.sh; conformance/baseline.tsv.gz, exclusions.tsv),
+               and the corpus in submilli mode, classified, with the inclusion
+               invariant checked (the `submilli_mode` test; conformance/submilli;
+               PRF-000, D-852)
 
 Options:
   --conformance    also run the conformance stage
@@ -100,7 +110,7 @@ gate() {
 
 stage_plan() { python3 scripts/check-plan.py; }
 
-stage_selftest() { python3 scripts/conformance-compare-test.py; }
+stage_selftest() { python3 scripts/conformance-compare-test.py && scripts/conformance-selftest.sh; }
 
 stage_refs() {
   local head
@@ -116,7 +126,12 @@ stage_refs() {
 }
 
 # The contract is upstream's crate at the pin (D-224, INT-018).
-stage_interventions() { python3 scripts/check-interventions.py selftest && python3 scripts/check-interventions.py check; }
+# The hook table of docs/divergences.md places every row that changes what
+# `submilli` mode reports (PRF-000, D-853).
+stage_interventions() {
+  python3 scripts/check-interventions.py selftest && python3 scripts/check-interventions.py check &&
+    python3 scripts/check-hook-table.py selftest && python3 scripts/check-hook-table.py check
+}
 
 # The parity table's generated columns are the runtime's diagnostics at
 # the contract pin (DIA-002, principle 8 of docs/diagnostics.md).
@@ -136,7 +151,8 @@ stage_codegen() {
 # skips (I-002).
 stage_clippy() {
   cargo clippy --locked --workspace --all-targets -- -D warnings &&
-    cargo clippy --locked -p submilli-tsc-conformance --test baselines --test soak --test typed_ast -- -D warnings
+    cargo clippy --locked -p submilli-tsc-conformance --test baselines --test soak --test typed_ast \
+      --test submilli_mode -- -D warnings
 }
 
 stage_test() { cargo test --release --locked --workspace --no-fail-fast; }
@@ -149,8 +165,14 @@ stage_baselines() {
 }
 
 # The TypeScript conformance on the `TypedAst` (INT-028): `typed_ast` is
-# `test = false`, so --workspace skips it.
-stage_typed() { cargo test --release --locked -p submilli-tsc-conformance --test typed_ast; }
+# `test = false`, so --workspace skips it. The unit tests of the `submilli`
+# mode runner (`submilli_mode`, also `test = false`) run here too, without its
+# corpus run, which `conformance` makes (PRF-000).
+stage_typed() {
+  cargo test --release --locked -p submilli-tsc-conformance --test typed_ast &&
+  cargo test --release --locked -p submilli-tsc-conformance --test submilli_mode -- \
+    --skip submilli_mode --exact
+}
 
 # The panic ratchet (D-016): its self-test on lints/ratchet-fixture and the
 # production gate's fixtures, then the counts of the production crates.
@@ -182,7 +204,7 @@ stage_soak() { cargo test --release --locked -p submilli-tsc-conformance --test 
 
 # The corpus floor in pin mode (D-003, D-030): scripts/conformance.sh runs the
 # whole corpus and compares it with conformance/baseline.tsv.gz and
-# conformance/exclusions.tsv.
+# conformance/exclusions.tsv; then the corpus in submilli mode (PRF-000).
 stage_conformance() { scripts/conformance.sh check; }
 
 gate plan stage_plan

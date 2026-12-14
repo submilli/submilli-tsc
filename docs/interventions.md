@@ -28,10 +28,17 @@ table and applies it again. The `interventions` stage of `scripts/check.sh`
 here differ, by count, for any decision. A change to the ported crates
 without a marker and a row is a major review finding.
 
-The policy dates from D-231 (2026-11-15). Earlier Submilli code in the ported
-crates beyond the sites below (the profile option, the prelude's global
-scope, the product resolver's entry points) is marked and listed by PRF-000,
-which audits the ported crates against the pin.
+The policy dates from D-231 (2026-11-15). PRF-000 audited the ported crates
+for earlier Submilli code (D-854): the checker's declarations of its
+`profile` and `typed_facts` modules and two `Checker` fields, the cache of
+`hook_prelude_import_noop` and the typed facts' table, were unmarked and are
+listed below. The rest is the pin's own mechanism, which needs no marker:
+the product resolver enters through the pin's `CreateModuleResolver`
+(`ProgramOptions::create_module_resolver`, `compiler/program.go`) and a
+parse loads no module through `SkipModuleResolution`; the prelude's global
+scope is a set of library files the pin's host reads; and the profile
+option, `CompilerOptions::profile` (D-143), is a field of the core crate's
+options, which this table's stage does not scan.
 
 An intervention may reach the AST's schema, which `submilli-tsc-core` generates
 (`tools/ts_ast_codegen/spec/ast.json`, `ast_generated.rs`; the stage scans the
@@ -65,6 +72,12 @@ and its readers in the syntax crate are the rows below.
 | D-230 | `crates/submilli-tsc-checker/src/checker/expressions/entry.rs` | `EnteredExpression.facts` | The token that pairs a check's end with its start | `checker.go:checkExpressionEx` |
 | D-230 | `crates/submilli-tsc-checker/src/checker/expressions/entry.rs` | `enter_check_expression` | Calls `enter_expression`, which returns at once in `pin` mode | `checker.go:checkExpressionEx` |
 | D-230 | `crates/submilli-tsc-checker/src/checker/expressions/entry.rs` | `exit_check_expression` | Gives the recording point the token from the check's start | `checker.go:checkExpressionEx` |
+| D-143 | `crates/submilli-tsc-checker/src/checker/mod.rs` | `pub mod profile` | New: the profile hooks' module declared and re-exported (PRF-000's audit) | — |
+| D-156 | `crates/submilli-tsc-checker/src/checker/mod.rs` | `pub mod typed_facts` | New: the typed facts' module declared and re-exported (PRF-000's audit) | — |
+| O-110 | `crates/submilli-tsc-checker/src/checker/state.rs` | `Checker` field `prelude_import_noops` | New: the cache of `hook_prelude_import_noop`'s answer per import declaration, empty in `pin` mode (PRF-000's audit) | — |
+| O-110 | `crates/submilli-tsc-checker/src/checker/state.rs` | `Checker::new` | The cache starts empty | `checker/checker.go:NewChecker` |
+| D-156 | `crates/submilli-tsc-checker/src/checker/state.rs` | `Checker` field `typed_facts` | New: the typed facts' table, which records only in `submilli` mode (PRF-000's audit) | — |
+| D-156 | `crates/submilli-tsc-checker/src/checker/state.rs` | `Checker::new` | The table starts empty, recording in `submilli` mode only (`TypedFacts::new`) | `checker/checker.go:NewChecker` |
 | D-231 | `crates/submilli-tsc-checker/src/checker/profile.rs` | module documentation | The profile hooks' module is Submilli's (INT-013, D-143); its hooks are inert in `pin` mode | — |
 | O-74 | `crates/submilli-tsc-checker/src/checker/symbols/aliases.rs` | `get_target_of_module_default` | `hook_default_import_namespace`: a package's synthetic default is its namespace (row `default-import-namespace`, `relax`) | `checker.go:getTargetOfModuleDefault` |
 | O-110 | `crates/submilli-tsc-checker/src/checker/symbols/aliases.rs` | `get_target_of_alias_declaration` | `hook_prelude_import_noop_target`: a forgiven prelude import's names alias the globals (row `prelude-import-noop`, `relax`) | `checker.go:getTargetOfAliasDeclaration` |

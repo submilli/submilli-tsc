@@ -243,7 +243,7 @@ introduces them, with the `docs/divergences.md` row.
 | STC0003 | surrogate pair split by a line continuation | scanner |
 | STC0004 | JSX | `jsx` |
 | STC0005 | decorators | `decorators` |
-| STC0006 | namespaces | feature `namespaces` |
+| STC0006 | namespaces | `feature:namespaces` |
 | STC0007 | `var` | `var` |
 | STC0008 | `delete` | `delete` |
 | STC0009 | `import =` | `import-equals` |
@@ -252,11 +252,11 @@ introduces them, with the `docs/divergences.md` row.
 | STC0012 | `with` | `with` |
 | STC0013 | runtime evaluation | `runtime-evaluation` |
 | STC0014 | dynamic import | `dynamic-import` |
-| STC0015 | async and await | feature `async` |
-| STC0016 | generators | feature `generators` |
+| STC0015 | async and await | `feature:async` |
+| STC0016 | generators | `feature:generators` |
 | STC0017 | `using` | `using` |
-| STC0018 | overloads | feature `overloads` |
-| STC0019 | symbols | feature `symbols` |
+| STC0018 | overloads | `feature:overloads` |
+| STC0019 | symbols | `feature:symbols` |
 | STC0020 | retired (template index signatures are allowed since D-082) | — |
 | STC0021 | JSDoc types | `jsdoc-types` |
 | STC0022 | suppression directive (warning here, D11) | `suppression-directives` |

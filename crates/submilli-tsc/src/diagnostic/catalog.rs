@@ -179,7 +179,8 @@ impl Stc {
     }
 
     /// The rows of `docs/divergences.md` the code reports (none for the
-    /// program boundary's codes, STC0001 to STC0003). A diagnostic of a
+    /// program boundary's codes, STC0001 to STC0003), by the id the hook
+    /// table places them by (a Cargo feature's `feature:<name>`, D-853). A diagnostic of a
     /// code of one row names it (`Diagnostic::stc`); one of several names
     /// its own.
     #[must_use]
@@ -188,7 +189,7 @@ impl Stc {
             Stc::InternalFailure | Stc::CompilerLimit | Stc::SplitSurrogatePair => &[],
             Stc::Jsx => &["jsx"],
             Stc::Decorators => &["decorators"],
-            Stc::Namespaces => &["namespaces"],
+            Stc::Namespaces => &["feature:namespaces"],
             Stc::Var => &["var"],
             Stc::Delete => &["delete"],
             Stc::ImportEquals => &["import-equals"],
@@ -197,11 +198,11 @@ impl Stc {
             Stc::With => &["with"],
             Stc::RuntimeEvaluation => &["runtime-evaluation"],
             Stc::DynamicImport => &["dynamic-import"],
-            Stc::AsyncAwait => &["async"],
-            Stc::Generators => &["generators"],
+            Stc::AsyncAwait => &["feature:async"],
+            Stc::Generators => &["feature:generators"],
             Stc::Using => &["using"],
-            Stc::Overloads => &["overloads"],
-            Stc::Symbols => &["symbols"],
+            Stc::Overloads => &["feature:overloads"],
+            Stc::Symbols => &["feature:symbols"],
             Stc::JsdocTypes => &["jsdoc-types"],
             Stc::SuppressionDirective => &["suppression-directives"],
             Stc::IntrinsicAsValue => &["product-intrinsics"],
@@ -308,17 +309,24 @@ mod tests {
     }
 
     #[test]
-    fn every_row_of_the_catalog_is_a_divergence_row() {
+    fn every_row_of_the_catalog_is_placed_in_the_hook_table() {
+        // The rows a diagnostic names are the hook table's ids (D-853),
+        // which the harness's `submilli` mode labels a case by.
         let divergences = document("divergences.md");
-        let ids: BTreeSet<&str> = divergences
+        let placed: BTreeSet<&str> = divergences
             .lines()
+            .skip_while(|line| *line != "| Row | Class | Decision | Placement | Site | Status |")
+            .skip(2)
+            .take_while(|line| line.starts_with('|'))
             .filter_map(|line| line.strip_prefix("| "))
             .filter_map(|line| line.split(" | ").next())
-            .map(|id| id.trim().trim_matches('`'))
             .collect();
+        assert!(placed.contains("not-lowered"), "the hook table is read");
+        assert!(!placed.contains("Row"), "its header is not a row");
+        assert!(!placed.contains("Hook"), "the table after it is not read");
         for code in Stc::ALL {
             for row in code.rows() {
-                assert!(ids.contains(row), "{code}: {row}");
+                assert!(placed.contains(row), "{code}: {row}");
             }
         }
     }

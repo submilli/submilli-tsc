@@ -1,0 +1,39 @@
+# The outcomes of the harness's `submilli` mode (PRF-000): outcome, detail, cases.
+# `row` lines: the cases whose differences name the row.
+# Written by `UPDATE_SUBMILLI_MODE=1`; any change fails the `conformance` stage.
+excluded	absent-globals	134
+excluded	ambient-declarations	1074
+excluded	generic-value-conversions	5
+excluded	not-lowered	3396
+limit		10
+model	catch-binding-error	3
+multi-file	INT-129	2159
+not-a-script	.cts	5
+not-a-script	.d.ts	57
+not-a-script	.js	603
+not-a-script	.jsx	4
+not-a-script	.mts	6
+not-a-script	.tsx	312
+not-text		1
+option-mismatch		2923
+pass		1739
+relax	named-iterator-protocol	1
+relax	typed-multi-catch	1
+strict	new-target-function	1
+strict	throw-error-only	6
+syntax		534
+row	absent-globals	420
+row	accessor-half-redefinition	3
+row	ambient-declarations	2058
+row	array-length-constructor	8
+row	builtin-namespace-write	1
+row	catch-binding-error	15
+row	generic-value-conversions	53
+row	named-iterator-protocol	3
+row	new-target-function	4
+row	not-lowered	5950
+row	static-method-value-this	8
+row	super-call-value	9
+row	super-object-literal	3
+row	throw-error-only	32
+row	typed-multi-catch	2

@@ -779,12 +779,13 @@ pub struct Checker<'a> {
     pub resolving_signature: SignatureId,
     pub silent_never_signature: SignatureId,
     pub cached_arguments_referenced: FxHashMap<Node, bool>,
-    /// Whether each import declaration a profile hook asked about is a
-    /// forgiven prelude import (`profile::hook_prelude_import_noop`).
+    /// SUBMILLI INTERVENTION (O-110): whether each import declaration a
+    /// profile hook asked about is a forgiven prelude import
+    /// (`profile::hook_prelude_import_noop`), empty in `pin` mode; Go: none.
     pub(crate) prelude_import_noops: FxHashMap<Node, bool>,
-    /// What the checks of expressions computed, for the lowering to the
-    /// runtime's typed AST (`typed_facts`, D-156); recorded in `submilli`
-    /// mode only.
+    /// SUBMILLI INTERVENTION (D-156): what the checks of expressions
+    /// computed, for the lowering to the runtime's typed AST
+    /// (`typed_facts`); recorded in `submilli` mode only; Go: none.
     pub(crate) typed_facts: TypedFacts,
     /// SUBMILLI INTERVENTION (D-827): the bytes of type text printed in
     /// full by `noErrorTruncation`, which `submilli` mode bounds
@@ -1300,7 +1301,10 @@ impl<'a> Checker<'a> {
             resolving_signature: SignatureId::NIL,
             silent_never_signature: SignatureId::NIL,
             cached_arguments_referenced: FxHashMap::default(),
+            // SUBMILLI INTERVENTION (O-110): none asked yet; Go: checker.go:NewChecker.
             prelude_import_noops: FxHashMap::default(),
+            // SUBMILLI INTERVENTION (D-156): records only in `submilli` mode;
+            // Go: checker.go:NewChecker.
             typed_facts: TypedFacts::new(compiler_options.submilli_scope().is_some()),
             // SUBMILLI INTERVENTION (D-827): none printed yet; Go: checker.go:NewChecker.
             untruncated_type_text: 0,

@@ -108,6 +108,109 @@ fn check_pin_here<R>(
     })
 }
 
+/// [`check_pin`]'s program and diagnostics, each structured
+/// (`diagnostic`: its code, message and message chain) and with types
+/// printed in full, as the product prints them (`noErrorTruncation`), so
+/// that the harness's `submilli` mode compares messages too (PRF-000,
+/// D-852). `pin` mode has no budget of printed type text (D-827): this is
+/// for the harness over the pin's corpus, not for untrusted input.
+///
+/// # Errors
+///
+/// The program's failure: an internal failure or a limit.
+pub fn check_pin_structured(
+    source: &str,
+    request: &ScriptRequest<'_>,
+) -> Result<Vec<crate::diagnostic::Diagnostic>, CompileError> {
+    crate::compile_thread::run("submilli-tsc-oracle", || {
+        check_pin_structured_here(source, request)
+    })
+    .unwrap_or_else(|failure| Err(failure.into()))
+}
+
+fn check_pin_structured_here(
+    source: &str,
+    request: &ScriptRequest<'_>,
+) -> Result<Vec<crate::diagnostic::Diagnostic>, CompileError> {
+    let file = FileId(0);
+    let (tree, _) = SyntaxTree::parse(source, file)?;
+    tree.validate_source(source, file)
+        .map_err(|error| error.into_compiler_failure(CompilerStage::Infer))?;
+    let options = crate::prelude::CompilerOptions {
+        profile: Profile::Pin,
+        ..crate::front_end::submilli_options()
+    };
+    with_script_program(&tree, file, request, options, |modules, _, options| {
+        let checked =
+            crate::boundary::check_program_with_checker(options, |program, _, diagnostics| {
+                let files = Files::of(program, modules, CompilerStage::Infer)?;
+                files.project_all(diagnostics)
+            })
+            .map_err(|failure| crate::front_end::located(failure, modules))?;
+        Ok(checked?)
+    })
+}
+
+/// The product's check of `source`, a script of `request` (of no test
+/// owner), as [`crate::TscFrontEnd`] checks it (`submilli` mode: its
+/// options, global scope, hooks, the rules after the check and the
+/// lowering), with each diagnostic structured (`diagnostic`: its code and
+/// the `docs/divergences.md` row of a Submilli rule) before its
+/// projection. The harness's `submilli` mode compares them with
+/// [`check_pin_structured`]'s, the same program in `pin` mode (PRF-000). `None` for a
+/// script with a syntax error, of which TypeScript checks nothing (D-235).
+///
+/// # Errors
+///
+/// An internal failure for a request of a test owner, and the program's
+/// failure: an internal failure or a limit.
+pub fn check_submilli(
+    source: &str,
+    request: &ScriptRequest<'_>,
+) -> Result<Option<Vec<crate::diagnostic::Diagnostic>>, CompileError> {
+    crate::compile_thread::run("submilli-tsc-oracle", || {
+        check_submilli_here(source, request)
+    })
+    .unwrap_or_else(|failure| Err(failure.into()))
+}
+
+fn check_submilli_here(
+    source: &str,
+    request: &ScriptRequest<'_>,
+) -> Result<Option<Vec<crate::diagnostic::Diagnostic>>, CompileError> {
+    no_test_owner(request)?;
+    let file = FileId(0);
+    let (tree, syntax) = SyntaxTree::parse(source, file)?;
+    if crate::front_end::has_errors(&syntax) {
+        return Ok(None);
+    }
+    let importable = crate::compile::script_importable(request);
+    let (_, diagnostics) = crate::typechecker::infer::infer_script_structured(
+        request.owner.package(),
+        source,
+        submilli_front_end::mangle::USER_PACKAGE,
+        &tree,
+        &importable,
+        request.transitive,
+        None,
+    )?;
+    Ok(Some(diagnostics))
+}
+
+/// An internal failure for a request of a test owner: the oracle checks
+/// the program of a script alone, not a test's.
+fn no_test_owner(request: &ScriptRequest<'_>) -> Result<(), CompileError> {
+    if request.owner.test().is_some() {
+        return Err(CompilerFailure::Internal {
+            stage: CompilerStage::Infer,
+            span: None,
+            message: "the oracle checks a script of no test owner".to_string(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
 /// The global scope and resolution of a script's program.
 pub(crate) struct ScriptScope<'r, 'g> {
     pub(crate) scope: &'r GlobalScope<'g>,
@@ -139,14 +242,7 @@ pub(crate) fn with_script_program<T>(
         ProgramOptions,
     ) -> Result<T, CompileError>,
 ) -> Result<T, CompileError> {
-    if request.owner.test().is_some() {
-        return Err(CompilerFailure::Internal {
-            stage: CompilerStage::Infer,
-            span: None,
-            message: "the oracle checks a script of no test owner".to_string(),
-        }
-        .into());
-    }
+    no_test_owner(request)?;
     let importable = crate::compile::script_importable(request);
     crate::typechecker::infer::check_declaration_types(
         importable.iter().chain(request.transitive).copied(),

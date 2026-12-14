@@ -46,34 +46,25 @@ mod owners;
 mod triage;
 mod typed_reachability;
 
-/// The pin's compiler runner's reading of a case, shared with the
-/// `baselines` test.
-#[allow(clippy::pedantic, clippy::collapsible_if, dead_code)]
-#[path = "../baselines/compiler_runner"]
-mod compiler_runner {
-    pub mod patterns;
-    pub mod test_case_parser;
-}
+/// The corpus as the product reads it, shared with the `submilli_mode`
+/// test.
+#[path = "../corpus/mod.rs"]
+mod corpus;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use submilli_front_end::compiler_error::CompilerFailure;
-use submilli_front_end::{
-    Diagnostic, FileId, FrontEnd, PackageDeclaration, ScriptRequest, Severity,
-};
+use submilli_front_end::{Diagnostic, FileId, FrontEnd, ScriptRequest, Severity};
 use submilli_tsc::TscFrontEnd;
 use submilli_tsc_conformance::baseline::type_symbol::{TypeWriterResult, new_type_writer_walker};
 
+use corpus::{Case, CaseFile};
+
 /// The file id of a case's script.
 pub(crate) const CASE_FILE: FileId = FileId(0);
-
-/// This crate's directory.
-const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 /// The committed files of the runner, under the repository root.
 const DATA: &str = "conformance/typed-ast";
@@ -81,9 +72,6 @@ const DATA: &str = "conformance/typed-ast";
 /// The row that checks a case of several files as a package of its files
 /// (D-715), which owns them.
 const MULTI_FILE_OWNER: &str = "INT-129";
-
-/// The corpus directories, under the pin's `testdata/tests/cases`.
-const CORPUS: &[&str] = &["compiler", "conformance"];
 
 /// The message of an STC0025 error, around its construct
 /// (`lowering::not_lowered`).
@@ -94,13 +82,15 @@ const REFUSAL: (&str, &str) = (
 
 #[test]
 fn typed_ast_conformance() {
-    let repository = Path::new(ROOT).join("../..");
+    let repository = Path::new(corpus::ROOT).join("../..");
     let data = repository.join(DATA);
     let update = std::env::var("UPDATE_TYPED_AST").is_ok_and(|v| v != "0");
-    let filter = case_filter(std::env::var("TYPED_AST_FILTER").ok());
-    let cases = find_cases(&corpus_root(), filter.as_deref());
-    let declarations = runtime_declarations();
-    let results = run_cases(&cases, &declarations);
+    let filter = corpus::case_filter(std::env::var("TYPED_AST_FILTER").ok());
+    let cases = corpus::find_cases(&corpus::corpus_root(), filter.as_deref());
+    let declarations = corpus::runtime_declarations();
+    let results = corpus::with_request(&declarations, |request| {
+        corpus::run_all(&cases, |case| run_case(case, request))
+    });
 
     let documents = triage::Documents::read(&repository);
     let owners = owners::Owners::read(&data.join("owners.tsv"), &documents);
@@ -186,106 +176,6 @@ fn unused_owners(owners: &owners::Owners, counts: &Counts) -> Vec<String> {
         .collect()
 }
 
-/// The pin's `testdata/tests/cases`.
-fn corpus_root() -> PathBuf {
-    let pin = std::env::var("TS_PIN_DIR").map_or_else(
-        |_| {
-            let home = std::env::var("HOME").expect("HOME or TS_PIN_DIR");
-            Path::new(&home).join("git/refs/typescript/tsc")
-        },
-        PathBuf::from,
-    );
-    pin.join("testdata/tests/cases")
-}
-
-/// A case: its path under the corpus root, as the counts and the committed
-/// files name it, and its file.
-struct Case {
-    name: String,
-    path: PathBuf,
-}
-
-/// Every case of the corpus, in name order, narrowed by `filter`.
-fn find_cases(root: &Path, filter: Option<&str>) -> Vec<Case> {
-    let mut paths = Vec::new();
-    for dir in CORPUS {
-        collect_files(&root.join(dir), &mut paths);
-    }
-    let mut cases: Vec<Case> = paths
-        .into_iter()
-        .filter(|p| p.extension().is_some_and(|e| e == "ts" || e == "tsx"))
-        .map(|path| Case {
-            name: path
-                .strip_prefix(root)
-                .expect("a case under the corpus root")
-                .to_string_lossy()
-                .replace('\\', "/"),
-            path,
-        })
-        .filter(|case| filter.is_none_or(|f| case.name.contains(f)))
-        .collect();
-    cases.sort_by(|a, b| a.name.cmp(&b.name));
-    assert!(!cases.is_empty(), "no case under {}", root.display());
-    cases
-}
-
-fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let entries = fs::read_dir(dir).unwrap_or_else(|e| panic!("read_dir({}): {e}", dir.display()));
-    for entry in entries {
-        let path = entry.expect("dir entry").path();
-        if path.is_dir() {
-            collect_files(&path, out);
-        } else {
-            out.push(path);
-        }
-    }
-}
-
-/// The runtime's prelude, host and standard-library declarations at the
-/// contract pin (`submilli-tsc`'s `declarations/`), in the groups a request
-/// takes them.
-fn runtime_declarations() -> [Vec<PackageDeclaration>; 3] {
-    let dir = Path::new(ROOT).join("../submilli-tsc/declarations");
-    ["prelude", "host", "stdlib"].map(|group| {
-        let mut files: Vec<_> = fs::read_dir(dir.join(group))
-            .expect("the runtime's declarations")
-            .map(|entry| entry.expect("dir entry").path())
-            .collect();
-        files.sort();
-        files
-            .iter()
-            .map(|file| {
-                let json = fs::read_to_string(file).expect("a declaration");
-                serde_json::from_str(&json).expect("a PackageDeclaration")
-            })
-            .collect()
-    })
-}
-
-/// The cases `TYPED_AST_FILTER` picks, by a substring of their name. An
-/// empty one is none: it would pick every case and skip the checks of the
-/// whole corpus (the counts, the orphaned files, the unused rules and
-/// owners).
-fn case_filter(value: Option<String>) -> Option<String> {
-    value.filter(|filter| !filter.is_empty())
-}
-
-/// `f` of the request of a script against the runtime's `declarations`
-/// (its prelude, host and standard library), as a case is checked.
-fn with_request<T>(
-    declarations: &[Vec<PackageDeclaration>; 3],
-    f: impl FnOnce(&ScriptRequest<'_>) -> T,
-) -> T {
-    let [prelude, host, stdlib] = declarations;
-    let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
-    let host: Vec<&PackageDeclaration> = host.iter().collect();
-    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
-    f(&ScriptRequest {
-        stdlib: &stdlib,
-        ..ScriptRequest::new(&prelude, &host)
-    })
-}
-
 /// How a case ends.
 enum Outcome {
     /// Lowered and compared; `errors` when TypeScript reports an error.
@@ -312,75 +202,13 @@ enum Outcome {
     NotText,
 }
 
-/// Each case's outcome, in case order, computed on every core.
-fn run_cases<'c>(
-    cases: &'c [Case],
-    declarations: &[Vec<PackageDeclaration>; 3],
-) -> Vec<(&'c Case, Outcome)> {
-    with_request(declarations, |request| run_cases_with(cases, request))
-}
-
-fn run_cases_with<'c>(cases: &'c [Case], request: &ScriptRequest<'_>) -> Vec<(&'c Case, Outcome)> {
-    let next = AtomicUsize::new(0);
-    let outcomes: Vec<Mutex<Option<Outcome>>> = cases.iter().map(|_| Mutex::new(None)).collect();
-    let jobs = std::thread::available_parallelism().map_or(4, usize::from);
-    std::thread::scope(|scope| {
-        for _ in 0..jobs {
-            scope.spawn(|| {
-                loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(case) = cases.get(index) else {
-                        break;
-                    };
-                    let outcome = run_case(case, request);
-                    *outcomes[index].lock().expect("an outcome") = Some(outcome);
-                }
-            });
-        }
-    });
-    cases
-        .iter()
-        .zip(outcomes)
-        .map(|(case, outcome)| {
-            let outcome = outcome.into_inner().expect("an outcome");
-            (case, outcome.expect("every case ran"))
-        })
-        .collect()
-}
-
 fn run_case(case: &Case, request: &ScriptRequest<'_>) -> Outcome {
-    // As the pin's runner reads a case (`read_test_file`): a byte order mark
-    // removed and UTF-16 decoded, in port form.
-    let (text, read) =
-        submilli_tsc::frontend::vfs::osvfs_fs().read_file(&case.path.to_string_lossy());
-    assert!(read, "read {}", case.path.display());
-    if text.contains(submilli_tsc_core::byte_text::UNIT_MARKER) {
-        return Outcome::NotText;
+    match corpus::read_script(case) {
+        CaseFile::Script { text, .. } => check_case(&text, request),
+        CaseFile::MultiFile => Outcome::MultiFile,
+        CaseFile::NotScript(kind) => Outcome::NotScript(kind),
+        CaseFile::NotText => Outcome::NotText,
     }
-    let file_name = case
-        .path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned());
-    let units = compiler_runner::test_case_parser::make_units_from_test(
-        &text,
-        file_name.as_deref().unwrap_or_default(),
-    )
-    .test_unit_data;
-    let [unit] = units.as_slice() else {
-        return Outcome::MultiFile;
-    };
-    let extension = Path::new(&unit.name)
-        .extension()
-        .map(|e| e.to_string_lossy().to_ascii_lowercase());
-    if extension.as_deref() != Some("ts") || unit.name.to_ascii_lowercase().ends_with(".d.ts") {
-        let kind = if unit.name.to_ascii_lowercase().ends_with(".d.ts") {
-            ".d.ts".to_string()
-        } else {
-            extension.map_or_else(String::new, |e| format!(".{e}"))
-        };
-        return Outcome::NotScript(kind);
-    }
-    check_case(&unit.content, request)
 }
 
 /// A script's outcome: its check through `TscFrontEnd`, and for a tree
@@ -518,7 +346,7 @@ fn orphaned_case_files(dir: &Path, results: &[(&Case, Outcome)], update: bool) -
         .collect();
     let mut files = Vec::new();
     if dir.exists() {
-        collect_files(dir, &mut files);
+        corpus::collect_files(dir, &mut files);
     }
     let mut failures = Vec::new();
     for file in files {
@@ -680,7 +508,7 @@ fn check_counts(path: &Path, counts: &Counts, update: bool) -> Option<String> {
 }
 
 fn rel(path: &Path) -> String {
-    let root = Path::new(ROOT).join("../..");
+    let root = Path::new(corpus::ROOT).join("../..");
     // A path joined to the root as written, whether its file exists or not.
     if let Ok(relative) = path.strip_prefix(&root) {
         return relative.display().to_string();
@@ -696,20 +524,20 @@ fn rel(path: &Path) -> String {
 /// The tree `TscFrontEnd` lowers of `source`, a script checked as a case is.
 #[cfg(test)]
 fn lower(source: &str) -> submilli_front_end::TypedAst {
-    with_request(&runtime_declarations(), |request| {
-        match TscFrontEnd
-            .parse_script(source.to_string(), CASE_FILE)
-            .check(request)
-        {
-            Ok(checked) => checked.typed_ast,
-            Err(error) => panic!("no tree of {source:?}: {error:?}"),
-        }
+    corpus::with_request(&corpus::runtime_declarations(), |request| match TscFrontEnd
+        .parse_script(source.to_string(), CASE_FILE)
+        .check(request)
+    {
+        Ok(checked) => checked.typed_ast,
+        Err(error) => panic!("no tree of {source:?}: {error:?}"),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use corpus::{case_filter, runtime_declarations, with_request};
+    use submilli_front_end::PackageDeclaration;
 
     /// A fresh directory for one test.
     fn scratch(name: &str) -> PathBuf {

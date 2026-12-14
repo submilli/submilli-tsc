@@ -1,0 +1,71 @@
+# The differences of the harness's `submilli` mode (PRF-000, D-852) that no
+# Submilli rule's diagnostic names, each explained by the built `model` or
+# `relax` row of docs/divergences.md that makes it: case, `missing` (a pin
+# diagnostic `submilli` mode does not report), `extra` (one it adds) or
+# `message` (one both report, with another message), the code, the line of
+# the script (the case's text as the pin's runner reads
+# it, without its directive lines; 0 for no line of it) and the row. A
+# difference no line explains, and a line that explains no difference,
+# fail the `conformance` stage; a line explains one difference, so two
+# alike are two lines.
+#
+# catch-binding-error (O-19): an unannotated catch variable is `Error`, not
+# `unknown`: the pin's TS18046 and TS2700 of an `unknown` go, and the
+# errors of an `Error` (TS2339, TS2322, TS2349, TS2356) come, and an error
+# both report names `Error` where the pin names `unknown` (`message`).
+# typed-multi-catch (O-96): an annotation of a class derived from `Error` is
+# no TS1196 and is the variable's type (TS2339 of a member `Error` lacks).
+# named-iterator-protocol (O-95): an `Iterator` value is iterated by its
+# `next()`, no TS2488, and its element type checked (TS2322).
+compiler/catchClauseRestProperties.ts	missing	TS2700	3	catch-binding-error
+compiler/catchClauseWithInitializer1.ts	extra	TS2322	3	catch-binding-error
+compiler/defaultOfAnyInStrictNullChecks.ts	missing	TS18046	7	catch-binding-error
+compiler/destructureCatchClause.ts	message	TS2339	11	catch-binding-error
+compiler/destructureCatchClause.ts	message	TS2339	2	catch-binding-error
+compiler/destructureCatchClause.ts	message	TS2339	5	catch-binding-error
+compiler/destructureCatchClause.ts	message	TS2339	6	catch-binding-error
+compiler/destructureCatchClause.ts	message	TS2488	3	catch-binding-error
+compiler/destructureCatchClause.ts	message	TS2488	8	catch-binding-error
+compiler/destructureCatchClause.ts	message	TS2488	9	catch-binding-error
+compiler/implicitAnyInCatch.ts	extra	TS2339	3	catch-binding-error
+compiler/implicitAnyInCatch.ts	missing	TS18046	3	catch-binding-error
+compiler/localVariablesReturnedFromCatchBlocks.ts	extra	TS2339	4	catch-binding-error
+compiler/localVariablesReturnedFromCatchBlocks.ts	missing	TS18046	4	catch-binding-error
+compiler/redeclareParameterInCatchBlock.ts	message	TS2339	21	catch-binding-error
+compiler/redeclareParameterInCatchBlock.ts	message	TS2339	21	catch-binding-error
+compiler/redeclareParameterInCatchBlock.ts	message	TS2488	15	catch-binding-error
+compiler/stringMatchAll.ts	missing	TS2488	2	named-iterator-protocol
+compiler/useUnknownInCatchVariables01.ts	extra	TS2339	13	catch-binding-error
+compiler/useUnknownInCatchVariables01.ts	extra	TS2339	19	catch-binding-error
+compiler/useUnknownInCatchVariables01.ts	extra	TS2339	6	catch-binding-error
+compiler/useUnknownInCatchVariables01.ts	extra	TS2349	8	catch-binding-error
+compiler/useUnknownInCatchVariables01.ts	extra	TS2356	7	catch-binding-error
+compiler/useUnknownInCatchVariables01.ts	missing	TS18046	6	catch-binding-error
+compiler/useUnknownInCatchVariables01.ts	missing	TS18046	7	catch-binding-error
+compiler/useUnknownInCatchVariables01.ts	missing	TS18046	8	catch-binding-error
+conformance/async/es6/asyncWithVarShadowing_es6.ts	message	TS2339	130	catch-binding-error
+conformance/controlFlow/controlFlowAliasingCatchVariables.ts	extra	TS2322	17	catch-binding-error
+conformance/controlFlow/controlFlowAliasingCatchVariables.ts	extra	TS2339	20	catch-binding-error
+conformance/controlFlow/controlFlowAliasingCatchVariables.ts	extra	TS2339	24	catch-binding-error
+conformance/controlFlow/controlFlowAliasingCatchVariables.ts	extra	TS2339	5	catch-binding-error
+conformance/controlFlow/controlFlowAliasingCatchVariables.ts	extra	TS2339	9	catch-binding-error
+conformance/controlFlow/controlFlowAliasingCatchVariables.ts	missing	TS18046	20	catch-binding-error
+conformance/es2016/es2016IntlAPIs.ts	missing	TS18046	12	catch-binding-error
+conformance/es6/destructuring/destructuringCatch.ts	message	TS2339	11	catch-binding-error
+conformance/es6/destructuring/destructuringCatch.ts	message	TS2339	11	catch-binding-error
+conformance/es6/destructuring/destructuringCatch.ts	message	TS2488	18	catch-binding-error
+conformance/es6/destructuring/destructuringCatch.ts	message	TS2488	25	catch-binding-error
+conformance/es6/destructuring/destructuringCatch.ts	message	TS2488	4	catch-binding-error
+conformance/es6/for-ofStatements/for-of12.ts	extra	TS2322	2	named-iterator-protocol
+conformance/es6/for-ofStatements/for-of12.ts	missing	TS2488	2	named-iterator-protocol
+conformance/es6/for-ofStatements/for-of13.ts	missing	TS2488	2	named-iterator-protocol
+conformance/parser/ecmascript5/CatchClauses/parserCatchClauseWithTypeAnnotation1.ts	missing	TS1196	2	typed-multi-catch
+conformance/statements/tryStatements/catchClauseWithTypeAnnotation.ts	extra	TS2339	12	catch-binding-error
+conformance/statements/tryStatements/catchClauseWithTypeAnnotation.ts	extra	TS2339	39	typed-multi-catch
+conformance/statements/tryStatements/catchClauseWithTypeAnnotation.ts	message	TS2339	33	catch-binding-error
+conformance/statements/tryStatements/catchClauseWithTypeAnnotation.ts	missing	TS1196	19	typed-multi-catch
+conformance/statements/tryStatements/catchClauseWithTypeAnnotation.ts	missing	TS1196	39	typed-multi-catch
+conformance/statements/tryStatements/catchClauseWithTypeAnnotation.ts	missing	TS18046	12	catch-binding-error
+conformance/types/any/narrowExceptionVariableInCatchClause.ts	message	TS2551	11	catch-binding-error
+conformance/types/rest/objectRestCatchES5.ts	message	TS2339	2	catch-binding-error
+conformance/types/rest/objectRestCatchES5.ts	missing	TS2700	2	catch-binding-error

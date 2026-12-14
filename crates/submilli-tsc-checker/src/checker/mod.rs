@@ -18,6 +18,8 @@ pub(crate) mod inference;
 pub(crate) mod instantiation;
 pub mod jsdoc;
 pub mod links;
+// SUBMILLI INTERVENTION (D-143): the profile hooks' module, Submilli's,
+// declared and re-exported (`pub use profile::*` below); Go: none.
 pub mod profile;
 pub(crate) mod relations;
 pub(crate) mod reporting;
@@ -25,6 +27,8 @@ pub mod services;
 pub(crate) mod state;
 pub(crate) mod statements;
 pub(crate) mod symbols;
+// SUBMILLI INTERVENTION (D-156): the typed facts' module, Submilli's,
+// declared and re-exported (`pub use typed_facts::*` below); Go: none.
 pub mod typed_facts;
 pub mod types;
 pub(crate) mod utilities;

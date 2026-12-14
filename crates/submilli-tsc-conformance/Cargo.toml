@@ -39,6 +39,15 @@ name = "typed_ast"
 path = "tests/typed_ast/main.rs"
 test = false
 
+# PRF-000: the harness's `submilli` mode, the product's diagnostics of each
+# single-file case against the same program's in `pin` mode
+# (`conformance/submilli`). It runs in the `conformance` stage of
+# `scripts/check.sh`, with the corpus floor in `pin` mode.
+[[test]]
+name = "submilli_mode"
+path = "tests/submilli_mode/main.rs"
+test = false
+
 [dev-dependencies]
 # The oracle of the `typed_ast` test (`oracle`, test-support).
 submilli-tsc = { path = "../submilli-tsc", features = ["test-support"] }

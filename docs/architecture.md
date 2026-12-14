@@ -563,11 +563,26 @@ sets for every program it checks over a global scope (`front_end`,
 (`get_target_of_module_default`; D-176), and a
 forgiven prelude-namespace import aliases the globals and resolves no
 module (`get_target_of_alias_declaration`, `check_import_declaration`).
-The hook table of `docs/divergences.md` lists them; PRF-000 places the
-rest. A `strict` row's diagnostics come after the check, from the facade
-(`unavailable`, `modules`, `bindings`, `generic_conversions`,
-`class_rules`, `namespace_rules`, `pattern_rules`, `array_rules`), and
-one from the lowering (`lowering/stored_reads`, D-779).
+The hook table of `docs/divergences.md` places every row (PRF-000,
+D-853), and `scripts/check-hook-table.py` keeps it complete. A `strict`
+row's diagnostics come from the profile layer after the check,
+`front_end::submilli_checks` (`unavailable`, `modules`, `bindings`,
+`generic_conversions`, `class_rules`, `namespace_rules`, `pattern_rules`,
+`array_rules`, `exception_rules`), and one from the lowering
+(`lowering/stored_reads`, D-779): the layer reads the syntax, the recorded
+facts and checker queries, and only adds diagnostics, each naming its row
+(`diagnostic::Diagnostic::rule`, D-231).
+
+The harness's `submilli` mode (PRF-000, D-852) holds the whole to that:
+the `submilli_mode` test of `submilli-tsc-conformance` checks each
+single-file corpus case through `oracle::check_submilli` (the product's
+check, structured) and `oracle::check_pin_structured` (the same program in `pin`
+mode), and fails on a pin diagnostic the product lacks, one whose message
+differs, or an added one
+that names no placed row, unless `conformance/submilli/explained.tsv`
+explains it by a built `model` or `relax` row; its classes are ratcheted
+in `conformance/submilli/counts.tsv`. The test and the `typed_ast` test
+read the corpus through one module (`tests/corpus`).
 
 The crate-private `typechecker::infer::infer_with_transitive_for_owner_checked`
 is upstream's owner-aware script inference: the owner sees its own
