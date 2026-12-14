@@ -29,16 +29,18 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::back_end::{Run, Runtime, run_ours, stdlib};
+use common::back_end::{Run, Runtime, compile_ours, run_compiled_linked, run_ours, stdlib};
 use common::ledger::Ledger;
 use common::on_big_stack;
 use common::stated::Stated;
+use submilli_front_end::{FileId, FrontEnd};
+use submilli_tsc::{Feature, FeaturedFrontEnd, Features, TscFrontEnd};
 use submilli_tsc_contract_parity::up;
 
 const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/lowering");
 
 /// How many scripts there are at least: one that goes missing is noticed.
-const SCRIPTS_AT_LEAST: usize = 996;
+const SCRIPTS_AT_LEAST: usize = 1003;
 
 /// The scripts, in name order.
 fn scripts() -> Vec<PathBuf> {
@@ -135,6 +137,251 @@ fn our_typed_asts_compile_through_upstreams_back_end_and_run_as_they_state() {
         failures.len(),
         failures.join("\n\n")
     );
+}
+
+/// The gated forms of each feature on by default (the operator's D-862,
+/// PRF-014): the feature, the form, a script of `tests/lowering` that
+/// holds it, and a text of the script within which the gate's error of the
+/// form starts while the feature is off (empty: anywhere in the script).
+const FORMS_ON_BY_DEFAULT: [(Feature, &str, &str, &str); 23] = [
+    (
+        Feature::TaggedTemplates,
+        "a tagged template of no substitution",
+        "453_tagged_template_calls.ts",
+        "opt`a` ===",
+    ),
+    (
+        Feature::TaggedTemplates,
+        "a tagged template of substitutions",
+        "453_tagged_template_calls.ts",
+        "tag`a${1}b${2}c`",
+    ),
+    (
+        Feature::TaggedTemplates,
+        "a tagged template of type arguments",
+        "453_tagged_template_calls.ts",
+        "g<string>`a${",
+    ),
+    (
+        Feature::TaggedTemplates,
+        "a tagged template whose tag is a member",
+        "453_tagged_template_calls.ts",
+        "o.m`a${1}b`",
+    ),
+    (
+        Feature::TaggedTemplates,
+        "a tagged template in another's substitution",
+        "453_tagged_template_calls.ts",
+        "wrap`[${",
+    ),
+    (
+        Feature::TaggedTemplates,
+        "the template object the tag reads",
+        "454_template_objects.ts",
+        "",
+    ),
+    (
+        Feature::Labels,
+        "a labeled loop and its labeled `continue` and `break`",
+        "536_labels.ts",
+        "outer: for",
+    ),
+    (
+        Feature::Labels,
+        "a labeled block and its `break`",
+        "536_labels.ts",
+        "block: {",
+    ),
+    (
+        Feature::Labels,
+        "labeled jumps out of loops",
+        "537_labeled_jumps_out_of_loops.ts",
+        "",
+    ),
+    (
+        Feature::Labels,
+        "labeled jumps through `finally`",
+        "538_labeled_jumps_through_finally.ts",
+        "",
+    ),
+    (
+        Feature::Labels,
+        "labels in closures and switches",
+        "539_labels_in_closures_and_switches.ts",
+        "",
+    ),
+    (
+        Feature::GenericClosures,
+        "a generic arrow function",
+        "427_generic_closures.ts",
+        "T>(x: T): T => x;\nconst ctx",
+    ),
+    (
+        Feature::GenericClosures,
+        "a generic function expression",
+        "427_generic_closures.ts",
+        "function <T>(x: T): T {",
+    ),
+    (
+        Feature::GenericClosures,
+        "a nested generic function",
+        "427_generic_closures.ts",
+        "T>(x: T): T[] {",
+    ),
+    (
+        Feature::GenericClosures,
+        "a generic method of an object literal",
+        "1010_upstream_generic_object_literal_method.ts",
+        "T>(value: T): T {",
+    ),
+    (
+        Feature::GenericClosures,
+        "a generic call signature",
+        "365_generic_members_of_script_interfaces.ts",
+        "T>(x: T): T;",
+    ),
+    (
+        Feature::GenericClosures,
+        "a generic function type",
+        "438_generic_functions_inside_types.ts",
+        "T>(key: string) => T",
+    ),
+    (
+        Feature::GenericClosures,
+        "upstream's fixture",
+        "1005_upstream_generic_alias_no_capture.ts",
+        "",
+    ),
+    (
+        Feature::GenericClosures,
+        "upstream's fixture",
+        "1006_upstream_generic_arrow_recursion.ts",
+        "",
+    ),
+    (
+        Feature::GenericClosures,
+        "upstream's fixture",
+        "1007_upstream_generic_closure_runtime_check.ts",
+        "",
+    ),
+    (
+        Feature::GenericClosures,
+        "upstream's fixture",
+        "1008_upstream_generic_function_same_parameters.ts",
+        "",
+    ),
+    (
+        Feature::GenericClosures,
+        "upstream's fixture",
+        "1009_upstream_generic_function_type_values.ts",
+        "",
+    ),
+    (
+        Feature::GenericClosures,
+        "upstream's fixture",
+        "1011_upstream_generic_signature_utilities.ts",
+        "",
+    ),
+];
+
+/// The message of the gate's error of `feature` (PRF-001), for the
+/// features of [`FORMS_ON_BY_DEFAULT`].
+fn gate_message(feature: Feature) -> Option<&'static str> {
+    match feature {
+        Feature::TaggedTemplates => Some("Tagged templates are deferred in this language profile."),
+        Feature::Labels => Some("Labeled statements are deferred in this language profile."),
+        Feature::GenericClosures => Some(
+            "Generic function expressions, nested generic functions and generic call signatures are deferred in this language profile.",
+        ),
+        _ => None,
+    }
+}
+
+/// Whether the gate rejects a form of `source` within the text `at`
+/// (anywhere when `at` is empty) with `feature` off (every other built
+/// feature on), the check alone.
+fn is_gated(
+    feature: Feature,
+    source: &str,
+    at: &str,
+    stdlib: &[up::PackageDeclaration],
+) -> Result<(), String> {
+    let stdlib: Vec<&up::PackageDeclaration> = stdlib.iter().collect();
+    let request = up::script_request(&stdlib);
+    let off = FeaturedFrontEnd(Features::BUILT.without(feature));
+    let diagnostics = match off
+        .parse_script(source.to_string(), FileId(0))
+        .check(&request)
+    {
+        Ok(checked) => checked.diagnostics,
+        Err(error) => error.into_diagnostics(FileId(0)),
+    };
+    let start = match source.find(at) {
+        Some(start) => u32::try_from(start).map_err(|error| error.to_string())?,
+        None => return Err(format!("the script has no `{at}`")),
+    };
+    let end = start + u32::try_from(at.len()).map_err(|error| error.to_string())?;
+    let message = gate_message(feature)
+        .ok_or_else(|| format!("`{}` has no gate message here", feature.name()))?;
+    let gated = diagnostics.iter().any(|diagnostic| {
+        diagnostic.message == message
+            && (at.is_empty() || (start..end).contains(&diagnostic.span.start))
+    });
+    if gated {
+        Ok(())
+    } else {
+        Err(format!(
+            "with `{}` off, no error of its gate at `{at}`: {:?}",
+            feature.name(),
+            diagnostics
+                .iter()
+                .map(|diagnostic| (diagnostic.span.start, &diagnostic.message))
+                .collect::<Vec<_>>()
+        ))
+    }
+}
+
+#[test]
+fn each_form_of_a_feature_on_by_default_runs_through_the_products_front_end() {
+    // D-862: a feature is on by default when every form its gate lifts
+    // lowers and runs on upstream's back end. Each form's script compiles
+    // through the product's own front end, `TscFrontEnd` of the crate's
+    // default features, and runs as it states (or as the ledger holds it);
+    // with the feature off, the gate rejects the form, so the script holds
+    // it.
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let ledger = Ledger::read();
+        let mut failures = Vec::new();
+        for (feature, form, script, at) in FORMS_ON_BY_DEFAULT {
+            let path = Path::new(SCRIPTS).join(script);
+            let checked = (|| -> Result<(), String> {
+                if !Features::BUILT.has(feature) {
+                    return Err(format!("`{}` is off by default", feature.name()));
+                }
+                let source = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+                is_gated(feature, &source, at, &stdlib)?;
+                let stated = Stated::of(&source);
+                let run = run_compiled_linked(
+                    compile_ours(&TscFrontEnd, &source, script, &stdlib, &[]),
+                    &[],
+                    &runtime,
+                )?;
+                ledger
+                    .hold(script, &run, stated.is(&run))
+                    .map_err(|failure| format!("{failure}; the script states {stated:?}"))
+            })();
+            if let Err(failure) = checked {
+                failures.push(format!(
+                    "--- {} ({form}, {script}):\n{failure}",
+                    feature.name()
+                ));
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
 #[test]

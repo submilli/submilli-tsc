@@ -2,30 +2,27 @@
 # `row` lines: the cases whose differences name the row.
 # Written by `UPDATE_SUBMILLI_MODE=1`; any change fails the `conformance` stage.
 excluded	absent-globals	31
-excluded	ambient-declarations	670
+excluded	ambient-declarations	679
 excluded	array-holes	4
 excluded	decorators	7
 excluded	dynamic-import	4
 excluded	export-equals	17
-excluded	feature:async	86
-excluded	feature:class-values	65
-excluded	feature:generators	88
-excluded	feature:generic-closures	87
-excluded	feature:labels	28
+excluded	feature:async	88
+excluded	feature:class-values	74
+excluded	feature:generators	91
 excluded	feature:namespaces	561
-excluded	feature:nested-classes	72
+excluded	feature:nested-classes	73
 excluded	feature:object-accessors	14
-excluded	feature:overloads	156
+excluded	feature:overloads	163
 excluded	feature:symbols	134
-excluded	feature:tagged-templates	7
 excluded	feature:tuple-rest	11
 excluded	feature:using	8
-excluded	generic-value-conversions	3
+excluded	generic-value-conversions	5
 excluded	import-equals	17
-excluded	not-lowered	752
+excluded	not-lowered	768
 excluded	require	5
 excluded	runtime-evaluation	12
-excluded	var	1864
+excluded	var	1891
 limit		10
 model	catch-binding-error	3
 multi-file	INT-129	2159
@@ -37,7 +34,7 @@ not-a-script	.mts	6
 not-a-script	.tsx	312
 not-text		1
 option-mismatch		2923
-pass		1645
+pass		1691
 relax	named-iterator-protocol	1
 relax	typed-multi-catch	1
 strict	new-target-function	1
@@ -56,27 +53,25 @@ row	export-equals	74
 row	feature:async	313
 row	feature:class-values	306
 row	feature:generators	201
-row	feature:generic-closures	437
-row	feature:labels	98
 row	feature:namespaces	1132
 row	feature:nested-classes	265
 row	feature:object-accessors	110
 row	feature:overloads	580
 row	feature:symbols	381
-row	feature:tagged-templates	73
 row	feature:tuple-rest	39
 row	feature:using	89
 row	generic-value-conversions	53
 row	import-equals	186
 row	named-iterator-protocol	3
 row	new-target-function	4
-row	not-lowered	1603
+row	not-lowered	1621
 row	require	12
 row	reserved-namespace	3
 row	runtime-evaluation	25
 row	static-method-value-this	8
 row	super-call-value	9
 row	super-object-literal	3
+row	template-invalid-escape	1
 row	throw-error-only	32
 row	typed-multi-catch	2
 row	var	3854

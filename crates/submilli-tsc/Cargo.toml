@@ -22,10 +22,14 @@ serde_json = "=1.0.150"
 unicode-width = "=0.2.2"
 
 [features]
-# The language forms the runtime does not run yet, each lifting the syntax
-# gate of one (`features`, `gate`; `docs/divergences.md` §3, D-010, D-021),
-# all off by default (the operator's O-48); the checker is the pin's
-# either way. `using` needs `symbols` (O-88).
+# The language forms of `docs/divergences.md` §3, each lifting the syntax
+# gate of one (`features`, `gate`; D-010, D-021, the operator's O-48); the
+# checker is the pin's either way. On by default: the features whose every
+# gated form the lowering lowers and upstream's back end at the contract
+# pin runs (the operator's D-862, verified by PRF-014's run scripts); the
+# others stay off until a re-pin brings their support. `using` needs
+# `symbols` (O-88).
+default = ["tagged-templates", "labels", "generic-closures"]
 async = []
 namespaces = []
 generators = []
@@ -46,8 +50,10 @@ test-support = ["submilli-tsc-checker/test-support"]
 
 [dev-dependencies]
 # The facade's own integration tests check with features other than the
-# built ones (`compile::FeaturedFrontEnd`, `test-support`, D-857).
-submilli-tsc = { path = ".", features = ["test-support"] }
+# built ones (`compile::FeaturedFrontEnd`, `test-support`, D-857). No
+# default features of its own, so `--no-default-features` tests the build
+# with the language features off (the `test` stage, PRF-014).
+submilli-tsc = { path = ".", default-features = false, features = ["test-support"] }
 # `Names::next_sequence` for the boundary's tests.
 submilli-tsc-syntax = { path = "../submilli-tsc-syntax", features = ["test-support"] }
 # The audit of the typed facts in every test that lowers (D-230).

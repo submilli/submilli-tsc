@@ -13710,3 +13710,19 @@ said:
 - The fix: none in the pin's algorithm (refactor rules); a work budget
   for the check (HRD-002).
 - Owner: HRD-002.
+
+## I-752 — The gate's overload-set time bound fails now and then on a loaded machine
+
+- Seen in PRF-014's first full gate (2026-12-14, load about 30): the
+  `test` stage's `an_overload_set_over_many_modules_is_decided_once`
+  (`crates/submilli-tsc/tests/gate.rs`, PRF-001) failed with "3.443287041s
+  against 1.554794959s" (the spread set past its bound of 9/5 of the
+  control plus 300 ms). It checks with an explicit feature set
+  (`NONE.with(Feature::Namespaces)`), so PRF-014's defaults do not reach
+  it; three reruns of the test alone at once passed, and the stage's
+  rerun passed. The control and the measured run are timed one after the
+  other, once each, so a burst of other sessions' builds between them
+  moves the ratio.
+- The fix: time each side several times and compare the fastest of each
+  (as other time bounds of the gate could too), keeping the bound.
+- Owner: HRD-004 (determinism and isolation: bounds that hold under load).

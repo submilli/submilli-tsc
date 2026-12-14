@@ -14,7 +14,7 @@ mod common;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use common::back_end::{PackageOptions, compile_package_ours_with, stdlib};
+use common::back_end::{FRONT_END, PackageOptions, compile_package_ours_with, stdlib};
 use common::on_big_stack;
 use submilli_front_end::ModulePath;
 use submilli_tsc_contract_parity::up;
@@ -30,6 +30,7 @@ const CLEANUP: &str = "@t/cleanup";
 fn package(name: &str, source: &str) -> up::CompiledPackage {
     let modules = [(ModulePath::from("lib"), source)];
     compile_package_ours_with(
+        &FRONT_END,
         name,
         &modules,
         &stdlib(),

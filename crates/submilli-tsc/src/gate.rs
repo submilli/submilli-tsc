@@ -366,7 +366,8 @@ enum Gap {
     Lowering,
     /// Nothing: the lowering lowers it (labels since INT-058, tagged
     /// templates since INT-045, generic closures since INT-038), so a
-    /// refusal around one is of another cause and gets no note.
+    /// refusal around one is of another cause and gets no note; such a
+    /// feature is on by default (D-862, `Cargo.toml`).
     None,
 }
 
@@ -1456,7 +1457,7 @@ fn enclosing_call(ast: &Ast, node: Node) -> Option<Node> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Holders, Inners, Rule, feature_phrase};
+    use super::{Gap, Holders, Inners, Rule, feature_phrase, gap};
     use crate::features::Feature;
     use submilli_front_end::{FileId, Span};
 
@@ -1562,5 +1563,36 @@ mod tests {
             );
             assert!(!feature_phrase(feature).is_empty());
         }
+    }
+
+    #[test]
+    fn the_features_on_by_default_are_those_the_lowering_lowers() {
+        // D-862: a feature is on by default exactly when the construct its
+        // gate lifts lowers and runs (`Gap::None`), as `Cargo.toml`'s
+        // `default` lists it.
+        let manifest = include_str!("../Cargo.toml");
+        let defaults: Vec<&str> = manifest
+            .lines()
+            .find_map(|line| line.strip_prefix("default = ["))
+            .and_then(|list| list.strip_suffix(']'))
+            .map(|list| {
+                list.split(", ")
+                    .map(|name| name.trim_matches('"'))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for feature in Feature::ALL {
+            assert_eq!(
+                defaults.contains(&feature.name()),
+                gap(feature) == Gap::None,
+                "{}",
+                feature.name()
+            );
+        }
+        let lowered = Feature::ALL
+            .iter()
+            .filter(|feature| gap(**feature) == Gap::None)
+            .count();
+        assert_eq!(defaults.len(), lowered, "{defaults:?}");
     }
 }

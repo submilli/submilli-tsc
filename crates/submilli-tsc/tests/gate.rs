@@ -877,7 +877,10 @@ fn the_gate_walks_a_large_program_in_bounded_time() {
 
 #[test]
 fn the_products_front_end_gates_by_the_crates_own_features() {
-    let source = "outer: for (let i = 0; i < 2; i++) { break outer; }\n";
+    // A label (its feature on by default, D-862) and a namespace (its
+    // feature off by default): each gated exactly when the build has its
+    // feature off.
+    let source = "outer: for (let i = 0; i < 2; i++) { break outer; }\nnamespace N { export const x = 1; }\n";
     let [prelude, host, stdlib] = common::runtime_groups();
     let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
     let host: Vec<&PackageDeclaration> = host.iter().collect();
@@ -890,9 +893,11 @@ fn the_products_front_end_gates_by_the_crates_own_features() {
         .parse_script(source.to_string(), FILE)
         .check(&request)
         .unwrap();
-    let gated = checked.diagnostics.iter().any(|d| d.message == LABELS);
-    assert_eq!(gated, !Features::BUILT.has(Feature::Labels));
-    assert_eq!(gated, !cfg!(feature = "labels"));
+    let gated = |message: &str| checked.diagnostics.iter().any(|d| d.message == message);
+    assert_eq!(gated(LABELS), !Features::BUILT.has(Feature::Labels));
+    assert_eq!(gated(LABELS), !cfg!(feature = "labels"));
+    assert_eq!(gated(NAMESPACES), !Features::BUILT.has(Feature::Namespaces));
+    assert_eq!(gated(NAMESPACES), !cfg!(feature = "namespaces"));
     assert_eq!(
         checked.diagnostics,
         diagnostics(Features::BUILT, source),

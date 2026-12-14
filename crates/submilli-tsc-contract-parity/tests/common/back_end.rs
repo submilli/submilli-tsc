@@ -23,7 +23,7 @@ use wasmtime::{Engine, Linker, Module};
 
 /// `TscFrontEnd` with every feature on: these tests read what the lowering
 /// does with the forms the gate rejects while a feature is off (D-857).
-const FRONT_END: FeaturedFrontEnd = FeaturedFrontEnd(Features::ALL);
+pub const FRONT_END: FeaturedFrontEnd = FeaturedFrontEnd(Features::ALL);
 
 /// A run: `main`'s result, or the failure that ended the run, and what the
 /// run printed on the console until then.
@@ -238,11 +238,14 @@ fn messages(diagnostics: &[Diagnostic]) -> String {
     format!("{messages:?}")
 }
 
-/// The engine's compile of the script `source` through our front end, as
-/// a caller compiles one (`compile_parsed_script`), against the runtime's
-/// declarations, `stdlib` and the caller's `dependencies`: the module and
-/// its type information, or how far the compile got.
+/// The engine's compile of the script `source` through our front end
+/// `front_end` (every feature on, [`FRONT_END`], or the product's own,
+/// `TscFrontEnd`), as a caller compiles one (`compile_parsed_script`),
+/// against the runtime's declarations, `stdlib` and the caller's
+/// `dependencies`: the module and its type information, or how far the
+/// compile got.
 pub fn compile_ours(
+    front_end: &dyn FrontEnd,
     source: &str,
     filename: &str,
     stdlib: &[PackageDeclaration],
@@ -250,7 +253,7 @@ pub fn compile_ours(
 ) -> Result<(Vec<u8>, up::TypeInfoTable), Run> {
     let refused = Arc::new(Mutex::new(None));
     let parsed = Box::new(Watched {
-        parsed: FRONT_END.parse_script(source.to_string(), FileId(0)),
+        parsed: front_end.parse_script(source.to_string(), FileId(0)),
         refused: Arc::clone(&refused),
     });
     let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
@@ -277,6 +280,7 @@ pub fn compile_ours(
 /// sees the non-entry modules of its `owner` (compiled for its tests) and
 /// imports the owner by name, as `submilli build test` compiles one.
 pub fn compile_test_ours(
+    front_end: &dyn FrontEnd,
     source: &str,
     importer: &ModulePath,
     stdlib: &[PackageDeclaration],
@@ -290,7 +294,7 @@ pub fn compile_test_ours(
     };
     let refused = Arc::new(Mutex::new(None));
     let parsed = Box::new(Watched {
-        parsed: FRONT_END.parse_script(source.to_string(), FileId(0)),
+        parsed: front_end.parse_script(source.to_string(), FileId(0)),
         refused: Arc::clone(&refused),
     });
     let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
@@ -327,7 +331,10 @@ pub fn run_ours(
     runtime: &Runtime,
     stdlib: &[PackageDeclaration],
 ) -> Result<Run, String> {
-    run_compiled(compile_ours(source, filename, stdlib, &[]), runtime)
+    run_compiled(
+        compile_ours(&FRONT_END, source, filename, stdlib, &[]),
+        runtime,
+    )
 }
 
 /// Runs a compiled module, or gives back how far its compile got.
@@ -366,7 +373,7 @@ pub fn load_ours_with(
     stdlib: &[PackageDeclaration],
     package: &PackageDeclaration,
 ) -> Run {
-    match compile_ours(source, "script.ts", stdlib, &[package]) {
+    match compile_ours(&FRONT_END, source, "script.ts", stdlib, &[package]) {
         Err(stopped) => stopped,
         Ok((wasm, _)) => match runtime.loads(&wasm) {
             Ok(()) => Run::Loaded,
@@ -385,7 +392,7 @@ pub fn run_ours_with(
     package: &PackageDeclaration,
 ) -> Result<Run, String> {
     run_compiled(
-        compile_ours(source, "script.ts", stdlib, &[package]),
+        compile_ours(&FRONT_END, source, "script.ts", stdlib, &[package]),
         runtime,
     )
 }
@@ -411,12 +418,13 @@ impl PackageOptions {
 
 /// The engine's compile of the package `name` of `modules` (each a module
 /// path and its source; the root module `lib`) through our front end
-/// (`compile_package_request` with `TscFrontEnd`: our check, then the
+/// `front_end` (`compile_package_request` with it: our check, then the
 /// engine's Submilli rules, `capture`, `desugar` and codegen), against the
 /// runtime's declarations, `stdlib`, its `dependencies` and the
 /// `transitive` declarations they name, with `options`: the compiled
 /// package, or how far the compile got. The engine's warnings stop nothing.
 pub fn compile_package_ours_with(
+    front_end: &dyn FrontEnd,
     name: &str,
     modules: &[(ModulePath, &str)],
     stdlib: &[PackageDeclaration],
@@ -432,7 +440,7 @@ pub fn compile_package_ours_with(
         |request| {
             // Our check alone first: a refusal of ours is told apart from the
             // engine's failure on our tree.
-            match FRONT_END.check_package(request) {
+            match front_end.check_package(request) {
                 Ok(checked) if checked.diagnostics.is_empty() => {}
                 Ok(checked) => return Err(Run::Refused(messages(&checked.diagnostics))),
                 Err(error) => {
@@ -441,7 +449,7 @@ pub fn compile_package_ours_with(
             }
             // The engine's warnings of a package (its rules of doc comments on
             // exports) stop nothing, as upstream's fixture runner keeps them.
-            up::compile::compile_package_request(&FRONT_END, request)
+            up::compile::compile_package_request(front_end, request)
                 .map_err(|error| Run::Rejected(format!("{error:?}")))
         },
     )

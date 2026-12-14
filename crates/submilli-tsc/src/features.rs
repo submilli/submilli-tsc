@@ -1,9 +1,11 @@
 //! The Cargo features of the compiler (`docs/divergences.md` §3; D-010,
 //! D-021, the operator's O-48): each lifts the syntax gate (`gate`) of one
-//! language form the runtime does not run yet, and the checker is the
-//! pin's whether it is on or off. All are off by default. The API stays
-//! upstream's (O-48): the product reads the features the crate was built
-//! with ([`Features::BUILT`]); only the tests check with another set
+//! language form, and the checker is the pin's whether it is on or off.
+//! The features whose forms the lowering lowers and upstream's back end
+//! runs are on by default (`tagged-templates`, `labels`,
+//! `generic-closures`; the operator's D-862), the others off. The API
+//! stays upstream's (O-48): the product reads the features the crate was
+//! built with ([`Features::BUILT`]); only the tests check with another set
 //! (`compile::FeaturedFrontEnd`, `test-support`, D-857).
 
 #![deny(

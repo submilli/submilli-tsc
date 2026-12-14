@@ -43,19 +43,15 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use common::back_end::{
-    PackageOptions, Run, Runtime, check_package_with_options, compile_ours,
+    FRONT_END, PackageOptions, Run, Runtime, check_package_with_options, compile_ours,
     compile_package_ours_with, compile_test_ours, run_compiled_linked, stdlib,
 };
 use common::ledger::{Ledger, NO_RESULT};
 use common::on_big_stack;
 use common::stated::Stated;
-use submilli_front_end::{CheckedPackage, ModulePath, PackageDeclaration, Severity};
-use submilli_tsc::{FeaturedFrontEnd, Features};
+use submilli_front_end::{CheckedPackage, FrontEnd, ModulePath, PackageDeclaration, Severity};
+use submilli_tsc::{Feature, FeaturedFrontEnd, Features, TscFrontEnd};
 use submilli_tsc_contract_parity::up;
-
-/// `TscFrontEnd` with every feature on: these tests read what the lowering
-/// does with the forms the gate rejects while a feature is off (D-857).
-const FRONT_END: FeaturedFrontEnd = FeaturedFrontEnd(Features::ALL);
 
 const CASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/packages");
 
@@ -293,10 +289,12 @@ fn transitive(entry: &Entry, entries: &[Entry]) -> Vec<String> {
 }
 
 /// The run of the case at `path`: its packages compiled through our front
-/// end and the engine, then its script compiled and run with them linked;
-/// with, in `differences`, how each package's check differs from
-/// upstream's front end's ([`declaration_differences`]).
+/// end `front_end` and the engine, then its script compiled and run with
+/// them linked; with, in `differences`, how each package's check (every
+/// feature on) differs from upstream's front end's
+/// ([`declaration_differences`]).
 fn run_case(
+    front_end: &dyn FrontEnd,
     path: &Path,
     runtime: &Runtime,
     stdlib: &[PackageDeclaration],
@@ -341,6 +339,7 @@ fn run_case(
             &options,
         ));
         match compile_package_ours_with(
+            front_end,
             &entry.name,
             &modules,
             stdlib,
@@ -367,9 +366,9 @@ fn run_case(
             let owner = compiled
                 .get(owner)
                 .ok_or("the package a test is of is no package of the manifest")?;
-            compile_test_ours(source, script_path, stdlib, owner, &declarations)
+            compile_test_ours(front_end, source, script_path, stdlib, owner, &declarations)
         }
-        None => compile_ours(source, "main.ts", stdlib, &declarations),
+        None => compile_ours(front_end, source, "main.ts", stdlib, &declarations),
     };
     let run = run_compiled_linked(compiled_script, &packages, runtime)?;
     Ok((run, source.clone()))
@@ -412,7 +411,7 @@ fn check_case(
     outcomes: &BTreeMap<String, Outcome>,
 ) -> Result<(), String> {
     let mut differences = Vec::new();
-    let (run, source) = run_case(path, runtime, stdlib, &mut differences)?;
+    let (run, source) = run_case(&FRONT_END, path, runtime, stdlib, &mut differences)?;
     if !differences.is_empty() {
         return Err(differences.join("\n"));
     }
@@ -475,6 +474,56 @@ fn our_packages_compile_link_and_run_as_their_scripts_state() {
         failures.len(),
         failures.join("\n\n")
     );
+}
+
+/// Upstream's package fixtures of generic closures (`generics/` at the
+/// contract pin), which PRF-001's gate stopped while `generic-closures`
+/// was off.
+const GENERIC_CLOSURE_CASES: [&str; 2] = [
+    "upstream/generics/generic_function_cross_package",
+    "upstream/generics/generic_value_through_plain_package",
+];
+
+#[test]
+fn upstreams_generic_closure_packages_run_through_the_products_front_end() {
+    // D-862 (PRF-014): `generic-closures` is on by default, so the
+    // product's own front end, `TscFrontEnd` of the crate's default
+    // features, compiles each package and script as every feature on does
+    // and the run ends with no trap, as upstream's runner passes it; with
+    // the feature off, the gate stops the case.
+    assert!(Features::BUILT.has(Feature::GenericClosures));
+    let failures = on_big_stack(|| {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let mut failures = Vec::new();
+        for case in GENERIC_CLOSURE_CASES {
+            let path = Path::new(CASES).join(case);
+            let mut differences = Vec::new();
+            let off = FeaturedFrontEnd(Features::BUILT.without(Feature::GenericClosures));
+            for (front_end, gated) in [(&TscFrontEnd as &dyn FrontEnd, false), (&off, true)] {
+                let ran = run_case(front_end, &path, &runtime, &stdlib, &mut differences);
+                let passed = match &ran {
+                    Ok((Run::Ran(output), _)) => {
+                        !gated && output.outcome.as_ref().is_ok_and(Option::is_none)
+                    }
+                    Ok((Run::Refused(messages), _)) => {
+                        gated && messages.contains("Generic function expressions")
+                    }
+                    _ => false,
+                };
+                if !passed {
+                    failures.push(format!("{case} (gated: {gated}): {ran:?}"));
+                }
+            }
+            // The packages' check with every feature on, as `check_case`
+            // holds every case to: no difference from upstream's front end.
+            if !differences.is_empty() {
+                failures.push(format!("{case}: {}", differences.join("\n")));
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
