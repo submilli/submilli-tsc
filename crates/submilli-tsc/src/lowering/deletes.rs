@@ -49,7 +49,8 @@ use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{Ident, Type};
 
 use super::script::{Lowerer, Step, Stop};
-use crate::prelude::{Node, SymbolFlags, SyntaxKind, TypeData, TypeId};
+use crate::delete_rules::{OperandFacts, Removed};
+use crate::prelude::{Node, SymbolFlags, SyntaxKind};
 
 impl Lowerer<'_, '_> {
     /// The `delete` expression `node`: the `DeleteField` of its operand's
@@ -81,40 +82,54 @@ impl Lowerer<'_, '_> {
         if let Some(deleted) = self.delete_narrowed_this(node, operand)? {
             return Ok(deleted);
         }
-        // A key of a type parameter, or of a union of literals, whose names
-        // each name an optional property (I-365): the property of the
-        // key's name removed (one name: as a key of one literal type's;
-        // several: the key's name tested, `class_keys`' chain).
-        let names = self.deleted_key_names(operand)?;
-        let named = match self.deleted_name(operand)? {
-            Some(named) => Some(named),
-            None => match names {
-                Some(mut names) if names.len() == 1 => names
-                    .pop()
-                    .map(|name| (name, Some(operand.argument_expression(ast)))),
-                Some(names) => return self.lower_delete_by_key_name(node, operand, &names),
-                None => None,
-            },
-        };
-        let Some((name, key)) = named else {
-            let text = self.source_text(operand);
-            let note = if self.is_key_of_no_one_literal(operand) {
-                format!(
-                    "`delete` removes only an optional property (`p?: T`, the operator's \
-                     O-77), which its key names: the key of `{text}` may name a property \
-                     that is not optional, an element or none; delete each property by a \
-                     literal key, or keep the keys in a `Map` and call `map.delete(key)`"
-                )
-            } else {
-                format!(
-                    "`delete` removes only an optional property (`p?: T`, the operator's \
-                     O-77); `{text}` is a required property, an index signature's key or an \
-                     element: declare the property optional, or keep the keys in a `Map` \
-                     and call `map.delete(key)`"
-                )
-            };
-            let construct = format!("the `delete` of `{text}`");
-            return Err(self.refuse_with_note(node, &construct, note));
+        // What it removes, by row `delete`'s decision (`delete_rules`, whose
+        // rule reports what it refuses, STC0008): the optional property
+        // its operand names, else of a key of a type parameter, or of a
+        // union of literals, whose names each name an optional property
+        // (I-365), the property of the key's name (one name: as a key of
+        // one literal type's; several: the key's name tested,
+        // `class_keys`' chain).
+        let facts = self.operand_facts(operand);
+        let (name, key) = match crate::delete_rules::removed(self.checker, ast, operand, &facts) {
+            Some(Removed::Property(named)) => {
+                let span = self.span(named.at)?;
+                (self.deleted_property(named.member, span), named.key)
+            }
+            Some(Removed::Name(name, at)) => {
+                let span = self.span(at)?;
+                (Ident { name, span }, Some(operand.argument_expression(ast)))
+            }
+            Some(Removed::Names(names, at)) => {
+                let span = self.span(at)?;
+                let names: Vec<Ident> =
+                    names.into_iter().map(|name| Ident { name, span }).collect();
+                return self.lower_delete_by_key_name(node, operand, &names);
+            }
+            None => {
+                let text = self.source_text(operand);
+                let note = if crate::delete_rules::is_key_of_no_one_literal(
+                    self.checker,
+                    ast,
+                    operand,
+                    &facts,
+                ) {
+                    format!(
+                        "`delete` removes only an optional property (`p?: T`, the operator's \
+                         O-77), which its key names: the key of `{text}` may name a property \
+                         that is not optional, an element or none; delete each property by a \
+                         literal key, or keep the keys in a `Map` and call `map.delete(key)`"
+                    )
+                } else {
+                    format!(
+                        "`delete` removes only an optional property (`p?: T`, the operator's \
+                         O-77); `{text}` is a required property, an index signature's key or \
+                         an element: declare the property optional, or keep the keys in a \
+                         `Map` and call `map.delete(key)`"
+                    )
+                };
+                let construct = format!("the `delete` of `{text}`");
+                return Err(self.refuse_with_note(node, &construct, note));
+            }
         };
         let left = operand.expression(ast);
         let ((receiver, receiver_ty), reached) =
@@ -265,127 +280,38 @@ impl Lowerer<'_, '_> {
         Err(self.refuse_with_note(node, &construct, note))
     }
 
-    /// The name of the optional property that the operand `operand` of a
-    /// `delete` (a property or an element access) names, at its name or its
-    /// key, with the key where it must run (an element's key that is no
-    /// literal); `None` where it names none: the property the checker
-    /// resolved is not declared optional, or is an element (a numeric name
-    /// of a receiver that may hold elements), or the checker
-    /// resolved none (an index signature's key, an element of an array), or
-    /// the key is of no one literal type.
-    fn deleted_name(&mut self, operand: Node) -> Step<Option<(Ident, Option<Node>)>> {
+    /// The records of the `delete`'s operand `operand` (a property or an
+    /// element access) that decide what it removes, as the walk reads them
+    /// (`expression_facts`).
+    fn operand_facts(&self, operand: Node) -> OperandFacts {
         let ast = self.ast;
-        let member = self
-            .expression_facts(operand)
-            .and_then(|facts| facts.symbol);
-        let Some(member) = member.filter(|member| {
-            self.checker
-                .sym(*member)
-                .flags
-                .intersects(SymbolFlags::OPTIONAL)
-        }) else {
-            return Ok(None);
+        let ty_of = |node: Node| {
+            self.expression_facts(super::expressions::skip_parentheses(ast, node))
+                .map(|facts| facts.ty)
         };
-        let named = if operand.kind(ast) == SyntaxKind::PropertyAccessExpression {
-            let name = operand.name(ast);
-            // A defence: a private name is a class's (TS18011 at it).
-            if name.kind(ast) != SyntaxKind::Identifier {
-                return Ok(None);
-            }
-            let span = self.span(name)?;
-            Some((self.deleted_property(member, span), None))
-        } else {
-            self.member_key(operand)?
-        };
-        let Some((name, key)) = named else {
-            return Ok(None);
-        };
-        if super::elements::array_index(&name.name).is_some()
-            && self.may_hold_elements(operand.expression(ast))
-        {
-            return Ok(None);
+        OperandFacts {
+            member: self
+                .expression_facts(operand)
+                .and_then(|facts| facts.symbol),
+            receiver: ty_of(operand.expression(ast)),
+            key: (operand.kind(ast) == SyntaxKind::ElementAccessExpression)
+                .then(|| ty_of(operand.argument_expression(ast)))
+                .flatten(),
         }
-        Ok(Some((name, key)))
     }
 
-    /// The names of the properties the key of the element access
-    /// `operand` may name, where the key is of a type parameter (its base
-    /// constraint's) or of a union, each a string or a number literal that
-    /// names a property of the receiver's apparent type declared optional,
-    /// none of them an element of a receiver that may hold elements, in the
-    /// key's order (I-365); `None` for any other key, refused by its route.
-    /// TypeScript resolves no property for such a key, so checks none of
-    /// them (`checkDeleteExpressionMustBeOptional`); O-77 allows the
-    /// optional ones only (row `delete`).
-    fn deleted_key_names(&mut self, operand: Node) -> Step<Option<Vec<Ident>>> {
-        let ast = self.ast;
-        if operand.kind(ast) != SyntaxKind::ElementAccessExpression
-            || self
-                .expression_facts(operand)
-                .is_some_and(|facts| facts.symbol.is_some())
-        {
-            return Ok(None);
-        }
-        let left = super::expressions::skip_parentheses(ast, operand.expression(ast));
-        let key = super::expressions::skip_parentheses(ast, operand.argument_expression(ast));
-        let (Some(receiver_ty), Some(key_ty)) = (
-            self.expression_facts(left).map(|facts| facts.ty),
-            self.expression_facts(key).map(|facts| facts.ty),
-        ) else {
+    /// The name of the optional property that the operand `operand` of a
+    /// `delete` names, at its name or its key, with the key where it must
+    /// run; `None` where it names none (`delete_rules::named`, the
+    /// decision row `delete`'s rule shares).
+    fn deleted_name(&mut self, operand: Node) -> Step<Option<(Ident, Option<Node>)>> {
+        let facts = self.operand_facts(operand);
+        let Some(named) = crate::delete_rules::named(self.checker, self.ast, operand, &facts)
+        else {
             return Ok(None);
         };
-        let key_ty = if self.checker.is_generic_index_type(key_ty) {
-            self.checker.get_base_constraint_of_type(key_ty)
-        } else {
-            key_ty
-        };
-        // (A circular bound, the pin's TS2313 under a directive, has none.)
-        if key_ty.is_nil() {
-            return Ok(None);
-        }
-        let parts = match &self.checker.ty(key_ty).data {
-            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
-            _ => vec![key_ty],
-        };
-        let literal =
-            crate::prelude::TypeFlags::STRING_LITERAL | crate::prelude::TypeFlags::NUMBER_LITERAL;
-        let apparent = self.checker.get_apparent_type_exported(receiver_ty);
-        let span = self.span(key)?;
-        let mut names = Vec::with_capacity(parts.len());
-        // Linear in the key's names, each looked up once.
-        let mut seen = std::collections::BTreeSet::new();
-        for part in parts {
-            if !self.checker.ty(part).flags.intersects(literal) {
-                return Ok(None);
-            }
-            let name = crate::sources::literal_text(
-                &self.checker.get_property_name_from_type_exported(part),
-            );
-            let property = self
-                .checker
-                .get_property_of_type_exported(apparent, &crate::sources::port_text(&name));
-            if property.is_nil()
-                || !self
-                    .checker
-                    .sym(property)
-                    .flags
-                    .intersects(SymbolFlags::OPTIONAL)
-            {
-                return Ok(None);
-            }
-            if seen.insert(name.clone()) {
-                names.push(Ident { name, span });
-            }
-        }
-        if names.is_empty()
-            || (names
-                .iter()
-                .any(|name| super::elements::array_index(&name.name).is_some())
-                && self.may_hold_elements(left))
-        {
-            return Ok(None);
-        }
-        Ok(Some(names))
+        let span = self.span(named.at)?;
+        Ok(Some((self.deleted_property(named.member, span), named.key)))
     }
 
     /// The `delete` `node` of the element `operand` by a key of the names
@@ -498,19 +424,6 @@ impl Lowerer<'_, '_> {
         )
     }
 
-    /// Whether the operand `operand` is an element access whose key is
-    /// neither a literal nor of one literal type (`o[k]`, `k: "a" | "b"`):
-    /// it names no one property (`elements`' `member_key`).
-    fn is_key_of_no_one_literal(&self, operand: Node) -> bool {
-        let ast = self.ast;
-        if operand.kind(ast) != SyntaxKind::ElementAccessExpression {
-            return false;
-        }
-        let key = operand.argument_expression(ast);
-        !super::elements::is_literal_key(ast, key)
-            && !self.is_key_of_one_literal(super::expressions::skip_parentheses(ast, key))
-    }
-
     /// The name of the property `member` at `span`: the checker's name of
     /// it, the text a key or an escaped identifier means.
     fn deleted_property(
@@ -522,43 +435,5 @@ impl Lowerer<'_, '_> {
             name: crate::sources::literal_text(self.ast.names.text(&self.checker.sym(member).name)),
             span,
         }
-    }
-
-    /// Whether a value the receiver `receiver` may hold has elements,
-    /// which a numeric name reads: a member of its apparent type, through
-    /// unions, intersections and the bounds of type parameters, is a tuple
-    /// type or has a number index signature (an array, a read-only array,
-    /// a string's `String`, a typed array). Each type is looked at once.
-    fn may_hold_elements(&mut self, receiver: Node) -> bool {
-        let receiver = super::expressions::skip_parentheses(self.ast, receiver);
-        let Some(ty) = self.expression_facts(receiver).map(|facts| facts.ty) else {
-            return false;
-        };
-        let mut pending = vec![ty];
-        let mut seen = std::collections::BTreeSet::<TypeId>::new();
-        while let Some(ty) = pending.pop() {
-            if !seen.insert(ty) {
-                continue;
-            }
-            let apparent = self.checker.get_apparent_type_exported(ty);
-            if self.checker.is_tuple_type_exported(apparent)
-                || !self
-                    .checker
-                    .get_index_info_of_type_exported(apparent, self.checker.number_type)
-                    .is_nil()
-            {
-                return true;
-            }
-            match &self.checker.ty(apparent).data {
-                TypeData::Union(union) => {
-                    pending.extend(union.union_or_intersection.types.iter().copied());
-                }
-                TypeData::Intersection(intersection) => {
-                    pending.extend(intersection.union_or_intersection.types.iter().copied());
-                }
-                _ => {}
-            }
-        }
-        false
     }
 }

@@ -1259,9 +1259,10 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
         // property, which O-84 rejects (INT-053). (A type guard's and an assertion's have their
         // predicate, INT-036; a `void` parameter a call may leave out
         // lowers, INT-037.)
+        // O-84's rule reports it at the write (PRF-013).
         (
             "function main(): number { function f(): number { return 1; } f.extra = 2; return f(); }",
-            vec![not_lowered("a function with properties")],
+            vec!["Properties on functions are excluded from this language profile.".to_string()],
         ),
         // A documentation comment of a nested function lowers (INT-118),
         // with no doc, as upstream's front end writes it (`lowering_docs`).
@@ -2230,16 +2231,17 @@ fn a_refusal_of_a_closures_type_is_at_the_part_that_has_it() {
         "{:#?}",
         located(source)
     );
-    // A nested function's own type (one with a property): at its name.
+    // A nested function's own type (one with a property): O-84's rule
+    // reports the write (PRF-013), which covers the refusal at the name.
     let source = "function main(): number { function isS(x: unknown): number { return 1; } isS.extra = 2; return 0; }";
-    let at = offset(source, "isS");
+    let at = offset(source, "isS.extra");
     let found = located(source);
     assert_eq!(
         found
             .iter()
             .map(|(start, end, _)| (*start, *end))
             .collect::<Vec<_>>(),
-        [(at, at + 3)],
+        [(at, at + 9)],
         "{found:#?}"
     );
 }
@@ -2562,13 +2564,6 @@ fn each_refusal_of_closures_is_at_the_construct_it_names() {
             "f",
             "a use of `f` before `E`, which it needs, is declared",
         ),
-        // A closure whose own type is more than its signature (a property,
-        // O-84): the whole closure.
-        (
-            "function main(): number { const g = (): number => 1; g.x = 1; return 1; }".to_string(),
-            "(): number => 1",
-            "a function with properties",
-        ),
         // The search of a covered function: the modifier, the `*`, the
         // parameter.
         (
@@ -2593,6 +2588,17 @@ fn each_refusal_of_closures_is_at_the_construct_it_names() {
             "{source}\n{found:#?}"
         );
     }
+    // A closure whose own type is more than its signature (a property,
+    // O-84): the rule's error at the write (PRF-013), which covers the
+    // lowering's refusal of the closure.
+    let source = "function main(): number { const g = (): number => 1; g.x = 1; return 1; }";
+    assert_eq!(
+        at_text(source),
+        [(
+            "g.x".to_string(),
+            "Properties on functions are excluded from this language profile.".to_string()
+        )]
+    );
 }
 
 #[test]

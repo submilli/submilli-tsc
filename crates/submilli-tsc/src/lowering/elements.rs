@@ -30,6 +30,7 @@ use super::dispatch::FieldRead;
 use super::keyed::{is_number_key, is_string_key};
 use super::members::{NotOneInterface, PropertyRead, holds_methods_by_name};
 use super::script::{Lowerer, Step};
+use crate::element_keys::{array_index, is_literal_key};
 use crate::prelude::{Node, SymbolId, SyntaxKind, is_entity_name_expression};
 
 /// The lowered receiver of an element access
@@ -1536,17 +1537,6 @@ impl<'l> Lowerer<'l, '_> {
     }
 }
 
-/// Whether the key `key` of an element access is a literal, which has no
-/// effect: a string, a number or a template of no substitution.
-pub(super) fn is_literal_key(ast: &crate::ast::Ast, key: Node) -> bool {
-    matches!(
-        super::expressions::skip_parentheses(ast, key).kind(ast),
-        SyntaxKind::StringLiteral
-            | SyntaxKind::NumericLiteral
-            | SyntaxKind::NoSubstitutionTemplateLiteral
-    )
-}
-
 /// How an element of a value is read and written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Indexing {
@@ -1643,14 +1633,6 @@ pub(super) fn unlabeled(ty: &Type) -> &Type {
         ty = inner;
     }
     ty
-}
-
-/// The array index the property name `name` is, as JavaScript reads an
-/// element by it: the canonical name of an integer from 0 below 2^32 - 1
-/// (`"0"`, `"12"`; not `"1.5"`, `"01"`, `"NaN"` or `"Infinity"`).
-pub(super) fn array_index(name: &str) -> Option<f64> {
-    let index: u32 = name.parse().ok()?;
-    (index < u32::MAX && index.to_string() == name).then_some(f64::from(index))
 }
 
 /// The number the numeric name `name` is the canonical text of

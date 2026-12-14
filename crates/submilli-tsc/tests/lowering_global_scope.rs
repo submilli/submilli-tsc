@@ -2351,10 +2351,16 @@ fn a_class_of_the_global_scope_read_as_a_value_is_its_class_value_and_its_type_r
     );
     // The class's constructor type is a class's (`typeof C` of the
     // script's, row `class-values`); a `new` of it and its instances lower.
+    // The rule of construct signatures (PRF-013) lets it through with the
+    // feature on: the refusal says the feature lifts the rejection only.
     let source = "type M = typeof Map;\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "typeof Map", "the type `typeof Map`")]
+        [with_runtime_note(
+            not_lowered(source, "typeof Map", "the type `typeof Map`"),
+            "construct signatures and classes read as values",
+            "class-values"
+        )]
     );
     lowered("const m = new Map<string, number>();\nconst n: number = m.size;\n");
 }

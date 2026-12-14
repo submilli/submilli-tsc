@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-/// A Submilli diagnostic code, `STC0001` to `STC0053` but the retired ones
+/// A Submilli diagnostic code, `STC0001` to `STC0061` but the retired ones
 /// (STC0004, STC0012, STC0020, STC0021, STC0023, STC0026, STC0030, STC0031,
 /// STC0034, STC0035).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -53,11 +53,19 @@ pub enum Stc {
     ConstructSignatures,
     TupleRest,
     NestedClasses,
+    FunctionProperties,
+    ArgumentsObject,
+    Intersections,
+    EnumForms,
+    ClassValues,
+    InstantiatedTupleRest,
+    RestPatternTarget,
+    ConstructorAccessor,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 43] = [
+    pub const ALL: [Stc; 51] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -101,6 +109,14 @@ impl Stc {
         Stc::ConstructSignatures,
         Stc::TupleRest,
         Stc::NestedClasses,
+        Stc::FunctionProperties,
+        Stc::ArgumentsObject,
+        Stc::Intersections,
+        Stc::EnumForms,
+        Stc::ClassValues,
+        Stc::InstantiatedTupleRest,
+        Stc::RestPatternTarget,
+        Stc::ConstructorAccessor,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -150,6 +166,14 @@ impl Stc {
             Stc::ConstructSignatures => 51,
             Stc::TupleRest => 52,
             Stc::NestedClasses => 53,
+            Stc::FunctionProperties => 54,
+            Stc::ArgumentsObject => 55,
+            Stc::Intersections => 56,
+            Stc::EnumForms => 57,
+            Stc::ClassValues => 58,
+            Stc::InstantiatedTupleRest => 59,
+            Stc::RestPatternTarget => 60,
+            Stc::ConstructorAccessor => 61,
         }
     }
 
@@ -204,6 +228,14 @@ impl Stc {
             Stc::ConstructSignatures => "construct signatures and constructor types",
             Stc::TupleRest => "rest elements of tuple types",
             Stc::NestedClasses => "class expressions and nested classes",
+            Stc::FunctionProperties => "properties on a function",
+            Stc::ArgumentsObject => "the `arguments` object",
+            Stc::Intersections => "an intersection of no object types",
+            Stc::EnumForms => "an enum of number and string members, a reverse mapping",
+            Stc::ClassValues => "a class read as a value",
+            Stc::InstantiatedTupleRest => "a rest element a tuple type gets by instantiation",
+            Stc::RestPatternTarget => "an object rest whose target is a pattern",
+            Stc::ConstructorAccessor => "a class accessor named `constructor`",
         }
     }
 
@@ -270,6 +302,14 @@ impl Stc {
             Stc::ConstructSignatures => &["feature:class-values"],
             Stc::TupleRest => &["feature:tuple-rest"],
             Stc::NestedClasses => &["feature:nested-classes"],
+            Stc::FunctionProperties => &["function-expando"],
+            Stc::ArgumentsObject => &["arguments"],
+            Stc::Intersections => &["feature:intersections"],
+            Stc::EnumForms => &["feature:enum-forms"],
+            Stc::ClassValues => &["feature:class-values"],
+            Stc::InstantiatedTupleRest => &["feature:tuple-rest"],
+            Stc::RestPatternTarget => &["early-error-rest-pattern"],
+            Stc::ConstructorAccessor => &["early-error-constructor-accessor"],
         }
     }
 

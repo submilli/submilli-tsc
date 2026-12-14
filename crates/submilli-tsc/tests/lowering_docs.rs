@@ -491,7 +491,17 @@ fn a_static_copy_has_no_doc() {
 #[test]
 fn an_interface_and_its_members_lower_with_their_docs() {
     let source = "/** The interface. */\ninterface I {\n  /** The x. */\n  x: number;\n  y: number;\n  /** The method. */\n  m(a: number): number;\n  /** The call. */\n  (a: number): number;\n}\n/** Not this one. */\ninterface J {\n  z: number;\n}\nfunction f(i: I, j: J): number {\n  return i.x + i.y + i.m(1) + i(2) + j.z;\n}\nfunction main(): number {\n  return 0;\n}\n";
-    let typed_ast = lowered(source);
+    // Beside O-46's error at `I`, an interface of a call signature and
+    // fields (PRF-013): the profile's rules only add diagnostics.
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect::<Vec<_>>(),
+        ["Interfaces with a call signature and fields are excluded from this language profile."],
+        "{diagnostics:#?}"
+    );
     let TypedTypeDecl::Interface(interface) = type_decl(&typed_ast, "I") else {
         panic!("an interface");
     };

@@ -28,6 +28,19 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which must lower beside O-46's errors alone
+/// (STC0054, PRF-013: an interface of a call signature and fields, whose
+/// tree the lowering still makes, D-231).
+fn lowered_beside_callable_fields(source: &str) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(
+        diagnostics.iter().all(|diagnostic| diagnostic.message
+            == "Interfaces with a call signature and fields are excluded from this language profile."),
+        "{source}\n{diagnostics:#?}"
+    );
+    typed_ast
+}
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -378,7 +391,7 @@ fn an_interface_with_a_call_signature_a_function_satisfies_has_the_function_carr
     // has none (only a hybrid has it); a constructor of the global scope
     // has it for the built-in. None holds `FunctionAny` (I-679, D-784).
     let tests = |source: &str| {
-        let typed_ast = lowered(&format!(
+        let typed_ast = lowered_beside_callable_fields(&format!(
             "{source}\nfunction main(): number {{ return 0; }}"
         ));
         typed_ast
@@ -651,85 +664,69 @@ fn the_function_type_is_the_checkers_and_o_18s() {
 // A function with properties (O-84)
 // ---------------------------------------------------------------------
 
-fn o84_note(property: &str) -> String {
-    format!(
-        "`{property}` is written onto the function here; keep the value in a binding of its own, or make an object that holds the function as a method beside the value"
-    )
-}
+/// Row `function-expando`'s error (STC0054, PRF-013) at a write of a
+/// property onto a function, which covers the lowering's refusal of the
+/// function.
+const EXPANDO: &str = "Properties on functions are excluded from this language profile.";
 
-fn with_properties_at(at: &str, property: &str) -> Located {
+/// The rule's error at the write `at`.
+fn expando_at(at: &str) -> Located {
     Located {
         at: at.to_string(),
-        message: not_lowered("a function with properties"),
-        notes: vec![o84_note(property)],
+        message: EXPANDO.to_string(),
+        notes: Vec::new(),
     }
 }
 
 #[test]
 fn a_function_with_properties_is_refused_with_its_repair() {
     // A top-level function, a nested one, a `const` arrow function or
-    // function expression, a generic one: one error, at its name (a
-    // closure whole); its reads, calls and writes are that error's.
-    for (source, at, property, write) in [
+    // function expression, a generic one: the rule's error at each write
+    // (PRF-013), which covers the lowering's refusal of the function; its
+    // reads and calls are that error's.
+    for (source, writes) in [
         (
             "function counter(): number { counter.count += 1; return counter.count; }\ncounter.count = 0;\nfunction main(): number { counter(); return counter.count; }",
-            "counter",
-            "count",
-            "counter.count",
+            vec!["counter.count"],
         ),
         (
             "function main(): number {\n  function inner(): number { return inner.step; }\n  inner.step = 2;\n  return inner() + inner.step;\n}",
-            "inner",
-            "step",
-            "inner.step",
+            vec!["inner.step"],
         ),
         (
             "function main(): number {\n  const c = (): number => ++c.count;\n  c.count = 0;\n  return c();\n}",
-            "(): number => ++c.count",
-            "count",
-            "c.count",
+            vec!["c.count"],
         ),
         (
             "function main(): number {\n  const f = function (): number { return f.bias; };\n  f.bias = 1;\n  return f();\n}",
-            "function (): number { return f.bias; }",
-            "bias",
-            "f.bias",
+            vec!["f.bias"],
         ),
         (
             "function id<T>(x: T): T { return x; }\nid.tag = \"t\";\nfunction main(): number { return id(1); }",
-            "id",
-            "tag",
-            "id.tag",
+            vec!["id.tag"],
         ),
-        // By a literal key; the first write in the source of two.
+        // By a literal key; each write.
         (
             "function f(): number { return 1; }\nf[\"x\"] = 2;\nf.y = 3;\nfunction main(): number { return f.x; }",
-            "f",
-            "x",
-            "f[\"x\"]",
+            vec!["f[\"x\"]", "f.y"],
         ),
     ] {
         assert_eq!(
             located(source),
-            [with_properties_at(at, property)],
+            writes.iter().map(|at| expando_at(at)).collect::<Vec<_>>(),
             "{source}"
         );
-        // The note is at the write, the help the row's.
         let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-        let (span, _) = &diagnostics[0].notes[0];
-        let text =
-            &source[usize::try_from(span.start).unwrap()..usize::try_from(span.end).unwrap()];
-        assert_eq!(text, write, "{source}");
         assert_eq!(
             diagnostics[0].help,
             [
-                "Submilli rejects properties on a function (the operator's O-84, row `function-expando`): the program must change, as the note says"
+                "keep the value in a binding of its own, or make an object that holds the function as a method beside the value"
             ]
         );
     }
-    // A property a namespace merged with the function declares: the note
-    // names the declaration, which writes nothing (beside the namespace's
-    // own refusal).
+    // A property a namespace merged with the function declares: no write,
+    // the lowering's refusal, whose note names the declaration (beside the
+    // namespace's own refusal).
     let source = "function f(): number { return 1; }\nnamespace f { export const x = 1; }\nfunction main(): number { return f() + f.x; }";
     let found = located(source);
     assert!(
@@ -740,21 +737,31 @@ fn a_function_with_properties_is_refused_with_its_repair() {
                     .starts_with("`x` is a property of the function by this declaration"))),
         "{found:#?}"
     );
-    // The write under a suppression directive: still a property.
+    // So beside an unrelated error: no write the rule reports covers it.
+    let source = "function f(): number { return 1; }\nnamespace f { export const x = 1; }\nconst bad: number = \"s\";\nfunction main(): number { return f() + f.x; }";
+    let found = located(source);
+    assert!(
+        found
+            .iter()
+            .any(|l| l.at == "f" && l.message == not_lowered("a function with properties")),
+        "{found:#?}"
+    );
+    // The write under a suppression directive: still the rule's error,
+    // which the directive does not suppress (the pin's diagnostics alone).
     let source = "function f(): number { return 1; }\n// @ts-ignore\nf.x = 1;\nfunction main(): number { return 0; }";
-    assert_eq!(located(source), [with_properties_at("f", "x")]);
+    assert_eq!(located(source), [expando_at("f.x")]);
     // Beside an unrelated error: both.
     let source = "const bad: number = \"s\";\nfunction f(): number { return 1; }\nf.x = 1;\nfunction main(): number { return 0; }";
     let found = located(source);
     assert_eq!(found.len(), 2, "{found:#?}");
-    assert!(found.contains(&with_properties_at("f", "x")), "{found:#?}");
+    assert!(found.contains(&expando_at("f.x")), "{found:#?}");
 }
 
 #[test]
 fn an_interface_with_a_call_signature_and_members_holds_a_function_as_before() {
-    // I-131: lowered since INT-016; PRF-001's rule rejects such an
-    // interface (O-84). A function held at it is read and called.
-    let typed_ast = lowered(
+    // I-131: lowered since INT-016; O-46's rule rejects such an interface
+    // (PRF-013) beside the tree. A function held at it is read and called.
+    let typed_ast = lowered_beside_callable_fields(
         "interface WithLen { (x: number): number; readonly length: number }\nfunction double(x: number): number { return x * 2; }\nfunction main(): number { const s: WithLen = double; return s.length + s(4); }",
     );
     assert!(!expressions(&typed_ast).is_empty());
@@ -810,7 +817,7 @@ fn a_property_of_an_interface_with_a_call_signature_is_called_through_it() {
             vec!["field s"],
         ),
     ] {
-        let typed_ast = lowered(&format!(
+        let typed_ast = lowered_beside_callable_fields(&format!(
             "{source}\nfunction main(): number {{ return 0; }}"
         ));
         assert_eq!(call_signature_calls(&typed_ast), calls, "{source}");
@@ -911,7 +918,7 @@ fn the_view_of_a_union_reduced_to_a_type_parameter_counts_to_the_height() {
 #[test]
 fn many_parts_and_many_properties_are_read_in_linear_time() {
     // An intersection of a function type and 400 object types, called 200
-    // times; a function with 2,000 properties, refused once.
+    // times; a function with 2,000 properties, an error at each write.
     let mut parts = String::from("((x: number) => number)");
     for index in 0..400 {
         write!(parts, " & {{ p{index}?: {index} }}").unwrap();
@@ -935,7 +942,10 @@ fn many_parts_and_many_properties_are_read_in_linear_time() {
     }
     source.push_str("function main(): number { return 0; }\n");
     let started = std::time::Instant::now();
-    assert_eq!(located(&source), [with_properties_at("f", "p0")]);
+    let found = located(&source);
+    assert_eq!(found.len(), 2_000);
+    assert!(found.iter().all(|l| l.message == EXPANDO));
+    assert_eq!(found[0], expando_at("f.p0"));
     assert!(
         started.elapsed() < std::time::Duration::from_secs(20),
         "{:?}",

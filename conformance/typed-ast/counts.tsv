@@ -1,8 +1,8 @@
 # The outcomes of the TypedAst conformance (INT-028): outcome, construct, owner, cases.
 # A refused case counts once as `refused` and once per construct it refuses.
 # Written by `UPDATE_TYPED_AST=1`; any change fails the `typed` stage.
-compared			2220
-compared-with-errors			3964
+compared			2239
+compared-with-errors			3977
 limit			10
 multi-file		INT-129	2159
 not-a-script	.cts		5
@@ -12,7 +12,7 @@ not-a-script	.jsx		4
 not-a-script	.mts		6
 not-a-script	.tsx		312
 not-text			1
-refused			3099
+refused			3067
 refused-construct	`…`	INT-098	8
 refused-construct	`…` of the value `…` that is no class	PRF-008	3
 refused-construct	`…` outside a class	PRF-008	21
@@ -48,7 +48,7 @@ refused-construct	a call that packs its arguments into `…`	INT-126	1
 refused-construct	a cast to `…`	PRF-006	17
 refused-construct	a class expression	EXT-001	62
 refused-construct	a default export (`…`)	PRF-008	98
-refused-construct	a function with properties	PRF-013	66
+refused-construct	a function with properties	EXT-001	31
 refused-construct	a rest parameter of the type `…`	INT-124	1
 refused-construct	a use of `…` before `…`, which it needs, is declared	INT-098	1
 refused-construct	a value of the type `…` used as `…`	INT-098	1
@@ -58,7 +58,7 @@ refused-construct	an `AsteriskToken`	EXT-001	19
 refused-construct	an `AsyncKeyword`	EXT-001	60
 refused-construct	an `AwaitExpression`	EXT-001	11
 refused-construct	an `AwaitKeyword`	EXT-001	9
-refused-construct	an `EnumDeclaration`	PRF-013	2
+refused-construct	an `EnumDeclaration`	EXT-001	2
 refused-construct	an `ExportKeyword`	INT-129	3
 refused-construct	an `Identifier`	INT-098	5
 refused-construct	an `ImportDeclaration`	INT-129	1
@@ -68,8 +68,6 @@ refused-construct	an index signature of the class `…`	PRF-008	97
 refused-construct	an instantiation expression of a value of type `…`	INT-101	1
 refused-construct	an interface merged with the class `…`	PRF-008	32
 refused-construct	an update through `…`	INT-098	1
-refused-construct	the `…` object	PRF-013	10
-refused-construct	the `…` of `…`	PRF-013	3
 refused-construct	the base `…` of the class `…`, which names no class	PRF-008	52
 refused-construct	the base `…` of the class `…`, which the global scope declares as no class	PRF-008	1
 refused-construct	the class `…` declared below the top level	EXT-001	39
@@ -80,7 +78,7 @@ refused-construct	the element `…` of a class's instance	INT-098	5
 refused-construct	the element `…` of a union of types	INT-098	2
 refused-construct	the enum `…` as a value	EXT-001	22
 refused-construct	the enum `…` declared as the body of a statement	EXT-001	3
-refused-construct	the enum `…` of number and string members	PRF-013	6
+refused-construct	the enum `…` of number and string members	EXT-001	6
 refused-construct	the enum member `…` computed at run time	EXT-001	9
 refused-construct	the index signatures of the interface `…`	INT-098	28
 refused-construct	the member `…` of a base read through `…`	INT-098	2
@@ -109,7 +107,7 @@ refused-construct	the static member `…` that no class declares, written as `�
 refused-construct	the static member that no class declares, written as `…`	INT-098	2
 refused-construct	the type `…`	INT-098	382
 refused-construct	the type `…` & `…`	INT-098	1
-refused-construct	the type `…`, of `any`	PRF-002	784
+refused-construct	the type `…`, of `any`	PRF-002	783
 refused-construct	the type `…`, of `symbol`	EXT-001	59
 refused-construct	the type argument `…` for `…`	INT-098	1
 refused-construct	the type of a tagged template's strings	EXT-001	2

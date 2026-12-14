@@ -6575,7 +6575,7 @@ impl<'l> Lowerer<'l, '_> {
             }
             ClassMemberKind::StaticField(..) => {
                 node.kind(ast) == SyntaxKind::ElementAccessExpression
-                    && !super::elements::is_literal_key(ast, node.argument_expression(ast))
+                    && !crate::element_keys::is_literal_key(ast, node.argument_expression(ast))
             }
             _ => false,
         };

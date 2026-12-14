@@ -1,0 +1,4 @@
+types: 1 of 7 tsc entries compared, 0 differ
+
+errors:
+line 6: ours: Properties on functions are excluded from this language profile. (tsc accepts)

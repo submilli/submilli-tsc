@@ -692,14 +692,31 @@ fn a_conditional_callee_instantiates_its_generic_branch_at_the_calls_type_argume
 fn a_generic_value_at_an_interface_of_one_call_signature_is_its_signatures_instance() {
     // The instance is of the signature's function type, which the
     // interface holds as it holds a closure of it, with an optional member
-    // or not (INT-048).
-    for interface in [
-        "interface NumFn {\n  (x: number): number;\n}\n",
-        "interface NumFn {\n  (x: number): number;\n  tag?: string;\n}\n",
+    // or not (INT-048; with one, beside O-46's error at the interface,
+    // PRF-013).
+    for (interface, expected) in [
+        ("interface NumFn {\n  (x: number): number;\n}\n", vec![]),
+        (
+            "interface NumFn {\n  (x: number): number;\n  tag?: string;\n}\n",
+            vec![
+                "Interfaces with a call signature and fields are excluded from this language profile.",
+            ],
+        ),
     ] {
-        let typed_ast = lowered(&format!(
-            "{ID}{interface}function main(): number {{\n  const f: NumFn = id;\n  const g: NumFn | undefined = id;\n  return f(1) + (g === undefined ? 0 : g(2));\n}}\n"
-        ));
+        let (typed_ast, diagnostics) = typecheck_to_typed_ast(
+            &format!(
+                "{ID}{interface}function main(): number {{\n  const f: NumFn = id;\n  const g: NumFn | undefined = id;\n  return f(1) + (g === undefined ? 0 : g(2));\n}}\n"
+            ),
+            FILE,
+        );
+        assert_eq!(
+            diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.message.as_str())
+                .collect::<Vec<_>>(),
+            expected,
+            "{interface}"
+        );
         let found = instantiations(&typed_ast);
         assert_eq!(found.len(), 2, "{interface}{found:?}");
         for (type_args, _, own) in &found {

@@ -458,7 +458,7 @@ impl<'l> Lowerer<'l, '_> {
             if primitive.is_some()
                 && (matches!(reading, Reading::Element { .. })
                     || (matches!(reading, Reading::Absent)
-                        && super::elements::array_index(name).is_some()))
+                        && crate::element_keys::array_index(name).is_some()))
             {
                 return None;
             }
@@ -997,7 +997,7 @@ impl<'l> Lowerer<'l, '_> {
                 // (a match array's, whose intersections have no lowering).
                 (MemberKind::Property(_), Use::Read)
                     if PropertyRead::of(found.owner) == Some(PropertyRead::Getter)
-                        && super::elements::array_index(name).is_none() =>
+                        && crate::element_keys::array_index(name).is_none() =>
                 {
                     Some(Reading::Part {
                         member: found,
@@ -1024,7 +1024,7 @@ impl<'l> Lowerer<'l, '_> {
                 // An interface's element at an array index (`m[0]` of a
                 // `RegExpMatchArray`, which declares `0`) is read as the
                 // element, as the plain element read reads it.
-                PropertyRead::Getter if super::elements::array_index(name).is_some() => None,
+                PropertyRead::Getter if crate::element_keys::array_index(name).is_some() => None,
                 PropertyRead::Getter => Some(Reading::Interface(found)),
                 PropertyRead::Field => Some(Reading::Field),
                 // A constant is a namespace's, which no union holds.
@@ -1326,7 +1326,7 @@ impl<'l> Lowerer<'l, '_> {
             return Some(Reading::Field);
         }
         match used {
-            Use::Read => Some(match (tag, super::elements::array_index(name)) {
+            Use::Read => Some(match (tag, crate::element_keys::array_index(name)) {
                 (Tag::String, Some(index)) => Reading::Element {
                     index,
                     bytes: false,

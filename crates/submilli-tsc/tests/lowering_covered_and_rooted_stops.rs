@@ -440,13 +440,13 @@ fn a_function_refused_for_a_part_of_its_own_hides_its_calls_arguments() {
     }
     // A function with properties (O-84): its calls are its refusal's, so
     // its call's closure is not walked, as in the fixed program, whose
-    // refusal at `k` is reported beside the alias's too (I-540, INT-112).
+    // refusal at `k` is covered by O-84's rule at `k.x` (PRF-013).
     let (found, fixed) = places(&format!(
         "function k(a: S, g: () => number): number {{ return 1; }}\nk.x = 1;\nk({CAST}, {});",
         closure()
     ));
     assert_eq!(found, fixed);
-    assert_eq!(fixed, ["k".to_string()]);
+    assert!(fixed.is_empty(), "{fixed:#?}");
 }
 
 #[test]
@@ -998,7 +998,9 @@ fn a_method_or_signature_of_a_stopped_members_result_is_asked() {
     for program in [
         "interface I { k: typeof f; m(z: symbol): I[\"k\"]; }",
         "class C { a = f(1); m(z: symbol): C[\"a\"] { return f(1); } }",
-        "interface I { k: typeof f; (z: symbol): I[\"k\"]; }",
+        // A type literal (an interface of a call signature and a field is
+        // O-46's error, PRF-013; a type literal's is I-753).
+        "type I = { k: typeof f; (z: symbol): I[\"k\"]; };",
     ] {
         covered_as_fixed(program);
     }

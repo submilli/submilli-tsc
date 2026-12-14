@@ -471,7 +471,8 @@ fn a_delete_by_a_key_of_several_names_tests_the_keys_name() {
 #[test]
 fn a_delete_by_a_key_that_may_name_a_required_property_is_refused() {
     // O-77: a name of a required property among the bound's, or the
-    // bound's one name a required property's.
+    // bound's one name a required property's: row `delete`'s error
+    // (PRF-013), which covers the lowering's refusal.
     for (declarations, parameters) in [
         (
             "class P {\n  a?: number = 1;\n  c = 3;\n}\n",
@@ -486,7 +487,7 @@ fn a_delete_by_a_key_that_may_name_a_required_property_is_refused() {
             located(&source),
             [(
                 "delete p[k]".to_string(),
-                not_lowered("the `delete` of `p[k]`")
+                "'delete' of anything but an optional property is excluded from this language profile.".to_string()
             )],
             "{source}"
         );

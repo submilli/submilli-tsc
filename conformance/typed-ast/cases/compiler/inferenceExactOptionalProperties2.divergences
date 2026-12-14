@@ -1,6 +1,8 @@
 types: 0 of 60 tsc entries compared, 0 differ
 
 errors:
+line 18: ours: Interfaces with a call signature and fields are excluded from this language profile. (tsc accepts)
+line 23: ours: Interfaces with a call signature and fields are excluded from this language profile. (tsc accepts)
 line 32: ours: `declare` is not allowed in a script (tsc accepts)
 line 44: ours: `declare` is not allowed in a script (tsc accepts)
 line 56: ours: `declare` is not allowed in a script (tsc accepts)

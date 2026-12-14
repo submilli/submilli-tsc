@@ -1,6 +1,9 @@
 types: 0 of 83 tsc entries compared, 0 differ
 
 errors:
+line 7: ours: Interfaces with a call signature and fields are excluded from this language profile. (tsc accepts)
+line 12: ours: Interfaces with a call signature and fields are excluded from this language profile. (tsc accepts)
+line 17: ours: Interfaces with a call signature and fields are excluded from this language profile. (tsc accepts)
 line 21: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 22: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 23: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

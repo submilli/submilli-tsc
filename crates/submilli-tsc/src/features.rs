@@ -1,9 +1,11 @@
 //! The Cargo features of the compiler (`docs/divergences.md` §3; D-010,
 //! D-021, the operator's O-48): each lifts the syntax gate (`gate`) of one
-//! language form, and the checker is the pin's whether it is on or off.
-//! The features whose forms the lowering lowers and upstream's back end
-//! runs are on by default (`tagged-templates`, `labels`,
-//! `generic-closures`; the operator's D-862), the others off. The API
+//! language form, or a rule of the layer after the check (`feature_rules`)
+//! for the forms only the checker tells (PRF-013), and the checker is the
+//! pin's whether it is on or off. The features whose forms the lowering
+//! lowers and upstream's back end runs are on by default
+//! (`tagged-templates`, `labels`, `generic-closures`, `intersections`; the
+//! operator's D-862), the others off. The API
 //! stays upstream's (O-48): the product reads the features the crate was
 //! built with ([`Features::BUILT`]); only the tests check with another set
 //! (`compile::FeaturedFrontEnd`, `test-support`, D-857).
@@ -27,13 +29,17 @@
 )]
 
 /// A Cargo feature of the compiler, each a form of `docs/divergences.md`
-/// §3 that PRF-001's gate rejects while it is off.
+/// §3 that PRF-001's gate or PRF-013's rules after the check reject while
+/// it is off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Feature {
     /// `async` functions, arrows and methods, `await`, `for await`.
     Async,
     /// `namespace` and `module` blocks, `global` augmentations.
     Namespaces,
+    /// Intersections the checker does not type as one object type
+    /// (branded primitives).
+    Intersections,
     /// Generator functions and methods.
     Generators,
     /// Overload signatures.
@@ -55,15 +61,18 @@ pub enum Feature {
     ClassValues,
     /// Rest elements of tuple types.
     TupleRest,
+    /// Enums of number and string members, and reverse mappings.
+    EnumForms,
     /// Class expressions and classes below the top level.
     NestedClasses,
 }
 
 impl Feature {
     /// Every feature, in the order of `docs/divergences.md` §3.
-    pub const ALL: [Feature; 13] = [
+    pub const ALL: [Feature; 15] = [
         Feature::Async,
         Feature::Namespaces,
+        Feature::Intersections,
         Feature::Generators,
         Feature::Overloads,
         Feature::Symbols,
@@ -74,6 +83,7 @@ impl Feature {
         Feature::GenericClosures,
         Feature::ClassValues,
         Feature::TupleRest,
+        Feature::EnumForms,
         Feature::NestedClasses,
     ];
 
@@ -83,6 +93,7 @@ impl Feature {
         match self {
             Feature::Async => "async",
             Feature::Namespaces => "namespaces",
+            Feature::Intersections => "intersections",
             Feature::Generators => "generators",
             Feature::Overloads => "overloads",
             Feature::Symbols => "symbols",
@@ -93,6 +104,7 @@ impl Feature {
             Feature::GenericClosures => "generic-closures",
             Feature::ClassValues => "class-values",
             Feature::TupleRest => "tuple-rest",
+            Feature::EnumForms => "enum-forms",
             Feature::NestedClasses => "nested-classes",
         }
     }
@@ -104,6 +116,7 @@ impl Feature {
         match self {
             Feature::Async => "feature:async",
             Feature::Namespaces => "feature:namespaces",
+            Feature::Intersections => "feature:intersections",
             Feature::Generators => "feature:generators",
             Feature::Overloads => "feature:overloads",
             Feature::Symbols => "feature:symbols",
@@ -114,6 +127,7 @@ impl Feature {
             Feature::GenericClosures => "feature:generic-closures",
             Feature::ClassValues => "feature:class-values",
             Feature::TupleRest => "feature:tuple-rest",
+            Feature::EnumForms => "feature:enum-forms",
             Feature::NestedClasses => "feature:nested-classes",
         }
     }
@@ -134,6 +148,8 @@ impl Feature {
             Feature::ClassValues => 1 << 10,
             Feature::TupleRest => 1 << 11,
             Feature::NestedClasses => 1 << 12,
+            Feature::Intersections => 1 << 13,
+            Feature::EnumForms => 1 << 14,
         }
     }
 
@@ -153,6 +169,8 @@ impl Feature {
             Feature::ClassValues => cfg!(feature = "class-values"),
             Feature::TupleRest => cfg!(feature = "tuple-rest"),
             Feature::NestedClasses => cfg!(feature = "nested-classes"),
+            Feature::Intersections => cfg!(feature = "intersections"),
+            Feature::EnumForms => cfg!(feature = "enum-forms"),
         }
     }
 }
@@ -239,6 +257,8 @@ mod tests {
                 Feature::ClassValues => cfg!(feature = "class-values"),
                 Feature::TupleRest => cfg!(feature = "tuple-rest"),
                 Feature::NestedClasses => cfg!(feature = "nested-classes"),
+                Feature::Intersections => cfg!(feature = "intersections"),
+                Feature::EnumForms => cfg!(feature = "enum-forms"),
             };
             assert_eq!(Features::BUILT.has(feature), built, "{}", feature.name());
         }

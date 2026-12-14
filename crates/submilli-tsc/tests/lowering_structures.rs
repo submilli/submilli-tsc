@@ -526,21 +526,19 @@ fn a_narrowed_field_or_element_is_a_narrowed_read() {
 fn what_another_issue_lowers_is_refused() {
     // (A spread of a union lowers since INT-032; an object literal's
     // method since INT-039, `tests/lowering_methods.rs`.)
-    let cases: [(&str, &str); 1] = [
-        // (A hole in an array literal is the syntax gate's error since
-        // PRF-001, row `array-holes`.)
-        // (A member's compound assignment lowers since INT-034.)
-        // (A `delete` of an optional property lowers since INT-035; of an
-        // index signature's key, row `delete` rejects it, PRF-013.)
-        (
-            "function main(): number { const o: Record<string, number> = {}; delete o[\"a\"]; return 0; }",
-            "the `delete` of `o[\"a\"]`",
-        ),
-        // (An optional chain lowers since INT-062.)
-    ];
-    for (source, construct) in cases {
-        assert_eq!(messages(source), [not_lowered(construct)], "{source}");
-    }
+    // (A hole in an array literal is the syntax gate's error since
+    // PRF-001, row `array-holes`.)
+    // (A member's compound assignment lowers since INT-034.)
+    // (A `delete` of an optional property lowers since INT-035; of an
+    // index signature's key, row `delete`'s rule rejects it, PRF-013,
+    // which covers the lowering's refusal.)
+    let source = "function main(): number { const o: Record<string, number> = {}; delete o[\"a\"]; return 0; }";
+    assert_eq!(
+        messages(source),
+        ["'delete' of anything but an optional property is excluded from this language profile."],
+        "{source}"
+    );
+    // (An optional chain lowers since INT-062.)
 }
 
 #[test]

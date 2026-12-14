@@ -1428,6 +1428,69 @@ impl Lowerer<'_, '_> {
         Ok(binding)
     }
 
+    /// The refusal of the object of the enum `name` read as a value at
+    /// `node` (EXT-001 proposes its form, D-214): covered where it is the
+    /// receiver of an element access (through parentheses) that row
+    /// `enum-forms`' rule reported as a reverse mapping (`feature_rules`,
+    /// STC0057), whose error, at the access, is the root.
+    pub(super) fn refuse_enum_value(&mut self, node: Node, name: &str) -> Stop {
+        match self.is_reported_reverse_mapping_receiver(node) {
+            Ok(true) => Stop::Covered,
+            Ok(false) => self.refuse(node, &format!("the enum `{name}` as a value")),
+            Err(failure) => Stop::Failed(failure),
+        }
+    }
+
+    /// Whether `node`, a read of `symbol` (an enum's object, through its
+    /// import too), is the receiver of a reverse mapping row `enum-forms`'
+    /// rule reported, whose error is the root of its refusal.
+    pub(super) fn is_reported_enum_receiver(
+        &mut self,
+        node: Node,
+        symbol: SymbolId,
+    ) -> Result<bool, submilli_front_end::compiler_error::CompilerFailure> {
+        let target = if self
+            .checker
+            .sym(symbol)
+            .flags
+            .intersects(crate::prelude::SymbolFlags::ALIAS)
+        {
+            self.checker.resolve_alias(symbol)
+        } else {
+            symbol
+        };
+        if !self
+            .checker
+            .sym(target)
+            .flags
+            .intersects(crate::prelude::SymbolFlags::ENUM)
+        {
+            return Ok(false);
+        }
+        self.is_reported_reverse_mapping_receiver(node)
+    }
+
+    /// Whether `node` is the receiver, through parentheses, of an element
+    /// access an error is reported at: of an enum's object, the reverse
+    /// mapping row `enum-forms`' rule reported (`feature_rules`, STC0057).
+    fn is_reported_reverse_mapping_receiver(
+        &mut self,
+        node: Node,
+    ) -> Result<bool, submilli_front_end::compiler_error::CompilerFailure> {
+        let ast = self.ast;
+        let mut inner = node;
+        let mut outer = node.parent(ast);
+        while outer.kind(ast) == SyntaxKind::ParenthesizedExpression {
+            inner = outer;
+            outer = outer.parent(ast);
+        }
+        if outer.kind(ast) != SyntaxKind::ElementAccessExpression || outer.expression(ast) != inner
+        {
+            return Ok(false);
+        }
+        self.is_reported_at_node(outer)
+    }
+
     /// What the use `node` of a local tests first, where it is a guarded
     /// local's use that may run before its declaration (`guarded`).
     pub(super) fn use_guard(&self, node: Node) -> Option<super::guarded::GuardTest> {
@@ -1455,7 +1518,7 @@ impl Lowerer<'_, '_> {
                 .intersects(crate::prelude::SymbolFlags::ENUM)
             {
                 let name = crate::sources::literal_text(node.text(self.ast));
-                return Err(self.refuse(node, &format!("the enum `{name}` as a value")));
+                return Err(self.refuse_enum_value(node, &name));
             }
             // A class read as a value (`const K = C`, `typeof C`): row
             // `class-values`, a Cargo feature EXT-001 proposes the form of

@@ -185,6 +185,14 @@ impl<'l> Library<'l> {
         self.scope.is_package_file(index)
     }
 
+    /// The index, among the global scope's rendered files, of the file of
+    /// `declaration`; `None` for a declaration of the script.
+    pub(super) fn file_of(&self, ast: &crate::ast::Ast, declaration: Node) -> Option<usize> {
+        self.files
+            .get(&get_source_file_of_node(ast, declaration))
+            .copied()
+    }
+
     /// The package under test whose module `file`, a source file of the
     /// program, is: of a package test, one of its owner's modules the
     /// global scope rendered (`GlobalScope::test_module_owner`).
@@ -712,8 +720,8 @@ pub(super) fn instance_methods(
 /// quoted of the type's own name is cut before it is rewritten.
 pub(super) fn quoted_names(mangled: &str) -> Option<(String, String)> {
     let (package, own) = mangled.split_once(mangle::SEP)?;
-    let own = super::members::shortened(own).replace(mangle::SEP, ".");
-    Some((own, super::members::shortened(package)))
+    let own = crate::quoting::shortened(own).replace(mangle::SEP, ".");
+    Some((own, crate::quoting::shortened(package)))
 }
 
 /// Whether `ty` holds a refinement (`Type::Refined`) or a reference to an
@@ -941,10 +949,7 @@ impl<'l> Lowerer<'l, '_> {
     /// The index, among the global scope's rendered files, of the file of
     /// `declaration`; `None` for a declaration of the script.
     pub(super) fn library_file(&self, declaration: Node) -> Option<usize> {
-        self.library
-            .files
-            .get(&get_source_file_of_node(self.ast, declaration))
-            .copied()
+        self.library.file_of(self.ast, declaration)
     }
 
     /// `symbol` without the import that names it.

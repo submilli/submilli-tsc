@@ -229,8 +229,23 @@ fn an_interface_base_covered_or_rooted_is_walked_past() {
 
 #[test]
 fn a_function_with_properties_rooted_at_the_alias_is_refused_at_its_name() {
-    rooted_as_fixed("function g(x: S): number { return 1; }\ng.p = 1;");
-    rooted_as_fixed("function g(): S { return 1 as unknown as S; }\ng.p = 1;");
+    // O-84's rule reports the write (PRF-013), which covers the refusal of
+    // the function, beside the alias and once it is fixed alike.
+    for body in [
+        "function g(x: S): number { return 1; }\ng.p = 1;",
+        "function g(): S { return 1 as unknown as S; }\ng.p = 1;",
+    ] {
+        let (found, fixed) = rooted_places(body);
+        assert!(found.is_empty() && fixed.is_empty(), "{found:?} {fixed:?}");
+        let source = program(&format!("type S = symbol;\n{body}"));
+        assert!(
+            located(&source).contains(&(
+                "g.p".to_string(),
+                "Properties on functions are excluded from this language profile.".to_string()
+            )),
+            "{source}"
+        );
+    }
     // (Of no property, its rooted signature is the alias's.)
     let (found, fixed) = rooted_places("function g(x: S): number { return 1; }");
     assert!(found.is_empty() && fixed.is_empty(), "{found:?} {fixed:?}");

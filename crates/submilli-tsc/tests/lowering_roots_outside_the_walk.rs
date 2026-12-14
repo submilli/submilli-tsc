@@ -1131,11 +1131,16 @@ fn an_instantiation_the_checker_reports_or_instantiates_is_not_its_value() {
     );
     // An instance of the members beside the signature none takes the
     // count of: TypeScript's object of those members, which the lowering
-    // writes none of (INT-101, I-517).
+    // writes none of (INT-101, I-517); beside O-46's error at the
+    // interface (PRF-013).
     let source = program(
         "interface Tagged {\n  <T>(x: T): T;\n  tag: number;\n}\nfunction f(h: Tagged): number {\n  // @ts-ignore\n  const k = h<number, string>;\n  return 0;\n}",
     );
-    let found = typecheck_to_typed_ast(&source, FILE).1;
+    let mut found = typecheck_to_typed_ast(&source, FILE).1;
+    let callable = found
+        .iter()
+        .position(|diagnostic| diagnostic.message == "Interfaces with a call signature and fields are excluded from this language profile.");
+    found.remove(callable.expect("O-46's error"));
     assert_eq!(found.len(), 1, "{source}\n{found:#?}");
     assert!(
         found[0]

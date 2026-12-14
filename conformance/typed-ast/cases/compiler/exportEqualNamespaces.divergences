@@ -2,4 +2,5 @@ types: 0 of 8 tsc entries compared, 0 differ
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 5: ours: Interfaces with a call signature and fields are excluded from this language profile. (tsc accepts)
 line 10: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

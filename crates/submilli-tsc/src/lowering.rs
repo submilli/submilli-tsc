@@ -215,7 +215,9 @@ pub(crate) type Lowering = (TypedAst, Option<PackageDeclaration>, Vec<Diagnostic
 /// errors: the STC0025 errors of the constructs it cannot express.
 /// `reported` are the diagnostics of the checks before it, each with its
 /// code: a program with an error is lowered too, and what an error covers
-/// adds no error of the lowering's (`covering`, INT-026). The tree is always whole and valid;
+/// adds no error of the lowering's (`covering`, INT-026), nor does a
+/// refusal of a type that holds what a form the rules after the check
+/// reported makes (`made`, D-867). The tree is always whole and valid;
 /// it is fit to compile only when no diagnostic is an error.
 ///
 /// # Errors
@@ -231,6 +233,7 @@ pub(crate) fn lower(
     package_name: &str,
     unit: Unit<'_>,
     reported: &[Diagnostic],
+    made: crate::feature_rules::Made,
 ) -> Result<Lowering, LoweringFailure> {
     let mut modules = match unit {
         Unit::Script => {
@@ -278,7 +281,8 @@ pub(crate) fn lower(
     }
     // (The lowering adds the errors of row `missing-read-storage`'s rule,
     // then finds what they all cover, `add_recovered`.)
-    let covering = covering::Covering::of(reported);
+    let mut covering = covering::Covering::of(reported);
+    covering.set_made(made);
     // The audit of the typed facts (D-230), which keeps something to find
     // with the checker's `test-support` only: every test that lowers holds
     // its program to it. In a program with errors, only the records the

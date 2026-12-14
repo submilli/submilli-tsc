@@ -7604,7 +7604,7 @@ fn a_temporary_is_one_of_the_dispatchs_roles_read_at_its_own_type() {
 fn an_array_index_is_the_canonical_name_of_an_integer_below_the_largest() {
     // As JavaScript reads an element by a property name (INT-030, review
     // round 8): `"01"`, `"+1"`, `"1.5"` and `2^32 - 1` name no element.
-    use super::elements::array_index;
+    use crate::element_keys::array_index;
     assert_eq!(array_index("0"), Some(0.0));
     assert_eq!(array_index("12"), Some(12.0));
     assert_eq!(array_index("4294967294"), Some(4_294_967_294.0));

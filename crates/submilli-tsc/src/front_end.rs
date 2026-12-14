@@ -214,6 +214,7 @@ pub fn check(
             // errors apart.)
             let mut projected = files.project_all(&reported)?;
             let mut gate = crate::gate::Gate::default();
+            let mut made = crate::feature_rules::Made::default();
             if !syntax_errors {
                 // The check is over: the questions after it keep its records
                 // (D-392).
@@ -229,7 +230,7 @@ pub fn check(
                     &reported,
                     &mut projected,
                 )?;
-                gate = submilli_checks(
+                (gate, made) = submilli_checks(
                     program,
                     pool,
                     &files,
@@ -252,7 +253,7 @@ pub fn check(
             // keeps the diagnostics before it.
             let covering = gate.without_errors(&projected);
             let lowered =
-                crate::lowering::lower(pool, &files, scope, package_name, unit, &covering);
+                crate::lowering::lower(pool, &files, scope, package_name, unit, &covering, made);
             drop(covering);
             Ok(match lowered {
                 Ok((typed_ast, declaration, mut lowered)) => {
@@ -308,7 +309,10 @@ pub(crate) fn submilli_checks(
     resolution: &Resolution,
     features: Features,
     reported: &mut Vec<crate::diagnostic::Diagnostic>,
-) -> Result<crate::gate::Gate, CompilerFailure> {
+) -> Result<(crate::gate::Gate, crate::feature_rules::Made), CompilerFailure> {
+    // (The pin's errors, before the checks after it add theirs: a rule
+    // leaves a construct the pin reports an error inside to that error.)
+    let pin_errors = crate::span_sets::Inners::pin_errors(reported);
     let mut gate = crate::gate::check(program, pool, files, features)?;
     gate.relate_global_types(reported);
     gate.place(reported);
@@ -338,7 +342,30 @@ pub(crate) fn submilli_checks(
     reported.extend(crate::pattern_rules::check(program, pool, files)?);
     reported.extend(crate::array_rules::check(program, pool, files)?);
     reported.extend(crate::exception_rules::check(program, pool, files)?);
-    Ok(gate)
+    reported.extend(crate::delete_rules::check(
+        program,
+        pool,
+        files,
+        &pin_errors,
+    )?);
+    reported.extend(crate::function_rules::check(program, pool, files)?);
+    reported.extend(crate::early_error_rules::check(
+        program.ast(),
+        files,
+        &pin_errors,
+    )?);
+    let found = crate::feature_rules::check(
+        program,
+        pool,
+        files,
+        scope,
+        features,
+        &pin_errors,
+        gate.errors(),
+    )?;
+    reported.extend(found.diagnostics);
+    gate.add_lifted(found.lifted);
+    Ok((gate, found.made))
 }
 
 /// Whether `diagnostics` has an error.

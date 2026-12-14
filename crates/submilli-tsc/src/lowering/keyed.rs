@@ -477,7 +477,7 @@ impl<'l> Lowerer<'l, '_> {
         for property in properties {
             let name =
                 crate::sources::literal_text(self.ast.names.text(&self.checker.sym(property).name));
-            if super::elements::array_index(&name).is_some() {
+            if crate::element_keys::array_index(&name).is_some() {
                 let next = name
                     .parse::<usize>()
                     .ok()

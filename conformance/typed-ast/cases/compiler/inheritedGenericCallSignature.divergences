@@ -1,1 +1,4 @@
 types: 0 of 10 tsc entries compared, 0 differ
+
+errors:
+line 12: ours: Interfaces with a call signature and fields are excluded from this language profile. (tsc accepts)

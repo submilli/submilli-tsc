@@ -457,9 +457,11 @@ fn phrase(feature: Feature) -> &'static str {
         Feature::Labels => "labeled statements",
         Feature::ObjectAccessors => "accessors of object literals",
         Feature::GenericClosures => "generic function expressions and call signatures",
-        Feature::ClassValues => "construct signatures",
+        Feature::ClassValues => "construct signatures and classes read as values",
         Feature::TupleRest => "rest elements of tuple types",
         Feature::NestedClasses => "class expressions and nested classes",
+        Feature::Intersections => "intersections of no object types",
+        Feature::EnumForms => "enums of number and string members and reverse mappings",
     }
 }
 
@@ -471,7 +473,7 @@ fn a_lifted_construct_the_runtime_does_not_run_is_refused_with_a_note() {
     let refusal = on.iter().find(|d| d.message.starts_with(REFUSAL)).unwrap();
     assert_eq!(
         refusal.help.last().unwrap(),
-        "the runtime does not run async functions and `await` yet: the Cargo feature `async` lifts this compiler's syntax gate only (`docs/divergences.md` §3)"
+        "the runtime does not run async functions and `await` yet: the Cargo feature `async` lifts this compiler's rejection only (`docs/divergences.md` §3)"
     );
     // A refusal of another cause inside a lifted construct has no note.
     let source = "outer: for (const o of [{ get x(): number { return 1; } }]) { console.log(o.x); break outer; }\n";
@@ -632,7 +634,7 @@ fn using_is_rejected_at_its_keywords() {
 fn generic_closures_are_rejected_at_their_type_parameters() {
     assert_gate(
         NONE,
-        "const a = function <T>(x: T): T { return x; };\nconst o = { m<U>(x: U): U { return x; } };\nfunction outer(): void { function inner<V, W>(x: V, y: W): V { return x; } }\ninterface I { <X>(x: X): X; f: <Y>(y: Y) => Y; }\n",
+        "const a = function <T>(x: T): T { return x; };\nconst o = { m<U>(x: U): U { return x; } };\nfunction outer(): void { function inner<V, W>(x: V, y: W): V { return x; } }\ninterface I { <X>(x: X): X; }\ninterface J { f: <Y>(y: Y) => Y; }\n",
         &[
             ("T", GENERIC_CLOSURES),
             ("U", GENERIC_CLOSURES),

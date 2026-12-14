@@ -733,6 +733,7 @@ fn an_instantiation_expression_of_an_interface_or_a_generic_intersection_lowers(
             "",
             "<F extends typeof id, K extends \"a\" | \"b\">(h: { a: F | null; b: number }[K])",
         ),
+        // (Beside O-46's error at the interface, PRF-013.)
         (
             "interface Gen {\n  <T>(x: T): T;\n  tag: number;\n}\n",
             "(h: Gen)",
@@ -741,7 +742,13 @@ fn an_instantiation_expression_of_an_interface_or_a_generic_intersection_lowers(
         let source = format!(
             "{GENERICS}{declarations}function main{parameters}: unknown {{\n  const g = h<number>;\n  return g;\n}}\n"
         );
-        let found = diagnostics(&source);
+        let found: Vec<_> = diagnostics(&source)
+            .into_iter()
+            .filter(|diagnostic| {
+                diagnostic.message
+                    != "Interfaces with a call signature and fields are excluded from this language profile."
+            })
+            .collect();
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
         assert!(
             found[0].notes[0].1.contains("owner INT-101, I-517"),

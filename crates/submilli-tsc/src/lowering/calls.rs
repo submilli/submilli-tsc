@@ -47,7 +47,6 @@ use super::declared::{
     InterfaceMember, MemberKind, ParameterFacts, RestParameter, TypeDeclaration,
     generic_result_is_erased, needs_box, result_is_erased,
 };
-use super::members::shortened;
 use super::script::{GenericSignature, Lowerer, Step, Stop};
 use super::spreads::{Callee, GenericDefaults, Packing, Width};
 use super::structures::SignaturePredicate;
@@ -59,6 +58,7 @@ use crate::prelude::{
     ElementFlags, Node, ObjectFlags, SignatureId, SymbolFlags, SyntaxKind, TupleElementInfo,
     TypeFlags, TypeId, is_entity_name_expression,
 };
+use crate::quoting::shortened;
 use crate::sources::literal_text;
 use crate::this_construct::{SubclassArguments, ThisArguments};
 
@@ -284,7 +284,7 @@ impl<'l> Lowerer<'l, '_> {
         // which the checker resolves to a property), as the element read
         // takes it.
         literal
-            && super::elements::array_index(&literal_text(key.text(ast))).is_none()
+            && crate::element_keys::array_index(&literal_text(key.text(ast))).is_none()
             && self
                 .expression_facts(callee)
                 .is_some_and(|facts| facts.symbol.is_some())
@@ -302,14 +302,14 @@ impl<'l> Lowerer<'l, '_> {
     pub(super) fn names_member_by_key_name(&mut self, callee: Node) -> bool {
         let ast = self.ast;
         let key = super::expressions::skip_parentheses(ast, callee.argument_expression(ast));
-        if super::elements::is_literal_key(ast, key) || !self.is_key_of_one_literal(key) {
+        if crate::element_keys::is_literal_key(ast, key) || !self.is_key_of_one_literal(key) {
             return false;
         }
         let Some(member) = self.expression_facts(callee).and_then(|facts| facts.symbol) else {
             return false;
         };
         let name = literal_text(self.ast.names.text(&self.checker.sym(member).name));
-        if super::elements::array_index(&name).is_some() {
+        if crate::element_keys::array_index(&name).is_some() {
             return false;
         }
         let left = callee.expression(ast);

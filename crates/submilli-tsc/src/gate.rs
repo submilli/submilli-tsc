@@ -84,6 +84,7 @@ use crate::prelude::{
 use crate::program::{CheckerPool, Program};
 use crate::scanner_util::get_range_of_token_at_position;
 use crate::sources::Files;
+use crate::span_sets::Inners;
 use crate::unavailable::TokenStarts;
 
 /// What the gate found in a program: its errors, the constructs it
@@ -172,6 +173,12 @@ impl Gate {
         }
     }
 
+    /// The spans of the gate's errors (a rule after the check leaves a
+    /// form the gate rejected a part of to that error, `feature_rules`).
+    pub(crate) fn errors(&self) -> &Inners {
+        &self.errors
+    }
+
     /// Whether the gate reported an error at exactly `span` (a reference it
     /// rejects by name, which `unavailable` reports too).
     pub(crate) fn reports_at(&self, span: Span) -> bool {
@@ -197,10 +204,14 @@ impl Gate {
             if diagnostic.code != Code::Stc(Stc::NotLowered) {
                 continue;
             }
+            // (A feature's tokens may come in several sets, the gate's and
+            // the layer's: one note each.)
+            let mut noted: Vec<Feature> = Vec::new();
             for (feature, tokens) in &self.lifted {
-                if !tokens.any_within(diagnostic.span) {
+                if noted.contains(feature) || !tokens.any_within(diagnostic.span) {
                     continue;
                 }
+                noted.push(*feature);
                 let phrase = feature_phrase(*feature);
                 let what = match gap(*feature) {
                     Gap::Lowering => {
@@ -210,12 +221,32 @@ impl Gate {
                 };
                 diagnostic.help.push(Help::Note {
                     text: format!(
-                        "{what}: the Cargo feature `{}` lifts this compiler's syntax gate only (`docs/divergences.md` §3)",
+                        "{what}: the Cargo feature `{}` lifts this compiler's rejection only (`docs/divergences.md` §3)",
                         feature.name()
                     ),
                 });
             }
         }
+    }
+
+    /// Adds `tokens`, the distinctive tokens of constructs a feature that
+    /// is on let through which a rule of the layer after the check tells
+    /// (`feature_rules`): a refusal of the lowering that holds one gets the
+    /// note [`Gate::recover`] gives the gate's.
+    pub(crate) fn add_lifted(&mut self, mut tokens: Vec<(Feature, Span)>) {
+        tokens.sort_unstable();
+        let mut by_feature: Vec<(Feature, Vec<Span>)> = Vec::new();
+        for (feature, token) in tokens {
+            match by_feature.last_mut() {
+                Some((last, spans)) if *last == feature => spans.push(token),
+                _ => by_feature.push((feature, vec![token])),
+            }
+        }
+        self.lifted.extend(
+            by_feature
+                .into_iter()
+                .map(|(feature, spans)| (feature, Inners::new(spans))),
+        );
     }
 }
 
@@ -259,49 +290,6 @@ impl Holders {
             (self.spans.get(last), self.greatest_end.get(last)),
             (Some(span), Some(&end)) if span.file == inner.file && end >= inner.end
         )
-    }
-}
-
-/// Spans sorted by file and start, each with the least end of its file's
-/// spans from it on: whether one lies within a span, in logarithmic time.
-#[derive(Default)]
-struct Inners {
-    spans: Vec<Span>,
-    least_end: Vec<u32>,
-}
-
-impl Inners {
-    fn new(mut spans: Vec<Span>) -> Self {
-        spans.sort_unstable();
-        spans.dedup();
-        let mut least_end = vec![0; spans.len()];
-        let mut next: Option<(FileId, u32)> = None;
-        for (span, slot) in spans.iter().zip(least_end.iter_mut()).rev() {
-            let end = match next {
-                Some((file, end)) if file == span.file => end.min(span.end),
-                _ => span.end,
-            };
-            *slot = end;
-            next = Some((span.file, end));
-        }
-        Self { spans, least_end }
-    }
-
-    /// Whether one of the spans lies within `outer`: of those of its file
-    /// that start at or after it, one ends at or before it.
-    fn any_within(&self, outer: Span) -> bool {
-        let first = self
-            .spans
-            .partition_point(|span| (span.file, span.start) < (outer.file, outer.start));
-        matches!(
-            (self.spans.get(first), self.least_end.get(first)),
-            (Some(span), Some(&end)) if span.file == outer.file && end <= outer.end
-        )
-    }
-
-    /// Whether `span` is one of the spans.
-    fn contains(&self, span: Span) -> bool {
-        self.spans.binary_search(&span).is_ok()
     }
 }
 
@@ -374,7 +362,10 @@ enum Gap {
 /// What keeps the construct of `feature` from running.
 const fn gap(feature: Feature) -> Gap {
     match feature {
-        Feature::Labels | Feature::TaggedTemplates | Feature::GenericClosures => Gap::None,
+        Feature::Labels
+        | Feature::TaggedTemplates
+        | Feature::GenericClosures
+        | Feature::Intersections => Gap::None,
         Feature::ClassValues => Gap::Lowering,
         Feature::Async
         | Feature::Namespaces
@@ -384,6 +375,7 @@ const fn gap(feature: Feature) -> Gap {
         | Feature::Using
         | Feature::ObjectAccessors
         | Feature::TupleRest
+        | Feature::EnumForms
         | Feature::NestedClasses => Gap::Runtime,
     }
 }
@@ -401,9 +393,11 @@ const fn feature_phrase(feature: Feature) -> &'static str {
         Feature::Labels => "labeled statements",
         Feature::ObjectAccessors => "accessors of object literals",
         Feature::GenericClosures => "generic function expressions and call signatures",
-        Feature::ClassValues => "construct signatures",
+        Feature::ClassValues => "construct signatures and classes read as values",
         Feature::TupleRest => "rest elements of tuple types",
         Feature::NestedClasses => "class expressions and nested classes",
+        Feature::Intersections => "intersections of no object types",
+        Feature::EnumForms => "enums of number and string members and reverse mappings",
     }
 }
 
@@ -702,16 +696,31 @@ pub(crate) fn check(
 fn diagnostic(rule: Rule, feature: Option<Feature>, at: Span) -> Diagnostic {
     let mut diagnostic = Diagnostic::stc(rule.code(), at, rule.message());
     if let Some(feature) = feature {
-        let why = match gap(feature) {
-            Gap::Runtime => format!(": the runtime does not run {} yet", feature_phrase(feature)),
-            Gap::Lowering | Gap::None => String::new(),
-        };
-        diagnostic = diagnostic.with_note(format!(
-            "this build of the compiler has the Cargo feature `{}` off{why} (`docs/divergences.md` §3)",
-            feature.name()
-        ));
+        diagnostic = diagnostic.with_note(feature_off_note(feature));
     }
     diagnostic.with_note(rule.repair())
+}
+
+/// The note of an error of a construct of the feature `feature`, off: the
+/// feature's name and that this build has it off, with why where the
+/// runtime lacks the construct (`docs/diagnostics.md`, "Cargo features
+/// off"). Shared with the rules of the layer after the check that reject
+/// a feature's forms the checker tells (`feature_rules`).
+pub(crate) fn feature_off_note(feature: Feature) -> String {
+    let why = match gap(feature) {
+        Gap::Runtime => format!(": the runtime does not run {} yet", feature_phrase(feature)),
+        Gap::Lowering | Gap::None => String::new(),
+    };
+    format!(
+        "this build of the compiler has the Cargo feature `{}` off{why} (`docs/divergences.md` §3)",
+        feature.name()
+    )
+}
+
+/// Whether the lowering lowers the construct of `feature` (on), so that a
+/// refusal around one is of another cause and gets no note.
+pub(crate) const fn is_lowered(feature: Feature) -> bool {
+    matches!(gap(feature), Gap::None)
 }
 
 /// Where a node lies, which the walk carries down.
@@ -1457,7 +1466,7 @@ fn enclosing_call(ast: &Ast, node: Node) -> Option<Node> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Gap, Holders, Inners, Rule, feature_phrase, gap};
+    use super::{Gap, Holders, Rule, feature_phrase, gap};
     use crate::features::Feature;
     use submilli_front_end::{FileId, Span};
 
@@ -1487,25 +1496,6 @@ mod tests {
         // A greatest end does not carry over into the next file.
         let holders = Holders::new(vec![span(1, 0, 1000), span(2, 0, 1)]);
         assert!(!holders.hold(span(2, 0, 500)));
-    }
-
-    #[test]
-    fn inners_find_a_span_within_only_of_their_file() {
-        // A long span starts first; a later short one lies within.
-        let inners = Inners::new(vec![span(1, 10, 90), span(1, 40, 41), span(2, 0, 5)]);
-        assert!(inners.any_within(span(1, 30, 50)));
-        assert!(inners.any_within(span(1, 10, 90)));
-        assert!(!inners.any_within(span(1, 30, 40)));
-        assert!(!inners.any_within(span(1, 41, 200)));
-        // The least end does not carry back from the next file.
-        assert!(!inners.any_within(span(1, 50, 100)));
-        assert!(inners.any_within(span(2, 0, 5)));
-        assert!(!inners.any_within(span(2, 1, 5)));
-        assert!(!Inners::default().any_within(span(1, 0, 100)));
-        // Exactly one of them.
-        assert!(inners.contains(span(1, 40, 41)));
-        assert!(!inners.contains(span(1, 40, 42)));
-        assert!(!inners.contains(span(2, 40, 41)));
     }
 
     const RULES: [Rule; 24] = [
@@ -1556,9 +1546,13 @@ mod tests {
 
     #[test]
     fn every_feature_has_its_rule_and_its_phrase() {
+        // (`intersections` and `enum-forms` are only the checker's to tell:
+        // their rules are `feature_rules`', PRF-013.)
+        let checkers = [Feature::Intersections, Feature::EnumForms];
         for feature in Feature::ALL {
-            assert!(
+            assert_eq!(
                 RULES.iter().any(|rule| rule.feature() == Some(feature)),
+                !checkers.contains(&feature),
                 "{feature:?}"
             );
             assert!(!feature_phrase(feature).is_empty());

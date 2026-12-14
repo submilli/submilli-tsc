@@ -13726,3 +13726,90 @@ said:
 - The fix: time each side several times and compare the fastest of each
   (as other time bounds of the gate could too), keeping the bound.
 - Owner: HRD-004 (determinism and isolation: bounds that hold under load).
+
+## I-753 — A type literal of a call signature and fields is no error of row `function-expando`
+
+- Repro: `type F = { (x: number): number; p: number };` in `submilli` mode
+  (found by PRF-013, 2026-12-14).
+- Observed: no error of the row; the lowering refuses the type (STC0025
+  "the type `F`", at the literal, as before PRF-013: the contract's form
+  of a call signature beside fields is an interface's, which a type
+  literal has no declaration of), so no program of it compiles either
+  way. A value of it is made only through a cast or `Object.assign`, the
+  pin's.
+- The row (O-84) names "an interface with a call signature plus fields";
+  `function_rules.rs` reports interfaces alone (D-868). Whether the
+  operator's row means every object type of a call signature and fields
+  is the operator's to say.
+- Pin behavior: accepted (`tsc --strict`).
+- Owner: PRF-008 (classes, interfaces and modules, whose interface rows
+  decide the reach of the row's other forms with it).
+
+## I-754 — A class value's refusal far from the read has no runtime note with `class-values` on
+
+- Repro: with every feature on (`Features::ALL`), `class C { static s =
+  1; }\nfunction f() { return C; }\nconsole.log(f());` (found by PRF-013,
+  2026-12-14).
+- Observed: STC0025 "the type `typeof C`" at `f` (and at a call of `f`)
+  with no note that the feature lets the construct through and this
+  compiler does not lower it yet; a refusal that holds the read `C` (at
+  the read, at `[C]`, at `{ C }`) has the note. With the feature off the
+  rule's error at the read covers it (D-867).
+- The note is the gate's, given to a refusal that holds a lifted token
+  (`Gate::recover`); a function's inferred result holds no token of the
+  read. A note by the refused type (one that holds a class's constructor
+  type) would need the lowering to know the features, which it does not
+  (D-859).
+- Pin behavior: accepted.
+- Owner: EXT-001 (which lowers class values, so the refusal goes).
+
+## I-755 — Many `delete`s of distinct index-signature keys cost the lowering quadratic time
+
+- Repro: `let o: { [k: string]: number } = {};` followed by `delete o.k0;
+  … delete o.kN;` in `submilli` mode (found by PRF-013's review, round 2,
+  2026-12-14): 45 ms at 1,000, 422 ms at 4,000, 7.2 s at 16,000 deletes.
+- Observed: almost all of the time is in the lowering's
+  `declarations::ScriptTypes::find`, whose `get_symbol_at_location`
+  re-checks each property access and walks the flow chain back through
+  every earlier `delete` (`get_type_at_flow_assignment`,
+  `contains_matching_reference`). Since PRF-013 each `delete` is row
+  `delete`'s error (STC0008), and the lowering still walks the program.
+- Pin behavior: the pin's own check of the same program is linear per
+  `delete` (it caches the flow types the lowering asks again).
+- Owner: HRD-002 (the lowering's work, D-204).
+
+## I-756 — The covering by what a reported form makes is by type and class identity
+
+- Repro (`submilli` mode, features off): `class C { static self() {
+  return this; } }\nconst k = C.self();\nconst K2 = C;\nconsole.log(k,
+  K2);` gives STC0058 at `C` alone; once the repair is applied (`const K2
+  = () => new C();`), STC0025 "the type `typeof C`" appears at `self`.
+  Likewise `function f(a: string, ...r: number[]) {}` with `const q =
+  args(f);` of a generic `args<A extends unknown[]>(fn: (...a: A) =>
+  void): A | undefined` beside `let p: Parameters<typeof f> | undefined;`
+  gives STC0059 at `Parameters<typeof f>` alone; once `p` is fixed, the
+  refusal at `args(f)` appears (found by PRF-013's review, round 2,
+  2026-12-14).
+- Cause: the lowering covers a refusal of a type that holds a class's
+  constructor type whose read or type query the rule reported, and a
+  rest tuple a reported reference is (`feature_rules::Made`, D-867), by
+  the class's symbol and the interned tuple type, not by the form that
+  made the refused type. A form of no error (`this` in a static method,
+  an inference that interns the same tuple) is covered while the other
+  error stands.
+- Pin behavior: accepted.
+- Owner: PRF-010 (profile closure: one root diagnostic per cause), or
+  EXT-001 once it lowers class values and rest tuples and the covering
+  goes.
+
+## I-757 — `new C!()` of a class is refused by the lowering
+
+- Repro: `class C {}\nconsole.log(new C!());` in `submilli` mode, any
+  features (found by PRF-013's review, round 2, 2026-12-14; the base has
+  it too).
+- Observed: STC0025 "a `new` of a value of type `typeof C`" at the
+  `new`; `new C()` and `new (C)()` lower. Row `class-values`' rule takes
+  `C!` as a use by name (`feature_rules::is_by_name`), so no error of the
+  row and, with the feature on, no note of it.
+- Pin behavior: accepted.
+- Owner: EXT-001 (the `new` of a class value, `conformance/typed-ast/owners.tsv`).

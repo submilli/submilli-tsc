@@ -100,7 +100,7 @@ impl<'l> Lowerer<'l, '_> {
             return None;
         }
         let key = super::expressions::skip_parentheses(ast, callee.argument_expression(ast));
-        if super::elements::is_literal_key(ast, key) {
+        if crate::element_keys::is_literal_key(ast, key) {
             return None;
         }
         // (A key of numbers that name members of a union of classes'

@@ -2,8 +2,8 @@
 //! O-77): `delete o.p` and `delete o["p"]` (or by a key of one literal
 //! type, held after the receiver) are a `DeleteField` of the receiver as
 //! it is, of the type `boolean`, where the property the checker resolved is
-//! declared optional; anything else TypeScript accepts is refused until
-//! PRF-001 rejects it (row `delete`), and a `delete` in an optional chain
+//! declared optional; anything else TypeScript accepts is row `delete`'s
+//! error (PRF-013), which covers the lowering's refusal of it, and a `delete` in an optional chain
 //! is `true` where a `?.` finds no value (INT-062). The parity crate runs such trees through upstream's back
 //! end (`submilli-tsc-contract-parity/tests/lowering/389_*.ts` and on);
 //! these tests hold the tree's form.
@@ -50,11 +50,11 @@ fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
 
-/// The refusal of a `delete` of `operand`, which names no optional
-/// property (its note says why, `a_refusals_note_says_why_and_the_repairs`).
-fn no_optional(operand: &str) -> String {
-    not_lowered(&format!("the `delete` of `{operand}`"))
-}
+/// Row `delete`'s error (STC0008, PRF-013) at a `delete` that names no
+/// optional property, which covers the lowering's refusal of it (its notes
+/// say why, `a_refusals_note_says_why_and_the_repairs`).
+const NO_OPTIONAL: &str =
+    "'delete' of anything but an optional property is excluded from this language profile.";
 
 fn expr(typed_ast: &TypedAst, id: ExprId) -> &TypedExpr {
     typed_ast.try_expr(id).unwrap()
@@ -300,8 +300,8 @@ fn a_delete_of_what_is_no_optional_property_is_refused() {
     // TypeScript accepts each (a required property whose type holds
     // `undefined`, or is `unknown`; a key an index signature
     // reads; an element of an array or a tuple, an optional one too; a key
-    // of no one literal type), which O-77 does not allow: PRF-001 rejects
-    // them (row `delete`).
+    // of no one literal type), which O-77 does not allow: row `delete`'s
+    // rule rejects them (PRF-013).
     let cases: [(&str, &str); 13] = [
         ("{ a: number | undefined }", "delete o.a"),
         ("{ a: unknown }", "delete o.a"),
@@ -328,10 +328,7 @@ fn a_delete_of_what_is_no_optional_property_is_refused() {
         );
         assert_eq!(
             located(&source),
-            [(
-                statement.to_string(),
-                no_optional(statement.trim_start_matches("delete "))
-            )],
+            [(statement.to_string(), NO_OPTIONAL.to_string())],
             "{source}"
         );
     }
@@ -342,15 +339,11 @@ fn a_refusals_note_says_why_and_the_repairs() {
     let source = "function f(o: { a: number | undefined }): void {\n  delete o.a;\n}\n";
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    let notes: Vec<&str> = diagnostics[0]
-        .notes
-        .iter()
-        .map(|(_, note)| note.as_str())
-        .collect();
     assert_eq!(
-        notes,
+        diagnostics[0].help,
         [
-            "`delete` removes only an optional property (`p?: T`, the operator's O-77); `o.a` is a required property, an index signature's key or an element: declare the property optional, or keep the keys in a `Map` and call `map.delete(key)`"
+            "`delete` removes only an optional property (`p?: T`), and `o.a` is a required property, an index signature's key or an element",
+            "declare the property optional, or keep the keys in a `Map` and call `map.delete(key)`"
         ]
     );
     // A key of no one literal type, whose properties may be optional, has
@@ -358,15 +351,11 @@ fn a_refusals_note_says_why_and_the_repairs() {
     let source = "interface O { a?: number; b: number }\nfunction f(o: O, k: \"a\" | \"b\"): boolean {\n  return delete o[k];\n}\n";
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    let notes: Vec<&str> = diagnostics[0]
-        .notes
-        .iter()
-        .map(|(_, note)| note.as_str())
-        .collect();
     assert_eq!(
-        notes,
+        diagnostics[0].help,
         [
-            "`delete` removes only an optional property (`p?: T`, the operator's O-77), which its key names: the key of `o[k]` may name a property that is not optional, an element or none; delete each property by a literal key, or keep the keys in a `Map` and call `map.delete(key)`"
+            "`delete` removes only an optional property (`p?: T`), which its key names: the key of `o[k]` may name a property that is not optional, an element or none",
+            "delete each property by a literal key, or keep the keys in a `Map` and call `map.delete(key)`"
         ]
     );
 }
@@ -376,7 +365,7 @@ fn an_element_through_a_bound_is_refused() {
     let source = "function f<T extends number[]>(o: T & { 0?: number }): boolean {\n  return delete o[0];\n}\n";
     assert_eq!(
         located(source),
-        [("delete o[0]".to_string(), no_optional("o[0]"))]
+        [("delete o[0]".to_string(), NO_OPTIONAL.to_string())]
     );
 }
 
@@ -488,7 +477,10 @@ fn a_delete_beside_errors_lowers_and_its_refusals_are_reported() {
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
     let found = at_texts(source, &diagnostics);
     assert_eq!(found.len(), 2, "{found:#?}");
-    assert_eq!(found[1], ("delete o.c".to_string(), no_optional("o.c")));
+    assert_eq!(
+        found[1],
+        ("delete o.c".to_string(), NO_OPTIONAL.to_string())
+    );
     assert_eq!(
         ids(&typed_ast)
             .into_iter()

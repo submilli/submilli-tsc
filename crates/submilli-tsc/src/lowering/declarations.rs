@@ -51,6 +51,7 @@ use super::script::{Lowerer, Step, Stop, present};
 use super::structures::{SignaturePredicate, without_undefined};
 use super::types::{Lowered, NotLowered, Outside, Walk};
 use crate::ast::Ast;
+use crate::enum_values::{EnumValues, enum_values};
 use crate::prelude::{
     Checker, LiteralValue, ModifierFlags, Node, SignatureId, SignatureKind, SymbolFlags, SymbolId,
     SyntaxKind, TypeId,
@@ -77,19 +78,6 @@ enum State {
     Built,
     /// Refused, with its error.
     Refused,
-}
-
-/// The values of an enum's members, as the checker computed them.
-#[derive(Clone, Debug)]
-enum EnumValues {
-    Numbers(Vec<(String, f64)>),
-    Strings(Vec<(String, String)>),
-    /// Of number and string members both (row `enum-forms`).
-    Mixed,
-    /// A member whose value is computed at run time: its name and node.
-    Computed(String, Node),
-    /// A member whose name is neither an identifier nor a string.
-    Unnamed(Node),
 }
 
 /// What a declaration of each kind holds beside what all have.
@@ -1836,47 +1824,6 @@ fn type_parameter_name(ast: &Ast, checker: &Checker<'_>, parameter: TypeId) -> O
     (!symbol.is_nil()).then(|| literal_text(ast.names.text(&checker.sym(symbol).name)))
 }
 
-/// The values of the members of the enum `declaration`.
-fn enum_values(ast: &Ast, checker: &mut Checker<'_>, declarations: &[Node]) -> EnumValues {
-    let mut numbers = Vec::new();
-    let mut strings = Vec::new();
-    let members = declarations
-        .iter()
-        .flat_map(|declaration| declaration.members(ast).iter());
-    for member in members {
-        let Some(name) = member_name(ast, member) else {
-            return EnumValues::Unnamed(member);
-        };
-        match checker.get_enum_member_value(member).value {
-            // TypeScript writes a member of `-0` as `0` (`constantExpression`
-            // in its emit: `-0 < 0` is false), so the enum holds `+0`.
-            Some(LiteralValue::Number(number)) => {
-                let value = if number.0 == 0.0 { 0.0 } else { number.0 };
-                numbers.push((name, value));
-            }
-            Some(LiteralValue::String(text)) => strings.push((name, literal_text(&text))),
-            Some(LiteralValue::Bool(_) | LiteralValue::PseudoBigInt(_)) | None => {
-                return EnumValues::Computed(name, member);
-            }
-        }
-    }
-    match (numbers.is_empty(), strings.is_empty()) {
-        (_, true) => EnumValues::Numbers(numbers),
-        (true, false) => EnumValues::Strings(strings),
-        (false, false) => EnumValues::Mixed,
-    }
-}
-
-/// The name a member declares: an identifier, or a string.
-fn member_name(ast: &Ast, member: Node) -> Option<String> {
-    let name = member.name(ast);
-    match name.kind(ast) {
-        SyntaxKind::Identifier => Some(literal_text(name.text(ast))),
-        SyntaxKind::StringLiteral => Some(literal_text(name.text(ast))),
-        _ => None,
-    }
-}
-
 /// The own members of an interface as its build collects them
 /// (`build_interface`), of each of its declarations in the source's order.
 #[derive(Default)]
@@ -3300,7 +3247,7 @@ impl Lowerer<'_, '_> {
                 );
                 return Err(self.refuse(heritage, &construct));
             };
-            let member = format!("the method `{}`", super::members::shortened(&name));
+            let member = format!("the method `{}`", crate::quoting::shortened(&name));
             let sig = self.inherited_method(
                 script_type,
                 interface_names,

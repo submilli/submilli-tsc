@@ -1,0 +1,6 @@
+types: 1 of 21 tsc entries compared, 0 differ
+
+errors:
+line 4: ours: `new.target` in a function is always `undefined`: a function is never constructed (tsc accepts)
+line 5: ours: `new.target` in a function is always `undefined`: a function is never constructed (tsc accepts)
+line 9: ours: Properties on functions are excluded from this language profile. (tsc accepts)

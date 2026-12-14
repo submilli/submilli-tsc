@@ -81,7 +81,7 @@
 use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::{Severity, Span};
 
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Code, Diagnostic, Stc};
 
 use crate::ast::Ast;
 use crate::ast::{is_type_node, skip_parentheses};
@@ -91,6 +91,7 @@ use crate::prelude::{
 };
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
+use crate::type_parts::{HeldWalk, MAX_HELD_TYPES, held_parts, holds_part};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The codes of the errors an argument's own check reports, which the
@@ -266,6 +267,15 @@ pub(crate) struct Covering {
     /// Whether each of `graph`'s declarations is marked (holds an error or
     /// a read of a type an error made).
     marked: Vec<bool>,
+    /// What the forms the rules of features reported make
+    /// (`feature_rules`): the classes whose constructor types their reads
+    /// and type queries make (row `class-values`, STC0058), the tuples of
+    /// a rest element their references are (row `tuple-rest`, STC0059).
+    made: crate::feature_rules::Made,
+    /// Whether row `arguments`' rule reported a read of the `arguments`
+    /// object (STC0055, `function_rules`): what alone makes a type that
+    /// holds its type (see [`Self::reports_arguments`]).
+    arguments: bool,
 }
 
 impl Covering {
@@ -281,11 +291,13 @@ impl Covering {
         let mut not_nullish_calls = Vec::new();
         let mut not_conversions = Vec::new();
         let mut beside = Vec::new();
+        let mut arguments = false;
         for diagnostic in diagnostics {
             if diagnostic.severity != Severity::Error {
                 continue;
             }
             reported = true;
+            arguments |= diagnostic.code == Code::Stc(Stc::ArgumentsObject);
             let span = diagnostic.span;
             if span.end <= span.start {
                 continue;
@@ -352,6 +364,8 @@ impl Covering {
             reported,
             graph: Declarations::default(),
             marked: Vec::new(),
+            made: crate::feature_rules::Made::default(),
+            arguments,
         }
     }
 
@@ -385,8 +399,11 @@ impl Covering {
             reported,
             graph: _,
             marked: _,
+            made: _,
+            arguments,
         } = Self::of(diagnostics);
         self.reported |= reported;
+        self.arguments |= arguments;
         for (spans, more) in [
             (&mut self.errors, errors),
             (&mut self.elaborable, elaborable),
@@ -1191,6 +1208,42 @@ impl Covering {
         self.tainted_declarations
             .binary_search(&(span.file.0, span.start, span.end))
             .is_ok()
+    }
+
+    /// Sets what the forms the rules of features reported make (D-867).
+    pub(crate) fn set_made(&mut self, made: crate::feature_rules::Made) {
+        self.made = made;
+    }
+
+    /// Whether the class `symbol`'s constructor type is made by a read or
+    /// a type query row `class-values`' rule reported (STC0058): a refusal
+    /// of a type that holds it far from the read (a function's inferred
+    /// result, a call of it) is that error's. A class whose constructor
+    /// type a form of no error makes (`this` in a static method) is not.
+    pub(crate) fn is_made_class(&self, symbol: SymbolId) -> bool {
+        self.made.classes.contains(&symbol)
+    }
+
+    /// Whether the tuple `t` of a rest element is a reference row
+    /// `tuple-rest`'s rule reported (STC0059): a refusal of a type that
+    /// holds it far from the reference (a use of an alias of it, a
+    /// function's result) is that error's.
+    pub(crate) fn is_made_rest_tuple(&self, t: TypeId) -> bool {
+        self.made.rest_tuples.contains(&t)
+    }
+
+    /// Whether a form the rules of features reported makes anything.
+    pub(crate) fn has_made(&self) -> bool {
+        !self.made.classes.is_empty() || !self.made.rest_tuples.is_empty()
+    }
+
+    /// Whether row `arguments`' rule reported (STC0055): it reports every
+    /// read of the `arguments` object, the only maker of a value of its
+    /// type (`IArguments`, which no program can name, STC0027), so a
+    /// refusal of a type that holds it (a function's inferred result, far
+    /// from the read) is that error's.
+    pub(crate) fn reports_arguments(&self) -> bool {
+        self.arguments
     }
 
     /// Whether an error that may make a type of no `any` lies within
@@ -4313,10 +4366,6 @@ pub(crate) fn is_made_by_error(checker: &Checker<'_>, ty: TypeId) -> bool {
     checker.is_error_type(ty) || checker.ty(ty).flags.intersects(TypeFlags::ANY)
 }
 
-/// The most types [`holds_any`] reaches (pushed to its walk) before it
-/// stops undecided.
-const MAX_HELD_TYPES: usize = 512;
-
 /// Whether the checker's type `ty` holds `any` or its error type, one an
 /// error may have made ([`is_made_by_error`]): itself, a member of a union
 /// or an intersection, a type argument of a reference (an array's or a
@@ -4388,148 +4437,6 @@ fn is_unread_receiver(
 /// reads as `any[]` (I-543).
 pub(crate) fn holds_error_type(checker: &mut Checker<'_>, ty: TypeId) -> Option<bool> {
     holds_part(checker, ty, |checker, t| checker.is_error_type(t))
-}
-
-/// Whether a part of `ty` (itself included) is one `is_part` takes, as
-/// [`holds_any`] walks the parts.
-fn holds_part(
-    checker: &mut Checker<'_>,
-    ty: TypeId,
-    is_part: impl Fn(&Checker<'_>, TypeId) -> bool,
-) -> Option<bool> {
-    let mut seen: FxHashSet<TypeId> = FxHashSet::default();
-    let mut walk = HeldWalk {
-        pending: vec![ty],
-        reached: 1,
-    };
-    while let Some(t) = walk.pending.pop() {
-        if !seen.insert(t) {
-            continue;
-        }
-        if is_part(checker, t) {
-            return Some(true);
-        }
-        held_parts(checker, t, &mut walk)?;
-    }
-    Some(false)
-}
-
-/// Pushes onto `walk` the parts the checker's type `t` is made of, as
-/// [`holds_any`] and [`holds_itself`] walk them: a union's or an
-/// intersection's members, a reference's type arguments, and of an
-/// anonymous object type (an object literal's, a function type's) or a
-/// mapped type of no generic (`Partial<{ a: any }>`, resolved to its
-/// members), its properties', its signatures' returns' and parameters', and
-/// its index infos' types. Each part is counted before it is asked for:
-/// `None` past [`MAX_HELD_TYPES`].
-fn held_parts(checker: &mut Checker<'_>, t: TypeId, walk: &mut HeldWalk) -> Option<()> {
-    if let Some(data) = checker.ty(t).data.as_union_or_intersection_type() {
-        let parts: Vec<TypeId> = data.types.iter().take(MAX_HELD_TYPES).copied().collect();
-        for part in parts {
-            walk.reach()?;
-            walk.pending.push(part);
-        }
-    }
-    let object_flags = checker.ty(t).object_flags;
-    if object_flags.intersects(ObjectFlags::REFERENCE) {
-        for part in checker.get_type_arguments(t).iter().copied() {
-            walk.reach()?;
-            walk.pending.push(part);
-        }
-        return Some(());
-    }
-    let anonymous = object_flags.intersects(ObjectFlags::ANONYMOUS);
-    let resolved_mapped =
-        object_flags.intersects(ObjectFlags::MAPPED) && !checker.is_generic_mapped_type(t);
-    if !checker.ty(t).flags.intersects(TypeFlags::OBJECT) || !(anonymous || resolved_mapped) {
-        return Some(());
-    }
-    for property in checker.get_properties_of_type(t).iter() {
-        walk.reach()?;
-        walk.pending.push(checker.get_type_of_symbol(*property));
-    }
-    for kind in [SignatureKind::CALL, SignatureKind::CONSTRUCT] {
-        for signature in checker.get_signatures_of_type(t, kind).iter() {
-            walk.reach()?;
-            walk.pending
-                .push(checker.get_return_type_of_signature(*signature));
-            let parameters = checker.sig(*signature).parameters.clone();
-            for parameter in parameters {
-                walk.reach()?;
-                walk.pending.push(checker.get_type_of_symbol(parameter));
-            }
-        }
-    }
-    for info in checker.get_index_infos_of_type(t).iter() {
-        walk.reach()?;
-        walk.pending.push(checker.index_info(*info).value_type);
-    }
-    Some(())
-}
-
-/// Whether the checker's type `ty` holds itself with no name between
-/// (I-528): an anonymous object type (a function type's, an object
-/// literal's), a union or an intersection, or a reference's type
-/// arguments, met again inside itself before an alias, an interface or a
-/// class names it, as the lowering's walk meets a type inside itself (a
-/// function that returns itself, `typeof x & { p }` of an `x` that returns
-/// that): a shape the lowering has no form for whatever its parts are.
-/// Its parts are [`held_parts`]'. `None` past [`MAX_HELD_TYPES`] parts
-/// reached, each counted before it is asked for: the walk is bounded
-/// whatever the type's size, and each type is expanded once.
-pub(crate) fn holds_itself(checker: &mut Checker<'_>, ty: TypeId) -> Option<bool> {
-    // (Each type entered with the parts it holds, and left once they are:
-    // a type met again while it is entered holds itself.)
-    let mut entered: FxHashSet<TypeId> = FxHashSet::default();
-    let mut left: FxHashSet<TypeId> = FxHashSet::default();
-    let mut walk = HeldWalk {
-        pending: Vec::new(),
-        reached: 1,
-    };
-    let mut stack: Vec<(TypeId, bool)> = vec![(ty, true)];
-    while let Some((t, entering)) = stack.pop() {
-        if !entering {
-            entered.remove(&t);
-            left.insert(t);
-            continue;
-        }
-        // (A named type ends the walk, but where it starts: the lowering
-        // writes its name, `type L = { n: L | null }`'s `L` inside itself.)
-        if !entered.is_empty() && checker.ty(t).alias.is_some() {
-            continue;
-        }
-        if entered.contains(&t) {
-            return Some(true);
-        }
-        if left.contains(&t) {
-            continue;
-        }
-        entered.insert(t);
-        stack.push((t, false));
-        held_parts(checker, t, &mut walk)?;
-        stack.extend(
-            std::mem::take(&mut walk.pending)
-                .into_iter()
-                .map(|part| (part, true)),
-        );
-    }
-    Some(false)
-}
-
-/// The parts a walk of [`held_parts`] has yet to visit, and how many it
-/// has reached.
-struct HeldWalk {
-    pending: Vec<TypeId>,
-    reached: usize,
-}
-
-impl HeldWalk {
-    /// Counts one more part, before it is asked for: `None` past
-    /// [`MAX_HELD_TYPES`].
-    fn reach(&mut self) -> Option<()> {
-        self.reached = self.reached.saturating_add(1);
-        (self.reached <= MAX_HELD_TYPES).then_some(())
-    }
 }
 
 /// Of the call or tagged template `node` whose signature it resolved to is

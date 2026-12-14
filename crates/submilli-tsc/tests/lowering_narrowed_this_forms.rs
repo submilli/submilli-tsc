@@ -227,15 +227,22 @@ fn a_delete_of_a_member_a_subclass_declares_otherwise_is_decided_by_its_kind() {
 
 #[test]
 fn a_delete_that_names_no_optional_member_keeps_its_routes() {
-    // The guard's member required: the `delete`'s own refusal (row
-    // `delete`), not the narrowed `this`'s.
+    // The guard's member required: the `delete`'s own error (row
+    // `delete`'s rule, PRF-013), not the narrowed `this`'s refusal.
     let required = DELETE.replace(
         "this is { z?: number }",
         "this is { z: number | undefined }",
     );
     let found = located(&required);
-    assert_eq!(found[0].1, not_lowered("the `delete` of `this.z`"));
-    assert!(found[0].2.contains("is a required property"), "{found:#?}");
+    assert_eq!(
+        found[0].1,
+        "'delete' of anything but an optional property is excluded from this language profile."
+    );
+    let (_, diagnostics) = typecheck_to_typed_ast(&required, FILE);
+    assert!(
+        diagnostics[0].help[0].contains("is a required property"),
+        "{diagnostics:#?}"
+    );
     // A member the class declares itself: one `DeleteField` of the
     // instance, no dispatch.
     let typed_ast = lowered(

@@ -678,7 +678,7 @@ impl Lowerer<'_, '_> {
         name: &str,
         defaulted: bool,
     ) -> Step<Read> {
-        let index = super::elements::array_index(name)
+        let index = crate::element_keys::array_index(name)
             .filter(|_| is_read_by_element(&held.ty) || held.ty.is_string_shaped())
             .and_then(|_| name.parse::<usize>().ok());
         match index {
@@ -2059,7 +2059,7 @@ fn between_steps(ast: &Ast, pattern: Node) -> Option<BetweenSteps> {
         // (A key written as a literal runs nothing.)
         if let Some(key) = element.key
             && key.kind(ast) == SyntaxKind::ComputedPropertyName
-            && !super::elements::is_literal_key(ast, key.expression(ast))
+            && !crate::element_keys::is_literal_key(ast, key.expression(ast))
         {
             return Some(BetweenSteps::Key);
         }

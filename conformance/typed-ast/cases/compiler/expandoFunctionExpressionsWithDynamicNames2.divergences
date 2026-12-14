@@ -1,0 +1,6 @@
+types: 5 of 25 tsc entries compared, 0 differ
+
+errors:
+line 7: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 9: ours: Interfaces with a call signature and fields are excluded from this language profile. (tsc accepts)
+line 15: ours: Properties on functions are excluded from this language profile. (tsc accepts)

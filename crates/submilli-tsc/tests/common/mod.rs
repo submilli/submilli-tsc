@@ -280,7 +280,7 @@ pub fn runtime_note(construct: &str, feature: &str) -> String {
         format!("the runtime does not run {construct} yet")
     };
     format!(
-        "{what}: the Cargo feature `{feature}` lifts this compiler's syntax gate only (`docs/divergences.md` §3)"
+        "{what}: the Cargo feature `{feature}` lifts this compiler's rejection only (`docs/divergences.md` §3)"
     )
 }
 

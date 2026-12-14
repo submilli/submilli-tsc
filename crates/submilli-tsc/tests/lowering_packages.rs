@@ -759,6 +759,15 @@ fn script_diagnostics_against(
     package: &PackageDeclaration,
     source: &str,
 ) -> Vec<submilli_front_end::Diagnostic> {
+    script_diagnostics_with(FRONT_END, package, source)
+}
+
+/// [`script_diagnostics_against`] through the front end `front_end`.
+fn script_diagnostics_with(
+    front_end: FeaturedFrontEnd,
+    package: &PackageDeclaration,
+    source: &str,
+) -> Vec<submilli_front_end::Diagnostic> {
     let [prelude, host, stdlib] = runtime_groups();
     let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
     let host: Vec<&PackageDeclaration> = host.iter().collect();
@@ -769,7 +778,7 @@ fn script_diagnostics_against(
         dependencies: &dependencies,
         ..ScriptRequest::new(&prelude, &host)
     };
-    match FRONT_END
+    match front_end
         .parse_script(source.to_string(), FileId(0))
         .check(&request)
     {
@@ -779,6 +788,88 @@ fn script_diagnostics_against(
             error.diagnostics
         }
     }
+}
+
+#[test]
+fn a_packages_class_read_as_a_value_is_row_class_values_error_with_the_feature_off() {
+    // A class of a package is no prelude's (PRF-013, `feature_rules`): its
+    // read as a value is the rule's error, its use by name none.
+    let package = lowered(&PRIVATE_STATICS).declaration;
+    let off = FeaturedFrontEnd(Features::ALL.without(submilli_tsc::Feature::ClassValues));
+    let messages = |source: &str| -> Vec<String> {
+        script_diagnostics_with(off, &package, source)
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect()
+    };
+    assert_eq!(
+        messages("import { Box } from \"@acme/p\";\nconst K = Box;\nconsole.log(K);\n"),
+        ["Classes read as values are deferred in this language profile."]
+    );
+    assert_eq!(
+        messages("import { Box } from \"@acme/p\";\nconsole.log(Box.tag);\n"),
+        Vec::<String>::new()
+    );
+    // Through a namespace import: one error, at the access (its name is no
+    // read of its own).
+    let found = script_diagnostics_with(
+        off,
+        &package,
+        "import * as m from \"@acme/p\";\nconst K = m.Box;\nconsole.log(K);\n",
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        (found[0].span.start, found[0].span.end),
+        (40, 45),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn an_imported_enums_reverse_mapping_is_row_enum_forms_error_with_the_feature_off() {
+    // The receiver's import resolved to the enum (PRF-013, `feature_rules`).
+    let package = lowered(&[("lib", "export enum E { A, B }\n")]).declaration;
+    let off = FeaturedFrontEnd(Features::ALL.without(submilli_tsc::Feature::EnumForms));
+    let found = script_diagnostics_with(
+        off,
+        &package,
+        "import { E } from \"@acme/p\";\nconsole.log(E[0]);\n",
+    );
+    assert_eq!(
+        found
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect::<Vec<_>>(),
+        ["Reverse mappings of enums are deferred in this language profile."]
+    );
+    // Read whole, no reverse mapping: the lowering's refusal stays.
+    let found = script_diagnostics_with(
+        off,
+        &package,
+        "import { E } from \"@acme/p\";\nconst o = E;\nconsole.log(o);\n",
+    );
+    assert_eq!(
+        found
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect::<Vec<_>>(),
+        [not_lowered("the reference to `E`")]
+    );
+    // With the feature on: the refusal, noting the feature lifts the
+    // rejection only.
+    let found = script_diagnostics_against(
+        &package,
+        "import { E } from \"@acme/p\";\nconsole.log(E[0]);\n",
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].message, not_lowered("the reference to `E`"));
+    assert!(
+        found[0].help.contains(&common::runtime_note(
+            "enums of number and string members and reverse mappings",
+            "enum-forms"
+        )),
+        "{found:?}"
+    );
 }
 
 /// The tree of the script `source` checked against the declaration of the
@@ -1855,17 +1946,26 @@ fn a_delete_of_another_packages_private_static_is_its_one_refusal() {
     };
     // A `delete` of another package's private static (TS2790 under a
     // directive, as it is no optional property) is the use of it: the
-    // access's refusal is the one error of the `delete`, through
-    // parentheses, `!` and `as` (D-761 (9)).
+    // access's refusal is the one refusal of the `delete`, through
+    // parentheses, `!` and `as` (D-761 (9)). Beside it, row `delete`'s
+    // error (PRF-013) at each of an access (in parentheses or not), which
+    // the directive does not suppress: the static is no optional
+    // property.
+    let delete =
+        "'delete' of anything but an optional property is excluded from this language profile."
+            .to_string();
+    let mut expected = vec![delete; 2];
+    expected.extend(vec![refused("Box[\"pf\"]"); 4]);
     assert_eq!(
         script_messages(
             &PRIVATE_STATICS,
             "import { Box } from \"@acme/p\";\nfunction main(): void {\n  // @ts-ignore\n  delete Box[\"pf\"];\n  // @ts-ignore\n  delete (Box[\"pf\"]);\n  // @ts-ignore\n  delete Box[\"pf\"]!;\n  // @ts-ignore\n  delete (Box[\"pf\"] as any);\n}\n",
         ),
-        vec![refused("Box[\"pf\"]"); 4]
+        expected
     );
     // So in a static's body a package's subclass copies (`static_copies`):
-    // the copy's refusal of the `delete` is within the use too.
+    // the copy's refusal of the `delete` is within the use too (beside
+    // row `delete`'s error, once, at the written `delete`).
     let dependency = lowered(&PRIVATE_STATICS).declaration;
     let copied = check_against(
         "@acme/q",
@@ -1883,7 +1983,11 @@ fn a_delete_of_another_packages_private_static_is_its_one_refusal() {
             .into_iter()
             .map(|diagnostic| diagnostic.message)
             .collect::<Vec<_>>(),
-        [refused("Box[\"pf\"]")]
+        [
+            "'delete' of anything but an optional property is excluded from this language profile."
+                .to_string(),
+            refused("Box[\"pf\"]")
+        ]
     );
 }
 

@@ -906,7 +906,8 @@ fn an_entry_of_a_declaration_the_lowering_left_out_is_left_out() {
         ),
         (
             "export function f(): number {\n  return 1;\n}\nf.p = 1;\nexport function g(): number {\n  return 2;\n}\nfunction main(): number {\n  return g();\n}\n",
-            vec![not_lowered("a function with properties")],
+            // (O-84's rule at the write, PRF-013, covers the refusal.)
+            vec!["Properties on functions are excluded from this language profile.".to_string()],
         ),
     ] {
         let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);

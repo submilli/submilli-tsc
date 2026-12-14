@@ -6,13 +6,11 @@
 // receiver (`CallClosure.receiver`). A built-in method an array holds at
 // an object type runs on the array, as JavaScript runs it; a function held
 // at an interface with a call signature is called as that signature's
-// function, with the receiver.
+// function, with the receiver. (One of an interface with a call signature
+// beside a field, check 10 before, is row `function-expando`'s error since
+// PRF-013, O-84.)
 interface AtFn {
   (i: number): unknown;
-}
-interface AtFnWithLength {
-  (i: number): unknown;
-  readonly length: number;
 }
 type At = { at: (i: number) => unknown };
 type OptionalAt = { at?: (i: number) => unknown };
@@ -61,9 +59,6 @@ function viaSignatureOptional(x: string | { at?: AtFn }): string {
 function viaSignatureAsserted(x: string | { at?: AtFn }): string {
   return String(x.at!(0));
 }
-function viaSignatureWithLength(x: string | { at: AtFnWithLength }): string {
-  return String(x.at(0));
-}
 function viaBound<T extends { at: AtFn }>(x: T): string {
   return String(x.at(1));
 }
@@ -93,8 +88,6 @@ function main(): number {
   const maybe: { at?: AtFn } = [5, 6];
   check(viaSignatureOptional("ab") + viaSignatureOptional(maybe) + viaSignatureOptional({}) === "a5none", 8);
   check(viaSignatureAsserted("ab") + viaSignatureAsserted(maybe) === "a5", 9);
-  const withLength: { at: AtFnWithLength } = [5, 6];
-  check(viaSignatureWithLength("ab") + viaSignatureWithLength(withLength) === "a5", 10);
   check(viaBound("xy") + viaBound(held) === "y6", 11);
   check(oneObject(held) === "6", 12);
   // The receiver first, then the field's function, then the arguments;

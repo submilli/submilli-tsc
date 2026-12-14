@@ -49,9 +49,9 @@ pub(super) const MAX_TYPED_HEIGHT: u32 = 1024;
 
 /// Who owns a tuple of a rest element, as a refusal's note names them:
 /// the contract form is EXT-001's, and the Cargo feature lifts only the
-/// syntax gate, beside which PRF-013 rejects the forms only the checker
-/// tells (row `tuple-rest`, O-65).
-pub(super) const TUPLE_REST_NOTE: &str = "row `tuple-rest`, the operator's O-65: its contract form is EXT-001's, and the Cargo feature `tuple-rest` lifts the syntax gate only, beside which PRF-013 rejects the forms only the checker tells";
+/// rejection of a written one, the gate's and `feature_rules`' (row
+/// `tuple-rest`, O-65; D-867).
+pub(super) const TUPLE_REST_NOTE: &str = "row `tuple-rest`, the operator's O-65: its contract form is EXT-001's, and the Cargo feature `tuple-rest` lifts only this compiler's rejection of a written one (a tuple type, or a reference an instantiation makes one)";
 
 /// The levels of the tree above an unevaluated module's top-level
 /// statement: the `if (false)` and its block (`leave_out_unevaluated`).
@@ -3712,6 +3712,14 @@ impl Lowerer<'_, '_> {
 
     /// [`refuse`](Self::refuse) naming `node`'s syntax kind.
     pub(super) fn refuse_kind(&mut self, node: Node) -> Stop {
+        // (A read of a property written onto a function, `f.p` or `f["p"]`
+        // of a closure: row `function-expando`'s error at the write is its
+        // root, as the function's own refusal is, O-84.)
+        match self.is_reported_function_property_read(node) {
+            Ok(true) => return Stop::Covered,
+            Ok(false) => {}
+            Err(failure) => return Stop::Failed(failure),
+        }
         let construct = super::kind_phrase(node.kind(self.ast));
         self.refuse(node, &construct)
     }
@@ -3801,6 +3809,14 @@ impl Lowerer<'_, '_> {
             | super::types::Outside::RestElementInstance
             | super::types::Outside::Overloads
             | super::types::Outside::ConstrainedInfer => {
+                // (A tuple of a rest element a reference row `tuple-rest`'s
+                // rule reported is, a use of an alias of it far from the
+                // reference: that error's, D-867.)
+                if matches!(outside, super::types::Outside::RestTuple)
+                    && self.is_made_by_reported_form(t)
+                {
+                    return Stop::Covered;
+                }
                 let text = self.type_text(t);
                 let construct = format!("the type `{text}`");
                 let note = match outside {
@@ -4326,6 +4342,9 @@ impl Lowerer<'_, '_> {
         if !self.covering.has_errors() {
             return Ok(false);
         }
+        if self.is_made_by_reported_form(t) {
+            return Ok(true);
+        }
         let span = self.node_span(node)?;
         // (A cast's type is the type it writes, whatever its operand is: it
         // stays refused once an error in the operand is fixed, covered by an
@@ -4359,7 +4378,7 @@ impl Lowerer<'_, '_> {
         // whatever its parts are, the `any` an error made among them: it
         // stays refused once the errors are fixed, covered by an error at
         // it or at its callee's wrapper alone, I-528.)
-        if made && !undecided && super::covering::holds_itself(self.checker, t) == Some(true) {
+        if made && !undecided && crate::type_parts::holds_itself(self.checker, t) == Some(true) {
             return Ok((self.covering.is_at(span) && !self.is_cast(node))
                 || self.is_reported_at_wrapper(node)?);
         }
@@ -4384,6 +4403,43 @@ impl Lowerer<'_, '_> {
                 || self.covering.is_writing_error_within(span)
                 || self.covering.is_inferred_argument_error_within(span)
                 || self.is_tainted_cover(node, span)?))
+    }
+
+    /// Whether the type `t` holds what a form the rules of features
+    /// reported makes (`Covering::is_made_class`,
+    /// `Covering::is_made_rest_tuple`, D-867): the constructor type of a
+    /// class declared in the script or in a package (`typeof C`, not the
+    /// prelude's `typeof Map`, nor a class expression's, which is read
+    /// through the variable that holds it, no read the rule reports) that
+    /// a reported read or type query made, or a tuple of a rest element a
+    /// reported reference is. The rule's error at the form is the root,
+    /// wherever the type is refused (a function's inferred result, a call
+    /// of it, a use of an alias of it).
+    fn is_made_by_reported_form(&mut self, t: TypeId) -> bool {
+        if !self.covering.has_made() {
+            return false;
+        }
+        let ast = self.ast;
+        let library = &self.library;
+        let covering = &self.covering;
+        let is_made = |checker: &crate::prelude::Checker<'_>, part: TypeId| {
+            if covering.is_made_rest_tuple(part) {
+                return true;
+            }
+            crate::feature_rules::is_class_constructor(checker, part)
+                && covering.is_made_class(checker.ty(part).symbol)
+                && checker
+                    .sym(checker.ty(part).symbol)
+                    .declarations
+                    .iter()
+                    .any(|declaration| {
+                        declaration.kind(ast) == SyntaxKind::ClassDeclaration
+                            && library
+                                .file_of(ast, *declaration)
+                                .is_none_or(|file| library.is_package_file(file))
+                    })
+        };
+        crate::type_parts::holds_part(self.checker, t, is_made) == Some(true)
     }
 
     /// Whether an error covers the refusal of `node` where its type holds a

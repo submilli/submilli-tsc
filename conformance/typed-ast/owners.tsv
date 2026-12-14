@@ -35,7 +35,7 @@ a call that packs its arguments into `…`	INT-126	variadic tuples' call forms
 a cast to `…`	PRF-006	row `cast-targets`
 a class expression	EXT-001	Cargo feature `nested-classes` (on in the run; O-68)
 a default export (`…`)	PRF-008	row `default-exports`
-a function with properties	PRF-013	row `function-expando`
+a function with properties	EXT-001	a property a declaration merged with the function gives (a namespace's: Cargo feature `namespaces`, on in the run); a written one is row `function-expando`'s error (PRF-013)
 a rest parameter of the type `…`	INT-124	variadic rest parameters
 a use of `…` before `…`, which it needs, is declared	INT-098	a use before a declaration it needs
 a value of the type `…` used as `…`	INT-098	a value used at a type the lowering does not convert
@@ -45,7 +45,7 @@ an `AsteriskToken`	EXT-001	Cargo feature `generators` (on in the run)
 an `AsyncKeyword`	EXT-001	Cargo feature `async` (on in the run)
 an `AwaitExpression`	EXT-001	Cargo feature `async` (on in the run)
 an `AwaitKeyword`	EXT-001	Cargo feature `async` (on in the run)
-an `EnumDeclaration`	PRF-013	row `enum-forms`
+an `EnumDeclaration`	EXT-001	Cargo feature `enum-forms` (on in the run; row `enum-forms`, O-66)
 an `ExportKeyword`	INT-129	an export of a script: a case that is a module is checked as a package of its file by INT-129
 an `Identifier`	INT-098	an empty `var` loop head (the pin's TS1123), the gate's `var` error beside it
 an `ImportDeclaration`	INT-129	an import a script cannot load: a case that is a module is checked as a package of its file by INT-129
@@ -55,8 +55,6 @@ an index signature of the class `…`	PRF-008	row `class-forms`
 an instantiation expression of a value of type `…`	INT-101	instantiation expressions
 an interface merged with the class `…`	PRF-008	row `interface-merging`
 an update through `…`	INT-098	an update through a form the lowering does not express
-the `…` object	PRF-013	row `arguments`
-the `…` of `…`	PRF-013	row `delete`
 the base `…` of the class `…`, which names no class	PRF-008	row `class-forms`: a base that is no class declaration
 the base `…` of the class `…`, which the global scope declares as no class	PRF-008	row `class-forms`
 the class `…` declared below the top level	EXT-001	Cargo feature `nested-classes` (on in the run; O-68)
@@ -67,7 +65,7 @@ the element `…` of a class's instance	INT-098	an element read of an instance
 the element `…` of a union of types	INT-098	an element read of a union the lowering does not express
 the enum `…` as a value	EXT-001	an enum's object read as a value (D-214, row `enum-forms`)
 the enum `…` declared as the body of a statement	EXT-001	an enum declared as the body of a statement (D-214, row `enum-forms`)
-the enum `…` of number and string members	PRF-013	row `enum-forms` (O-66)
+the enum `…` of number and string members	EXT-001	Cargo feature `enum-forms` (on in the run; row `enum-forms`, O-66)
 the enum member `…` computed at run time	EXT-001	an enum member computed at run time (D-214, row `enum-forms`)
 the index signatures of the interface `…`	INT-098	several index signatures of an interface
 the member `…` of a base read through `…`	INT-098	a base's member read through `super`

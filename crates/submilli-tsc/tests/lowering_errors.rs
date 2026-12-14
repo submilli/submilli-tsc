@@ -1779,11 +1779,18 @@ fn an_overloaded_function_registers_its_implementation_as_before() {
         .map(|function| function.name.name.as_str())
         .collect();
     assert_eq!(names, ["main"], "{:#?}", checked.diagnostics);
-    assert!(
-        checked.diagnostics.iter().any(|diagnostic| diagnostic
-            .message
-            .starts_with("this compiler cannot lower a function with properties")),
-        "{:#?}",
-        checked.diagnostics
-    );
+    // O-84's rule reports the write (PRF-013), which covers the function's
+    // refusal; what else is reported is the fixed program's (an overload
+    // signature, which the feature `overloads` lifts the gate of only).
+    let fixed = check_script(&source.replace("g.extra = 1;\n", ""), FILE).unwrap();
+    let messages = |diagnostics: &[Diagnostic]| -> Vec<String> {
+        diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.clone())
+            .collect()
+    };
+    let mut expected =
+        vec!["Properties on functions are excluded from this language profile.".to_string()];
+    expected.extend(messages(&fixed.diagnostics));
+    assert_eq!(messages(&checked.diagnostics), expected);
 }

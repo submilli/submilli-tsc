@@ -192,7 +192,7 @@ impl<'l> Lowerer<'l, '_> {
         }
         if target.kind(ast) == SyntaxKind::ElementAccessExpression {
             let key = target.argument_expression(ast);
-            if !super::elements::is_literal_key(ast, key) {
+            if !crate::element_keys::is_literal_key(ast, key) {
                 let key = super::expressions::skip_parentheses(ast, key);
                 self.hold_operand(key, PROPERTY_TEMPORARY, stmts)?;
             }

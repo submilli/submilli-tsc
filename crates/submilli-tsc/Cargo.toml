@@ -23,15 +23,18 @@ unicode-width = "=0.2.2"
 
 [features]
 # The language forms of `docs/divergences.md` §3, each lifting the syntax
-# gate of one (`features`, `gate`; D-010, D-021, the operator's O-48); the
-# checker is the pin's either way. On by default: the features whose every
-# gated form the lowering lowers and upstream's back end at the contract
-# pin runs (the operator's D-862, verified by PRF-014's run scripts); the
+# gate of one, or a rule after the check of the forms only the checker
+# tells (`features`, `gate`, `feature_rules`; D-010, D-021, the operator's
+# O-48); the checker is the pin's either way. On by default: the features
+# whose every gated form the lowering lowers and upstream's back end at the
+# contract pin runs (the operator's D-862, verified by PRF-014's run
+# scripts, and for `intersections` by INT-017's and INT-033's, D-866); the
 # others stay off until a re-pin brings their support. `using` needs
 # `symbols` (O-88).
-default = ["tagged-templates", "labels", "generic-closures"]
+default = ["tagged-templates", "labels", "generic-closures", "intersections"]
 async = []
 namespaces = []
+intersections = []
 generators = []
 overloads = []
 symbols = []
@@ -42,6 +45,7 @@ object-accessors = []
 generic-closures = []
 class-values = []
 tuple-rest = []
+enum-forms = []
 nested-classes = []
 # The audit of the checker's typed facts, which the lowering then holds
 # every script to (`lowering::lower`, D-230). Only `[dev-dependencies]`

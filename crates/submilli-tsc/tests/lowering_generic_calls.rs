@@ -1587,12 +1587,26 @@ fn a_method_whose_predicate_is_of_this_narrows_its_receiver_by_the_checker() {
 fn an_inherited_predicate_outside_the_subset_is_refused_at_the_heritage_by_its_cause() {
     // A base's method or call signature whose predicate is of `this`
     // lowers, inherited too, with it (D-751): no error where the base
-    // names the interface that extends it (I-206's program).
-    for source in [
-        "interface Tree {\n  isLeaf(): this is Leaf;\n}\ninterface Leaf extends Tree {\n  value: number;\n}\nfunction f(x: Leaf): number {\n  return x.isLeaf() ? x.value : 0;\n}\n",
-        "interface Tree {\n  (): this is Leaf;\n  leaf: Leaf | undefined;\n}\ninterface Leaf extends Tree {\n  value: number;\n}\nfunction f(x: Leaf): number {\n  return x() ? x.value : 0;\n}\n",
+    // names the interface that extends it (I-206's program); of a call
+    // signature beside a field, O-46's error at each interface alone
+    // (PRF-013).
+    let callable =
+        "Interfaces with a call signature and fields are excluded from this language profile."
+            .to_string();
+    for (source, expected) in [
+        (
+            "interface Tree {\n  isLeaf(): this is Leaf;\n}\ninterface Leaf extends Tree {\n  value: number;\n}\nfunction f(x: Leaf): number {\n  return x.isLeaf() ? x.value : 0;\n}\n",
+            vec![],
+        ),
+        (
+            "interface Tree {\n  (): this is Leaf;\n  leaf: Leaf | undefined;\n}\ninterface Leaf extends Tree {\n  value: number;\n}\nfunction f(x: Leaf): number {\n  return x() ? x.value : 0;\n}\n",
+            vec![
+                ("Tree".to_string(), callable.clone()),
+                ("Leaf".to_string(), callable),
+            ],
+        ),
     ] {
-        assert_eq!(located(source), [], "{source}");
+        assert_eq!(located(source), expected, "{source}");
     }
     // One of a parameter that asserts a type the subset lacks: the type,
     // where the base's method writes it, the one root of the interface

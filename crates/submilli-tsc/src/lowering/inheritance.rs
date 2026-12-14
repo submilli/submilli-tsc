@@ -550,7 +550,7 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         if callee.kind(ast) != SyntaxKind::ElementAccessExpression
-            || super::elements::is_literal_key(ast, callee.argument_expression(ast))
+            || crate::element_keys::is_literal_key(ast, callee.argument_expression(ast))
         {
             return self.lower_super_named_call(node, callee);
         }
@@ -1001,7 +1001,7 @@ impl<'l> Lowerer<'l, '_> {
                 .is_none_or(|context| context.in_static)
             || self.current_base().is_none()
             || (access.kind(ast) == SyntaxKind::ElementAccessExpression
-                && !super::elements::is_literal_key(ast, access.argument_expression(ast)))
+                && !crate::element_keys::is_literal_key(ast, access.argument_expression(ast)))
         {
             return None;
         }

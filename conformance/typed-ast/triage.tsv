@@ -17,6 +17,10 @@ extra	*	'import =' declarations are excluded from this language profile.			row i
 extra	*	'export =' assignments are excluded from this language profile.			row export-equals an `export =` (STC0010, the syntax gate)
 extra	*	Array literal holes are excluded from this language profile.			row array-holes a hole in an array literal (STC0044, the syntax gate)
 extra	*	Invalid escape sequences in tagged templates are excluded from this language profile.			row template-invalid-escape an escape no string holds in a tagged template (STC0045, the syntax gate)
+extra	*	The 'arguments' object is excluded from this language profile.			row arguments a read of the `arguments` object (STC0055, PRF-013)
+extra	*	Properties on functions are excluded from this language profile.			row function-expando a write of a property onto a function (STC0054, PRF-013)
+extra	*	Interfaces with a call signature and fields are excluded from this language profile.			row function-expando an interface of a call signature and a field (STC0054, PRF-013)
+extra	*	`new.target` in a function is always `undefined`: a function is never constructed			row new-target-function a `new.target` in a function, which no `new` reaches (O-153, STC0037)
 #
 # Evolving types: the slot of `let x;` and of `let xs = []` is `unknown` and `unknown[]` (O-05,
 # INT-119), where tsc writes the declaration's `any` and `any[]`, and where it reports TS7034 and

@@ -741,11 +741,21 @@ fn an_invalid_target_is_the_checkers_error_alone() {
 #[test]
 fn a_pattern_as_an_object_rests_target_is_typescripts_meaning() {
     // TypeScript accepts it (its TS2501 only where the right operand's
-    // contextual type is asked), JavaScript has an early error: lowered as
-    // the tree says, the gap TypeScript's (D-380, I-295, owner PRF-001).
+    // contextual type is asked), JavaScript has an early error, which
+    // `submilli` mode reports (O-183, PRF-013, STC0060): the statement it
+    // is in is a placeholder, as one of any error inside (INT-026).
     let source = "function f(o: { g: number; m: number }): number {\n  let g = 0;\n  ({ ...{ g } } = o);\n  return g;\n}\nfunction main(): number { return 0; }\n";
-    let body = body_of(&lowered(source), "f");
-    assert!(body.contains("g: number = #pattern_1.g"), "{body}");
+    assert_eq!(
+        located(source),
+        [(
+            "{ g }".to_string(),
+            "An object rest whose target is a pattern is a syntax error in JavaScript and is excluded from this language profile.".to_string()
+        )]
+    );
+    let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
+    assert_eq!(common::placeholders(&typed_ast).len(), 1);
+    let body = body_of(&typed_ast, "f");
+    assert_eq!(body, "{ let g: number = 0; <Null>; return g }");
 }
 
 #[test]

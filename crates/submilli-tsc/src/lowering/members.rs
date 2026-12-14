@@ -37,6 +37,7 @@ use crate::prelude::{
     Node, SignatureKind, SymbolFlags, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId,
     is_entity_name_expression,
 };
+use crate::quoting::{quoted_range, shortened};
 use crate::sources::{literal_text, text_of};
 
 /// Why a member read from a receiver is not one interface's own member
@@ -144,10 +145,18 @@ impl<'l> Lowerer<'l, '_> {
     fn refuse_reference(&mut self, node: Node) -> super::script::Stop {
         // A namespace's object read as a value (`Temporal.Now`; CD-018,
         // rejected for now, D-411).
-        if let Some(symbol) = self.expression_facts(node).and_then(|facts| facts.symbol)
-            && self.is_namespace_object(symbol)
-        {
-            return self.refuse_namespace_object(node);
+        if let Some(symbol) = self.expression_facts(node).and_then(|facts| facts.symbol) {
+            if self.is_namespace_object(symbol) {
+                return self.refuse_namespace_object(node);
+            }
+            // An enum a package exports, read through its import as the
+            // receiver of a reverse mapping the rule reported: that
+            // error's (row `enum-forms`, PRF-013).
+            match self.is_reported_enum_receiver(node, symbol) {
+                Ok(true) => return super::script::Stop::Covered,
+                Ok(false) => {}
+                Err(failure) => return super::script::Stop::Failed(failure),
+            }
         }
         let name = literal_text(node.text(self.ast));
         self.refuse(node, &format!("the reference to `{name}`"))
@@ -411,7 +420,7 @@ impl<'l> Lowerer<'l, '_> {
             }
             if named.is_some_and(|flags| flags.intersects(SymbolFlags::ENUM)) {
                 let name = self.source_text(node);
-                return Err(self.refuse(node, &format!("the enum `{name}` as a value")));
+                return Err(self.refuse_enum_value(node, &name));
             }
         }
         // A member of a `this` narrowed to what is no subclass of its class
@@ -1126,32 +1135,12 @@ impl<'l> Lowerer<'l, '_> {
     /// The source text of `node`, from its first token, shortened
     /// ([`shortened`]) for a message.
     pub(super) fn source_text(&self, node: Node) -> String {
-        let text =
-            crate::frontend::diagnosticwriter::FileLike::Source(self.root_of(node)).text(self.ast);
-        usize::try_from(self.token_start(node))
-            .ok()
-            .zip(usize::try_from(node.end(self.ast)).ok())
-            .and_then(|(start, end)| text.get(start..end))
-            .map(|text| shortened(&text_of(text)))
-            .unwrap_or_default()
-    }
-}
-
-/// The most characters of a name or of source text a message quotes.
-const MAX_QUOTED_CHARACTERS: usize = 80;
-
-/// `text` as a message quotes it: whole, or its first
-/// `MAX_QUOTED_CHARACTERS` characters and `…`. A declaration's name and a
-/// member's text are as long as their author made them, and a message
-/// repeats them at every refused use.
-pub(super) fn shortened(text: &str) -> String {
-    match text.char_indices().nth(MAX_QUOTED_CHARACTERS) {
-        Some((end, _)) => {
-            let mut short: String = text.get(..end).unwrap_or(text).to_string();
-            short.push('…');
-            short
-        }
-        None => text.to_string(),
+        quoted_range(
+            self.ast,
+            self.root_of(node),
+            self.token_start(node),
+            node.end(self.ast),
+        )
     }
 }
 

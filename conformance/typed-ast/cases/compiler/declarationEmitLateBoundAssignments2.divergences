@@ -1,0 +1,23 @@
+types: 10 of 140 tsc entries compared, 0 differ
+
+errors:
+line 10: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 13: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 16: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 19: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 22: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 25: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 28: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 31: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 34: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 37: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 40: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 43: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 46: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 49: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 52: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 55: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 58: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 61: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 64: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 67: ours: Properties on functions are excluded from this language profile. (tsc accepts)

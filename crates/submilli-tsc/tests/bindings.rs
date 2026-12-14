@@ -661,7 +661,9 @@ fn an_import_named_as_a_prelude_value_or_type_shadows_it() {
 fn a_declare_in_a_script_is_an_error() {
     // The operator's O-86: a script compile rejects every `declare`; the pin
     // accepts each; a package compile accepts them as the pin does.
-    let source = "declare const x: number;\ndeclare function f(): void;\nexport declare let y: string;\nclass C {\n  declare z: number;\n}\ndeclare global {\n  interface G {}\n}\nconsole.log(x, y, C);\n";
+    let source = "declare const x: number;\ndeclare function f(): void;\nexport declare let y: string;\nclass C {\n  declare z: number;\n}\ndeclare global {\n  interface G {}\n}\nconsole.log(x, y, new C());\n";
+    // (`new C()`, not `C`: a class read as a value is row
+    // `class-values`' error with the feature off, as the product builds.)
     let found = script(source, Vec::new(), &[]);
     let message = "`declare` is not allowed in a script";
     // (The global augmentation is the syntax gate's too, with the feature

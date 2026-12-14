@@ -430,7 +430,14 @@ fn a_thrown_value_of_no_error_class_is_rejected() {
         "try { } catch (x: any) { const y: unknown = x; throw y; }",
         "throw arguments;",
     ] {
-        let found = thrown(body);
+        // (The `arguments` object is row `arguments`' error too, beside
+        // this rule's: PRF-013.)
+        let found: Vec<Found> = thrown(body)
+            .into_iter()
+            .filter(|(_, message, _, _)| {
+                message != "The 'arguments' object is excluded from this language profile."
+            })
+            .collect();
         assert_eq!(found.len(), 1, "{body}");
         assert_eq!(found[0].2, [EXPECTED_ERROR_HELP.to_string()], "{body}");
     }

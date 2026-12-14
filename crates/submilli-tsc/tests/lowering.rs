@@ -384,7 +384,7 @@ fn a_refused_type_declaration_is_the_one_error_of_the_types_that_name_it() {
         refused(source),
         [common::with_runtime_note(
             not_lowered(source, "new (): number;", "a `ConstructSignature`"),
-            "construct signatures",
+            "construct signatures and classes read as values",
             "class-values"
         )]
     );
@@ -687,7 +687,11 @@ fn a_function_type_with_more_than_one_call_signature_is_refused() {
         let expected = not_lowered(&source, &annotation, &format!("the type `{text}`"));
         // A construct signature the feature lets through notes the runtime.
         let expected = if members.contains("new") {
-            common::with_runtime_note(expected, "construct signatures", "class-values")
+            common::with_runtime_note(
+                expected,
+                "construct signatures and classes read as values",
+                "class-values",
+            )
         } else {
             expected
         };
@@ -1235,23 +1239,23 @@ fn a_function_whose_own_type_is_outside_the_subset_is_one_error_at_its_name() {
     // which a call may leave out, lowers since INT-037:
     // `tests/lowering_parameters.rs`.)
     let source = "function k(): number {\n  return 1;\n}\nk.x = 1;\nfunction main(): number {\n  const a = k();\n  return k();\n}\n";
-    // The expando's write `k.x = 1` reads `k`, whose refusal is the root
-    // (a member's write lowers since INT-019): one error.
+    // Row `function-expando`'s rule reports the write `k.x` (PRF-013,
+    // STC0054), which is the root of the lowering's refusal of the
+    // function with properties: one error.
     let diagnostics = refused(source);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert!(
-        diagnostics[0]
-            .message
-            .contains("cannot lower a function with properties"),
-        "{diagnostics:#?}"
-    );
-    assert!(
-        diagnostics[0].help.iter().any(|help| help.contains("O-84"))
-            && diagnostics[0]
-                .notes
-                .iter()
-                .any(|(_, note)| note.contains("`x` is written")
-                    && note.contains("a binding of its own")),
+    let at = source.find("k.x").unwrap();
+    assert_eq!(
+        (
+            diagnostics[0].span.start as usize,
+            diagnostics[0].span.end as usize,
+            diagnostics[0].message.as_str()
+        ),
+        (
+            at,
+            at + "k.x".len(),
+            "Properties on functions are excluded from this language profile."
+        ),
         "{diagnostics:#?}"
     );
 }

@@ -644,8 +644,12 @@ fn an_interface_of_a_shape_of_no_lowering_is_refused_for_itself() {
         refused_as_once_fixed(body);
     }
     // (An interface of a call signature beside members lowers, as a
-    // function of properties.)
-    rooted_at_alias("interface I {\n  (): number;\n  k: S;\n}\nfunction f(i: I): void {}");
+    // function of properties: O-46's error at it, PRF-013, is all that
+    // is reported beside the alias's, as once the alias is fixed.)
+    let body = "interface I {\n  (): number;\n  k: S;\n}\nfunction f(i: I): void {}";
+    let (found, fixed) = places(body);
+    assert_eq!(found, ["I".to_string()], "{body}");
+    assert_eq!(found, fixed, "{body}");
 }
 
 #[test]

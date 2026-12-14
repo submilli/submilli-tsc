@@ -1,28 +1,31 @@
 # The outcomes of the harness's `submilli` mode (PRF-000): outcome, detail, cases.
 # `row` lines: the cases whose differences name the row.
 # Written by `UPDATE_SUBMILLI_MODE=1`; any change fails the `conformance` stage.
-excluded	absent-globals	31
-excluded	ambient-declarations	679
+excluded	absent-globals	24
+excluded	ambient-declarations	678
+excluded	arguments	13
 excluded	array-holes	4
 excluded	decorators	7
 excluded	dynamic-import	4
 excluded	export-equals	17
 excluded	feature:async	88
-excluded	feature:class-values	74
+excluded	feature:class-values	89
+excluded	feature:enum-forms	3
 excluded	feature:generators	91
 excluded	feature:namespaces	561
-excluded	feature:nested-classes	73
+excluded	feature:nested-classes	77
 excluded	feature:object-accessors	14
-excluded	feature:overloads	163
-excluded	feature:symbols	134
+excluded	feature:overloads	162
+excluded	feature:symbols	133
 excluded	feature:tuple-rest	11
 excluded	feature:using	8
+excluded	function-expando	22
 excluded	generic-value-conversions	5
 excluded	import-equals	17
-excluded	not-lowered	768
+excluded	not-lowered	732
 excluded	require	5
 excluded	runtime-evaluation	12
-excluded	var	1891
+excluded	var	1882
 limit		10
 model	catch-binding-error	3
 multi-file	INT-129	2159
@@ -34,7 +37,7 @@ not-a-script	.mts	6
 not-a-script	.tsx	312
 not-text		1
 option-mismatch		2923
-pass		1691
+pass		1689
 relax	named-iterator-protocol	1
 relax	typed-multi-catch	1
 strict	new-target-function	1
@@ -43,15 +46,18 @@ syntax		534
 row	absent-globals	122
 row	accessor-half-redefinition	3
 row	ambient-declarations	2058
+row	arguments	45
 row	array-holes	21
 row	array-length-constructor	8
 row	builtin-namespace-write	1
 row	catch-binding-error	15
 row	decorators	238
+row	delete	5
 row	dynamic-import	22
 row	export-equals	74
 row	feature:async	313
-row	feature:class-values	306
+row	feature:class-values	447
+row	feature:enum-forms	17
 row	feature:generators	201
 row	feature:namespaces	1132
 row	feature:nested-classes	265
@@ -60,11 +66,12 @@ row	feature:overloads	580
 row	feature:symbols	381
 row	feature:tuple-rest	39
 row	feature:using	89
+row	function-expando	83
 row	generic-value-conversions	53
 row	import-equals	186
 row	named-iterator-protocol	3
 row	new-target-function	4
-row	not-lowered	1621
+row	not-lowered	1533
 row	require	12
 row	reserved-namespace	3
 row	runtime-evaluation	25

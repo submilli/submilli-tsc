@@ -108,7 +108,7 @@ impl<'l> Lowerer<'l, '_> {
         if literal && self.checker.is_type_usable_as_property_name(key_type) {
             let name =
                 crate::sources::literal_text(&self.checker.get_property_name_from_type(key_type));
-            if !super::elements::is_literal_key(ast, expression) {
+            if !crate::element_keys::is_literal_key(ast, expression) {
                 self.hold_key(key, expression, key_type, into)?;
             }
             return Ok(ComputedKey::Named(name));
@@ -563,7 +563,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         let method = self.prelude_method(at, owner, "at", "a pattern's defaulted read by index")?;
         if let PatternKey::Numeric(name, number) = key {
-            if super::elements::array_index(name).is_none() {
+            if crate::element_keys::array_index(name).is_none() {
                 return Ok(TypedExprKind::Undefined);
             }
             let (receiver, index) = self.below(at, 1, |lowerer| {
@@ -1093,7 +1093,7 @@ impl<'l> Lowerer<'l, '_> {
     /// there tested as each group reads it ([`Self::guarded_read_by_index`],
     /// D-390).
     fn numeric_read(&mut self, at: Node, held: &Held, name: &str, defaulted: bool) -> Step<Read> {
-        let index = super::elements::array_index(name);
+        let index = crate::element_keys::array_index(name);
         let plain = super::patterns::is_read_by_element(&held.ty) || held.ty.is_string_shaped();
         if plain && index.is_none() {
             return self.unindexed_read(at, held, name, defaulted);

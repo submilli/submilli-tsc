@@ -430,11 +430,16 @@ fn an_instantiation_of_an_interfaces_generic_call_signature_views_the_value_as_i
     }
     // Of an interface whose generic call signature is beside other
     // members: TypeScript's instance is an object of no type of the
-    // lowering, refused with its owner (I-517).
+    // lowering, refused with its owner (I-517); beside O-46's error at the
+    // interface (PRF-013).
     let source = format!(
         "interface Tagged {{\n  <T>(x: T): T;\n  tag: number;\n}}\nfunction f(h: Tagged): unknown {{\n  const k = h<string>;\n  return k;\n}}\n{MAIN}"
     );
-    let found = diagnostics(&source);
+    let mut found = diagnostics(&source);
+    let callable = found
+        .iter()
+        .position(|diagnostic| diagnostic.message == "Interfaces with a call signature and fields are excluded from this language profile.");
+    found.remove(callable.expect("O-46's error"));
     assert_eq!(found.len(), 1, "{source}\n{found:#?}");
     assert!(
         found[0].notes[0].1.contains("beside other members")

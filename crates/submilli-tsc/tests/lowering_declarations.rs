@@ -41,6 +41,26 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The message of O-46's rule (PRF-013) at an interface of a call
+/// signature and fields.
+const CALLABLE_WITH_FIELDS: &str =
+    "Interfaces with a call signature and fields are excluded from this language profile.";
+
+/// The typed AST of `source`, lowered beside the diagnostics `expected`
+/// (the profile's rules only add diagnostics, D-231).
+fn lowered_beside(source: &str, expected: &[&str]) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect::<Vec<_>>(),
+        expected,
+        "{source}\n{diagnostics:#?}"
+    );
+    typed_ast
+}
+
 /// The messages of the diagnostics of `source`, which must not lower.
 fn refused(source: &str) -> Vec<String> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
@@ -701,9 +721,10 @@ fn an_own_member_overrides_an_inherited_one_and_two_bases_give_one() {
 fn a_base_may_be_an_alias_of_an_object_type_a_utility_type_or_a_call_signature() {
     // TypeScript's bases are any object type of statically known members
     // (D-220): an alias, written back as its label, `Partial<Q>`, and an
-    // interface whose call signature is inherited as its `call`.
+    // interface whose call signature is inherited as its `call` (beside
+    // O-46's error at `D`, which inherits it beside its field, PRF-013).
     let source = "type P = { p: number };\ninterface Q extends P {\n  q: string;\n}\ninterface R extends Partial<Q> {\n  r: boolean;\n}\ninterface Cb {\n  (x: number): string;\n}\ninterface D extends Cb {\n  d: number;\n}\nfunction f(q: Q, r: R, d: D): D {\n  return d;\n}\nfunction g(q: Q): Q {\n  return q;\n}\nfunction h(r: R): R {\n  return r;\n}\n";
-    let typed_ast = lowered(source);
+    let typed_ast = lowered_beside(source, &[CALLABLE_WITH_FIELDS]);
     let p_body = object(vec![("p", field(Type::Number))]);
     assert_eq!(
         interface_declaration(&typed_ast, "Q").extends,
@@ -2380,9 +2401,10 @@ fn an_interfaces_string_signature_reads_numbers_too_wherever_it_comes_from() {
 fn a_generic_call_signature_is_the_interfaces_tests_generic_function_type() {
     // A plain call signature is the test's `call` (SUB-1524), from the
     // checker's instance; a generic one is its generic function type, as
-    // a generic method's member is (INT-049, D-240).
+    // a generic method's member is (INT-049, D-240). Beside O-46's error
+    // at each (PRF-013).
     let source = "interface P {\n  (x: number): string;\n  n: number;\n}\ninterface G {\n  <T>(x: T): T;\n  n: number;\n}\nfunction f(p: P): P {\n  return p;\n}\nfunction h(g: G): G {\n  return g;\n}\n";
-    let typed_ast = lowered(source);
+    let typed_ast = lowered_beside(source, &[CALLABLE_WITH_FIELDS, CALLABLE_WITH_FIELDS]);
     let p = interface_test(&typed_ast, &interface("P", Vec::new()));
     assert!(
         matches!(&p.call, Some(Type::Function { generics, params, .. }) if generics.is_empty() && params == &[Type::Number]),

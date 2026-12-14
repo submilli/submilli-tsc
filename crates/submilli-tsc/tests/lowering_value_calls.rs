@@ -972,7 +972,8 @@ fn an_interface_of_a_generic_call_signature_beside_a_property_is_refused_where_c
     // function type, but called at a type of plain call signatures it runs
     // with no type arguments: at a view of a generic intersection, through
     // a plain bound, at a plain slot, at a rest of `T`, as a union callee's
-    // member. Each is an error (STC0025 or the rule's STC0036).
+    // member. Each is an error (STC0025 or the rule's STC0036), beside
+    // O-46's at the interface (PRF-013).
     let header = "function load<T>(key: string): T | undefined {\n  return undefined;\n}\ninterface Tagged {\n  <T>(key: string): T | undefined;\n  t?: 1;\n}\ntype P = (k: string) => number | undefined;\n";
     for body in [
         "function tagged<F extends P>(g: F & { tag?: 1 }): number {\n  return g(\"s\") ?? -1;\n}\nfunction main(): number {\n  const t: Tagged = load;\n  return tagged(t);\n}\n",
@@ -982,7 +983,10 @@ fn an_interface_of_a_generic_call_signature_beside_a_property_is_refused_where_c
         "function use(f: Tagged | P): number {\n  return f(\"s\") ?? -1;\n}\n",
     ] {
         let source = format!("{header}{body}");
-        let found = located(&source);
+        let found: Vec<_> = located(&source)
+            .into_iter()
+            .filter(|(_, message)| message != "Interfaces with a call signature and fields are excluded from this language profile.")
+            .collect();
         assert!(
             found.len() == 1 && found[0].1.contains("Tagged"),
             "{source}\n{found:#?}"
