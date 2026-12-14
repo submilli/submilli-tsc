@@ -5099,7 +5099,7 @@ INT-030.
   not report (I-288).
 - A gap of TypeScript itself, not of the lowering (D-173). Never reported
   to microsoft/TypeScript (AGENTS.md). PRF-001 proposed JavaScript's early
-  error as a rule of the layer: row `early-error-rest-pattern`, `Proposed`
+  error as a rule of the layer: row `early-error-rest-pattern`, approved (O-183, D-863)
   (rule 4: a rejection TypeScript does not make needs the operator).
   Owner: PRF-013, once the operator approves the row; until then the
   program keeps TypeScript's acceptance.
@@ -5913,7 +5913,7 @@ INT-030.
 - A defect of TypeScript itself; recorded here only (no report to
   microsoft/TypeScript).
 - PRF-001 proposed JavaScript's early error as a rule (row
-  `early-error-constructor-accessor`, `Proposed`, rule 4). Owner: PRF-013,
+  `early-error-constructor-accessor`, approved: O-184, D-863). Owner: PRF-013,
   once the operator approves the row.
 
 ## I-341 — A member of a value typed `this & { … }` is an internal failure
