@@ -466,9 +466,9 @@ impl Lowerer<'_, '_> {
                 // A method marked optional or definitely assigned is the
                 // pin's error at its mark (TS1162, TS1255), which covers it:
                 // the checker types an optional one's value as possibly
-                // `undefined`, which no closure is. (Under a suppression
-                // directive the refusal is reported: row
-                // `suppression-directives`, PRF-002.)
+                // `undefined`, which no closure is. (The pin's error covers
+                // the refusal: no suppression directive hides it, row
+                // `suppression-directives`.)
                 SyntaxKind::MethodDeclaration if member.postfix_token(ast).is_some() => {
                     return Err(
                         self.refuse(member, "a method of an object literal marked `?` or `!`")

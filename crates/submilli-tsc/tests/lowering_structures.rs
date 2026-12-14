@@ -1341,13 +1341,17 @@ fn what_int_030_left_of_members_is_lowered_by_its_owner() {
              function one(): number { return 1; }\n\
              function main(): number { const i: I = { m: one }; i.m = one; return 0; }";
     assert_eq!(messages(source), Vec::<String>::new(), "{source}");
-    // A property the checker resolved none of (TS2339, which a
-    // suppression directive hides) is no write by name.
+    // A property the checker resolved none of is the pin's TS2339, which
+    // a suppression directive does not hide (row `suppression-directives`):
+    // the error covers the write, and the directive gets its warning.
     let source = "interface I { m(): number }\n\
              function main(): number { const i: I = { m() { return 1; } };\n  // @ts-ignore\n  i.zz = 3; return 0; }";
     assert_eq!(
         messages(source),
-        [not_lowered("the write of `i.zz`")],
+        [
+            "Property 'zz' does not exist on type 'I'.",
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+        ],
         "{source}"
     );
 }

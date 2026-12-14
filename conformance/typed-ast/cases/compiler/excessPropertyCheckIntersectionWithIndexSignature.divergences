@@ -15,3 +15,6 @@ line 7: x
 line 12: yy
   tsc:  Record<string, A> & Record<string, B>
   ours: { [key: string]: { a: string; b: string } }
+
+errors:
+line 3: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)

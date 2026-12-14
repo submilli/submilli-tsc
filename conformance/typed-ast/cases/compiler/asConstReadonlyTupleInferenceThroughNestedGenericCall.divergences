@@ -1,4 +1,4 @@
-types: 0 of 86 tsc entries compared, 0 differ
+types: 2 of 86 tsc entries compared, 0 differ
 
 errors:
 line 9: ours: `declare` is not allowed in a script (tsc accepts)
@@ -8,5 +8,7 @@ line 12: ours: `declare` is not allowed in a script (tsc accepts)
 line 14: ours: `declare` is not allowed in a script (tsc accepts)
 line 15: ours: `declare` is not allowed in a script (tsc accepts)
 line 16: ours: `declare` is not allowed in a script (tsc accepts)
+line 21: ours: Type 'Box<readonly [{ a: number; }, { b: number; }]>' is not assignable to type 'Box<[{ a: number; }, { b: number; }]>'. (tsc accepts)
 line 30: ours: `declare` is not allowed in a script (tsc accepts)
 line 32: ours: `declare` is not allowed in a script (tsc accepts)
+line 37: ours: Argument of type 'readonly [{ a: number; }, { b: number; }]' is not assignable to parameter of type 'never'. (tsc accepts)

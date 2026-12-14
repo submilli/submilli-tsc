@@ -276,8 +276,7 @@ pub(crate) enum RootConversion {
     /// more than one of: no one instance is what the program means.
     Ambiguous { slot: TypeId },
     /// To the function type `slot` the value is not assignable to: the
-    /// checker's error (hidden, under a suppression directive, or
-    /// reported), no conversion of the tree's.
+    /// checker's error, which covers it, no conversion of the tree's.
     Unrelated { slot: TypeId },
 }
 
@@ -574,9 +573,8 @@ impl Rule<'_, '_, '_> {
     /// type or neither side may hold a generic function type; where the
     /// checker does not relate the value to the slot, the error's in a
     /// program with errors (whose tree is unfit to run), and otherwise
-    /// undecided (a flow the walk cannot pair, under a suppression
-    /// directive, or at a slot TypeScript relates otherwise: a cast's
-    /// comparability); otherwise the walk's.
+    /// undecided (a flow the walk cannot pair, or at a slot TypeScript
+    /// relates otherwise: a cast's comparability); otherwise the walk's.
     fn slot_outcome(
         &mut self,
         node: Node,

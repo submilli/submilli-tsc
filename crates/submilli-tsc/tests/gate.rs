@@ -1096,7 +1096,7 @@ fn await_is_the_pins_error_alone_where_the_pin_rejects_it() {
     );
     assert_gate(
         NONE,
-        "async function f(): Promise<void> { for await (const x of [1]) {} }\nfor (const y of [1]) { console.log(y); }\n",
+        "async function f(): Promise<undefined> { for await (const x of [1]) {} }\nfor (const y of [1]) { console.log(y); }\n",
         &[("async", ASYNC)],
     );
     // An `await using` in a function with `using` on: its own error, no

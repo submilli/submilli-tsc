@@ -669,28 +669,39 @@ fn a_long_chain_is_walked_once_and_meets_the_typed_height() {
 #[test]
 fn a_value_nullish_by_void_or_a_type_parameter_is_tested() {
     // TypeScript's criterion: `getNonNullableType` changes the type (a
-    // `void`, a type parameter of no bound), not `isNullableType`.
-    for (source, tests) in [
+    // `void`, a type parameter of no bound), not `isNullableType`. (A
+    // written `void` outside a return type is the profile's STC0064,
+    // PRF-002, beside which the program lowers, INT-026.)
+    let void_type = [(
+        "void".to_string(),
+        "'void' outside a return type is excluded from this language profile.".to_string(),
+    )];
+    for (source, errors, tests) in [
         // (Each parameter assigned, so that a temporary holds it.)
         (
             "function f(o: { p: number } | void): number | undefined {\n  o = o;\n  return o?.p;\n}\n",
+            &void_type[..],
             1,
         ),
         (
             "function f<T>(x: T): string | undefined {\n  x = x;\n  return x?.toString();\n}\n",
+            &[],
             1,
         ),
         (
             "function f(g: (() => number) | void): number | undefined {\n  g = g;\n  return g?.();\n}\n",
+            &void_type[..],
             1,
         ),
         // `T[K]`: tested by the checker's facts of it, as `T`'s value.
         (
             "function f<T, K extends keyof T>(o: T, k: K): string | undefined {\n  return o[k]?.toString();\n}\n",
+            &[],
             1,
         ),
     ] {
-        let typed_ast = lowered(source);
+        let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        assert_eq!(at_texts(source, &diagnostics), errors, "{source}");
         assert_eq!(held(&typed_ast).len(), tests, "{source}");
     }
     // A type parameter's value may be `undefined` or `null`: both tested.
@@ -742,34 +753,40 @@ fn a_chains_last_call_is_of_its_signatures_own_result() {
 }
 
 #[test]
-fn a_write_to_an_optional_chain_is_the_pins_error_or_refused() {
-    // TS2779 and TS2777, which JavaScript rejects early: under a directive
-    // that hides them, refused (PRF-002).
+fn a_write_to_an_optional_chain_is_the_pins_error() {
+    // TS2779 and TS2777, which JavaScript rejects early, cover the write's
+    // refusal; under a suppression directive, which hides nothing (row
+    // `suppression-directives`, PRF-002), the same beside the directive's
+    // warning.
     let types = "interface O {\n  p: number;\n  q: { r: number };\n}\n";
-    for write in ["o?.p = 1", "o?.q.r = 1", "o?.p += 1", "o?.p++"] {
-        let source = format!(
-            "{types}function f(o: O | undefined): number {{\n  // @ts-ignore\n  {write};\n  return 0;\n}}\n"
-        );
-        let target = write.split([' ', '+']).next().unwrap();
-        assert_eq!(
-            located(&source),
-            [(
-                target.to_string(),
-                not_lowered("a write to an optional chain")
-            )],
-            "{source}"
-        );
+    let assignment =
+        "The left-hand side of an assignment expression may not be an optional property access.";
+    let update =
+        "The operand of an increment or decrement operator may not be an optional property access.";
+    let possibly = "'o.p' is possibly 'undefined'.";
+    for (write, errors) in [
+        ("o?.p = 1", vec![("o?.p", assignment)]),
+        ("o?.q.r = 1", vec![("o?.q.r", assignment)]),
+        ("o?.p += 1", vec![("o?.p", assignment), ("o?.p", possibly)]),
+        ("o?.p++", vec![("o?.p", update), ("o?.p", possibly)]),
+    ] {
+        let mut expected: Vec<(String, String)> = errors
+            .iter()
+            .map(|(at, message)| ((*at).to_string(), (*message).to_string()))
+            .collect();
         let source = format!(
             "{types}function f(o: O | undefined): number {{\n  {write};\n  return 0;\n}}\n"
         );
-        let found = located(&source);
-        assert!(
-            found
-                .iter()
-                .all(|(_, message)| !message.starts_with("this compiler cannot lower")),
-            "{found:#?}"
+        assert_eq!(located(&source), expected, "{source}");
+        let source = format!(
+            "{types}function f(o: O | undefined): number {{\n  // @ts-ignore\n  {write};\n  return 0;\n}}\n"
         );
-        assert!(!found.is_empty(), "{source}");
+        expected.push((
+            "// @ts-ignore".to_string(),
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+                .to_string(),
+        ));
+        assert_eq!(located(&source), expected, "{source}");
     }
 }
 

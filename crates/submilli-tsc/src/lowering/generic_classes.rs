@@ -31,7 +31,7 @@ use submilli_front_end::Type;
 use submilli_front_end::typed_ast::TypedExprKind;
 
 use super::elements::Written;
-use super::script::{Lowerer, Step};
+use super::script::{Lowerer, Step, Stop};
 use crate::prelude::{
     ModifierFlags, Node, ObjectFlags, SymbolFlags, SymbolId, TypeData, TypeFlags, TypeId,
 };
@@ -264,8 +264,8 @@ impl Lowerer<'_, '_> {
         // apparent type is the intersection's: its properties are the
         // class's and the other parts'.)
         let apparent = self.checker.get_apparent_type_exported(receiver_ty);
-        // (A circular bound, `K extends K` under a suppression directive,
-        // has none: any method of the receiver.)
+        // (A circular bound, `K extends K`, the pin's TS2313, has none:
+        // any method of the receiver.)
         let bound = self.checker.get_base_constraint_of_type(key_ty);
         let parts = if bound.is_nil() {
             Vec::new()
@@ -332,12 +332,18 @@ impl Lowerer<'_, '_> {
 
     /// The write `node` (`c[k] = v`) of a class's instance by a key of a
     /// type parameter, by the key's name, of the checker's type of the
-    /// target (TypeScript's write type, `C[K]`).
+    /// target (TypeScript's write type, `C[K]`). A target of the checker's
+    /// error type (a key the pin rejects, TS2536: `c[k]` of a `K` of no
+    /// constraint) is what that error covers: no element of a class's
+    /// instance is read by name at it (`validate::element_indexing`).
     pub(super) fn lower_written_generic_class_element(&mut self, node: Node) -> Step<Written> {
         let ast = self.ast;
         let receiver = self.generic_class_element_receiver(node)?;
         let index = self.lower_property_key(node.argument_expression(ast))?;
         let elem_ty = self.written_type(node)?;
+        if elem_ty == Type::Error {
+            return Err(Stop::Covered);
+        }
         Ok(Written::Index {
             receiver,
             index,

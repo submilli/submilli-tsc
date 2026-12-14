@@ -440,14 +440,17 @@ fn a_write_by_a_key_that_names_a_method_is_written_by_its_name() {
         ),
         Vec::<String>::new()
     );
-    // A key's name the receiver has no property of, which the checker
-    // rejects (TS7053) and a suppression directive lets through, is
-    // refused by its name.
+    // A key's name the receiver has no property of: the checker's error
+    // (TS7015), which a suppression directive does not hide (row
+    // `suppression-directives`) and which covers the write's refusal.
     assert_eq!(
         messages(
             "function main(): number {\n  const xs = [1, 2];\n  const k: \"length\" | \"foo\" = Math.random() > 2 ? \"foo\" : \"length\";\n  // @ts-ignore\n  xs[k] = 1;\n  return 0;\n}\n"
         ),
-        [not_lowered("the member `foo` of `xs` written by a key")]
+        [
+            "Element implicitly has an 'any' type because index expression is not of type 'number'.",
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+        ]
     );
 }
 

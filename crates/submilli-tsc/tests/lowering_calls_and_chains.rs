@@ -593,13 +593,14 @@ fn a_call_of_an_instantiation_expression_of_a_value_calls_it_at_its_type_argumen
 
 #[test]
 fn an_instantiation_expression_of_a_value_that_may_be_absent_keeps_the_absent_value() {
-    // (I-414.) Of one that may be `null`, `void`, both, or of a type
+    // (I-414.) Of one that may be `null`, `undefined`, both, or of a type
     // parameter's value whose bound is a generic function type (that may be
     // `undefined` or not): the absent value kept, each kind tested, and the
     // instance otherwise, through the bound's view for a type parameter's.
+    // (A written `void` there is row `void-position`'s error, STC0064.)
     for (parameters, kept) in [
         ("h: typeof id | null", vec!["null"]),
-        ("h: typeof id | void", vec!["undefined"]),
+        ("h: typeof id | undefined", vec!["undefined"]),
         ("h: typeof id | null | undefined", vec!["null", "undefined"]),
         ("h: F | undefined", vec!["undefined"]),
         ("h: F", vec![]),
@@ -713,14 +714,19 @@ fn an_instantiation_expression_of_an_interface_or_a_generic_intersection_lowers(
     }
     // (INT-100.) Of a type parameter of a bound that may be `void`, whose
     // value may be any value: refused with its owner, I-520's kind test
-    // (INT-101).
+    // (INT-101), beside row `void-position`'s error at the written `void`
+    // (STC0064, PRF-002).
     let source = format!(
         "{GENERICS}function main<F extends typeof id | void>(h: F): unknown {{\n  const g = h<number>;\n  return g;\n}}\n"
     );
     let found = diagnostics(&source);
-    assert_eq!(found.len(), 1, "{source}\n{found:#?}");
+    assert_eq!(found.len(), 2, "{source}\n{found:#?}");
+    assert_eq!(
+        found[0].message,
+        "'void' outside a return type is excluded from this language profile."
+    );
     assert!(
-        found[0].notes[0].1.contains("owner INT-101, I-520"),
+        found[1].notes[0].1.contains("owner INT-101, I-520"),
         "{source}\n{found:#?}"
     );
     // (INT-100.) Of a bound holding a generic function type beside values of
@@ -791,7 +797,7 @@ fn an_instantiation_expression_read_as_a_value_instantiates_its_function() {
 }
 
 #[test]
-fn an_instantiation_expression_of_a_class_is_refused_and_of_no_generic_value_is_its_value() {
+fn an_instantiation_expression_of_a_class_is_refused_and_of_no_generic_value_is_the_pins_error() {
     // A class's value is row `class-values`' (EXT-001): its read's refusal.
     let source = format!("{GENERICS}function main(): unknown {{\n  return G<number>;\n}}\n");
     assert_eq!(
@@ -801,11 +807,23 @@ fn an_instantiation_expression_of_a_class_is_refused_and_of_no_generic_value_is_
             not_lowered("the class `G` read as a value")
         )]
     );
-    // A value of no generic signature (the pin's TS2635, hidden by a
-    // directive): the checker instantiates nothing of it, and JavaScript
-    // erases the instantiation: the value itself (I-521).
+    // A value of no generic signature: the pin's TS2635, which a directive
+    // does not hide (row `suppression-directives`), beside the directive's
+    // warning.
     let source = "function plain(x: number): number {\n  return x;\n}\nfunction main(): unknown {\n  // @ts-ignore\n  return plain<number>;\n}\n";
-    assert_eq!(located(source), []);
+    assert_eq!(
+        located(source),
+        [
+            (
+                "number".to_string(),
+                "Type '(x: number) => number' has no signatures for which the type argument list is applicable.".to_string()
+            ),
+            (
+                "// @ts-ignore".to_string(),
+                "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors".to_string()
+            ),
+        ]
+    );
 }
 
 #[test]

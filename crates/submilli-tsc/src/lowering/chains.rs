@@ -1107,8 +1107,7 @@ impl Lowerer<'_, '_> {
         // with that error (never run, INT-026), the call its fix writes,
         // `(a?.b.m!)(…)`, so that what is refused of it is what stays
         // refused once the error is fixed (I-436, I-455). Otherwise (no
-        // `?.` that may find no value, or the error hidden by a directive)
-        // no chain of its own.
+        // `?.` that may find no value) no chain of its own.
         if step.question_dot_token(ast).is_nil() && !asserted {
             // (A span that does not fit its file is no error here: the
             // call's own route takes the same span and propagates its
@@ -1753,10 +1752,10 @@ impl Lowerer<'_, '_> {
             ChainEnd::Value => (TypedExprKind::Undefined, Type::Undefined),
             ChainEnd::Delete => (TypedExprKind::Boolean(true), Type::Boolean),
             // The `!` of the chain's `undefined`, which throws (O-42), of
-            // the call's type. (Reached under a suppression directive alone:
-            // the `!` of a value only ever nullish is `never`, whose call is
-            // the pin's TS2349, of the type `any`, which row `any-ban`
-            // refuses, PRF-002.)
+            // the call's type. (Reached only in a program with the pin's
+            // error: the `!` of a value only ever nullish is `never`, whose
+            // call is the pin's TS2349, of the type `any`, which row
+            // `any-ban` refuses, PRF-015.)
             ChainEnd::Asserted => {
                 let recorded = self.raw_type(top)?;
                 let ty = self.lower_type_at(recorded, top)?;

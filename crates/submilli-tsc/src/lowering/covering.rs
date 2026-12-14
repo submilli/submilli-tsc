@@ -239,15 +239,10 @@ pub(crate) struct Covering {
     /// an error (`keyof Nope`, `y is string` of no `y`) is the error's
     /// whatever it holds.
     type_nodes: Vec<(u32, u32, u32)>,
-    /// The spans of the expressions the checker typed with its error type
-    /// on a line a suppression directive covers, of no error within them
-    /// and reading no declaration, sorted: the directive hides their
-    /// error, which no error reported is the root of (I-532).
-    hidden: Vec<(u32, u32, u32)>,
     /// The spans of the reads of a declaration whose type the checker gave
     /// holds its error type (`a` of an `a: Nope[]`), sorted: the error
     /// type of what holds one may be that declaration's, an error's the
-    /// fixed program fixes, not a directive's hidden one (I-543).
+    /// fixed program fixes (I-543).
     error_reads: Vec<(u32, u32, u32)>,
     /// The spans of the object literals' properties a later member writes
     /// again (`overwritten_properties`), sorted: no part of the literal's
@@ -357,7 +352,6 @@ impl Covering {
             beside,
             type_nodes: Vec::new(),
             inferred_arguments: Vec::new(),
-            hidden: Vec::new(),
             error_reads: Vec::new(),
             overwritten: Vec::new(),
             bodies: Vec::new(),
@@ -392,7 +386,6 @@ impl Covering {
             beside,
             type_nodes: _,
             inferred_arguments: _,
-            hidden: _,
             error_reads: _,
             overwritten: _,
             bodies: _,
@@ -447,7 +440,7 @@ impl Covering {
         }
         let ast = files.ast();
         let own_files: FxHashSet<Node> = roots.iter().copied().collect();
-        // The file being walked, its token starts and suppressed lines: the
+        // The file being walked and its token starts: the
         // walk is depth first, so each file's nodes are walked together,
         // after its root.
         let Some(&first) = roots.first() else {
@@ -484,10 +477,6 @@ impl Covering {
         // declaration, and the evolving variables an object rest writes:
         // those reads have no error for their root.
         let mut auto_recovered: Vec<((u32, u32, u32), Node)> = Vec::new();
-        let mut suppressed = SuppressedLines::of(ast, root);
-        // The checker's errors on the lines a directive covers, which the
-        // program drops (`SuppressedLines::errors`).
-        let mut suppressed_errors = suppressed.errors(checker, files, root)?;
         // The root of each member, element or call chain met, by its nodes:
         // each chain is walked down once (`rest_read`).
         let mut spine_roots: FxHashMap<Node, Node> = FxHashMap::default();
@@ -536,8 +525,6 @@ impl Covering {
             if node != root && own_files.contains(&node) {
                 root = node;
                 starts = TokenStarts::default();
-                suppressed = SuppressedLines::of(ast, root);
-                suppressed_errors = suppressed.errors(checker, files, root)?;
             }
             if node.kind(ast) == SyntaxKind::ObjectLiteralExpression {
                 overwritten_properties(ast, checker, node, &mut overwritten);
@@ -566,27 +553,14 @@ impl Covering {
                 ),
                 None => (None, None, false, false),
             };
-            let mut hidden_error = false;
             // An expression of the error type is the error's: its root is an
-            // error reported elsewhere (I-200), but for one on a line a
-            // suppression directive covers with no error within it but one
-            // the directive hides (its own error is the one hidden: no root),
-            // and a read of an object
+            // error reported elsewhere (I-200), but for a read of an object
             // rest's evolving target, or a member or call of one (whose error
-            // type, `({ ...v } = o)`, is silent: no error's, I-524).
+            // type, `({ ...v } = o)`, is silent: no error's, I-524). (A
+            // suppression directive hides no error in `submilli` mode, row
+            // `suppression-directives`.)
             if typed.is_some_and(|ty| checker.is_error_type(ty)) {
-                // (One that reads a declaration has its root there, `q` of an
-                // import of no module.)
-                let hidden = suppressed.is_suppressed(start)
-                    && span.start < span.end
-                    && read.is_none_or(|symbol| symbol == checker.unknown_symbol)
-                    && first_within(&self.errors, span, None).is_none()
-                    && first_within(&suppressed_errors, span, None).is_some();
                 match rest_read(ast, checker, (node, read, auto_typed), &mut spine_roots) {
-                    _ if hidden => {
-                        self.hidden.push(key);
-                        hidden_error = true;
-                    }
                     Some(declaration) => auto_recovered.push((key, declaration)),
                     None => self.recovered.push(key),
                 }
@@ -760,13 +734,10 @@ impl Covering {
             // makes, refused for itself (`v = { a: 1 as any }`, `m(): any`),
             // and so is a class expression's value, a constructor the
             // lowering has no type of whatever its parts are.
-            // (So is an error type a directive hides, no error's: its `any`
-            // stays once the program's errors are fixed, I-532.)
             if let Some(holder) = walked.part_of.filter(|_| !walked.built) {
                 match node.kind(ast) {
                     SyntaxKind::AnyKeyword => declarations.note_written_any(holder),
                     SyntaxKind::ClassExpression => declarations.note_class_value(holder),
-                    _ if hidden_error => declarations.note_written_any(holder),
                     // A type written of a shape the lowering has no form for
                     // whatever its parts are is a part of its own, refused
                     // for itself whatever an error makes of its parts (I-528):
@@ -1030,8 +1001,6 @@ impl Covering {
         self.type_nodes = outermost;
         self.recovered.sort_unstable();
         self.recovered.dedup();
-        self.hidden.sort_unstable();
-        self.hidden.dedup();
         self.error_reads.sort_unstable();
         self.error_reads.dedup();
         self.overwritten.sort_unstable();
@@ -1040,51 +1009,6 @@ impl Covering {
             .sort_unstable_by_key(|&((file, start, end), _)| (file, start, std::cmp::Reverse(end)));
         self.bodies.dedup();
         Ok(())
-    }
-
-    /// Whether `span` is of an expression the checker typed with its error
-    /// type whose error a suppression directive hides (see `hidden`): the
-    /// lowering takes it as a program of no error does (I-532).
-    pub(crate) fn is_hidden(&self, span: Span) -> bool {
-        self.hidden
-            .binary_search(&(span.file.0, span.start, span.end))
-            .is_ok()
-    }
-
-    /// Whether an expression of [`Self::is_hidden`] is within the body
-    /// `body` of a function, and in no function's body nested in it: the
-    /// function's unwritten result of the checker's error type is that
-    /// expression's, whose error the directive hides (I-546); a nested
-    /// function's is that function's own. The bodies nested in `body` are
-    /// asked of each such expression (a directive's line each).
-    pub(crate) fn has_hidden_within(&self, body: Span) -> bool {
-        let file = body.file.0;
-        let first = self
-            .hidden
-            .partition_point(|&(hidden_file, start, _)| (hidden_file, start) < (file, body.start));
-        let Some(rest) = self.hidden.get(first..) else {
-            return false;
-        };
-        // (The bodies inside `body`, its own left out.)
-        let nested_from = self.bodies.partition_point(|((body_file, start, _), _)| {
-            (*body_file, *start) <= (file, body.start)
-        });
-        let nested: Vec<(u32, u32)> = self
-            .bodies
-            .get(nested_from..)
-            .unwrap_or_default()
-            .iter()
-            .take_while(|((body_file, start, _), _)| *body_file == file && *start < body.end)
-            .map(|&((_, start, end), _)| (start, end))
-            .collect();
-        rest.iter()
-            .take_while(|&&(hidden_file, start, _)| hidden_file == file && start < body.end)
-            .any(|&(_, start, end)| {
-                end <= body.end
-                    && !nested
-                        .iter()
-                        .any(|&(body_start, body_end)| body_start <= start && end <= body_end)
-            })
     }
 
     /// Whether an error at `walked`'s node, whose span is `key`, is of the
@@ -2167,111 +2091,6 @@ fn branches(ast: &Ast, checker: &Checker<'_>, node: Node) -> Vec<Node> {
             .collect(),
         _ => Vec::new(),
     }
-}
-
-/// The lines of a script a suppression directive (`// @ts-ignore`, `//
-/// @ts-expect-error`) covers: those whose errors the program drops, the
-/// next line of code after each directive, past blank and comment lines
-/// (`getDiagnosticsWithPrecedingDirectives`). One pass over the lines.
-struct SuppressedLines {
-    line_starts: std::rc::Rc<[i32]>,
-    suppressed: Vec<bool>,
-}
-
-impl SuppressedLines {
-    fn of(ast: &Ast, root: Node) -> Self {
-        let info = crate::ast::source_file_info(ast, root);
-        if info.comment_directives.is_empty() {
-            return SuppressedLines {
-                line_starts: std::rc::Rc::from(Vec::new()),
-                suppressed: Vec::new(),
-            };
-        }
-        let line_starts = crate::scanner_util::get_ecma_line_starts(ast, root);
-        let text = crate::ast::source_file_text(ast, root);
-        let mut directive_lines: FxHashSet<i32> = FxHashSet::default();
-        for directive in &info.comment_directives {
-            directive_lines.insert(crate::scanner_util::compute_line_of_position(
-                &line_starts,
-                directive.loc.pos(),
-            ));
-        }
-        let mut suppressed = Vec::with_capacity(line_starts.len());
-        let mut pending = false;
-        for (line, start) in line_starts.iter().enumerate() {
-            suppressed.push(pending);
-            let line = i32::try_from(line).unwrap_or(i32::MAX);
-            if directive_lines.contains(&line) {
-                pending = true;
-            } else if !usize::try_from(*start)
-                .is_ok_and(|start| is_comment_or_blank_line(&text, start))
-            {
-                pending = false;
-            }
-        }
-        SuppressedLines {
-            line_starts,
-            suppressed,
-        }
-    }
-
-    /// The spans of the checker's errors of the script `root` on the lines
-    /// a directive covers, sorted: an expression of the error type there
-    /// whose own error the directive hides holds one (`nope()`, `o.nope`);
-    /// one that holds none (`g()` of a `g(): Nope`) has its error elsewhere.
-    ///
-    /// # Errors
-    ///
-    /// An internal failure for an error whose range does not fit its file.
-    fn errors(
-        &self,
-        checker: &mut Checker<'_>,
-        files: &Files<'_>,
-        root: Node,
-    ) -> Result<Vec<(u32, u32, u32)>, CompilerFailure> {
-        if self.suppressed.is_empty() {
-            return Ok(Vec::new());
-        }
-        let ast = files.ast();
-        let mut spans = Vec::new();
-        for diagnostic in checker.diagnostics.get_diagnostics_for_file(ast, root) {
-            if !self.is_suppressed(diagnostic.pos) {
-                continue;
-            }
-            let span = files.span(root, diagnostic.pos, diagnostic.end.max(diagnostic.pos))?;
-            spans.push((span.file.0, span.start, span.end));
-        }
-        spans.sort_unstable();
-        spans.dedup();
-        Ok(spans)
-    }
-
-    /// Whether the line of `position` is one a directive covers.
-    fn is_suppressed(&self, position: i32) -> bool {
-        if self.suppressed.is_empty() {
-            return false;
-        }
-        let line = crate::scanner_util::compute_line_of_position(&self.line_starts, position);
-        usize::try_from(line)
-            .ok()
-            .and_then(|line| self.suppressed.get(line))
-            .copied()
-            .unwrap_or(false)
-    }
-}
-
-/// Whether the line at `pos` of `text` is blank or a line comment
-/// (`isCommentOrBlankLine`).
-fn is_comment_or_blank_line(text: &str, pos: usize) -> bool {
-    let Some(rest) = text.as_bytes().get(pos..) else {
-        return false;
-    };
-    let blanks = rest
-        .iter()
-        .take_while(|&&byte| byte == b' ' || byte == b'\t')
-        .count();
-    let rest = rest.get(blanks..).unwrap_or_default();
-    rest.is_empty() || matches!(rest.first(), Some(b'\r' | b'\n')) || rest.starts_with(b"//")
 }
 
 /// The evolving variable's declaration of the error-typed `node` that reads
@@ -4385,7 +4204,7 @@ pub(crate) fn holds_any(checker: &mut Checker<'_>, ty: TypeId) -> Option<bool> {
 
 /// Whether `node`, of the type `ty`, is the receiver of an element access
 /// whose key the checker typed with its error type (`o[nope]` of a `nope`
-/// a directive hides) and whose index signatures hold no error type: the
+/// the pin reports) and whose index signatures hold no error type: the
 /// access reads no part of `ty` (`o` of an `o: { k: Nope }`, `m` of a
 /// `Map<string, Nope>`), and its error type is the key's (I-543); an array
 /// of an element of the error type gives that element (`a[nope].x` of an
@@ -4433,7 +4252,7 @@ fn is_unread_receiver(
 
 /// Whether the checker's type `ty` holds its error type, the parts walked
 /// as [`holds_any`] walks them (`None` past [`MAX_HELD_TYPES`]): `[nope]`'s
-/// `error[]` of a `nope` a directive hides, which a program of no errors
+/// `error[]` of a `nope` the pin reports, which a program of no errors
 /// reads as `any[]` (I-543).
 pub(crate) fn holds_error_type(checker: &mut Checker<'_>, ty: TypeId) -> Option<bool> {
     holds_part(checker, ty, |checker, t| checker.is_error_type(t))

@@ -42,6 +42,16 @@ fn located(source: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The warning of STC0022 at a `// @ts-ignore`, which hides no error in
+/// `submilli` mode (row `suppression-directives`, PRF-002), located.
+fn ignore_warning() -> (String, String) {
+    (
+        "// @ts-ignore".to_string(),
+        "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+            .to_string(),
+    )
+}
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -590,39 +600,34 @@ fn a_labels_declaration_is_the_binders_error_with_its_names() {
             "{source}"
         );
     }
-    // Under a suppression directive, the labeled statement is refused,
-    // its names' reads that error's.
-    let source = "function f(): number {\n  // @ts-ignore\n  here: const x = 1;\n  return x;\n}\nfunction main(): number { return f(); }\n";
-    assert_eq!(
-        located(source),
-        [(
-            "here: const x = 1;".to_string(),
-            not_lowered("a `LabeledStatement`")
-        )]
-    );
-    // An enum's, at the top level and in a function: one refusal.
-    for source in [
-        "// @ts-ignore\nl: enum E { A, B }\nfunction main(): number { return E.B; }\n",
-        "function f(): number {\n  // @ts-ignore\n  l: enum E { A, B }\n  return E.B;\n}\nfunction main(): number { return f(); }\n",
+    // A suppression directive hides no TS1344 (row
+    // `suppression-directives`): the error, which covers the labeled
+    // statement, beside the directive's warning (of labels on a label, at
+    // the one of the declaration).
+    for (source, label) in [
+        (
+            "function f(): number {\n  // @ts-ignore\n  here: const x = 1;\n  return x;\n}\nfunction main(): number { return f(); }\n",
+            "here",
+        ),
+        (
+            "// @ts-ignore\nl: enum E { A, B }\nfunction main(): number { return E.B; }\n",
+            "l",
+        ),
+        (
+            "function f(): number {\n  // @ts-ignore\n  l: enum E { A, B }\n  return E.B;\n}\nfunction main(): number { return f(); }\n",
+            "l",
+        ),
+        (
+            "function f(): number {\n  // @ts-ignore\n  a: b: const x = 1;\n  return x;\n}\nfunction main(): number { return f(); }\n",
+            "b",
+        ),
     ] {
         assert_eq!(
             located(source),
-            [(
-                "l: enum E { A, B }".to_string(),
-                not_lowered("a `LabeledStatement`")
-            )],
+            [(label.to_string(), not_here.clone()), ignore_warning()],
             "{source}"
         );
     }
-    // (Of labels on a label, the one of the declaration.)
-    let source = "function f(): number {\n  // @ts-ignore\n  a: b: const x = 1;\n  return x;\n}\nfunction main(): number { return f(); }\n";
-    assert_eq!(
-        located(source),
-        [(
-            "b: const x = 1;".to_string(),
-            not_lowered("a `LabeledStatement`")
-        )]
-    );
 }
 
 #[test]
@@ -681,14 +686,19 @@ fn labels_in_a_program_with_errors_add_no_error_of_the_lowerings() {
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
         assert!(!found[0].1.starts_with("this compiler"), "{found:#?}");
     }
-    // Under a suppression directive, a jump with no target is refused.
+    // A suppression directive hides no jump's error (row
+    // `suppression-directives`): the error, which covers the jump, beside
+    // the directive's warning.
     let source = "function f(): number {\n  l: {\n    // @ts-ignore\n    continue l;\n  }\n  return 0;\n}\nfunction main(): number { return f(); }\n";
     assert_eq!(
         located(source),
-        [(
-            "continue l;".to_string(),
-            not_lowered("a `ContinueStatement`")
-        )]
+        [
+            (
+                "continue l;".to_string(),
+                "A 'continue' statement can only jump to a label of an enclosing iteration statement.".to_string()
+            ),
+            ignore_warning(),
+        ]
     );
     // A labeled statement an error covers whole is searched for what the
     // walk refuses for its syntax; the names a label's declaration

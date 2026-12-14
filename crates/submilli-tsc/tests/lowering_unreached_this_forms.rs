@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 
 use common::typecheck_to_typed_ast;
 use submilli_front_end::typed_ast::{TypedExpr, TypedExprKind};
-use submilli_front_end::{ExprId, FileId, Type, TypedAst};
+use submilli_front_end::{ExprId, FileId, Severity, Type, TypedAst};
 
 const FILE: FileId = FileId(4);
 
@@ -922,7 +922,7 @@ fn checked_uses_lower_in_a_program_with_errors() {
 fn what_typescript_types_any_is_refused_by_its_construct() {
     // A generic part's value or member that TypeScript types `any` where
     // no place gives a type the tree has (a name of `any`, row `any-ban`,
-    // O-04, PRF-002), and a place of a type the tree has none of (an array
+    // O-04, PRF-015), and a place of a type the tree has none of (an array
     // pattern's implied `{ k: any }`): refused.
     for body in [
         "const v = this.a;\n      return v;",
@@ -976,12 +976,28 @@ fn a_logical_assignment_and_a_logical_operand_are_checked_whole() {
         "this.a ??= this.a;\n        return 1;",
         "this.a ||= this.a;\n        return 1;",
         "this.a &&= this.a;\n        return 1;",
-        "// @ts-ignore\n        this.a ??= this.a;\n        return 1;",
     ] {
         let typed_ast = lowered(&twice(body));
         assert!(checked_uses(&typed_ast).is_empty(), "{body}");
         assert_eq!(this_narrowed_to(&typed_ast), ["Other", "Other"], "{body}");
     }
+    // A directive before it hides nothing (row `suppression-directives`):
+    // its warning alone, and the same tree.
+    let source = twice("// @ts-ignore\n        this.a ??= this.a;\n        return 1;");
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|d| (d.severity, d.message.as_str()))
+            .collect::<Vec<_>>(),
+        [(
+            Severity::Warning,
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+        )],
+        "{source}"
+    );
+    assert!(checked_uses(&typed_ast).is_empty(), "{source}");
+    assert_eq!(this_narrowed_to(&typed_ast), ["Other", "Other"], "{source}");
     for body in [
         "const x: unknown = (this.a ||= this.a);\n        return x;",
         "if ((this.a ??= this.a)) {\n          return 1;\n        }\n        return 2;",
@@ -1209,17 +1225,38 @@ fn a_use_the_checker_reports_at_is_a_placeholder() {
 }
 
 #[test]
-fn a_use_under_a_directive_that_hides_its_error_is_checked() {
-    // (Round 6's fix check.) Under `@ts-ignore` the checker types the use
-    // by its error recovery and reports nothing: no placeholder in a tree
-    // of no error (an internal failure), the checked use.
-    for source in [
-        generic("// @ts-ignore\n      const n: number = this.zz;\n      return n;"),
-        generic("// @ts-ignore\n      this.zz ||= 1;\n      return 1;"),
-        twice("// @ts-ignore\n        const n: number = this.zz;\n        return n;"),
-        twice("// @ts-ignore\n        this.zz ||= 1;\n        return 1;"),
+fn a_use_under_a_directive_is_the_pins_error() {
+    // (Round 6's fix check.) `@ts-ignore` hides no error (row
+    // `suppression-directives`): the use is the pin's TS2339, which covers
+    // it, with the directive's warning; no internal failure, no refusal.
+    const WARNING: &str =
+        "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+    for (source, error) in [
+        (
+            generic("// @ts-ignore\n      const n: number = this.zz;\n      return n;"),
+            "Property 'zz' does not exist on type 'this & Other<any>'.",
+        ),
+        (
+            generic("// @ts-ignore\n      this.zz ||= 1;\n      return 1;"),
+            "Property 'zz' does not exist on type 'this & Other<any>'.",
+        ),
+        (
+            twice("// @ts-ignore\n        const n: number = this.zz;\n        return n;"),
+            "Property 'zz' does not exist on type 'this & Other & Third'.",
+        ),
+        (
+            twice("// @ts-ignore\n        this.zz ||= 1;\n        return 1;"),
+            "Property 'zz' does not exist on type 'this & Other & Third'.",
+        ),
     ] {
-        lowered(&source);
+        assert_eq!(
+            located(&source),
+            [
+                ("zz".to_string(), error.to_string()),
+                ("// @ts-ignore".to_string(), WARNING.to_string()),
+            ],
+            "{source}"
+        );
     }
 }
 

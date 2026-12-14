@@ -775,7 +775,7 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 58] = [
+const GUARDS: [(&str, &str, &str); 57] = [
     // An inferred return type of a generic function type, or that holds
     // one inside it, lowers (INT-038, INT-049).
     (
@@ -952,13 +952,6 @@ const GUARDS: [(&str, &str, &str); 58] = [
         "",
         "",
     ),
-    // A member no type declares, read off a function under a suppression
-    // directive (TS2339): no field of a function's.
-    (
-        "function f(): number {\n  return 1;\n}\nfunction g(): number {\n  // @ts-ignore\n  return f.size;\n}\n",
-        "f.size",
-        "the member `f.size` of a function",
-    ),
     (
         "function f(a: number): number;\nfunction f(a: number): number {\n  return a;\n}\n",
         "function f(a: number): number;",
@@ -995,9 +988,9 @@ const GUARDS: [(&str, &str, &str); 58] = [
         "",
     ),
     (
-        "function f(g: (this: void) => void): number {\n  return 1;\n}\n",
-        "(this: void) => void",
-        "the type `(this: void) => void`",
+        "function f(g: (this: unknown) => void): number {\n  return 1;\n}\n",
+        "(this: unknown) => void",
+        "the type `(this: unknown) => void`",
     ),
     // A type guard's function type lowers with its predicate (INT-005),
     // an assertion's with its kind (CD-012, INT-036).
@@ -1069,6 +1062,20 @@ fn each_construct_outside_the_subset_is_refused_at_its_guard() {
         };
         assert_eq!(diagnostics[0], expected, "{source}");
     }
+    // A member no type declares, read off a function, is the pin's TS2339,
+    // under a suppression directive too (which hides nothing, row
+    // `suppression-directives`): it covers the read, no field of a
+    // function's.
+    let source = "function f(): number {\n  return 1;\n}\nfunction g(): number {\n  // @ts-ignore\n  return f.size;\n}\n";
+    let diagnostics = refused(source);
+    let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "Property 'size' does not exist on type '() => number'.",
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+        ]
+    );
     // A `var` is the gate's one error (row `var`, PRF-001), the
     // lowering's refusal of its statement dropped (D-859).
     for source in [

@@ -27,7 +27,7 @@ pub(super) fn construct_class(construct: &str) -> String {
         return construct.to_string();
     }
     // A type the lowering refuses is classed by what makes it so where two
-    // owners differ: `any` (the `any` ban, PRF-002) before a symbol (the
+    // owners differ: `any` (the `any` ban, PRF-015) before a symbol (the
     // `symbols` feature, PRF-001); any other type is one class.
     if let Some(ty) = construct
         .strip_prefix("the type `")

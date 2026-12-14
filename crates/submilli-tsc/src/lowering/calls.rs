@@ -573,9 +573,9 @@ impl<'l> Lowerer<'l, '_> {
             }
         };
         // Type arguments to a function of none are the pin's error
-        // (TS2558); where a suppression directive hides it the call is
-        // refused. (Those of a higher-order call's generic result
-        // instantiated the call, which is of its instance, `higher_order`.)
+        // (TS2558), which covers the call's refusal. (Those of a
+        // higher-order call's generic result instantiated the call, which
+        // is of its instance, `higher_order`.)
         if generics.is_empty()
             && !node.type_arguments(ast).is_empty()
             && !self.is_higher_order_callee(callee)
@@ -826,8 +826,8 @@ impl<'l> Lowerer<'l, '_> {
             .as_ref()
             .and_then(|context| self.library.script()?.of_declaration(context.declaration))
             .and_then(super::declarations::ScriptType::built);
-        // (Its own abstract class is the pin's TS2511's, refused under a
-        // suppression directive, as by its name.)
+        // (Its own abstract class is the pin's TS2511's, which covers its
+        // refusal, as by its name.)
         if declaring.is_none_or(|own| own.mangled_name == class.mangled_name) {
             return self.lower_class_new(node, class);
         }
@@ -1082,10 +1082,11 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// Refuses the `new` `node` of `class`, an abstract class of the
-    /// script (the pin's TS2511, under a suppression directive): its
+    /// script (the pin's TS2511): its
     /// instance has no member its abstract ones name (JavaScript's class
     /// defines none), where the contract's class gives each a slot (row
-    /// `suppression-directives`, O-10: PRF-002, D-427).
+    /// `suppression-directives`, O-10: the pin's error covers the
+    /// refusal since PRF-002, D-427).
     fn refuse_abstract_new(&mut self, node: Node, class: &'l TypeSymbol) -> Step<()> {
         let ast = self.ast;
         let abstract_class = self
@@ -2422,16 +2423,17 @@ impl<'l> Lowerer<'l, '_> {
         // parameter's type the call does not instantiate only the spread of
         // a value of that type (TS2345): one spread, past the fixed
         // arguments, of an operand of the rest parameter's own type
-        // (INT-050's review, round 10: under a directive, anything else).
+        // (INT-050's review, round 10: anything else is the pin's error).
         if let Packing::Generic(rest) = packing
             && !self.spreads_the_rest_alone(node, callee.signature, fixed)
         {
             let construct = format!("a call that packs its arguments into `{rest}`");
             // (Where the leading arguments, read as the pin reads them, do
-            // not fit the fixed parameters, the pin's error a directive
-            // hides: PRF-002's.)
+            // not fit the fixed parameters, the pin's error, which covers
+            // the refusal: no directive hides it, row
+            // `suppression-directives`.)
             if !self.leading_arguments_fit(node, callee.signature, fixed) {
-                let note = "TypeScript rejects these arguments, which the fixed parameters do not take, with the error a suppression directive hides here; Submilli's directives suppress nothing (row `suppression-directives`, PRF-002): pass arguments the parameters take".to_string();
+                let note = "TypeScript rejects these arguments, which the fixed parameters do not take, with an error that covers this refusal (no suppression directive hides it, row `suppression-directives`): pass arguments the parameters take".to_string();
                 return Err(self.refuse_with_note(node, &construct, note));
             }
             // A spread of a variadic tuple whose fixed elements fill the
@@ -2702,8 +2704,8 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The stop of the call `node`, of an arity the pin rejects: its error
     /// is at the call's excess arguments or its callee (TS2554, TS2555),
-    /// and covers the call whatever else is in it (I-160); hidden by a
-    /// suppression directive, the call is refused.
+    /// and covers the call whatever else is in it (I-160); where no error
+    /// covers it, a defence, the call is refused.
     pub(super) fn refuse_arity(&mut self, node: Node) -> Stop {
         match self.span(node) {
             Ok(span) if self.covering().is_within(span) => Stop::Covered,
@@ -2765,8 +2767,8 @@ impl<'l> Lowerer<'l, '_> {
     /// the intersection `rest`, the parameter `fixed`, whose packing no
     /// member gives ([`Self::member_packing`],
     /// [`Self::declared_member_packing`]): arguments not of the union (the
-    /// pin's TS2345 under a suppression directive, row
-    /// `suppression-directives`: PRF-002's, which shows the error, D-479);
+    /// pin's TS2345, which covers the refusal: no suppression directive
+    /// hides it since PRF-002, D-479);
     /// a tagged template's object, of the pin's `TemplateStringsArray`,
     /// where the arguments are of the union with it and not with the
     /// contract's `readonly string[]` (a member of an element of an object
@@ -2813,7 +2815,7 @@ impl<'l> Lowerer<'l, '_> {
             (None, _) => false,
         };
         let note = if hidden_error {
-            "TypeScript rejects these arguments, which no member of the rest parameter's type holds, with the error a suppression directive hides here; Submilli's directives suppress nothing (row `suppression-directives`, PRF-002): pass arguments of one member"
+            "TypeScript rejects these arguments, which no member of the rest parameter's type holds, with an error that covers this refusal (no suppression directive hides it, row `suppression-directives`): pass arguments of one member"
         } else if template {
             "the tag gets the template object, an array with a property `raw`, which TypeScript types `TemplateStringsArray`; the runtime's typed AST types it `readonly string[]` and has no type of an array that holds a property (CD-016), so no member of the rest parameter's type holds it (EXT-001 proposes one): declare the member's element `readonly string[]`"
         } else {
@@ -2861,7 +2863,7 @@ impl<'l> Lowerer<'l, '_> {
     /// position, the tail of the arguments' array is viewed (`spreads`'
     /// `collect_spread`). `None` where none does: a member the lowering has
     /// no packing for, arguments the checker has no tuple of, or arguments
-    /// not of the union (the pin's error under a directive), refused by
+    /// not of the union (the pin's error, which covers it), refused by
     /// the caller.
     fn member_packing(
         &mut self,
@@ -3076,7 +3078,7 @@ impl<'l> Lowerer<'l, '_> {
     /// or of a member whose instance no declared member gives, are viewed
     /// as the declared union ([`Self::declared_view_packing`], I-408,
     /// I-409, D-485). `None` where none is (arguments not of the union,
-    /// the pin's error under a directive), or, as a defence, type
+    /// the pin's error), or, as a defence, type
     /// arguments of another count than `generics`.
     fn declared_member_packing(
         &mut self,
@@ -4001,7 +4003,7 @@ impl Lowerer<'_, '_> {
     /// only where TypeScript takes it as a rest parameter's
     /// type (`checkParameter`: its reduced type assignable to `readonly
     /// any[]`, TS2370; `...a: T` of a `T extends string` is the pin's
-    /// error, reached under a suppression directive only).
+    /// error).
     pub(super) fn is_rest_slot_of(&mut self, t: TypeId, lowered: &Type) -> bool {
         // (A union or an intersection of them too, packed by its member or
         // part, I-250, D-456.)
@@ -4096,7 +4098,7 @@ enum RestSlots {
 #[derive(Clone, PartialEq, Eq)]
 enum WrittenTypeArguments {
     /// The callee's own: refused where it has no type parameters (the
-    /// pin's TS2558 under a suppression directive).
+    /// pin's TS2558, which covers the refusal).
     Own,
     /// A base's, which TypeScript checked the call against: a `new` of
     /// `this` constructing a class of no type parameters that extends it

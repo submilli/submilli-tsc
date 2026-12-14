@@ -699,20 +699,31 @@ fn a_write_through_satisfies_writes_its_operand() {
 #[test]
 fn an_update_of_an_invalid_target_is_the_checkers_error_alone() {
     // A prefix or a postfix update of what is no reference (TS2357): the
-    // checker's error alone; under a directive that hides it, the
-    // lowering's refusal of the target (round 2).
+    // checker's error alone, which covers the lowering's refusal of the
+    // target (round 2); under a suppression directive too, which hides
+    // nothing (row `suppression-directives`, PRF-002), beside its warning.
+    let error = (
+        "(a + 1)".to_string(),
+        "The operand of an increment or decrement operator must be a variable or a property access."
+            .to_string(),
+    );
     for update in ["(a + 1)++;", "--(a + 1);"] {
         let source =
             format!("function main(): number {{\n  let a = 0;\n  {update}\n  return a;\n}}\n");
-        let found = located(&source);
-        assert_eq!(found.len(), 1, "{found:#?}");
-        assert!(!found[0].1.starts_with("this compiler"), "{found:#?}");
+        assert_eq!(located(&source), std::slice::from_ref(&error), "{update}");
         let source = format!(
             "function main(): number {{\n  let a = 0;\n  // @ts-ignore\n  {update}\n  return a;\n}}\n"
         );
         assert_eq!(
             located(&source),
-            [("(a + 1)".to_string(), not_lowered("a `BinaryExpression`"))],
+            [
+                error.clone(),
+                (
+                    "// @ts-ignore".to_string(),
+                    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+                        .to_string(),
+                ),
+            ],
             "{update}"
         );
     }

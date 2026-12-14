@@ -490,12 +490,27 @@ fn a_spread_of_a_union_or_a_type_variable_is_read_by_its_alternatives() {
 }
 
 #[test]
-fn an_unchecked_file_or_a_decorator_is_the_lowerings_alone() {
-    // The checker records nothing of a file it does not check, nor of a
-    // decorator (R-12); the lowering refuses each.
-    let (rule, others) = split("// @ts-nocheck\nconst n: number = 1;\nconst a = new Array(n);\n");
-    assert!(rule.is_empty());
-    assert!(!others.is_empty());
+fn a_file_under_ts_nocheck_is_checked_and_a_decorator_is_the_lowerings_alone() {
+    // `@ts-nocheck` skips no file in `submilli` mode (row
+    // `suppression-directives`): the file is checked, the pin's error and
+    // the rule's at the call, and the directive's warning.
+    let source = "// @ts-nocheck\nconst n: number = 1;\nconst a = new Array(n);\n";
+    let (rule, others) = split(source);
+    assert_eq!(rule, ["new Array(n)"]);
+    assert_eq!(
+        others,
+        [
+            (50, 55, NOT_CONSTRUCTABLE.to_string()),
+            (
+                0,
+                14,
+                "Diagnostic suppression directive '@ts-nocheck' has no effect; fix the reported errors"
+                    .to_string()
+            ),
+        ]
+    );
+    // The checker records nothing of a decorator (R-12); the lowering
+    // refuses it.
     let (rule, others) = split("const n: number = 1;\n@Array(n)\nclass Y {}\n");
     assert!(rule.is_empty());
     assert!(!others.is_empty());

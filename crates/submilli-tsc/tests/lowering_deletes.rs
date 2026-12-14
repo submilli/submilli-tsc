@@ -511,14 +511,29 @@ fn a_delete_under_an_erroneous_expression_is_searched() {
 }
 
 #[test]
-fn a_suppressed_delete_of_no_reference_is_refused() {
-    // With TS2703 hidden (`suppression-directives`, PRF-002), the
-    // `delete` of what is no property reference is no node of the
-    // contract.
+fn a_suppressed_delete_of_no_reference_is_the_pins_error() {
+    // The `delete` of what is no property reference, which is no node of
+    // the contract, is the pin's TS1102 and TS2703 under a suppression
+    // directive too, which hides nothing (row `suppression-directives`,
+    // PRF-002): the errors cover it, beside the directive's warning.
     let source = "function f(x: number): void {\n  // @ts-ignore\n  delete x;\n}\n";
     assert_eq!(
         located(source),
-        [("delete x".to_string(), not_lowered("a `DeleteExpression`"))]
+        [
+            (
+                "x".to_string(),
+                "'delete' cannot be called on an identifier in strict mode.".to_string()
+            ),
+            (
+                "x".to_string(),
+                "The operand of a 'delete' operator must be a property reference.".to_string()
+            ),
+            (
+                "// @ts-ignore".to_string(),
+                "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+                    .to_string()
+            ),
+        ]
     );
 }
 

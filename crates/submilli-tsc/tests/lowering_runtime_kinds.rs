@@ -38,6 +38,14 @@ fn messages(source: &str) -> Vec<String> {
         .collect()
 }
 
+/// The warning at each `// @ts-ignore` (row `suppression-directives`).
+const IGNORED: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
+/// The pin's TS2358, at a left operand of `instanceof` of primitives
+/// alone.
+const PRIMITIVE_LEFT: &str = "The left-hand side of an 'instanceof' expression must be of type 'any', an object type or a type parameter.";
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -128,13 +136,13 @@ fn instanceof_uint8array_is_the_contracts_instance_of_the_byte_array() {
             "{source}"
         );
     }
-    // A left operand of primitives alone (the pin's TS2358 under a
-    // directive) stays refused.
+    // A left operand of primitives alone is the pin's TS2358, under a
+    // directive too (which hides nothing): it covers the test.
     assert_eq!(
         messages(
             "function f(x: string): boolean {\n  // @ts-ignore\n  return x instanceof Uint8Array;\n}\n"
         ),
-        [not_lowered("`instanceof` of a primitive value")]
+        [PRIMITIVE_LEFT, IGNORED]
     );
 }
 
@@ -538,13 +546,22 @@ fn an_instanceof_of_no_constructor_named_as_itself_stays_refused() {
             "function f(x: unknown): boolean {\n  return x instanceof Number;\n}\n",
             "`instanceof` of the value `Number` that is no class",
         ),
-        (
-            "function f(x: string): boolean {\n  // @ts-ignore\n  return x instanceof Array;\n}\n",
-            "`instanceof` of a primitive value",
-        ),
     ] {
         assert_eq!(messages(source), [not_lowered(construct)], "{source}");
     }
+    // A left operand of primitives alone is the pin's TS2358 (and the
+    // prelude's `Array`, of no construct signature, its TS2359), under a
+    // directive too (which hides nothing): they cover the test.
+    assert_eq!(
+        messages(
+            "function f(x: string): boolean {\n  // @ts-ignore\n  return x instanceof Array;\n}\n"
+        ),
+        [
+            PRIMITIVE_LEFT,
+            "The right-hand side of an 'instanceof' expression must be either of type 'any', a class, function, or other type assignable to the 'Function' interface type, or an object type with a 'Symbol.hasInstance' method.",
+            IGNORED
+        ]
+    );
     // Through an alias the import is the syntax gate's error alone (row
     // `import-equals`, PRF-001), and the test is the class's
     // (`lowering_host_classes.rs` holds the classes the host makes the
@@ -806,34 +823,37 @@ fn a_base_argument_is_compared_where_the_base_compares_its_parameter() {
 }
 
 #[test]
-fn a_byte_array_beside_a_string_stores_the_number_of_the_value_untested() {
-    // The byte arrays are the last group of objects, so no test tells
-    // them: the tags the string's test leaves prove them, and their
-    // store of a wider value is its `+` (the rust review, round 3: an
-    // internal failure). Every form of the write.
-    for write in [
-        "x[i] = \"a\";",
-        "x[i] += 1;",
-        "x[i] ??= 1;",
-        "x[0] = 1;",
-        "const r = (x[i] = 2);",
+fn a_write_of_a_byte_array_beside_a_string_is_the_pins_error() {
+    // The string's index signature only permits reading: every form of
+    // the write is the pin's TS2542, under a directive too (which hides
+    // nothing), and it covers the write: no form fails inside (the rust
+    // review, round 3: an internal failure).
+    let read_only = "Index signature in type 'string | Uint8Array' only permits reading.";
+    for (write, errors) in [
+        ("x[i] = \"a\";", vec![read_only]),
+        (
+            "x[i] += 1;",
+            vec![
+                read_only,
+                "Operator '+=' cannot be applied to types 'string | number' and 'number'.",
+            ],
+        ),
+        ("x[i] ??= 1;", vec![read_only]),
+        ("x[0] = 1;", vec![read_only]),
+        ("const r = (x[i] = 2);", vec![read_only]),
     ] {
         let source = format!(
             "function w(x: string | Uint8Array, i: number): void {{\n  // @ts-ignore\n  {write}\n}}\n"
         );
-        // (A compound write whose error `@ts-ignore` hides reads `any`,
-        // refused for it; no form fails inside.)
-        let found = messages(&source);
-        assert!(
-            found.iter().all(|message| !message.contains("internal")),
-            "{write}: {found:?}"
-        );
-        if write.contains(" = ") {
-            lowered(&source);
-        }
+        let mut expected = errors;
+        expected.push(IGNORED);
+        assert_eq!(messages(&source), expected, "{write}");
     }
-    lowered(
-        "function w<T extends string | Uint8Array>(x: T, i: number): void {\n  // @ts-ignore\n  x[i] = \"a\";\n}\n",
+    assert_eq!(
+        messages(
+            "function w<T extends string | Uint8Array>(x: T, i: number): void {\n  // @ts-ignore\n  x[i] = \"a\";\n}\n",
+        ),
+        [read_only, IGNORED]
     );
 }
 

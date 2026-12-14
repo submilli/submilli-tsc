@@ -1,10 +1,8 @@
 // result: 0
 // A `this` narrowed by a type guard to a built-in class of no type
 // parameters (`RegExp`, `TextEncoder`), read as it is and through a
-// `const` of it, and a write by a key of several names off a type
-// parameter bounded by a built-in class (INT-123's rust review, round 8);
-// a `this` narrowed to a read-only view and to an alias of a class's
-// instance (round 9).
+// `const` of it (INT-123's rust review, round 8); a `this` narrowed to a
+// read-only view and to an alias of a class's instance (round 9).
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -62,18 +60,11 @@ class C {
     return n;
   }
 }
-function written<T extends RegExp>(r: T, k: "lastIndex" | "global"): void {
-  // @ts-ignore
-  r[k] = 4;
-}
 function main(): number {
   const c = new C();
   check(c.m() === 1, 1);
   check(c.held() === 2, 2);
   check(c.e() === 3, 3);
-  check(c.view("n") === 4, 5);
-  const r = /a/g;
-  written(r, "lastIndex");
-  check(r.lastIndex === 4, 4);
+  check(c.view("n") === 4, 4);
   return failed;
 }

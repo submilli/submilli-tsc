@@ -57,6 +57,11 @@ fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
 
+/// The warning at a `// @ts-ignore`, which hides no error (row
+/// `suppression-directives`, O-10, PRF-002).
+const IGNORED: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
 fn expr(typed_ast: &TypedAst, id: ExprId) -> &TypedExpr {
     typed_ast.try_expr(id).unwrap()
 }
@@ -535,152 +540,249 @@ fn what_this_part_does_not_lower_is_refused_with_its_owner() {
 }
 
 #[test]
-fn a_member_reached_only_under_a_suppression_directive_is_refused() {
-    for (source, construct) in [
-        // Two members of one name (TS2300, TS2393), a parameter property
-        // beside a field of its name (TS2300): an entry holds one member
-        // of a name.
+fn a_member_reached_only_under_a_suppression_directive_is_the_pins_error() {
+    // Two members of one name (TS2300, TS2393), a parameter property beside
+    // a field of its name (TS2300), a setter's optional parameter (TS1051),
+    // a getter's parameter (TS1054), a setter of no parameter, of two or of
+    // a rest one (TS1049, TS1053), a static `prototype` (TS2699), a field
+    // named `constructor` (TS18006), an accessor named `constructor`
+    // (TS1341), `instanceof` of a primitive (TS2358) and a write of a
+    // getter's property alone (TS2540), each under a suppression directive,
+    // which hides nothing (row `suppression-directives`, O-10): the pin's
+    // errors and the directive's warning, which cover the lowering's
+    // refusals of the forms. (An `async` constructor and two constructors'
+    // bodies, refused for their syntax alone, are
+    // `syntax_refused_members_under_a_directive_are_reported_beside_the_pins_error`.)
+    for (source, expected) in [
         (
             "class C {\n  // @ts-ignore\n  x = 1;\n  // @ts-ignore\n  x = 2;\n}\nfunction main(): number { return new C().x; }",
-            "the second declaration of `x` of the class `C`",
+            vec![
+                "Duplicate identifier 'x'.",
+                "Duplicate identifier 'x'.",
+                IGNORED,
+                IGNORED,
+            ],
         ),
         (
             "class C {\n  // @ts-ignore\n  m(): number { return 1; }\n  // @ts-ignore\n  m(): number { return 2; }\n}\nfunction main(): number { return new C().m(); }",
-            "the second declaration of `m` of the class `C`",
+            vec![
+                "Duplicate function implementation.",
+                "Duplicate function implementation.",
+                IGNORED,
+                IGNORED,
+            ],
         ),
         (
             "class C {\n  // @ts-ignore\n  x = 1;\n  // @ts-ignore\n  constructor(public x: number) {}\n}\nfunction main(): number { return new C(1).x; }",
-            "the second declaration of `x` of the class `C`",
+            vec![
+                "Duplicate identifier 'x'.",
+                "Duplicate identifier 'x'.",
+                IGNORED,
+                IGNORED,
+            ],
         ),
-        // A setter's optional parameter (TS1051) and an `async`
-        // constructor (TS1089).
         (
             "class C {\n  // @ts-ignore\n  set s(v?: number) {}\n}\nfunction main(): number { return 0; }",
-            "a `SetAccessor`",
+            vec![
+                "A 'set' accessor cannot have an optional parameter.",
+                IGNORED,
+            ],
         ),
-        (
-            "class C {\n  // @ts-ignore\n  async constructor() {}\n}\nfunction main(): number { return 0; }",
-            "a `Constructor`",
-        ),
-        // A getter's parameter (TS1054), a setter of no parameter, of two
-        // or of a rest one (TS1049, TS1053), two constructors' bodies
-        // (TS2392), a static `prototype` (TS2699), a write of a getter's
-        // property alone (TS2540).
         (
             "class C {\n  // @ts-ignore\n  get x(a: number) { return a; }\n}\nfunction main(): number { return 0; }",
-            "a `GetAccessor`",
+            vec!["A 'get' accessor cannot have parameters.", IGNORED],
         ),
         (
             "class C {\n  // @ts-ignore\n  set s() {}\n}\nfunction main(): number { return 0; }",
-            "a `SetAccessor`",
+            vec![
+                "A 'set' accessor must have exactly one parameter.",
+                "Property 's' implicitly has type 'any', because its set accessor lacks a parameter type annotation.",
+                IGNORED,
+            ],
         ),
         (
             "class C {\n  // @ts-ignore\n  set s(a: number, b: number) {}\n}\nfunction main(): number { return 0; }",
-            "a `SetAccessor`",
+            vec!["A 'set' accessor must have exactly one parameter.", IGNORED],
         ),
         (
             "class C {\n  // @ts-ignore\n  set s(...a: number[]) {}\n}\nfunction main(): number { return 0; }",
-            "a `SetAccessor`",
-        ),
-        (
-            "class C {\n  // @ts-ignore\n  constructor() {}\n  // @ts-ignore\n  constructor() {}\n}\nfunction main(): number { return 0; }",
-            "the overloads of the constructor of the class `C`",
+            vec!["A 'set' accessor cannot have rest parameter.", IGNORED],
         ),
         (
             "class C {\n  // @ts-ignore\n  static prototype = 1;\n}\nfunction main(): number { return 0; }",
-            "the static member `prototype` of the class `C`",
+            vec![
+                "Static property 'prototype' conflicts with built-in property 'Function.prototype' of constructor function 'C'.",
+                IGNORED,
+            ],
         ),
-        // A field named `constructor` (TS18006), `instanceof` of a
-        // primitive (TS2358).
         (
             "class C {\n  // @ts-ignore\n  \"constructor\" = 1;\n}\nfunction main(): number { return 0; }",
-            "the field `constructor` of the class `C`",
+            vec!["Classes may not have a field named 'constructor'.", IGNORED],
         ),
-        // A getter or a setter named `constructor` (TS1341).
         (
             "class C {\n  x = 1;\n  // @ts-ignore\n  get constructor(): number { return 1; }\n}\nfunction main(): number { return new C().x; }",
-            "the accessor `constructor` of the class `C`",
+            vec!["Class constructor may not be an accessor.", IGNORED],
         ),
         (
             "class C {\n  x = 1;\n  // @ts-ignore\n  set constructor(v: number) {}\n}\nfunction main(): number { return new C().x; }",
-            "the accessor `constructor` of the class `C`",
+            vec!["Class constructor may not be an accessor.", IGNORED],
         ),
         (
             "class C {\n  x = 1;\n}\nfunction main(): number {\n  // @ts-ignore\n  return 1 instanceof C ? 1 : 0;\n}",
-            "`instanceof` of a primitive value",
+            vec![
+                "The left-hand side of an 'instanceof' expression must be of type 'any', an object type or a type parameter.",
+                IGNORED,
+            ],
         ),
         (
             "class C {\n  get go(): number { return 1; }\n}\nfunction main(): number {\n  const c = new C();\n  // @ts-ignore\n  c.go = 2;\n  return c.go;\n}",
-            "the property `go` of the class `C` that only a getter declares, written",
+            vec![
+                "Cannot assign to 'go' because it is a read-only property.",
+                IGNORED,
+            ],
         ),
     ] {
         let found: Vec<String> = located(source)
             .into_iter()
             .map(|(_, message)| message)
             .collect();
-        assert_eq!(found, [not_lowered(construct)], "{source}");
+        let expected: Vec<String> = expected.iter().map(ToString::to_string).collect();
+        assert_eq!(found, expected, "{source}");
     }
 }
 
 #[test]
-fn an_abstract_member_no_class_implements_and_super_read_are_refused_under_a_directive() {
-    for (source, construct) in [
-        // An abstract member no class implements, reached (TS2511,
-        // TS2515, TS1244), `super(…)` in a parameter's default (TS2336), a
-        // cycle of bases (TS2506) and a static abstract method (TS1243),
-        // each the pin's error under a suppression directive: PRF-002
-        // (row `suppression-directives`, O-10, D-427).
+fn syntax_refused_members_under_a_directive_are_reported_beside_the_pins_error() {
+    // An `async` constructor (TS1089) and two constructors' bodies (TS2392)
+    // under a suppression directive, which hides nothing: the pin's errors,
+    // the directive's warnings, and the lowering's refusals of the forms,
+    // which are refused for their syntax alone and so reported beside the
+    // errors (`covering`).
+    for (source, expected) in [
         (
-            "abstract class A {\n  x = 1;\n}\nfunction main(): number {\n  // @ts-ignore\n  const a: A = new A();\n  return a.x;\n}",
-            "the abstract class `A` constructed",
+            "class C {\n  // @ts-ignore\n  async constructor() {}\n}\nfunction main(): number { return 0; }",
+            vec![
+                "'async' modifier cannot appear on a constructor declaration.".to_string(),
+                IGNORED.to_string(),
+                not_lowered("a `Constructor`"),
+            ],
         ),
         (
-            "abstract class A {\n  abstract m(): number;\n}\n// @ts-ignore\nclass C extends A {}\nfunction main(): number { return 0; }",
-            "the class `C`, which implements no `m` of the abstract class `A`",
-        ),
-        (
-            "abstract class A {\n  abstract get g(): number;\n  abstract m(): number;\n}\nabstract class M extends A {\n  m(): number {\n    return 1;\n  }\n}\n// @ts-ignore\nclass C extends M {}\nfunction main(): number { return 0; }",
-            "the class `C`, which implements no `g` of the abstract class `A`",
-        ),
-        (
-            "class C {\n  // @ts-ignore\n  abstract m(): number;\n}\nfunction main(): number { return 0; }",
-            "the abstract member `m` of the class `C`, which is not abstract",
-        ),
-        // A field written through `super` is the instance's (INT-066,
-        // `lowering_class_members`); one a compound write reads too, read
-        // through `super` (the pin's TS2855, PRF-002).
-        (
-            "class A {\n  x = 1;\n}\nclass B extends A {\n  f(): number {\n    // @ts-ignore\n    super.x += 3;\n    return this.x;\n  }\n}\nfunction main(): number { return new B().f(); }",
-            "the member `super.x` of a base written through `super`",
-        ),
-        // In a parameter's default, the pin's TS2336 (the rule of row
-        // `super-call-value` takes only where the pin accepts the call).
-        (
-            "class A {\n  constructor(public v: number) {}\n}\nclass B extends A {\n  // @ts-ignore\n  constructor(y = super(3)) {\n    super(1);\n  }\n}\nfunction main(): number { return new B().v; }",
-            "the value of `super(…)`",
-        ),
-        (
-            "// @ts-ignore\nclass A extends B {\n  a = 1;\n}\n// @ts-ignore\nclass B extends A {\n  b = 2;\n}\nfunction main(): number { return 0; }",
-            "the class `A`, of a cycle of bases",
-        ),
-        (
-            "// @ts-ignore\nclass A extends A {\n  a = 1;\n}\nfunction main(): number { return 0; }",
-            "the class `A`, of a cycle of bases",
-        ),
-        (
-            "// @ts-ignore\nclass K0 extends K1 {}\n// @ts-ignore\nclass K1 extends K2 {}\n// @ts-ignore\nclass K2 extends K0 {}\nclass L extends K1 {}\nfunction main(): number { return 0; }",
-            "the class `K0`, of a cycle of bases",
-        ),
-        (
-            "abstract class S {\n  // @ts-ignore\n  static abstract f(): number;\n}\nfunction main(): number { return 0; }",
-            "the static abstract method `f` of the class `S`",
+            "class C {\n  // @ts-ignore\n  constructor() {}\n  // @ts-ignore\n  constructor() {}\n}\nfunction main(): number { return 0; }",
+            vec![
+                "Multiple constructor implementations are not allowed.".to_string(),
+                "Multiple constructor implementations are not allowed.".to_string(),
+                IGNORED.to_string(),
+                IGNORED.to_string(),
+                not_lowered("the overloads of the constructor of the class `C`"),
+            ],
         ),
     ] {
         let found: Vec<String> = located(source)
             .into_iter()
             .map(|(_, message)| message)
             .collect();
-        assert_eq!(found, [not_lowered(construct)], "{source}");
+        assert_eq!(found, expected, "{source}");
+    }
+}
+
+#[test]
+fn an_abstract_member_no_class_implements_and_super_read_are_the_pins_errors_under_a_directive() {
+    // An abstract member no class implements, reached (TS2511, TS2515,
+    // TS1244), a compound write through `super` of a field (TS2855),
+    // `super(…)` in a parameter's default (TS2336), a cycle of bases
+    // (TS2506) and a static abstract method (TS1243), each under a
+    // suppression directive, which hides nothing (row
+    // `suppression-directives`, O-10, D-427): the pin's errors and the
+    // directive's warning, which cover the lowering's refusals of the
+    // forms (the rule of row `super-call-value` takes only where the pin
+    // accepts the call).
+    for (source, expected) in [
+        (
+            "abstract class A {\n  x = 1;\n}\nfunction main(): number {\n  // @ts-ignore\n  const a: A = new A();\n  return a.x;\n}",
+            vec!["Cannot create an instance of an abstract class.", IGNORED],
+        ),
+        (
+            "abstract class A {\n  abstract m(): number;\n}\n// @ts-ignore\nclass C extends A {}\nfunction main(): number { return 0; }",
+            vec![
+                "Non-abstract class 'C' does not implement inherited abstract member m from class 'A'.",
+                IGNORED,
+            ],
+        ),
+        (
+            "abstract class A {\n  abstract get g(): number;\n  abstract m(): number;\n}\nabstract class M extends A {\n  m(): number {\n    return 1;\n  }\n}\n// @ts-ignore\nclass C extends M {}\nfunction main(): number { return 0; }",
+            vec![
+                "Non-abstract class 'C' does not implement inherited abstract member g from class 'M'.",
+                IGNORED,
+            ],
+        ),
+        (
+            "class C {\n  // @ts-ignore\n  abstract m(): number;\n}\nfunction main(): number { return 0; }",
+            vec![
+                "Abstract methods can only appear within an abstract class.",
+                IGNORED,
+            ],
+        ),
+        // A field written through `super` is the instance's (INT-066,
+        // `lowering_class_members`); one a compound write reads too, read
+        // through `super`.
+        (
+            "class A {\n  x = 1;\n}\nclass B extends A {\n  f(): number {\n    // @ts-ignore\n    super.x += 3;\n    return this.x;\n  }\n}\nfunction main(): number { return new B().f(); }",
+            vec![
+                "Class field 'x' defined by the parent class is not accessible in the child class via super.",
+                IGNORED,
+            ],
+        ),
+        (
+            "class A {\n  constructor(public v: number) {}\n}\nclass B extends A {\n  // @ts-ignore\n  constructor(y = super(3)) {\n    super(1);\n  }\n}\nfunction main(): number { return new B().v; }",
+            vec![
+                "'super' cannot be referenced in constructor arguments.",
+                IGNORED,
+            ],
+        ),
+        (
+            "// @ts-ignore\nclass A extends B {\n  a = 1;\n}\n// @ts-ignore\nclass B extends A {\n  b = 2;\n}\nfunction main(): number { return 0; }",
+            vec![
+                "'A' is referenced directly or indirectly in its own base expression.",
+                "Class 'B' used before its declaration.",
+                "'B' is referenced directly or indirectly in its own base expression.",
+                IGNORED,
+                IGNORED,
+            ],
+        ),
+        (
+            "// @ts-ignore\nclass A extends A {\n  a = 1;\n}\nfunction main(): number { return 0; }",
+            vec![
+                "'A' is referenced directly or indirectly in its own base expression.",
+                IGNORED,
+            ],
+        ),
+        (
+            "// @ts-ignore\nclass K0 extends K1 {}\n// @ts-ignore\nclass K1 extends K2 {}\n// @ts-ignore\nclass K2 extends K0 {}\nclass L extends K1 {}\nfunction main(): number { return 0; }",
+            vec![
+                "'K0' is referenced directly or indirectly in its own base expression.",
+                "Class 'K1' used before its declaration.",
+                "'K1' is referenced directly or indirectly in its own base expression.",
+                "Class 'K2' used before its declaration.",
+                "'K2' is referenced directly or indirectly in its own base expression.",
+                IGNORED,
+                IGNORED,
+                IGNORED,
+            ],
+        ),
+        (
+            "abstract class S {\n  // @ts-ignore\n  static abstract f(): number;\n}\nfunction main(): number { return 0; }",
+            vec![
+                "'static' modifier cannot be used with 'abstract' modifier.",
+                IGNORED,
+            ],
+        ),
+    ] {
+        let found: Vec<String> = located(source)
+            .into_iter()
+            .map(|(_, message)| message)
+            .collect();
+        assert_eq!(found, expected, "{source}");
     }
 }
 
@@ -1430,20 +1532,48 @@ fn an_abstract_method_and_accessor_are_flagged_and_no_field_is_written_for_them(
 }
 
 #[test]
-fn a_member_a_directive_hides_the_pins_error_at_lowers_as_javascript_runs_it() {
+fn a_member_at_the_pins_error_lowers_as_javascript_runs_it() {
     // An `override` of no base's member (TS4112, TS4113) and a base
     // declared after its class (TS2449, row
     // `class-base-before-declaration`), each under a suppression
-    // directive.
-    for source in [
-        "class C {\n  // @ts-ignore\n  override m(): number {\n    return 1;\n  }\n}\nfunction main(): number { return new C().m(); }",
-        "class C {\n  // @ts-ignore\n  constructor(override x: number) {}\n}\nfunction main(): number { return 0; }",
-        "// @ts-ignore\nclass B extends A {\n  b = 2;\n}\nclass A {\n  a = 1;\n}\nfunction main(): number { return new B().a; }",
+    // directive, which hides nothing (row `suppression-directives`): the
+    // pin's error and the directive's warning, beside which the program
+    // lowers whole (INT-026), with no placeholder.
+    let override_of_none = "This member cannot have an 'override' modifier because its containing class 'C' does not extend another class.";
+    let before = "Class 'A' used before its declaration.";
+    for (source, at, message) in [
+        (
+            "class C {\n  // @ts-ignore\n  override m(): number {\n    return 1;\n  }\n}\nfunction main(): number { return new C().m(); }",
+            "m",
+            override_of_none,
+        ),
+        (
+            "class C {\n  // @ts-ignore\n  constructor(override x: number) {}\n}\nfunction main(): number { return 0; }",
+            "override x: number",
+            override_of_none,
+        ),
+        (
+            "// @ts-ignore\nclass B extends A {\n  b = 2;\n}\nclass A {\n  a = 1;\n}\nfunction main(): number { return new B().a; }",
+            "A",
+            before,
+        ),
         // One that names its subclass back (one component of the build).
-        "// @ts-ignore\nclass B extends A {\n  b = 2;\n}\nclass A {\n  a = 1;\n  make(): B {\n    return new B();\n  }\n}\nfunction main(): number { return new A().make().b; }",
+        (
+            "// @ts-ignore\nclass B extends A {\n  b = 2;\n}\nclass A {\n  a = 1;\n  make(): B {\n    return new B();\n  }\n}\nfunction main(): number { return new A().make().b; }",
+            "A",
+            before,
+        ),
     ] {
-        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-        assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+        let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        assert_eq!(
+            at_texts(source, &diagnostics),
+            [
+                (at.to_string(), message.to_string()),
+                ("// @ts-ignore".to_string(), IGNORED.to_string()),
+            ],
+            "{source}"
+        );
+        assert!(placeholders(&typed_ast).is_empty(), "{source}");
     }
 }
 

@@ -1892,11 +1892,13 @@ fn nested_in_held_switch(k: usize) -> String {
 }
 
 /// The same in a clause of a `switch` that runs on: the block, the frame,
-/// its `default`'s block, the `if` and its block. The clause is TypeScript's
-/// TS7029 in submilli mode (INT-008), suppressed so the program runs.
+/// its `default`'s block, the `if` and its block. The clause before it ends
+/// in an `if` of two `return`s, which the lowering runs on from (no clause
+/// runs into the next: that is TypeScript's TS7029 in submilli mode,
+/// INT-008).
 fn nested_in_switch_that_runs_on(k: usize) -> String {
     format!(
-        "// result: 7\nfunction f(n: number): number {{\n  let t = 0;\n  switch (n) {{\n    // @ts-ignore\n    case 1:\n      t = 1;\n    case 2:\n      return {}7{};\n  }}\n  return t;\n}}\nfunction main(): number {{\n  return f(1);\n}}\n",
+        "// result: 7\nfunction f(n: number): number {{\n  switch (n) {{\n    case 1:\n      if (n > 1) {{\n        return 0;\n      }} else {{\n        return f(2);\n      }}\n    case 2:\n      return {}7{};\n  }}\n  return 0;\n}}\nfunction main(): number {{\n  return f(1);\n}}\n",
         "0 + (".repeat(k),
         ")".repeat(k)
     )
@@ -4178,8 +4180,9 @@ fn a_read_by_name_held_for_its_key_is_ours_at_its_bound() {
 
 /// The forms INT-089 lowers (D-530), each at the bottom of `k` additions:
 /// an instantiation expression of a value that may be absent, kept where it
-/// is (one kind tested, two, `void`), or of a type parameter's value
-/// through its bound; a copy of a union of tuples; a built-in's member by a
+/// is (one kind tested, two, `void`, written as `ReturnType<() => void>`
+/// since row `void-position` rejects a written `void` there, D-874), or of
+/// a type parameter's value through its bound; a copy of a union of tuples; a built-in's member by a
 /// key of one name at its constraint, and through `?.`; a call by a key of
 /// a bound of classes; a member of classes by a key of a number; and
 /// `Object`'s member of a union's objects.
@@ -4190,13 +4193,13 @@ fn int089_shape(form: &str, k: usize) -> String {
                 "undefined" => "h: typeof id | undefined",
                 "null" => "h: typeof id | null",
                 "both" => "h: typeof id | null | undefined",
-                "void" => "h: typeof id | void",
+                "void" => "h: typeof id | V",
                 "bounded" => "h: F",
                 _ => "h: F | undefined",
             };
             (
                 format!(
-                    "function id<T>(x: T): T {{\n  return x;\n}}\nfunction g(f: ((x: number) => number) | null | undefined | void): number {{\n  return f ? f(7) : 0;\n}}\nfunction run<F extends typeof id>({parameter}): number {{\n  return {{VALUE}};\n}}\n"
+                    "type V = ReturnType<() => void>;\nfunction id<T>(x: T): T {{\n  return x;\n}}\nfunction g(f: ((x: number) => number) | null | undefined | V): number {{\n  return f ? f(7) : 0;\n}}\nfunction run<F extends typeof id>({parameter}): number {{\n  return {{VALUE}};\n}}\n"
                 ),
                 "g(h<number>)",
             )
@@ -4551,24 +4554,17 @@ fn int121s_forms_are_within_the_contracts_height_and_run_at_it() {
 
 /// INT-071's forms below `k` additions: `x instanceof Map` of a class the
 /// host makes the objects of (the `InstanceOf`, its value a level below),
-/// `x instanceof Object` (the `Sequence`, its `Ternary`, the tests and
-/// their reads of the held value), a class of the global scope read as a
-/// value (`ClassValue`, an operand), a `super` call of a generic method
-/// (`SuperMethodCall` with its type arguments), and a subclass of a host
-/// class's `super` call and `super` accessor.
+/// a class of the global scope read as a value (`ClassValue`, an operand),
+/// a `super` call of a generic method (`SuperMethodCall` with its type
+/// arguments), and a subclass of a host class's `super` call and `super`
+/// accessor. (`x instanceof Object` is the pin's TS2359 under the
+/// runtime's prelude, an error since PRF-002 hides none.)
 fn int071_shape(form: &str, k: usize) -> String {
     let nested = |inner: &str| format!("{}{inner}{}", "0 + (".repeat(k), ")".repeat(k));
     let (declared, body) = match form {
         "host" => (
             String::new(),
             format!("return {};", nested("(x instanceof Map ? 0 : 7)")),
-        ),
-        "object" => (
-            String::new(),
-            format!(
-                "// @ts-ignore\n  return {};",
-                nested("(x instanceof Object ? 0 : 7)")
-            ),
         ),
         "value" => (
             String::new(),
@@ -4603,9 +4599,8 @@ fn int071_shape(form: &str, k: usize) -> String {
 
 /// INT-071's forms: the shape of [`int071_shape`] and the most additions
 /// our lowering takes (the contract's measure holds there), each run there.
-const INT071_HEIGHTS: [(&str, usize); 6] = [
+const INT071_HEIGHTS: [(&str, usize); 5] = [
     ("host", 1019),
-    ("object", 1017),
     ("value", 1019),
     ("super-generic", 1020),
     ("super-host", 1019),

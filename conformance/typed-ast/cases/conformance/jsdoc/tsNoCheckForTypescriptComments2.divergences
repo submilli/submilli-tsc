@@ -1,0 +1,5 @@
+types: 1 of 8 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: Operator '+' cannot be applied to types 'number' and '{}'. (tsc accepts)
+line 10: ours: Property 'q' in type 'Bet' is not assignable to the same property in base type 'Aleph'. (tsc accepts)

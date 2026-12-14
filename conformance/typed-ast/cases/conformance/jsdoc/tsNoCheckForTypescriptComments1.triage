@@ -1,0 +1,1 @@
+line 3, 10 extra: row suppression-directives `// @ts-nocheck` does not turn the check off in Submilli: the file is checked (STC0022, PRF-002)

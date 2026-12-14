@@ -413,7 +413,7 @@ fn a_read_of_a_parameter_declared_with_a_type_of_a_context_sensitive_closure_rec
     // read records the type its check read, of a plain parameter and of
     // an element of a destructured one, which `checker` prints as the
     // declared type.
-    let declared = |source: &str, text: &str, options| {
+    let declared_with = |source: &str, text: &str, options, errors: usize| {
         let (recorded, _, diagnostics) = recorded(
             source,
             options,
@@ -428,9 +428,10 @@ fn a_read_of_a_parameter_declared_with_a_type_of_a_context_sensitive_closure_rec
                 )
             },
         );
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(diagnostics.len(), errors, "{diagnostics:?}");
         recorded.into_iter().flatten().collect::<Vec<_>>()
     };
+    let declared = |source: &str, text: &str, options| declared_with(source, text, options, 0);
     let plain = "const f: (x: number | string, i?: number) => number = (x: number | string, i = 1) => typeof x === \"string\" ? i : x;\n";
     let union = Some("string | number".to_string());
     assert_eq!(
@@ -448,11 +449,12 @@ fn a_read_of_a_parameter_declared_with_a_type_of_a_context_sensitive_closure_rec
     assert_eq!(declared(plain, "x", pin_options()), []);
     // One declared with no type has its type in the links once its
     // contextual type is fixed; a read checked before that, by a failed
-    // call's candidate under a suppression directive (I-143, whose type
-    // is the candidate's `""`), records none.
-    let failed = "function g<T>(a: T, b: T, c: (t: T) => T): T {\n  return a;\n}\n// @ts-ignore\ng(\"\", 3, (y) => y);\n";
+    // call's candidate (whose type is the candidate's `""`; the call's
+    // error, TS2345, is reported), records none.
+    let failed =
+        "function g<T>(a: T, b: T, c: (t: T) => T): T {\n  return a;\n}\ng(\"\", 3, (y) => y);\n";
     assert_eq!(
-        declared(failed, "y", submilli_options()),
+        declared_with(failed, "y", submilli_options(), 1),
         [(None, "\"\"".to_string())]
     );
 }
@@ -689,6 +691,10 @@ pub(super) struct Asking<'p> {
     /// The errors reported before the lowering, in the place of none: a
     /// program without errors lowered as if they were reported.
     pub(super) reported: &'p [crate::diagnostic::Diagnostic],
+    /// Whether the program has errors of its own check, lowered as the
+    /// product lowers them, with what they cover (a suppression directive
+    /// hides none, O-10).
+    pub(super) errors: bool,
 }
 
 /// [`lowered_with_externals`], finding the maps as `asking` says.
@@ -723,20 +729,25 @@ pub(super) fn lowered_asking(
     )
     .unwrap();
     boundary::check_program_with_checker(options, |program, pool, diagnostics| {
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(diagnostics.is_empty(), !asking.errors, "{diagnostics:?}");
         let files = crate::sources::Files::of(
             program,
             &modules,
             submilli_front_end::compiler_error::CompilerStage::Infer,
         )
         .unwrap();
+        let own_errors = files.project_all(diagnostics).unwrap();
         let root = files.roots().next().unwrap();
         let ast = pool.program().ast();
         let library = super::declared::Library::new(pool.program(), &scope);
         // A program without errors: its refusals, or its tree; with the
         // errors `asking` says reported, its tree.
         // (The lowering finds what the errors cover, `add_recovered`.)
-        let covering = super::covering::Covering::of(asking.reported);
+        let covering = super::covering::Covering::of(if asking.errors {
+            &own_errors
+        } else {
+            asking.reported
+        });
         let modules =
             super::module_set::ModuleSet::script("main", root, files.file_of(root).unwrap());
         match super::script::lower_script_counting(
@@ -747,7 +758,9 @@ pub(super) fn lowered_asking(
             &modules,
             covering,
         ) {
-            Ok((lowered, work)) if lowered.refusals.is_empty() || !asking.reported.is_empty() => {
+            Ok((lowered, work))
+                if lowered.refusals.is_empty() || !asking.reported.is_empty() || asking.errors =>
+            {
                 (Ok(Ok((lowered.typed_ast, lowered.externals))), work)
             }
             Ok((lowered, work)) => (
@@ -1656,8 +1669,8 @@ fn a_call_with_its_error_at_the_callee_matched_no_signature() {
     ] {
         let reported = [error(source, at.0, at.1, at.2)];
         let asking = Asking {
-            prelude: None,
             reported: &reported,
+            ..Asking::default()
         };
         let (lowered, _) = lowered_asking(source, &[], &asking);
         let (typed_ast, _) = lowered.unwrap().unwrap();
@@ -8330,6 +8343,19 @@ fn lowered_tree(source: &str) -> (TypedAst, Externals) {
     }
 }
 
+/// The tree of `source`, a program with errors of its check, lowered with
+/// what they cover.
+fn lowered_tree_with_errors(source: &str) -> (TypedAst, Externals) {
+    let asking = Asking {
+        errors: true,
+        ..Asking::default()
+    };
+    match lowered_asking(source, &[], &asking).0 {
+        Ok(Ok(lowered)) => lowered,
+        other => panic!("{source}: {other:?}"),
+    }
+}
+
 /// The ids of the statements of `typed_ast` that `found` picks.
 fn statement_ids(typed_ast: &TypedAst, found: impl Fn(&TypedStmtKind) -> bool) -> Vec<StmtId> {
     (0..typed_ast.stmts_len())
@@ -8355,7 +8381,22 @@ fn of_role(name: &str, role: &str) -> bool {
 
 /// The defect of `source`'s tree after `mutate`.
 fn defect_after(source: &str, mutate: impl FnOnce(&mut TypedAst)) -> String {
-    let (mut typed_ast, externals) = lowered_tree(source);
+    validated_then(lowered_tree(source), source, mutate)
+}
+
+/// [`defect_after`] of `source`, a program with errors of its check,
+/// lowered with what they cover.
+fn defect_after_errors(source: &str, mutate: impl FnOnce(&mut TypedAst)) -> String {
+    validated_then(lowered_tree_with_errors(source), source, mutate)
+}
+
+/// The defect the validator finds in `lowered`, the valid tree of
+/// `source`, after `mutate`.
+fn validated_then(
+    (mut typed_ast, externals): (TypedAst, Externals),
+    source: &str,
+    mutate: impl FnOnce(&mut TypedAst),
+) -> String {
     assert_eq!(defect_with(&typed_ast, &externals), "valid", "{source}");
     mutate(&mut typed_ast);
     defect_with(&typed_ast, &externals)
@@ -11984,12 +12025,13 @@ fn the_switches_are_valid_and_each_defect_found() {
     // Each form the lowering builds (INT-055) is valid: literal labels, an
     // expression label of the held discriminant, an enum's member, a
     // `default`, the form that runs on (TypeScript's TS7029 in submilli
-    // mode, INT-008, suppressed), `break` and `continue` in a case.
-    let source = "enum E { A, B }\nconst one = 1;\nfunction f(k: number, e: E, xs: number[]): number {\n  let t = 0;\n  switch (k) { case one: t = 1; break; case 2: t = 2; break; default: t = 3; }\n  switch (e) { case E.A: return 1; case E.B: return 2; }\n}\nfunction g(k: \"a\" | \"b\" | \"c\", xs: number[]): number {\n  let t = 0;\n  for (const x of xs) { switch (k) {\n    // @ts-ignore\n    case \"a\": t++; case \"b\": continue; } t += x; }\n  return t;\n}\n";
+    // mode, INT-008, reported: a directive hides no error, O-10), `break`
+    // and `continue` in a case.
+    let source = "enum E { A, B }\nconst one = 1;\nfunction f(k: number, e: E, xs: number[]): number {\n  let t = 0;\n  switch (k) { case one: t = 1; break; case 2: t = 2; break; default: t = 3; }\n  switch (e) { case E.A: return 1; case E.B: return 2; }\n}\nfunction g(k: \"a\" | \"b\" | \"c\", xs: number[]): number {\n  let t = 0;\n  for (const x of xs) { switch (k) {\n    case \"a\": t++; case \"b\": continue; } t += x; }\n  return t;\n}\n";
     let switches = |t: &TypedAst| switch_ids(t);
     // The type a `switch` states is its discriminant's.
     assert_eq!(
-        defect_after(source, |t| {
+        defect_after_errors(source, |t| {
             let id = switches(t)[0];
             *switch_parts(t, id).1 = Type::String;
         }),
@@ -11997,7 +12039,7 @@ fn the_switches_are_valid_and_each_defect_found() {
     );
     // An expression label is the held discriminant `===` the label.
     assert_eq!(
-        defect_after(source, |t| {
+        defect_after_errors(source, |t| {
             let id = switches(t)[0];
             let comparison = match &switch_parts(t, id).2[0].values[0] {
                 TypedSwitchValue::Expr { comparison, .. } => *comparison,
@@ -12011,7 +12053,7 @@ fn the_switches_are_valid_and_each_defect_found() {
         "a `case` label's comparison is no `===`"
     );
     assert_eq!(
-        defect_after(source, |t| {
+        defect_after_errors(source, |t| {
             let id = switches(t)[0];
             let other = number(t);
             if let TypedSwitchValue::Expr { label, .. } = &mut switch_parts(t, id).2[0].values[0] {
@@ -12021,7 +12063,7 @@ fn the_switches_are_valid_and_each_defect_found() {
         "a `case` label's comparison is not of the held discriminant with the label"
     );
     assert_eq!(
-        defect_after(source, |t| {
+        defect_after_errors(source, |t| {
             let id = switches(t)[0];
             let comparison = match &switch_parts(t, id).2[0].values[0] {
                 TypedSwitchValue::Expr { comparison, .. } => *comparison,
@@ -12037,7 +12079,7 @@ fn the_switches_are_valid_and_each_defect_found() {
     );
     // An enum member's label is a member of its enum of that value.
     assert_eq!(
-        defect_after(source, |t| {
+        defect_after_errors(source, |t| {
             let id = switches(t)[1];
             if let TypedSwitchValue::Enum { value, .. } = &mut switch_parts(t, id).2[0].values[0] {
                 *value = EnumVariantPayload::Number(7.0);
@@ -12047,7 +12089,7 @@ fn the_switches_are_valid_and_each_defect_found() {
     );
     // A case's body is a block.
     assert_eq!(
-        defect_after(source, |t| {
+        defect_after_errors(source, |t| {
             let id = switches(t)[1];
             let body = switch_parts(t, id).2[0].body;
             let one = number(t);
@@ -12065,14 +12107,14 @@ fn the_switches_are_valid_and_each_defect_found() {
         reads_typeof: false,
     };
     assert_eq!(
-        defect_after(source, |t| {
+        defect_after_errors(source, |t| {
             let id = switches(t)[0];
             *switch_parts(t, id).4 = Some(unmatched.clone());
         }),
         "a `switch` with a `default` leaves values unmatched"
     );
     assert_eq!(
-        defect_after(source, |t| {
+        defect_after_errors(source, |t| {
             let id = switches(t)[1];
             t.exhaustive_switches.clear();
             *switch_parts(t, id).4 = Some(submilli_front_end::UnmatchedCases {
@@ -12083,7 +12125,7 @@ fn the_switches_are_valid_and_each_defect_found() {
         "a `switch`'s unmatched cases state another discriminant type"
     );
     assert_eq!(
-        defect_after(source, |t| {
+        defect_after_errors(source, |t| {
             let id = switches(t)[1];
             t.exhaustive_switches.clear();
             *switch_parts(t, id).4 = Some(submilli_front_end::UnmatchedCases {
@@ -12094,11 +12136,11 @@ fn the_switches_are_valid_and_each_defect_found() {
         "a type names a type parameter outside its scope"
     );
     assert_eq!(
-        defect_after(source, |t| t.exhaustive_switches.clear()),
+        defect_after_errors(source, |t| t.exhaustive_switches.clear()),
         "the exhaustive switches are not those of no `default` that leave nothing unmatched"
     );
     assert_eq!(
-        defect_after(source, |t| {
+        defect_after_errors(source, |t| {
             let id = switches(t)[0];
             let discriminant = *switch_parts(t, id).0;
             t.exhaustive_switches.insert(discriminant);
@@ -17461,10 +17503,12 @@ fn the_validators_guards_of_the_dispatch_by_kind_hold() {
             "unknown[] {index}"
         );
     }
-    // A write to the untested last group, the byte arrays beside a
+    // A read of the untested last group, the byte arrays beside a
     // string: its view made a view as a string, which only the string's
-    // test, held by its `else`, excludes.
-    const BESIDE_STRING: &str = "function b(x: string | Uint8Array, i: number): void {\n  // @ts-ignore\n  x[i] = 1;\n}\nfunction main(): number {\n  return 0;\n}\n";
+    // test, held by its `else`, excludes. (A write there is TypeScript's
+    // TS2542, which a directive no longer hides, O-10: its place is the
+    // error's placeholder.)
+    const BESIDE_STRING: &str = "function b(x: string | Uint8Array, i: number): void {\n  const v = x[i];\n}\nfunction main(): number {\n  return 0;\n}\n";
     assert_eq!(
         defect_after(BESIDE_STRING, |t| {
             let id = views_as(t, &Type::Uint8Array)[0];

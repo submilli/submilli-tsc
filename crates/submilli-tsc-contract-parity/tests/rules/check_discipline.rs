@@ -2944,7 +2944,7 @@ fn callable_interface_calls_are_treated_as_function_values_without_leaking_at_ca
         &format!(
             "{IMPORT}export interface Thunk {{ (): void }}\n\
              type EmptyTuple = Parameters<() => void>;\n\
-             function emptyAfter(_done: void): EmptyTuple {{ return []; }}\n\
+             function emptyAfter(_done: unknown): EmptyTuple {{ return []; }}\n\
              export function send(to: string, gate: BooleanConstructor, t: Thunk): void {{\n\
                const ok = gate(to);\n\
                t(...emptyAfter(check(\"x/send\", {{ to, ok }})));\n\

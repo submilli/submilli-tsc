@@ -24,6 +24,9 @@ const FILE: FileId = FileId(4);
 const IMPLICIT_ANY: &str = "Parameter 'x' implicitly has an 'any' type.";
 const NOT_FOUND: &str = "Cannot find name 'nope'.";
 const NOPE_TYPE: &str = "Cannot find name 'Nope'.";
+/// The warning at a suppression directive (row `suppression-directives`).
+const WARNING: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
 
 /// The diagnostics of `source`, each with the source text it is at.
 fn located(source: &str) -> Vec<(String, String)> {
@@ -330,12 +333,21 @@ fn a_casts_conversion_error_leaves_its_type_its_own() {
 }
 
 #[test]
-fn an_error_type_whose_error_a_directive_hides_covers_nothing() {
-    // A name not found under `@ts-ignore` is refused beside an unrelated
-    // error, as in a program of none.
+fn an_error_type_under_a_directive_is_its_error_beside_an_unrelated_one() {
+    // A name not found under `@ts-ignore` is the pin's error, which a
+    // directive does not hide (row `suppression-directives`) and which
+    // covers it, beside an unrelated error, with the directive's warning:
+    // no refusal.
     let found =
         located("const f = (x) => x;\n// @ts-ignore\nconst y = nope;\nfunction main(): void {}\n");
-    assert_eq!(refused_at(&found), vec!["nope".to_string()], "{found:#?}");
+    assert_eq!(
+        found,
+        [
+            ("x".to_string(), IMPLICIT_ANY.to_string()),
+            ("nope".to_string(), NOT_FOUND.to_string()),
+            ("// @ts-ignore".to_string(), WARNING.to_string()),
+        ]
+    );
     // The parser's missing node is its error's.
     let found = located("throw\na;\nfunction main(): number {\n  return 0;\n}\n");
     assert!(refused_at(&found).is_empty(), "{found:#?}");
@@ -526,17 +538,19 @@ fn an_aliases_own_error_makes_no_use_of_it_the_errors() {
 }
 
 #[test]
-fn an_error_type_on_a_line_a_directive_covers_is_refused_as_any() {
-    // A member, a call, a `new` of a name not found or of no member, whose
-    // error the directive hides: refused as in a program of no other error
-    // (the callee `nope` of `nope()`, I-532).
-    for (line, at) in [
-        ("const y = nope.foo;", "nope.foo"),
-        ("nope();", "nope"),
-        ("const y = new Nope();", "new Nope()"),
+fn an_error_type_on_a_line_under_a_directive_is_the_pins_error() {
+    // A member, a call, a `new` of a name not found or of no member: the
+    // pin's error, which a directive does not hide (row
+    // `suppression-directives`) and which covers the construct, beside an
+    // unrelated error, with the directive's warning: no refusal.
+    for (line, at, error) in [
+        ("const y = nope.foo;", "nope", NOT_FOUND),
+        ("nope();", "nope", NOT_FOUND),
+        ("const y = new Nope();", "Nope", NOPE_TYPE),
         (
             "const o = { a: 1 };\n// @ts-ignore\nconst y = o.nope;",
-            "o.nope",
+            "nope",
+            "Property 'nope' does not exist on type '{ a: number; }'.",
         ),
     ] {
         let directive = if line.contains("@ts-ignore") {
@@ -546,16 +560,14 @@ fn an_error_type_on_a_line_a_directive_covers_is_refused_as_any() {
         };
         let source =
             format!("{directive}{line}\nconst f = (x) => x;\nfunction main(): void {{}}\n");
-        let found = located(&source);
-        let fixed = located(&source.replace("(x) =>", "(x: number) =>"));
         assert_eq!(
-            refused_at(&found),
-            refused_at(&fixed),
-            "{source}\n{found:#?}"
-        );
-        assert!(
-            refused_at(&found).contains(&at.to_string()),
-            "{source}\n{found:#?}"
+            located(&source),
+            [
+                (at.to_string(), error.to_string()),
+                ("x".to_string(), IMPLICIT_ANY.to_string()),
+                ("// @ts-ignore".to_string(), WARNING.to_string()),
+            ],
+            "{source}"
         );
     }
 }
@@ -879,21 +891,22 @@ fn a_left_operand_nullish_of_its_own_type_makes_the_right_one_a_part() {
 }
 
 #[test]
-fn a_directive_covers_the_next_line_of_code_past_blank_and_comment_lines() {
-    for (between, refused) in [
-        ("\n", true),
-        ("// a note\n", true),
-        ("\n// a note\n", true),
-        ("const z = 1;\n", false),
-    ] {
+fn a_directive_hides_no_error_past_blank_and_comment_lines() {
+    // Wherever the next line of code is (row `suppression-directives`):
+    // the pin's error, which covers the member, and the directive's
+    // warning.
+    for between in ["\n", "// a note\n", "\n// a note\n", "const z = 1;\n"] {
         let source = format!(
             "const f = (x) => x;\n// @ts-ignore\n{between}const y = nope.foo;\nfunction main(): void {{}}\n"
         );
-        let found = located(&source);
         assert_eq!(
-            refused_at(&found).contains(&"nope.foo".to_string()),
-            refused,
-            "{source}\n{found:#?}"
+            located(&source),
+            [
+                ("x".to_string(), IMPLICIT_ANY.to_string()),
+                ("nope".to_string(), NOT_FOUND.to_string()),
+                ("// @ts-ignore".to_string(), WARNING.to_string()),
+            ],
+            "{source}"
         );
     }
 }
@@ -909,18 +922,6 @@ fn a_closures_covered_this_parameter_stops_its_header() {
         "const g = function (b: Nope, a: symbol) {\n  return 1;\n};\nfunction main(): void {}\n",
     );
     assert!(!refused_at(&found).is_empty(), "{found:#?}");
-}
-
-#[test]
-fn a_name_not_found_under_a_directive_is_refused_as_a_reference() {
-    let found =
-        located("const f = (x) => x;\n// @ts-ignore\nconst y = nope;\nfunction main(): void {}\n");
-    assert!(
-        found
-            .iter()
-            .any(|(text, message)| text == "nope" && message.contains("the reference to `nope`")),
-        "{found:#?}"
-    );
 }
 
 #[test]

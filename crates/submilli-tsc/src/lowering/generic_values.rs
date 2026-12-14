@@ -445,8 +445,8 @@ impl Lowerer<'_, '_> {
             // The rule reports the form at the node (STC0036), which the
             // lowering makes a placeholder before it gets here: a defence.
             RootConversion::Rejected(rejection) => Ok(Conversion::Refused(rejection.slot())),
-            // A flow the checker rejected (its error, reported or hidden by
-            // a suppression directive): no conversion the tree could hold.
+            // A flow the checker rejected (its error): no conversion the
+            // tree could hold.
             // (Where the error is reported, the value is a placeholder of
             // the tree unfit to run, and no error of the lowering's, INT-026.)
             RootConversion::Unrelated { slot } => Ok(if self.covering().has_errors() {
@@ -754,7 +754,7 @@ impl Lowerer<'_, '_> {
         // A call or a `new` resolves its signatures against its callee's
         // type with no `null` or `undefined` (`checkNonNullExpression`'s
         // `getNonNullableType`, which reports TS2721 to TS2723 where it
-        // strips one, or nothing under a directive): the callee its fix
+        // strips one): the callee its fix
         // calls (`f!(t)`, `(x?.h.at!)(t)`, I-455, I-483).
         let called = matches!(
             parent.kind(ast),
@@ -1257,11 +1257,12 @@ impl Lowerer<'_, '_> {
     /// parentheses) where the checker instantiated nothing of it, which
     /// JavaScript erases: an error at its type arguments (their count or
     /// bounds, `getInstantiationExpressionType`'s TS2635, TS2558, TS2344)
-    /// that a directive suppresses leaves its type the operand's own (no
-    /// signature instantiated) or an instance of no member (no signature
-    /// takes the arguments' count), of a union each member so, and its
-    /// value is the operand's (I-521). `None` for any other, and for one an error is reported in,
-    /// whose placeholder is the walk's (INT-026).
+    /// leaves its type the operand's own (no signature instantiated) or an
+    /// instance of no member (no signature takes the arguments' count), of
+    /// a union each member so, and its value is the operand's (I-521).
+    /// `None` for any other, and for one an error is reported in, whose
+    /// placeholder is the walk's (INT-026): that error covers it, so an
+    /// operand found is a defence.
     pub(super) fn uninstantiated_operand(&mut self, node: Node) -> Option<Node> {
         let ast = self.ast;
         if node.kind(ast) != crate::prelude::SyntaxKind::ExpressionWithTypeArguments {
@@ -1603,8 +1604,8 @@ impl Lowerer<'_, '_> {
         // An instance not of the target's type is a flow the checker
         // rejected: where its error is reported, the tree is unfit to run
         // and is built as the flow reads (INT-026, no error of the
-        // lowering's); where a suppression directive hides it, no
-        // conversion the tree could hold.
+        // lowering's); where none is, a defence, no conversion the tree
+        // could hold.
         let instance = self.checker.get_or_create_type_from_signature(instantiated);
         if !self.covering().has_errors() && !self.checker.is_type_assignable_to(instance, member) {
             return Ok(Conversion::Refused(member));

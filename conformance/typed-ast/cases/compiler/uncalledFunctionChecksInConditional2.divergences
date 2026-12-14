@@ -10,3 +10,4 @@ line 41: measure
 
 errors:
 line 38: ours: `declare` is not allowed in a script (tsc accepts)
+line 61: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)

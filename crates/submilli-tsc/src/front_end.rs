@@ -298,8 +298,13 @@ pub type Checked = (
 /// (`namespace_rules`), of a pattern's circular reads (`pattern_rules`),
 /// of the length form of the `Array` constructor (`array_rules`) and of
 /// the exceptions, a thrown value of no `Error` class and a catch clause no
-/// error reaches (`exception_rules`), in that order. The detectors of the
-/// run-time causes ask them too (`causes`, test-support).
+/// error reaches (`exception_rules`), in that order, with the others of
+/// the layer: of a module-level `let`'s initializer, a variable's definite
+/// assignment assertion and a `void` outside a return type among them
+/// (`declaration_rules`). Last, over all of `reported`, each suppression
+/// directive's warning and the row named on each error a directive no
+/// longer hides (`directive_rules`). The detectors of the run-time causes
+/// ask them too (`causes`, test-support).
 pub(crate) fn submilli_checks(
     program: &Program,
     pool: &mut CheckerPool<'_>,
@@ -354,6 +359,12 @@ pub(crate) fn submilli_checks(
         files,
         &pin_errors,
     )?);
+    reported.extend(crate::declaration_rules::check(
+        program,
+        pool,
+        files,
+        &pin_errors,
+    )?);
     let found = crate::feature_rules::check(
         program,
         pool,
@@ -365,6 +376,7 @@ pub(crate) fn submilli_checks(
     )?;
     reported.extend(found.diagnostics);
     gate.add_lifted(found.lifted);
+    crate::directive_rules::check(program.ast(), files, reported)?;
     Ok((gate, found.made))
 }
 

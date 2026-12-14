@@ -30,6 +30,11 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The warning of STC0022 at a `// @ts-ignore`, which hides no error in
+/// `submilli` mode (row `suppression-directives`, PRF-002).
+const IGNORE_WARNING: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -288,9 +293,8 @@ fn a_union_of_function_types_beside_a_method_is_called_through_the_calls_signatu
         messages[0].contains("which has the generic member"),
         "{messages:#?}"
     );
-    // Too few arguments for the union's signature, TypeScript's error a
-    // directive hides: the arity's refusal, as at the base (the view's own
-    // clauses are a defence, `union_member_call_signature`).
+    // Too few arguments for the union's signature: TypeScript's error,
+    // which a directive does not hide and which covers the call.
     let source = format!(
         "{MIXED}class N {{\n  m: ((x: 1) => number) | ((x: 1, y: string) => number) = (x: 1) => 1;\n}}\nfunction f(u: A | N): number {{\n  // @ts-ignore\n  return u.m(1);\n}}\n"
     );
@@ -299,7 +303,7 @@ fn a_union_of_function_types_beside_a_method_is_called_through_the_calls_signatu
             .into_iter()
             .map(|(message, _)| message)
             .collect::<Vec<_>>(),
-        [not_lowered("a `CallExpression`")],
+        ["Expected 2 arguments, but got 1.", IGNORE_WARNING],
         "{source}"
     );
 }
@@ -329,8 +333,8 @@ fn a_spread_through_a_cast_of_a_mixed_member_is_bound_by_the_casts_signature() {
         let typed_ast = lowered(&source);
         assert!(receiver_calls(&typed_ast) > 0, "{source}");
     }
-    // More arguments than the cast takes, TypeScript's error a directive
-    // hides: the cast's arity, refused as the plain cast's call is.
+    // More arguments than the cast takes: TypeScript's error, which a
+    // directive does not hide and which covers the call.
     let source = format!(
         "{MIXED}class B {{\n  m = (x: 1, y?: string): number => 100;\n}}\nfunction f(u: A | B): number {{\n  // @ts-ignore\n  return (u.m as (x: 1, y: string) => number)(1, ...[1, 2]);\n}}\n"
     );
@@ -339,7 +343,7 @@ fn a_spread_through_a_cast_of_a_mixed_member_is_bound_by_the_casts_signature() {
             .into_iter()
             .map(|(message, _)| message)
             .collect::<Vec<_>>(),
-        [not_lowered("a `CallExpression`")],
+        ["Expected 2 arguments, but got 3.", IGNORE_WARNING],
         "{source}"
     );
 }

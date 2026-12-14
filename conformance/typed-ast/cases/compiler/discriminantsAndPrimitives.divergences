@@ -3,3 +3,6 @@ types: 42 of 91 tsc entries compared, 1 differ
 line 72: n
   tsc:  NodeA
   ours: Disjunction | Pattern | undefined
+
+errors:
+line 72: ours: A definite assignment assertion on a variable is excluded from this language profile. (tsc accepts)

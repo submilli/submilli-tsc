@@ -81,8 +81,8 @@ impl<'l> Lowerer<'l, '_> {
         } else {
             key_ty
         };
-        // A circular bound (`K extends K`, the pin's TS2313 under a
-        // suppression directive) has no base constraint: no names.
+        // A circular bound (`K extends K`, the pin's TS2313) has no base
+        // constraint: no names.
         if key_ty.is_nil() {
             return Ok(None);
         }

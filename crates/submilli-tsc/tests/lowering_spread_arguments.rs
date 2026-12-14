@@ -43,6 +43,19 @@ fn at_texts(source: &str, diagnostics: &[Diagnostic]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The warning at each `// @ts-ignore` (row `suppression-directives`).
+const IGNORED: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
+/// `[(at, error)]` and the warning at the one `// @ts-ignore` of the
+/// program: the pin's error, which no suppression directive hides.
+fn under_a_directive(at: &str, error: &str) -> Vec<(String, String)> {
+    vec![
+        (at.to_string(), error.to_string()),
+        ("// @ts-ignore".to_string(), IGNORED.to_string()),
+    ]
+}
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -602,14 +615,14 @@ fn a_call_that_writes_arguments_for_an_uninstantiated_rest_of_t_is_the_pins_erro
         ["Argument of type '[1, 2]' is not assignable to parameter of type 'T'."],
         "{diagnostics:#?}"
     );
-    // Hidden by a directive, the call is refused (a defence).
+    // Under a directive, which hides nothing, the same error alone.
     let source = "function g<T extends [number, number]>(f: (...args: T) => number): number {\n  // @ts-ignore\n  return f(1, 2);\n}\n";
     assert_eq!(
         located(source),
-        [(
-            "f(1, 2)".to_string(),
-            not_lowered("a call that packs its arguments into `T`")
-        )]
+        under_a_directive(
+            "1, 2",
+            "Argument of type '[1, 2]' is not assignable to parameter of type 'T'."
+        )
     );
 }
 
@@ -621,7 +634,7 @@ fn a_call_that_writes_arguments_for_an_uninstantiated_rest_of_t_is_the_pins_erro
 fn a_call_the_pin_rejects_for_its_spread_is_its_error_alone() {
     // An array into a required parameter (TS2556), a tuple of too many
     // (TS2554), too few for a tuple's rest (TS2554): the pin's error covers
-    // the call; under a directive that hides it, the call is refused.
+    // the call, under a directive too, which hides nothing.
     for (source, error) in [
         (
             "function two(a: number, b: number): number {\n  return a;\n}\nfunction main(xs: number[]): number {\n  return two(...xs);\n}\n",
@@ -639,19 +652,20 @@ fn a_call_the_pin_rejects_for_its_spread_is_its_error_alone() {
         let found = located(source);
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
         assert_eq!(found[0].1, error, "{source}\n{found:#?}");
-        let hidden = source.replace("  return", "  // @ts-ignore\n  return");
-        let found = located(&hidden);
-        assert_eq!(found.len(), 1, "{hidden}\n{found:#?}");
-        assert!(
-            found[0].1 == not_lowered("a `CallExpression`"),
-            "{hidden}\n{found:#?}"
+        let directed = source.replace("  return", "  // @ts-ignore\n  return");
+        let mut expected = found;
+        expected.extend(
+            directed
+                .matches("// @ts-ignore")
+                .map(|_| ("// @ts-ignore".to_string(), IGNORED.to_string())),
         );
+        assert_eq!(located(&directed), expected, "{directed}");
     }
     // A tuple's rest parameter, too few written arguments (TS2554).
     let source = "function k(...args: [number, string]): number {\n  return 1;\n}\nfunction main(): number {\n  // @ts-ignore\n  return k(1);\n}\n";
     assert_eq!(
         located(source),
-        [("k(1)".to_string(), not_lowered("a `CallExpression`"))]
+        under_a_directive("k", "Expected 2 arguments, but got 1.")
     );
 }
 
@@ -959,24 +973,31 @@ fn a_generic_function_packed_into_a_rest_whose_bound_holds_a_function_is_refused
 
 #[test]
 fn a_rest_of_t_in_its_scope_takes_the_spread_of_a_value_of_t_alone() {
-    // INT-050's review, round 10: under a directive, a spread with more
-    // arguments, or of another array, is no `T`: refused.
+    // INT-050's review, round 10: a spread with more arguments, or of
+    // another array, is no `T`: the pin's error, under a directive too
+    // (which hides nothing), covers the call.
     // A tuple's spread at a fixed position before it (review round 11),
     // of required elements that fill the fixed parameters: the tail of
     // the arguments (INT-081, D-479).
     let source = "function f<T extends unknown[]>(a: number, ...r: T): number {\n  return a + r.length;\n}\nfunction g<T extends unknown[]>(...xs: T): number {\n  const pair: [number] = [2];\n  return f(...pair, ...xs);\n}\n";
     let t = lowered(source);
     assert_eq!(calls(&t, "f<>").len(), 1, "{:?}", calls(&t, ""));
-    for call in ["f(...xs, 1, 2)", "f(1, ...xs)", "f(...zs)"] {
+    for (call, at, argument) in [
+        ("f(...xs, 1, 2)", "...xs, 1, 2", "[...T, number, number]"),
+        ("f(1, ...xs)", "1, ...xs", "[1, ...T]"),
+        ("f(...zs)", "...zs", "number[]"),
+    ] {
         let source = format!(
             "function outer<T extends [number]>(...xs: T): number {{\n  const zs: number[] = [1, 2];\n  const f = (...ys: T): number => ys.length;\n  // @ts-ignore\n  return {call};\n}}\n"
         );
         assert_eq!(
             located(&source),
-            [(
-                call.to_string(),
-                not_lowered("a call that packs its arguments into `T`")
-            )],
+            under_a_directive(
+                at,
+                &format!(
+                    "Argument of type '{argument}' is not assignable to parameter of type 'T'."
+                )
+            ),
             "{source}"
         );
     }
@@ -1385,7 +1406,28 @@ fn a_tuples_spread_before_a_generic_rest_passes_the_arguments_tail() {
 #[test]
 fn rest_unions_left_are_refused_with_their_owners() {
     // (INT-081, D-479.) Arguments of no member under a directive: the
-    // pin's error, PRF-002's (row `suppression-directives`).
+    // pin's error, which no suppression directive hides (row
+    // `suppression-directives`).
+    assert_eq!(
+        located(
+            "function u(...xs: [number] | [string, string]): number { return xs.length; }\nfunction main(): number {\n  // @ts-ignore\n  return u(true);\n}\n",
+        ),
+        under_a_directive(
+            "true",
+            "Argument of type '[true]' is not assignable to parameter of type '[number] | [string, string]'."
+        )
+    );
+    // A spread of an array at a fixed parameter, the pin's TS2556 under a
+    // directive (INT-083's review, round 1).
+    assert_eq!(
+        located(
+            "function f(a: number, ...xs: [number] | [string, string]): number { return xs.length; }\nfunction main(nums: number[]): number {\n  // @ts-ignore\n  return f(...nums);\n}\n",
+        ),
+        under_a_directive(
+            "...nums",
+            "A spread argument must either have a tuple type or be passed to a rest parameter."
+        )
+    );
     let refusal = |source: &str| {
         let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
         assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
@@ -1398,24 +1440,6 @@ fn rest_unions_left_are_refused_with_their_owners() {
                 .unwrap_or_default(),
         )
     };
-    let ((at, message), note) = refusal(
-        "function u(...xs: [number] | [string, string]): number { return xs.length; }\nfunction main(): number {\n  // @ts-ignore\n  return u(true);\n}\n",
-    );
-    assert_eq!(
-        (at.as_str(), message),
-        (
-            "u(true)",
-            not_lowered("a call that packs its arguments into `[number] | [string, string]`")
-        )
-    );
-    assert!(note.contains("PRF-002"), "{note}");
-    // A spread of an array at a fixed parameter, the pin's TS2556 under a
-    // directive: PRF-002's too (INT-083's review, round 1).
-    let ((at, _), note) = refusal(
-        "function f(a: number, ...xs: [number] | [string, string]): number { return xs.length; }\nfunction main(nums: number[]): number {\n  // @ts-ignore\n  return f(...nums);\n}\n",
-    );
-    assert_eq!(at, "f(...nums)");
-    assert!(note.contains("PRF-002"), "{note}");
     // A tagged template's object, of a member the pin's
     // `TemplateStringsArray` is of and the contract's `readonly string[]`
     // is not: no claim of a hidden error (INT-081's review, round 2); the
@@ -1425,27 +1449,35 @@ fn rest_unions_left_are_refused_with_their_owners() {
         "function t(...xs: [{ readonly raw: readonly string[] }] | [number]): number { return xs.length; }\nfunction main(): number { return t`a`; }\n",
     );
     assert_eq!(at, "t`a`");
-    assert!(!note.contains("PRF-002"), "{note}");
+    assert!(!note.contains("suppression-directives"), "{note}");
     assert!(note.contains("EXT-001"), "{note}");
     // Of no member as the pin types the object either, under a directive:
-    // the pin's error, PRF-002's.
-    let ((at, _), note) = refusal(
-        "function t(...xs: [{ readonly raw: number }] | [number]): number { return xs.length; }\nfunction main(): number {\n  // @ts-ignore\n  return t`a`;\n}\n",
+    // the pin's error.
+    assert_eq!(
+        located(
+            "function t(...xs: [{ readonly raw: number }] | [number]): number { return xs.length; }\nfunction main(): number {\n  // @ts-ignore\n  return t`a`;\n}\n",
+        ),
+        under_a_directive(
+            "`a`",
+            "Argument of type '[TemplateStringsArray]' is not assignable to parameter of type '[number] | [{ readonly raw: number; }]'."
+        )
     );
-    assert_eq!(at, "t`a`");
-    assert!(note.contains("PRF-002"), "{note}");
     // A spread of a tuple of optional elements before a generic rest's,
     // whose arguments fit the fixed parameters: TypeScript's behavior
     // (row `optional-spread-generic-rest`, `Proposed`), the positions the
-    // run time's; with the pin's error under a directive, PRF-002's.
+    // run time's; with the pin's error under a directive, that error.
     lowered(
         "function h<T extends number[]>(f: (a: number, b?: number, ...ys: T) => number, xs: T, pair: [number, number?]): number {\n  return f(...pair, ...xs);\n}\n",
     );
-    let ((at, _), note) = refusal(
-        "function h<T extends number[]>(f: (a: number, b: number, ...ys: T) => number, xs: T, pair: [number, number?]): number {\n  // @ts-ignore\n  return f(...pair, ...xs);\n}\n",
+    assert_eq!(
+        located(
+            "function h<T extends number[]>(f: (a: number, b: number, ...ys: T) => number, xs: T, pair: [number, number?]): number {\n  // @ts-ignore\n  return f(...pair, ...xs);\n}\n",
+        ),
+        under_a_directive(
+            "...pair",
+            "Argument of type 'number | undefined' is not assignable to parameter of type 'number'."
+        )
     );
-    assert_eq!(at, "f(...pair, ...xs)");
-    assert!(note.contains("PRF-002"), "{note}");
 }
 
 #[test]

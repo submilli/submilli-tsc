@@ -2,3 +2,7 @@ types: 112 of 372 tsc entries compared, 0 differ
 
 errors:
 line 1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 21: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 22: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 23: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 24: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)

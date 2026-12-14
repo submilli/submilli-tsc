@@ -67,8 +67,8 @@ impl Lowerer<'_, '_> {
             operand.kind(ast),
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
         ) {
-            // The pin's TS2703 is at every other operand; with its error
-            // hidden by a suppression directive, PRF-002's.
+            // The pin's TS2703 is at every other operand, and covers the
+            // refusal (no suppression directive hides it, PRF-002).
             return Err(self.refuse_kind(node));
         }
         // A `delete` in an optional chain (`delete o?.p`, `chains`):

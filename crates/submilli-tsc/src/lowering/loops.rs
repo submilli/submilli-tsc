@@ -658,9 +658,8 @@ impl<'l> Lowerer<'l, '_> {
     /// of the type the check recorded for the iterated value: no check
     /// again, and none of its errors).
     pub(super) fn iterated_type(&mut self, statement: Node) -> Step<TypeId> {
-        // A value TypeScript iterates no type of: the pin's error (TS2488)
-        // covers it, or, where a suppression directive hides that error,
-        // it is refused.
+        // A value TypeScript iterates no type of: the pin's error (TS2488),
+        // which covers the refusal.
         match self.iterated_checked(statement) {
             Some(iterated) => Ok(iterated),
             None => Err(self.refuse_kind(statement)),

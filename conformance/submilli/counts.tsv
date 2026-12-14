@@ -2,7 +2,7 @@
 # `row` lines: the cases whose differences name the row.
 # Written by `UPDATE_SUBMILLI_MODE=1`; any change fails the `conformance` stage.
 excluded	absent-globals	24
-excluded	ambient-declarations	678
+excluded	ambient-declarations	679
 excluded	arguments	13
 excluded	array-holes	4
 excluded	decorators	7
@@ -22,7 +22,7 @@ excluded	feature:using	8
 excluded	function-expando	22
 excluded	generic-value-conversions	5
 excluded	import-equals	17
-excluded	not-lowered	732
+excluded	not-lowered	729
 excluded	require	5
 excluded	runtime-evaluation	12
 excluded	var	1882
@@ -37,11 +37,15 @@ not-a-script	.mts	6
 not-a-script	.tsx	312
 not-text		1
 option-mismatch		2923
-pass		1689
+pass		1625
 relax	named-iterator-protocol	1
 relax	typed-multi-catch	1
+strict	definite-assignment-assertion	2
 strict	new-target-function	1
+strict	required-initializer	51
+strict	suppression-directives	3
 strict	throw-error-only	6
+strict	void-position	10
 syntax		534
 row	absent-globals	122
 row	accessor-half-redefinition	3
@@ -52,6 +56,7 @@ row	array-length-constructor	8
 row	builtin-namespace-write	1
 row	catch-binding-error	15
 row	decorators	238
+row	definite-assignment-assertion	65
 row	delete	5
 row	dynamic-import	22
 row	export-equals	74
@@ -71,14 +76,17 @@ row	generic-value-conversions	53
 row	import-equals	186
 row	named-iterator-protocol	3
 row	new-target-function	4
-row	not-lowered	1533
+row	not-lowered	1526
 row	require	12
+row	required-initializer	137
 row	reserved-namespace	3
 row	runtime-evaluation	25
 row	static-method-value-this	8
 row	super-call-value	9
 row	super-object-literal	3
+row	suppression-directives	19
 row	template-invalid-escape	1
 row	throw-error-only	32
 row	typed-multi-catch	2
 row	var	3854
+row	void-position	109

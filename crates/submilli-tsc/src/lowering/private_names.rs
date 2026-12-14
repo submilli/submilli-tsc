@@ -266,8 +266,8 @@ impl<'l> Lowerer<'l, '_> {
             return self.lower_written_store(node);
         }
         let ClassMemberKind::Field(name, sig) = member.kind else {
-            // A private method written (the pin's TS2803, under a
-            // suppression directive, PRF-002): JavaScript throws a
+            // A private method written (the pin's TS2803, which covers the
+            // refusal): JavaScript throws a
             // `TypeError`.
             let construct = format!(
                 "the private method `{}` of the class `{}` written",
@@ -276,8 +276,8 @@ impl<'l> Lowerer<'l, '_> {
             );
             return Err(self.refuse(node, &construct));
         };
-        // A private accessor of no setter (the pin's TS2803, under a
-        // suppression directive, PRF-002): JavaScript throws a `TypeError`.
+        // A private accessor of no setter (the pin's TS2803, which covers
+        // the refusal): JavaScript throws a `TypeError`.
         if sig.readonly && self.is_private_getter_alone(node) {
             let construct = format!(
                 "the private accessor `{name}` of the class `{}` of no setter, written",
@@ -362,8 +362,8 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse_kind(node));
         };
         let right = node.right(ast);
-        // A value that may be primitive (the pin's TS2361, under a
-        // suppression directive, PRF-002: its right operand is not
+        // A value that may be primitive (the pin's TS2361, which covers the
+        // refusal: its right operand is not
         // assignable to `object`, `checkInExpression`): JavaScript throws a
         // `TypeError` where it is one, which no class's test says.
         if let Some(right_ty) = self

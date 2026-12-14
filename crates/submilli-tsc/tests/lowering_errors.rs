@@ -223,7 +223,7 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     // TypeScript types the literal `any` (a spread of its error type), so
-    // it is the placeholder; a read of `o.b` is I-177's (PRF-002).
+    // it is the placeholder; a read of `o.b` is I-177's (PRF-015).
     (
         "interface_spread_source_rejected",
         "interface P {\n  a: number;\n}\nfunction f(p: P): number {\n  const o = { b: 1, ...p.nope };\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
@@ -1334,7 +1334,7 @@ fn a_function_the_lowering_refuses_is_refused_where_it_is_called() {
     // each, lowered before them, are refused with their errors as the
     // roots, and the tree, which comes back whole (INT-026), names no
     // function it lacks and keeps nothing of their parameters.
-    let source = "function main(): number {\n  const a = f();\n  const b = g(1);\n  return 0;\n}\nfunction f(this: void): number {\n  return 1;\n}\nfunction g<T extends Box<any>>(x: number): number {\n  return x;\n}\nfunction h(y: number): Box<any> {\n  return { t: y };\n}\ninterface Box<T> {\n  t: T;\n}\n";
+    let source = "function main(): number {\n  const a = f();\n  const b = g(1);\n  return 0;\n}\nfunction f(this: unknown): number {\n  return 1;\n}\nfunction g<T extends Box<any>>(x: number): number {\n  return x;\n}\nfunction h(y: number): Box<any> {\n  return { t: y };\n}\ninterface Box<T> {\n  t: T;\n}\n";
     let checked = check_script(source, FILE).unwrap();
     let messages: Vec<&str> = checked
         .diagnostics
@@ -1539,13 +1539,17 @@ const ROUND_1: &[(&str, &[&str])] = &[
             "this compiler cannot lower the type `[string, ...string[]]` to the runtime's typed AST yet",
         ],
     ),
-    // Review round 2: both declarations' errors hidden, an unrelated one
-    // reported: the redeclaration is refused beside it.
+    // Review round 2: both declarations under a suppression directive,
+    // which hides nothing (row `suppression-directives`, PRF-002), an
+    // unrelated error beside them: the redeclaration's errors cover it.
     (
         "// @ts-ignore\nlet g = 1;\n// @ts-ignore\nlet g = 2;\nfunction main(): number {\n  return missing;\n}\n",
         &[
+            "Cannot redeclare block-scoped variable 'g'.",
+            "Cannot redeclare block-scoped variable 'g'.",
             "Cannot find name 'missing'.",
-            "this compiler cannot lower a second declaration of `g` to the runtime's typed AST yet",
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
         ],
     ),
     // A generic function implemented twice: the first is the tree's, and
@@ -1568,33 +1572,52 @@ const ROUND_1: &[(&str, &[&str])] = &[
     ),
     (
         "let g = 1;\n// @ts-ignore\nlet g = 2;\nfunction main(): number {\n  return g;\n}\n",
-        &["Cannot redeclare block-scoped variable 'g'."],
+        &[
+            "Cannot redeclare block-scoped variable 'g'.",
+            "Cannot redeclare block-scoped variable 'g'.",
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+        ],
     ),
     (
         "// @ts-ignore\nlet g = 1;\n// @ts-ignore\nlet g = 2;\nfunction main(): number {\n  return g;\n}\n",
-        &["this compiler cannot lower a second declaration of `g` to the runtime's typed AST yet"],
+        &[
+            "Cannot redeclare block-scoped variable 'g'.",
+            "Cannot redeclare block-scoped variable 'g'.",
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+        ],
     ),
     (
         "function f(): number {\n  return 1;\n}\n// @ts-expect-error\nfunction f(): number {\n  return 2;\n}\nfunction main(): number {\n  return f();\n}\n",
-        &["Duplicate function implementation."],
+        &[
+            "Duplicate function implementation.",
+            "Duplicate function implementation.",
+            "Diagnostic suppression directive '@ts-expect-error' has no effect; fix the reported errors",
+        ],
     ),
     (
         "const z: string = 1;\nlet g = 1;\n// @ts-ignore\nlet g = 2;\nfunction main(): number {\n  return g;\n}\n",
         &[
             "Type 'number' is not assignable to type 'string'.",
             "Cannot redeclare block-scoped variable 'g'.",
+            "Cannot redeclare block-scoped variable 'g'.",
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
         ],
     ),
     (
         "const z: string = 1;\nfunction main(): number {\n  // @ts-ignore\n  break;\n  return 0;\n}\n",
         &[
             "Type 'number' is not assignable to type 'string'.",
-            "this compiler cannot lower a `BreakStatement` to the runtime's typed AST yet",
+            "Jump target cannot cross function boundary.",
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
         ],
     ),
     (
         "function main(): number {\n  // @ts-ignore\n  break;\n  return 0;\n}\n",
-        &["this compiler cannot lower a `BreakStatement` to the runtime's typed AST yet"],
+        &[
+            "Jump target cannot cross function boundary.",
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+        ],
     ),
     (
         "const c: number;\nfunction main(): number {\n  const d: number;\n  return 0;\n}\n",
@@ -1653,8 +1676,9 @@ const ROUND_1: &[(&str, &[&str])] = &[
 
 #[test]
 fn each_program_of_review_round_1_gives_its_errors_and_a_whole_tree() {
-    // INT-026's first review: a redeclaration or a jump whose error a
-    // directive hides is refused, never an internal failure; a `const`
+    // INT-026's first review: a redeclaration or a jump under a
+    // suppression directive, which hides nothing (PRF-002), is the pin's
+    // error, never an internal failure; a `const`
     // without an initializer is the pin's error alone; a construct the
     // lowering does not take is reported beside the errors, also under a
     // placeholder; an argument's own error does not cover its call's

@@ -56,6 +56,36 @@ fn refused(source: &str) -> Vec<Diagnostic> {
     diagnostics
 }
 
+/// The messages of `source`'s diagnostics, each with its notes' texts.
+fn with_notes(source: &str) -> Vec<(String, Vec<String>)> {
+    refused(source)
+        .into_iter()
+        .map(|diagnostic| {
+            (
+                diagnostic.message,
+                diagnostic.notes.into_iter().map(|(_, note)| note).collect(),
+            )
+        })
+        .collect()
+}
+
+/// The pin's `error` under a `// @ts-ignore`, which hides nothing (row
+/// `suppression-directives`): its note at the directive, and the
+/// directive's warning.
+fn under_a_directive(error: &str) -> Vec<(String, Vec<String>)> {
+    vec![
+        (
+            error.to_string(),
+            vec!["this suppression directive does not hide the error in Submilli".to_string()],
+        ),
+        (
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+                .to_string(),
+            Vec::new(),
+        ),
+    ]
+}
+
 /// The STC0025 error of `construct` at the first `needle` of `source`.
 fn not_lowered(source: &str, needle: &str, construct: &str) -> Diagnostic {
     let start = u32::try_from(source.find(needle).expect(needle)).unwrap();
@@ -2177,8 +2207,8 @@ fn a_namespace_under_a_non_null_assertion_is_named() {
 #[test]
 fn a_package_namespace_is_no_built_in_one() {
     // A package's namespace through a value that is no name: the note
-    // names no module's file; its member written under a directive: no
-    // O-151 sentence (the rust review, round 6).
+    // names no module's file; its member written under a directive: the
+    // pin's error alone, no rule of O-151's (the rust review, round 6).
     let source = "import * as uuid from \"submilli:uuid\";\nconst b = Math.random() > 2;\nconst n = (b ? uuid : uuid).v4().length;\n";
     let found = refused(source);
     let notes: Vec<&str> = found
@@ -2197,18 +2227,9 @@ fn a_package_namespace_is_no_built_in_one() {
     );
     let source =
         "import * as uuid from \"submilli:uuid\";\n// @ts-ignore\nuuid.v4 = () => \"x\";\n";
-    let found = refused(source);
-    let notes: Vec<&str> = found
-        .iter()
-        .flat_map(|diagnostic| diagnostic.notes.iter().map(|(_, note)| note.as_str()))
-        .collect();
-    assert!(
-        notes.iter().any(|note| note.contains("owner PRF-002")),
-        "{found:#?}"
-    );
-    assert!(
-        notes.iter().all(|note| !note.contains("O-151")),
-        "{notes:?}"
+    assert_eq!(
+        with_notes(source),
+        under_a_directive("Cannot assign to 'v4' because it is a read-only property.")
     );
 }
 
@@ -2248,23 +2269,19 @@ fn a_write_of_a_namespaces_member_is_the_rules_one_error() {
             "{source}\n{diagnostics:#?}"
         );
     }
-    // A write TypeScript rejects, hidden by a directive: the write's own
-    // refusal, with its owner (PRF-002) and O-151's repair.
-    for source in [
-        "// @ts-ignore\nMath.nothing = 1;\n",
-        "// @ts-ignore\nMath.PI = 3;\n",
+    // A write TypeScript rejects, under a directive (which hides
+    // nothing): the pin's error alone, which covers the write.
+    for (source, error) in [
+        (
+            "// @ts-ignore\nMath.nothing = 1;\n",
+            "Property 'nothing' does not exist on type 'typeof Math'.",
+        ),
+        (
+            "// @ts-ignore\nMath.PI = 3;\n",
+            "Cannot assign to 'PI' because it is a read-only property.",
+        ),
     ] {
-        let diagnostics = refused(source);
-        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
-        assert!(
-            diagnostics[0]
-                .message
-                .contains("a write of a member of the namespace `Math`")
-                && diagnostics[0].notes.iter().any(|(_, note)| {
-                    note.contains("row `builtin-namespace-write`") && note.contains("owner PRF-002")
-                }),
-            "{source}\n{diagnostics:#?}"
-        );
+        assert_eq!(with_notes(source), under_a_directive(error), "{source}");
     }
     // Where no rule's error covers it (a cast the checker types `any`
     // reads the namespace as a value): the namespace's refusal.

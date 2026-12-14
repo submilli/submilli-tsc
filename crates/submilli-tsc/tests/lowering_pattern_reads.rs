@@ -43,6 +43,10 @@ fn located(source: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The warning at a suppression directive (row `suppression-directives`).
+const WARNING: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -690,7 +694,9 @@ fn a_name_every_object_inherits_is_no_literals_missing_property() {
 fn a_computed_keys_guards_in_programs_with_errors_and_under_a_directive() {
     // A key the checker could not type beside an object rest is its error
     // alone (review round 1); a read the pin rejects under a directive is
-    // refused by its kind. (A key that may name a member of an array
+    // the pin's error, which a directive does not hide (row
+    // `suppression-directives`) and which covers the read, with the
+    // directive's warning. (A key that may name a member of an array
     // lowers since INT-061: `lowering_pattern_rests`.)
     let source = "function f(r: { a: number; b: number }): number {\n  const { [nowhere]: v, ...rest } = r;\n  return 0;\n}\nfunction main(): number { return 0; }\n";
     assert_eq!(
@@ -709,7 +715,13 @@ fn a_computed_keys_guards_in_programs_with_errors_and_under_a_directive() {
     let source = "function f(xs: number[], k: string): number {\n  // @ts-ignore\n  const { [k]: v } = xs;\n  return 0;\n}\nfunction main(): number { return 0; }\n";
     assert_eq!(
         located(source),
-        [("[k]".to_string(), not_lowered("a `ComputedPropertyName`"))]
+        [
+            (
+                "k".to_string(),
+                "Type 'number[]' has no matching index signature for type 'string'.".to_string()
+            ),
+            ("// @ts-ignore".to_string(), WARNING.to_string()),
+        ]
     );
 }
 
@@ -780,16 +792,31 @@ fn a_primitive_generic_intersections_value_is_held_as_it_is_in_its_dispatch() {
 
 #[test]
 fn a_key_the_pin_rejects_under_a_directive_and_a_default_of_a_value_a_string_may_be() {
-    // A key of no string's or number's type (TS2538, hidden) is refused
-    // for its type, in either kind of pattern (round 3).
+    // A key of no string's or number's type is the pin's TS2464 and
+    // TS2538, which a directive does not hide (row
+    // `suppression-directives`) and which cover the read, in either kind of
+    // pattern (round 3), with each directive's warning.
     let source = "function f(xs: number[], k: boolean, o: { [n: number]: string }, i: number): number {\n  let w = 0;\n  let e = \"\";\n  // @ts-ignore\n  const { [k]: v } = xs;\n  // @ts-ignore\n  ({ [k]: w } = xs);\n  const { [i]: c = \"d\" } = o;\n  ({ [i]: e = \"e\" } = o);\n  return 1;\n}\nfunction main(): number { return 0; }\n";
-    let boolean = not_lowered("a computed key of the type `boolean` in a pattern");
+    let computed = (
+        "[k]".to_string(),
+        "A computed property name must be of type 'string', 'number', 'symbol', or 'any'."
+            .to_string(),
+    );
+    let index = (
+        "k".to_string(),
+        "Type 'boolean' cannot be used as an index type.".to_string(),
+    );
+    let warning = ("// @ts-ignore".to_string(), WARNING.to_string());
     // (The default lowers since INT-061: `lowering_pattern_rests`.)
     assert_eq!(
         located(source),
         [
-            ("[k]".to_string(), boolean.clone()),
-            ("[k]".to_string(), boolean)
+            computed.clone(),
+            index.clone(),
+            computed,
+            index,
+            warning.clone(),
+            warning
         ]
     );
 }

@@ -78,13 +78,13 @@
 //! CD-024) or one the pin names otherwise than JavaScript (`[-0]`, row
 //! `computed-name-key`, whose rule rejects it, O-155, `class_rules`), a
 //! static abstract property or one of an initializer (TS1243, TS1267,
-//! PRF-002);
+//! which cover the refusals);
 //! a static accessor's property of no getter read (row `setter-only-read`,
 //! O-120, PRF-008); a static field of no initializer (row
-//! `static-field-init`, O-08, PRF-008); what the pin rejects, under a
-//! suppression directive (a static `prototype`, a member named
-//! `constructor` that no method is, a static abstract method or
-//! accessor: PRF-002, D-427, D-733). A class declared below the top level and a class expression
+//! `static-field-init`, O-08, PRF-008); what the pin rejects (a static
+//! `prototype`, a member named `constructor` that no method is, a static
+//! abstract method or accessor: the pin's error covers each since
+//! PRF-002, D-427, D-733). A class declared below the top level and a class expression
 //! are row `nested-classes`' (EXT-001), and a class read as a value row
 //! `class-values`' (EXT-001).
 
@@ -284,7 +284,7 @@ impl Lowerer<'_, '_> {
                 "the class `{}` of two type parameters of one name",
                 script_type.name()
             );
-            let note = "TypeScript reports the second (TS2300), which covers this refusal; a suppression directive hides that error, which Submilli reports once PRF-002 builds row `suppression-directives` (the operator's O-10)".to_string();
+            let note = "TypeScript reports the second (TS2300), which covers this refusal (no suppression directive hides it, row `suppression-directives`)".to_string();
             return Err(self.refuse_with_note(declaration, &construct, note));
         }
         // A base refused for a covered or rooted stop alone stops the
@@ -633,8 +633,7 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse(modifier, "a `declare` member"));
         }
         // `accessor` on a member that is no property (the pin's TS1275 at
-        // the keyword, which covers its refusal there; under a suppression
-        // directive, PRF-002).
+        // the keyword, which covers its refusal there).
         if !auto_accessor
             && let Some(modifier) = member
                 .modifiers(ast)
@@ -661,16 +660,16 @@ impl Lowerer<'_, '_> {
             visibility_of(flags)
         };
         // An abstract private name (the pin's TS18019) and `#constructor`
-        // (TS18012), under a suppression directive (PRF-002): the contract
+        // (TS18012), whose errors cover the refusals: the contract
         // has no abstract private name, and JavaScript's parser rejects
         // `#constructor` before the script runs.
         if private_name && (flags.intersects(ModifierFlags::ABSTRACT) || name == "#constructor") {
             let construct = format!("the private name `{name}` of the class `{class}`");
             return Err(self.refuse(member, &construct));
         }
-        // A private abstract method or accessor (the pin's TS1243, under a
-        // suppression directive), which no subclass can implement: the
-        // contract's abstract member is none (CD-030; PRF-002). An
+        // A private abstract method or accessor (the pin's TS1243, which
+        // covers the refusal), which no subclass can implement: the
+        // contract's abstract member is none (CD-030). An
         // abstract property declares nothing, private or not.
         if flags.intersects(ModifierFlags::ABSTRACT)
             && visibility == submilli_front_end::Visibility::Private
@@ -699,7 +698,7 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse(member, &construct));
         }
         // A private name declared static and of the instance both (the
-        // pin's TS2804, under a suppression directive, PRF-002):
+        // pin's TS2804, which covers the refusal):
         // JavaScript's parser rejects it before the script runs.
         if private_name && members.private_names.contains(&(name.clone(), !is_static)) {
             let construct = format!(
@@ -711,8 +710,8 @@ impl Lowerer<'_, '_> {
             members.private_names.insert((name.clone(), is_static));
         }
         // A static `prototype` (the pin's TS2699) and a field named
-        // `constructor` by no computed name (TS18006), under a suppression
-        // directive (PRF-002): JavaScript throws a `TypeError` where the
+        // `constructor` by no computed name (TS18006), whose errors cover
+        // the refusals: JavaScript throws a `TypeError` where the
         // class is defined, and a `SyntaxError` before the script runs. A
         // computed name, `["constructor"]`, names a field or an accessor
         // of that name, which TypeScript and JavaScript accept.
@@ -726,7 +725,7 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse(member, &construct));
         }
         // An accessor named `constructor` by an identifier (the pin's
-        // TS1341, under a suppression directive, PRF-002): a `SyntaxError`
+        // TS1341, which covers the refusal): a `SyntaxError`
         // in JavaScript. By a string (`get "constructor"()`), which
         // TypeScript accepts and JavaScript rejects as that early error, it
         // is lowered as TypeScript means it (D-380's rule; I-339).
@@ -743,8 +742,8 @@ impl Lowerer<'_, '_> {
                 self.build_auto_accessor(member, (class, &name, private_name), members)?;
             }
             // A static abstract property (the pin's TS1243) or one of an
-            // initializer (TS1267), under a suppression directive
-            // (PRF-002): JavaScript defines the property, which the
+            // initializer (TS1267), whose errors cover the refusals:
+            // JavaScript defines the property, which the
             // abstract one would not.
             SyntaxKind::PropertyDeclaration
                 if flags.intersects(ModifierFlags::ABSTRACT)
@@ -798,9 +797,9 @@ impl Lowerer<'_, '_> {
                     members.fields.insert(name, sig);
                 }
             }
-            // A static abstract method (the pin's TS1243, under a
-            // suppression directive), which JavaScript's class does not
-            // define (`C.m` is `undefined`; PRF-002, D-427).
+            // A static abstract method (the pin's TS1243, which covers the
+            // refusal), which JavaScript's class does not define (`C.m` is
+            // `undefined`; D-427).
             SyntaxKind::MethodDeclaration
                 if is_static && flags.intersects(ModifierFlags::ABSTRACT) =>
             {
@@ -881,10 +880,10 @@ impl Lowerer<'_, '_> {
                 into.insert(name.clone(), sig);
                 visible.insert(name, visibility);
             }
-            // A static abstract accessor of no body (the pin's TS1243,
-            // under a suppression directive), which JavaScript's class
+            // A static abstract accessor of no body (the pin's TS1243),
+            // which JavaScript's class
             // does not define (`C.x` is `undefined`), as the static
-            // abstract method above (PRF-002, D-733). One with a body is
+            // abstract method above (D-733). One with a body is
             // an accessor the class has (D-733 (9)).
             SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
                 if is_static && is_abstract_member_declaration(ast, member) =>
@@ -2037,7 +2036,7 @@ impl Lowerer<'_, '_> {
         }
         let ast = self.ast;
         // A member no class declares read through an instance's `this`
-        // (`this.zz` under a suppression directive, the pin's TS2339): the
+        // (`this.zz`, the pin's TS2339, which covers it): the
         // fixed program refuses it as an instance's unknown member (I-546).
         if node.kind(ast) == SyntaxKind::PropertyAccessExpression
             && let this = super::expressions::skip_parentheses(ast, node.expression(ast))
@@ -2408,9 +2407,9 @@ impl Lowerer<'_, '_> {
     /// object type of no member (TypeScript's `isEmptyObjectType`: `{}`,
     /// an interface of none, an intersection of such) that names no
     /// class, or a union of such types with primitive ones. A place of
-    /// primitive types alone holds no object (the pin's TS2322, under a
-    /// suppression directive), and a class's instance type, of members or
-    /// none, holds its instances alone (row `nominal-classes`, O-30).
+    /// primitive types alone holds no object (the pin's TS2322), and a
+    /// class's instance type, of members or none, holds its instances
+    /// alone (row `nominal-classes`, O-30).
     fn holds_any_object(&mut self, slot: TypeId) -> bool {
         let members: Vec<TypeId> = if self.checker.ty(slot).flags.intersects(TypeFlags::UNION) {
             self.checker.ty(slot).types_list().iter().copied().collect()
@@ -3644,10 +3643,10 @@ impl Lowerer<'_, '_> {
             // nothing on the prototype and ignores the body, an empty
             // block of its own (CD-030, SUB-2507). Any other member of
             // no body is one the tree does not flag: an accessor that is
-            // not abstract (the pin's TS1005, under a suppression
-            // directive), static or not. Its call throws, as before
+            // not abstract (the pin's TS1005), static or not. Its call
+            // throws, as before
             // CD-030 (D-423; an empty block would end a getter with no
-            // value of its type, PRF-002). (A static abstract member is
+            // value of its type). (A static abstract member is
             // refused where the class's entry is built.)
             if body.is_nil() {
                 let thrown = if is_abstract_member_declaration(ast, member) {
@@ -5149,8 +5148,8 @@ impl<'l> Lowerer<'l, '_> {
     /// Refuses the element access `node` of a class's instance by a key
     /// that names no member of the class or several (`class_keys` reads a
     /// key of several string literals' names): a key of a `string` or a
-    /// number type, the pin's TS7053 under a suppression directive
-    /// (PRF-002, D-427; a key of a type parameter, row
+    /// number type, the pin's TS7053, which covers the refusal (D-427; a
+    /// key of a type parameter, row
     /// `class-generic-key`, is lowered: `generic_classes`).
     pub(super) fn refuse_class_element(&mut self, node: Node) -> Step<()> {
         let left = node.expression(self.ast);
@@ -6068,10 +6067,9 @@ impl Lowerer<'_, '_> {
                 return Err(self.refuse_with_note(node, &construct, note));
             }
         };
-        // A left operand of primitive values alone (the pin's TS2358, under
-        // a suppression directive, by its criterion,
-        // `allTypesAssignableToKind`): `false` in JavaScript, and no value
-        // of an object the run-time test reads.
+        // A left operand of primitive values alone (the pin's TS2358, by
+        // its criterion, `allTypesAssignableToKind`): `false` in
+        // JavaScript, and no value of an object the run-time test reads.
         let left = super::expressions::skip_parentheses(ast, node.left(ast));
         if let Some(left_ty) = self.expression_facts(left).map(|facts| facts.ty)
             && !self
@@ -6215,8 +6213,8 @@ impl Lowerer<'_, '_> {
     /// `receiver_ty`, an instance of a class of the script, where the class
     /// declares no property `name` to write: a member it does not declare
     /// that is no member of every object (`Object`'s interface), or a
-    /// property of a getter alone (the pin's TS2540, under a suppression
-    /// directive: JavaScript throws a `TypeError`). A member of every
+    /// property of a getter alone (the pin's TS2540, which covers the
+    /// refusal: JavaScript throws a `TypeError`). A member of every
     /// object written (`c.toString = f`), and a method of an instance of a
     /// class of the global scope (`e.toString = f` of an `Error`), give the
     /// instance an own property over the prototype's member, as
@@ -6279,8 +6277,8 @@ impl Lowerer<'_, '_> {
 
     /// The refusal of the write `node` (`C.nope = 1`, `C["nope"] = 1`) of a
     /// member that no class declares, through a class named
-    /// (`names_class`): JavaScript gives the class an own property (PRF-002,
-    /// D-427), at the access, which the pin's TS2339 at its name covers.
+    /// (`names_class`): JavaScript gives the class an own property (D-427),
+    /// at the access, which the pin's TS2339 at its name covers.
     pub(super) fn refuse_undeclared_static_write(&mut self, node: Node) -> Stop {
         let ast = self.ast;
         let text = self.source_text(node);
@@ -6621,8 +6619,8 @@ impl<'l> Lowerer<'l, '_> {
     /// class a static's `this` is (`None` for an instance's member): a
     /// static field's global, of its own class, or through a subclass its
     /// own property's setter (`static_shadows`);
-    /// a static accessor's setter (one of no setter, the pin's TS2540
-    /// under a suppression directive, throws a `TypeError` in JavaScript),
+    /// a static accessor's setter (one of no setter, the pin's TS2540,
+    /// throws a `TypeError` in JavaScript),
     /// through a subclass too, which JavaScript's setter is called for. A
     /// static method a write names is a static field (`static_shadows`).
     pub(super) fn static_member_written(
@@ -7181,9 +7179,8 @@ fn is_literal_name(ast: &crate::ast::Ast, name: Node) -> bool {
 
 /// Whether the method or accessor `member` is the contract's abstract
 /// member (CD-030, `abstract_member`): `abstract` and of no body, which
-/// defines nothing on the prototype. One with a body (the pin's TS1245,
-/// under a suppression directive) is a member the prototype has, as
-/// JavaScript's class has it.
+/// defines nothing on the prototype. One with a body (the pin's TS1245)
+/// is a member the prototype has, as JavaScript's class has it.
 pub(super) fn is_abstract_member_declaration(ast: &crate::ast::Ast, member: Node) -> bool {
     member
         .modifier_flags(ast)

@@ -64,8 +64,7 @@ impl Lowerer<'_, '_> {
         {
             // (In a program with errors, one the checker reports at or
             // types by its error recovery, TypeScript's record not the
-            // use's: a placeholder, INT-026, as `is_erroneous` takes it;
-            // under a directive that hides the error, the checked use.)
+            // use's: a placeholder, INT-026, as `is_erroneous` takes it.)
             let error_typed = self
                 .checker
                 .typed_facts()
@@ -914,9 +913,9 @@ impl Lowerer<'_, '_> {
         if !self.covering().has_errors() {
             return Ok(false);
         }
-        // (Of the error type with no error of its root reported, under a
-        // suppression directive or an object rest target's, no error's:
-        // `covering`'s recovered expressions, I-524.)
+        // (Of the error type with no error of its root reported, an object
+        // rest target's, no error's: `covering`'s recovered expressions,
+        // I-524.)
         if (self.is_error_typed(node) && self.covering().is_recovered(self.span(node)?))
             || self.is_reported_at(node)?
         {
@@ -971,11 +970,9 @@ impl Lowerer<'_, '_> {
     /// `getAssignedType` has no case for, or a member of one), in a program
     /// with errors: TypeScript's `any`, refused as in a program of none
     /// (row `any-ban`), where the error type is otherwise the contract's
-    /// `Error` (I-524). A name not found, and an expression on a line a
-    /// suppression directive covers (`covering`'s hidden ones) of an
-    /// operand of the error type, are lowered as in a program of none,
-    /// where what is under them is refused (a name not found as a
-    /// reference, I-532). `None` for any other node.
+    /// `Error` (I-524). A name not found is lowered as in a program of
+    /// none, where it is refused as a reference (I-532). `None` for any
+    /// other node.
     fn refuse_silent_error_read(&mut self, node: Node) -> Step<Option<Stop>> {
         if !self.covering().has_errors() || !self.is_error_typed(node) {
             return Ok(None);
@@ -985,51 +982,12 @@ impl Lowerer<'_, '_> {
                 .expression_facts(node)
                 .and_then(|facts| facts.symbol)
                 .is_some_and(|symbol| symbol == self.checker.unknown_symbol);
-        // (One a suppression directive hides whose error type is of what is
-        // under it, `nope` of `v + nope` or of `nope()`, is lowered as a
-        // program of no error lowers it, what is under it refused as there,
-        // I-532; where the error is its own, `o.nope`, it is refused here,
-        // at the place that program refuses it.)
         let span = self.span(node)?;
-        if unknown
-            || self.covering().is_recovered(span)
-            || (self.covering().is_hidden(span) && self.has_error_typed_operand(node))
-        {
+        if unknown || self.covering().is_recovered(span) {
             return Ok(None);
         }
         let any = self.checker.any_type;
         Ok(Some(self.refuse_type(node, any)))
-    }
-
-    /// Whether an expression directly under `node` (not a member access's
-    /// name, nor an element access's key where its receiver's type holds no
-    /// error: the access's error type is then the key's own, `o[nope]`
-    /// refused where a program of no error refuses it) is of the checker's
-    /// error type: the error type of `node` is then that operand's.
-    fn has_error_typed_operand(&mut self, node: Node) -> bool {
-        let ast = self.ast;
-        let name = match node.kind(ast) {
-            SyntaxKind::PropertyAccessExpression => node.name(ast),
-            SyntaxKind::ElementAccessExpression => {
-                let receiver = self
-                    .expression_facts(skip_parentheses(ast, node.expression(ast)))
-                    .map(|facts| facts.ty);
-                let erroneous = receiver
-                    .is_some_and(|ty| super::covering::holds_any(self.checker, ty) != Some(false));
-                if erroneous {
-                    Node::NIL
-                } else {
-                    node.argument_expression(ast)
-                }
-            }
-            _ => Node::NIL,
-        };
-        let mut found = false;
-        node.for_each_child(ast, |child| {
-            found = child != name && self.is_error_typed(skip_parentheses(ast, child));
-            found
-        });
-        found
     }
 
     /// Whether the checker typed `node` with its error type.
@@ -1318,7 +1276,7 @@ impl Lowerer<'_, '_> {
             // EXT-001); of a function, `undefined` where TypeScript types
             // the function (row `new-target-function`, whose rule rejects it,
             // O-153, `class_rules`, its error covering this refusal); anywhere
-            // else the pin's TS17013 (PRF-002).
+            // else the pin's TS17013, which covers the refusal.
             SyntaxKind::MetaProperty if node.keyword_token(ast) == SyntaxKind::NewKeyword => {
                 return Err(self.refuse(node, "`new.target`"));
             }
@@ -2638,7 +2596,8 @@ impl Lowerer<'_, '_> {
     /// Refuses the target `target` of a write (in parentheses or not) of a
     /// kind no write lowers. One TypeScript rejects as a target (TS2364,
     /// TS2357, TS2487) is covered by that error, so it adds none of the
-    /// lowering's (INT-026), and one a directive hides is refused. One it
+    /// lowering's (INT-026; no directive hides it, row
+    /// `suppression-directives`). One it
     /// takes through a cast (`checkReferenceExpression`'s
     /// `skipOuterExpressions`: `(x as T) = v`, `<T>x`, under `!` or
     /// `satisfies` or not; I-195) is refused by row `cast-write-target`
@@ -2658,8 +2617,8 @@ impl Lowerer<'_, '_> {
         }
         // A write to a member in an optional chain (`o?.p = 1`, `o?.p++`):
         // the pin's TS2779 (TS2777 of an update), which JavaScript rejects
-        // as an early error; reached where a suppression directive hides
-        // it (PRF-002, row `suppression-directives`).
+        // as an early error, and covers the refusal (no suppression
+        // directive hides it, row `suppression-directives`).
         if crate::ast::is_optional_chain(self.ast, written) {
             return self.refuse(target, "a write to an optional chain");
         }

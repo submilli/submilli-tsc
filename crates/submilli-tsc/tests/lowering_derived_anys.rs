@@ -90,7 +90,7 @@ fn an_evolving_arrays_operations_decide_its_reads() {
     // `push`, `unshift` and an element's assignment by a number decide the
     // evolving array (`isEvolvingArrayOperationTarget`): its read of
     // `any[]` is the error's. (`[]` itself is refused for its type, as in
-    // the fixed program: row `no-evolving-any`, PRF-002.)
+    // the fixed program: row `no-evolving-any`, PRF-015.)
     for operation in [
         "a.push(f(1));",
         "a.unshift(f(1));",
@@ -227,15 +227,28 @@ fn a_bodys_reads_decide_its_function_only_in_what_it_returns() {
 // ---------------------------------------------------------------------
 
 #[test]
-fn a_signatures_refusal_is_not_covered_by_an_error_that_decides_nothing_of_it() {
+fn a_signatures_refusal_is_covered_by_the_error_that_decides_its_type() {
     // I-486: a method signature of no written return type is of its
-    // implicit `any` (TS7010, which the directive hides), which the error
-    // of its type parameter's constraint does not make.
-    let signature = "interface I {\n  // @ts-ignore\n  m<T extends\n    Nope>();\n}\nconst i: I = { m() { return 1; } };\nfunction main(): void {\n  const r = i.m();\n  const o = [r];\n}\n";
-    roots_as_fixed(
-        signature,
-        &format!("type Nope = number;\n{signature}"),
-        ("Nope", "Cannot find name 'Nope'."),
+    // implicit `any`, the pin's TS7010 at the signature, which no
+    // suppression directive hides (row `suppression-directives`): that
+    // error covers the refusal, in the program with the error of the type
+    // parameter's constraint (which decides nothing of it) as in the fixed
+    // one.
+    let signature = "interface I {\n  m<T extends\n    Nope>();\n}\nconst i: I = { m() { return 1; } };\nfunction main(): void {\n  const r = i.m();\n  const o = [r];\n}\n";
+    let implicit = (
+        "m<T extends\n    Nope>();".to_string(),
+        "'m', which lacks return-type annotation, implicitly has an 'any' return type.".to_string(),
+    );
+    assert_eq!(
+        located(signature),
+        [
+            implicit.clone(),
+            ("Nope".to_string(), "Cannot find name 'Nope'.".to_string()),
+        ]
+    );
+    assert_eq!(
+        located(&format!("type Nope = number;\n{signature}")),
+        [implicit]
     );
     // A signature whose written return type holds the error is its.
     let source = "interface I {\n  m(): Nope;\n}\nconst i: I = { m() { return 1; } };\nfunction main(): void {\n  const r = i.m();\n  const o = [r];\n}\n";
@@ -368,7 +381,7 @@ fn an_auto_typed_variables_initializer_is_of_its_own_type() {
         assert_eq!(located(source), Vec::new(), "{source}");
     }
     // A logical assignment's value used is TypeScript's `any` (the auto
-    // type's): refused, row `any-ban` (PRF-002).
+    // type's): refused, row `any-ban` (PRF-015).
     let source = "function main(): void {\n  let v;\n  const r = (v ??= 1);\n}\n";
     assert_eq!(
         refusals(&located(source)),
@@ -482,19 +495,47 @@ fn the_audits_assignment_forms_decide_as_the_binder_assigns() {
 fn an_array_operation_is_the_calls_own_callee_and_the_assignments_own_target() {
     // In parentheses, `(a.push)(v)` and `(a[0]) = v` are no operation of
     // the evolving array (`isEvolvingArrayOperationTarget`), nor is an
-    // element's assignment by a key of no number; `(a).push` is.
+    // element's assignment by a key of no number: the pin's implicit
+    // `any[]` errors at `a` (TS7034, TS7005), which no suppression
+    // directive hides (row `suppression-directives`), cover the refusals
+    // of its reads, in the program with the error as in the fixed one;
+    // `(a).push` is one: its fixed program lowers.
     let around = |operation: &str| {
-        format!(
-            "function t() {{\n  // @ts-ignore\n  const a = [];\n  // @ts-ignore\n  {operation}\n  // @ts-ignore\n  return {{ a }};\n}}"
-        )
+        format!("function t() {{\n  const a = [];\n  {operation}\n  return {{ a }};\n}}")
     };
-    for operation in [
-        "(a.push)(f(1));",
-        "(a[0]) = f(1);",
-        "a[\"k\"] = f(1);",
-        "a.concat(f(1));",
+    let at_a = |message: &str| ("a".to_string(), message.to_string());
+    let some = at_a(
+        "Variable 'a' implicitly has type 'any[]' in some locations where its type cannot be determined.",
+    );
+    let implicit = at_a("Variable 'a' implicitly has an 'any[]' type.");
+    let by_key = (
+        "\"k\"".to_string(),
+        "Element implicitly has an 'any' type because index expression is not of type 'number'."
+            .to_string(),
+    );
+    for (operation, fixed_found) in [
+        (
+            "(a.push)(f(1));",
+            vec![some.clone(), implicit.clone(), implicit.clone()],
+        ),
+        (
+            "(a[0]) = f(1);",
+            vec![some.clone(), implicit.clone(), implicit.clone()],
+        ),
+        (
+            "a[\"k\"] = f(1);",
+            vec![some.clone(), implicit.clone(), by_key, implicit.clone()],
+        ),
+        ("a.concat(f(1));", vec![some, implicit.clone(), implicit]),
+        ("(a).push(f(1));", vec![]),
     ] {
-        through_implicit_any(&around(operation));
+        let program = around(operation);
+        let source = format!("const f = (x) => x;\n{program}\nfunction main(): void {{}}\n");
+        let fixed = format!("const f = (x: number) => x;\n{program}\nfunction main(): void {{}}\n");
+        let mut found = vec![("x".to_string(), IMPLICIT_ANY.to_string())];
+        found.extend(fixed_found.iter().cloned());
+        assert_eq!(located(&source), found, "{source}");
+        assert_eq!(located(&fixed), fixed_found, "{fixed}");
     }
 }
 
@@ -557,7 +598,7 @@ fn a_closure_ahead_of_an_auto_typed_variable_binds_its_unknown_slot() {
 #[test]
 fn a_used_value_of_an_evolving_logical_assignment_is_refused_as_any() {
     // TypeScript types it `any` (the auto type's): refused, row `any-ban`
-    // (PRF-002), wherever it goes; as a statement it is lowered.
+    // (PRF-015), wherever it goes; as a statement it is lowered.
     for body in [
         "  let v;\n  return take(v ??= 1);",
         "  let v;\n  v = \"s\";\n  const n: number = (v ??= 4);\n  return n;",

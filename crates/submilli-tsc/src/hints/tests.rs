@@ -51,6 +51,27 @@ fn hints(source: &str, code: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// The check alone of `source`, the program [`checked_hints`] checks
+/// with nothing after the check (no hint, no rule): the number of the
+/// pin's diagnostics. A timing control: a suppression directive hides no
+/// error in `submilli` mode (O-10), so the control is the same program's
+/// check, not one with its errors hidden.
+pub(super) fn checked_alone(source: &str) -> usize {
+    let source = source.to_string();
+    crate::compile_thread::run("prf002-check-alone", move || {
+        let fs = crate::memory_fs::MemoryFs::new([("/main.ts".to_string(), source)]);
+        let options = crate::command_line::runtime_program_options(
+            vec!["/main.ts".to_string()],
+            "/",
+            std::rc::Rc::new(fs),
+            &submilli_tsc_core::hashing::KeyedState::for_tests(),
+        )
+        .unwrap();
+        crate::boundary::check_program(options, |_, diagnostics| diagnostics.len()).unwrap()
+    })
+    .unwrap()
+}
+
 /// [`hints`] of the check alone (the command line's: no lowering, whose
 /// own work a timing of the hints should not count).
 pub(super) fn checked_hints(source: &str, code: &str) -> Vec<Vec<String>> {
@@ -1382,7 +1403,7 @@ fn each_construct_signature_is_charged() {
     // charged 64,000 units, so the budget runs out by the 625th, and the
     // last reads get none (else a million reads of an instance's member,
     // quadratic in the source). The pin's own check of these reads is
-    // most of the time (as with `// @ts-ignore` on each).
+    // most of the time.
     // (A type literal: no declaration of it is lifted, whose bytes would
     // spend the budget first.)
     let signatures: String = (0..1000).map(|i| format!("new (a: {i}): Inst; ")).collect();
@@ -1908,20 +1929,17 @@ fn the_declarations_of_a_modules_exports_are_charged_to_the_names_in_scope() {
 fn the_tables_the_names_in_scope_walk_are_charged() {
     // 3,000 unknown names in a method of a class of 100,000 fields: the
     // query walks the class's members for each, so the budget runs out
-    // and the last get none. Timed against the check alone (each read
-    // under `// @ts-ignore`, no hint) in the same run, so that the
-    // machine's load scales both.
+    // and the last get none. Timed against the check alone (the same
+    // program, no hint) in the same run, so that the machine's load
+    // scales both.
     let fields: String = (0..100_000).map(|i| format!("f{i} = 0;\n")).collect();
-    let program = |ignore: &str| {
-        let reads: String = (0..3000).map(|i| format!("{ignore}zz{i};\n")).collect();
-        format!("class Wide {{\n{fields}m() {{\n{reads}}}\n}}\n")
-    };
+    let reads: String = (0..3000).map(|i| format!("zz{i};\n")).collect();
+    let program = format!("class Wide {{\n{fields}m() {{\n{reads}}}\n}}\n");
     let started = std::time::Instant::now();
-    let all = checked_hints(&program("// @ts-ignore\n"), "TS2304");
+    assert_eq!(checked_alone(&program), 3000);
     let control = started.elapsed();
-    assert!(all.is_empty(), "{all:?}");
     let started = std::time::Instant::now();
-    let all = checked_hints(&program(""), "TS2304");
+    let all = checked_hints(&program, "TS2304");
     let elapsed = started.elapsed();
     assert_eq!(all.len(), 3000);
     assert!(!all[0].is_empty());
@@ -3064,22 +3082,21 @@ fn the_walk_that_prices_a_line_stops_once_the_budget_is_spent() {
     // members (which the check never does). Spent step by step, the walk
     // stops once the budget is (unspent, it went 128 levels: 1.6 s and
     // 4.6 GB against the check's 0.27 s), and the lift is none. Timed
-    // against the check alone (the read under `// @ts-ignore`, no hint)
-    // in the same run, so that the machine's load scales both. A short
+    // against the check alone (the same program, no hint) in the same
+    // run, so that the machine's load scales both. A short
     // chain is lifted.
-    let program = |members: usize, read: &str| {
+    let program = |members: usize| {
         let members: String = (0..members).map(|i| format!("a{i}: T; ")).collect();
         format!(
             "interface Chain<T> {{ v: {{ {members}[k: number]: Chain<[T]>[\"v\"] }} }}\n\
-             interface I {{ p: Chain<1>[\"v\"] }}\ndeclare const i: I;\n{read}i.missing;\n"
+             interface I {{ p: Chain<1>[\"v\"] }}\ndeclare const i: I;\ni.missing;\n"
         )
     };
     let started = std::time::Instant::now();
-    let all = checked_hints(&program(300_000, "// @ts-ignore\n"), "TS2339");
+    assert_eq!(checked_alone(&program(300_000)), 1);
     let control = started.elapsed();
-    assert!(all.is_empty(), "{all:?}");
     let started = std::time::Instant::now();
-    let all = checked_hints(&program(300_000, ""), "TS2339");
+    let all = checked_hints(&program(300_000), "TS2339");
     let elapsed = started.elapsed();
     assert_eq!(all.len(), 1);
     assert!(all[0].is_empty(), "{:?}", all[0]);
@@ -3090,7 +3107,7 @@ fn the_walk_that_prices_a_line_stops_once_the_budget_is_spent() {
         elapsed < bound,
         "{elapsed:?} against the check's {control:?}"
     );
-    let all = checked_hints(&program(3, ""), "TS2339");
+    let all = checked_hints(&program(3), "TS2339");
     assert!(has(&all[0], "declaration", "interface I {"), "{:?}", all[0]);
 }
 

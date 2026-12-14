@@ -178,7 +178,7 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(member) = self.written_member_of(node) {
             let construct = format!("a write of a member of the namespace `{name}`");
             let hidden = format!(
-                "a write TypeScript rejects (a `const` member, one `{name}` does not declare, an import's member) is refused here where a suppression directive hides its error (row `suppression-directives`, owner PRF-002)"
+                "a write TypeScript rejects (a `const` member, one `{name}` does not declare, an import's member) is refused here, where TypeScript's error, which no suppression directive hides (row `suppression-directives`, O-10), covers the refusal"
             );
             let symbol = self.expression_facts(node).and_then(|facts| facts.symbol);
             let note = if symbol.is_some_and(|symbol| self.is_builtin_namespace(symbol)) {

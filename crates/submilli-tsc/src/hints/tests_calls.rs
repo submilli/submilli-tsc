@@ -1,6 +1,6 @@
 //! Tests of the call, assignment and possibly-null hints (DIA-003).
 
-use super::tests::{checked_hints, structured};
+use super::tests::{checked_alone, checked_hints, structured};
 use crate::diagnostic::{Diagnostic, Help};
 
 /// Each diagnostic of `source` of the code `code`, with its helps as
@@ -1989,25 +1989,22 @@ fn the_hints_of_many_calls_and_assignments_share_the_budget() {
     // 600 arity errors on a function of 4,000 parameters and 600
     // assignments to a type of 4,000 fields: each writes the signature or
     // walks the fields, so the budget runs out before the last of each,
-    // which gets none. Timed against the check alone (each line under
-    // `// @ts-ignore`, no hint) in the same run.
+    // which gets none. Timed against the check alone (the same program,
+    // no hint) in the same run.
     let parameters: String = (0..4000).map(|i| format!("p{i}: number, ")).collect();
     let fields: String = (0..4000).map(|i| format!("f{i}: number; ")).collect();
-    let program = |ignore: &str| {
-        let calls: String = (0..600).map(|_| format!("{ignore}wide();\n")).collect();
-        let assignments: String = (0..600)
-            .map(|i| format!("{ignore}const v{i}: Wide = {{ f0: \"\" }} as {{ f0: string }};\n"))
-            .collect();
-        format!(
-            "declare function wide({parameters}): void;\ninterface Wide {{ {fields} }}\n{calls}{assignments}"
-        )
-    };
+    let calls: String = (0..600).map(|_| "wide();\n").collect();
+    let assignments: String = (0..600)
+        .map(|i| format!("const v{i}: Wide = {{ f0: \"\" }} as {{ f0: string }};\n"))
+        .collect();
+    let program = format!(
+        "declare function wide({parameters}): void;\ninterface Wide {{ {fields} }}\n{calls}{assignments}"
+    );
     let started = std::time::Instant::now();
-    let ignored = checked_hints(&program("// @ts-ignore\n"), "TS2554");
+    assert_eq!(checked_alone(&program), 1200);
     let control = started.elapsed();
-    assert!(ignored.is_empty(), "{ignored:?}");
     let started = std::time::Instant::now();
-    let arity = checked_hints(&program(""), "TS2554");
+    let arity = checked_hints(&program, "TS2554");
     let elapsed = started.elapsed();
     assert_eq!(arity.len(), 600);
     assert!(!arity[0].is_empty());
@@ -2017,7 +2014,7 @@ fn the_hints_of_many_calls_and_assignments_share_the_budget() {
         "{elapsed:?} against the check's {control:?}"
     );
     // The assignments come after the calls: the budget is spent.
-    let assigned = checked_hints(&program(""), "TS2740");
+    let assigned = checked_hints(&program, "TS2740");
     assert_eq!(assigned.len(), 600);
     assert!(assigned[599].is_empty(), "{:?}", assigned[599]);
     // Alone, the assignments' differences spend it too.
@@ -2039,20 +2036,15 @@ fn many_unmatched_diagnostics_are_located_in_bounded_time() {
     // excess argument is a node's span): the enclosing walk is bounded
     // (against the check alone), flat and inside nested blocks.
     for depth in [0, 400] {
-        let program = |ignore: &str| {
-            let calls: String = (0..3000)
-                .map(|_| format!("{ignore}f(1, 2, 3);\n"))
-                .collect();
-            let open = "{\n".repeat(depth);
-            let close = "}\n".repeat(depth);
-            format!("function f(a: number) {{}}\n{open}{calls}{close}")
-        };
+        let calls: String = (0..3000).map(|_| "f(1, 2, 3);\n").collect();
+        let open = "{\n".repeat(depth);
+        let close = "}\n".repeat(depth);
+        let program = format!("function f(a: number) {{}}\n{open}{calls}{close}");
         let started = std::time::Instant::now();
-        let ignored = checked_hints(&program("// @ts-ignore\n"), "TS2554");
+        assert_eq!(checked_alone(&program), 3000);
         let control = started.elapsed();
-        assert!(ignored.is_empty());
         let started = std::time::Instant::now();
-        let all = checked_hints(&program(""), "TS2554");
+        let all = checked_hints(&program, "TS2554");
         let elapsed = started.elapsed();
         assert_eq!(all.len(), 3000);
         assert_eq!(all[0], ["[signature] f(a: number): void"]);

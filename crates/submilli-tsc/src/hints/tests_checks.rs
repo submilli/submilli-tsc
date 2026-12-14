@@ -1,7 +1,7 @@
 //! Tests of the tuple-bounds, index, definite-assignment and cast hints
 //! (DIA-007).
 
-use super::tests::{checked_hints, structured};
+use super::tests::{checked_alone, checked_hints, structured};
 use crate::diagnostic::{Diagnostic, Help};
 
 /// The helps of `diagnostic` as `[kind] text`.
@@ -828,29 +828,24 @@ fn within(elapsed: std::time::Duration, control: std::time::Duration) -> bool {
 fn many_checks_are_hinted_in_bounded_time() {
     // 3,000 of each: properties of one class (its constructor looked up
     // once), reads before assignment, reads past a tuple's end, dynamic
-    // keys and casts. Against the check alone (each line under
-    // `// @ts-ignore`); the budget holds every family's last one.
-    let program = |ignore: &str| {
-        let fields: String = (0..3000)
-            .map(|i| format!("{ignore}f{i}: number;\n"))
-            .collect();
-        let reads: String = (0..3000)
-            .map(|i| {
-                format!(
-                    "let v{i}: number;\n{ignore}console.log(v{i});\n{ignore}t[5];\n{ignore}limits[k];\n{ignore}const c{i} = \"s\" as number;\n"
-                )
-            })
-            .collect();
-        format!(
-            "class Wide {{\n{fields}constructor() {{}}\n}}\nconst t: [number] = [1];\nconst limits = {{ low: 1, high: 9 }};\ndeclare const k: string;\nfunction f() {{\n{reads}}}\n"
-        )
-    };
+    // keys and casts. Against the check alone (the same program, no
+    // hint); the budget holds every family's last one.
+    let fields: String = (0..3000).map(|i| format!("f{i}: number;\n")).collect();
+    let reads: String = (0..3000)
+        .map(|i| {
+            format!(
+                "let v{i}: number;\nconsole.log(v{i});\nt[5];\nlimits[k];\nconst c{i} = \"s\" as number;\n"
+            )
+        })
+        .collect();
+    let program = format!(
+        "class Wide {{\n{fields}constructor() {{}}\n}}\nconst t: [number] = [1];\nconst limits = {{ low: 1, high: 9 }};\ndeclare const k: string;\nfunction f() {{\n{reads}}}\n"
+    );
     let started = std::time::Instant::now();
-    let ignored = checked_hints(&program("// @ts-ignore\n"), "TS2564");
+    assert_eq!(checked_alone(&program), 15_000);
     let control = started.elapsed();
-    assert!(ignored.is_empty());
     let started = std::time::Instant::now();
-    let fields = checked_hints(&program(""), "TS2564");
+    let fields = checked_hints(&program, "TS2564");
     let elapsed = started.elapsed();
     assert_eq!(fields.len(), 3000);
     assert!(!fields[2999].is_empty());
@@ -859,7 +854,7 @@ fn many_checks_are_hinted_in_bounded_time() {
         "{elapsed:?} against the check's {control:?}"
     );
     for code in ["TS2454", "TS2493", "TS7053", "TS2352"] {
-        let all = checked_hints(&program(""), code);
+        let all = checked_hints(&program, code);
         assert_eq!(all.len(), 3000, "{code}");
         assert!(!all[2999].is_empty(), "{code}");
     }
@@ -870,17 +865,14 @@ fn many_dynamic_keys_of_a_wide_object_spend_the_budget_in_bounded_time() {
     // 3,000 dynamic keys of an object of 3,000 keys: each reads its keys
     // (the member family's priced read), so the budget runs out before
     // the last, which gets none. Against the check alone.
-    let program = |ignore: &str| {
-        let keys: String = (0..3000).map(|i| format!("k{i}: {i}, ")).collect();
-        let reads: String = (0..3000).map(|_| format!("{ignore}big[k];\n")).collect();
-        format!("const big = {{ {keys}}};\ndeclare const k: string;\n{reads}")
-    };
+    let keys: String = (0..3000).map(|i| format!("k{i}: {i}, ")).collect();
+    let reads: String = (0..3000).map(|_| "big[k];\n").collect();
+    let program = format!("const big = {{ {keys}}};\ndeclare const k: string;\n{reads}");
     let started = std::time::Instant::now();
-    let ignored = checked_hints(&program("// @ts-ignore\n"), "TS7053");
+    assert_eq!(checked_alone(&program), 3000);
     let control = started.elapsed();
-    assert!(ignored.is_empty());
     let started = std::time::Instant::now();
-    let all = checked_hints(&program(""), "TS7053");
+    let all = checked_hints(&program, "TS7053");
     let elapsed = started.elapsed();
     assert_eq!(all.len(), 3000);
     assert!(!all[0].is_empty());

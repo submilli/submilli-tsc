@@ -547,7 +547,7 @@ impl Lowerer<'_, '_> {
         // statement, whose value is dropped, the value written is the
         // slot's, which holds any value (`unknown`, as
         // `script::lower_uninitialized` has it, I-481); a value used is
-        // TypeScript's `any`, refused (row `any-ban`, PRF-002).
+        // TypeScript's `any`, refused (row `any-ban`, PRF-015).
         let evolving = used == Used::Discarded && self.is_evolving_logical_write(write);
         let ty = if evolving {
             Type::Unknown

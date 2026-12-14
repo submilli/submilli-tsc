@@ -93,6 +93,46 @@ fn package_checked(
     .unwrap_or_else(|error| panic!("{error:?}"))
 }
 
+/// The check alone of the package `@acme/p` of `modules` (the root
+/// module `lib`), the program [`package_with`] checks with nothing after
+/// the check (no hint, no rule, no lowering): the number of the pin's
+/// diagnostics. A timing control: a suppression directive hides no error
+/// in `submilli` mode (O-10), so the control is the same program's check,
+/// not one with its errors hidden.
+fn package_alone(modules: &[(&str, &str)]) -> usize {
+    let runtime = crate::global_scope::RuntimeDeclarations::read().unwrap();
+    let packages = runtime.packages();
+    let paths: Vec<ModulePath> = modules
+        .iter()
+        .map(|(path, _)| ModulePath::from(*path))
+        .collect();
+    let (table, program_paths) = crate::modules::ModuleTable::package_with_paths(paths.iter());
+    let sources: Vec<crate::sources::SourceModule<'_>> = program_paths
+        .iter()
+        .zip(modules)
+        .enumerate()
+        .map(|(index, (path, (_, text)))| crate::sources::SourceModule {
+            path,
+            file: FileId(u32::try_from(index).unwrap()),
+            text,
+            edits: &[],
+        })
+        .collect();
+    crate::compile_thread::run("prf002-package-alone", || {
+        let scope = crate::global_scope::GlobalScope::new(&packages, &[]).unwrap();
+        let resolution =
+            crate::modules::Resolution::new(crate::modules::Modules::Package(table), &scope);
+        let options = crate::front_end::program_options(
+            &sources,
+            crate::front_end::Library::Declarations(&scope),
+            &resolution,
+        )
+        .unwrap();
+        crate::boundary::check_program(options, |_, diagnostics| diagnostics.len()).unwrap()
+    })
+    .unwrap()
+}
+
 /// The diagnostics of the package test `source` at `importer`
 /// (`tests/geo.test`) of the package `@acme/p` of `modules` (built for its
 /// tests), structured: its relative imports name the owner's modules
@@ -1421,22 +1461,19 @@ fn within(elapsed: std::time::Duration, control: std::time::Duration) -> bool {
 fn many_unknown_exports_of_a_wide_module_are_charged() {
     // 3,000 names a module of 5,000 exports lacks: each lists the
     // exports, so the budget runs out and the last get none. Timed
-    // against the check alone (`// @ts-ignore` before each import).
+    // against the check alone (the same package, no hint).
     let big: String = (0..5000)
         .map(|i| format!("export const e{i} = 0;\n"))
         .collect();
-    let lib = |ignore: &str| -> String {
-        (0..3000)
-            .map(|i| format!("{ignore}import {{ zz{i} }} from \"./big\";\n"))
-            .chain(std::iter::once("export const k = 1;\n".to_string()))
-            .collect()
-    };
+    let lib: String = (0..3000)
+        .map(|i| format!("import {{ zz{i} }} from \"./big\";\n"))
+        .chain(std::iter::once("export const k = 1;\n".to_string()))
+        .collect();
     let started = std::time::Instant::now();
-    let found = package_with(&[("lib", &lib("// @ts-ignore\n")), ("big", &big)], &[]);
+    assert_eq!(package_alone(&[("lib", &lib), ("big", &big)]), 3000);
     let control = started.elapsed();
-    assert!(helps_of(&found, "TS2305").is_empty(), "{:?}", found.first());
     let started = std::time::Instant::now();
-    let found = package_with(&[("lib", &lib("")), ("big", &big)], &[]);
+    let found = package_with(&[("lib", &lib), ("big", &big)], &[]);
     let elapsed = started.elapsed();
     let all = helps_of(&found, "TS2305");
     assert_eq!(all.len(), 3000);
@@ -1451,32 +1488,27 @@ fn many_unknown_exports_of_a_wide_module_are_charged() {
 #[test]
 fn many_missing_modules_of_a_wide_package_are_charged() {
     // 3,000 relative imports that name none of 2,000 modules: each ranks
-    // the modules, so the budget runs out and the last get none.
-    let mut modules: Vec<(String, String)> = (0..2000)
+    // the modules, so the budget runs out and the last get none. Timed
+    // against the check alone (the same package, no hint).
+    let lib: String = (0..3000)
+        .map(|i| format!("import {{ x as x{i} }} from \"./zz{i}\";\n"))
+        .chain(std::iter::once("export const k = 1;\n".to_string()))
+        .collect();
+    let others: Vec<(String, String)> = (0..2000)
         .map(|i| (format!("m{i}"), "export const x = 1;\n".to_string()))
         .collect();
-    let lib = |ignore: &str| -> String {
-        (0..3000)
-            .map(|i| format!("{ignore}import {{ x as x{i} }} from \"./zz{i}\";\n"))
-            .chain(std::iter::once("export const k = 1;\n".to_string()))
-            .collect()
-    };
-    let run = |lib: String, modules: &mut Vec<(String, String)>| {
-        modules.insert(0, ("lib".to_string(), lib));
-        let borrowed: Vec<(&str, &str)> = modules
-            .iter()
-            .map(|(path, text)| (path.as_str(), text.as_str()))
-            .collect();
-        let found = package_with(&borrowed, &[]);
-        modules.remove(0);
-        found
-    };
+    let modules: Vec<(&str, &str)> = std::iter::once(("lib", lib.as_str()))
+        .chain(
+            others
+                .iter()
+                .map(|(path, text)| (path.as_str(), text.as_str())),
+        )
+        .collect();
     let started = std::time::Instant::now();
-    let found = run(lib("// @ts-ignore\n"), &mut modules);
+    assert_eq!(package_alone(&modules), 3000);
     let control = started.elapsed();
-    assert!(helps_of(&found, "TS2307").is_empty(), "{:?}", found.first());
     let started = std::time::Instant::now();
-    let found = run(lib(""), &mut modules);
+    let found = package_with(&modules, &[]);
     let elapsed = started.elapsed();
     let all = helps_of(&found, "TS2307");
     assert_eq!(all.len(), 3000);

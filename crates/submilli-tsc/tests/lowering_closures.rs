@@ -37,6 +37,10 @@ fn messages(source: &str) -> Vec<String> {
         .collect()
 }
 
+/// The warning at each `// @ts-ignore` (row `suppression-directives`).
+const IGNORED: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -1401,7 +1405,7 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
         ("async (x) => x", "an `AsyncKeyword`"),
         // (A documentation comment lowers since INT-118.)
         (
-            "(x) => {\n  /** Doc. */\n  function d(this: void): number { return 1; }\n  return x;\n}",
+            "(x) => {\n  /** Doc. */\n  function d(this: number): number { return 1; }\n  return x;\n}",
             "a `this` parameter",
         ),
         (
@@ -1513,15 +1517,18 @@ fn an_enum_read_by_a_closure_created_before_its_declaration() {
         ]
     );
     // A read in the frame that declares the enum is no closure's: the
-    // pin's error (TS2450) covers it, and where a suppression directive
-    // hides that error the member's value is read (I-143), in a function
-    // and at the top level, after a closure too.
+    // pin's error (TS2450) alone, which no suppression directive hides,
+    // in a function and at the top level, after a closure too.
     for source in [
         "function main(): number {\n  // @ts-ignore\n  const a: number = E.A;\n  enum E { A = 1 }\n  return a;\n}",
         "// @ts-ignore\nconst a: number = E.A;\nenum E { A = 1 }\nfunction main(): number { return a; }",
         "function main(): number {\n  const f = (): number => 1;\n  // @ts-ignore\n  const a: number = E.A + f();\n  enum E { A = 1 }\n  return a;\n}",
     ] {
-        lowered(source);
+        assert_eq!(
+            messages(source),
+            ["Enum 'E' used before its declaration.", IGNORED],
+            "{source}"
+        );
     }
 }
 
@@ -1602,15 +1609,19 @@ fn a_variable_read_ahead_whose_declaration_the_lowering_refuses_is_one_error() {
 
 #[test]
 fn a_read_before_the_declaration_in_its_own_frame_is_no_closures() {
-    // The pin's error (TS2448) covers it; where a suppression directive
-    // hides that error, the read is refused, never a read of a local the
-    // frame has not declared.
+    // The pin's error (TS2448) covers it, under a suppression directive
+    // too (which hides nothing): no read of a local the frame has not
+    // declared, and no refusal of the lowering's.
     let found = messages(
         "function main(): number {\n  // @ts-ignore\n  const a = b;\n  const b = 1;\n  return a;\n}",
     );
-    assert!(
-        found.contains(&not_lowered("the reference to `b`")),
-        "{found:#?}"
+    assert_eq!(
+        found,
+        [
+            "Block-scoped variable 'b' used before its declaration.",
+            "Variable 'b' is used before being assigned.",
+            IGNORED
+        ]
     );
     // A write, likewise: of a local, and of a global (which a closure
     // would write through its guard).
@@ -1619,9 +1630,13 @@ fn a_read_before_the_declaration_in_its_own_frame_is_no_closures() {
         "// @ts-ignore\nb = 2;\nlet b = 1;\nfunction main(): number {\n  return b;\n}",
     ] {
         let found = messages(source);
-        assert!(
-            found.contains(&not_lowered("the reference to `b`")),
-            "{source}\n{found:#?}"
+        assert_eq!(
+            found,
+            [
+                "Block-scoped variable 'b' used before its declaration.",
+                IGNORED
+            ],
+            "{source}"
         );
     }
 }
@@ -1792,19 +1807,29 @@ fn a_closure_leaves_the_frame_around_it_as_it_was() {
         "function main(): number { let n = 0; while (n < 3) { const f = (): number => 1; n = n + f(); if (n > 1) { break; } } return n; }",
     );
     // The top level after a closure is still no function: its `return`
-    // (the pin's error, hidden here) is refused.
+    // is the pin's error, which no suppression directive hides.
     let found = messages(
         "const f = (): number => 1;\n// @ts-ignore\nreturn;\nfunction main(): number { return f(); }",
     );
-    assert_eq!(found, [not_lowered("a `ReturnStatement`")]);
+    assert_eq!(
+        found,
+        [
+            "A 'return' statement can only be used within a function body.",
+            IGNORED
+        ]
+    );
     // A read before the declaration in the frame after a closure is
-    // still the frame's, no closure's.
+    // still the frame's, no closure's: the pin's errors alone.
     let found = messages(
         "function main(): number {\n  const f = (): number => 1;\n  // @ts-ignore\n  const a: number = b + f();\n  const b = 1;\n  return a;\n}",
     );
-    assert!(
-        found.contains(&not_lowered("the reference to `b`")),
-        "{found:#?}"
+    assert_eq!(
+        found,
+        [
+            "Block-scoped variable 'b' used before its declaration.",
+            "Variable 'b' is used before being assigned.",
+            IGNORED
+        ]
     );
 }
 
@@ -1939,11 +1964,18 @@ fn a_call_of_a_variable_a_closure_reads_ahead_is_by_the_variables_type() {
 #[test]
 fn a_let_of_the_top_level_after_a_block_is_no_local() {
     // The block is left: a `let` that is the body of a statement of the
-    // top level (the pin's error, hidden here) is no local of a block,
-    // and a global is declared by a statement of the top level only.
+    // top level is no local of a block, and a global is declared by a
+    // statement of the top level only: the pin's error, which no
+    // suppression directive hides, and no refusal.
     let found =
         messages("{ }\n// @ts-ignore\nif (true) let x = 1;\nfunction main(): number { return 0; }");
-    assert_eq!(found, [not_lowered("a `VariableStatement`")]);
+    assert_eq!(
+        found,
+        [
+            "'let' declarations can only be declared inside a block.",
+            IGNORED
+        ]
+    );
 }
 
 #[test]
@@ -2053,18 +2085,19 @@ fn a_closures_type_outside_the_subset_is_refused_at_what_writes_it() {
 
 #[test]
 fn a_read_before_the_declaration_in_a_closures_own_frame_is_no_closures() {
-    // The frame is the closure's: the pin's error (TS2448), hidden here,
-    // and no use from a closure created before the declaration.
+    // The frame is the closure's: the pin's errors (TS2448, TS2454),
+    // which no suppression directive hides, and no use from a closure
+    // created before the declaration.
     let found = messages(
         "function main(): number { const f = (): number => {\n // @ts-ignore\n const a = b; const b = 1; return a; }; return f(); }",
     );
-    assert!(
-        found.contains(&not_lowered("the reference to `b`")),
-        "{found:#?}"
-    );
-    assert!(
-        found.iter().all(|message| !message.contains("a use of")),
-        "{found:#?}"
+    assert_eq!(
+        found,
+        [
+            "Block-scoped variable 'b' used before its declaration.",
+            "Variable 'b' is used before being assigned.",
+            IGNORED
+        ]
     );
 }
 
@@ -2131,11 +2164,11 @@ fn a_call_of_a_value_is_by_the_type_typescript_reads_it_as() {
         "type F = (n: number) => number;\nfunction main(): number { const fs: F[] = [(n: number): number => n]; return fs[0](1); }",
     );
     // Type arguments to a function of none are the pin's error
-    // (TS2558); hidden, the call is refused.
+    // (TS2558), which no suppression directive hides; it covers the call.
     let found = messages(
         "function main(): number { const fs: ((n: number) => number)[] = [(n: number): number => n];\n // @ts-ignore\n const c = fs[0]<number>(1); return c; }",
     );
-    assert_eq!(found, [not_lowered("a `CallExpression`")]);
+    assert_eq!(found, ["Expected 0 type arguments, but got 1.", IGNORED]);
 }
 
 #[test]
@@ -2506,10 +2539,13 @@ fn a_function_expressions_name_is_kept_whether_its_body_reads_it_or_not() {
 
 #[test]
 fn an_enum_read_in_the_frame_of_a_closure_that_declares_it_is_no_closures() {
-    // The frame is the closure's own: the pin's error (TS2450), hidden
-    // here, and the member's value.
-    lowered(
-        "function main(): number { const f = (): number => {\n // @ts-ignore\n const a: number = E.A; enum E { A = 1 } return a; }; return f(); }",
+    // The frame is the closure's own: the pin's error (TS2450), which no
+    // suppression directive hides, and no refusal of a closure's read.
+    assert_eq!(
+        messages(
+            "function main(): number { const f = (): number => {\n // @ts-ignore\n const a: number = E.A; enum E { A = 1 } return a; }; return f(); }",
+        ),
+        ["Enum 'E' used before its declaration.", IGNORED]
     );
 }
 
@@ -2527,20 +2563,21 @@ fn a_functions_use_in_the_value_of_a_local_it_reads_is_of_the_function() {
 }
 
 #[test]
-fn a_read_the_checker_typed_by_a_failed_calls_candidate_is_refused() {
-    // Under a suppression directive the failed call has no error to
-    // cover it (I-143): the closure's parameter has no declared type
-    // recorded, and its read is refused, no failure of the tree.
+fn a_read_the_checker_typed_by_a_failed_calls_candidate_is_the_calls_error() {
+    // The failed call's error (TS2345) stands under a suppression
+    // directive (which hides nothing) and covers the closure whose
+    // parameter has no declared type recorded: no refusal of its read,
+    // no failure of the tree.
     let found = messages(
         "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number {\n  // @ts-ignore\n  g(\"\", 3, (x) => x);\n  return nope;\n}",
     );
-    assert!(
-        found.contains(&not_lowered("the narrowing of `x`")),
-        "{found:#?}"
-    );
-    assert!(
-        found.iter().all(|message| !message.contains("internal")),
-        "{found:#?}"
+    assert_eq!(
+        found,
+        [
+            "Argument of type '3' is not assignable to parameter of type '\"\"'.",
+            "Cannot find name 'nope'.",
+            IGNORED
+        ]
     );
 }
 

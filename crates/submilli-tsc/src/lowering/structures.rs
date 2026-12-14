@@ -47,7 +47,7 @@ pub(super) enum SignaturePredicate {
         asserted: Option<TypeId>,
     },
     /// A predicate of a parameter that names none (the pin's error,
-    /// TS1225, which a suppression directive hides), or (a defence) a
+    /// TS1225, which covers it), or (a defence) a
     /// guard that asserts no type: no form in the contract either.
     Malformed,
 }

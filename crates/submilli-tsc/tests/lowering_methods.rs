@@ -45,6 +45,11 @@ fn messages(source: &str) -> Vec<String> {
         .collect()
 }
 
+/// The warning at a `// @ts-ignore`, which hides no error (row
+/// `suppression-directives`, O-10, PRF-002).
+const IGNORED: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -427,9 +432,9 @@ fn a_this_parameter_is_refused_with_the_repair() {
         ),
         (
             program(
-                "  function g(this: void, y: number): number {\n    return y;\n  }\n  return g(1);",
+                "  function g(this: unknown, y: number): number {\n    return y;\n  }\n  return g(1);",
             ),
-            "this: void",
+            "this: unknown",
         ),
         (
             "interface I {\n  m(this: I): number;\n}\nfunction main(): number {\n  return 0;\n}\n"
@@ -450,22 +455,24 @@ fn a_this_parameter_is_refused_with_the_repair() {
     );
     assert_eq!(
         located(&program(
-            "  const p = { f: (function (this: void): number { return 1; }) };\n  return 0;"
+            "  const p = { f: (function (this: unknown): number { return 1; }) };\n  return 0;"
         )),
-        vec![this_parameter_at("this: void")]
+        vec![this_parameter_at("this: unknown")]
     );
     // Elsewhere a type that holds such a function type is refused first, as
     // the type, with no note (an array's element, a function's result).
     assert_eq!(
         messages(&program(
-            "  const fs = [function (this: void): number { return 1; }];\n  return 0;"
+            "  const fs = [function (this: unknown): number { return 1; }];\n  return 0;"
         )),
-        vec![not_lowered("the type `((this: void) => number)[]`")]
+        vec![not_lowered("the type `((this: unknown) => number)[]`")]
     );
     // A function type that the script writes with one is outside the
     // subset, refused as the type.
     assert_eq!(
-        messages("type F = (this: void) => number;\nfunction f(g: F): number {\n  return 1;\n}\n"),
+        messages(
+            "type F = (this: unknown) => number;\nfunction f(g: F): number {\n  return 1;\n}\n"
+        ),
         vec![not_lowered("the type `F`")]
     );
 }
@@ -511,14 +518,14 @@ fn in_a_program_with_errors_a_method_lowers_and_this_is_refused_beside_the_error
     // A `this` parameter is reported beside the errors where a search
     // meets it: in the header of a function left out for its error, and of
     // a closure in a call that matched no signature.
-    let source = "function f(this: void): number {\n  return \"s\";\n}\nfunction take(g: (x: number) => number): number {\n  return 0;\n}\nfunction main(): number {\n  return take(function (this: void, x: string) { return 1; });\n}\n";
+    let source = "function f(this: unknown): number {\n  return \"s\";\n}\nfunction take(g: (x: number) => number): number {\n  return 0;\n}\nfunction main(): number {\n  return take(function (this: unknown, x: string) { return 1; });\n}\n";
     let found = located(source);
     assert_eq!(found.len(), 4, "{found:#?}");
     assert_eq!(
         &found[2..],
         &[
-            this_parameter_at("this: void"),
-            this_parameter_at("this: void")
+            this_parameter_at("this: unknown"),
+            this_parameter_at("this: unknown")
         ]
     );
     // A method marked optional or definitely assigned is the pin's error
@@ -555,24 +562,26 @@ fn in_a_program_with_errors_a_method_lowers_and_this_is_refused_beside_the_error
 }
 
 #[test]
-fn a_method_whose_grammar_error_a_suppression_directive_hides_is_refused() {
-    // A method with no body that a suppression directive hides the checker's
-    // grammar error of is refused,
-    // and so is one beside an error elsewhere, for its own.
+fn a_method_whose_grammar_error_is_under_a_suppression_directive_is_the_pins_error() {
+    // A suppression directive hides nothing (row `suppression-directives`,
+    // O-10, PRF-002): a method with no body under one is the parser's
+    // error, beside the directive's warning, which covers the method, also
+    // beside an error elsewhere.
     let bodiless = "function main(): number {\n  const o = {\n    // @ts-ignore\n    m(): number\n  };\n  return 0;\n}\n";
     assert_eq!(
         messages(bodiless),
-        vec![not_lowered("a method of an object literal with no body")]
+        vec!["'{' expected.".to_string(), IGNORED.to_string()]
     );
     assert_eq!(
         messages(&bodiless.replace("return 0;", "const s: string = 1;\n  return 0;")),
         vec![
+            "'{' expected.".to_string(),
             "Type 'number' is not assignable to type 'string'.".to_string(),
-            not_lowered("a method of an object literal with no body"),
+            IGNORED.to_string(),
         ]
     );
     // A modifier no object literal's method can have is the pin's error at
-    // it, which covers it; one a suppression directive hides is refused.
+    // it, which covers it, under a suppression directive too.
     assert_eq!(
         messages(&program(
             "  const o = { public m(): number { return 1; } };\n  return o.m();"
@@ -586,32 +595,48 @@ fn a_method_whose_grammar_error_a_suppression_directive_hides_is_refused() {
         messages(&program(
             "  const o = {\n    // @ts-ignore\n    public m(): number { return 1; },\n  };\n  return o.m();"
         )),
-        vec![not_lowered("a `PublicKeyword`")]
+        vec![
+            "'public' modifier cannot be used here.".to_string(),
+            "Modifiers cannot appear here.".to_string(),
+            IGNORED.to_string(),
+        ]
     );
-    // Under a suppression directive, which hides the pin's error (row
-    // `suppression-directives`, PRF-002), a marked method is refused.
+    // Under a suppression directive, a marked method is the pin's error
+    // (TS1162), which covers it.
     assert_eq!(
         messages(&program(
             "  const o = {\n    // @ts-ignore\n    m?(): number { return 1; },\n  };\n  return 0;"
         )),
-        vec![not_lowered(
-            "a method of an object literal marked `?` or `!`"
-        )]
+        vec![
+            "An object member cannot be declared optional.".to_string(),
+            IGNORED.to_string(),
+        ]
     );
     // A `this` parameter that is not first (TS2680) of an interface's
-    // method, by its name as a closure's is; an arrow function's (TS2730,
-    // which covers it) before the literal's type.
+    // method, and an arrow function's (TS2730): the pin's error covers it.
     assert_eq!(
         located(
             "interface I {\n  // @ts-ignore\n  m(a: number, this: number): number;\n}\nfunction main(): number {\n  return 0;\n}\n"
         ),
-        vec![this_parameter_at("this: number")]
+        vec![
+            Located {
+                at: "this: number".to_string(),
+                message: "A 'this' parameter must be the first parameter.".to_string(),
+                notes: vec![
+                    "this suppression directive does not hide the error in Submilli".to_string()
+                ],
+            },
+            error("// @ts-ignore", IGNORED),
+        ]
     );
     assert_eq!(
         messages(&program(
-            "  const o = {\n    // @ts-ignore\n    f: (this: void) => 1,\n  };\n  return 0;"
+            "  const o = {\n    // @ts-ignore\n    f: (this: unknown) => 1,\n  };\n  return 0;"
         )),
-        vec![not_lowered("a `this` parameter")]
+        vec![
+            "An arrow function cannot have a 'this' parameter.".to_string(),
+            IGNORED.to_string(),
+        ]
     );
 }
 

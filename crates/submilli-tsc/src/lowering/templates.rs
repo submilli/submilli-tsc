@@ -102,8 +102,8 @@ impl Lowerer<'_, '_> {
     /// The stop of the tagged template `node` in an optional chain
     /// (`` o?.m`x` ``, `` f?.`x` ``), which JavaScript does not parse: the
     /// pin's grammar error at its template (TS1358,
-    /// `checkGrammarTaggedTemplateChain`) covers it; hidden by a
-    /// suppression directive, it is refused as "an optional chain" (no
+    /// `checkGrammarTaggedTemplateChain`) covers it; where it does not, a
+    /// defence, it is refused as "an optional chain" (no
     /// chain the lowering builds holds one, INT-062). `None` for one in no
     /// optional chain.
     pub(super) fn stop_of_tagged_template_chain(&mut self, node: Node) -> Step<Option<Stop>> {

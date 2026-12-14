@@ -2,7 +2,8 @@
 // A `let` without an initializer read and written by a closure or a
 // nested function created before its declaration (INT-022, D-362): its
 // slot holds `undefined` until it is assigned, each read of TypeScript's
-// type; a global read by a closure before its first write likewise.
+// type. (A module-level one whose type excludes `undefined` is row
+// `required-initializer`'s error, PRF-002.)
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -12,10 +13,7 @@ function check(ok: boolean, id: number): void {
     }
   }
 }
-let late: number;
-const readLate = (): number => late + 1;
 function main(): number {
-  check(String(readLate()) === "NaN", 1);
   const g = (): number => x;
   let x: number;
   x = 1;
@@ -41,7 +39,5 @@ function main(): number {
   let w: number;
   w = 2;
   check(nested() === 6, 5);
-  late = 5;
-  check(readLate() === 6, 6);
   return failed;
 }

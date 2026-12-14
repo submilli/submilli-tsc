@@ -751,7 +751,7 @@ pub(crate) fn rejected_at(checker: &Checker<'_>, ast: &Ast, not: NotTaken) -> Op
         return None;
     }
     // The signature's positions leave out a `this` parameter (the pin's
-    // TS2681 of a constructor, under a suppression directive). A position
+    // TS2681 of a constructor). A position
     // past the list is the rest parameter's, the last. (Walked to the
     // position alone, as the comparison that found it was.)
     let index = usize::try_from(position).ok()?;

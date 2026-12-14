@@ -127,7 +127,7 @@ impl Lowerer<'_, '_> {
     /// the contract's: [`Self::narrowed_read`] tells.) A read with no
     /// declared type recorded is refused: the check of every variable
     /// read records it, but for a read the checker typed by a failed
-    /// call's candidate under a suppression directive (I-143).
+    /// call's candidate (I-143), the pin's error, which covers it.
     pub(super) fn narrowed_to(&mut self, node: Node) -> Step<Option<TypeId>> {
         let Some(facts) = self.expression_facts(node) else {
             return Err(self.refuse_kind(node));
@@ -172,7 +172,7 @@ impl Lowerer<'_, '_> {
             // `circular-pattern-read` rejects it (O-171, `pattern_rules`),
             // whose error covers this refusal, a defence; a place
             // TypeScript types `any` from the read is row `any-ban`'s
-            // (PRF-002), and the few no criterion decides yet are I-496's
+            // (PRF-015), and the few no criterion decides yet are I-496's
             // (owner INT-104): no tree writes the read's `any`.
             None if let Some(symbol) = facts.symbol
                 && let Some(read) = crate::pattern_rules::circular_pattern_read(
@@ -194,7 +194,7 @@ impl Lowerer<'_, '_> {
                         "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer, reads `{name}` as `any` there and checks nothing of where its value goes, which here is a place its resolved type does not fit: the rule of row `circular-pattern-read` (the operator's O-171) rejects it"
                     ),
                     CircularRead::Undecided(Undecided::AnyTyped) => format!(
-                        "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer and reads `{name}` as `any` there, and types the expression its value reaches `any` from it, which row `any-ban` rejects (the operator's O-04, owner PRF-002); read `{name}` after the declaration, or annotate the pattern"
+                        "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer and reads `{name}` as `any` there, and types the expression its value reaches `any` from it, which row `any-ban` rejects (the operator's O-04, owner PRF-015); read `{name}` after the declaration, or annotate the pattern"
                     ),
                     CircularRead::Undecided(Undecided::Other) => format!(
                         "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer and reads `{name}` as `any` there; the lowering reads it where the place its value reaches takes `{name}`'s type, and does not decide this place yet (I-496, owner INT-104); read `{name}` after the declaration, or annotate the pattern"

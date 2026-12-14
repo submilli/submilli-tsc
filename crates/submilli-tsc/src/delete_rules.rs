@@ -225,7 +225,7 @@ pub(crate) fn key_names(
     } else {
         key_ty
     };
-    // (A circular bound, the pin's TS2313 under a directive, has none.)
+    // (A circular bound, the pin's TS2313, has none.)
     if key_ty.is_nil() {
         return None;
     }

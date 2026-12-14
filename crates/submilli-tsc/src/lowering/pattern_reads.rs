@@ -116,7 +116,7 @@ impl<'l> Lowerer<'l, '_> {
         // A key of another type names no property the tree's values hold by
         // a string or a number: a unique symbol's (none in Submilli's global
         // scope), or one the pin rejects (TS2464, TS2538), covered by its
-        // error or, under a directive, refused.
+        // error.
         if !self.is_string_or_number_key(key_type) {
             let text = self.type_text(key_type);
             return Err(self.refuse(

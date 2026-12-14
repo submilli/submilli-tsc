@@ -507,8 +507,7 @@ impl Lowerer<'_, '_> {
     /// the current level: `Break` or `Continue` where it is direct, its
     /// flag's write and a `Break` where it is flagged. One with no target
     /// is the pin's error at it (TS1104, TS1105, TS1107, TS1115, TS1116),
-    /// which covers it; where a suppression directive hides that error it
-    /// is refused (INT-026).
+    /// which covers its refusal (INT-026).
     pub(super) fn lower_jump(&mut self, jump: Node) -> Step<StmtId> {
         let ast = self.ast;
         if jump_target(ast, jump).is_none() {

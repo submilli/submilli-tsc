@@ -62,6 +62,31 @@ fn located(source: &str) -> Vec<Located> {
         .collect()
 }
 
+/// The warning at a suppression directive (row `suppression-directives`).
+const WARNING: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
+/// Each diagnostic of `source` as the source text it is at and its message.
+fn at_messages(source: &str) -> Vec<(String, String)> {
+    located(source)
+        .into_iter()
+        .map(|found| (found.at, found.message))
+        .collect()
+}
+
+/// The pin's error `message` at `at` and the warning of the directive
+/// above it, which hides nothing (row `suppression-directives`).
+fn under_a_directive(at: &str, message: &str) -> [(String, String); 2] {
+    [
+        (at.to_string(), message.to_string()),
+        ("// @ts-ignore".to_string(), WARNING.to_string()),
+    ]
+}
+
+/// The pin's TS2345 of a string passed to a number.
+const STRING_TO_NUMBER: &str =
+    "Argument of type 'string' is not assignable to parameter of type 'number'.";
+
 fn at_text(source: &str, diagnostic: &Diagnostic) -> Located {
     let text = |start: u32, end: u32| {
         source[usize::try_from(start).unwrap()..usize::try_from(end).unwrap()].to_string()
@@ -240,18 +265,19 @@ fn an_intersection_of_two_function_types_is_called_by_the_part_it_resolved_to() 
         matches!(part.peel(), Type::Function { params, .. } if params == &[Type::String]),
         "{part:?}"
     );
-    // Where a suppression directive hides an argument that fits no part,
-    // the call is of the part of the candidate the checker reported the
-    // error for, as a call of one function part is (no internal failure,
-    // `a_call_under_a_suppression_directive_or_beside_an_error_is_viewed_as_without`).
+    // An argument that fits no part is the pin's TS2769, which a
+    // suppression directive does not hide (row `suppression-directives`):
+    // its error covers the call, with the directive's warning (no internal
+    // failure, no refusal).
     let callee = "((x: number) => number) & ((x: string) => string)";
     let source = format!(
         "function f(k: {callee}): number {{\n  // @ts-ignore\n  return k(true);\n}}\nfunction main(): number {{ return 0; }}"
     );
-    let typed_ast = lowered(&source);
-    let callees = closure_callees(&typed_ast);
-    assert_eq!(callees.len(), 1, "{source}");
-    assert!(view(&typed_ast, callees[0].0).is_some(), "{source}");
+    assert_eq!(
+        at_messages(&source),
+        under_a_directive("true", "No overload matches this call."),
+        "{source}"
+    );
 }
 
 #[test]
@@ -274,21 +300,22 @@ fn an_intersection_with_an_interfaces_call_signature_is_called_by_the_one_it_res
 }
 
 #[test]
-fn a_call_under_a_suppression_directive_or_beside_an_error_is_viewed_as_without() {
-    // An argument's error the directive hides: the call is still of the
-    // function part, no internal failure.
+fn a_call_under_a_suppression_directive_is_the_pins_error_and_beside_an_error_is_viewed_as_without()
+{
+    // An argument's error is the pin's, which the directive does not hide
+    // (row `suppression-directives`): it covers the call, with the
+    // directive's warning, no internal failure.
     let source = "type T = ((x: number) => number) & { tag?: 1 };\nfunction f(k: T): number {\n  // @ts-ignore\n  return k(\"a\");\n}\nfunction main(): number { return 0; }";
-    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
-    assert!(
-        closure_callees(&typed_ast)
-            .iter()
-            .any(|(callee, _)| view(&typed_ast, callee).is_some())
+    assert_eq!(
+        at_messages(source),
+        under_a_directive("\"a\"", STRING_TO_NUMBER)
     );
     // A property of an interface with a call signature, so.
     let source = "interface NumFn { (x: number): number }\ninterface H { f: NumFn }\nfunction g(h: H): number {\n  // @ts-ignore\n  return h.f(\"a\");\n}\nfunction main(): number { return 0; }";
-    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    assert_eq!(
+        at_messages(source),
+        under_a_directive("\"a\"", STRING_TO_NUMBER)
+    );
     // An unrelated error: the checker's alone.
     let source = "const bad: number = \"s\";\nfunction f(k: ((x: number) => number) & { tag?: 1 }): number { return k(1); }\ninterface NumFn { (x: number): number }\nfunction g(h: { f: NumFn }): number { return h.f(2); }\nfunction main(): number { return 0; }";
     let found = located(source);
@@ -340,22 +367,40 @@ fn a_value_viewed_through_its_bound_is_called_by_what_the_bound_is() {
     // by an interface with a call signature (a constructor of the global
     // scope, a generic one), its value viewed through the bound first: by
     // name, in parentheses, under `!`, as a property, in a union's groups,
-    // a dispatch group's held callee, under a suppression directive. Each
-    // lowers (no internal failure: review round 1).
+    // a dispatch group's held callee. Each lowers (no internal failure:
+    // review round 1).
     for source in [
         "type Tagged = ((x: number) => number) & { tag?: string };\nfunction call<F extends Tagged>(g: F): number { return g(9) + (g)(1) + g!(2); }",
         "function call<F extends ((x: number) => number) & { tag?: 1 }>(o: { g: F }): number { return o.g(9); }",
         "function call<F extends ((x: number) => number) & { tag?: 1 }>(o: { g: F; a: 1 } | { g: F; b: 2 }): number { return o.g(9); }",
-        "type Tagged = ((x: number) => number) & { tag?: string };\nfunction call<F extends Tagged>(g: F): number {\n  // @ts-ignore\n  return g(\"x\");\n}",
         "interface NumFn { (x: number): number }\nfunction f<T extends NumFn>(o: { f: T }): number { return o.f(5); }",
         "interface NumFn { (x: number): string }\nfunction g<F extends NumFn>(x: string | { charAt: F }): string { return x.charAt(1); }",
         "function g<F extends StringConstructor>(h: { f: F }): string { return h.f(12); }",
         "interface Id { <T>(x: T): T }\nfunction g<F extends Id>(h: { f: F }): number { return h.f(3); }",
-        "interface NumFn { (x: number): number }\nfunction f<T extends NumFn>(o: { f: T }): number {\n  // @ts-ignore\n  return o.f(\"a\");\n}",
     ] {
         lowered(&format!(
             "{source}\nfunction main(): number {{ return 0; }}"
         ));
+    }
+    // Under a suppression directive, an argument's error is the pin's,
+    // which the directive does not hide (row `suppression-directives`): it
+    // covers the call, with the directive's warning, no internal failure.
+    for (source, at) in [
+        (
+            "type Tagged = ((x: number) => number) & { tag?: string };\nfunction call<F extends Tagged>(g: F): number {\n  // @ts-ignore\n  return g(\"x\");\n}",
+            "\"x\"",
+        ),
+        (
+            "interface NumFn { (x: number): number }\nfunction f<T extends NumFn>(o: { f: T }): number {\n  // @ts-ignore\n  return o.f(\"a\");\n}",
+            "\"a\"",
+        ),
+    ] {
+        let source = format!("{source}\nfunction main(): number {{ return 0; }}");
+        assert_eq!(
+            at_messages(&source),
+            under_a_directive(at, STRING_TO_NUMBER),
+            "{source}"
+        );
     }
     // Beside an unrelated error: the checker's alone.
     let found = located(
@@ -594,8 +639,8 @@ fn a_functions_length_is_the_preludes_function_length() {
 fn a_functions_other_members_are_the_pins_errors() {
     // The prelude's `Function` declares `length` only (O-112): `name`,
     // `call`, `apply` and `bind` are TS2339, whose error alone covers the
-    // read; a member no type declares under a suppression directive is
-    // refused as no field of a function's.
+    // read, under a suppression directive too, which hides nothing (row
+    // `suppression-directives`).
     for member in ["name", "call", "apply", "bind"] {
         let source = format!(
             "function f(): number {{ return 1; }}\nconst m = f.{member};\nfunction main(): number {{ return 0; }}"
@@ -610,30 +655,29 @@ fn a_functions_other_members_are_the_pins_errors() {
         );
     }
     // A write of `length` (read-only, TS2540) under a suppression
-    // directive lowers as the base lowers it, as any receiver's (I-277:
-    // PRF-002 shows the error; the back end's load of a plain function's).
-    // (By a literal key, the base's refusal, "the write of `…`".)
+    // directive: the pin's error, which covers the write (I-277), by name
+    // and by a literal key, with the directive's warning.
     let write = |write: &str| {
         format!(
             "function f(g: () => number): number {{\n  // @ts-ignore\n  {write}\n  return 0;\n}}\nfunction main(): number {{ return 0; }}"
         )
     };
-    lowered(&write("g.length = 3;"));
-    let found = located(&write("g[\"length\"] = 3;"));
-    assert_eq!(found.len(), 1, "{found:#?}");
-    assert!(
-        found[0].message.contains("the write of `g[\"length\"]`"),
-        "{found:#?}"
+    let read_only = "Cannot assign to 'length' because it is a read-only property.";
+    assert_eq!(
+        at_messages(&write("g.length = 3;")),
+        under_a_directive("length", read_only)
+    );
+    assert_eq!(
+        at_messages(&write("g[\"length\"] = 3;")),
+        under_a_directive("\"length\"", read_only)
     );
     let source = "function f(): number { return 1; }\n// @ts-ignore\nconst m = f.name;\nfunction main(): number { return 0; }";
-    let found = located(source);
     assert_eq!(
-        found,
-        [Located {
-            at: "f.name".to_string(),
-            message: not_lowered("the member `f.name` of a function"),
-            notes: Vec::new(),
-        }]
+        at_messages(source),
+        under_a_directive(
+            "name",
+            "Property 'name' does not exist on type '() => number'."
+        )
     );
 }
 
@@ -746,10 +790,11 @@ fn a_function_with_properties_is_refused_with_its_repair() {
             .any(|l| l.at == "f" && l.message == not_lowered("a function with properties")),
         "{found:#?}"
     );
-    // The write under a suppression directive: still the rule's error,
-    // which the directive does not suppress (the pin's diagnostics alone).
+    // The write under a suppression directive (the pin reports no error
+    // there): still the rule's error, which the directive does not
+    // suppress, and the directive's warning.
     let source = "function f(): number { return 1; }\n// @ts-ignore\nf.x = 1;\nfunction main(): number { return 0; }";
-    assert_eq!(located(source), [expando_at("f.x")]);
+    assert_eq!(at_messages(source), under_a_directive("f.x", EXPANDO));
     // Beside an unrelated error: both.
     let source = "const bad: number = \"s\";\nfunction f(): number { return 1; }\nf.x = 1;\nfunction main(): number { return 0; }";
     let found = located(source);

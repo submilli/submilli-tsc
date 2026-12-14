@@ -573,11 +573,11 @@ fn a_function_type_has_its_optional_and_rest_parameters_and_its_guard() {
             has_rest: true,
         }
     );
-    // A parameter whose type accepts `void` is no optional one of the
-    // contract's.
+    // A parameter of `void` (whose type accepts `void`, no optional one
+    // of the contract's) is row `void-position`'s error (O-07, STC0064).
     assert_eq!(
-        lowered_type("(a: void) => void"),
-        function(vec![Type::Void], Type::Void)
+        refused("function f(x: (a: void) => void): void {}\n"),
+        ["'void' outside a return type is excluded from this language profile."]
     );
     // A type guard.
     assert_eq!(

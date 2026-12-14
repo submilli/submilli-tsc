@@ -1,1 +1,4 @@
 types: 0 of 11 tsc entries compared, 0 differ
+
+errors:
+line 9: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)

@@ -155,6 +155,10 @@ fn listed_statics(checked: &CheckedPackage, name: &str) -> Vec<String> {
     methods.chain(fields).chain(halves).collect()
 }
 
+/// The warning at a suppression directive (row `suppression-directives`).
+const WARNING: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -1115,10 +1119,12 @@ fn a_runtime_classs_accessor_through_super_is_no_internal_failure() {
 fn a_packages_abstract_member_is_no_member_through_super_and_a_field_implements_it() {
     // The declaration's `abstract_member` (CD-030), read off a caller's
     // package as off the script's own class: `super.m()` of an abstract
-    // method and `super.x` of an abstract accessor (the pin's TS2513,
-    // under a suppression directive) are refused, a field over each is
-    // the instance's own property, and a concrete member of the same
-    // class is called through `super`.
+    // method and `super.x` of an abstract accessor are the pin's TS2513,
+    // which a suppression directive does not hide (row
+    // `suppression-directives`) and which covers them, with each
+    // directive's warning; a field over each is the instance's own
+    // property, and a concrete member of the same class is called through
+    // `super`.
     const SHAPES: [(&str, &str); 1] = [(
         "lib",
         "export abstract class Shape {\n  abstract area(): number;\n  abstract get label(): string;\n  twice(): number { return this.area() * 2; }\n}\n",
@@ -1127,8 +1133,10 @@ fn a_packages_abstract_member_is_no_member_through_super_and_a_field_implements_
     assert_eq!(
         script_messages(&SHAPES, refused),
         [
-            "this compiler cannot lower the call through `super` of the abstract method `area` of the class `Shape` to the runtime's typed AST yet",
-            "this compiler cannot lower the member `super.label` of a base read through `super` to the runtime's typed AST yet",
+            "Abstract method 'area' in class 'Shape' cannot be accessed via super expression.",
+            "Abstract method 'label' in class 'Shape' cannot be accessed via super expression.",
+            WARNING,
+            WARNING,
         ]
     );
     let implemented = "import { Shape } from \"@acme/p\";\nclass F extends Shape {\n  area = (): number => 3;\n  label = \"f\";\n  twice(): number { return super.twice() + 1; }\n}\nfunction main(): number {\n  return new F().twice();\n}\n";
@@ -1891,10 +1899,11 @@ fn a_consumer_uses_a_type_only_class_or_enum_as_a_type_alone() {
 }
 
 #[test]
-fn a_type_only_values_use_under_a_directive_is_a_planned_refusal() {
-    // TS1362 hidden: JavaScript has no value of the name (I-646). The
-    // refusal is the use's one error ("the reference to `T`" of its
-    // static's read is not reported).
+fn a_type_only_values_use_under_a_directive_is_the_pins_error() {
+    // TS1362 (JavaScript has no value of the name, I-646), which a
+    // suppression directive does not hide (row `suppression-directives`):
+    // the error covers the use, with the directive's warning, no refusal
+    // ("the reference to `T`" of its static's read is not reported).
     let messages = script_messages(
         &TYPE_ONLY,
         "import { Hidden, T } from \"@acme/p\";\nfunction main(): number {\n  // @ts-ignore\n  const h = new Hidden();\n  // @ts-ignore\n  return h.y + T.s;\n}\n",
@@ -1902,8 +1911,10 @@ fn a_type_only_values_use_under_a_directive_is_a_planned_refusal() {
     assert_eq!(
         messages,
         [
-            not_lowered("the value of `Hidden`, which a type-only import or export names,"),
-            not_lowered("the value of `T`, which a type-only import or export names,"),
+            "'Hidden' cannot be used as a value because it was exported using 'export type'.",
+            "'T' cannot be used as a value because it was exported using 'export type'.",
+            WARNING,
+            WARNING,
         ]
     );
     // A type-only import's name (TS1361).
@@ -1912,9 +1923,10 @@ fn a_type_only_values_use_under_a_directive_is_a_planned_refusal() {
             &TYPE_ONLY,
             "import type { C } from \"@acme/p\";\nfunction main(): number {\n  // @ts-ignore\n  const c = new C();\n  return 1;\n}\n",
         ),
-        [not_lowered(
-            "the value of `C`, which a type-only import or export names,"
-        )]
+        [
+            "'C' cannot be used as a value because it was imported using 'import type'.",
+            WARNING,
+        ]
     );
     // A class of the script extending one.
     let messages = script_messages(
@@ -1923,9 +1935,10 @@ fn a_type_only_values_use_under_a_directive_is_a_planned_refusal() {
     );
     assert_eq!(
         messages,
-        [not_lowered(
-            "the value of `T`, which a type-only import or export names,"
-        )]
+        [
+            "'T' cannot be used as a value because it was exported using 'export type'.",
+            WARNING,
+        ]
     );
 }
 
@@ -1944,17 +1957,25 @@ fn a_delete_of_another_packages_private_static_is_its_one_refusal() {
             "the private static `{read}` of another package's class"
         ))
     };
-    // A `delete` of another package's private static (TS2790 under a
-    // directive, as it is no optional property) is the use of it: the
+    // A `delete` of another package's private static (TS2790, as it is no
+    // optional property, or TS2703 through `!` and `as`; a directive hides
+    // neither, row `suppression-directives`) is the use of it: the
     // access's refusal is the one refusal of the `delete`, through
-    // parentheses, `!` and `as` (D-761 (9)). Beside it, row `delete`'s
-    // error (PRF-013) at each of an access (in parentheses or not), which
-    // the directive does not suppress: the static is no optional
-    // property.
-    let delete =
-        "'delete' of anything but an optional property is excluded from this language profile."
+    // parentheses, `!` and `as` (D-761 (9)), its own part that the fixed
+    // program refuses too (I-658), so the error around it does not cover
+    // it. Row `delete`'s error (PRF-013) leaves where the pin reports one.
+    let warning =
+        "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
             .to_string();
-    let mut expected = vec![delete; 2];
+    let optional = "The operand of a 'delete' operator must be optional.".to_string();
+    let reference = "The operand of a 'delete' operator must be a property reference.".to_string();
+    let mut expected = vec![
+        optional.clone(),
+        optional.clone(),
+        reference.clone(),
+        reference,
+    ];
+    expected.extend(vec![warning.clone(); 4]);
     expected.extend(vec![refused("Box[\"pf\"]"); 4]);
     assert_eq!(
         script_messages(
@@ -1965,7 +1986,7 @@ fn a_delete_of_another_packages_private_static_is_its_one_refusal() {
     );
     // So in a static's body a package's subclass copies (`static_copies`):
     // the copy's refusal of the `delete` is within the use too (beside
-    // row `delete`'s error, once, at the written `delete`).
+    // the pin's error, once, at the written `delete`).
     let dependency = lowered(&PRIVATE_STATICS).declaration;
     let copied = check_against(
         "@acme/q",
@@ -1983,11 +2004,7 @@ fn a_delete_of_another_packages_private_static_is_its_one_refusal() {
             .into_iter()
             .map(|diagnostic| diagnostic.message)
             .collect::<Vec<_>>(),
-        [
-            "'delete' of anything but an optional property is excluded from this language profile."
-                .to_string(),
-            refused("Box[\"pf\"]")
-        ]
+        [optional, warning, refused("Box[\"pf\"]")]
     );
 }
 
@@ -1995,10 +2012,12 @@ fn a_delete_of_another_packages_private_static_is_its_one_refusal() {
 fn a_private_static_of_another_packages_class_is_a_planned_refusal() {
     // TypeScript accepts an element access of a `private` static and
     // JavaScript runs it, but a package exports no private static, so the
-    // program would not link (I-658, CD-045); a property access's TS2341
-    // under a directive is the same use (I-647). Each access is its one
+    // program would not link (I-658, CD-045). Each access is its one
     // error: read, written, called, through a subclass, `this`, `super`,
-    // a value of `typeof Box`, and a key that reads one.
+    // a value of `typeof Box`, and a key that reads one. A property
+    // access's TS2341 (I-647), which a suppression directive does not hide
+    // (row `suppression-directives`), is the pin's error, which covers the
+    // use, with the directive's warning.
     let messages = script_messages(
         &PRIVATE_STATICS,
         "import { Box, Sub } from \"@acme/p\";\nclass Mine extends Box {\n  static run(): number { return this[\"pm\"]() + super[\"pm\"](); }\n}\nfunction viaValue(c: typeof Box): number { return c[\"pm\"](); }\nfunction main(): number {\n  // @ts-ignore\n  const a = Box.pm();\n  Box[\"pf\"] = 5;\n  Sub[\"pf\"] += 1;\n  return a + Box[\"pm\"]() + Sub[\"pg\"] + Box[Box[\"pk\"]] + Mine.run() + viaValue(Box);\n}\n",
@@ -2011,11 +2030,12 @@ fn a_private_static_of_another_packages_class_is_a_planned_refusal() {
     assert_eq!(
         messages,
         [
+            "Property 'pm' is private and only accessible within class 'Box'.".to_string(),
+            WARNING.to_string(),
             refused("this[\"pm\"]"),
             refused("super[\"pm\"]"),
             not_lowered("the type `typeof Box`"),
             refused("c[\"pm\"]"),
-            refused("Box.pm"),
             refused("Box[\"pf\"]"),
             refused("Sub[\"pf\"]"),
             refused("Box[\"pm\"]"),
@@ -2024,7 +2044,7 @@ fn a_private_static_of_another_packages_class_is_a_planned_refusal() {
             refused("Box[\"pk\"]"),
         ]
     );
-    // Without the directive the pin's TS2341 is the use's error alone.
+    // Without the directive the pin's TS2341 is the use's error alone too.
     let messages = script_messages(
         &PRIVATE_STATICS,
         "import { Box } from \"@acme/p\";\nfunction main(): number {\n  return Box.pm();\n}\n",
@@ -2058,8 +2078,9 @@ fn a_private_static_of_another_packages_class_is_a_planned_refusal() {
         ),
         Vec::<String>::new()
     );
-    // Places are of their file: a refusal of another module at offsets
-    // within a module's hidden use is reported.
+    // Places are of their file: the pin's TS2341 (which the directive does
+    // not hide) and the directive's warning in `lib`, the refusal and the
+    // directive's warning in `b`, each at its own module's offsets.
     let dependency = lowered(&PRIVATE_STATICS).declaration;
     let modules = [
         (
@@ -2086,7 +2107,13 @@ fn a_private_static_of_another_packages_class_is_a_planned_refusal() {
     assert_eq!(
         found,
         [
-            (59, 61, refused("Box.pm")),
+            (
+                59,
+                61,
+                "Property 'pm' is private and only accessible within class 'Box'.".to_string()
+            ),
+            (31, 44, WARNING.to_string()),
+            (31, 44, WARNING.to_string()),
             (55, 58, not_lowered("the reference to `Box`")),
         ]
     );
@@ -2127,54 +2154,34 @@ fn many_accesses_of_another_packages_private_statics_are_refused_in_bounded_time
 }
 
 #[test]
-fn a_write_of_another_packages_readonly_static_under_a_directive_is_a_planned_refusal() {
-    // TS2540 hidden by a directive: `Mid` lists `Base`'s `readonly` field
-    // as an alias of `Base`'s global (D-756), so the write would land in
-    // `Base`'s where JavaScript gives `Mid` an own property; refused, the
-    // place's one error (D-761). A write by a key (no checker symbol at a
-    // written element) is refused by its route. With no directive TS2540
-    // is the program's error alone; a read lowers.
+fn a_write_of_another_packages_readonly_static_under_a_directive_is_the_pins_error() {
+    // TS2540, which a suppression directive does not hide (row
+    // `suppression-directives`): the pin's error covers the write (by name,
+    // compound, or by a key), with the directive's warning, no refusal. With
+    // no directive TS2540 is the program's error alone; a read lowers.
     let package = [(
         "lib",
         "export class Base {\n  static readonly fixed: number = 5;\n}\nexport class Mid extends Base {}\n",
     )];
-    let under_directive = |target: &str| {
-        script_helps(
-            &package,
-            &format!(
-                "import {{ Base, Mid }} from \"@acme/p\";\nfunction main(): number {{\n  // @ts-ignore\n  {target};\n  return Base.fixed;\n}}\n"
-            ),
-        )
-    };
-    for (target, construct) in [
-        ("Mid.fixed = 3", "Mid.fixed"),
-        ("Base.fixed = 3", "Base.fixed"),
-    ] {
-        let helps = under_directive(target);
-        assert_eq!(helps.len(), 1, "{helps:?}");
-        assert_eq!(
-            helps[0].0,
-            not_lowered(&format!(
-                "the write of the readonly static `{construct}` of another package's class"
-            ))
-        );
-        assert!(
-            helps[0].1.iter().any(|help| help.contains("PRF-002")),
-            "{helps:?}"
-        );
-    }
     for target in [
+        "Mid.fixed = 3",
+        "Base.fixed = 3",
         "Mid.fixed += 3",
         "Mid[\"fixed\"] = 3",
         "Mid[\"fixed\"] += 3",
     ] {
-        let helps = under_directive(target);
-        assert!(
-            !helps.is_empty()
-                && helps
-                    .iter()
-                    .all(|(message, _)| message.starts_with("this compiler cannot lower")),
-            "{target}: {helps:?}"
+        assert_eq!(
+            script_messages(
+                &package,
+                &format!(
+                    "import {{ Base, Mid }} from \"@acme/p\";\nfunction main(): number {{\n  // @ts-ignore\n  {target};\n  return Base.fixed;\n}}\n"
+                ),
+            ),
+            [
+                "Cannot assign to 'fixed' because it is a read-only property.",
+                WARNING
+            ],
+            "{target}"
         );
     }
     assert_eq!(
@@ -2535,7 +2542,7 @@ fn a_refused_class_refuses_no_type_of_another_module_at_its_offsets() {
 }
 
 #[test]
-fn a_cycle_of_bases_across_modules_at_one_offset_is_one_refusal() {
+fn a_cycle_of_bases_across_modules_at_one_offset_is_the_pins_errors() {
     let messages = messages_of(
         "@acme/p",
         &[
@@ -2549,12 +2556,22 @@ fn a_cycle_of_bases_across_modules_at_one_offset_is_one_refusal() {
             ),
         ],
     );
-    // STC0029's error, and one of the cycle's classes refused.
-    let cycles = messages
-        .iter()
-        .filter(|message| message.contains("of a cycle of bases"))
-        .count();
-    assert_eq!((messages.len(), cycles), (2, 1), "{messages:?}");
+    // The pin's errors of each class (TS2506, TS7022), which a suppression
+    // directive does not hide (row `suppression-directives`) and which
+    // cover the cycle (no refusal of it), STC0029's error, and each
+    // directive's warning.
+    assert_eq!(
+        messages,
+        [
+            "'B' is referenced directly or indirectly in its own base expression.",
+            "'B' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.",
+            "'A' is referenced directly or indirectly in its own base expression.",
+            "'A' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.",
+            "circular import: bbb -> lib -> bbb",
+            WARNING,
+            WARNING,
+        ]
+    );
 }
 
 #[test]

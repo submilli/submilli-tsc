@@ -231,29 +231,9 @@ impl Lowerer<'_, '_> {
     ) -> Step<Type> {
         // A type the subset lacks is located where it is written.
         let at = annotation.unwrap_or(node);
-        // A function's result of no written type that is the checker's
-        // error type, which no error of the program makes (an expression in
-        // its body whose error a suppression directive hides, `return
-        // this.q` under `// @ts-ignore`): the fixed program refuses it as
-        // `any`, where this one would lower the contract's `Error` (I-546).
-        // (Its site is its name, `return_site`, or the function.)
-        if super::covering::is_function_like(self.ast, node)
-            && node.type_(self.ast).is_nil()
-            && self.covering().has_errors()
-            && self.checker.is_error_type(t)
-            && let Some(body) = super::script::present(node.body(self.ast))
-            && self.covering().has_hidden_within(self.span(body)?)
-        {
-            return match self.covers_type_refusal(at, t) {
-                Ok(true) => Ok(Type::Error),
-                Ok(false) => Err(self.refuse_type_for_itself(at, t)),
-                Err(failure) => Err(Stop::Failed(failure)),
-            };
-        }
         // A type that holds the checker's error type where what decides it
-        // holds a part of its own (`covering`'s `Mixed`: a written `any`,
-        // an expression a suppression directive hides, `[nope2]`): the
-        // fixed program reads the error type there as `any`, refused for
+        // holds a part of its own (`covering`'s `Mixed`: a written `any`):
+        // the fixed program reads the error type there as `any`, refused for
         // itself, where this one would lower the contract's `Error`
         // (I-543). Covered as such a refusal is (`covers_type_refusal`).
         self.refuse_hidden_error_type(t, at)?;
@@ -276,8 +256,8 @@ impl Lowerer<'_, '_> {
 
     /// The refusal at `at` of the checker's type `t`, which holds its error
     /// type where what decides `at` holds a part of its own and no error
-    /// the fixed program fixes (`is_mixed_error_type`: an expression a
-    /// suppression directive hides, `[nope2]`): the fixed program reads
+    /// the fixed program fixes (`is_mixed_error_type`: an error-typed
+    /// expression whose error no reported root covers): the fixed program reads
     /// the error type there as `any`, refused for itself, where this one
     /// would lower the contract's `Error` (I-543); covered as such a
     /// refusal is (`covers_type_refusal`).

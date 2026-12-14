@@ -817,8 +817,8 @@ impl<'l> Lowerer<'l, '_> {
             // (TypeScript's `any`, of a generic part's `any` arguments,
             // takes any value: the member's own type is the write's, which
             // each value is held to, as at the constraints.)
-            // (Of a generic part's: an `any` a directive hides the error
-            // of is the access's own, refused as its type.)
+            // (Of a generic part's: an `any` of the pin's error is the
+            // access's own, refused as its type, which that error covers.)
             let any_access = self
                 .checker
                 .ty(access_ty)
@@ -949,7 +949,7 @@ impl<'l> Lowerer<'l, '_> {
     /// at the type parameters' constraints (TypeScript's `any` of the
     /// part's `any` arguments, I-475), where the value is no value of the
     /// member's type there, which the tree writes it at: TypeScript's
-    /// `any` is row `any-ban`'s (I-287, PRF-002). Any other write is left
+    /// `any` is row `any-ban`'s (I-287, PRF-015). Any other write is left
     /// to its route.
     pub(super) fn check_unreached_write(
         &mut self,
@@ -1839,7 +1839,7 @@ impl<'l> Lowerer<'l, '_> {
     /// whose use is checked at no type the tree has
     /// ([`Self::unreached_use`]): a member's receiver, a pattern's value,
     /// or a value, of a use TypeScript types `any` (a generic part's, row
-    /// `any-ban`'s, PRF-002, I-287), of a value of TypeScript's `this &
+    /// `any-ban`'s, PRF-015, I-287), of a value of TypeScript's `this &
     /// Other & …` the checker reduces to `never` (D-597), or of a target
     /// of a pattern or a loop head no candidate declares writable at
     /// TypeScript's type (I-475, I-522); covered by an error at the use,

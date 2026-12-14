@@ -718,7 +718,7 @@ impl Lowerer<'_, '_> {
     /// construct signature on the value (CD-015), the value first, then
     /// the arguments. A union with no construct signature (TS2351, or a
     /// union of call signatures returning `void` that TypeScript constructs
-    /// as `any`, TS7009, each under a suppression) is refused, and so is
+    /// as `any`, TS7009, each covering the refusal) is refused, and so is
     /// a signature with no function type in the contract.
     pub(super) fn lower_union_new(
         &mut self,

@@ -1,0 +1,5 @@
+types: 3 of 30 tsc entries compared, 0 differ
+
+errors:
+line 14: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 18: ours: `declare` is not allowed in a script (tsc accepts)

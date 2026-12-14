@@ -4,8 +4,10 @@
 // where TypeScript's flow walk proves it assigned (in both branches, in a
 // closure called after the write), of a type that holds `undefined` read
 // before, declared again each pass of a loop, captured each pass, of a
-// type parameter's type, a global read by a function before and after its
-// first write, TypeScript's evolving `let x;`, and `let x!: T`.
+// type parameter's type, a global of a type that holds `undefined`, and
+// TypeScript's evolving `let x;`. (A module-level one whose type excludes
+// `undefined` is row `required-initializer`'s error and `let x!: T` row
+// `definite-assignment-assertion`'s, PRF-002.)
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -15,11 +17,7 @@ function check(ok: boolean, id: number): void {
     }
   }
 }
-let early: number;
-function readEarly(): number {
-  return early;
-}
-let topLate: string;
+let topLate: string | undefined;
 topLate = "t";
 function lastOf<T>(xs: T[]): T | undefined {
   let found: T | undefined;
@@ -58,9 +56,6 @@ function main(): number {
   check(out === "undefinedundefinedundefined", 5);
   check(fns.map((f) => f()).join() === "w00,w11,w22", 6);
   check(lastOf([1, 2]) === 2 && lastOf<string>([]) === undefined, 7);
-  check(String(readEarly()) === "undefined", 8);
-  early = 3;
-  check(readEarly() === 3, 9);
   check(topLate === "t", 10);
   let evolving;
   evolving = 5;
@@ -68,12 +63,6 @@ function main(): number {
   check(evolving === 6, 11);
   evolving = "s";
   check(evolving.length === 1, 12);
-  let late!: number;
-  const set = (): void => {
-    late = 4;
-  };
-  set();
-  check(late + 1 === 5, 13);
   let d: number;
   const read = (): number => d;
   d = 8;

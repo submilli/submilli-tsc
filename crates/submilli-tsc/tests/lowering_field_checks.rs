@@ -260,10 +260,10 @@ fn a_redeclaration_the_base_assigns_to_is_not_checked() {
     );
     assert_eq!(check_of(&typed_ast, "N", "v"), None);
     assert_eq!(check_of(&typed_ast, "B", "w"), None);
-    // A base's method of the name (an error a directive hides) is no data
-    // field: the slot is the subclass's alone.
+    // A base's method of the name (which the pin lets a property
+    // override) is no data field: the slot is the subclass's alone.
     let typed_ast = lowered(
-        "class A {\n  v(): number | string {\n    return \"a\";\n  }\n}\nclass N extends A {\n  // @ts-ignore\n  v: () => number = (): number => 1;\n}\nfunction main(): number {\n  return new N().v();\n}\n",
+        "class A {\n  v(): number | string {\n    return \"a\";\n  }\n}\nclass N extends A {\n  v: () => number = (): number => 1;\n}\nfunction main(): number {\n  return new N().v();\n}\n",
     );
     assert_eq!(check_of(&typed_ast, "N", "v"), None);
 }
@@ -973,8 +973,8 @@ fn an_optional_field_s_check_brings_its_shapes() {
             "D",
             "x",
         ),
-        // Over an abstract accessor (D-736; the pin's TS2416 under a
-        // suppression directive), a pair and a getter alone.
+        // Over an abstract accessor (D-736; the pin's TS2416, which the
+        // suppression directive does not hide), a pair and a getter alone.
         (
             "abstract class A {\n  abstract get x(): number | string;\n  abstract set x(v: number | string);\n}\nclass D extends A {\n  // @ts-ignore\n  x?: number;\n}\nfunction main(): number {\n  return 1;\n}\n",
             "D",
@@ -986,7 +986,23 @@ fn an_optional_field_s_check_brings_its_shapes() {
             "x",
         ),
     ] {
-        let typed_ast = lowered(source);
+        // The pin's TS2416 and the directive's warning where it stands (a
+        // directive hides nothing, row `suppression-directives`): the
+        // program lowers with its error, the field's check kept.
+        let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        if source.contains("@ts-ignore") {
+            assert_eq!(
+                messages,
+                [
+                    "Property 'x' in type 'D' is not assignable to the same property in base type 'A'.",
+                    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+                ],
+                "{source}"
+            );
+        } else {
+            assert!(messages.is_empty(), "{source}\n{diagnostics:#?}");
+        }
         let check = check_of(&typed_ast, class_name, field)
             .unwrap_or_else(|| panic!("a check of {class_name}.{field}: {source}"));
         let FieldNarrowingTest::Shape(tested) = &check.test else {
@@ -997,7 +1013,7 @@ fn an_optional_field_s_check_brings_its_shapes() {
             "{tested:?}\n{source}"
         );
     }
-    // Without the directive the checker's error stands alone.
+    // Without the directive the checker's error stands alone too.
     let (_, diagnostics) = typecheck_to_typed_ast(
         "abstract class A {\n  abstract get x(): number | string;\n  abstract set x(v: number | string);\n}\nclass D extends A {\n  x?: number;\n}\nfunction main(): number {\n  return 1;\n}\n",
         FILE,

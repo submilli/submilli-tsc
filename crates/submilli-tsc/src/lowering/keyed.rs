@@ -2230,7 +2230,7 @@ impl<'l> Lowerer<'l, '_> {
     /// values write elements in more than one way is refused, as a write
     /// by any key is (`lower_written_element_by_value`), and so is a name
     /// the receiver's apparent type has no property of, which the checker
-    /// rejects (TS7053) and only a suppression directive lets through.
+    /// rejects (TS7053, which covers the refusal).
     pub(super) fn write_by_key_name(
         &mut self,
         node: Node,

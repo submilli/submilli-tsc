@@ -1190,8 +1190,8 @@ impl<'l> Lowerer<'l, '_> {
     /// generic member of no base constraint, or a utility related to no
     /// view nor by any member, I-518; one too large to ask of, I-498), and
     /// the
-    /// checker resolved the member (a member it did not, the pin's TS2339
-    /// under a directive, is no view's), with its owner; `None` for any
+    /// checker resolved the member (a member it did not, the pin's TS2339,
+    /// is no view's), with its owner; `None` for any
     /// other read.
     pub(super) fn refuse_unviewed_utility(
         &mut self,

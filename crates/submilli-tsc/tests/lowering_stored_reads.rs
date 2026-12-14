@@ -1469,10 +1469,11 @@ fn a_comma_operand_is_decided_where_its_value_goes() {
 /// `O && O.v;` and `O && (O.v = 2);` are accepted.
 #[test]
 fn every_carrier_into_each_consumer_is_decided_by_both_passes() {
-    let prefix = "let G: number | undefined = 0;\nlet H: number | undefined = 0;\nclass K { v: number = 7; }\nlet O: K | undefined = new K();\nfunction effect(): number { return 1; }\ntype P = number | string | K | undefined;\nfunction take(v: P): number { return v === undefined ? 1 : 2; }\nclass T { n = 1; constructor(v: P) {} }\nfunction f(xs: number[], ks: K[], c: boolean, s: string, h: number | undefined, u: unknown, w: void, hd: { v: P }[], i: number): number {\n  G = xs[5]; O = ks[5];\n  ";
+    let prefix = "let G: number | undefined = 0;\nlet H: number | undefined = 0;\nclass K { v: number = 7; }\nlet O: K | undefined = new K();\nfunction effect(): number { return 1; }\ntype P = number | string | K | undefined;\nfunction take(v: P): number { return v === undefined ? 1 : 2; }\nclass T { n = 1; constructor(v: P) {} }\nfunction nothing(): void {}\nfunction f(xs: number[], ks: K[], c: boolean, s: string, h: number | undefined, u: unknown, hd: { v: P }[], i: number): number {\n  const w = nothing();\n  G = xs[5]; O = ks[5];\n  ";
     // (With carriers whose other operand's type has room for `undefined`:
-    // `number | undefined`, `unknown`, `void`; and `satisfies` under a
-    // widening cast, I-702.)
+    // `number | undefined`, `unknown`, `void` (a call's value: a written
+    // `void` outside a return type is the profile's STC0064, PRF-002); and
+    // `satisfies` under a widening cast, I-702.)
     let carriers = [
         "G",
         "(c ? G : 0)",
@@ -1986,13 +1987,33 @@ fn each_cast_is_decided_by_whether_it_widens() {
     accepted(&format!(
         "{prefix}const r = (<number | string>G) ?? 1; return typeof r === \"number\" ? r : 0; }}"
     ));
-    // (A const assertion of a read, which TypeScript reports and here is
-    // ignored, is no widening cast: the read at `T` is the rule's error,
-    // not carried to the check after it.)
+    // (A const assertion of a read is TypeScript's error at the read,
+    // under a suppression directive too, which hides nothing (row
+    // `suppression-directives`, PRF-002): the error covers the read, which
+    // the rule does not report again.)
     for cast in ["(G as const)", "<const>G"] {
+        let source = format!("{prefix}// @ts-ignore\n  return {cast} ?? 1; }}");
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        let found: Vec<(&str, &str)> = diagnostics
+            .iter()
+            .map(|diagnostic| {
+                let start = usize::try_from(diagnostic.span.start).unwrap();
+                let end = usize::try_from(diagnostic.span.end).unwrap();
+                (&source[start..end], diagnostic.message.as_str())
+            })
+            .collect();
         assert_eq!(
-            rejected(&format!("{prefix}// @ts-ignore\n  return {cast} ?? 1; }}")),
-            ["G"],
+            found,
+            [
+                (
+                    "G",
+                    "A 'const' assertion can only be applied to references to enum members, or string, number, boolean, array, or object literals."
+                ),
+                (
+                    "// @ts-ignore",
+                    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+                ),
+            ],
             "{cast}"
         );
     }

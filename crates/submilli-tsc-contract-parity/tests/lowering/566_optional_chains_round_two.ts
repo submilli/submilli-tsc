@@ -4,8 +4,8 @@
 // an array's element) of an interface with an optional method reads the
 // value as narrowed, as `x === undefined ? undefined : x.p` does; and a
 // chain of a value of a recursive alias that holds `null` or `undefined`;
-// and a chain of a value of `T[K]`, of `unknown`, of a conditional type
-// or of `NoInfer<T>`.
+// and a chain of a value of `T[K]`, of a conditional type or of
+// `NoInfer<T>`.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -37,10 +37,6 @@ function leftValue<V>(t: Tree<V>): V | undefined {
 function readKey<T, K extends keyof T>(o: T, k: K): string | undefined {
   return o[k]?.toString();
 }
-function anyText(x: unknown): string | undefined {
-  // @ts-ignore: TypeScript's TS18046, a value of `unknown` read
-  return x?.toString();
-}
 function noNull<T>(x: Exclude<T, null> | undefined): string | undefined {
   return x?.toString();
 }
@@ -70,12 +66,10 @@ function main(): number {
   // names neither: tested by the checker's facts of it.
   const pair = { a: 1, b: undefined as number | undefined, c: null as number | null };
   check(readKey(pair, "a") === "1" && readKey(pair, "b") === undefined && readKey(pair, "c") === undefined, 9);
-  // A value of `unknown`, viewed as `{}` where the chain finds it.
-  check(anyText(5) === "5" && anyText(undefined) === undefined && anyText(null) === undefined, 10);
   // Values of conditional types and of `NoInfer<T>`, viewed as `X & {}`.
-  check(noNull<number>(4) === "4" && noNull<number>(undefined) === undefined, 11);
-  check(defined<string>("d") === "d" && defined<string>(null) === undefined, 12);
-  check(noInfer<number>(6) === "6" && noInfer<number>(undefined) === undefined, 13);
-  check(bare<number | undefined>(7) === "7" && bare<number | undefined>(undefined) === undefined, 14);
+  check(noNull<number>(4) === "4" && noNull<number>(undefined) === undefined, 10);
+  check(defined<string>("d") === "d" && defined<string>(null) === undefined, 11);
+  check(noInfer<number>(6) === "6" && noInfer<number>(undefined) === undefined, 12);
+  check(bare<number | undefined>(7) === "7" && bare<number | undefined>(undefined) === undefined, 13);
   return failed;
 }

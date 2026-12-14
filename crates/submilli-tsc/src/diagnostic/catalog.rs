@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-/// A Submilli diagnostic code, `STC0001` to `STC0061` but the retired ones
+/// A Submilli diagnostic code, `STC0001` to `STC0064` but the retired ones
 /// (STC0004, STC0012, STC0020, STC0021, STC0023, STC0026, STC0030, STC0031,
 /// STC0034, STC0035).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -61,11 +61,14 @@ pub enum Stc {
     InstantiatedTupleRest,
     RestPatternTarget,
     ConstructorAccessor,
+    RequiredInitializer,
+    DefiniteAssignmentAssertion,
+    VoidPosition,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 51] = [
+    pub const ALL: [Stc; 54] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -117,6 +120,9 @@ impl Stc {
         Stc::InstantiatedTupleRest,
         Stc::RestPatternTarget,
         Stc::ConstructorAccessor,
+        Stc::RequiredInitializer,
+        Stc::DefiniteAssignmentAssertion,
+        Stc::VoidPosition,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -174,6 +180,9 @@ impl Stc {
             Stc::InstantiatedTupleRest => 59,
             Stc::RestPatternTarget => 60,
             Stc::ConstructorAccessor => 61,
+            Stc::RequiredInitializer => 62,
+            Stc::DefiniteAssignmentAssertion => 63,
+            Stc::VoidPosition => 64,
         }
     }
 
@@ -236,6 +245,9 @@ impl Stc {
             Stc::InstantiatedTupleRest => "a rest element a tuple type gets by instantiation",
             Stc::RestPatternTarget => "an object rest whose target is a pattern",
             Stc::ConstructorAccessor => "a class accessor named `constructor`",
+            Stc::RequiredInitializer => "a module-level `let` of no initializer",
+            Stc::DefiniteAssignmentAssertion => "a definite assignment assertion",
+            Stc::VoidPosition => "`void` outside a return type",
         }
     }
 
@@ -310,6 +322,9 @@ impl Stc {
             Stc::InstantiatedTupleRest => &["feature:tuple-rest"],
             Stc::RestPatternTarget => &["early-error-rest-pattern"],
             Stc::ConstructorAccessor => &["early-error-constructor-accessor"],
+            Stc::RequiredInitializer => &["required-initializer"],
+            Stc::DefiniteAssignmentAssertion => &["definite-assignment-assertion"],
+            Stc::VoidPosition => &["void-position"],
         }
     }
 

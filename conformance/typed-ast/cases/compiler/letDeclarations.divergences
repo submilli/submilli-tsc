@@ -19,3 +19,7 @@ line 3: l6
 line 7: l11
   tsc:  any
   ours: unknown
+
+errors:
+line 2: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 3: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)

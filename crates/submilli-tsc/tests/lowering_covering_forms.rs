@@ -1,6 +1,6 @@
 //! The covering forms left of INT-109 (INT-113; I-543, I-550): an error
-//! type a directive hides read as the `any` the fixed program reads, a
-//! spread element of what it spreads, a member of a cast read of the type
+//! under a suppression directive, which hides none (PRF-002), covering
+//! its composite, a spread element of what it spreads, a member of a cast read of the type
 //! the cast writes, a declared call's arguments and a cast's operand no
 //! part of what holds them, a binding element's default a part of its
 //! type, array spreads and later keys taken as the pattern and the literal
@@ -8,8 +8,8 @@
 //! through what it returns, a type query of a member's type alone, a
 //! predicate's argument through `!`; and a class left out of the tree, whose
 //! records the lowering does not read. Each case is held to what the fixed
-//! program refuses: the error fixed (`f` of a typed parameter), the hidden
-//! name's type known, or the predicate's type (`keyof { a: 1 }` for `keyof
+//! program refuses: the error fixed (`f` of a typed parameter), the
+//! erroneous name's type known, or the predicate's type (`keyof { a: 1 }` for `keyof
 //! Nope`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
@@ -154,51 +154,83 @@ fn bounded(source: &str, limit: Duration) {
 }
 
 // ---------------------------------------------------------------------
-// An error type a directive hides (I-543)
+// An error under a suppression directive (I-543, PRF-002)
 // ---------------------------------------------------------------------
 
 #[test]
-fn a_hidden_error_type_in_a_composite_is_the_any_the_fixed_program_reads() {
-    // An element, a property, a spread, a closure's result and an iterated
-    // value of an error type a directive hides, of no error elsewhere: the
-    // composite is refused as the fixed program refuses it (`any`).
-    for program in [
-        "const v = f(1);\n// @ts-ignore\nconst w = [v, nope2];",
-        "const o = { a: 1 };\n// @ts-ignore\nconst y = [o.nope, 1];",
-        "const o = { a: 1 };\n// @ts-ignore\nconst y = { k: o.nope };",
-        "// @ts-ignore\nconst w = [...nope2];",
-        "// @ts-ignore\nconst w = [nope2];",
-        "// @ts-ignore\nconst w = { k: nope2 };",
-        "// @ts-ignore\nconst w = () => nope2;",
-        "const o = { a: 1 };\n// @ts-ignore\nconst w = [o.nope];",
-        "// @ts-ignore\nfor (const z of nope2) {}",
-        // Beside the error's part: the hidden `any` is still refused.
-        "// @ts-ignore\nconst w = [nope2, f(1)];",
+fn an_error_under_a_directive_covers_its_composite() {
+    // An element, a property, a spread, a closure's result, an iterated
+    // value and a key of an error under `// @ts-ignore`: the directive
+    // hides nothing (row `suppression-directives`), so the pin's error is
+    // reported beside the directive's warning, and it covers the composite
+    // that holds it, refused for no `any`.
+    let name = |name: &str| (name.to_string(), format!("Cannot find name '{name}'."));
+    let property = || {
+        (
+            "nope".to_string(),
+            "Property 'nope' does not exist on type '{ a: number; }'.".to_string(),
+        )
+    };
+    for (program, errors) in [
+        (
+            "const v = 1;\n// @ts-ignore\nconst w = [v, nope2];",
+            vec![name("nope2")],
+        ),
+        (
+            "const o = { a: 1 };\n// @ts-ignore\nconst y = [o.nope, 1];",
+            vec![property()],
+        ),
+        (
+            "const o = { a: 1 };\n// @ts-ignore\nconst y = { k: o.nope };",
+            vec![property()],
+        ),
+        ("// @ts-ignore\nconst w = [...nope2];", vec![name("nope2")]),
+        ("// @ts-ignore\nconst w = [nope2];", vec![name("nope2")]),
+        ("// @ts-ignore\nconst w = { k: nope2 };", vec![name("nope2")]),
+        ("// @ts-ignore\nconst w = () => nope2;", vec![name("nope2")]),
+        (
+            "const o = { a: 1 };\n// @ts-ignore\nconst w = [o.nope];",
+            vec![property()],
+        ),
+        ("// @ts-ignore\nfor (const z of nope2) {}", vec![name("nope2")]),
+        (
+            "const o: { k: number } = { k: 1 };\n// @ts-ignore\nconst w = [o[nope2]];",
+            vec![
+                (
+                    "o[nope2]".to_string(),
+                    "Element implicitly has an 'any' type because expression of type 'any' can't be used to index type '{ k: number; }'.".to_string(),
+                ),
+                name("nope2"),
+            ],
+        ),
+        (
+            "const m: Map<string, number> = new Map();\n// @ts-ignore\nconst w = [m[nope2]];",
+            vec![
+                (
+                    "m[nope2]".to_string(),
+                    "Element implicitly has an 'any' type because type 'Map<string, number>' has no index signature. Did you mean to call 'm.get'?".to_string(),
+                ),
+                name("nope2"),
+            ],
+        ),
+        (
+            "const a: { x: number }[] = [];\n// @ts-ignore\nconst w = [a[nope2].x];",
+            vec![name("nope2")],
+        ),
+        // An index signature beside a key of the error.
+        (
+            "const o: { [k: string]: number; k: number } = { k: 1 };\n// @ts-ignore\nconst w = [o[nope2]];",
+            vec![name("nope2")],
+        ),
     ] {
-        covered_as_fixed(program);
-    }
-    // One whose receiver's element the hidden key reads none of: the key
-    // is the access's error type, as in the fixed program.
-    for (program, fixed_type) in [
-        (
-            "const o: { k: Nope } = { k: 1 };\n// @ts-ignore\nconst w = [o[nope2]];",
-            "number",
-        ),
-        (
-            "const m: Map<string, Nope> = new Map();\n// @ts-ignore\nconst w = [m[nope2]];",
-            "number",
-        ),
-        (
-            "const a: { x: Nope }[] = [];\n// @ts-ignore\nconst w = [a[nope2].x];",
-            "number",
-        ),
-        // An index signature of no error beside a key of the error.
-        (
-            "const o: { [k: string]: number; k: Nope } = { k: 1 };\n// @ts-ignore\nconst w = [o[nope2]];",
-            "number",
-        ),
-    ] {
-        as_known(program, fixed_type, true);
+        let source = format!("{program}\nfunction main(): void {{}}\n");
+        let mut expected = errors;
+        expected.push((
+            "// @ts-ignore".to_string(),
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+                .to_string(),
+        ));
+        assert_eq!(located(&source), expected, "{program}");
     }
 }
 
@@ -222,13 +254,11 @@ fn an_error_type_an_error_makes_stays_the_errors() {
     ] {
         as_known(program, fixed_type, false);
     }
-    // A receiver whose index signature holds the error: the access is
-    // of the receiver's error, the hidden key refused alone, as in the
-    // fixed program.
+    // A receiver whose index signature holds the error, read with a key
+    // of an error a directive does not hide (row `suppression-directives`):
+    // the key's error covers the access, as in the fixed program.
     let program = "const o: { [k: string]: Nope } = {};\n// @ts-ignore\nconst w = [o[nope2], 1];";
-    as_known(program, "number", true);
-    let source = format!("{program}\nfunction main(): void {{}}\n");
-    assert_eq!(refused_at(&located(&source)), ["nope2".to_string()]);
+    as_known(program, "number", false);
 }
 
 // ---------------------------------------------------------------------
@@ -536,8 +566,8 @@ fn the_forms_left_to_int117_keep_the_bases_refusals() {
     // The forms the fixed program refuses otherwise, each kept as it is
     // (I-553 (2), (7)(a), (8)(b), (10)): a closure called through a
     // name, an element at a tuple spread's index, a method or getter a
-    // later spread replaces, a rest that is not the sole one, an assignment head,
-    // a hidden annotation and an alias callee.
+    // later spread replaces, a rest that is not the sole one, an assignment head
+    // and an alias callee.
     let k3 = "function k3<T>(x: T, y: symbol[]): T { return x; }\n";
     for (program, refused) in [
         (
@@ -566,7 +596,6 @@ fn the_forms_left_to_int117_keep_the_bases_refusals() {
             format!("let a;\nlet b;\nfor ([a, b] of [[{SYM}, f(1)]]) {{ const o = {{ a }}; }}"),
             vec!["[[(1 as unknown as symbol), f(1)]]", "{ a }"],
         ),
-        ("// @ts-ignore\nconst w: Nope2[] = [];".to_string(), vec![]),
         (
             format!("{k3}const k = k3;\nconst v = k(f(1), [{SYM}]);\nconst o = {{ v }};"),
             vec!["symbol[]", "{ v }"],
@@ -576,23 +605,35 @@ fn the_forms_left_to_int117_keep_the_bases_refusals() {
         assert_ne!(found, fixed, "{program}");
         assert_eq!(found, refused, "{program}");
     }
-    // A key of a declaration of the error type a directive hides (no
-    // receiver: `is_unread_receiver` asks a receiver alone): an error read,
-    // its access refused for the hidden `any` (I-553 (9)(e)).
-    for program in [
-        "const key = null! as Nope;\nconst o: { [x: string]: number } = {};\n// @ts-ignore\nconst w = [o[key][nope2]];",
-        "const n = null! as Nope;\nconst o: { k: number } = { k: 1 };\n// @ts-ignore\nconst w = [o[n]];",
+    // A key of a declaration of the error type under a directive, which
+    // hides nothing (row `suppression-directives`): the access's error,
+    // the pin's, covers it (I-553 (9)(e)).
+    for (program, access, message) in [
+        (
+            "const key = null! as Nope;\nconst o: { [x: string]: number } = {};\n// @ts-ignore\nconst w = [o[key][nope2]];",
+            "o[key][nope2]",
+            "Element implicitly has an 'any' type because expression of type 'any' can't be used to index type 'Number'.",
+        ),
+        (
+            "const n = null! as Nope;\nconst o: { k: number } = { k: 1 };\n// @ts-ignore\nconst w = [o[n]];",
+            "o[n]",
+            "Element implicitly has an 'any' type because expression of type 'Nope' can't be used to index type '{ k: number; }'.",
+        ),
     ] {
         let source = format!("{program}\nfunction main(): void {{}}\n");
-        let found = located(&source);
-        sound(&source, &found);
-        let access = program
-            .rsplit("const w = [")
-            .next()
-            .and_then(|rest| rest.strip_suffix("];"))
-            .unwrap_or_default()
-            .to_string();
-        assert_eq!(refused_at(&found), [access], "{program}");
+        let mut expected = vec![
+            ("Nope".to_string(), "Cannot find name 'Nope'.".to_string()),
+            (access.to_string(), message.to_string()),
+        ];
+        if program.contains("nope2") {
+            expected.push(("nope2".to_string(), "Cannot find name 'nope2'.".to_string()));
+        }
+        expected.push((
+            "// @ts-ignore".to_string(),
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+                .to_string(),
+        ));
+        assert_eq!(located(&source), expected, "{program}");
     }
 }
 
@@ -800,10 +841,16 @@ fn a_type_query_of_a_member_is_of_its_type() {
         &format!(
             "{AB}function k2(x: string): A;\nfunction k2(x: number): B;\nfunction k2(x: any): any {{ return x; }}\nconst q = k2(f(1));\nlet w: typeof q.b;\nconst o = [w!];"
         ),
-        &format!("const q = {{ a: f(1), b: {SYM} }};\nlet w: typeof q.a;\nconst o = [w!];"),
+        // (A query of a member of the error's `any` in a function: a
+        // module-level `let` of no initializer whose type excludes
+        // `undefined` is the profile's STC0062, which the error's `any`
+        // does not have.)
+        &format!(
+            "const q = {{ a: f(1), b: {SYM} }};\nfunction h() {{ let w: typeof q.a; const o = [w!]; }}"
+        ),
         "const q = { a: f(1), b: 1 };\nconst o = [q!];",
         &format!(
-            "const q = {{ a: f(1), r: {{ b: f(1) }} }};\nlet w: typeof q.r.b;\nconst o = [w!, {SYM}];"
+            "const q = {{ a: f(1), r: {{ b: f(1) }} }};\nfunction h() {{ let w: typeof q.r.b; const o = [w!, {SYM}]; }}"
         ),
     ] {
         as_fixed(program);
@@ -905,8 +952,6 @@ fn the_other_side_of_each_guard_refuses_as_fixed() {
         format!("const [a = {SYM}]: [unknown?] = [f(1)];\nconst o = {{ a }};"),
         // A rest that is not the last (TS1014 in both).
         format!("const [...a, ...r] = [f(1), {SYM}];\nconst o = {{ r }};"),
-        // A refused type that covers an error the directive hides.
-        "function g(x: string) { return 1; }\nconst v = g([\n// @ts-ignore\nnope2]);".to_string(),
     ] {
         covered_as_fixed(&program);
     }

@@ -679,13 +679,13 @@ const AUDITED_GUARDS: [(&str, &str, &str, Expected); 40] = [
         "",
         "const [o, t = id(o.a++)]",
         "[{ a: 0 }]",
-        Expected::Refused("owner PRF-002"),
+        Expected::Refused("owner PRF-015"),
     ),
     (
         "",
         "const [o, t = id(o.a++)]",
         "[{ a: 0 } as { readonly a: number }]",
-        Expected::Refused("owner PRF-002"),
+        Expected::Refused("owner PRF-015"),
     ),
     // A compound assignment's right operand: not decided (I-496).
     (
@@ -860,10 +860,11 @@ const AUDITED_GUARDS: [(&str, &str, &str, Expected); 40] = [
         Expected::Rejected,
     ),
     // (Round 12) A required parameter past the arguments that takes
-    // `void`; arguments moved into a rest of a union of tuples after fixed
-    // parameters (TS2345 at the resolved key).
+    // `void` (named through a return type: a written `void` elsewhere is
+    // STC0064's, PRF-002); arguments moved into a rest of a union of tuples
+    // after fixed parameters (TS2345 at the resolved key).
     (
-        "function f(a: number, b: number | void): number {\n  return a;\n}\nconst o: { a: [number]; [k: string]: [number, (number | void)?] } = { a: [1] };",
+        "type V = ReturnType<() => void>;\nfunction f(a: number, b: number | V): number {\n  return a;\n}\nconst o: { a: [number]; [k: string]: [number, (number | V)?] } = { a: [1] };",
         "const [s, t = id(f(...o[s]))]",
         "[\"a\" as const]",
         Expected::Lowered,

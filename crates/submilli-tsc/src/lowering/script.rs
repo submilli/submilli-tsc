@@ -198,8 +198,8 @@ pub(super) struct Lowerer<'l, 'a> {
     /// Of a package, the statics each class lists as its own for a
     /// consumer (`inherited_statics`), noted before the exports.
     pub(super) inherited_statics: super::inherited_statics::Listings,
-    /// The places of the uses whose error a directive hides that no build
-    /// links (`hidden_uses`), and their refusals.
+    /// The places of the uses of a value that no build links
+    /// (`hidden_uses`), and their refusals.
     pub(super) hidden_uses: Vec<Span>,
     pub(super) hidden_refusals: Vec<Diagnostic>,
     refusals: Vec<Diagnostic>,
@@ -1062,7 +1062,7 @@ impl Lowerer<'_, '_> {
                 refusals.push(refusal);
             }
         }
-        // Each in a use whose error a directive hides, which is its one
+        // Each within a use that no build links, whose refusal is its one
         // error (`hidden_uses`), a copy's too.
         let mut refusals = self.without_refusals_in_hidden_uses(refusals);
         // (By file first: a package's modules' places are apart.)
@@ -1563,9 +1563,9 @@ impl Lowerer<'_, '_> {
     /// `this` (`function f(x: unknown): this is string`, which TypeScript
     /// takes on any function; CD-037, D-751). One that names
     /// no parameter is the pin's error (TS1225) at the
-    /// predicate: the type is refused there, under that error (no error
-    /// of the lowering's beside it, INT-026), and so reported only where
-    /// a directive hides it. Such a function is no function of the tree,
+    /// predicate: the type is refused there, under that error, which
+    /// covers the refusal (no error of the lowering's beside it,
+    /// INT-026). Such a function is no function of the tree,
     /// and its reads and calls have that refusal as their root.
     pub(super) fn function_predicate(
         &mut self,
@@ -3364,10 +3364,10 @@ impl Lowerer<'_, '_> {
     /// The stop of a declaration of a name the tree already declares,
     /// whose name is `name` and was first declared at `first`: the pin
     /// reports the conflict at each declaration (TS2393, TS2451, TS2300),
-    /// and an error at either covers it; where suppression directives hide
-    /// both (`// @ts-ignore`, row `suppression-directives`), it is an
-    /// STC0025 error of its own, never a tree of two declarations of one
-    /// name.
+    /// and an error at either covers it (no suppression directive hides
+    /// one, row `suppression-directives`); where neither is within an
+    /// error, a defence, it is an STC0025 error of its own, never a tree of
+    /// two declarations of one name.
     fn redeclared(&mut self, name: Node, first: Span) -> Stop {
         if self.covering.is_within(first) {
             return Stop::Covered;
@@ -4264,11 +4264,10 @@ impl Lowerer<'_, '_> {
 
     /// Whether the checker's type `t` of `node` holds its error type where
     /// what decides `node` holds a part of its own (`is_mixed_within`: a
-    /// written `any`, an expression a suppression directive hides) and
-    /// nothing within it is of an error the fixed program fixes (a read of
-    /// a declaration of the error type, an error, a recovered expression):
-    /// the error type there is a directive's hidden one, which the fixed
-    /// program reads as `any` (I-543).
+    /// written `any`) and nothing within it is of an error the fixed
+    /// program fixes (a read of a declaration of the error type, an error,
+    /// a recovered expression): the error type there is of no error within
+    /// it, which the fixed program reads as `any` (I-543).
     pub(super) fn is_mixed_error_type(
         &mut self,
         t: TypeId,

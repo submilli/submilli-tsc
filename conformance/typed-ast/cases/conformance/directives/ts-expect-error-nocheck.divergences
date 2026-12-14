@@ -1,1 +1,4 @@
 types: 1 of 2 tsc entries compared, 0 differ
+
+errors:
+line 5: ours: Unused '@ts-expect-error' directive. (tsc accepts)

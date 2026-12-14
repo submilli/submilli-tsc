@@ -572,35 +572,85 @@ fn a_value_of_a_type_parameter_bounded_by_a_generic_function_is_walked_through_i
 }
 
 #[test]
-fn a_conversion_the_checker_rejected_under_a_directive_is_refused_not_passed() {
-    // `@ts-ignore` hides the checker's error: no rule's error (the flow is
-    // no form of the row), and the lowering refuses the value rather than
-    // pass a generic function where its type arguments cannot reach it,
-    // or build an invalid tree.
+fn a_conversion_the_checker_rejected_under_a_directive_is_the_pins_error() {
+    // `@ts-ignore` hides no checker's error (row `suppression-directives`):
+    // the pin's error is reported and covers the value, with the
+    // directive's warning; no rule's error (the flow is no form of the
+    // row), and no refusal of the lowering beside it.
+    const WARNING: &str =
+        "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
     let header = format!("{ID}function take(f: <A, B>(a: A, b: B) => B): void {{}}\n");
-    for statement in [
-        "const h: <A, B>(a: A, b: B) => B = id;",
-        "const h: <A extends string>(a: A) => number = id;",
-        "take(id);",
-        "const h: <A, B>(a: A, b: B) => B = (Math.random() < 2 ? id : id);",
-        "const h: ((x: number) => string) | ((x: string) => number) = id;",
-        "const h: ((x: number) => string) & ((x: string) => string) = id;",
-        "let a: <A, B>(a: A, b: B) => B = (a, b) => b;\n  // @ts-ignore\n  const g = (a = id);",
-        "const h: (x: number) => string = id;",
-        "const k: { (x: number): string } = id;",
+    for (statement, at, error) in [
+        (
+            "const h: <A, B>(a: A, b: B) => B = id;",
+            "h",
+            "Type '<T>(x: T) => T' is not assignable to type '<A, B>(a: A, b: B) => B'.",
+        ),
+        (
+            "const h: <A extends string>(a: A) => number = id;",
+            "h",
+            "Type '<T>(x: T) => T' is not assignable to type '<A extends string>(a: A) => number'.",
+        ),
+        (
+            "take(id);",
+            "id",
+            "Argument of type '<T>(x: T) => T' is not assignable to parameter of type '<A, B>(a: A, b: B) => B'.",
+        ),
+        (
+            "const h: <A, B>(a: A, b: B) => B = (Math.random() < 2 ? id : id);",
+            "h",
+            "Type '<T>(x: T) => T' is not assignable to type '<A, B>(a: A, b: B) => B'.",
+        ),
+        (
+            "const h: ((x: number) => string) | ((x: string) => number) = id;",
+            "h",
+            "Type '<T>(x: T) => T' is not assignable to type '((x: number) => string) | ((x: string) => number)'.",
+        ),
+        (
+            "const h: ((x: number) => string) & ((x: string) => string) = id;",
+            "h",
+            "Type '<T>(x: T) => T' is not assignable to type '((x: number) => string) & ((x: string) => string)'.",
+        ),
+        (
+            "const h: (x: number) => string = id;",
+            "h",
+            "Type '<T>(x: T) => T' is not assignable to type '(x: number) => string'.",
+        ),
+        (
+            "const k: { (x: number): string } = id;",
+            "k",
+            "Type '<T>(x: T) => T' is not assignable to type '(x: number) => string'.",
+        ),
     ] {
         let program = format!(
             "{header}function main(): number {{\n  // @ts-ignore\n  {statement}\n  return 0;\n}}\n"
         );
-        let found = located(&program);
-        assert!(!found.is_empty(), "{statement}");
-        for (_, diagnostic) in &found {
-            assert!(
-                diagnostic.message.starts_with("this compiler cannot lower"),
-                "{statement}\n{found:#?}"
-            );
-        }
+        assert_eq!(
+            located_messages(&program),
+            [
+                (at.to_string(), error.to_string()),
+                ("// @ts-ignore".to_string(), WARNING.to_string()),
+            ],
+            "{statement}"
+        );
     }
+    // An assignment in an initializer: the error is at its target, and each
+    // directive (the first hides nothing either) gets its warning.
+    let program = format!(
+        "{header}function main(): number {{\n  // @ts-ignore\n  let a: <A, B>(a: A, b: B) => B = (a, b) => b;\n  // @ts-ignore\n  const g = (a = id);\n  return 0;\n}}\n"
+    );
+    assert_eq!(
+        located_messages(&program),
+        [
+            (
+                "a".to_string(),
+                "Type '<T>(x: T) => T' is not assignable to type '<A, B>(a: A, b: B) => B'."
+                    .to_string()
+            ),
+            ("// @ts-ignore".to_string(), WARNING.to_string()),
+            ("// @ts-ignore".to_string(), WARNING.to_string()),
+        ]
+    );
 }
 
 #[test]

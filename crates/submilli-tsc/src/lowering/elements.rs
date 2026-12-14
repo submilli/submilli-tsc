@@ -378,9 +378,9 @@ impl<'l> Lowerer<'l, '_> {
         let property = self.expression_facts(node).and_then(|facts| facts.symbol);
         // An element of a class's instance or of a class by a key of no
         // one literal: of several names, the member the key's name names
-        // (`class_keys`); of any other key (a `string`'s, the pin's TS7053
-        // under a suppression directive), refused (row
-        // `suppression-directives`, O-10: PRF-002, D-427).
+        // (`class_keys`); of any other key (a `string`'s, the pin's TS7053,
+        // which covers the refusal since PRF-002, row
+        // `suppression-directives`, O-10, D-427), refused.
         if property.is_none() || self.member_key(node)?.is_none() {
             if let Some(names) = self.class_key_names(node)? {
                 return self.lower_class_key_read(node, &names, ty);
@@ -1199,9 +1199,9 @@ impl<'l> Lowerer<'l, '_> {
             self.refuse_class_method_write(node, symbol)?;
         }
         // A static the class does not declare, written through it (`C.nope
-        // = 1`, the pin's TS2339, which covers the access; under a
-        // suppression directive JavaScript gives the class an own property,
-        // PRF-002, D-427): no receiver to lower, the class named (a
+        // = 1`, the pin's TS2339, which covers the access, as no
+        // suppression directive hides it since PRF-002, D-427): no receiver
+        // to lower, the class named (a
         // package's class by its import too).
         if member.is_none() && self.names_class_searched(node.expression(ast)) {
             return Err(self.refuse_undeclared_static_write(node));
@@ -1247,7 +1247,7 @@ impl<'l> Lowerer<'l, '_> {
                 // An element of a class's instance by a key that names no
                 // member of the class or several (`class_keys` writes those
                 // of several names: `lower_written_member`; any other key is
-                // the pin's TS7053 under a suppression directive, PRF-002).
+                // the pin's TS7053, which covers the refusal, PRF-002).
                 if member.is_none() || self.member_key(node)?.is_none() {
                     if self.is_generic_class_key(node) {
                         return self
@@ -1472,13 +1472,13 @@ impl<'l> Lowerer<'l, '_> {
             (Type::Intersection(_), peeled) if !matches!(peeled, Type::Intersection(_)) => {
                 "a branded primitive's brand"
             }
-            // A member no type declares (`f.size` under a suppression
-            // directive): a function's member is `Function`'s `length`,
+            // A member no type declares (`f.size`, the pin's TS2339, which
+            // covers it): a function's member is `Function`'s `length`,
             // read by its getter (INT-053, D-355), and the prelude
             // declares no other (O-112).
             (_, Type::Function { .. }) => "a function",
-            // A member no class declares (the pin's TS2339, under a
-            // suppression directive): a class's are read by name
+            // A member no class declares (the pin's TS2339, which covers
+            // it): a class's are read by name
             // (`classes`).
             (_, Type::ClassRef { .. }) => "an instance of a class",
             _ => {

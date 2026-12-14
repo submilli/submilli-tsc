@@ -32,6 +32,21 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, whose diagnostics, each with the source
+/// text it is at, are `expected`: a program with errors lowers (INT-026).
+fn lowered_beside(source: &str, expected: &[(&str, &str)]) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert_eq!(at_texts(source, &diagnostics), texts(expected), "{source}");
+    typed_ast
+}
+
+fn texts(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(at, message)| ((*at).to_string(), (*message).to_string()))
+        .collect()
+}
+
 /// The diagnostics of `source`, each with the source text it is at.
 fn located(source: &str) -> Vec<(String, String)> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
@@ -354,63 +369,18 @@ fn an_optional_field_implements_an_abstract_member() {
 }
 
 /// What the forms leave refused, each a program, the text its refusal is
-/// at and the construct it names: a TypeScript error only a suppression
-/// directive lets run (PRF-002), a rule's form (row `setter-only-read`,
-/// O-120, PRF-008), a method every object has but `toString` called
-/// through `super`, which no form of the contract calls on the prototype
-/// (CD-021 (c), EXT-001), a bodyless optional method over a base's
-/// optional method (I-386, EXT-001), an optional method a write may
-/// replace called through `?.` or `!` (I-387, INT-084).
-const REFUSED: [(&str, &str, &str); 26] = [
-    (
-        // An abstract getter beside a concrete setter (the pin's TS2676,
-        // PRF-002): the abstract half defines nothing, so the read
-        // through `super` is of an accessor of no getter (CD-030), not a
-        // call of the abstract half.
-        "abstract class A {\n  // @ts-ignore\n  abstract get x(): number;\n  // @ts-ignore\n  set x(n: number) {}\n}\nclass B extends A {\n  get x(): number {\n    // @ts-ignore\n    return super.x;\n  }\n  set x(n: number) {}\n}\nfunction main(): number { return 0; }",
-        "super.x",
-        "the accessor `super.x` of no getter, read",
-    ),
-    (
-        // A bodyless optional method over an abstract method (the pin's
-        // TS2416, PRF-002): its own refusal, not the abstract member's.
-        "abstract class A {\n  abstract m(): number;\n}\nclass B extends A {\n  // @ts-ignore\n  m?(): number;\n}\nfunction main(): number { return 0; }",
-        "m?(): number;",
-        "the bodyless optional method `m` of the class `B` over the method `m` of `A`",
-    ),
-    (
-        // An abstract getter beside a static getter of its name: the
-        // abstract one's `super.x` (TS2513, PRF-002), not the static's.
-        "abstract class A {\n  abstract get x(): number;\n  static get x(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  get x(): number {\n    // @ts-ignore\n    return super.x;\n  }\n}\nfunction main(): number { return 0; }",
-        "super.x",
-        "the member `super.x` of a base read through `super`",
-    ),
+/// at and the construct it names: a method every object has but
+/// `toString` called through `super`, which no form of the contract calls
+/// on the prototype (CD-021 (c), EXT-001), a key of no literal, a
+/// bodyless optional method over a base's optional method (I-386,
+/// EXT-001), an accessor of no getter read through `super` (CD-030).
+const REFUSED: [(&str, &str, &str); 6] = [
     (
         // A compound write through `super` of a method reads it as a
         // value (D-433, EXT-001).
         "class A {\n  m(): number {\n    return 1;\n  }\n}\nclass C extends A {\n  f(): number {\n    super.m ||= (): number => 4;\n    return this.m();\n  }\n}\nfunction main(): number { return 0; }",
         "super.m",
         "the member `super.m` of a base written through `super`",
-    ),
-    (
-        // An abstract method called through `super` (the pin's TS2513,
-        // under a suppression directive): the contract's abstract member
-        // has no body a `super` call runs (CD-030, PRF-002).
-        "abstract class B {\n  abstract m(): number;\n}\nclass C extends B {\n  m(): number {\n    // @ts-ignore\n    return super.m();\n  }\n}\nfunction main(): number { return 0; }",
-        "super.m()",
-        "the call through `super` of the abstract method `m` of the class `B`",
-    ),
-    (
-        // A private abstract member (the pin's TS1243, under a suppression
-        // directive), which no subclass implements (CD-030, PRF-002).
-        "abstract class B {\n  // @ts-ignore\n  private abstract m(): number;\n}\nfunction main(): number { return 0; }",
-        "private abstract m(): number;",
-        "the private abstract member `m` of the class `B`",
-    ),
-    (
-        "abstract class B {\n  // @ts-ignore\n  private abstract get x(): number;\n}\nfunction main(): number { return 0; }",
-        "private abstract get x(): number;",
-        "the private abstract member `x` of the class `B`",
     ),
     (
         // `toString` through `super` in a static member is the base's
@@ -420,21 +390,11 @@ const REFUSED: [(&str, &str, &str); 26] = [
         "the call of `super.toString`, a method no class of the chain declares",
     ),
     (
-        "class E extends Error {\n  s(): string {\n    // @ts-ignore\n    return super.toString(1);\n  }\n}\nfunction main(): number { return 0; }",
-        "super.toString",
-        "the call of `super.toString`, a method no class of the chain declares",
-    ),
-    (
         // A key of no literal in the source (its evaluation would be
         // dropped): I-388, EXT-001.
         "class B {\n  get x(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  q(): number {\n    const k = \"x\";\n    return super[k];\n  }\n}\nfunction main(): number { return 0; }",
         "super[k]",
         "the member `super[k]` of a base read through `super`",
-    ),
-    (
-        "class B {\n  x = 1;\n}\nclass D extends B {\n  q(): number {\n    // @ts-ignore\n    return super.x;\n  }\n}\nfunction main(): number { return 0; }",
-        "super.x",
-        "the member `super.x` of a base read through `super`",
     ),
     (
         "class A {\n  m?(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  m?(): number;\n}\nfunction main(): number { return 0; }",
@@ -447,83 +407,271 @@ const REFUSED: [(&str, &str, &str); 26] = [
         "the accessor `super.w` of no getter, read",
     ),
     (
-        "class A {\n  get r(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  f(): void {\n    // @ts-ignore\n    super.r = 2;\n  }\n}\nfunction main(): number { return 0; }",
-        "super.r",
-        "the property `r` of the class `A` that only a getter declares, written",
-    ),
-    (
-        "abstract class A {\n  abstract get y(): number;\n}\nclass B extends A {\n  get y(): number {\n    // @ts-ignore\n    return super.y;\n  }\n}\nfunction main(): number { return 0; }",
-        "super.y",
-        "the member `super.y` of a base read through `super`",
-    ),
-    (
         "class A {\n  n = 1;\n}\nclass B extends A {\n  f(): string {\n    return super.toJson();\n  }\n}\nfunction main(): number { return 0; }",
         "super.toJson",
         "the call of `super.toJson`, a method no class of the chain declares",
     ),
+];
+
+/// The message of the warning at a `// @ts-ignore` (row
+/// `suppression-directives`, O-10, PRF-002).
+const IGNORED: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
+const STATIC_ABSTRACT: &str = "'static' modifier cannot be used with 'abstract' modifier.";
+
+/// What a TypeScript error under a suppression directive leaves, each a
+/// program and its diagnostics with the text each is at. The directive
+/// hides nothing (row `suppression-directives`, O-10, PRF-002): the pin's
+/// error is reported, the directive gets its warning, and the error covers
+/// the lowering's refusal of the form it is at (INT-026); a refusal of
+/// another form, at which no error is, stays.
+const PINS_ERRORS: [(&str, &[(&str, &str)]); 20] = [
+    (
+        // An abstract getter beside a concrete setter: the pin's TS2676 at
+        // each half, and TS2513 at the read through `super`, whose placeholder
+        // stands where the accessor of no getter was refused.
+        "abstract class A {\n  // @ts-ignore\n  abstract get x(): number;\n  // @ts-ignore\n  set x(n: number) {}\n}\nclass B extends A {\n  get x(): number {\n    // @ts-ignore\n    return super.x;\n  }\n  set x(n: number) {}\n}\nfunction main(): number { return 0; }",
+        &[
+            ("x", "Accessors must both be abstract or non-abstract."),
+            ("x", "Accessors must both be abstract or non-abstract."),
+            (
+                "x",
+                "Abstract method 'x' in class 'A' cannot be accessed via super expression.",
+            ),
+            ("// @ts-ignore", IGNORED),
+            ("// @ts-ignore", IGNORED),
+            ("// @ts-ignore", IGNORED),
+        ],
+    ),
+    (
+        // A bodyless optional method over an abstract method: the pin's
+        // TS2416 covers its refusal.
+        "abstract class A {\n  abstract m(): number;\n}\nclass B extends A {\n  // @ts-ignore\n  m?(): number;\n}\nfunction main(): number { return 0; }",
+        &[
+            (
+                "m",
+                "Property 'm' in type 'B' is not assignable to the same property in base type 'A'.",
+            ),
+            ("// @ts-ignore", IGNORED),
+        ],
+    ),
+    (
+        // An abstract getter beside a static getter of its name: the
+        // abstract one's `super.x` (TS2513), not the static's.
+        "abstract class A {\n  abstract get x(): number;\n  static get x(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  get x(): number {\n    // @ts-ignore\n    return super.x;\n  }\n}\nfunction main(): number { return 0; }",
+        &[
+            (
+                "x",
+                "Abstract method 'x' in class 'A' cannot be accessed via super expression.",
+            ),
+            ("// @ts-ignore", IGNORED),
+        ],
+    ),
+    (
+        // An abstract method called through `super`: the pin's TS2513 (the
+        // contract's abstract member has no body a `super` call runs, CD-030).
+        "abstract class B {\n  abstract m(): number;\n}\nclass C extends B {\n  m(): number {\n    // @ts-ignore\n    return super.m();\n  }\n}\nfunction main(): number { return 0; }",
+        &[
+            (
+                "m",
+                "Abstract method 'm' in class 'B' cannot be accessed via super expression.",
+            ),
+            ("// @ts-ignore", IGNORED),
+        ],
+    ),
+    (
+        // A private abstract member, which no subclass implements: the pin's
+        // TS1243 (CD-030).
+        "abstract class B {\n  // @ts-ignore\n  private abstract m(): number;\n}\nfunction main(): number { return 0; }",
+        &[
+            (
+                "abstract",
+                "'private' modifier cannot be used with 'abstract' modifier.",
+            ),
+            ("// @ts-ignore", IGNORED),
+        ],
+    ),
+    (
+        "abstract class B {\n  // @ts-ignore\n  private abstract get x(): number;\n}\nfunction main(): number { return 0; }",
+        &[
+            (
+                "abstract",
+                "'private' modifier cannot be used with 'abstract' modifier.",
+            ),
+            ("// @ts-ignore", IGNORED),
+        ],
+    ),
+    (
+        "class E extends Error {\n  s(): string {\n    // @ts-ignore\n    return super.toString(1);\n  }\n}\nfunction main(): number { return 0; }",
+        &[
+            ("1", "Expected 0 arguments, but got 1."),
+            ("// @ts-ignore", IGNORED),
+        ],
+    ),
+    (
+        "class B {\n  x = 1;\n}\nclass D extends B {\n  q(): number {\n    // @ts-ignore\n    return super.x;\n  }\n}\nfunction main(): number { return 0; }",
+        &[
+            (
+                "x",
+                "Class field 'x' defined by the parent class is not accessible in the child class via super.",
+            ),
+            ("// @ts-ignore", IGNORED),
+        ],
+    ),
+    (
+        "class A {\n  get r(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  f(): void {\n    // @ts-ignore\n    super.r = 2;\n  }\n}\nfunction main(): number { return 0; }",
+        &[
+            (
+                "r",
+                "Cannot assign to 'r' because it is a read-only property.",
+            ),
+            ("// @ts-ignore", IGNORED),
+        ],
+    ),
+    (
+        "abstract class A {\n  abstract get y(): number;\n}\nclass B extends A {\n  get y(): number {\n    // @ts-ignore\n    return super.y;\n  }\n}\nfunction main(): number { return 0; }",
+        &[
+            (
+                "y",
+                "Abstract method 'y' in class 'A' cannot be accessed via super expression.",
+            ),
+            ("// @ts-ignore", IGNORED),
+        ],
+    ),
     (
         "class A {\n  get x(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  // @ts-ignore\n  x = 2;\n}\nfunction main(): number { return 0; }",
-        "x = 2;",
-        "the field `x` of the class `B` over the accessor `x` of `A`",
+        &[
+            (
+                "x",
+                "'x' is defined as an accessor in class 'A', but is overridden here in 'B' as an instance property.",
+            ),
+            ("// @ts-ignore", IGNORED),
+        ],
     ),
     (
         "class A {\n  x = 1;\n}\nclass B extends A {\n  // @ts-ignore\n  get x(): number {\n    return 2;\n  }\n}\nfunction main(): number { return 0; }",
-        "get x(): number {\n    return 2;\n  }",
-        "the accessor `x` of the class `B` over the field `x` of `A`",
+        &[
+            (
+                "x",
+                "'x' is defined as a property in class 'A', but is overridden here in 'B' as an accessor.",
+            ),
+            ("// @ts-ignore", IGNORED),
+        ],
     ),
     (
         "class A {\n  m(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  // @ts-ignore\n  get m(): () => number {\n    return () => 2;\n  }\n}\nfunction main(): number { return 0; }",
-        "get m(): () => number {\n    return () => 2;\n  }",
-        "the accessor `m` of the class `B` over the method `m` of `A`",
+        &[
+            (
+                "m",
+                "Class 'A' defines instance member function 'm', but extended class 'B' defines it as instance member accessor.",
+            ),
+            ("// @ts-ignore", IGNORED),
+        ],
     ),
     (
         "class A {\n  x: () => number = () => 1;\n}\nclass B extends A {\n  // @ts-ignore\n  x(): number {\n    return 2;\n  }\n}\nfunction main(): number { return 0; }",
-        "x(): number {\n    return 2;\n  }",
-        "the method `x` of the class `B` over the field `x` of `A`",
+        &[
+            (
+                "x",
+                "Class 'A' defines instance member property 'x', but extended class 'B' defines it as instance member function.",
+            ),
+            ("// @ts-ignore", IGNORED),
+        ],
     ),
     (
         "class A {\n  get x(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  // @ts-ignore\n  x(): number {\n    return 2;\n  }\n}\nfunction main(): number { return 0; }",
-        "x(): number {\n    return 2;\n  }",
-        "the method `x` of the class `B` over the accessor `x` of `A`",
+        &[
+            (
+                "x",
+                "Property 'x' in type 'B' is not assignable to the same property in base type 'A'.",
+            ),
+            (
+                "x",
+                "Class 'A' defines instance member accessor 'x', but extended class 'B' defines it as instance member function.",
+            ),
+            ("// @ts-ignore", IGNORED),
+        ],
     ),
-    // A field over an accessor one half of which is concrete (the pin's
-    // TS2676 and TS2610, under suppression directives): the prototype has
-    // the accessor.
     (
+        // A field over an accessor one half of which is concrete: the pin's
+        // TS2676 at each half of `A` (the pin reports no TS2610 over an
+        // accessor whose first half is abstract); the prototype has the
+        // accessor, so the field of `B`, at which no error is, stays refused
+        // (its note's "even once fixed" is false: I-760, owner INT-116).
         "abstract class A {\n  // @ts-ignore\n  abstract get x(): number;\n  // @ts-ignore\n  set x(n: number) {}\n}\nclass B extends A {\n  // @ts-ignore\n  x = 2;\n}\nfunction main(): number { return 0; }",
-        "x = 2;",
-        "the field `x` of the class `B` over the accessor `x` of `A`",
+        &[
+            ("x", "Accessors must both be abstract or non-abstract."),
+            ("x", "Accessors must both be abstract or non-abstract."),
+            ("// @ts-ignore", IGNORED),
+            ("// @ts-ignore", IGNORED),
+            ("// @ts-ignore", IGNORED),
+            (
+                "x = 2;",
+                "this compiler cannot lower the field `x` of the class `B` over the accessor `x` of `A` to the runtime's typed AST yet",
+            ),
+        ],
     ),
-    // A field over an abstract accessor of a body (the pin's TS1318, under
-    // a suppression directive): the prototype has the accessor.
     (
+        // A field over an abstract accessor of a body: the pin's TS1318 at
+        // the accessor; the prototype has the accessor, so the field, at which
+        // no error is, stays refused (I-760).
         "abstract class A {\n  // @ts-ignore\n  abstract get x(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  x = 2;\n}\nfunction main(): number { return 0; }",
-        "x = 2;",
-        "the field `x` of the class `B` over the accessor `x` of `A`",
+        &[
+            ("x", "An abstract accessor cannot have an implementation."),
+            ("// @ts-ignore", IGNORED),
+            (
+                "x = 2;",
+                "this compiler cannot lower the field `x` of the class `B` over the accessor `x` of `A` to the runtime's typed AST yet",
+            ),
+        ],
     ),
-    // A static abstract accessor (the pin's TS1243, under a suppression
-    // directive): JavaScript's class defines none.
     (
+        // A static abstract accessor, which JavaScript's class does not
+        // define: the pin's TS1243 covers its refusal.
         "abstract class A {\n  // @ts-ignore\n  static abstract get x(): number;\n}\nfunction main(): number { return 0; }",
-        "static abstract get x(): number;",
-        "the static abstract accessor `x` of the class `A`",
+        &[
+            (
+                "abstract",
+                "'static' modifier cannot be used with 'abstract' modifier.",
+            ),
+            ("// @ts-ignore", IGNORED),
+        ],
     ),
-    // A static abstract pair of which one half has no body: refused for
-    // that half (the half of a body alone is the class's static accessor,
-    // `a_static_abstract_accessor_of_a_body_is_the_class_s_static_accessor`).
     (
+        // A static abstract pair of which one half has no body: the pin's
+        // TS1243 at each half (the half of a body alone,
+        // `a_static_abstract_accessor_of_a_body_is_the_class_s_static_accessor`).
         "abstract class A {\n  // @ts-ignore\n  static abstract get x(): number;\n  // @ts-ignore\n  static abstract set x(n: number) {}\n}\nfunction main(): number { return 0; }",
-        "static abstract get x(): number;",
-        "the static abstract accessor `x` of the class `A`",
+        &[
+            (
+                "abstract",
+                "'static' modifier cannot be used with 'abstract' modifier.",
+            ),
+            (
+                "abstract",
+                "'static' modifier cannot be used with 'abstract' modifier.",
+            ),
+            ("// @ts-ignore", IGNORED),
+            ("// @ts-ignore", IGNORED),
+        ],
     ),
-    // A class that implements no member for an abstract one of a body
-    // (the pin's TS1245 and TS2515, each under a suppression directive)
-    // stays refused as one that implements none: the refusal reads the
-    // modifier (PRF-002).
     (
+        // A class that implements no member for an abstract one of a body:
+        // the pin's TS1245 and TS2515 cover the class's refusal.
         "abstract class A {\n  // @ts-ignore\n  abstract m(): number {\n    return 1;\n  }\n}\n// @ts-ignore\nclass B extends A {}\nfunction main(): number { return 0; }",
-        "B",
-        "the class `B`, which implements no `m` of the abstract class `A`",
+        &[
+            (
+                "m",
+                "Method 'm' cannot have an implementation because it is marked abstract.",
+            ),
+            (
+                "B",
+                "Non-abstract class 'B' does not implement inherited abstract member m from class 'A'.",
+            ),
+            ("// @ts-ignore", IGNORED),
+            ("// @ts-ignore", IGNORED),
+        ],
     ),
 ];
 
@@ -603,10 +751,19 @@ fn an_abstract_optional_method_is_a_bodyless_optional_method() {
 fn an_abstract_optional_method_is_implemented_or_left_absent() {
     // A method that implements `abstract m?()` is a method over no
     // prototype member; a class that leaves it out (the pin's TS2515,
-    // under a suppression directive) has no member of the name, as
+    // which the tree lowers beside) has no member of the name, as
     // JavaScript's; `abstract m?()` over a base's `m?()` the same.
     let source = "abstract class A {\n  abstract m?(): number;\n  call(): number {\n    return this.m ? this.m() : -1;\n  }\n}\nclass B extends A {\n  m(): number {\n    return 4;\n  }\n}\n// @ts-ignore\nclass C extends A {}\nabstract class P {\n  m?(): number;\n}\nabstract class Q extends P {\n  abstract m?(): number;\n}\nclass R extends Q {\n  m(): number {\n    return 2;\n  }\n}\nfunction main(): number {\n  return new B().call() * 100 + new C().call() * 10 + (new R().m?.() ?? 0);\n}\n";
-    let typed_ast = lowered(source);
+    let typed_ast = lowered_beside(
+        source,
+        &[
+            (
+                "C",
+                "Non-abstract class 'C' does not implement inherited abstract member m from class 'A'.",
+            ),
+            ("// @ts-ignore", IGNORED),
+        ],
+    );
     let methods = |name: &str| -> Vec<(String, bool)> {
         class(&typed_ast, name)
             .methods
@@ -623,12 +780,15 @@ fn an_abstract_optional_method_is_implemented_or_left_absent() {
 
 #[test]
 fn an_accessor_of_no_body_that_is_not_abstract_keeps_the_body_that_throws() {
-    // `get x(): number;` with no `abstract` (the pin's TS1005, under a
-    // suppression directive) is a member the prototype has: its body
+    // `get x(): number;` with no `abstract` (the pin's TS1005, which the tree lowers
+    // beside) is a member the prototype has: its body
     // throws, as before CD-030, where an abstract half's is the empty
     // block the contract ignores.
     let source = "class C {\n  // @ts-ignore\n  get x(): number;\n}\nabstract class D {\n  abstract get x(): number;\n}\nfunction main(): number {\n  try {\n    return new C().x;\n  } catch (e) {\n    return e instanceof TypeError ? 3 : 4;\n  }\n}\n";
-    let typed_ast = lowered(source);
+    let typed_ast = lowered_beside(
+        source,
+        &[(";", "'{' expected."), ("// @ts-ignore", IGNORED)],
+    );
     let body_of = |name: &str| -> (bool, Vec<bool>) {
         let [accessor] = class(&typed_ast, name).accessors.as_slice() else {
             panic!("one accessor of `{name}`");
@@ -656,11 +816,14 @@ fn an_accessor_of_no_body_that_is_not_abstract_keeps_the_body_that_throws() {
 
 #[test]
 fn a_static_accessor_of_no_body_keeps_the_body_that_throws() {
-    // `static get x(): number;` (the pin's TS1005, under a suppression
-    // directive): its half is a function of the tree, whose body throws
+    // `static get x(): number;` (the pin's TS1005, which the tree lowers
+    // beside): its half is a function of the tree, whose body throws
     // (an empty block would end a getter with no value of its type).
     let source = "class C {\n  // @ts-ignore\n  static get x(): number;\n}\nfunction main(): number {\n  try {\n    return C.x;\n  } catch (e) {\n    return e instanceof TypeError ? 3 : 4;\n  }\n}\n";
-    let typed_ast = lowered(source);
+    let typed_ast = lowered_beside(
+        source,
+        &[(";", "'{' expected."), ("// @ts-ignore", IGNORED)],
+    );
     let [half] = typed_ast
         .functions
         .iter()
@@ -684,12 +847,21 @@ fn a_static_accessor_of_no_body_keeps_the_body_that_throws() {
 #[test]
 fn a_static_abstract_accessor_of_a_body_is_the_class_s_static_accessor() {
     // `static abstract get x(): T { … }` (the pin's TS1243 and TS1318,
-    // under a suppression directive): JavaScript's class defines the
+    // which the tree lowers beside): JavaScript's class defines the
     // accessor, so its halves are functions of the tree with their
     // bodies, read and written through the class and a subclass (D-733
-    // (8), after round 2; one of no body is refused, `REFUSED`).
+    // (8), after round 2; one of no body is the pin's error alone,
+    // `PINS_ERRORS`).
     let source = "abstract class A {\n  static v: number = 1;\n  // @ts-ignore\n  static abstract get x(): number {\n    return A.v + 1;\n  }\n  // @ts-ignore\n  static abstract set x(n: number) {\n    A.v = n;\n  }\n}\nclass B extends A {}\nfunction main(): number {\n  B.x = 5;\n  return A.x * 10 + B.x;\n}\n";
-    let typed_ast = lowered(source);
+    let typed_ast = lowered_beside(
+        source,
+        &[
+            ("abstract", STATIC_ABSTRACT),
+            ("abstract", STATIC_ABSTRACT),
+            ("// @ts-ignore", IGNORED),
+            ("// @ts-ignore", IGNORED),
+        ],
+    );
     let halves: Vec<_> = typed_ast
         .functions
         .iter()
@@ -714,12 +886,28 @@ fn a_static_abstract_accessor_of_a_body_is_the_class_s_static_accessor() {
 #[test]
 fn an_abstract_member_of_a_body_is_a_member_the_prototype_has() {
     // `abstract m(): T { … }` and `abstract get x(): T { … }` (the pin's
-    // TS1245 and TS1318, under a suppression directive): JavaScript's
+    // TS1245 and TS1318, which the tree lowers beside): JavaScript's
     // class has the member, so it is not flagged, its body is lowered, a
     // field over it is over the prototype's member, and `super` reaches
     // it.
     let source = "abstract class A {\n  v: number;\n  constructor() {\n    this.v = this.m();\n  }\n  // @ts-ignore\n  abstract m(): number {\n    return 1;\n  }\n  // @ts-ignore\n  abstract get x(): number {\n    return 4;\n  }\n}\nclass B extends A {\n  m = (): number => 2;\n  get x(): number {\n    // @ts-ignore\n    return super.x + 1;\n  }\n}\nfunction main(): number {\n  const b = new B();\n  return b.v * 10 + b.x;\n}\n";
-    let typed_ast = lowered(source);
+    let typed_ast = lowered_beside(
+        source,
+        &[
+            (
+                "m",
+                "Method 'm' cannot have an implementation because it is marked abstract.",
+            ),
+            ("x", "An abstract accessor cannot have an implementation."),
+            (
+                "x",
+                "Abstract method 'x' in class 'A' cannot be accessed via super expression.",
+            ),
+            ("// @ts-ignore", IGNORED),
+            ("// @ts-ignore", IGNORED),
+            ("// @ts-ignore", IGNORED),
+        ],
+    );
     let a = class(&typed_ast, "A");
     let [m] = a.methods.as_slice() else {
         panic!("one method: {:#?}", a.methods);
@@ -744,22 +932,39 @@ fn an_abstract_member_of_a_body_is_a_member_the_prototype_has() {
 #[test]
 fn a_concrete_half_beside_an_abstract_one_is_the_accessor_s_through_super() {
     // An abstract setter beside a concrete getter (the pin's TS2676,
-    // under a suppression directive): `super.x` reads the getter, the
+    // which the tree lowers beside): `super.x` reads the getter, the
     // half the prototype has (the read of an abstract getter beside a
-    // concrete setter is refused, `REFUSED`).
+    // concrete setter is the pin's error alone, `PINS_ERRORS`).
     let source = "abstract class A {\n  // @ts-ignore\n  get x(): number {\n    return 5;\n  }\n  // @ts-ignore\n  abstract set x(n: number);\n}\nclass B extends A {\n  get x(): number {\n    return super.x + 1;\n  }\n  set x(n: number) {}\n}\nfunction main(): number {\n  return new B().x;\n}\n";
-    let typed_ast = lowered(source);
+    let typed_ast = lowered_beside(
+        source,
+        &[
+            ("x", "Accessors must both be abstract or non-abstract."),
+            ("x", "Accessors must both be abstract or non-abstract."),
+            ("// @ts-ignore", IGNORED),
+            ("// @ts-ignore", IGNORED),
+        ],
+    );
     assert_eq!(super_gets(&typed_ast), [(main_of("A"), "x".to_string())]);
 }
 
 #[test]
 fn a_private_abstract_property_declares_nothing() {
-    // `private abstract x: T` (the pin's TS1243, under a suppression
-    // directive): an abstract property declares no storage and no
-    // prototype member, private or not; a private abstract method or
-    // accessor is refused (`REFUSED`).
+    // `private abstract x: T` (the pin's TS1243, which the tree lowers
+    // beside): an abstract property declares no storage and no
+    // prototype member, private or not (a private abstract method or
+    // accessor is the pin's error alone, `PINS_ERRORS`).
     let source = "abstract class A {\n  // @ts-ignore\n  private abstract x: number;\n  static one(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  return A.one();\n}\n";
-    let typed_ast = lowered(source);
+    let typed_ast = lowered_beside(
+        source,
+        &[
+            (
+                "abstract",
+                "'private' modifier cannot be used with 'abstract' modifier.",
+            ),
+            ("// @ts-ignore", IGNORED),
+        ],
+    );
     let a = class(&typed_ast, "A");
     let x = a
         .fields
@@ -808,6 +1013,13 @@ fn what_the_forms_leave_is_refused_with_its_owner() {
             [(at.to_string(), not_lowered(construct))],
             "{source}"
         );
+    }
+}
+
+#[test]
+fn an_error_under_a_suppression_directive_is_the_pins_error_and_the_directive_s_warning() {
+    for (source, expected) in PINS_ERRORS {
+        assert_eq!(located(source), texts(expected), "{source}");
     }
 }
 

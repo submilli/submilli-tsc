@@ -454,9 +454,10 @@ fn an_instantiation_of_a_bound_that_may_be_void_is_refused_naming_its_owner() {
     // any value (a `void` function's result), which TypeScript's instance
     // (`((x: number) => number) | (void & {})`) keeps as it is, which needs
     // a run-time test of its kind (owner INT-101; row `void-position`, O-07,
-    // rejects a written `void` there in `submilli` mode). Narrowed, written
-    // made non-nullable, asserted, plain, beside `undefined` and through an
-    // indexed access: refused.
+    // rejects a written `void` there in `submilli` mode, STC0064 at it,
+    // PRF-002). Narrowed, written made non-nullable, asserted, plain,
+    // beside `undefined` and through an indexed access: refused, beside
+    // the row's error.
     for (parameters, body) in [
         (
             "<F extends typeof id | void>(h: F)",
@@ -485,10 +486,15 @@ fn an_instantiation_of_a_bound_that_may_be_void_is_refused_naming_its_owner() {
     ] {
         let source = format!("{GENERICS}function f{parameters}: number {{\n  {body}\n}}\n{MAIN}");
         let found = diagnostics(&source);
-        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
+        assert_eq!(found.len(), 2, "{source}\n{found:#?}");
+        assert_eq!(
+            found[0].message,
+            "'void' outside a return type is excluded from this language profile.",
+            "{source}"
+        );
         assert!(
-            found[0].notes[0].1.contains("may be `void`")
-                && found[0].notes[0].1.contains("owner INT-101, I-520"),
+            found[1].notes[0].1.contains("may be `void`")
+                && found[1].notes[0].1.contains("owner INT-101, I-520"),
             "{source}\n{found:#?}"
         );
     }

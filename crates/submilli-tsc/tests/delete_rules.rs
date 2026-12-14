@@ -132,8 +132,8 @@ fn a_delete_the_pin_rejects_is_the_pins_error_alone() {
         "The operand of a 'delete' operator must be optional."
     );
     // A `delete` of no property access is no form of the row (the pin's
-    // TS2703; under a directive, which hides it, the lowering's refusal of
-    // the `delete` alone).
+    // TS2703, under a directive too, which hides nothing: it covers the
+    // `delete`).
     let source = "let x: number = 1;\nconsole.log(delete (x as any));\n";
     assert!(
         found(source)
@@ -141,10 +141,22 @@ fn a_delete_the_pin_rejects_is_the_pins_error_alone() {
             .all(|(_, message, _)| message != DELETE)
     );
     let source = "let x: number = 1;\n// @ts-ignore\nconsole.log(delete (x as any));\n";
-    let all = found(source);
-    assert_eq!(all.len(), 1, "{all:?}");
-    assert_eq!(all[0].0, "delete (x as any)");
-    assert!(all[0].1.starts_with(REFUSAL), "{all:?}");
+    assert_eq!(
+        found(source),
+        [
+            (
+                "x as any".to_string(),
+                "The operand of a 'delete' operator must be a property reference.".to_string(),
+                Vec::new()
+            ),
+            (
+                "// @ts-ignore".to_string(),
+                "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+                    .to_string(),
+                vec!["remove the directive: Submilli reports every error TypeScript reports, and a suppression directive hides none of them".to_string()]
+            ),
+        ]
+    );
     // An error inside the operand (an unknown key): the pin's alone.
     let source = "let o: { p: number | undefined } = { p: 1 };\nconsole.log(delete o[missing]);\n";
     let all = found(source);

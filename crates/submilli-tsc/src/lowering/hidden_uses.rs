@@ -1,21 +1,20 @@
 //! The uses of a value that no build of the program links, though
-//! TypeScript has no error at them or a suppression directive hides it
+//! TypeScript has no error at them, or whose error covers the refusal
 //! (INT-135; I-646, I-647, I-658).
 //!
 //! TypeScript reports a value use of a name a type-only import or export
-//! names (TS1361, TS1362: `new C()` of an `export type { C }`). Under a
-//! directive (`// @ts-ignore`, row `suppression-directives`) the program
-//! has no error, and JavaScript fails: a type-only name has no value (the
-//! module exports none, so it fails at its link, or the import is erased
-//! and the read throws). The lowering would write a use of what the
-//! name's declaration holds (the class's constructor), which runs where
-//! JavaScript fails. Each such use is a planned refusal at the name the
-//! error is reported at, until PRF-002 makes the directive inert in
-//! `submilli` mode and the error is the program's own.
+//! names (TS1361, TS1362: `new C()` of an `export type { C }`), and
+//! JavaScript fails: a type-only name has no value (the module exports
+//! none, so it fails at its link, or the import is erased and the read
+//! throws). The lowering would write a use of what the name's declaration
+//! holds (the class's constructor), which runs where JavaScript fails.
+//! Each such use is refused at the name the error is reported at, which
+//! covers the refusal: no suppression directive hides the error in
+//! `submilli` mode (row `suppression-directives`, O-10, PRF-002).
 //!
 //! A `private` static of a class of another package is reached through an
 //! element access, which TypeScript accepts (`Box["pm"]()`: no TS2341),
-//! and through a property access under a directive (TS2341 hidden); in
+//! and through a property access (TS2341, which covers the refusal); in
 //! JavaScript privacy is the checker's alone and either runs. But a
 //! package exports no `private` static (upstream's `static_export_entries`)
 //! and a consumer's codegen imports none (`imported_classes`), so the
@@ -26,11 +25,11 @@
 //! what the program holds) and stay lowered.
 //!
 //! A write of a `readonly` static of another package's class (TS2540,
-//! hidden by a directive) is refused the same way: the declaration lists
+//! which covers the refusal) is refused the same way: the declaration lists
 //! a `readonly` static a class inherits as the class's own, an alias of
 //! the declaring class's global (D-756), so the write would land in the
 //! declaring class's, where JavaScript gives the class written through an
-//! own property (D-761). Until PRF-002 makes the directive inert.
+//! own property (D-761).
 //!
 //! Each refusal is the one error of what it is in: another refusal within
 //! its place (the access, or the `delete` of it) is not reported
@@ -225,11 +224,11 @@ impl Lowerer<'_, '_> {
         self.refuse_with_note(
             name,
             &format!("the write of the readonly static `{written}` of another package's class"),
-            "TypeScript reports a write of a `readonly` property (TS2540), which a suppression \
-             directive hides here; JavaScript writes it, and through a class that inherits it \
-             gives that class an own property, which the declaration does not tell from the \
-             declaring class's (D-761); the error is reported once directives are inert in \
-             `submilli` mode (row `suppression-directives`, PRF-002): write a writable static"
+            "TypeScript reports a write of a `readonly` property (TS2540), which covers this \
+             refusal (no suppression directive hides it, row `suppression-directives`); \
+             JavaScript writes it, and through a class that inherits it gives that class an \
+             own property, which the declaration does not tell from the declaring class's \
+             (D-761): write a writable static"
                 .to_string(),
         )
     }
@@ -258,9 +257,9 @@ impl Lowerer<'_, '_> {
             node,
             &format!("the value of `{name}`, which a type-only import or export names,"),
             "TypeScript reports the use of a type-only name as a value (TS1361, TS1362), which \
-             a suppression directive hides here, and JavaScript has no value of the name; the \
-             error is reported once directives are inert in `submilli` mode (row \
-             `suppression-directives`, PRF-002): import or export the name as a value"
+             covers this refusal (no suppression directive hides it, row \
+             `suppression-directives`), and JavaScript has no value of the name: import or \
+             export the name as a value"
                 .to_string(),
         )
     }

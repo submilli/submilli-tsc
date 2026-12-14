@@ -19,11 +19,9 @@ a `PropertyAccessExpression`	INT-098	a member read the lowering does not express
 a `PropertyDeclaration`	PRF-008	row `class-forms`
 a `PropertySignature`	INT-098	a property signature the lowering does not express
 a `SetAccessor`	EXT-001	Cargo feature `object-accessors` (on in the run; row `object-literal-accessors`)
-a `StringLiteral`	INT-098	a class member's initializer the lowering does not reach
 a `TypeAliasDeclaration`	INT-098	a type alias where the lowering does not lift it
 a `VariableDeclarationList`	EXT-001	Cargo feature `using` (on in the run): a `using` loop head
 a `VariableStatement`	EXT-001	Cargo feature `using` (on in the run): a `using` declaration (also a `let` or `const` that is a statement's body, the pin's TS1156)
-a `WithStatement`	INT-098	row `with`, the pin's error (TS1101, TS2410), refused where a directive hides it
 a `YieldExpression`	EXT-001	Cargo feature `generators` (on in the run)
 a `…` of a value in the constructor of the class `…`	PRF-008	row `class-forms`: a constructor's `return` of a value
 a `…` of a value of type `…`	EXT-001	Cargo feature `class-values` (on in the run): a `new` of a class value
@@ -78,7 +76,7 @@ the method `…` of the class `…` read as a value	EXT-001	Cargo feature `class
 the method `…` read as a value	INT-098	a method read as a value
 the namespace `…` read as a value	EXT-001	Cargo feature `namespaces` (on in the run)
 the operator `…`	PRF-003	rows `loose-eq-as-strict`, `eq-null`: `==` and `!=`
-the operator `…` on `…` and `…`	PRF-002	row `any-ban`: an operator on `any`
+the operator `…` on `…` and `…`	PRF-015	row `any-ban`: an operator on `any`
 the overloads of `…` of the class `…`	EXT-001	Cargo feature `overloads` (on in the run)
 the overloads of `…` of the interface `…`	EXT-001	Cargo feature `overloads` (on in the run)
 the overloads of `…` that the interface `…` inherits	EXT-001	Cargo feature `overloads` (on in the run)
@@ -93,7 +91,7 @@ the static field `…` of the class `…` of no initializer	PRF-008	row `static-
 the static member `…` that no class declares, written as `…`	INT-098	a static member no class declares
 the static member that no class declares, written as `…`	INT-098	a static member no class declares
 the type `…`	INT-098	a type the lowering does not express: conditional, template and constructor types, `typeof` a class, and others
-the type `…`, of `any`	PRF-002	row `any-ban`: `any` is rejected in `submilli` mode
+the type `…`, of `any`	PRF-015	row `any-ban`: `any` is rejected in `submilli` mode
 the type `…`, of `symbol`	EXT-001	Cargo feature `symbols` (on in the run)
 the type `…` & `…`	INT-098	a type the lowering does not express
 the type argument `…` for `…`	INT-098	a type argument the lowering does not express

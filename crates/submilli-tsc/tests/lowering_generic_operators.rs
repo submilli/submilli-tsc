@@ -444,8 +444,10 @@ fn a_circular_read_whose_place_does_not_take_its_resolved_type_is_rejected() {
         ("[s", "id(s * 2)", "[1n]"),
         // `checkNonNullType` and `checkTruthinessOfType` (round 1).
         ("[s", "id(+s)", "[undefined as string | undefined]"),
-        ("[s", "id(s ? 1 : 2)", "[undefined as void]"),
-        ("[s", "id(!s)", "[undefined as void]"),
+        // (A `void` value from a call of an arrow of no return: `void`
+        // outside a return type is STC0064's, PRF-002.)
+        ("[s", "id(s ? 1 : 2)", "[(() => {})()]"),
+        ("[s", "id(!s)", "[(() => {})()]"),
         ("[s", "id(s < 1)", "[1 as unknown]"),
         ("[s", "id(s.k)", "[{} as Record<number, number>]"),
     ] {
@@ -468,7 +470,7 @@ fn a_circular_read_whose_place_does_not_take_its_resolved_type_is_rejected() {
 #[test]
 fn a_circular_read_whose_place_no_criterion_decides_is_refused_with_its_owner() {
     // A place TypeScript types `any` from the read: row `any-ban`'s
-    // (PRF-002); a place of another type no criterion decides yet (a
+    // (PRF-015); a place of another type no criterion decides yet (a
     // logical assignment to an element of another type at the resolved
     // key): I-496 (INT-095 decides I-461's, `instanceof` among them).
     let construct = not_lowered(
@@ -476,12 +478,12 @@ fn a_circular_read_whose_place_no_criterion_decides_is_refused_with_its_owner() 
     );
     let w = "const w: { a: 1 | 2; [k: string]: number } = { a: 1 };";
     for (declarations, default, items, owner) in [
-        (w, "id((s || \"d\") as string)", "[\"x\"]", "owner PRF-002"),
+        (w, "id((s || \"d\") as string)", "[\"x\"]", "owner PRF-015"),
         (
             w,
             "id((s.length + 1) as number)",
             "[\"x\"]",
-            "owner PRF-002",
+            "owner PRF-015",
         ),
         (
             w,
@@ -704,7 +706,7 @@ fn a_member_element_or_method_of_an_undecided_circular_read_is_the_reads_refusal
             diagnostics
                 .iter()
                 .any(|diagnostic| diagnostic.message == construct
-                    && diagnostic.notes[0].1.contains("owner PRF-002")),
+                    && diagnostic.notes[0].1.contains("owner PRF-015")),
             "{source}\n{diagnostics:#?}"
         );
     }

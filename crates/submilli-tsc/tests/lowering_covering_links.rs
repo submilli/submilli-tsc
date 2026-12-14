@@ -2,8 +2,9 @@
 //! I-530, I-532, I-541): a binding element of the part of a literal at its
 //! key, a `const` assertion's operand, a called closure's result, an
 //! immediately invoked closure's parameters, a generic call's arguments, a
-//! cast's written type and an error type a directive hides are the parts
-//! the fixed program's types are made of; a read the checker narrowed by a
+//! cast's written type are the parts the fixed program's types are made
+//! of, and an error under a suppression directive (which hides nothing,
+//! row `suppression-directives`) covers its line as in the fixed program; a read the checker narrowed by a
 //! predicate is guarded by the calls its flow tests it by; a function's
 //! body inside a refused construct is its own, the overloads of a class are
 //! refused for their syntax, and a type query's member is read. Each case
@@ -534,26 +535,28 @@ fn a_casts_type_an_error_writes_is_the_errors() {
 }
 
 #[test]
-fn an_error_type_a_directive_hides_is_lowered_as_without_errors() {
-    // `nope2` under `@ts-ignore` is an unknown name in both programs: a
-    // read of it beside the error's value is refused as beside a typed one.
+fn an_error_under_a_directive_is_lowered_as_without_the_other_error() {
+    // `nope2` under `@ts-ignore` is an unknown name in both programs, the
+    // pin's error, which no directive hides: it covers its read beside
+    // the error's value as beside a typed one, and the programs refuse the
+    // same (`k2`'s parameter of `any`).
     for program in [
         "const v = f(1);\n// @ts-ignore\nconst w = v + nope2;",
         "const v = f(1);\n// @ts-ignore\nconst w = nope2 + v;",
         "// @ts-ignore\nconst w = 1 + nope2;",
         "const v = f(1);\n// @ts-ignore\nconst w = k2(v, nope2);\nfunction k2(a: any, b: any): number { return 1; }",
     ] {
-        covered_as_fixed(program);
+        as_fixed(program);
     }
 }
 
 #[test]
-fn a_directives_hidden_root_is_refused_where_the_fixed_program_refuses_it() {
-    // The error type of the hidden expression is its own (no member of the
-    // name, an element of no index, a call of a member of none): refused
-    // there, as the program of no other error refuses it; one of an
-    // operand of it lowered down to that operand. None is an internal
-    // failure.
+fn an_error_under_a_directive_covers_its_line_as_in_the_fixed_program() {
+    // The pin's error under the directive (no member of the name, an
+    // element of no index, a call of a member of none), which no
+    // directive hides, covers its line as in the program of no other
+    // error: the programs refuse the same (a cast to `any` of its own).
+    // None is an internal failure.
     for line in [
         "const y = o.nope;",
         "const y = o['nope'];",
@@ -568,25 +571,23 @@ fn a_directives_hidden_root_is_refused_where_the_fixed_program_refuses_it() {
         "const y = `${nope}`;",
         "const y = typeof nope;",
     ] {
-        covered_as_fixed(&format!("const o = {{ a: 1 }};\n// @ts-ignore\n{line}"));
+        as_fixed(&format!("const o = {{ a: 1 }};\n// @ts-ignore\n{line}"));
     }
-    // An element access's key of the error type is no operand the access's
-    // error type is of: the access is refused, as in the fixed program.
+    // An element access's key of the error type, likewise.
     for line in ["const y = o[nope];", "const y = o[nope] + 1;"] {
-        covered_as_fixed(&format!("const o = {{ a: 1 }};\n// @ts-ignore\n{line}"));
+        as_fixed(&format!("const o = {{ a: 1 }};\n// @ts-ignore\n{line}"));
     }
-    // A receiver's element of the error type makes the access's: the key
-    // is the access's operand (refused as in the fixed program).
+    // A receiver's element of the error type beside the key's error: the
+    // key's error covers the access, as in the fixed program.
     let source = "const f = (x) => x;\nconst a: Nope[] = [];\n// @ts-ignore\nconst w = a[nope2];\nfunction main(): void {}\n";
     let found = located(source);
     sound(source, &found);
     let fixed = located(&source.replace("Nope[]", "number[]"));
     assert_eq!(refused_at(&found), refused_at(&fixed));
-    assert_eq!(refused_at(&found), ["nope2".to_string()]);
-    // A line a directive covers that holds no error the directive hides is
-    // no hidden root: a value of the error type there is its error's
-    // elsewhere (a declaration's written type), not refused (the fixed
-    // program, of a known type, refuses nothing).
+    assert!(refused_at(&found).is_empty(), "{found:#?}");
+    // A line under a directive that holds no error: a value of the error
+    // type there is its error's elsewhere (a declaration's written type),
+    // not refused (the fixed program, of a known type, refuses nothing).
     for (program, fixed) in [
         (
             "function g(): Nope { return 1; }\n// @ts-ignore\nconst w = g();\nconst o = { w };",
@@ -609,10 +610,9 @@ fn a_directives_hidden_root_is_refused_where_the_fixed_program_refuses_it() {
         assert_eq!(refused_at(&found), refused_at(&fixed_found), "{program}");
         assert!(refused_at(&found).is_empty(), "{program}");
     }
-    // A composite of such an element is refused as the fixed program
-    // refuses it, for the error type read as `any` (I-543, INT-113).
+    // A composite of such an element, likewise.
     for line in ["const y = [o.nope, 1];", "const y = { k: o.nope };"] {
-        covered_as_fixed(&format!("const o = {{ a: 1 }};\n// @ts-ignore\n{line}"));
+        as_fixed(&format!("const o = {{ a: 1 }};\n// @ts-ignore\n{line}"));
     }
 }
 

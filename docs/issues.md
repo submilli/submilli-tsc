@@ -371,7 +371,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   type with its type parameters erased to `any`.
 - Pin behavior: the same.
 - Upstream: rejects ("interface `Map` expects 2 type arguments").
-- Owner: PRF-002 (row `any-ban`: no `any` reaches user code), or an
+- Owner: PRF-015 (D-871; was PRF-002) (row `any-ban`: no `any` reaches user code), or an
   `instanceof` row of PRF-005's narrowing restrictions.
 - INT-064 (2026-11-25): the same for a script's generic class, `if (x
   instanceof Box) { return x.v; }` of an `x: unknown`: TypeScript narrows
@@ -1923,6 +1923,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   `switch`'s block and upstream's back end does not load the module
   ("type mismatch"); the base's block form of the two (`{ let x = 1;
   function x() {…} }` under directives) fails the same way.
+- Done by PRF-002 (D-873): in `submilli` mode no directive hides an error,
+  so each program has its error (named by row `suppression-directives`)
+  and the directive its STC0022 warning, and lowers as a program with
+  errors (INT-026). Test: `crates/submilli-tsc/tests/directive_rules.rs`
+  (`a_program_whose_only_errors_a_directive_hid_is_no_clean_tree`).
 
 ## I-144 — The lowering's search for functions run early re-checks member chains
 
@@ -2521,7 +2526,7 @@ INT-030.
   the read `o.a` gives STC0025 "the member `o.a` of an object type"
   beside the checker's error, where INT-026 (D-235) wants none of the
   lowering's: an `any` that recovery made is not told from a written one.
-- Owner: PRF-002 (row `any-ban`, "`any` stays internal for recovery"):
+- Owner: PRF-015 (D-871; was PRF-002) (row `any-ban`, "`any` stays internal for recovery"):
   when it tells a recovery `any` from a written one, the lowering covers
   the reads of a recovery `any`. Pick up there.
 
@@ -3914,6 +3919,10 @@ INT-030.
   `genericCallWithObjectTypeArgsAndConstraints2.ts` with `// @ts-ignore`
   above every line: "the record of the expression … is of another check
   than its operand's".
+- Done by PRF-002 (D-873): the failed call's error is reported, which
+  covers the call (a placeholder), so no internal failure. Test:
+  `crates/submilli-tsc/tests/directive_rules.rs`
+  (`the_programs_a_directive_hid_an_error_of_have_it_and_no_refusal`).
 
 ## I-254 — A callee of a generic intersection whose constraint's one call signature is generic is refused
 
@@ -4097,6 +4106,9 @@ INT-030.
   refused by its name (O-60, D-351).
 - Owner: PRF-002 (row `suppression-directives`, which makes a suppression
   suppress nothing).
+- Done by PRF-002 (D-873): the pin's TS2680 is reported, and covers the
+  function type. Test: `crates/submilli-tsc/tests/directive_rules.rs`
+  (`the_programs_a_directive_hid_an_error_of_have_it_and_no_refusal`).
 
 ## I-266 — A method read off a value whose value is kept has no form
 
@@ -4399,6 +4411,9 @@ INT-030.
   INT-030).
 - Owner: PRF-002 (row `suppression-directives`, O-10: the directive is
   ignored in `submilli` mode, so the error shows and nothing runs).
+- Done by PRF-002 (D-873): the pin's TS2345 is reported, and the program
+  does not run. Test: `crates/submilli-tsc/tests/directive_rules.rs`
+  (`the_programs_a_directive_hid_an_error_of_have_it_and_no_refusal`).
 
 ## I-277 — A write of a function's `length` a suppression directive hides
 
@@ -4419,7 +4434,9 @@ INT-030.
   `submilli` mode and nothing runs); the back end's load failure is
   upstream's (D-190), its issue to file, once a program reaches the write
   without a hidden error (none does: `length` is read-only).
-
+- Done by PRF-002 (D-873): the pin's TS2540 is reported, and the program
+  does not run. Test: `crates/submilli-tsc/tests/directive_rules.rs`
+  (`the_programs_a_directive_hid_an_error_of_have_it_and_no_refusal`).
 
 ## I-278 — A `for…of` head outside the loop is refused where its values may hold a generic function
 
@@ -4577,6 +4594,10 @@ INT-030.
   `SyntaxError` (TS1013 hidden).
 - Owner: PRF-002 (row `suppression-directives`, O-10: the directive is
   ignored in `submilli` mode, so the error shows and nothing runs).
+- Done by PRF-002 (D-873): the pin's errors (TS2405, TS2322) are reported,
+  and the program does not run. Test:
+  `crates/submilli-tsc/tests/directive_rules.rs`
+  (`the_programs_a_directive_hid_an_error_of_have_it_and_no_refusal`).
 
 ## I-285 — Upstream note: a `case null` of a `switch` on a number fails its module's load
 
@@ -4676,10 +4697,10 @@ INT-030.
   of its own (the name is refused with its declaration), but a type
   written from the value's type, and a member of it, are refused where
   each is.
-- Row `any-ban` (O-04, PRF-002) reports `any` in `submilli` mode; after
+- Row `any-ban` (O-04, PRF-015) reports `any` in `submilli` mode; after
   it, each such program has the rule's error and these refusals are
   cascades of it.
-- Owner: PRF-002 (row `any-ban`), which decides whether a refusal of the
+- Owner: PRF-015 (D-871; was PRF-002) (row `any-ban`), which decides whether a refusal of the
   type `any` elsewhere is rooted in the rule's error.
 - So for a `this` narrowed to a generic class in a branch no value
   reaches (`instanceof` gives `Other<any>`, INT-093, D-543): its use whose
@@ -4905,6 +4926,12 @@ INT-030.
   the lowering refuses a read it has no recorded type of.
 - Owner: PRF-002 (row `suppression-directives`, O-10), which makes the
   directives suppress nothing in `submilli` mode, so the file is checked.
+- Done by PRF-002 (D-873): a `// @ts-nocheck` file is checked in
+  `submilli` mode (an intervention in
+  `can_include_bind_and_check_diagnostics`), so its reads are typed and
+  lower, and the pragma has its STC0022 warning. Test:
+  `crates/submilli-tsc/tests/directive_rules.rs`
+  (`a_nocheck_file_is_checked_and_warned`).
 
 ## I-290 — A default of an unannotated array pattern that reads an earlier name of it is refused as the type `any` (done)
 
@@ -5829,6 +5856,9 @@ INT-030.
   u; return x; }` (and `const u: unknown = Map`, the contract's
   `ClassValue`): the back end's `Internal { stage: Codegen, "dynamic
   number conversion collected" }`, where JavaScript returns the value.
+- Done by PRF-002 (D-873): the value's TS2322 is reported, and the program
+  does not run. Test: `crates/submilli-tsc/tests/directive_rules.rs`
+  (`the_programs_a_directive_hid_an_error_of_have_it_and_no_refusal`).
 
 ## I-336 — The pin names a class member `[-0]` or `[+1]` otherwise than JavaScript keys it
 
@@ -5986,7 +6016,7 @@ INT-030.
 - Since INT-069 (its behavior review, round 2) a copy's read through
   `this` of such a setter alone (`static get2() { return this.p; }` of the
   base, run on the subclass) is the same refusal beside the same error.
-- Owner: PRF-002 for the first (the `any` ban, O-04, rejects the
+- Owner: PRF-015 for the first (D-871) (the `any` ban, O-04, rejects the
   method's implied `any` and takes these uses as its own), PRF-008 for
   the second (row `setter-only-read`, O-120, whose rule replaces the
   refusal); pick up with those rows.
@@ -6307,6 +6337,9 @@ INT-030.
   rejects at its slot reaches it only under a directive, which PRF-002
   makes inert; no upstream issue is filed for a program TypeScript
   rejects.
+- Done by PRF-002 (D-873): the slot's TS2322 is reported, and the program
+  does not run. Test: `crates/submilli-tsc/tests/directive_rules.rs`
+  (`the_programs_a_directive_hid_an_error_of_have_it_and_no_refusal`).
 
 ## I-390 — Upstream note: `super.toString()` through `Error` calls the instance's own `toString`
 
@@ -6623,9 +6656,9 @@ INT-030.
 - Ours: STC0025 "a spread into a rest parameter of the type …" with
   PRF-002's note ("TypeScript rejects these arguments …"): the lowering's
   arguments' tuple `[...any]` is no member's nor the union's, where the
-  pin's spread type is `any`. In `submilli` mode the `any` ban (PRF-002)
+  pin's spread type is `any`. In `submilli` mode the `any` ban (PRF-015)
   rejects the cast first.
-- Owner: PRF-002 (the `any` ban; the note then).
+- Owner: PRF-015 (D-871; was PRF-002) (the `any` ban; the note then).
 
 ## I-422 — A static field redeclared at a narrower type, read before its initializer
 
@@ -6814,6 +6847,9 @@ INT-030.
 - Fix: the planned refusal of row `suppression-directives` (O-10): the
   pin's hidden error shown, as `bind_packing`'s rest refusal notes it.
 - Owner: PRF-002 (row `suppression-directives`).
+- Done by PRF-002 (D-873): the pin's TS2554 is reported, which covers the
+  call: no refusal. Test: `crates/submilli-tsc/tests/directive_rules.rs`
+  (`the_programs_a_directive_hid_an_error_of_have_it_and_no_refusal`).
 
 ## I-453 — A plain call of a member a union's objects hold by name as a generic method is refused
 
@@ -6874,6 +6910,10 @@ INT-030.
   the read's receiver holds `undefined` the pin rejects, or the element
   route's own refusal before the tree.
 - Owner: PRF-002 (row `suppression-directives`).
+- Done by PRF-002 (D-873): the pin's TS18048 is reported, which covers the
+  read: no tree the validator rejects. Test:
+  `crates/submilli-tsc/tests/directive_rules.rs`
+  (`the_programs_a_directive_hid_an_error_of_have_it_and_no_refusal`).
 
 ## I-463 — The value of a postfix update of a bigint-bounded type parameter's value is lowered at `number`
 
@@ -7161,7 +7201,7 @@ said:
   variable, a loop over a declared variable, a type query), and taint an
   evolving variable's read where its type holds the tainted assignment's.
 - Owner: INT-099 (D-558).
-- Done by INT-099 (D-601): the walk's deciding values (`value_decided`) take an evolving array's `push`, `unshift` and numbered element assignment, a destructuring and a logical assignment of evolving names and a loop over declared ones; a type alias is a declaration whose reads (`typeof v`) decide it and a type reference to it is its read; an evolving read whose type holds the `any` is the error's (`holds_any`). The `[]` of an evolving array stays refused for its type, as in the fixed program (row `no-evolving-any`, PRF-002); a logical assignment of an evolving variable is lowered at the slot's `unknown` (`v ??= 1`). Tests: `lowering_derived_anys.rs`, parity `804_derived_anys_fixed.ts`.
+- Done by INT-099 (D-601): the walk's deciding values (`value_decided`) take an evolving array's `push`, `unshift` and numbered element assignment, a destructuring and a logical assignment of evolving names and a loop over declared ones; a type alias is a declaration whose reads (`typeof v`) decide it and a type reference to it is its read; an evolving read whose type holds the `any` is the error's (`holds_any`). The `[]` of an evolving array stays refused for its type, as in the fixed program (row `no-evolving-any`, PRF-015); a logical assignment of an evolving variable is lowered at the slot's `unknown` (`v ??= 1`). Tests: `lowering_derived_anys.rs`, parity `804_derived_anys_fixed.ts`.
 
 ## I-482 — A type through a refused alias beside a cause of its own, or written outside a type node
 
@@ -7966,7 +8006,7 @@ said:
   is then the value's own, which JavaScript gives.
 - Owner: INT-103 (error roots, D-600): the note of an instantiation the checker's
   suppressed error leaves with no instance.
-- Done by INT-103 (D-608 (5)): such an instantiation (the type the operand's own, or an object of no member) is its operand, which JavaScript erases it to. An instance of members beside (`{ <T>(x: T): T; tag: number }`) stays refused (I-517, INT-101); a call of such an instance, `(id<number, string>)(3)` (TS2349 hidden too), stays refused as a call of no signature, as at the base (I-252, PRF-002). Tests: `lowering_roots_outside_the_walk.rs`, `lowering_calls_and_chains.rs`, parity `807_error_roots_left.ts`.
+- Done by INT-103 (D-608 (5)): such an instantiation (the type the operand's own, or an object of no member) is its operand, which JavaScript erases it to. An instance of members beside (`{ <T>(x: T): T; tag: number }`) stays refused (I-517, INT-101); a call of such an instance, `(id<number, string>)(3)` (TS2349 hidden too), stays refused as a call of no signature, as at the base (I-252, PRF-002). Tests: `lowering_roots_outside_the_walk.rs`, `lowering_calls_and_chains.rs` (parity `807_error_roots_left.ts` ran these forms under a directive until PRF-002, which reports their errors, removed them).
 
 ## I-522 — A target of an unreached `this` only a part of no class declares, and a member read at a type no part declares it at
 
@@ -10413,8 +10453,10 @@ said:
 - Lowered by INT-071 (D-731, 2026-12-06): the test is the value's
   `typeof` test, the value held once (`typeof v === "object" ? v !== null
   : typeof v === "function"`), which no contract form is needed for; the
-  program has the checker's TS2359 alone and runs with JavaScript's
-  results under a `// @ts-ignore` (parity `890_instanceof_object.ts`;
+  program has the checker's TS2359 alone (parity
+  `890_instanceof_object.ts` ran it under a `// @ts-ignore`, which hides
+  nothing since PRF-002: the script is removed until INT-098 declares
+  the signature, and returns then;
   test `instanceof_object_is_the_values_typeof_test_and_its_error_the_checkers_alone`
   of `crates/submilli-tsc/tests/lowering_host_classes.rs`). A left
   operand of a primitive type (TS2358 as well) stays refused, as every
@@ -11218,7 +11260,10 @@ said:
   test reads, or a recorded difference of the runtime.
 - Linear: SUB-2652 (filed 2026-12-06). Row `null-prototype-objects`
   (§12); parity `898_instanceof_object_of_a_null_prototype_object.ts`
-  with its ledger entry.
+  and its ledger entry are removed by PRF-002 (the script needs
+  `instanceof Object`, TS2359 under the prelude, which a directive no
+  longer hides) and return when INT-098 declares `ObjectConstructor`'s
+  construct signature (row `object-constructor-signature`).
 
 ## I-632 — Upstream note: `class C extends Map {}` is TS2314 under the prelude
 
@@ -13813,3 +13858,59 @@ said:
   row and, with the feature on, no note of it.
 - Pin behavior: accepted.
 - Owner: EXT-001 (the `new` of a class value, `conformance/typed-ast/owners.tsv`).
+
+## I-758 — A refusal in an annotated variable's initializer stands beside the TS2322 at its name
+
+- Program (found by PRF-002, whose directives no longer hide the error):
+  `function g<T>(x: T): T { return x; } function h(x: number): number {
+  return x + 1; } function main(): string { const f: typeof g | string =
+  [g, h]; return "x"; }`.
+- TypeScript: TS2322 at `f` ("Type '((x: number) => number)[]' is not
+  assignable to type 'string | (<T>(x: T) => T)'.").
+- Ours: that error, and beside it the lowering's STC0025 "this compiler
+  cannot lower an array literal of type `((arg0: number) => number)[]`"
+  at `[g, h]` (a defence: no member of the contextual type holds the
+  elements). The covering counts no error at an annotated declaration's
+  name for its initializer (I-487), so the initializer's refusal is not
+  covered: a cascade of the one root. The same at the base without a
+  directive.
+- Owner: INT-116 (the forms beside an error): an error of the
+  initializer's check at the name covers the refusals of the initializer
+  it is about. Test: `crates/submilli-tsc/tests/lowering_value_calls.rs`
+  (`an_array_literal_of_a_generic_and_a_plain_function_where_a_reference_narrows_is_refused`,
+  its last case, which states the cascade until then).
+
+
+## I-759 — The command line shows an error a directive no longer hides with no row
+
+- Program (found by PRF-002's review): `submilli-tsc check` of
+  `function main(): number {\n  // @ts-ignore\n  const s: number = "a";\n  return s;\n}`.
+- TypeScript: no error (the directive hides TS2322).
+- Ours, through the API: TS2322 naming row `suppression-directives`, with
+  the directive as a related location, and the STC0022 warning at the
+  directive. Through the command line: TS2322 alone (`"rule":null`,
+  `"related":[]`), no warning: the command line runs the check, whose
+  intervention keeps the error (O-10), and none of the layer's rules
+  (`front_end::submilli_checks`), so neither the warning nor STC0062 to
+  STC0064 nor the other rows' errors.
+- Owner: INT-098, with I-052 (the command line runs what the API runs:
+  the layer's rules and the lowering).
+
+## I-760 — A field over an accessor of a base the pin rejects is refused with a false note
+
+- Program (found by PRF-002's review; the base gives the same):
+  `abstract class A { abstract get x(): number { return 1; } } class B
+  extends A { x = 2; } function main(): number { return 0; }`, and the
+  same with an abstract getter beside a concrete setter.
+- TypeScript: TS1318 at `A`'s accessor (TS2676 at each half for the
+  second).
+- Ours: that error, and STC0025 "the field `x` of the class `B` over the
+  accessor `x` of `A`" at `x = 2;`, whose help says "even once the
+  program's errors are fixed, it cannot be compiled". Both fixes make it
+  false: a concrete accessor gives the pin's TS2610 at `B.x`, which covers
+  the refusal; a bodiless abstract accessor makes the field lowerable
+  (D-733). The error at `A` covers nothing of `B`'s field.
+- Owner: INT-116 (the forms beside an error): a field over a base's
+  accessor that the pin rejects is covered by that error. Test:
+  `crates/submilli-tsc/tests/lowering_class_overrides.rs` (`PINS_ERRORS`,
+  the TS2676 and TS1318 cases, which state it until then).

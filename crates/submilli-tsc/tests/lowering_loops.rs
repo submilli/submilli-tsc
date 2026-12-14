@@ -432,10 +432,18 @@ fn a_let_without_an_initializer_is_undefined_in_a_slot_that_holds_it() {
     // Its slot is its type with `undefined`, each read viewed as its type;
     // a type that holds `undefined` is the slot, read as it is; `let x;`
     // is TypeScript's evolving variable, of a slot of any value, each read
-    // of the flow walk's type there; a global likewise.
-    let typed_ast = lowered(
-        "let g: number;\nfunction main(): number {\n  let a: number;\n  a = 1;\n  let b: string | undefined;\n  let c;\n  c = 2;\n  g = 3;\n  return a + c + g + (b === undefined ? 0 : 1);\n}\n",
+    // of the flow walk's type there; a global likewise, which row
+    // `required-initializer` (O-02) rejects in `submilli` mode (STC0062 at
+    // its name, PRF-002): the program lowers beside the error.
+    let source = "let g: number;\nfunction main(): number {\n  let a: number;\n  a = 1;\n  let b: string | undefined;\n  let c;\n  c = 2;\n  g = 3;\n  return a + c + g + (b === undefined ? 0 : 1);\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "g".to_string(),
+            "A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile.".to_string()
+        )]
     );
+    let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(
         body_of(&typed_ast, "main"),
         "{ let a: number | undefined = undefined; \
@@ -546,12 +554,20 @@ fn a_for_over_a_union_with_a_generic_member_views_it_through_its_bound() {
 #[test]
 fn a_definitely_assigned_let_is_read_as_typescript_types_it() {
     // `let x!: T` is read at `T` before any write, as TypeScript types the
-    // read (row `definite-assignment-assertion`, O-03, which PRF-002
-    // rejects: JavaScript reads `undefined` there, the back end's checked
-    // view traps).
-    let typed_ast = lowered(
-        "function main(): number {\n  let late!: number;\n  return late === undefined ? 1 : 2;\n}\n",
+    // read (row `definite-assignment-assertion`, O-03, which rejects it in
+    // `submilli` mode, STC0063 at the `!`, PRF-002: JavaScript reads
+    // `undefined` there, the back end's checked view traps); the program
+    // lowers beside the error.
+    let source = "function main(): number {\n  let late!: number;\n  return late === undefined ? 1 : 2;\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "!".to_string(),
+            "A definite assignment assertion on a variable is excluded from this language profile."
+                .to_string()
+        )]
     );
+    let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
     assert!(
         body_of(&typed_ast, "main").contains("(late viewed number)"),
         "{}",
@@ -888,25 +904,30 @@ fn the_tables_are_the_same_in_any_order_of_loops() {
 }
 
 #[test]
-fn a_loop_head_the_pin_rejects_is_refused_where_a_directive_hides_its_error() {
-    // The pin's grammar errors of a head (TS1190, TS2483, TS1188, TS1103)
-    // cover it; under a suppression directive (row
-    // `suppression-directives`, PRF-002) it is refused at its syntax.
-    for (statement, at, construct) in [
+fn a_loop_head_the_pin_rejects_under_a_directive_is_the_pins_error() {
+    // The pin's grammar errors of a head (TS1190, TS2483, TS1188) and a
+    // value of no iterated type (TS2488) cover it; a suppression directive
+    // hides none of them (row `suppression-directives`), and is warned.
+    let warning = (
+        "// @ts-ignore".to_string(),
+        "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+            .to_string(),
+    );
+    for (statement, at, error) in [
         (
             "for (const x = 1 of [1]) {}",
-            "x = 1",
-            "a `VariableDeclaration`",
+            "x",
+            "The variable declaration of a 'for...of' statement cannot have an initializer.",
         ),
         (
             "for (const x: number of [1]) {}",
-            "x: number",
-            "a `VariableDeclaration`",
+            "x",
+            "The left-hand side of a 'for...of' statement cannot use a type annotation.",
         ),
         (
             "for (const a, b of [1]) {}",
-            "const a, b",
-            "a `VariableDeclarationList`",
+            "b",
+            "Only a single variable declaration is allowed in a 'for...of' statement.",
         ),
     ] {
         let source = format!(
@@ -914,19 +935,23 @@ fn a_loop_head_the_pin_rejects_is_refused_where_a_directive_hides_its_error() {
         );
         assert_eq!(
             located(&source),
-            [(at.to_string(), not_lowered(construct))],
+            [(at.to_string(), error.to_string()), warning.clone()],
             "{statement}"
         );
     }
-    // A value of no iterated type (TS2488) under a directive, of a head
-    // outside the loop, whose type is the values': the loop is refused.
+    // A value of no iterated type, of a head outside the loop, whose type
+    // is the values'.
     let source = "function main(): number {\n  let x = 0;\n  // @ts-ignore\n  for (x of 5) {}\n  return x;\n}\n";
     assert_eq!(
         located(source),
-        [(
-            "for (x of 5) {}".to_string(),
-            not_lowered("a `ForOfStatement`")
-        )]
+        [
+            (
+                "5".to_string(),
+                "Type '5' must have a '[Symbol.iterator]()' method that returns an iterator."
+                    .to_string()
+            ),
+            warning.clone()
+        ]
     );
     // A `for…in`'s pattern is the pin's error (TS2491), and no error of
     // the lowering's.
@@ -934,8 +959,11 @@ fn a_loop_head_the_pin_rejects_is_refused_where_a_directive_hides_its_error() {
     let found = located(source);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(!found[0].1.starts_with("this compiler"), "{found:#?}");
+    // A `for await` is refused for its syntax, beside the pin's TS1103
+    // there, as a construct refused for its syntax alone is (`covering`).
     let source = "function main(xs: number[]): number {\n  // @ts-ignore\n  for await (const x of xs) {}\n  return 0;\n}\n";
     let found = located(source);
+    assert!(found.contains(&warning), "{found:#?}");
     assert_eq!(
         found.last(),
         Some(&("await".to_string(), not_lowered("an `AwaitKeyword`"))),

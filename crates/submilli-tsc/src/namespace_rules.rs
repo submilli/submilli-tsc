@@ -537,7 +537,7 @@ impl Rules<'_, '_, '_> {
         // or no alias.
         let mut chain: Vec<SymbolId> = Vec::new();
         // The symbols of the chain, which a cycle of aliases meets again (a
-        // `const a: typeof Math = a` under a directive).
+        // `const a: typeof Math = a`, the pin's error).
         let mut on_chain: FxHashSet<SymbolId> = FxHashSet::default();
         let mut at = symbol;
         let found = loop {

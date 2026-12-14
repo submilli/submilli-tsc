@@ -1,6 +1,8 @@
 types: 13 of 55 tsc entries compared, 0 differ
 
 errors:
+line 1: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 2: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
 line 19: ours: `declare` is not allowed in a script (tsc accepts)
 line 20: ours: `declare` is not allowed in a script (tsc accepts)
 line 24: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

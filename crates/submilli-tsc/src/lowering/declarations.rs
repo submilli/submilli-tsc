@@ -3069,10 +3069,10 @@ impl Lowerer<'_, '_> {
     /// holds: its members are inherited, and it is left out (INT-063,
     /// D-420). A base the checker does not resolve for the interface is
     /// none either (`resolveBaseTypesOfInterface`): one that names the
-    /// interface itself, or an interface that extends it (TS2310, which a
-    /// suppression directive may hide, I-382). A base an error covers, or
-    /// one rooted at a refused alias, is left out with its stop (I-540),
-    /// past which the members are asked, as past a member so stopped.
+    /// interface itself, or an interface that extends it (TS2310, I-382).
+    /// A base an error covers, or one rooted at a refused alias, is left
+    /// out with its stop (I-540), past which the members are asked, as
+    /// past a member so stopped.
     fn interface_bases(
         &mut self,
         script_type: &ScriptType,
@@ -3515,8 +3515,8 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let signature = self.checker.get_signature_from_declaration(member);
         // (A `this` parameter is O-60's rejection, `receivers`: by its
-        // name, as a closure's is, first or not; one not first, TS2680,
-        // only a suppression directive lets through.)
+        // name, as a closure's is, first or not; one not first is the
+        // pin's TS2680 too, which covers it.)
         if let Some(parameter) = member
             .parameters(ast)
             .iter()
@@ -3821,9 +3821,8 @@ impl Lowerer<'_, '_> {
             return Ok(());
         }
         // A label's is the labeled statement's error (the binder's TS1344
-        // at the label, which covers it, or its refusal under a
-        // suppression directive), reported where the statement is lowered
-        // (`labels`).
+        // at the label, which covers it), reported where the statement is
+        // lowered (`labels`).
         if declaration.parent(ast).kind(ast) == SyntaxKind::LabeledStatement {
             return Err(self.refused_elsewhere());
         }

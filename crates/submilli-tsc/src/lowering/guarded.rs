@@ -172,8 +172,8 @@ impl Lowerer<'_, '_> {
                                 // `E || (E = {})`): a use outside the first's
                                 // clause. The first's clause is the name's.
                                 // (A name of no enum declared again is the
-                                // pin's error, TS2451, which the program
-                                // keeps, or a directive hides: I-143.)
+                                // pin's error, TS2451, which covers it:
+                                // I-143.)
                                 let enum_part =
                                     declaration.kind(ast) == SyntaxKind::EnumDeclaration;
                                 match declared.get(&symbol) {

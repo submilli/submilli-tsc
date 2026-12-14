@@ -55,8 +55,7 @@ use crate::sources::literal_text;
 /// The construct an object literal's method with no body is: the checker's
 /// grammar error (TS1005, `checkGrammarMethod`, which reports a method's
 /// first grammar error only) where it is reported within it, which covers
-/// it; one a suppression directive hides, or reported elsewhere, is
-/// refused so (INT-039).
+/// it; one reported elsewhere is refused so (INT-039).
 const BODILESS_METHOD: &str = "a method of an object literal with no body";
 
 /// Whether `node` is an object literal's method with no body, which the

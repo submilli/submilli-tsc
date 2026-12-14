@@ -41,12 +41,12 @@
 //!   method written through `super` (`super.m = f`) is the instance's own
 //!   property, written on `this` (CD-022 (2)). Any other `super` is
 //!   refused with its owner: an instance's field read through it (the
-//!   pin's TS2855, PRF-002; a static field's read in a static member is
+//!   pin's TS2855, which covers the refusal; a static field's read in a static member is
 //!   the base's property, `lower_super_static_read`), an abstract
-//!   accessor's or method's (TS2513, PRF-002: the contract's abstract
+//!   accessor's or method's (TS2513, which covers it: the contract's abstract
 //!   member has no body, CD-030), an accessor of no getter read (row
 //!   `setter-only-read`, O-120, PRF-008) or of no setter written (TS2540,
-//!   PRF-002), a method read as a value (D-433, owner EXT-001), another
+//!   which covers it), a method read as a value (D-433, owner EXT-001), another
 //!   method every object has that no class of the chain declares
 //!   (`super.toJson()`: CD-021 (c) calls `toString` alone, EXT-001); and
 //!   refused where a rule of `class_rules` rejects it, its error covering
@@ -73,8 +73,9 @@
 //!   property over an abstract method or accessor, the instance's own
 //!   property too (CD-030, INT-071, D-733: the abstract member defines
 //!   nothing). Any other member of another kind is refused (D-422): the
-//!   pin's errors (TS2423, TS2425, TS2426, TS2610, TS2611, TS2416, under a
-//!   suppression directive: PRF-002) and a bodyless optional method over a
+//!   pin's errors (TS2423, TS2425, TS2426, TS2610, TS2611, TS2416, which
+//!   cover the refusals, as no suppression directive hides one since
+//!   PRF-002) and a bodyless optional method over a
 //!   base's optional method (which the pin accepts: I-386, EXT-001). A
 //!   setter
 //!   alone over a base's getter is refused too, and a rule of
@@ -89,8 +90,8 @@
 //!   name stays the prototype's and a call before a subclass's field is
 //!   set throws JavaScript's `TypeError`. What would reach one otherwise
 //!   (an abstract class constructed, a class that leaves one
-//!   unimplemented, a `super` call of one, a private one, each under a
-//!   suppression directive) is refused (PRF-002). An
+//!   unimplemented, a `super` call of one, a private one, each the pin's
+//!   error, which covers the refusal since PRF-002) is refused. An
 //!   abstract property defines no storage (CD-023's `abstract_property`,
 //!   INT-070): an instance has no own property until a subclass's field,
 //!   parameter property or write defines it.
@@ -294,8 +295,7 @@ impl<'l> Lowerer<'l, '_> {
         // bases (the pin's TS2506, at the name of each class of it), or
         // extends one: a class's bases are built before it otherwise
         // (`declarations::bases_first`), one declared after it too (the
-        // pin's TS2449, under a suppression directive, lowered as
-        // JavaScript means it). The cycle's first class in the source is
+        // pin's TS2449). The cycle's first class in the source is
         // refused at its name, which the pin's error covers; every other
         // class of it, and one that extends it, is rooted there.
         if let Some(parent) = self
@@ -360,7 +360,7 @@ impl<'l> Lowerer<'l, '_> {
     /// `getBaseTypes`, which fills in a parameter's default), lowered.
     /// Refused where the clause writes more than the base declares or the
     /// checker gives no instance of the base of that many (the pin's
-    /// TS2314 or TS2315, under a suppression directive, which covers it).
+    /// TS2314 or TS2315, which covers it).
     fn base_type_arguments(
         &mut self,
         script_type: &ScriptType,
@@ -595,10 +595,10 @@ impl<'l> Lowerer<'l, '_> {
         match member.map(|member| (member.owner, member.kind)) {
             Some((owner, ClassMemberKind::Method(name, sig))) if in_class => {
                 // An abstract method, which JavaScript's class does not
-                // define (the pin's TS2513, under a suppression
-                // directive): the contract's `abstract_member` has no body
-                // a `super` call runs (CD-030; PRF-002, as an abstract
-                // accessor read through `super` is).
+                // define (the pin's TS2513, which covers the refusal): the
+                // contract's `abstract_member` has no body a `super` call
+                // runs (CD-030, as an abstract accessor read through `super`
+                // is).
                 if sig.abstract_member {
                     let construct = format!(
                         "the call through `super` of the abstract method `{name}` of the class `{}`",
@@ -1015,8 +1015,8 @@ impl<'l> Lowerer<'l, '_> {
         };
         // An abstract half defines nothing on the prototype (CD-030): of
         // an accessor whose halves are all abstract none is called (the
-        // pin's TS2513 through `super`, under a suppression directive:
-        // refused as its member, PRF-002), and beside a concrete half
+        // pin's TS2513 through `super`, which covers its refusal as its
+        // member), and beside a concrete half
         // (the pin's TS2676) the abstract one is a half the class does
         // not have, as JavaScript's.
         let (mut getter, mut setter) = (false, false);
@@ -1085,8 +1085,8 @@ impl<'l> Lowerer<'l, '_> {
     /// The store of the base's accessor `accessor` that the target `node`
     /// writes through `super`: its setter's call on the instance with the
     /// value, `SuperSet` (CD-021 (b)). One of no setter is the pin's
-    /// TS2540, under a suppression directive (JavaScript throws a
-    /// `TypeError`, PRF-002).
+    /// TS2540, which covers its refusal (JavaScript throws a
+    /// `TypeError`).
     pub(super) fn super_written(
         &mut self,
         node: Node,
@@ -1127,7 +1127,7 @@ impl<'l> Lowerer<'l, '_> {
     /// through `super` and not called as a method, where it is no base's
     /// accessor ([`Self::super_accessor`]): a method read as a value
     /// (D-433, owner EXT-001), a base's field (the pin's TS2855) or
-    /// abstract accessor (TS2513), each PRF-002's, or a `super` outside a
+    /// abstract accessor (TS2513), each covered by its error, or a `super` outside a
     /// derived class's member (the pin's TS2335, TS2660), which the
     /// checker's error covers.
     pub(super) fn refuse_super_member(&mut self, node: Node) -> Stop {
@@ -1188,7 +1188,7 @@ fn is_read_target(ast: &crate::ast::Ast, node: Node) -> bool {
 impl Lowerer<'_, '_> {
     /// Whether the access `access` through `super` (`super.x`,
     /// `super["x"]`), a write's target (`=`, a pattern's or a loop's;
-    /// TypeScript's TS2855, reached under a suppression directive), writes
+    /// TypeScript's TS2855), writes
     /// the instance's own property as `this.x` would: in an instance's
     /// member of a derived class, of a field the chain declares (no
     /// accessor's property), where no class of the base's chain declares
@@ -1451,7 +1451,7 @@ impl<'l> Lowerer<'l, '_> {
     /// Refuses each instance member of the class `script_type` that
     /// redeclares a member of its base's chain of another kind where
     /// TypeScript rejects it (TS2423, TS2425, TS2426, TS2610, TS2611,
-    /// TS2416, under a suppression directive: PRF-002) or the contract has
+    /// TS2416, which cover the refusal) or the contract has
     /// no form for it (a bodyless optional method over a base's method,
     /// I-386). What TypeScript accepts is lowered (CD-022, CD-030): a
     /// field over a concrete method (`over_prototype`) or over an abstract
@@ -1530,11 +1530,12 @@ impl<'l> Lowerer<'l, '_> {
     /// Refuses the class `script_type`, of no `abstract` modifier, where
     /// an abstract method or accessor of its own (the pin's TS1244) or of
     /// an abstract class it extends (of `base`, the class's) is
-    /// implemented by no class between (the pin's TS2515 and TS2654,
-    /// under a suppression directive): JavaScript's instance has no member
+    /// implemented by no class between (the pin's TS2515 and TS2654):
+    /// JavaScript's instance has no member
     /// of the name (`"m" in c` is `false`, a getter's read `undefined`),
     /// where the contract's base gives it the abstract one's slot (row
-    /// `suppression-directives`, O-10: PRF-002, D-427). The walk goes up
+    /// `suppression-directives`, O-10: the pin's error covers the refusal
+    /// since PRF-002, D-427). The walk goes up
     /// through the abstract classes of the
     /// script alone: a class of no `abstract` modifier was refused had it
     /// left one unimplemented.

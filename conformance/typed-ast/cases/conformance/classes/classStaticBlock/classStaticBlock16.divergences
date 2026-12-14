@@ -7,3 +7,7 @@ line 2: C
 line 16: D
   tsc:  D
   ours: boolean
+
+errors:
+line 1: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 15: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)

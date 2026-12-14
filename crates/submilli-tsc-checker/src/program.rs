@@ -265,7 +265,7 @@ pub fn get_include_processor_diagnostics(program: &Program, source_file: Node) -
     }
     let diagnostics = publish::get_include_processor_diagnostics(program, source_file);
     let (filtered, _) =
-        get_diagnostics_with_preceding_directives(program.ast(), source_file, diagnostics);
+        get_diagnostics_with_preceding_directives(program, source_file, diagnostics);
     filtered
 }
 
@@ -280,13 +280,19 @@ pub fn skip_type_checking(program: &Program, source_file: Node, ignore_no_check:
         || options.skip_lib_check.is_true() && info.is_declaration_file
         || options.skip_default_lib_check.is_true()
             && is_source_file_default_library(program, &info.path)
-        || !can_include_bind_and_check_diagnostics(ast, source_file)
+        || !can_include_bind_and_check_diagnostics(program, source_file)
 }
 
 // Go: compiler/program.go:885 canIncludeBindAndCheckDiagnostics
-fn can_include_bind_and_check_diagnostics(ast: &Ast, source_file: Node) -> bool {
+fn can_include_bind_and_check_diagnostics(program: &Program, source_file: Node) -> bool {
+    let ast = program.ast();
     let info = source_file_info(ast, source_file);
-    if info.check_js_directive.is_some_and(|d| !d.enabled) {
+    // SUBMILLI INTERVENTION (O-10): in `submilli` mode a `// @ts-nocheck`
+    // suppresses nothing (row `suppression-directives`): its file is
+    // checked as any other, and the layer's rule warns at the pragma;
+    // Go: compiler/program.go:canIncludeBindAndCheckDiagnostics.
+    let inert = program.options().submilli_scope().is_some();
+    if info.check_js_directive.is_some_and(|d| !d.enabled) && !inert {
         return false;
     }
     // #4712: no ScriptKindExternal, no ScriptKindDeferred.
@@ -378,7 +384,7 @@ pub fn get_bind_and_check_diagnostics_with_checker(
     }
 
     let (mut filtered, directives_by_line) =
-        get_diagnostics_with_preceding_directives(ast, source_file, diags);
+        get_diagnostics_with_preceding_directives(program, source_file, diags);
     for directive in directives_by_line.values() {
         // Above we changed all used directive kinds to @ts-ignore, so any @ts-expect-error directives that
         // remain are unused and thus errors.
@@ -399,14 +405,23 @@ pub fn get_bind_and_check_diagnostics_with_checker(
 // Go: compiler/program.go:1616 getDiagnosticsWithPrecedingDirectives
 // PORT: Go returns a map by line; its iteration order is random and the
 // caller sorts the result later. A BTreeMap gives a fixed order.
+// SUBMILLI INTERVENTION (O-10): in `submilli` mode a diagnostic a
+// `// @ts-ignore` or `// @ts-expect-error` covers is kept (row
+// `suppression-directives`: a directive suppresses nothing); the directive
+// is still marked used, so an unused `@ts-expect-error` is the pin's
+// TS2578 in both modes, and the layer's rule warns at each directive and
+// names the row on each error kept; the function takes the program for its
+// mode; Go: compiler/program.go:getDiagnosticsWithPrecedingDirectives.
 fn get_diagnostics_with_preceding_directives(
-    ast: &Ast,
+    program: &Program,
     source_file: Node,
     diags: Vec<Diagnostic>,
 ) -> (
     Vec<Diagnostic>,
     std::collections::BTreeMap<i32, CommentDirective>,
 ) {
+    let ast = program.ast();
+    let inert = program.options().submilli_scope().is_some();
     let mut directives_by_line = std::collections::BTreeMap::new();
     let info = source_file_info(ast, source_file);
     if info.comment_directives.is_empty() {
@@ -466,7 +481,7 @@ fn get_diagnostics_with_preceding_directives(
             }
             line = line.saturating_sub(1);
         }
-        if !ignore_diagnostic {
+        if !ignore_diagnostic || inert {
             filtered.push(diagnostic);
         }
     }

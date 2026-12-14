@@ -1,1 +1,5 @@
 types: 6 of 18 tsc entries compared, 0 differ
+
+errors:
+line 5: ours: Unreachable code detected. (tsc accepts)
+line 12: ours: Unreachable code detected. (tsc accepts)

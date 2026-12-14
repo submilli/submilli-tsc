@@ -37,6 +37,16 @@ fn located(source: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The warning of STC0022 at a `// @ts-ignore`, which hides no error in
+/// `submilli` mode (row `suppression-directives`, PRF-002), located.
+fn ignore_warning() -> (String, String) {
+    (
+        "// @ts-ignore".to_string(),
+        "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+            .to_string(),
+    )
+}
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -652,8 +662,8 @@ fn deep_and_wide_assignment_patterns_lower_in_bounded_work() {
 fn an_invalid_target_is_the_checkers_error_alone() {
     // A target no write takes (TS2364), in a pattern, in parentheses, of a
     // plain assignment or a loop's head: the pin's error covers it (review
-    // round 1; the base reported a plain assignment's too). Under a
-    // directive that hides the error, the refusal is reported.
+    // round 1; the base reported a plain assignment's too), under a
+    // directive too, which hides no error (row `suppression-directives`).
     for (source, at) in [
         ("let a = 0; [a + 1] = [2];", "a + 1"),
         ("let a = 0; ({ a: a + 1 } = { a: 1 });", "a + 1"),
@@ -682,7 +692,13 @@ fn an_invalid_target_is_the_checkers_error_alone() {
     let source = "function main(): number {\n  let a = 0;\n  // @ts-ignore\n  [a + 1] = [2];\n  return a;\n}\n";
     assert_eq!(
         located(source),
-        [("a + 1".to_string(), not_lowered("a `BinaryExpression`"))]
+        [
+            (
+                "a + 1".to_string(),
+                "The left-hand side of an assignment expression must be a variable or a property access.".to_string()
+            ),
+            ignore_warning(),
+        ]
     );
     // A target TypeScript takes through its non-null assertion writes
     // what it asserts (I-195, INT-023): beside an error inside it, the
@@ -710,31 +726,25 @@ fn an_invalid_target_is_the_checkers_error_alone() {
             not_lowered("a write through `a as number`")
         )]
     );
-    // A method or an accessor in a pattern (TS1312) under a directive: a
-    // member of no key, refused by its kind (review round 1), with no read
-    // of a name it has none of.
-    for (member, kind) in [
-        ("m() { return 1; }", "a `MethodDeclaration`"),
-        ("get g() { return 1; }", "a `GetAccessor`"),
-    ] {
+    // A method or an accessor in a pattern: the pin's error at its name,
+    // which a directive does not hide and which covers the member's
+    // refusal; beside an object rest, whose left-out names it has none of,
+    // the same.
+    let property = "Property assignment expected.".to_string();
+    for (member, name) in [("m() { return 1; }", "m"), ("get g() { return 1; }", "g")] {
         let source = format!(
             "function f(o: {{ g: number }}): number {{\n  let g = 0;\n  // @ts-ignore\n  ({{ {member} }} = o);\n  return g;\n}}\nfunction main(): number {{ return 0; }}\n"
         );
         assert_eq!(
             located(&source),
-            [(member.to_string(), not_lowered(kind))],
+            [(name.to_string(), property.clone()), ignore_warning()],
             "{member}"
         );
     }
-    // Beside an object rest, whose left-out names it has none of: its one
-    // error.
     let source = "function f(o: { g: number }): number {\n  let r = {};\n  // @ts-ignore\n  ({ m() { return 1; }, ...r } = o);\n  return 0;\n}\nfunction main(): number { return 0; }\n";
     assert_eq!(
         located(source),
-        [(
-            "m() { return 1; }".to_string(),
-            not_lowered("a `MethodDeclaration`")
-        )]
+        [("m".to_string(), property), ignore_warning()]
     );
 }
 

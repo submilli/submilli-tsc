@@ -2342,13 +2342,40 @@ fn a_defaults_choice_is_narrowed_only_where_the_target_names_undefined_and_the_r
             "function f<T extends number | undefined>(o: { q?: T }, t: NonNullable<T>): T | undefined { let q: T | undefined = undefined; ({ q = t } = o); return q; }",
             "T | undefined",
         ),
-        (
-            "function f(o: { q?: string }, t: number): number { let q: number | undefined = 1;\n// @ts-ignore\n({ q = t } = o); return 1; }",
-            "number | undefined",
-        ),
     ] {
         assert_eq!(choice_types(&lowered(source)), [choice], "{source}");
     }
+    // A read that does not fit the target at all is the pin's TS2322,
+    // under a suppression directive too, which hides nothing (row
+    // `suppression-directives`, PRF-002): the assignment is the error's
+    // placeholder (INT-026), with no choice.
+    let source = "function f(o: { q?: string }, t: number): number { let q: number | undefined = 1;\n// @ts-ignore\n({ q = t } = o); return 1; }";
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let found: Vec<(String, &str)> = diagnostics
+        .iter()
+        .map(|diagnostic| (text(source, diagnostic.span), diagnostic.message.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "q".to_string(),
+                "Type 'string' is not assignable to type 'number'."
+            ),
+            (
+                "// @ts-ignore".to_string(),
+                "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+            ),
+        ]
+    );
+    assert!(choice_types(&typed_ast).is_empty());
+    assert_eq!(
+        common::placeholders(&typed_ast)
+            .into_iter()
+            .map(|span| text(source, span))
+            .collect::<Vec<_>>(),
+        ["({ q = t } = o);"]
+    );
 }
 
 /// A pattern's element or a shorthand member's default into a function's

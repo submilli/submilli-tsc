@@ -279,12 +279,19 @@ fn a_generic_function_and_an_untested_result_are_planned_refusals() {
             "the call of a function of a virtual package whose result the back end cannot test"
         )]
     );
-    // Type arguments to a function of none, the pin's TS2558 under a
-    // directive, are refused as at a package function's call.
+    // Type arguments to a function of none: the pin's TS2558, under a
+    // directive too, which hides nothing (row `suppression-directives`,
+    // PRF-002), and which covers the call.
     let (_, messages) = checked(
         "import { count } from \"@mcp/issues\";\nfunction main(): void {\n  // @ts-ignore\n  const n = count<number>(\"x\");\n}\n",
     );
-    assert_eq!(messages, [not_lowered("a `CallExpression`")]);
+    assert_eq!(
+        messages,
+        [
+            "Expected 0 type arguments, but got 1.",
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+        ]
+    );
 }
 
 #[test]

@@ -218,9 +218,9 @@ impl Lowerer<'_, '_> {
                 return Ok(());
             }
             // Any other is no module of the compile: the pin's TS2307 at
-            // the specifier covers the refusal, planned until PRF-002
-            // reports that error where a suppression directive hides it,
-            // as of a package of no name below.
+            // the specifier covers the refusal (no suppression directive
+            // hides it, row `suppression-directives`), as of a package of
+            // no name below.
             let construct = match statement.kind(ast) {
                 SyntaxKind::ExportDeclaration => {
                     format!("a re-export of the relative module `{package}`")
@@ -231,16 +231,14 @@ impl Lowerer<'_, '_> {
                 specifier,
                 &construct,
                 format!(
-                    "no module of the compile is `{package}`: TypeScript reports it (TS2307), and a suppression directive hides that error, which Submilli reports once PRF-002 builds row `suppression-directives` (the operator's O-10)"
+                    "no module of the compile is `{package}`: TypeScript reports it (TS2307), which covers this refusal (no suppression directive hides it, row `suppression-directives`)"
                 ),
             ));
         }
         if load == Load::Loads {
             // A module no package of the compile is: the pin's TS2307, at
-            // the specifier, covers the refusal; under a suppression
-            // directive that hides it, the refusal is planned until PRF-002
-            // reports the hidden error (row `suppression-directives`, O-10;
-            // I-384).
+            // the specifier, covers the refusal (no suppression directive
+            // hides it, row `suppression-directives`, O-10; I-384).
             if self.library.is_package(&package) {
                 self.typed_ast.imported_packages.insert(package);
             } else if !self.library.is_prelude_import_noop(ast, statement) {
@@ -251,7 +249,7 @@ impl Lowerer<'_, '_> {
                     _ => format!("an import of the module `{package}` of no package"),
                 };
                 let note = format!(
-                    "no package of the compile is `{package}`: TypeScript reports it (TS2307), and a suppression directive hides that error, which Submilli reports once PRF-002 builds row `suppression-directives` (the operator's O-10)"
+                    "no package of the compile is `{package}`: TypeScript reports it (TS2307), which covers this refusal (no suppression directive hides it, row `suppression-directives`)"
                 );
                 return Err(self.refuse_with_note(statement, &construct, note));
             }
@@ -569,8 +567,8 @@ impl Lowerer<'_, '_> {
             // A global of the prelude, of no package, or a name no
             // module declares (`undefined`): TypeScript's TS2661 ("only
             // local declarations can be exported from a module") covers
-            // the refusal; a suppression directive that hides it leaves it
-            // planned until PRF-002.
+            // the refusal (no suppression directive hides it, row
+            // `suppression-directives`).
             origin @ (Origin::Prelude | Origin::Unknown)
                 if self.modules.root_module().is_some() =>
             {
@@ -585,9 +583,8 @@ impl Lowerer<'_, '_> {
                     &format!("the export of `{public}`, {what}, from a package"),
                     "a package exports its own modules' declarations and other packages' \
                      types; a global of the prelude, or a name no module declares, is no \
-                     module's: TypeScript reports it (TS2661), and \
-                     a suppression directive hides that error, which Submilli reports once \
-                     PRF-002 builds row `suppression-directives` (the operator's O-10)"
+                     module's: TypeScript reports it (TS2661), which covers this refusal (no \
+                     suppression directive hides it, row `suppression-directives`)"
                         .to_string(),
                 );
                 go_on(stop).map(|()| None)

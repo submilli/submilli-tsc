@@ -622,8 +622,8 @@ impl<'l> Lowerer<'l, '_> {
     ///
     /// - A redeclaration TypeScript does not assign to the base's static
     ///   (the pin's TS2417 at the class) is that error's: rooted at the
-    ///   program's errors, or, where a suppression directive hides it,
-    ///   refused (PRF-002, row `suppression-directives`).
+    ///   program's errors (no suppression directive hides it, row
+    ///   `suppression-directives`).
     /// - A read of the same type, of another kind too, is the
     ///   redeclaration's as it is; one of another type is viewed at the
     ///   checker's (TypeScript assigns it, as no TS2417 says); a function's
@@ -663,7 +663,7 @@ impl<'l> Lowerer<'l, '_> {
                     return Err(self.refused_elsewhere());
                 }
                 let construct = format!(
-                    "the static `{name}` that a class redeclares at a type TypeScript does not assign to `{}.{name}`'s (TS2417 under a suppression directive), through `this` of a static member run on it",
+                    "the static `{name}` that a class redeclares at a type TypeScript does not assign to `{}.{name}`'s (the pin's TS2417), through `this` of a static member run on it",
                     declared_owner.name
                 );
                 return Err(self.refuse(node, &construct));

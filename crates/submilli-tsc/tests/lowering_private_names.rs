@@ -427,36 +427,8 @@ fn what_the_contract_has_no_form_for_is_refused_with_its_construct() {
             "the static auto-accessor `s` of the class `C` of no initializer",
         ),
         (
-            "class C {\n  #m(): number {\n    return 1;\n  }\n  w(): void {\n    // @ts-ignore\n    this.#m = () => 2;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
-            "the private method `#m` of the class `C` written",
-        ),
-        (
-            "class C {\n  get #g(): number {\n    return 1;\n  }\n  w(): void {\n    // @ts-ignore\n    this.#g = 2;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
-            "the private accessor `#g` of the class `C` of no setter, written",
-        ),
-        (
             "class C {\n  static #x = 1;\n  static \"#x\" = 2;\n}\nfunction main(): number {\n  return 0;\n}\n",
             "the private name `#x` beside a member named by its text, of the class `C`",
-        ),
-        (
-            "class C {\n  // @ts-ignore\n  #constructor(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
-            "the private name `#constructor` of the class `C`",
-        ),
-        (
-            "abstract class C {\n  // @ts-ignore\n  abstract #x: number;\n}\nfunction main(): number {\n  return 0;\n}\n",
-            "the private name `#x` of the class `C`",
-        ),
-        (
-            "abstract class C {\n  // @ts-ignore\n  static abstract accessor s: number;\n}\nfunction main(): number {\n  return 0;\n}\n",
-            "the static abstract accessor `s` of the class `C`",
-        ),
-        (
-            "class C {\n  #x = 1;\n  // @ts-ignore\n  static #x = 2;\n}\nfunction main(): number {\n  return 0;\n}\n",
-            "the private name `#x` of the class `C`, static and of the instance",
-        ),
-        (
-            "class C {\n  static get #x(): number {\n    return 1;\n  }\n  // @ts-ignore\n  set #x(v: number) {}\n}\nfunction main(): number {\n  return 0;\n}\n",
-            "the private name `#x` of the class `C`, static and of the instance",
         ),
         // A checked cast to a generic class whose parameter only a private
         // name (or an auto-accessor) names: the back end's test reads no
@@ -488,12 +460,6 @@ fn what_the_contract_has_no_form_for_is_refused_with_its_construct() {
             "class Box<T> {\n  #v: T;\n  constructor(v: T) {\n    this.#v = v;\n  }\n  static peek(o: object): unknown {\n    return #v in o ? o.#v : \"none\";\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
             "the type `Box<T>`",
         ),
-        // A brand check of a value that may be primitive (TS2361 under a
-        // suppression directive).
-        (
-            "class C {\n  #x = 1;\n  static t(): boolean {\n    // @ts-ignore\n    return #x in 1;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
-            "the brand check `#x in` of a value that may be primitive",
-        ),
     ];
     for (source, construct) in cases {
         let found = messages(source);
@@ -516,6 +482,80 @@ fn what_the_contract_has_no_form_for_is_refused_with_its_construct() {
     lowered(
         "class C {\n  static #x = 1;\n  \"#x\" = 2;\n  static read(): number {\n    return C.#x;\n  }\n}\nfunction main(): number {\n  return C.read() + new C()[\"#x\"];\n}\n",
     );
+}
+
+#[test]
+fn what_the_pin_rejects_of_private_names_under_a_directive_is_its_error() {
+    // What the pin rejects (a write of a private method or of a getter
+    // alone, `#constructor`, an abstract or static abstract private member,
+    // a private name both static and of the instance, a brand check of a
+    // primitive), under a suppression directive, which hides nothing (row
+    // `suppression-directives`, PRF-002): the pin's errors, which cover the
+    // refusals of the forms, and the directive's warning.
+    let duplicate = "Duplicate identifier '#x'. Static and instance elements cannot share the same private name.";
+    let pins_errors: [(&str, &[&str]); 8] = [
+        (
+            "class C {\n  #m(): number {\n    return 1;\n  }\n  w(): void {\n    // @ts-ignore\n    this.#m = () => 2;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
+            &[
+                "Cannot assign to private method '#m'. Private methods are not writable.",
+                "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+            ],
+        ),
+        (
+            "class C {\n  get #g(): number {\n    return 1;\n  }\n  w(): void {\n    // @ts-ignore\n    this.#g = 2;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
+            &[
+                "Cannot assign to '#g' because it is a read-only property.",
+                "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+            ],
+        ),
+        (
+            "class C {\n  // @ts-ignore\n  #constructor(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
+            &[
+                "'#constructor' is a reserved word.",
+                "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+            ],
+        ),
+        (
+            "abstract class C {\n  // @ts-ignore\n  abstract #x: number;\n}\nfunction main(): number {\n  return 0;\n}\n",
+            &[
+                "'abstract' modifier cannot be used with a private identifier.",
+                "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+            ],
+        ),
+        (
+            "abstract class C {\n  // @ts-ignore\n  static abstract accessor s: number;\n}\nfunction main(): number {\n  return 0;\n}\n",
+            &[
+                "'static' modifier cannot be used with 'abstract' modifier.",
+                "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+            ],
+        ),
+        (
+            "class C {\n  #x = 1;\n  // @ts-ignore\n  static #x = 2;\n}\nfunction main(): number {\n  return 0;\n}\n",
+            &[
+                duplicate,
+                duplicate,
+                "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+            ],
+        ),
+        (
+            "class C {\n  static get #x(): number {\n    return 1;\n  }\n  // @ts-ignore\n  set #x(v: number) {}\n}\nfunction main(): number {\n  return 0;\n}\n",
+            &[
+                duplicate,
+                duplicate,
+                "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+            ],
+        ),
+        (
+            "class C {\n  #x = 1;\n  static t(): boolean {\n    // @ts-ignore\n    return #x in 1;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
+            &[
+                "Type 'number' is not assignable to type 'object'.",
+                "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+            ],
+        ),
+    ];
+    for (source, expected) in pins_errors {
+        assert_eq!(messages(source), expected, "{source}");
+    }
 }
 
 #[test]

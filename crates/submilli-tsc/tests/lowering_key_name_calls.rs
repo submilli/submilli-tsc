@@ -25,9 +25,9 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
-fn not_lowered(construct: &str) -> String {
-    format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
-}
+/// The warning at each `// @ts-ignore` (row `suppression-directives`).
+const IGNORED: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
 
 fn expr(typed_ast: &TypedAst, id: ExprId) -> &TypedExpr {
     typed_ast.try_expr(id).unwrap()
@@ -256,22 +256,24 @@ fn a_call_by_a_key_of_generic_methods_or_with_type_arguments_is_not_this_routes(
             .starts_with("a call of a value of the union type"),
         "{diagnostics:#?}"
     );
-    // A name no value has (the pin's TS2339 under a directive): not this
-    // route's, its read's refusal.
+    // A name no value has: the pin's TS7015, under a directive too (which
+    // hides nothing), covers the call: not this route's.
     let source = "function f(s: string, k: \"toUpperCase\" | \"nope\"): string {\n  // @ts-ignore\n  return s[k]();\n}\n";
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    assert!(
-        diagnostics
-            .iter()
-            .all(|diagnostic| !diagnostic.notes.iter().any(|note| note.1.contains("I-413"))),
-        "{diagnostics:#?}"
+    let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "Element implicitly has an 'any' type because index expression is not of type 'number'.",
+            IGNORED
+        ]
     );
     // Type arguments to methods of none, which the pin rejects (TS2558),
-    // hidden by a directive: refused (a defence).
+    // under a directive too: the pin's error covers the call.
     let source = "function f(s: string, k: \"toUpperCase\" | \"toLowerCase\"): string {\n  // @ts-ignore\n  return s[k]<number>();\n}\n";
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert_eq!(diagnostics[0].message, not_lowered("a `CallExpression`"));
+    let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(messages, ["Expected 0 type arguments, but got 1.", IGNORED]);
 }
 
 #[test]

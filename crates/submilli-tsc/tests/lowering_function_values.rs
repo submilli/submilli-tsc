@@ -73,6 +73,20 @@ fn at_text(source: &str, diagnostic: &Diagnostic) -> Located {
     }
 }
 
+/// The warning of STC0022 at a `// @ts-ignore`, which hides no error in
+/// `submilli` mode (row `suppression-directives`, PRF-002).
+const IGNORE_WARNING: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
+/// The warning of STC0022 at the directive `// @ts-ignore`.
+fn ignore_warning() -> Located {
+    Located {
+        at: "// @ts-ignore".to_string(),
+        message: IGNORE_WARNING.to_string(),
+        notes: Vec::new(),
+    }
+}
+
 /// The refusal of the method `text` read as a value, at `text`.
 fn method_value_at(text: &str) -> Located {
     Located {
@@ -259,7 +273,8 @@ fn a_static_method_is_the_function_ref_of_its_interfaces_member() {
     // Off another value of an interface of static dispatch, which may be
     // an object of its own (`n: NumberConstructor`), the read is decided
     // by a value the lowering cannot test: refused, bare, under a
-    // suppression directive and beside an unrelated error.
+    // suppression directive (which hides nothing, its warning beside) and
+    // beside an unrelated error.
     let static_value_at = |text: &str| {
         Located {
         at: text.to_string(),
@@ -281,7 +296,7 @@ fn a_static_method_is_the_function_ref_of_its_interfaces_member() {
         assert_eq!(found.last(), Some(&static_value_at(at)), "{source}");
         assert_eq!(
             found.len(),
-            1 + usize::from(prelude.contains("number")),
+            1 + usize::from(prelude.contains("number")) + usize::from(prelude.contains("@ts")),
             "{source}"
         );
     }
@@ -556,11 +571,14 @@ fn a_method_read_off_a_value_is_refused_where_its_value_is_kept() {
         let found = located(&source);
         assert_eq!(found.first(), Some(&method_value_at(text)), "{source}");
     }
-    // Under a suppression directive, which hides no error of the line, and
-    // beside an unrelated error, it is refused too; an error at the value
-    // covers it.
+    // Under a suppression directive, which hides no error (its warning
+    // beside), and beside an unrelated error, it is refused too; an error
+    // at the value covers it.
     let source = "function main(): number {\n  const s = \"ab\";\n  // @ts-ignore\n  const m = s.charAt;\n  return 0;\n}\n";
-    assert_eq!(located(source), [method_value_at("s.charAt")]);
+    assert_eq!(
+        located(source),
+        [ignore_warning(), method_value_at("s.charAt")]
+    );
     let source = "function main(): number {\n  const s = \"ab\";\n  const n: number = \"x\";\n  const m = s.charAt;\n  return 0;\n}\n";
     let found = located(source);
     assert_eq!(found.len(), 2, "{found:#?}");
@@ -658,14 +676,16 @@ fn a_method_decided_by_the_value_reads_each_values_own() {
         );
     }
     // Called where its values call it in no one way (a group of no such
-    // member, under a suppression directive), the read is the callee: the
-    // union's member, as its call.
+    // member): the pin's error, which a suppression directive does not
+    // hide, covers the callee's refusal.
     let source = "function f(x: number | { toFixed?: (n: number) => string } | string): string {\n  // @ts-ignore\n  return x.toFixed!(1);\n}\nfunction main(): number {\n  return 0;\n}\n";
-    let found = located(source);
-    assert_eq!(found.len(), 1, "{found:#?}");
+    let found: Vec<String> = located(source).into_iter().map(|l| l.message).collect();
     assert_eq!(
-        found[0].message,
-        not_lowered("the member `x.toFixed` of a union of types")
+        found,
+        [
+            "Property 'toFixed' does not exist on type 'string | number | { toFixed?: ((n: number) => string) | undefined; }'.",
+            IGNORE_WARNING,
+        ]
     );
     // Off a union's values of one interface, the closure of the first
     // member's method type, viewed as the union.
@@ -889,14 +909,15 @@ fn an_intrinsic_read_the_checker_narrowed_is_its_held_function_narrowed() {
     // A type guard narrows the read `JSON.parse`, a property of the
     // intrinsics' object, which no binding of the tree roots (I-269): the
     // read is the tree's function of the intrinsic's type, held, and the
-    // held value narrowed (INT-054), bare, under a suppression directive
+    // held value narrowed (INT-054), bare, beside an error under a
+    // suppression directive (which does not hide it, its warning beside)
     // and beside an unrelated error, and the first read lowered, when
     // narrowed, gives the tree's function no other type than the
     // intrinsic's.
     let guard = "function isP(x: unknown): x is (text: string, extra?: number) => string {\n  return typeof x === \"function\";\n}\n";
     for (prelude, errors) in [
         ("", 0),
-        ("    // @ts-ignore\n    const m: number = \"x\";\n", 0),
+        ("    // @ts-ignore\n    const m: number = \"x\";\n", 2),
         ("    const n: number = \"x\";\n", 1),
     ] {
         let source = format!(
@@ -957,12 +978,13 @@ fn a_function_read_the_checker_narrowed_is_its_held_reference_narrowed() {
     // A named import of a package's function narrowed by a type guard
     // (`isS(v4)`): the `FunctionRef` names a `() => string`, held, and the
     // held value is narrowed to the guard's type (I-269, INT-054), bare,
-    // under a suppression directive, beside an unrelated error and as the
-    // first read.
+    // beside an error under a suppression directive (which does not hide
+    // it, its warning beside), beside an unrelated error and as the first
+    // read.
     let guard = "import { v4 } from \"submilli:uuid\";\nfunction isS(x: unknown): x is { tag: string } {\n  return false;\n}\n";
     for (prelude, errors) in [
         ("", 0),
-        ("    // @ts-ignore\n    const m: number = \"x\";\n", 0),
+        ("    // @ts-ignore\n    const m: number = \"x\";\n", 2),
         ("    const n: number = \"x\";\n", 1),
     ] {
         let source = format!(
@@ -1029,13 +1051,17 @@ fn in_a_program_with_errors_the_values_lower_beside_the_errors() {
         ["Cannot find name 'missing'.", "Cannot find name 'other'."],
         "{source}"
     );
+    // A suppression directive hides neither: each value's error, and the
+    // directive's warning.
     let source = "function main(): number {\n  // @ts-ignore\n  const a: string = parseInt;\n  const b: string = JSON.parse;\n  return 0;\n}\n";
-    let found = located(source);
-    assert_eq!(found.len(), 1, "{found:#?}");
-    assert!(
-        found[0]
-            .message
-            .contains("is not assignable to type 'string'")
+    let found: Vec<String> = located(source).into_iter().map(|l| l.message).collect();
+    assert_eq!(
+        found,
+        [
+            "Type '(string: string, radix?: number | undefined) => number' is not assignable to type 'string'.",
+            "Type '(text: string) => unknown' is not assignable to type 'string'.",
+            IGNORE_WARNING,
+        ]
     );
 }
 

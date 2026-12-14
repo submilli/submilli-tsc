@@ -31,8 +31,8 @@
 //! `lower_array_spread`, as an array literal's spread is). The call's
 //! written arguments are its `authored_arguments`, a spread one `Spread`.
 //! The arity the pin checks is the defence of every form: a call it
-//! rejects is covered by its error, or refused under a directive that
-//! hides it (TypeScript's `hasCorrectArity`, a tuple's elements counted).
+//! rejects is covered by its error (TypeScript's `hasCorrectArity`, a
+//! tuple's elements counted).
 
 use submilli_front_end::typed_ast::{TypedArrayElement, TypedExprKind};
 use submilli_front_end::types::TupleType;
@@ -294,8 +294,8 @@ impl<'l> Lowerer<'l, '_> {
         // A field's function viewed as a cast's signature (`CastCallView::
         // fields_at`, I-446) takes the cast's parameters, which TypeScript
         // checked the call against: its arity is theirs, held or not, and no
-        // member's past them (a call TypeScript rejects under a directive
-        // that hides it, refused).
+        // member's past them (a call TypeScript rejects is covered by its
+        // error).
         let cast_view = callee.signature.is_some()
             && self.cast_calls.get(&node).and_then(|view| view.fields_at) == callee.signature;
         let arity = if cast_view {
@@ -328,8 +328,7 @@ impl<'l> Lowerer<'l, '_> {
     /// spread of no tuple on, any number, which must start past the
     /// required parameters and at a parameter (any number past the fixed
     /// ones where the call holds its arguments). A call the pin rejects
-    /// (TS2554, TS2555, TS2556) is covered by its error, or refused under
-    /// a directive that hides it.
+    /// (TS2554, TS2555, TS2556) is covered by its error.
     fn refuse_spread_arity(
         &mut self,
         node: Node,

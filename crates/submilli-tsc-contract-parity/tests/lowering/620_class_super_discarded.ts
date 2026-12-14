@@ -56,7 +56,7 @@ class UnderCast extends Base {
 }
 class UnderSatisfies extends Base {
   constructor() {
-    super(7) satisfies void;
+    super(7) satisfies unknown;
     note("s");
   }
 }

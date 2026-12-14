@@ -1,0 +1,1 @@
+line 5 extra: row suppression-directives no directive hides an error in Submilli, and `// @ts-nocheck` checks the file, so its `@ts-expect-error` is unused (STC0022, PRF-002)

@@ -1,7 +1,8 @@
 // result: 0
 // Optional chains of INT-062's first review round: a `?.` of a value
-// TypeScript may find nullish through `void` or an unconstrained type
-// parameter tests it; a tested chain that ends in a built-in method whose
+// TypeScript may find nullish through `undefined` (where the round had
+// `void`, row `void-position`'s error since PRF-002) or an unconstrained
+// type parameter tests it; a tested chain that ends in a built-in method whose
 // result is a primitive reads that result at the method's type; a `?.`
 // after another, whose value only the chain's `undefined` could make
 // nullish, is the plain call.
@@ -19,15 +20,16 @@ function arg(): number {
   args = args + 1;
   return args;
 }
-function pick(b: boolean): ((n: number) => number) | void {
+function pick(b: boolean): ((n: number) => number) | undefined {
   if (b) {
     return (n: number): number => n * 3;
   }
+  return undefined;
 }
 interface O {
   p?: number;
 }
-function remove(o: O | void): boolean {
+function remove(o: O | undefined): boolean {
   return delete o?.p;
 }
 function text<T>(x: T): string | undefined {
@@ -36,7 +38,7 @@ function text<T>(x: T): string | undefined {
 function maybeText<T>(x: T | undefined): string | undefined {
   return x?.toString();
 }
-function size(s: string | void): number | undefined {
+function size(s: string | undefined): number | undefined {
   return s?.length;
 }
 function has(xs: number[] | undefined): boolean | undefined {

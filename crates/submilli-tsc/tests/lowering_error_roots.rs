@@ -2,9 +2,11 @@
 //! a program with errors, the checker's diagnostics come unchanged and the
 //! lowering adds none of its own where an error is their root (INT-026);
 //! a construct refused for its own reasons is still reported beside them.
-//! And the programs whose pin error a suppression directive hides: an
+//! And the programs whose pin error a suppression directive hid, which
+//! hides nothing in `submilli` mode (row `suppression-directives`): an
 //! interface that extends itself lowers as TypeScript resolves it, with no
-//! base (I-382); an import of a module no package is is refused (I-384).
+//! base (I-382); an import of a module no package is is the pin's error
+//! (I-384).
 //! And the rule of row `circular-pattern-read` (O-171, `pattern_rules`,
 //! STC0039), after the check in `submilli` mode.
 
@@ -47,6 +49,10 @@ fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 const IMPLICIT_ANY: &str = "Parameter 'x' implicitly has an 'any' type.";
+
+/// The warning at each `// @ts-ignore` (row `suppression-directives`).
+const IGNORED: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
 
 // ---------------------------------------------------------------------
 // A read of a name whose declaration holds an error (I-200, I-264, I-366)
@@ -218,15 +224,15 @@ fn a_construct_whose_reads_hold_no_error_is_refused_beside_the_errors() {
 fn a_read_of_a_literal_whose_arrow_function_declares_this_is_the_errors() {
     // I-264: TS2730 alone; fixed, the program lowers.
     let source =
-        "const o = { f: (this: void) => 1 };\nfunction main(): number {\n  return o.f();\n}\n";
+        "const o = { f: (this: unknown) => 1 };\nfunction main(): number {\n  return o.f();\n}\n";
     assert_eq!(
         located(source),
         pairs(&[(
-            "this: void",
+            "this: unknown",
             "An arrow function cannot have a 'this' parameter."
         )])
     );
-    assert!(located(&source.replace("this: void", "")).is_empty());
+    assert!(located(&source.replace("this: unknown", "")).is_empty());
 }
 
 #[test]
@@ -315,21 +321,13 @@ fn a_class_of_duplicate_type_parameters_has_the_checkers_error_alone() {
             ),
         ])
     );
-    // Under a suppression directive that hides the pin's TS2300: the
-    // class's planned refusal (PRF-002), its uses through a subclass and
-    // its statics rooted at it.
+    // Under a suppression directive, which hides nothing: the pin's
+    // TS2300 alone, which covers the class, its uses through a subclass
+    // and its statics.
     let source = "// @ts-ignore\nclass A<T, T> {\n  static x: number = 1;\n  v = 2;\n}\nclass B extends A<number> {\n  static z = A.x;\n}\nfunction main(): void {\n  console.log(String(A.x + B.z + new B().v));\n}\n";
-    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     assert_eq!(
-        diagnostics[0].message,
-        not_lowered("the class `A` of two type parameters of one name")
-    );
-    assert!(
-        diagnostics[0].notes[0]
-            .1
-            .contains("row `suppression-directives`"),
-        "{diagnostics:#?}"
+        located(source),
+        pairs(&[("T", duplicate), ("// @ts-ignore", IGNORED)])
     );
 }
 
@@ -570,78 +568,86 @@ fn interface_bases(typed_ast: &TypedAst) -> Vec<(String, usize)> {
 
 #[test]
 fn an_interface_that_extends_itself_has_the_bases_typescript_resolves() {
-    // TS2310, hidden: TypeScript resolves no base that reaches back.
-    for (source, bases) in [
+    // TS2310, which no suppression directive hides: TypeScript resolves
+    // no base that reaches back.
+    for (source, bases, errors) in [
         (
             "// @ts-ignore\ninterface I extends I { a: number }\nfunction main(): void {\n  const i = { a: 1 } as I;\n  console.log(String(i.a));\n}\n",
             vec![("I".to_string(), 0)],
+            vec!["I"],
         ),
         (
             "interface I { a: number }\n// @ts-ignore\ninterface I extends I { b: number }\nfunction main(): void {\n  const i = { a: 1, b: 2 } as I;\n  console.log(String(i.a + i.b));\n}\n",
             vec![("I".to_string(), 0)],
+            vec!["I"],
         ),
         // `B` resolves `A` as its base; `A` none.
         (
             "// @ts-ignore\ninterface A extends B { a: number }\n// @ts-ignore\ninterface B extends A { b: number }\nfunction main(): void {\n  const i = { a: 1, b: 2 } as A;\n  console.log(String(i.a));\n}\n",
             vec![("A".to_string(), 0), ("B".to_string(), 1)],
+            vec!["A", "B"],
         ),
     ] {
-        let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
-        assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+        let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
+        let mut expected: Vec<(String, String)> = errors
+            .iter()
+            .map(|name| {
+                (
+                    (*name).to_string(),
+                    format!("Type '{name}' recursively references itself as a base type."),
+                )
+            })
+            .collect();
+        expected.extend(
+            errors
+                .iter()
+                .map(|_| ("// @ts-ignore".to_string(), IGNORED.to_string())),
+        );
+        assert_eq!(located(source), expected, "{source}");
         assert_eq!(interface_bases(&typed_ast), bases, "{source}");
     }
 }
 
 #[test]
-fn an_import_of_a_module_no_package_is_is_refused() {
-    // TS2307 covers the refusal; under a directive that hides it, the
-    // refusal is planned until PRF-002 (row `suppression-directives`).
-    for (statement, construct) in [
-        (
-            "export * from \"nope\";",
-            "a re-export of the module `nope` of no package",
-        ),
-        (
-            "export { zz } from \"nope\";",
-            "a re-export of the module `nope` of no package",
-        ),
-        (
-            "import \"nope\";",
-            "an import of the module `nope` of no package",
-        ),
-        (
-            "import { zz } from \"nope\";\nconsole.log(zz);",
-            "an import of the module `nope` of no package",
-        ),
+fn an_import_of_a_module_no_package_is_is_the_pins_error() {
+    // TS2307 covers the refusal, under a directive too, which hides
+    // nothing (row `suppression-directives`).
+    let not_found = "Cannot find module 'nope' or its corresponding type declarations.";
+    let side_effect = "Cannot find module or type declarations for side-effect import of 'nope'.";
+    for (statement, error) in [
+        ("export * from \"nope\";", not_found),
+        ("export { zz } from \"nope\";", not_found),
+        ("import \"nope\";", side_effect),
+        ("import { zz } from \"nope\";\nconsole.log(zz);", not_found),
     ] {
         let source =
             format!("// @ts-ignore\n{statement}\nfunction main(): number {{\n  return 1;\n}}\n");
-        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
-        assert_eq!(diagnostics[0].message, not_lowered(construct));
-        assert!(
-            diagnostics[0].notes[0]
-                .1
-                .contains("row `suppression-directives`"),
-            "{diagnostics:#?}"
+        assert_eq!(
+            located(&source),
+            pairs(&[("\"nope\"", error), ("// @ts-ignore", IGNORED)]),
+            "{source}"
         );
         let source = format!("{statement}\nfunction main(): number {{\n  return 1;\n}}\n");
-        let found = located(&source);
-        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-        assert_eq!(found[0].0, "\"nope\"", "{found:#?}");
+        assert_eq!(located(&source), pairs(&[("\"nope\"", error)]), "{source}");
     }
     // A type-only import of it, and one whose names no value reads, are
-    // erased (TypeScript's import elision, I-385), and load nothing; an
-    // import of a prelude namespace from it is forgiven (row
-    // `prelude-import-noop`).
+    // erased (TypeScript's import elision, I-385), and load nothing: the
+    // pin's error alone; an import of a prelude namespace from it is
+    // forgiven (row `prelude-import-noop`).
     for statement in [
         "// @ts-ignore\nimport type { Zz } from \"nope\";",
         "// @ts-ignore\nimport { zz } from \"nope\";",
-        "import { Temporal } from \"temporal\";",
     ] {
         let source = format!("{statement}\nfunction main(): number {{\n  return 1;\n}}\n");
-        assert!(located(&source).is_empty(), "{source}");
+        assert_eq!(
+            located(&source),
+            pairs(&[("\"nope\"", not_found), ("// @ts-ignore", IGNORED)]),
+            "{source}"
+        );
     }
+    let source =
+        "import { Temporal } from \"temporal\";\nfunction main(): number {\n  return 1;\n}\n";
+    assert!(located(source).is_empty(), "{source}");
 }
 
 #[test]
@@ -808,17 +814,17 @@ fn a_plain_call_of_a_chain_that_may_find_no_value_is_refused_as_its_fix_is() {
 }
 
 #[test]
-fn a_plain_call_of_no_chain_or_under_a_directive_is_the_calls_own() {
+fn a_plain_call_of_no_chain_is_the_calls_own_and_under_a_directive_the_errors() {
     let program = nullish_call_program;
-    // Under a directive that hides the error, the call's own route (the
-    // base's refusal, row `suppression-directives`).
+    // Under a directive, which hides nothing (row
+    // `suppression-directives`): the error alone, as without it.
     let source = "type H = { at?: (i: number) => unknown };\nfunction t(x: { h: H } | undefined): unknown {\n  // @ts-ignore\n  return (x?.h.at)(1);\n}\nfunction main(): void {}\n";
     assert_eq!(
         located(source),
-        pairs(&[(
-            "x?.h.at",
-            &not_lowered("the member `x?.h.at` of a union of types")
-        )])
+        pairs(&[
+            ("(x?.h.at)", POSSIBLY_UNDEFINED),
+            ("// @ts-ignore", IGNORED)
+        ])
     );
     // No chain, a union's own refusal: beside the error, as its `!` fix
     // keeps it.
@@ -1512,34 +1518,23 @@ fn a_signature_decides_its_type_by_what_it_writes_and_a_property_by_its_value() 
     let found = located(source);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(found[0].0, "Nope", "{found:#?}");
-    // A signature of no written return type is of an implicit `any`, which
-    // an error of its type parameter's constraint does not make: its uses'
-    // refusals in the fixed program (`type Nope = number;`) stay beside it
-    // (INT-094's behavior fix check, round 4). (The signature's own
-    // refusal is covered by the error inside it, INT-026's rule: I-486.)
-    let signature = "interface I {\n  // @ts-ignore\n  m<T extends\n    Nope>();\n}\nconst i: I = { m() { return 1; } };\nfunction main(): void {\n  const r = i.m();\n  const o = [r];\n}\n";
-    let refusals = |found: &[(String, String)]| -> Vec<(String, String)> {
-        found
-            .iter()
-            .filter(|(_, message)| message.starts_with("this compiler cannot lower"))
-            .cloned()
-            .collect()
-    };
-    let found = located(signature);
-    assert_eq!(found[0].0, "Nope", "{found:#?}");
-    let fixed = located(&format!("type Nope = number;\n{signature}"));
-    let uses = |found: &[(String, String)]| -> Vec<(String, String)> {
-        refusals(found)
-            .into_iter()
-            .filter(|(at, _)| at == "[r]")
-            .collect()
-    };
+    // A signature of no written return type is of an implicit `any`: the
+    // pin's TS7010, which no suppression directive hides, is the root of
+    // its uses, beside an error of its type parameter's constraint and in
+    // the fixed program (`type Nope = number;`) alike: no refusal of them.
+    let signature = "interface I {\n  m<T extends\n    Nope>();\n}\nconst i: I = { m() { return 1; } };\nfunction main(): void {\n  const r = i.m();\n  const o = [r];\n}\n";
+    let implicit = "'m', which lacks return-type annotation, implicitly has an 'any' return type.";
     assert_eq!(
-        uses(&fixed),
-        pairs(&[("[r]", &not_lowered("the type `any[]`"))]),
-        "{fixed:#?}"
+        located(signature),
+        pairs(&[
+            ("m<T extends\n    Nope>();", implicit),
+            ("Nope", "Cannot find name 'Nope'.")
+        ])
     );
-    assert_eq!(uses(&found), uses(&fixed), "{found:#?}");
+    assert_eq!(
+        located(&format!("type Nope = number;\n{signature}")),
+        pairs(&[("m<T extends\n    Nope>();", implicit)])
+    );
     // An object literal's property decides by its value: an argument's
     // error under a call of a declared type decides nothing of it.
     let source = "type U = string[] | { includes: (k: string) => boolean };\nfunction h(n: number): U {\n  return [];\n}\nconst i = { p: h(\"a\") };\nfunction main(): void {\n  i.p.includes(\"k\");\n}\n";

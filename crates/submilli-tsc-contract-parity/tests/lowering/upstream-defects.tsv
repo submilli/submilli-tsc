@@ -86,7 +86,6 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 894_field_over_a_host_class_accessor.ts	SUB-2649	result	1	1\n2\n3\n5\n
 896_last_index_of_a_regexp_subclass.ts	SUB-2650	result	2	2\n3\n
 897_exec_of_a_regexp_subclass.ts	SUB-2651	result	2	2\n3\n
-898_instanceof_object_of_a_null_prototype_object.ts	SUB-2652	result	1	1\n2\n
 900_field_over_an_abstract_setter_of_a_host_subclass.ts	SUB-2656	throws	TypeError: cannot assign to a property backed by a getter with no setter	(nothing)
 901_member_named_as_a_host_class_internal_slot.ts	SUB-2657	codegen	the member `[[MapData]]` of the class `Counted` has the name a private name's slot or an internal slot is stored under
 939_private_names_before_their_class_installs_them.ts	SUB-2618	result	1	1\n2\n3\n4\n5\n6\n

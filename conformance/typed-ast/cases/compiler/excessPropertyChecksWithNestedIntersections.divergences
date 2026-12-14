@@ -1,1 +1,5 @@
 types: 30 of 112 tsc entries compared, 0 differ
+
+errors:
+line 29: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 66: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)

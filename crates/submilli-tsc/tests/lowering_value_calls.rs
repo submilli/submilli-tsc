@@ -48,6 +48,16 @@ fn at_texts(source: &str, diagnostics: &[Diagnostic]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The warning of STC0022 at a `// @ts-ignore`, which hides no error in
+/// `submilli` mode (row `suppression-directives`, PRF-002).
+const IGNORE_WARNING: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
+/// The warning of STC0022 at the directive, located.
+fn ignore_warning() -> (String, String) {
+    ("// @ts-ignore".to_string(), IGNORE_WARNING.to_string())
+}
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -248,15 +258,18 @@ fn a_union_the_contract_does_not_tell_apart_is_called_as_its_function() {
     // with no cast (and never through `Object`'s call signature).
     let source = "function h(fs: (((x: number) => number) | ((y: number) => number))[]): number {\n  return fs[0](1);\n}\n";
     assert_eq!(form_at(source, "fs[0](1)"), "call <IndexAccess>(1): number");
-    // Type arguments to such a call are the pin's error (TS2558): under a
-    // directive the call is refused.
+    // Type arguments to such a call are the pin's error (TS2558), which a
+    // directive does not hide and which covers the call's refusal.
     let source = "function g(f: ((x: number) => number) | ((x: number) => string)): string {\n  // @ts-ignore\n  return String(f<number>(1));\n}\n";
     assert_eq!(
         located(source),
-        [(
-            "f<number>(1)".to_string(),
-            not_lowered("a `CallExpression`")
-        )]
+        [
+            (
+                "number".to_string(),
+                "Expected 0 type arguments, but got 1.".to_string()
+            ),
+            ignore_warning(),
+        ]
     );
 }
 
@@ -330,32 +343,38 @@ fn a_new_of_a_union_constructs_through_objects() {
 }
 
 #[test]
-fn a_new_of_a_union_the_pin_rejects_is_refused() {
+fn a_new_of_a_union_the_pin_rejects_is_the_pins_error() {
     // A member with no construct signature (TS2351), and a union of call
     // signatures returning `void`, which TypeScript constructs as `any`
-    // (TS7009), each under `@ts-ignore`: no signature to construct
-    // through (until PRF-002 makes a suppression suppress nothing, row
-    // `suppression-directives`, and the checker's error covers it).
-    for (source, union) in [
+    // (TS7009, and TS2345 at the argument no member takes), each under
+    // `@ts-ignore`, which hides none (row `suppression-directives`): the
+    // checker's errors cover the `new`, which has no signature to
+    // construct through.
+    for (source, errors) in [
         (
             "function make(c: typeof TextEncoder | (() => number)): number {\n  // @ts-ignore\n  const v = new c();\n  return 1;\n}\n",
-            "TextEncoderConstructor | (() => number)",
+            &[("c", "This expression is not constructable.")][..],
         ),
         (
             "function make(f: ((x: number) => void) | ((x: string) => void)): number {\n  // @ts-ignore\n  const v = new f(1);\n  return 1;\n}\n",
-            "((x: number) => void) | ((x: string) => void)",
+            &[
+                (
+                    "new f(1)",
+                    "'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.",
+                ),
+                (
+                    "1",
+                    "Argument of type '1' is not assignable to parameter of type 'never'.",
+                ),
+            ][..],
         ),
     ] {
-        let new =
-            &source[source.find("new ").unwrap_or(0)..source.find(";\n  return").unwrap_or(0)];
-        assert_eq!(
-            located(source),
-            [(
-                new.to_string(),
-                not_lowered(&format!("a `new` of a value of the union type `{union}`"))
-            )],
-            "{source}"
-        );
+        let mut expected: Vec<(String, String)> = errors
+            .iter()
+            .map(|(at, error)| (at.to_string(), error.to_string()))
+            .collect();
+        expected.push(ignore_warning());
+        assert_eq!(located(source), expected, "{source}");
     }
 }
 
@@ -364,15 +383,21 @@ fn a_new_of_a_union_with_type_arguments_is_its_instantiated_signature() {
     // TypeScript's union signature takes a generic member's type arguments
     // (`Map`'s), which JavaScript does not see: the signature the checker
     // instantiated (INT-043's review, round 1). Type arguments the pin
-    // rejects (TS2558, suppressed) are not seen either.
+    // rejects are its error (TS2558), which a directive does not hide.
     // (`Map` is a class since SUB-489, INT-123, with no constructor value
     // beside it: `typeof Map` is a class's constructor type, refused as
     // the script's `typeof C` is, row `construct-signatures`. No generic
     // constructor value of the global scope is left.)
     let source = "function make(c: typeof TextEncoder | typeof TextDecoder): number {\n  // @ts-ignore\n  const v = new c<number>();\n  return 1;\n}\n";
     assert_eq!(
-        form_at(source, "new c<number>()"),
-        "c.submilli:prelude#Object#<new>(): TextDecoder | TextEncoder",
+        located(source),
+        [
+            (
+                "number".to_string(),
+                "Expected 0 type arguments, but got 1.".to_string()
+            ),
+            ignore_warning(),
+        ],
         "{source}"
     );
     let (_, diagnostics) = common::typecheck_to_typed_ast(
@@ -530,15 +555,18 @@ fn a_member_named_by_a_literal_key_is_called_as_its_property_access() {
         "v[\"toString\"]()",
     );
     assert!(form.contains("typeof #member_0 == String"), "{form}");
-    // A key that names no property (the pin's error, under a directive)
-    // is read as its value is, `any`, which the subset has no type for.
+    // A key that names no property: the pin's error, which a directive
+    // does not hide, covers the read of its `any`.
     let source = "function f(o: { a: () => number }): number {\n  // @ts-ignore\n  return o[\"nope\"]();\n}\n";
     assert_eq!(
         located(source)
             .into_iter()
             .map(|(_, message)| message)
             .collect::<Vec<_>>(),
-        [not_lowered("the type `any`")]
+        [
+            "Element implicitly has an 'any' type because expression of type '\"nope\"' can't be used to index type '{ a: () => number; }'.",
+            IGNORE_WARNING,
+        ]
     );
     // A key of a number names an element: called as its value is read.
     assert_eq!(
@@ -701,16 +729,20 @@ fn an_assignment_or_an_update_reads_a_type_parameters_value_through_its_bound() 
 }
 
 #[test]
-fn an_operator_on_a_bound_it_does_not_take_is_refused() {
+fn an_operator_on_a_bound_it_does_not_take_is_the_pins_error() {
     // `T extends unknown` has no number to read: the pin rejects the
-    // operator (TS2362); under a directive the lowering refuses it.
+    // operator (TS2362), which a directive does not hide and which covers
+    // the lowering's refusal.
     let source = "function f<T>(t: T): number {\n  // @ts-ignore\n  return t * 2;\n}\n";
     assert_eq!(
         located(source),
-        [(
-            "t * 2".to_string(),
-            not_lowered("the operator `*` on `T` and `2`")
-        )]
+        [
+            (
+                "t".to_string(),
+                "The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.".to_string()
+            ),
+            ignore_warning(),
+        ]
     );
 }
 
@@ -1098,14 +1130,25 @@ fn an_array_literal_of_a_generic_and_a_plain_function_where_a_reference_narrows_
         "{source}"
     );
     // An array literal no member of whose contextual type holds its
-    // elements (a defence, reached under a suppression directive).
+    // elements: the pin's TS2322 at the name, which a directive no longer
+    // hides, and the refusal beside it, as an error at an annotated
+    // declaration's name covers nothing of its initializer (I-487; the
+    // cascade is I-758).
     let source = "function g<T>(x: T): T {\n  return x;\n}\nfunction h(x: number): number {\n  return x + 1;\n}\nfunction main(): string {\n  // @ts-ignore\n  const f: typeof g | string = [g, h];\n  return \"x\";\n}\n";
     assert_eq!(
         located(source),
-        [(
-            "[g, h]".to_string(),
-            not_lowered("an array literal of type `((arg0: number) => number)[]`")
-        )]
+        [
+            (
+                "f".to_string(),
+                "Type '((x: number) => number)[]' is not assignable to type 'string | (<T>(x: T) => T)'."
+                    .to_string()
+            ),
+            ignore_warning(),
+            (
+                "[g, h]".to_string(),
+                not_lowered("an array literal of type `((arg0: number) => number)[]`")
+            ),
+        ]
     );
 }
 

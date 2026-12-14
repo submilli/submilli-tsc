@@ -506,8 +506,10 @@ fn a_mixins_class_derived_from_error_is_an_error() {
 }
 
 #[test]
-fn a_file_the_checker_does_not_check_has_no_rules_error_and_ts_ignore_hides_none() {
-    // `// @ts-nocheck`: neither a thrown value nor a clause is the rule's.
+fn a_suppression_directive_hides_no_rules_error() {
+    // `// @ts-nocheck` skips no check in `submilli` mode (row
+    // `suppression-directives`, PRF-002): the rules' errors stay, beside
+    // the directive's warning.
     let body = "function f(k: number): number {\n  if (k > 0) throw 1;\n  try { return 0; } catch (e: TypeError) { return 1; } catch (e: TypeError) { return 2; }\n}\nfunction main(): number { return f(1); }\n";
     let rules = |source: &str| -> Vec<String> {
         let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
@@ -526,11 +528,15 @@ fn a_file_the_checker_does_not_check_has_no_rules_error_and_ts_ignore_hides_none
             "duplicate `catch` clause for `TypeError`"
         ]
     );
-    assert_eq!(
-        rules(&format!("// @ts-nocheck\n{body}")),
-        Vec::<String>::new()
+    let nocheck = format!("// @ts-nocheck\n{body}");
+    assert_eq!(rules(&nocheck), rules(body));
+    let (_, diagnostics) = typecheck_to_typed_ast(&nocheck, FILE);
+    assert!(
+        diagnostics.iter().any(|diagnostic| diagnostic.message
+            == "Diagnostic suppression directive '@ts-nocheck' has no effect; fix the reported errors"),
+        "{diagnostics:#?}"
     );
-    // A `// @ts-ignore` hides the checker's errors, not the rules'.
+    // Nor does a `// @ts-ignore` hide them.
     let ignored = body.replace("  if (k > 0)", "  // @ts-ignore\n  if (k > 0)");
     assert_eq!(rules(&ignored), rules(body));
 }

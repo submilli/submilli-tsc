@@ -447,60 +447,6 @@ fn a_rooted_binding_of_a_for_of_is_searched_past() {
 }
 
 #[test]
-fn a_directives_error_type_result_is_refused_as_any() {
-    // `// @ts-ignore` hides the checker's error: the fixed program refuses
-    // the result as `any`.
-    covered_as_fixed(&format!(
-        "class C {{ a = f(1);\n // @ts-ignore\n m() {{ const z = [{SYM}]; return this.q; }} }}"
-    ));
-    covered_as_fixed(
-        "class C { a = f(1); m() {\n // @ts-ignore\n const q = this.zz; return 1; } }",
-    );
-    // (Outside a class, the same: the function's result is the `any`.)
-    let source = program("const o = { b: 1 };\nfunction g() {\n // @ts-ignore\n return o.q; }");
-    let found = located(&source);
-    sound(&source, &found);
-    assert_eq!(refused_at(&found), ["g".to_string()], "{found:#?}");
-    // A hidden error in a nested function's body is that function's, not
-    // the outer one's, whose error type is of an error reported elsewhere
-    // (a missing base, `super.m1()`): the outer result is the contract's
-    // `Error`, the closure refused as the fixed program (the base
-    // declared) refuses it.
-    let body = "class Foo extends Bar { m1() { const h = () => {\n // @ts-ignore\n return this.zz; }; return super.m1(); } }";
-    let source = program(body);
-    let found = located(&source);
-    sound(&source, &found);
-    let fixed = program(&format!("class Bar {{ m1() {{ return 1; }} }}\n{body}"));
-    let fixed_found = located(&fixed);
-    assert_eq!(refused_at(&found), refused_at(&fixed_found), "{found:#?}");
-    assert!(
-        !refused_at(&found).contains(&"m1".to_string()),
-        "{found:#?}"
-    );
-    // A result whose error type an error reported in the program covers
-    // (`return nope`, of no such name), beside a hidden one: the error's
-    // cover, no refusal of its own, as the fixed program (the name
-    // declared) refuses nothing there; in a function and in a method.
-    for body in [
-        "function g() {\n // @ts-ignore\n const z = o.q;\n return nope; }",
-        "class C { m() {\n // @ts-ignore\n const z = o.q;\n return nope; } }",
-    ] {
-        let source = program(&format!("const o = {{ b: 1 }};\n{body}"));
-        let found = located(&source);
-        sound(&source, &found);
-        let fixed = program(&format!("const o = {{ b: 1 }};\nconst nope = 1;\n{body}"));
-        let fixed_found = located(&fixed);
-        assert_eq!(refused_at(&found), refused_at(&fixed_found), "{found:#?}");
-        for name in ["g", "m"] {
-            assert!(
-                !refused_at(&found).contains(&name.to_string()),
-                "{found:#?}"
-            );
-        }
-    }
-}
-
-#[test]
 fn a_method_read_through_a_walked_classes_this_is_refused_as_a_value() {
     let r = r();
     for body in [
@@ -1009,37 +955,44 @@ fn an_accessor_read_outside_its_class_is_typed_by_its_getter() {
 }
 
 #[test]
-fn an_abstract_member_left_past_a_stopped_base_is_the_nearest_classes() {
-    // The fixed program's refusal: the first unimplemented abstract member
-    // of the nearest class that declares one.
-    for (body, member, class) in [
+fn an_abstract_member_left_past_a_stopped_base_is_the_pins_error() {
+    // An unimplemented abstract member, past a base stopped at a rooted
+    // use or not: the pin's TS2654 or TS2515 at the class, which no
+    // suppression directive hides (row `suppression-directives`), covers
+    // the class's refusal; beside it, the warning, and the alias's own
+    // refusal where it is refused.
+    let missing_m_n = "Non-abstract class 'B' is missing implementations for the following members of 'M': 'm', 'n'.";
+    let missing_n =
+        "Non-abstract class 'B' does not implement inherited abstract member n from class 'M'.";
+    for (body, error) in [
         (
             "abstract class A { x!: S; abstract n(): number; }\nabstract class M extends A { abstract m(): number; }\n// @ts-ignore\nclass B extends M { }",
-            "m",
-            "M",
+            missing_m_n,
         ),
         (
             "abstract class A { abstract n(): number; }\nabstract class M extends A { x!: S; abstract m(): number; }\n// @ts-ignore\nclass B extends M { }",
-            "m",
-            "M",
+            missing_m_n,
         ),
         (
             "abstract class A { x!: S; abstract n(): number; abstract p(): number; }\nabstract class M extends A { p() { return 1; } }\n// @ts-ignore\nclass B extends M { }",
-            "n",
-            "A",
+            missing_n,
         ),
     ] {
-        let message = not_lowered(&format!(
-            "the class `B`, which implements no `{member}` of the abstract class `{class}`"
-        ));
         for alias in ["symbol", "number"] {
             let source = program(&format!("type S = {alias};\n{body}"));
             let found = located(&source);
             sound(&source, &found);
-            assert!(
-                found.contains(&("B".to_string(), message.clone())),
-                "{source}\n{found:#?}"
-            );
+            let mut expected = vec![
+                ("B".to_string(), error.to_string()),
+                (
+                    "// @ts-ignore".to_string(),
+                    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors".to_string(),
+                ),
+            ];
+            if alias == "symbol" {
+                expected.push(("symbol".to_string(), not_lowered("the type `symbol`")));
+            }
+            assert_eq!(found, expected, "{source}");
         }
     }
 }

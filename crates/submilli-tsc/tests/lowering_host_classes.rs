@@ -43,6 +43,16 @@ fn messages(source: &str) -> Vec<String> {
         .collect()
 }
 
+/// The warning at a suppression directive (row `suppression-directives`).
+const WARNING: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
+/// The pin's TS2358 at `instanceof`'s left operand.
+const INSTANCEOF_LEFT: &str = "The left-hand side of an 'instanceof' expression must be of type 'any', an object type or a type parameter.";
+
+/// The pin's TS2359 at `instanceof`'s right operand.
+const INSTANCEOF_RIGHT: &str = "The right-hand side of an 'instanceof' expression must be either of type 'any', a class, function, or other type assignable to the 'Function' interface type, or an object type with a 'Symbol.hasInstance' method.";
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -162,7 +172,7 @@ fn instanceof_of_a_host_made_class_narrows_its_value() {
     assert_eq!(names.len(), 4, "{names:#?}");
     // A value of `unknown` narrowed to a class of type parameters is the
     // class at `any` for each (TypeScript's narrowing), whose members'
-    // reads the `no-any` rule's refusal takes (PRF-002), as a script's
+    // reads the `no-any` rule's refusal takes (PRF-015), as a script's
     // generic class's are.
     let source = "function f(x: unknown): number {\n  if (x instanceof Map) {\n    return x.size;\n  }\n  return 0;\n}\nfunction main(): number {\n  return f(1);\n}\n";
     assert_eq!(messages(source), [not_lowered("the type `Map<any, any>`")]);
@@ -170,16 +180,10 @@ fn instanceof_of_a_host_made_class_narrows_its_value() {
 
 #[test]
 fn instanceof_of_a_host_made_class_keeps_the_refusals_of_its_operands() {
-    // A left operand of primitive values alone (the pin's TS2358, under a
-    // suppression directive) is refused as before; a value that holds the
-    // class's constructor is its type's refusal (row
-    // `construct-signatures`); a global value that is no class is row
+    // A value that holds the class's constructor is its type's refusal
+    // (row `construct-signatures`); a global value that is no class is row
     // `class-forms`'.
     for (source, construct) in [
-        (
-            "function f(x: string): boolean {\n  // @ts-ignore\n  return x instanceof Map;\n}\nfunction main(): number { return 0; }",
-            "`instanceof` of a primitive value",
-        ),
         (
             "function f(x: unknown): boolean {\n  const M = Map;\n  return x instanceof M;\n}\nfunction main(): number { return 0; }",
             "the type `typeof Map`",
@@ -189,8 +193,7 @@ fn instanceof_of_a_host_made_class_keeps_the_refusals_of_its_operands() {
             "`instanceof` of the value `Number` that is no class",
         ),
         // A key that is no literal names no class to the lowering (CD-027
-        // (b)'s, a value held), nor a literal key of a member that is no
-        // class, nor one of an object's property.
+        // (b)'s, a value held).
         (
             "function f(x: unknown): boolean {\n  const k: \"PlainDate\" = \"PlainDate\";\n  return x instanceof Temporal[k];\n}\nfunction main(): number { return 0; }",
             "`instanceof` of the value `Temporal[k]` that is no class",
@@ -205,14 +208,6 @@ fn instanceof_of_a_host_made_class_keeps_the_refusals_of_its_operands() {
             "function f(x: unknown): boolean {\n  return x instanceof (Temporal!)[\"PlainDate\"];\n}\nfunction main(): number { return 0; }",
             "`instanceof` of the value `(Temporal!)[\"PlainDate\"]` that is no class",
         ),
-        (
-            "function f(x: unknown): boolean {\n  // @ts-ignore\n  return x instanceof Temporal[\"Now\"];\n}\nfunction main(): number { return 0; }",
-            "`instanceof` of the value `Temporal[\"Now\"]` that is no class",
-        ),
-        (
-            "function f(x: unknown): boolean {\n  const o = { PlainDate: 2 };\n  // @ts-ignore\n  return x instanceof o[\"PlainDate\"];\n}\nfunction main(): number { return 0; }",
-            "`instanceof` of the value `o[\"PlainDate\"]` that is no class",
-        ),
     ] {
         let found = messages(source);
         assert!(
@@ -222,6 +217,27 @@ fn instanceof_of_a_host_made_class_keeps_the_refusals_of_its_operands() {
                 && !found.is_empty(),
             "{source}\n{found:#?}"
         );
+    }
+    // A left operand of primitive values alone (TS2358), and a literal key
+    // of a member that is no class or of an object's property (TS2359):
+    // the pin's error, which a suppression directive does not hide (row
+    // `suppression-directives`) and which covers the operand, with the
+    // directive's warning.
+    for (source, error) in [
+        (
+            "function f(x: string): boolean {\n  // @ts-ignore\n  return x instanceof Map;\n}\nfunction main(): number { return 0; }",
+            INSTANCEOF_LEFT,
+        ),
+        (
+            "function f(x: unknown): boolean {\n  // @ts-ignore\n  return x instanceof Temporal[\"Now\"];\n}\nfunction main(): number { return 0; }",
+            INSTANCEOF_RIGHT,
+        ),
+        (
+            "function f(x: unknown): boolean {\n  const o = { PlainDate: 2 };\n  // @ts-ignore\n  return x instanceof o[\"PlainDate\"];\n}\nfunction main(): number { return 0; }",
+            INSTANCEOF_RIGHT,
+        ),
+    ] {
+        assert_eq!(messages(source), [error, WARNING], "{source}");
     }
 }
 
@@ -255,10 +271,15 @@ fn instanceof_object_is_the_values_typeof_test_and_its_error_the_checkers_alone(
         ]
     );
     form_of_the_object_test(&typed_ast);
-    // Under a suppression directive, no diagnostic; in parentheses too.
-    let typed_ast = lowered(
+    // In parentheses too, where a suppression directive does not hide the
+    // error (row `suppression-directives`): the error and the directive's
+    // warning.
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(
         "function f(x: unknown): boolean {\n  // @ts-ignore\n  return x instanceof (Object);\n}\nfunction main(): number {\n  return 0;\n}\n",
+        FILE,
     );
+    let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(found, [INSTANCEOF_RIGHT, WARNING]);
     form_of_the_object_test(&typed_ast);
 }
 
@@ -325,12 +346,14 @@ fn form_of_the_object_test(typed_ast: &TypedAst) {
 }
 
 #[test]
-fn instanceof_object_of_a_primitive_value_stays_refused() {
-    // The pin's TS2358 under a suppression directive, as of every class.
+fn instanceof_object_of_a_primitive_value_under_a_directive_is_the_pins_errors() {
+    // The pin's TS2358, as of every class, and TS2359, which a suppression
+    // directive does not hide (row `suppression-directives`): they cover
+    // the test, with the directive's warning.
     let source = "function f(x: string): boolean {\n  // @ts-ignore\n  return x instanceof Object;\n}\nfunction main(): number { return 0; }";
     assert_eq!(
         messages(source),
-        [not_lowered("`instanceof` of a primitive value")]
+        [INSTANCEOF_LEFT, INSTANCEOF_RIGHT, WARNING]
     );
 }
 
@@ -593,9 +616,10 @@ fn a_class_value_is_read_where_its_place_holds_any_object() {
 fn a_class_value_is_read_at_an_empty_type_through_its_bases_and_beside_void() {
     // The empty object type is read through an interface's bases and a
     // generic interface's instance, and the place may hold `undefined`
-    // and `void` beside it (an optional parameter's too).
+    // and `void` beside it (an optional parameter's too; `void` named
+    // through a return type, as a written one elsewhere is STC0064's).
     // The non-primitive type in an intersection with one, too.
-    let source = "interface E {}\ninterface F extends E {}\ninterface H<T> extends F {}\nfunction a(k: H<string> | number): string {\n  return typeof k;\n}\nfunction b(k: object | undefined | void): string {\n  return typeof k;\n}\nfunction c(k?: {}): string {\n  return typeof k;\n}\nfunction d(k: object & E): string {\n  return typeof k;\n}\nfunction main(): number {\n  return (a(Set) + b(Map) + c(Set) + c() + d(Map)).length;\n}\n";
+    let source = "interface E {}\ninterface F extends E {}\ninterface H<T> extends F {}\ntype V = ReturnType<() => void>;\nfunction a(k: H<string> | number): string {\n  return typeof k;\n}\nfunction b(k: object | undefined | V): string {\n  return typeof k;\n}\nfunction c(k?: {}): string {\n  return typeof k;\n}\nfunction d(k: object & E): string {\n  return typeof k;\n}\nfunction main(): number {\n  return (a(Set) + b(Map) + c(Set) + c() + d(Map)).length;\n}\n";
     assert_eq!(
         class_values(&lowered(source)),
         [
@@ -664,13 +688,6 @@ fn a_class_value_is_refused_where_its_place_names_a_member() {
             "f(Map);",
             "the class `Map` read as a value at the type `Object`",
         ),
-        // A place of a type parameter's own type (the pin's TS2322, under
-        // a suppression directive) names what its constraint may read.
-        (
-            "function f<T>(d: T): number {\n  // @ts-ignore\n  const x: T = Map;\n  return x === d ? 1 : 0;\n}\n",
-            "f(1);",
-            "the class `Map` read as a value at the type `T`",
-        ),
         // A place written at the constructor's type is refused for that
         // type, which the lowering does not write.
         ("", "const m: typeof Map = Map;", "the type `typeof Map`"),
@@ -694,6 +711,14 @@ fn a_class_value_is_refused_where_its_place_names_a_member() {
     ] {
         assert_refused_in_main(declared, body, construct);
     }
+    // A place of a type parameter's own type is the pin's TS2322, which a
+    // suppression directive does not hide (row `suppression-directives`):
+    // it covers the value, with the directive's warning.
+    let source = "function f<T>(d: T): number {\n  // @ts-ignore\n  const x: T = Map;\n  return x === d ? 1 : 0;\n}\nfunction main(): number {\n  f(1);\n  return 0;\n}\n";
+    assert_eq!(
+        messages(source),
+        ["Type 'typeof Map' is not assignable to type 'T'.", WARNING]
+    );
 }
 
 #[test]
@@ -738,14 +763,6 @@ fn a_class_value_is_refused_where_its_place_holds_the_constructor_s_type() {
             "const p: unknown = (Map!)[\"prototype\"];",
             "the class `Map` read as a value",
         ),
-        // (The key of an element's access is no receiver: the class value
-        // is read, and the access is refused for its own type, the pin's
-        // TS2538 under a suppression directive.)
-        (
-            "",
-            "const o: Record<string, number> = {};\n  // @ts-ignore\n  const v: unknown = o[Map];",
-            "the type `any`",
-        ),
         (
             "class C {}\n",
             "const c: unknown = C;",
@@ -759,13 +776,21 @@ fn a_class_value_is_refused_where_its_place_holds_the_constructor_s_type() {
     ] {
         assert_refused_in_main(declared, body, construct);
     }
-    // `new` through the value is of an `unknown` (the pin's TS2351, under
-    // a suppression directive).
-    let source = "function main(): number {\n  const M: unknown = Map;\n  // @ts-ignore\n  const m = new M();\n  return 0;\n}\n";
+    // The class value as the key of an element's access (TS2538), and
+    // `new` through the value of an `unknown` (TS18046): the pin's error,
+    // which a suppression directive does not hide (row
+    // `suppression-directives`) and which covers the access, with the
+    // directive's warning.
+    let source = "function main(): number {\n  const o: Record<string, number> = {};\n  // @ts-ignore\n  const v: unknown = o[Map];\n  return 0;\n}\n";
     assert_eq!(
         messages(source),
-        [not_lowered("a `new` of a value of type `unknown`")]
+        [
+            "Type 'typeof Map' cannot be used as an index type.",
+            WARNING
+        ]
     );
+    let source = "function main(): number {\n  const M: unknown = Map;\n  // @ts-ignore\n  const m = new M();\n  return 0;\n}\n";
+    assert_eq!(messages(source), ["'M' is of type 'unknown'.", WARNING]);
 }
 
 #[test]
@@ -843,33 +868,35 @@ fn a_class_value_is_refused_where_its_place_names_a_class() {
 }
 
 #[test]
-fn a_class_value_is_refused_where_its_place_holds_primitives_alone() {
-    // A place of primitive types alone holds no object (the pin's
-    // TS2322, under a suppression directive): the value is no `unknown`
-    // there.
-    for (declared, body, construct) in [
+fn a_class_value_where_its_place_holds_primitives_alone_is_the_pins_error() {
+    // A place of primitive types alone holds no object: the pin's TS2322,
+    // which a suppression directive does not hide (row
+    // `suppression-directives`) and which covers the value, with the
+    // directive's warning.
+    for (declared, body, error) in [
         (
             "",
             "// @ts-ignore\n  const n: number = Map;",
-            "the class `Map` read as a value at the type `number`",
+            "Type 'typeof Map' is not assignable to type 'number'.",
         ),
         (
             "",
             "// @ts-ignore\n  const n: string | undefined = Map;",
-            "the class `Map` read as a value at the type `string | undefined`",
+            "Type 'typeof Map' is not assignable to type 'string'.",
         ),
         (
             "enum E {\n  A,\n  B,\n}\n",
             "// @ts-ignore\n  const e: E = Map;",
-            "the class `Map` read as a value at the type `E`",
+            "Type 'typeof Map' is not assignable to type 'E'.",
         ),
         (
             "",
             "// @ts-ignore\n  const e: undefined = Set;",
-            "the class `Set` read as a value at the type `undefined`",
+            "Type 'typeof Set' is not assignable to type 'undefined'.",
         ),
     ] {
-        assert_refused_in_main(declared, body, construct);
+        let source = format!("{declared}function main(): number {{\n  {body}\n  return 0;\n}}\n");
+        assert_eq!(messages(&source), [error, WARNING], "{source}");
     }
 }
 
@@ -917,24 +944,29 @@ fn a_member_named_as_an_internal_slot_of_its_host_made_base_is_the_subclass_s_ow
     );
     assert_eq!(class(&typed_ast, "G").accessors.len(), 2);
     // A member over a field the base does declare is still a
-    // redeclaration of another kind (the pin's TS2425, under a
-    // suppression directive; PRF-002).
+    // redeclaration of another kind: the pin's TS2416 and TS2424, which a
+    // suppression directive does not hide (row `suppression-directives`)
+    // and which cover the method, with the directive's warning.
     let source = "class E extends Error {\n  // @ts-ignore\n  message(): string {\n    return \"m\";\n  }\n}\nfunction main(): number {\n  return 0;\n}\n";
     assert_eq!(
         messages(source),
-        [not_lowered(
-            "the method `message` of the class `E` over the field `message` of `Error`"
-        )]
+        [
+            "Property 'message' in type 'E' is not assignable to the same property in base type 'Error'.",
+            "Class 'Error' defines instance member property 'message', but extended class 'E' defines it as instance member function.",
+            WARNING,
+        ]
     );
     // The name alone makes no slot: a script's class's private field of
-    // the form is a field TypeScript sees (TS2425 and TS2415, under a
-    // suppression directive each).
+    // the form is a field TypeScript sees (the pin's TS2416, with each
+    // directive's warning).
     let source = "class A {\n  private \"[[x]]\" = 1;\n}\n// @ts-ignore\nclass B extends A {\n  // @ts-ignore\n  \"[[x]]\"(): number {\n    return 2;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n";
     assert_eq!(
         messages(source),
-        [not_lowered(
-            "the method `[[x]]` of the class `B` over the field `[[x]]` of `A`"
-        )]
+        [
+            "Property '\"[[x]]\"' in type 'B' is not assignable to the same property in base type 'A'.",
+            WARNING,
+            WARNING,
+        ]
     );
 }
 
@@ -1011,23 +1043,26 @@ fn a_class_value_s_place_the_checker_rejects_is_its_error_alone() {
     ] {
         assert_eq!(messages(source), [error], "{source}");
     }
-    // An error elsewhere is no error of the place: under a suppression
-    // directive the refusal stands beside it; and an error at another
-    // declaration's name covers nothing.
+    // An error elsewhere is no error of the place, and an error at another
+    // declaration's name covers nothing: under a suppression directive,
+    // which hides nothing (row `suppression-directives`), the place's own
+    // error stands beside it, with the directive's warning.
     let source = "function main(): number {\n  const s: string = 1;\n  // @ts-ignore\n  const n: number = Map;\n  return n;\n}\n";
     assert_eq!(
         messages(source),
         [
-            "Type 'number' is not assignable to type 'string'.".to_string(),
-            not_lowered("the class `Map` read as a value at the type `number`"),
+            "Type 'number' is not assignable to type 'string'.",
+            "Type 'typeof Map' is not assignable to type 'number'.",
+            WARNING,
         ]
     );
     let source = "function main(): number {\n  let n: number = 1;\n  // @ts-ignore\n  n ||= Map;\n  const o: { a: number } = { a: \"s\" };\n  return n + o.a;\n}\n";
     assert_eq!(
         messages(source),
         [
-            "Type 'string' is not assignable to type 'number'.".to_string(),
-            not_lowered("the type `number | typeof Map`"),
+            "Type 'typeof Map' is not assignable to type 'number'.",
+            "Type 'string' is not assignable to type 'number'.",
+            WARNING,
         ]
     );
 }
@@ -1081,28 +1116,24 @@ fn a_class_value_s_result_or_default_the_checker_rejects_is_its_error_alone() {
     ] {
         assert_eq!(messages(source), [error], "{source}");
     }
-    // Under a suppression directive the refusal of a result and of a
-    // pattern's default stands, alone and beside an error elsewhere.
+    // Under a suppression directive, which hides nothing (row
+    // `suppression-directives`), the error of a result and of a pattern's
+    // default stands, alone and beside an error elsewhere, with the
+    // directive's warning.
+    let error = "Type 'typeof Map' is not assignable to type 'number'.";
+    let elsewhere = "Type 'number' is not assignable to type 'string'.";
     for (source, expected) in [
         (
             "function main(): number {\n  // @ts-ignore\n  return Map;\n}\n",
-            vec![not_lowered(
-                "the class `Map` read as a value at the type `number`",
-            )],
+            vec![error, WARNING],
         ),
         (
             "function main(): number {\n  const s: string = 1;\n  // @ts-ignore\n  return Map;\n}\n",
-            vec![
-                "Type 'number' is not assignable to type 'string'.".to_string(),
-                not_lowered("the class `Map` read as a value at the type `number`"),
-            ],
+            vec![elsewhere, error, WARNING],
         ),
         (
             "function main(): number {\n  const s: string = 1;\n  // @ts-ignore\n  const { a = Map }: { a?: number } = {};\n  return a;\n}\n",
-            vec![
-                "Type 'number' is not assignable to type 'string'.".to_string(),
-                not_lowered("the class `Map` read as a value at the type `number`"),
-            ],
+            vec![elsewhere, error, WARNING],
         ),
     ] {
         assert_eq!(messages(source), expected, "{source}");

@@ -337,9 +337,9 @@ impl<'l> Lowerer<'l, '_> {
         // The pin rejects type arguments to a callee of no type parameter
         // (TS2558), which a method's is (`key_name_calls`); a field's
         // function beside it is called by the key's union of function
-        // types, of no one signature to take them. Reached under a
-        // suppression directive alone, refused as the base refuses a
-        // method's call so (I-444, owner PRF-002).
+        // types, of no one signature to take them. Reached only with the
+        // pin's error, which covers the refusal (I-444, done by PRF-002),
+        // refused as the base refuses a method's call so.
         if !node.type_arguments(ast).is_empty() {
             return Err(self.refuse_kind(node));
         }

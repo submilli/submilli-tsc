@@ -86,7 +86,7 @@ const SUPER_VALUE_HELP: &str = "call `super(…);` as a statement, then use `thi
 /// is `body`.
 fn derived(body: &str) -> String {
     format!(
-        "class A {{\n  constructor(public v: number) {{}}\n}}\nfunction show(s: string | void): string {{\n  return s === undefined ? \"none\" : s;\n}}\nclass B extends A {{\n  constructor() {{\n{body}\n  }}\n}}\nfunction main(): number {{ return new B().v; }}\n"
+        "class A {{\n  constructor(public v: number) {{}}\n}}\nfunction show(s: unknown): string {{\n  return typeof s === \"string\" ? s : \"none\";\n}}\nclass B extends A {{\n  constructor() {{\n{body}\n  }}\n}}\nfunction main(): number {{ return new B().v; }}\n"
     )
 }
 
@@ -95,7 +95,7 @@ fn the_value_of_super_used_is_rejected() {
     for body in [
         "    const r = super(1);",
         "    show(super(1));",
-        "    let r: void;\n    r = super(1);",
+        "    let r: unknown;\n    r = super(1);",
         "    const r = (show(\"x\"), super(1));",
         "    const r = (super(1), super(2));",
         "    const r = [super(1)];",
@@ -131,7 +131,7 @@ fn super_discarded_lowers() {
         "    for (super(1); show(\"x\") === \"y\"; ) {}",
         "    let i = 0;\n    for (; i < 0; super(1)) {\n      i++;\n    }\n    super(2);",
         "    super(1) as unknown;",
-        "    (super(1) satisfies void);",
+        "    (super(1) satisfies unknown);",
     ] {
         lowered(&derived(body));
     }
@@ -1506,9 +1506,11 @@ fn a_parameter_past_the_call_s_arguments_is_compared_with_the_base_s_parameter()
 }
 
 #[test]
-fn a_constructor_s_this_parameter_under_ts_ignore_is_no_parameter_of_the_comparison() {
-    // TS2681 silenced: the parameter not taken is `s`, the second written
-    // (the `this` parameter is the lowering's refusal of its own, O-60).
+fn a_constructor_s_this_parameter_the_pin_rejects_is_no_parameter_of_the_comparison() {
+    // TS2681, which `// @ts-ignore` does not hide (row
+    // `suppression-directives`): the parameter not taken is `s`, the
+    // second written; the error covers the `this` parameter's own refusal
+    // (O-60).
     let source = constructs(
         "class D extends B {\n  // @ts-ignore\n  constructor(this: D, s: string) {\n    super(1);\n  }\n}\n",
     );
@@ -1520,10 +1522,17 @@ fn a_constructor_s_this_parameter_under_ts_ignore_is_no_parameter_of_the_compari
         found,
         [
             (
+                "this: D".to_string(),
+                "A constructor cannot have a 'this' parameter.".to_string(),
+            ),
+            (
                 "s: string".to_string(),
                 "`new this(…)` in the static member `B.make` constructs `D` where it runs on it, and the parameter `s` of `D`'s constructor does not take the type of `B`'s parameter at its position, which TypeScript checks the arguments against".to_string(),
             ),
-            ("this: D".to_string(), not_lowered("a `this` parameter")),
+            (
+                "// @ts-ignore".to_string(),
+                "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors".to_string(),
+            ),
         ],
         "{source}"
     );

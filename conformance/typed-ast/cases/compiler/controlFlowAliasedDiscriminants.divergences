@@ -10,3 +10,5 @@ line 95: resp
 
 errors:
 line 45: ours: `declare` is not allowed in a script (tsc accepts)
+line 83: ours: A definite assignment assertion on a variable is excluded from this language profile. (tsc accepts)
+line 95: ours: A definite assignment assertion on a variable is excluded from this language profile. (tsc accepts)

@@ -735,11 +735,12 @@ fn wide_patterns_of_steps_and_rests_lower_in_bounded_work() {
 }
 
 #[test]
-fn an_unconstrained_type_parameters_pattern_is_refused() {
-    // Under a directive that hides TypeScript's TS2488, a pattern of a
-    // type parameter of no constraint (whose base constraint is none) is
-    // a planned refusal, and a string-bound one's is collected by code
-    // points as before.
+fn an_unconstrained_type_parameters_pattern_is_the_pins_error() {
+    // A pattern of a type parameter of no constraint (whose base
+    // constraint is none) is TypeScript's TS2488, which a directive does
+    // not hide (row `suppression-directives`) and which covers the
+    // pattern's refusal; a string-bound one's is collected by code points
+    // as before.
     let source = "function f<T>(t: T): number {\n  // @ts-ignore\n  const [a] = t;\n  return 0;\n}\nfunction g<T extends string>(t: T): string {\n  const [a] = t;\n  return a ?? \"\";\n}\nfunction main(): number { return 0; }\n";
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
     let messages: Vec<&str> = diagnostics
@@ -748,7 +749,10 @@ fn an_unconstrained_type_parameters_pattern_is_refused() {
         .collect();
     assert_eq!(
         messages,
-        ["this compiler cannot lower an `ArrayBindingPattern` to the runtime's typed AST yet"]
+        [
+            "Type 'T' must have a '[Symbol.iterator]()' method that returns an iterator.",
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+        ]
     );
     let body = body_of(&typed_ast, "g");
     assert!(body.contains("Array.from("), "{body}");

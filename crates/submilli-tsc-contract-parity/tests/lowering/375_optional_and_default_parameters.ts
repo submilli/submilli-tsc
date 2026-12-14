@@ -57,9 +57,6 @@ function shaped(o: { a: number; b?: string } = { a: 7 }): string {
 function words(s: string = "x", t?: string): string {
   return t === undefined ? s : s + t;
 }
-function voided(x: void): number {
-  return 4;
-}
 function nullable(x: number | null = null): string {
   return x === null ? "null" : String(x);
 }
@@ -88,7 +85,6 @@ function main(): number {
   check(shaped() === "7-", 22);
   check(shaped({ a: 1, b: "z" }) === "1z", 23);
   check(words() === "x" && words("a", "b") === "ab", 24);
-  check(voided() === 4, 25);
-  check(nullable() === "null" && nullable(undefined) === "null" && nullable(2) === "2", 26);
+  check(nullable() === "null" && nullable(undefined) === "null" && nullable(2) === "2", 25);
   return failed;
 }

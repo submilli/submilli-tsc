@@ -55,7 +55,7 @@ fn error(at: &str, message: &str, repair: &str) -> (String, String, Vec<String>)
 
 #[test]
 fn an_object_rest_whose_target_is_a_pattern_is_rejected_at_the_target() {
-    let source = "let o = { a: { b: 1 }, g: 2 };\nlet g: number;\nlet b: number;\nlet x: unknown;\n({ ...{ g } } = o);\n({ a: { ...{ b } } } = o);\nfor ({ ...{ g } } of [o]) {}\n({ ...([x]) } = o);\n[{ ...{ g } }] = [o];\nconsole.log(g, b, x);\n";
+    let source = "let o = { a: { b: 1 }, g: 2 };\nlet g: number = 0;\nlet b: number = 0;\nlet x: unknown;\n({ ...{ g } } = o);\n({ a: { ...{ b } } } = o);\nfor ({ ...{ g } } of [o]) {}\n({ ...([x]) } = o);\n[{ ...{ g } }] = [o];\nconsole.log(g, b, x);\n";
     // Where the pin reports an error at the target (TS2701 of an array
     // pattern in parentheses, TS2501 where it asks the right operand's
     // contextual type), that error alone: the rule leaves it.
@@ -83,36 +83,62 @@ fn an_object_rest_of_a_reference_and_a_spread_of_a_literal_are_accepted() {
 }
 
 #[test]
-fn a_target_the_pin_reports_nothing_at_under_a_directive_is_the_rules() {
-    // An array literal as the target (the pin's TS2488 or TS2701 there,
-    // which a directive hides), and a rest nested through an array
-    // pattern's spread and a `!` (the pin's TS2501, hidden too): the
-    // directive hides the pin's errors, not JavaScript's early error.
-    for (source, at) in [
+fn a_target_the_pin_reports_an_error_at_under_a_directive_is_the_pins_error() {
+    // An array literal as the target (the pin's TS2488 there), and a rest
+    // nested through an array pattern's spread and a `!` (the pin's TS2501
+    // and TS2364): a directive hides none of the pin's errors (row
+    // `suppression-directives`), so each is reported at the target, beside
+    // the directive's warning, and the rule leaves it.
+    let pin = |at: &str, message: &str| (at.to_string(), message.to_string(), Vec::new());
+    let warning = error(
+        "// @ts-ignore",
+        "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+        "remove the directive: Submilli reports every error TypeScript reports, and a suppression directive hides none of them",
+    );
+    let any = error(
+        "any",
+        "this compiler cannot lower the type `any` to the runtime's typed AST yet",
+        "even once the program's errors are fixed, it cannot be compiled to run until the lowering supports this construct",
+    );
+    for (source, expected) in [
         (
             "let o: any = {}; let x: unknown;\n// @ts-ignore\n({ ...[x] } = o);\nconsole.log(x);\n",
-            "[x]",
+            vec![
+                pin(
+                    "[x]",
+                    "Type '{}' must have a '[Symbol.iterator]()' method that returns an iterator.",
+                ),
+                warning.clone(),
+                any,
+            ],
         ),
         (
-            "let o = { g: 1 }; let g: number;\n// @ts-ignore\n[...[{ ...{ g } }]] = [o];\nconsole.log(g);\n",
-            "{ g }",
+            "let o = { g: 1 }; let g: number = 0;\n// @ts-ignore\n[...[{ ...{ g } }]] = [o];\nconsole.log(g);\n",
+            vec![
+                pin("{ g }", "A rest element cannot contain a binding pattern."),
+                warning.clone(),
+            ],
         ),
         (
             "let o = { g: 1 }; let g: number = 0;\n// @ts-ignore\n[...[{ ...{ g } }!]] = [o];\nconsole.log(g);\n",
-            "{ g }",
+            vec![
+                pin(
+                    "{ ...{ g } }!",
+                    "The left-hand side of an assignment expression must be a variable or a property access.",
+                ),
+                pin("{ g }", "A rest element cannot contain a binding pattern."),
+                warning,
+            ],
         ),
     ] {
-        let rests: Vec<_> = found(source)
-            .into_iter()
-            .filter(|(_, message, _)| message == REST)
-            .collect();
-        assert_eq!(rests, [error(at, REST, REST_REPAIR)], "{source}");
+        assert_eq!(found(source), expected, "{source}");
     }
 }
 
 #[test]
 fn a_rest_of_a_rest_is_rejected_at_each_target() {
-    let source = "let o = { g: 1 }; let g: number;\n({ ...{ ...{ g } } } = o);\nconsole.log(g);\n";
+    let source =
+        "let o = { g: 1 }; let g: number = 0;\n({ ...{ ...{ g } } } = o);\nconsole.log(g);\n";
     assert_eq!(
         found(source),
         [

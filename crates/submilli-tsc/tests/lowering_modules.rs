@@ -40,6 +40,11 @@ fn messages(diagnostics: &[Diagnostic]) -> Vec<&str> {
         .collect()
 }
 
+/// The warning of STC0022 at a `// @ts-ignore`, which hides no error in
+/// `submilli` mode (row `suppression-directives`, PRF-002).
+const IGNORE_WARNING: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
 /// The STC0025 message of `construct`.
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
@@ -240,9 +245,10 @@ fn a_re_export_or_a_side_effect_import_loads_the_package() {
 }
 
 #[test]
-fn a_re_export_of_a_relative_module_is_refused_as_its_import_is() {
-    // The pin reports the module it cannot find (TS2307); under a
-    // suppression directive the refusal is the one error.
+fn a_re_export_of_a_relative_module_is_the_pins_error_as_its_import_is() {
+    // The pin reports the module it cannot find (TS2307, TS2882 for a
+    // side-effect import), which a suppression directive does not hide; it
+    // covers the refusal.
     for statement in [
         "export * from \"./other\";",
         "export { a } from \"./other\";",
@@ -252,15 +258,14 @@ fn a_re_export_of_a_relative_module_is_refused_as_its_import_is() {
     ] {
         let source =
             format!("// @ts-ignore\n{statement}\nfunction main(): number {{\n  return 1;\n}}\n");
-        let diagnostics = refused(&source);
-        let construct = if statement.starts_with("export") {
-            "a re-export of the relative module `./other`"
+        let error = if statement.starts_with("import \"") {
+            "Cannot find module or type declarations for side-effect import of './other'."
         } else {
-            "an import of the relative module `./other`"
+            "Cannot find module './other' or its corresponding type declarations."
         };
         assert_eq!(
-            messages(&diagnostics),
-            [not_lowered(construct).as_str()],
+            messages(&refused(&source)),
+            [error, IGNORE_WARNING],
             "{statement}"
         );
     }
@@ -430,10 +435,9 @@ fn what_repeated_interfaces_cannot_merge_into_is_refused() {
     let typed_ast = lowered(source);
     assert_eq!(interface_decl(&typed_ast, "A").generics.names, ["T", "U"]);
     // Parts of other type parameters: the pin's TS2428 at each, which
-    // covers the refusal; under suppression directives, the refusal.
+    // covers the refusal, and which no suppression directive hides.
     // (A part of none beside one whose parameter has no default is the
-    // pin's error too, but its parts name a start of the interface's: under
-    // a directive it lowers, its members' types well formed.)
+    // pin's error too.)
     let source = "interface A {\n  foo: string;\n}\ninterface A<T> {\n  bar: T;\n}\nfunction main(): number {\n  return 1;\n}\n";
     assert_eq!(
         messages(&refused(source)),
@@ -450,11 +454,16 @@ fn what_repeated_interfaces_cannot_merge_into_is_refused() {
             "All declarations of 'A' must have identical type parameters.\nAll declarations of 'A' must have identical type parameters.",
             "{source}"
         );
-        let hidden = parts.replace("interface A", "// @ts-ignore\ninterface A");
-        let source = format!("{hidden}function main(): number {{\n  return 1;\n}}\n");
+        let directed = parts.replace("interface A", "// @ts-ignore\ninterface A");
+        let source = format!("{directed}function main(): number {{\n  return 1;\n}}\n");
         assert_eq!(
             messages(&refused(&source)),
-            [not_lowered("the merged declarations of `A`")],
+            [
+                "All declarations of 'A' must have identical type parameters.",
+                "All declarations of 'A' must have identical type parameters.",
+                IGNORE_WARNING,
+                IGNORE_WARNING,
+            ],
             "{source}"
         );
     }
@@ -746,12 +755,13 @@ fn an_exported_pattern_covered_by_an_error_is_the_error_alone() {
             "{source}"
         );
     }
-    // A local `export`, the pin's TS1184, under a directive: the refusal.
+    // A local `export`, the pin's TS1184, which a directive does not
+    // hide: the error alone beside the directive's warning.
     let source =
         "function main(): number {\n  // @ts-ignore\n  export const x = 1;\n  return x;\n}\n";
     assert_eq!(
         messages(&refused(source)),
-        [not_lowered("a `VariableStatement`")]
+        ["Modifiers cannot appear here.", IGNORE_WARNING]
     );
 }
 
@@ -801,7 +811,8 @@ fn a_merged_interface_s_parameter_takes_the_first_constraint_any_part_writes() {
 #[test]
 fn a_modifier_but_export_alone_at_the_top_level_is_refused() {
     for (source, expected) in [
-        // A top-level function: `async` (its row's pin error hidden).
+        // A top-level function: `async` (the pin's error a global one, of
+        // the missing `Promise`, which covers nothing).
         (
             "// @ts-ignore\nexport async function f() {\n  return 1;\n}\nfunction main(): number {\n  return 1;\n}\n",
             not_lowered("a `FunctionDeclaration`"),
@@ -812,10 +823,11 @@ fn a_modifier_but_export_alone_at_the_top_level_is_refused() {
             "export declare const dx: number;\nfunction main(): number {\n  return 1;\n}\n",
             "`declare` is not allowed in a script".to_string(),
         ),
-        // `export` on a type declared in a block (TS1184 hidden).
+        // `export` on a type declared in a block: the pin's TS1184, which
+        // the directive does not hide and which covers the refusal.
         (
             "function main(): number {\n  // @ts-ignore\n  export interface J {\n    a: number;\n  }\n  return 1;\n}\n",
-            not_lowered("an `InterfaceDeclaration`"),
+            "Modifiers cannot appear here.".to_string(),
         ),
     ] {
         let found: Vec<String> = messages(&refused(source))
@@ -901,6 +913,7 @@ fn an_entry_of_a_declaration_the_lowering_left_out_is_left_out() {
             "// @ts-ignore\nexport async function f() {\n  return 1;\n}\nexport function g(): number {\n  return 2;\n}\nfunction main(): number {\n  return g();\n}\n",
             vec![
                 "Cannot find global type 'Promise'.".to_string(),
+                IGNORE_WARNING.to_string(),
                 not_lowered("a `FunctionDeclaration`"),
             ],
         ),
@@ -921,14 +934,22 @@ fn an_entry_of_a_declaration_the_lowering_left_out_is_left_out() {
 }
 
 #[test]
-fn a_part_of_a_modifier_the_interface_cannot_take_is_refused() {
-    for source in [
-        "interface I {\n  a: number;\n}\n// @ts-ignore\nabstract interface I {\n  b: number;\n}\nfunction main(): number {\n  const i: I = { a: 1, b: 2 };\n  return i.a + i.b;\n}\n",
-        "function main(): number {\n  interface I {\n    a: number;\n  }\n  // @ts-ignore\n  export interface I {\n    b: number;\n  }\n  const i: I = { a: 1, b: 2 };\n  return i.a + i.b;\n}\n",
+fn a_part_of_a_modifier_the_interface_cannot_take_is_the_pins_error() {
+    // The pin's error at the modifier, which the directive does not hide,
+    // covers the part's refusal.
+    for (source, error) in [
+        (
+            "interface I {\n  a: number;\n}\n// @ts-ignore\nabstract interface I {\n  b: number;\n}\nfunction main(): number {\n  const i: I = { a: 1, b: 2 };\n  return i.a + i.b;\n}\n",
+            "'abstract' modifier can only appear on a class, method, or property declaration.",
+        ),
+        (
+            "function main(): number {\n  interface I {\n    a: number;\n  }\n  // @ts-ignore\n  export interface I {\n    b: number;\n  }\n  const i: I = { a: 1, b: 2 };\n  return i.a + i.b;\n}\n",
+            "Modifiers cannot appear here.",
+        ),
     ] {
         assert_eq!(
             messages(&refused(source)),
-            [not_lowered("an `InterfaceDeclaration`")],
+            [error, IGNORE_WARNING],
             "{source}"
         );
     }
@@ -1015,14 +1036,15 @@ fn the_remaining_edges_of_the_module_forms_and_merges() {
 
 #[test]
 fn the_covered_search_refuses_a_modifier_but_export_alone_at_the_top_level() {
-    // A local `export` (TS1184 hidden) in a function an error covers: the
-    // covered search reports it, as the walk refuses it.
+    // A local `export` in a function an error covers: the pin's TS1184,
+    // which the directive does not hide, covers the statement's refusal.
     let source = "function main(): number {\n  const s: string = 1;\n  // @ts-ignore\n  export const x = 1;\n  return x;\n}\n";
     assert_eq!(
         messages(&refused(source)),
         [
             "Type 'number' is not assignable to type 'string'.",
-            &not_lowered("a `VariableStatement`"),
+            "Modifiers cannot appear here.",
+            IGNORE_WARNING,
         ]
     );
     // A top-level statement an error covers, of `declare` beside `export`:
@@ -1040,18 +1062,22 @@ fn the_covered_search_refuses_a_modifier_but_export_alone_at_the_top_level() {
 }
 
 #[test]
-fn export_equals_under_a_directive_is_refused_by_its_kind() {
+fn export_equals_under_a_directive_is_the_pins_error_and_its_rows() {
     let source =
         "const x = 1;\n// @ts-ignore\nexport = x;\nfunction main(): number {\n  return x;\n}\n";
-    // The syntax gate's error of the row `export-equals` (PRF-001), which
-    // a directive does not hide; the lowering's refusal of it dropped
-    // (D-859).
+    // The pin's TS1203 and the syntax gate's error of the row
+    // `export-equals` (PRF-001), neither of which a directive hides; the
+    // lowering's refusal of it dropped (D-859).
     let diagnostics = refused(source);
     assert_eq!(
         messages(&diagnostics),
-        ["'export =' assignments are excluded from this language profile."]
+        [
+            "Export assignment cannot be used when targeting ECMAScript modules. Consider using 'export default' or another module format instead.",
+            "'export =' assignments are excluded from this language profile.",
+            IGNORE_WARNING,
+        ]
     );
-    assert!(!diagnostics[0].help.iter().any(|help| help.contains("O-74")));
+    assert!(!diagnostics[1].help.iter().any(|help| help.contains("O-74")));
 }
 
 #[test]
@@ -1065,13 +1091,13 @@ fn a_rejection_the_pin_reports_at_the_construct_is_its_error_alone() {
 }
 
 #[test]
-fn a_re_export_of_no_string_is_refused() {
+fn a_re_export_of_no_string_is_the_parsers_error() {
+    // The parser's error, which the directive does not hide, covers the
+    // statement's refusal.
     let source = "// @ts-ignore\nexport * from foo;\nfunction main(): number {\n  return 1;\n}\n";
-    let diagnostics = refused(source);
-    let found = messages(&diagnostics);
-    assert!(
-        found.contains(&not_lowered("an `ExportDeclaration`").as_str()),
-        "{found:?}"
+    assert_eq!(
+        messages(&refused(source)),
+        ["String literal expected.", IGNORE_WARNING]
     );
 }
 

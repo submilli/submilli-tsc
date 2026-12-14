@@ -25,15 +25,17 @@
 //! variable's annotation (its variable where it has none, its `catch`
 //! keyword where it has no variable), with the earlier clause as a note.
 //!
-//! What they do not own: a file the checker does not check
-//! (`// @ts-nocheck`); a thrown value the checker types `any` (the
+//! What they do not own: a file the checker does not check (none in
+//! `submilli` mode, where a `// @ts-nocheck` file is checked, row
+//! `suppression-directives`); a thrown value the checker types `any` (the
 //! lowering's refusal) or `never` (no value is thrown); a catch clause
 //! whose annotation the checker rejects (TS1196, a type that is no `Error`
 //! class, or TS2304, a name that resolves to nothing: its variable is of
 //! the error type), which binds nothing and makes no later clause
 //! unreachable; a `try` of one clause, which every error may reach. They
-//! report under a `// @ts-ignore`, which hides the checker's errors: a
-//! profile row's error is no error of TypeScript's to suppress.
+//! report under a `// @ts-ignore` as anywhere: no directive hides an error
+//! in `submilli` mode, and a profile row's error is no error of
+//! TypeScript's to suppress.
 
 #![deny(
     clippy::unwrap_used,
@@ -112,9 +114,10 @@ pub(crate) fn check(
     let mut memo = Memo::default();
     let mut diagnostics = Vec::new();
     for root in files.roots() {
-        // A file the checker does not check (`// @ts-nocheck`) has no
-        // rule's error either: neither a thrown value's type nor a
-        // clause's is checked there.
+        // A file the checker does not check has no rule's error either:
+        // neither a thrown value's type nor a clause's is checked there (a
+        // `// @ts-nocheck` file is checked in `submilli` mode, row
+        // `suppression-directives`).
         if crate::program::skip_type_checking(program, root, false) {
             continue;
         }

@@ -432,7 +432,7 @@ fn a_function_refused_for_a_part_of_its_own_hides_its_calls_arguments() {
             closure()
         ),
         format!(
-            "function k(this: void, a: S, g: () => number): number {{ return 1; }}\nk({CAST}, {});",
+            "function k(this: unknown, a: S, g: () => number): number {{ return 1; }}\nk({CAST}, {});",
             closure()
         ),
     ] {

@@ -1074,12 +1074,21 @@ fn the_tree_check_of_an_object_at_a_union_of_objects_is_charged_per_member() {
 }
 
 #[test]
-fn written_type_arguments_to_a_plain_field_under_a_directive_are_refused() {
-    // TS2558, hidden by `@ts-ignore`: a defence (`dispatch::closure_call`).
+fn written_type_arguments_to_a_plain_field_under_a_directive_are_the_pins_error() {
+    // TS2558, which `@ts-ignore` does not hide (row
+    // `suppression-directives`, PRF-002): the error covers the call, beside
+    // the directive's warning.
     let found = messages(
         "interface Pox {\n  f: (x: number) => number;\n}\nfunction g(b: Pox): number {\n  // @ts-ignore\n  return b.f<number>(3);\n}\n",
     );
-    assert_eq!(found, [not_lowered("a `CallExpression`")], "{found:#?}");
+    assert_eq!(
+        found,
+        [
+            "Expected 0 type arguments, but got 1.",
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+        ],
+        "{found:#?}"
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -2292,13 +2301,14 @@ fn a_literal_of_no_contextual_type_is_walked_where_it_flows() {
 }
 
 #[test]
-fn a_flow_the_checker_does_not_relate_is_its_errors_or_refused() {
+fn a_flow_the_checker_does_not_relate_is_its_errors() {
     // `const w: { f: (k: number) => … } = a` of an `a: A0` whose member
     // takes a string: the checker rejects it, and the flow is no pair the
     // walk can read. With its error: the error alone (the tree is unfit to
-    // run). Under a suppression directive, which leaves the program
-    // without errors: refused (round 12's candidate lowered it, and the
-    // member ran with no type arguments).
+    // run), under a suppression directive too, which hides nothing (row
+    // `suppression-directives`, PRF-002; round 12's candidate lowered it
+    // when a directive hid the error, and the member ran with no type
+    // arguments).
     let declarations = interface_chain("A", 1, "<T>(key: string) => T | undefined");
     let body = "const w: { f: (k: number) => number | undefined } = a;\n  return 0;";
     let found = messages(&format!(
@@ -2313,9 +2323,10 @@ fn a_flow_the_checker_does_not_relate_is_its_errors_or_refused() {
     ));
     assert_eq!(
         found,
-        [not_lowered(
-            "a value of the type `A0` used as `{ f: (k: number) => number | undefined; }`"
-        )]
+        [
+            "Type 'A0' is not assignable to type '{ f: (k: number) => number | undefined; }'.",
+            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
+        ]
     );
 }
 

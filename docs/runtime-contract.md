@@ -3806,8 +3806,9 @@ a `T & Set<number>`), and after round 6
 parameter off `RegExp`, `Temporal.Duration` and the read-only views,
 and a method by such a key called or tested, round 7), and after round 8
 `882_this_and_keyed_writes_of_built_in_classes.ts` (a `this` narrowed
-to `RegExp` or `TextEncoder`, and a write by a key of several names off
-a type parameter bounded by `RegExp`). Five upstream
+to `RegExp` or `TextEncoder`; its write by a key of several names off
+a type parameter bounded by `RegExp`, TS2540 under a directive, was
+removed by PRF-002, which reports that error). Five upstream
 defects wait for their issues' ids (D-219):
 I-592 (`===` of two `Temporal` objects compares their values, row
 `temporal-identity`), I-595 (an interface extending `ReadonlyMap` is

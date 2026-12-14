@@ -69,6 +69,13 @@ fn at_texts(source: &str, diagnostics: &[Diagnostic]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The warning at a suppression directive (row `suppression-directives`).
+const WARNING: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
+/// The pin's TS2558 of one type argument to a callee of none.
+const TYPE_ARGUMENTS: &str = "Expected 0 type arguments, but got 1.";
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -1388,49 +1395,28 @@ fn a_type_the_subset_lacks_is_refused_once_where_the_call_or_the_predicate_has_i
 }
 
 #[test]
-fn a_predicate_that_names_no_parameter_is_refused_where_a_directive_hides_the_pins_error() {
-    // The pin rejects a predicate of a name no parameter has (TS1225);
-    // under a suppression directive the checker keeps the predicate with
-    // no parameter's index, which the contract has no form of: the
-    // function's type is refused at the predicate, where the pin's error
-    // is (which covers it where no directive hides it: no error of the
-    // lowering's then, `tests/lowering_errors.rs`), once, and its call is
-    // no second error; a closure's and a nested function's too.
-    let source = "// @ts-ignore\nfunction f(x: unknown): y is string {\n  return true;\n}\nfunction main(u: unknown): number {\n  return f(u) ? 1 : 0;\n}\n";
-    assert_eq!(
-        located(source),
-        [(
-            "y is string".to_string(),
-            not_lowered("the type `(x: unknown) => y is string`")
-        )]
-    );
-    let source = "function main(u: unknown): number {\n  // @ts-ignore\n  const g = (x: unknown): y is string => true;\n  return 0;\n}\n";
-    assert_eq!(
-        located(source),
-        [(
-            "y is string".to_string(),
-            not_lowered("the type `(x: unknown) => y is string`")
-        )]
-    );
-    let source = "function main(u: unknown): number {\n  // @ts-ignore\n  function inner(x: unknown): asserts y {}\n  inner(u);\n  return 0;\n}\n";
-    assert_eq!(
-        located(source),
-        [(
-            "asserts y".to_string(),
-            not_lowered("the type `(x: unknown) => asserts y`")
-        )]
-    );
-    // An interface that inherits such a method (declared first, as its
-    // base names it) has the base's error as its root: no "predicate of
-    // `this`".
-    let source = "interface Base {\n  // @ts-ignore\n  m(x: unknown): y is string;\n  other: Derived | undefined;\n}\ninterface Derived extends Base {\n  n: number;\n}\n";
-    assert_eq!(
-        located(source),
-        [(
-            "m(x: unknown): y is string;".to_string(),
-            not_lowered("a `MethodSignature`")
-        )]
-    );
+fn a_predicate_that_names_no_parameter_under_a_directive_is_the_pins_error() {
+    // The pin rejects a predicate of a name no parameter has (TS1225),
+    // which a suppression directive does not hide (row
+    // `suppression-directives`): the error covers the function's type and
+    // its call (no error of the lowering's, as without the directive,
+    // `tests/lowering_errors.rs`), with the directive's warning; a
+    // closure's, a nested function's and an interface's method's too.
+    for source in [
+        "// @ts-ignore\nfunction f(x: unknown): y is string {\n  return true;\n}\nfunction main(u: unknown): number {\n  return f(u) ? 1 : 0;\n}\n",
+        "function main(u: unknown): number {\n  // @ts-ignore\n  const g = (x: unknown): y is string => true;\n  return 0;\n}\n",
+        "function main(u: unknown): number {\n  // @ts-ignore\n  function inner(x: unknown): asserts y {}\n  inner(u);\n  return 0;\n}\n",
+        "interface Base {\n  // @ts-ignore\n  m(x: unknown): y is string;\n  other: Derived | undefined;\n}\ninterface Derived extends Base {\n  n: number;\n}\n",
+    ] {
+        assert_eq!(
+            located(source),
+            [
+                ("y".to_string(), "Cannot find parameter 'y'.".to_string()),
+                ("// @ts-ignore".to_string(), WARNING.to_string()),
+            ],
+            "{source}"
+        );
+    }
 }
 
 #[test]
@@ -1689,57 +1675,37 @@ fn a_type_limit_at_a_predicates_asserted_type_is_at_the_predicate() {
 }
 
 #[test]
-fn type_arguments_to_a_callee_of_no_type_parameter_are_refused_where_a_directive_hides_the_pins_error()
- {
-    // The pin rejects them (TS2558); under a suppression directive the
-    // call is refused, of a function, a method and a class of the global
-    // scope, as before INT-036: only a generic callee takes them.
+fn type_arguments_to_a_callee_of_no_type_parameter_under_a_directive_are_the_pins_error() {
+    // The pin rejects them (TS2558), which a suppression directive does
+    // not hide (row `suppression-directives`): the error covers the call,
+    // with the directive's warning, of a function, a method and a class of
+    // the global scope: only a generic callee takes them.
     let source = "function main(): number {\n  // @ts-ignore\n  const n = parseInt<number>(\"1\");\n  // @ts-ignore\n  const s = \"a\".trim<number>();\n  // @ts-ignore\n  const e = new Error<number>(\"x\");\n  return 0;\n}\n";
+    let error = ("number".to_string(), TYPE_ARGUMENTS.to_string());
+    let warning = ("// @ts-ignore".to_string(), WARNING.to_string());
     assert_eq!(
         located(source),
         [
-            (
-                "parseInt<number>(\"1\")".to_string(),
-                not_lowered("a `CallExpression`")
-            ),
-            (
-                "\"a\".trim<number>()".to_string(),
-                not_lowered("a `CallExpression`")
-            ),
-            (
-                "new Error<number>(\"x\")".to_string(),
-                not_lowered("a `NewExpression`")
-            ),
+            error.clone(),
+            error.clone(),
+            error.clone(),
+            warning.clone(),
+            warning.clone(),
+            warning.clone()
         ]
     );
     // And of a method of no type parameter of a generic interface, of a
     // call signature and of a construct signature of an interface.
-    for (statement, at, construct) in [
-        (
-            "const xs: number[] = [];\n  // @ts-ignore\n  xs.push<number>(1);",
-            "xs.push<number>(1)",
-            "a `CallExpression`",
-        ),
-        (
-            "const m = new Map<string, number>();\n  // @ts-ignore\n  m.get<number>(\"k\");",
-            "m.get<number>(\"k\")",
-            "a `CallExpression`",
-        ),
-        (
-            "// @ts-ignore\n  const s = String<number>(1);",
-            "String<number>(1)",
-            "a `CallExpression`",
-        ),
-        (
-            "// @ts-ignore\n  const r = new RegExp<number>(\"a\");",
-            "new RegExp<number>(\"a\")",
-            "a `NewExpression`",
-        ),
+    for statement in [
+        "const xs: number[] = [];\n  // @ts-ignore\n  xs.push<number>(1);",
+        "const m = new Map<string, number>();\n  // @ts-ignore\n  m.get<number>(\"k\");",
+        "// @ts-ignore\n  const s = String<number>(1);",
+        "// @ts-ignore\n  const r = new RegExp<number>(\"a\");",
     ] {
         let source = format!("function main(): number {{\n  {statement}\n  return 0;\n}}\n");
         assert_eq!(
             located(&source),
-            [(at.to_string(), not_lowered(construct))],
+            [error.clone(), warning.clone()],
             "{source}"
         );
     }
@@ -1907,14 +1873,16 @@ fn a_dispatch_calls_a_type_guard_and_a_generic_method_by_its_groups_signature() 
             not_lowered("a call of the overloaded method `over` of `String`")
         )]
     );
+    // Type arguments to a method of none: the pin's TS2558, which a
+    // suppression directive does not hide (row `suppression-directives`).
     let source = "function f(v: string | number): string {\n  // @ts-ignore\n  return v.toString<number>();\n}\n";
     let (_, diagnostics) = inferred_with(source, std::slice::from_ref(&prelude), &[]);
     assert_eq!(
         at_texts(source, &diagnostics),
-        [(
-            "v.toString<number>()".to_string(),
-            not_lowered("a `CallExpression`")
-        )]
+        [
+            ("number".to_string(), TYPE_ARGUMENTS.to_string()),
+            ("// @ts-ignore".to_string(), WARNING.to_string()),
+        ]
     );
 }
 
@@ -2271,7 +2239,7 @@ fn a_scripts_type_parameter_default_is_in_its_function() {
         pick.generics
     );
     // A default outside the subset is the refusal of its type, as the
-    // same type written anywhere else is (row `any-ban`, PRF-002's).
+    // same type written anywhere else is (row `any-ban`, PRF-015's).
     let source = "function bad<T = any>(x: T): T {\n  return x;\n}\nfunction main(): number {\n  return bad(1);\n}\n";
     assert_eq!(
         located(source),

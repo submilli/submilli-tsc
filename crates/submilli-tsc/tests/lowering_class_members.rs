@@ -52,6 +52,10 @@ fn at_texts(source: &str, diagnostics: &[Diagnostic]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The warning at a suppression directive (row `suppression-directives`).
+const WARNING: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -375,38 +379,35 @@ fn a_narrowed_this_and_an_intersection_with_an_instance_read_their_members() {
 }
 
 #[test]
-fn super_written_of_a_field_writes_the_instance_and_super_in_a_loops_head_runs() {
+fn super_written_of_a_field_is_the_pins_error_and_super_in_a_loops_head_runs() {
     let typed_ast = lowered(
-        "class A {\n  x: number = 1;\n}\nclass B extends A {\n  constructor() {\n    for (super(); false; ) {}\n  }\n  f(): number {\n    // @ts-ignore\n    super.x = 2;\n    // @ts-ignore\n    [super.x] = [3];\n    return this.x;\n  }\n}\nfunction main(): number {\n  return new B().f();\n}\n",
+        "class A {\n  x: number = 1;\n}\nclass B extends A {\n  constructor() {\n    for (super(); false; ) {}\n  }\n  f(): number {\n    return this.x;\n  }\n}\nfunction main(): number {\n  return new B().f();\n}\n",
     );
-    // `super.x = 2` writes `this.x`; the pattern's target holds its
-    // receiver, `this`, first (`member_writes`), and writes the held one.
-    let writes: Vec<bool> = stmts(&typed_ast)
-        .iter()
-        .filter_map(|kind| match kind {
-            TypedStmtKind::AssignField { receiver, name, .. } if name.name == "x" => {
-                Some(matches!(
-                    typed_ast.try_expr(*receiver).unwrap().kind,
-                    TypedExprKind::This
-                ))
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(writes, [true, false]);
-    assert!(stmts(&typed_ast).iter().any(|kind| matches!(kind,
-        TypedStmtKind::Const { value, .. } if matches!(typed_ast.try_expr(*value).unwrap().kind, TypedExprKind::This))));
     assert!(
         exprs(&typed_ast)
             .iter()
             .any(|e| matches!(e.kind, TypedExprKind::SuperCtorCall { .. }))
     );
+    // A field written through `super`, by assignment or as a pattern's
+    // target, is the pin's TS2855, which a suppression directive does not
+    // hide (row `suppression-directives`): its errors and each directive's
+    // warning, no refusal.
+    let source = "class A {\n  x: number = 1;\n}\nclass B extends A {\n  f(): number {\n    // @ts-ignore\n    super.x = 2;\n    // @ts-ignore\n    [super.x] = [3];\n    return this.x;\n  }\n}\nfunction main(): number {\n  return new B().f();\n}\n";
+    let error = (
+        "x".to_string(),
+        "Class field 'x' defined by the parent class is not accessible in the child class via super."
+            .to_string(),
+    );
+    let warning = ("// @ts-ignore".to_string(), WARNING.to_string());
+    assert_eq!(
+        located(source),
+        [error.clone(), error, warning.clone(), warning]
+    );
 }
 
 /// What INT-067 leaves to the owners D-427 names, each a program, the text
-/// its refusal is at and the construct it names: a TypeScript error only a
-/// suppression directive lets run (PRF-002), a rule's form (PRF-008), the
-/// overloads (EXT-001), a class as a value (EXT-001: a held static
+/// its refusal is at and the construct it names: a rule's form (PRF-008),
+/// the overloads (EXT-001), a class as a value (EXT-001: a held static
 /// method's `this`, which its field's function runs on the class it is
 /// read through, D-435), a method every object has that no class of the
 /// chain declares called through `super` but `toString` (CD-021 (c),
@@ -415,32 +416,7 @@ fn super_written_of_a_field_writes_the_instance_and_super_in_a_loops_head_runs()
 /// `lowering_class_dispatch.rs`; `super`'s accessor, an own property over
 /// the prototype's member and an abstract property since INT-070:
 /// `lowering_class_overrides.rs`.)
-const REFUSED: [(&str, &str, &str); 15] = [
-    (
-        "class C {}\nfunction main(): number {\n  // @ts-ignore\n  C[\"nope\"] = 1;\n  return 0;\n}",
-        "C[\"nope\"]",
-        "the static member that no class declares, written as `C[\"nope\"]`",
-    ),
-    (
-        "class C {}\nfunction main(): number {\n  // @ts-ignore\n  C.nope = 1;\n  return 0;\n}",
-        "C.nope",
-        "the static member `nope` that no class declares, written as `C.nope`",
-    ),
-    (
-        "class A {\n  m(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  // @ts-ignore\n  m?(): number;\n}\nfunction main(): number { return 0; }",
-        "m?(): number;",
-        "the bodyless optional method `m` of the class `B` over the method `m` of `A`",
-    ),
-    (
-        "class P {\n  x: number = 1;\n}\nfunction f(p: P, k: string): number {\n  // @ts-ignore\n  return p[k];\n}\nfunction main(): number { return 0; }",
-        "p[k]",
-        "the element `p[k]` of a class's instance",
-    ),
-    (
-        "class A {\n  x: number = 1;\n}\nclass B extends A {\n  static g(): void {\n    // @ts-ignore\n    super.x = 3;\n  }\n}\nfunction main(): number { return 0; }",
-        "super.x",
-        "the member `super.x` of a base written through `super`",
-    ),
+const REFUSED: [(&str, &str, &str); 7] = [
     (
         "class C {\n  m?(): void;\n  m?(): void {}\n}\nfunction main(): number { return 0; }",
         "m?(): void;",
@@ -450,11 +426,6 @@ const REFUSED: [(&str, &str, &str); 15] = [
         "class C {\n  static set w(v: number) {}\n}\nfunction main(): number {\n  const r = C.w;\n  return 0;\n}",
         "C.w",
         "the static accessor `C.w` of no getter, read",
-    ),
-    (
-        "class C {\n  static get r(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  // @ts-ignore\n  C.r = 2;\n  return 0;\n}",
-        "C.r",
-        "the static accessor `C.r` that only a getter declares, written",
     ),
     (
         "class C {\n  static {\n    const k = this;\n  }\n}\nfunction main(): number { return 0; }",
@@ -481,16 +452,6 @@ const REFUSED: [(&str, &str, &str); 15] = [
         "super.toJson",
         "the call of `super.toJson`, a method no class of the chain declares",
     ),
-    (
-        "abstract class C {\n  // @ts-ignore\n  static abstract x: number;\n}\nfunction main(): number { return 0; }",
-        "static abstract x: number;",
-        "the static abstract property `x` of the class `C`",
-    ),
-    (
-        "abstract class C {\n  // @ts-ignore\n  abstract x: number = 1;\n}\nfunction main(): number { return 0; }",
-        "abstract x: number = 1;",
-        "the abstract property `x` of the class `C` of an initializer",
-    ),
 ];
 
 #[test]
@@ -500,6 +461,68 @@ fn what_waits_for_its_owner_is_refused() {
         assert_eq!(
             found,
             [(at.to_string(), not_lowered(construct))],
+            "{source}"
+        );
+    }
+}
+
+/// What INT-067 refused where only a suppression directive let the
+/// TypeScript error run, each a program, the text the pin's error is at and
+/// its message: a directive hides no error (row `suppression-directives`).
+const UNDER_A_DIRECTIVE: [(&str, &str, &str); 8] = [
+    (
+        "class C {}\nfunction main(): number {\n  // @ts-ignore\n  C[\"nope\"] = 1;\n  return 0;\n}",
+        "C[\"nope\"]",
+        "Element implicitly has an 'any' type because expression of type '\"nope\"' can't be used to index type 'typeof C'.",
+    ),
+    (
+        "class C {}\nfunction main(): number {\n  // @ts-ignore\n  C.nope = 1;\n  return 0;\n}",
+        "nope",
+        "Property 'nope' does not exist on type 'typeof C'.",
+    ),
+    (
+        "class A {\n  m(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  // @ts-ignore\n  m?(): number;\n}\nfunction main(): number { return 0; }",
+        "m",
+        "Property 'm' in type 'B' is not assignable to the same property in base type 'A'.",
+    ),
+    (
+        "class P {\n  x: number = 1;\n}\nfunction f(p: P, k: string): number {\n  // @ts-ignore\n  return p[k];\n}\nfunction main(): number { return 0; }",
+        "p[k]",
+        "Element implicitly has an 'any' type because expression of type 'string' can't be used to index type 'P'.",
+    ),
+    (
+        "class A {\n  x: number = 1;\n}\nclass B extends A {\n  static g(): void {\n    // @ts-ignore\n    super.x = 3;\n  }\n}\nfunction main(): number { return 0; }",
+        "x",
+        "Property 'x' does not exist on type 'typeof A'.",
+    ),
+    (
+        "class C {\n  static get r(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  // @ts-ignore\n  C.r = 2;\n  return 0;\n}",
+        "r",
+        "Cannot assign to 'r' because it is a read-only property.",
+    ),
+    (
+        "abstract class C {\n  // @ts-ignore\n  static abstract x: number;\n}\nfunction main(): number { return 0; }",
+        "abstract",
+        "'static' modifier cannot be used with 'abstract' modifier.",
+    ),
+    (
+        "abstract class C {\n  // @ts-ignore\n  abstract x: number = 1;\n}\nfunction main(): number { return 0; }",
+        "x",
+        "Property 'x' cannot have an initializer because it is marked abstract.",
+    ),
+];
+
+#[test]
+fn what_only_a_directive_let_run_is_the_pins_error() {
+    // The pin's error covers the construct (no refusal beside it), and the
+    // directive gets its warning.
+    for (source, at, error) in UNDER_A_DIRECTIVE {
+        assert_eq!(
+            located(source),
+            [
+                (at.to_string(), error.to_string()),
+                ("// @ts-ignore".to_string(), WARNING.to_string()),
+            ],
             "{source}"
         );
     }

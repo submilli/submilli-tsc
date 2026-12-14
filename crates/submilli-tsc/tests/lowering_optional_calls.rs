@@ -609,14 +609,30 @@ fn a_dispatched_calls_link_gives_its_chains_end_where_it_calls_nothing() {
 }
 
 #[test]
-fn an_asserted_chain_of_a_value_only_ever_nullish_is_the_any_bans() {
-    // (Rust review, round 1.) Under a suppression directive, the call of the
-    // `!` of a value only ever nullish is of the type `any` (TS2349
-    // suppressed): row `any-ban`'s (PRF-002), as at the base.
+fn an_asserted_chain_of_a_value_only_ever_nullish_under_a_directive_is_the_pins_error() {
+    // (Rust review, round 1.) The member of a value only ever nullish is the
+    // pin's TS2339, which a suppression directive does not hide (row
+    // `suppression-directives`): the error covers the call of its `!`, and
+    // the directive gets its warning.
     let source = "function f(): number {\n  const x = null;\n  // @ts-ignore\n  return (x?.g!)(4);\n}\nfunction main(): number {\n  return 0;\n}\n";
     let found = located(source);
-    assert_eq!(found.len(), 1, "{found:#?}");
-    assert_eq!(found[0].1, not_lowered("the type `any`"));
+    assert_eq!(
+        found,
+        [
+            (
+                "g".to_string(),
+                "Property 'g' does not exist on type 'never'.".to_string(),
+                "this suppression directive does not hide the error in Submilli".to_string()
+            ),
+            (
+                "// @ts-ignore".to_string(),
+                "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+                    .to_string(),
+                String::new()
+            ),
+        ],
+        "{found:#?}"
+    );
 }
 
 // The validator's clauses of the forms

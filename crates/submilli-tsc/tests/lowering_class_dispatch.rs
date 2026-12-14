@@ -485,13 +485,6 @@ fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
             "u.m",
             "the method `m` of the class `B` read as a value",
         ),
-        // A class of the union whose property only a getter declares
-        // (PRF-002, under a suppression directive).
-        (
-            "class A {\n  get x(): number {\n    return 1;\n  }\n}\nclass B {\n  x = 2;\n}\nfunction f(u: A | B): void {\n  // @ts-ignore\n  u.x = 5;\n}\nfunction main(): number { return 0; }",
-            "u.x",
-            "the property `x` of the class `A` that only a getter declares, written",
-        ),
         // A key of several names that names a class's method, read as a
         // value (I-376's route, INT-085, D-507): the method's refusal.
         (
@@ -506,6 +499,26 @@ fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
             "{source}"
         );
     }
+    // A write of a class of the union whose property only a getter
+    // declares is the pin's TS2540, under a suppression directive too
+    // (which hides nothing, row `suppression-directives`): it covers the
+    // write.
+    assert_eq!(
+        located(
+            "class A {\n  get x(): number {\n    return 1;\n  }\n}\nclass B {\n  x = 2;\n}\nfunction f(u: A | B): void {\n  // @ts-ignore\n  u.x = 5;\n}\nfunction main(): number { return 0; }"
+        ),
+        [
+            (
+                "x".to_string(),
+                "Cannot assign to 'x' because it is a read-only property.".to_string()
+            ),
+            (
+                "// @ts-ignore".to_string(),
+                "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+                    .to_string()
+            ),
+        ]
+    );
 }
 
 #[test]

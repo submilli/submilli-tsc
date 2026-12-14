@@ -29,7 +29,7 @@
 //! TypeScript gives it there ([`circular_read_place`]); from a node the
 //! check typed as it types it at the resolved type, every place above is
 //! as TypeScript checked it. A place TypeScript types `any` from the read
-//! is row `any-ban`'s (PRF-002), and the few no criterion here decides yet
+//! is row `any-ban`'s (PRF-015), and the few no criterion here decides yet
 //! the lowering refuses (I-496, owner INT-104).
 //!
 //! What it does not own: a name whose type the check left `any` (circular
@@ -234,7 +234,7 @@ pub(crate) enum Rejection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Undecided {
     /// TypeScript types the place `any` from the read (row `any-ban`, the
-    /// operator's O-04, PRF-002).
+    /// operator's O-04, PRF-015).
     AnyTyped,
     /// A place of another type no criterion here decides yet (I-496).
     Other,

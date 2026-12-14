@@ -36,6 +36,14 @@ fn messages(source: &str) -> Vec<String> {
     diagnostics.into_iter().map(|d| d.message).collect()
 }
 
+/// The warning at each `// @ts-ignore` (row `suppression-directives`).
+const IGNORED: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
+/// The pin's TS2417 at the class `D` that redeclares `B`'s static.
+const STATIC_SIDE: &str =
+    "Class static side 'typeof D' incorrectly extends base class static side 'typeof B'.";
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -837,19 +845,12 @@ fn a_redeclared_static_of_any_assigned_type_is_viewed() {
 
 #[test]
 fn a_redeclaration_typescript_does_not_assign_is_its_errors() {
-    // TS2417 at the class: rooted at it, no error of the lowering's own;
-    // under a suppression directive, refused (PRF-002).
+    // TS2417 at the class: rooted at it, no error of the lowering's own,
+    // under a suppression directive too (which hides nothing).
     let source = "class B {\n  static s: number = 1;\n  static read(): number {\n    return this.s;\n  }\n}\nclass D extends B {\n  static s: string = \"x\";\n}\nfunction main(): number { return D.read(); }\n";
-    let found = messages(source);
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].contains("incorrectly extends"), "{found:?}");
+    assert_eq!(messages(source), [STATIC_SIDE]);
     let source = source.replace("class D extends B {", "// @ts-ignore\nclass D extends B {");
-    assert_eq!(
-        messages(&source),
-        [not_lowered(
-            "the static `s` that a class redeclares at a type TypeScript does not assign to `B.s`'s (TS2417 under a suppression directive), through `this` of a static member run on it"
-        )]
-    );
+    assert_eq!(messages(&source), [STATIC_SIDE, IGNORED]);
 }
 
 #[test]
@@ -1091,17 +1092,19 @@ fn a_logical_compound_or_update_write_is_checked_by_its_value() {
 }
 
 #[test]
-fn a_hidden_ts2417_is_refused_beside_an_unrelated_error() {
-    // Rooted only at an error within the redeclaring class.
+fn a_ts2417_under_a_directive_is_its_error_beside_an_unrelated_one() {
+    // The suppression directive hides nothing: TS2417 within the
+    // redeclaring class roots its uses, beside an unrelated error.
     let found = messages(
         "class B {\n  static v: number = 1;\n  static m(): number {\n    return this.v;\n  }\n}\n// @ts-ignore\nclass D extends B {\n  static v: string = \"x\";\n}\nconst z: number = \"q\";\nfunction main(): number { return B.m(); }\n",
     );
-    assert_eq!(found.len(), 2, "{found:?}");
-    assert!(
-        found
-            .iter()
-            .any(|message| message.contains("TS2417 under a suppression directive")),
-        "{found:?}"
+    assert_eq!(
+        found,
+        [
+            STATIC_SIDE,
+            "Type 'string' is not assignable to type 'number'.",
+            IGNORED
+        ]
     );
 }
 

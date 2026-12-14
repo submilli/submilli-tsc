@@ -649,7 +649,7 @@ impl Lowerer<'_, '_> {
                 }
             },
             // (A method or an accessor in an assignment pattern is the
-            // pin's TS1312, which covers it; under a directive, refused.)
+            // pin's TS1312, which covers it; elsewhere, refused.)
             None => match self.key_text(element) {
                 Some(name) => name,
                 None => return Err(self.refuse_kind(element.node)),

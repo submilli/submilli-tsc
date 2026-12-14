@@ -35,6 +35,10 @@ fn located(source: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The warning at a suppression directive (row `suppression-directives`).
+const WARNING: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -911,12 +915,16 @@ fn an_argument_of_a_call_of_a_callee_that_may_be_undefined_is_of_its_fixs_callee
             "{source}"
         );
     }
-    // Under a directive that hides TS2722 the call still resolves against
-    // the callee present (`checkNonNullExpression`): it lowers, as its fix.
+    // A directive does not hide TS2722 (row `suppression-directives`): its
+    // error covers the call, with the directive's warning.
     let source = program(
         "function g<T>(f: ((i: T) => T) | undefined, t: T): T {\n  // @ts-ignore\n  return f(t);\n}",
     );
-    assert_eq!(located(&source), [], "{source}");
+    assert_eq!(
+        located(&source),
+        pairs(&[("f", POSSIBLY_UNDEFINED), ("// @ts-ignore", WARNING)]),
+        "{source}"
+    );
     // The fixed forms check and lower.
     for body in [
         "type H<T> = { at?: (i: T) => T };\nfunction g<T>(x: { h: H<T> } | undefined, t: T): T {\n  return (x?.h.at!)(t);\n}",
@@ -1042,27 +1050,71 @@ fn a_generic_call_of_an_excess_property_is_the_checkers_error_alone() {
 // ---------------------------------------------------------------------
 
 #[test]
-fn an_instantiation_a_directive_hides_the_error_of_is_its_value() {
-    // TypeScript's type of the expression is the value's own (no
-    // signature instantiated: a bound's error) or an instance of no
-    // member (no signature takes the arguments' count); JavaScript
-    // erases the instantiation: the value itself, lowered and run
-    // (parity `807_error_roots_left.ts`).
+fn an_instantiation_under_a_directive_is_the_pins_error() {
+    // An instantiation the checker instantiates nothing of (no signature
+    // takes the arguments' count, or a bound's error) is the pin's error,
+    // which a suppression directive does not hide (row
+    // `suppression-directives`): the error covers it, with the directive's
+    // warning, and no refusal beside it.
     let header = "interface Gen {\n  <T>(x: T): T;\n}\ninterface Bounded {\n  <T extends string>(x: T): T;\n}\nfunction id<T>(x: T): T {\n  return x;\n}\nfunction idString<T extends string>(x: T): T {\n  return x;\n}\nconst plain = (x: number): number => x;\nfunction take(v: {}): number {\n  return 1;\n}\n";
-    for body in [
-        "function f(h: Gen): number {\n  // @ts-ignore\n  const k = h<number, string>;\n  return 0;\n}",
-        "function f(h: Bounded): number {\n  // @ts-ignore\n  const k = h<number>;\n  return k(\"ab\").length;\n}",
-        "function f<O extends { g: <T>(x: T) => T }, K extends keyof O>(o: O, k: K): number {\n  // @ts-ignore\n  const q = o[k]<number, string>;\n  return 0;\n}",
-        "function f(): number {\n  // @ts-ignore\n  const k = id<number, string>;\n  return typeof k === \"function\" ? 1 : 2;\n}",
-        "function f(): number {\n  // @ts-ignore\n  const k = idString<number>;\n  return k(\"abc\").length;\n}",
-        "function f(): number {\n  // @ts-ignore\n  return take(id<number, string>);\n}",
-        "function f(): number {\n  // @ts-ignore\n  const k = plain<number>;\n  return 1;\n}",
-        // (Round 1's behavior review.) Of a union, member by member.
-        "function f(h: Gen | undefined): number {\n  // @ts-ignore\n  const k = h<number, string>;\n  return 0;\n}",
-        "function f(h: Gen | number): number {\n  // @ts-ignore\n  const k = h<number, string>;\n  return 0;\n}",
+    let count = |ty: &str| {
+        format!("Type '{ty}' has no signatures for which the type argument list is applicable.")
+    };
+    let bound = "Type 'number' does not satisfy the constraint 'string'.".to_string();
+    for (body, at, error) in [
+        (
+            "function f(h: Gen): number {\n  // @ts-ignore\n  const k = h<number, string>;\n  return 0;\n}",
+            "number, string",
+            count("Gen"),
+        ),
+        (
+            "function f(h: Bounded): number {\n  // @ts-ignore\n  const k = h<number>;\n  return k(\"ab\").length;\n}",
+            "number",
+            bound.clone(),
+        ),
+        (
+            "function f<O extends { g: <T>(x: T) => T }, K extends keyof O>(o: O, k: K): number {\n  // @ts-ignore\n  const q = o[k]<number, string>;\n  return 0;\n}",
+            "number, string",
+            count("O[K]"),
+        ),
+        (
+            "function f(): number {\n  // @ts-ignore\n  const k = id<number, string>;\n  return typeof k === \"function\" ? 1 : 2;\n}",
+            "number, string",
+            count("<T>(x: T) => T"),
+        ),
+        (
+            "function f(): number {\n  // @ts-ignore\n  const k = idString<number>;\n  return k(\"abc\").length;\n}",
+            "number",
+            bound,
+        ),
+        (
+            "function f(): number {\n  // @ts-ignore\n  return take(id<number, string>);\n}",
+            "number, string",
+            count("<T>(x: T) => T"),
+        ),
+        (
+            "function f(): number {\n  // @ts-ignore\n  const k = plain<number>;\n  return 1;\n}",
+            "number",
+            count("(x: number) => number"),
+        ),
+        // (Round 1's behavior review.) Of a union.
+        (
+            "function f(h: Gen | undefined): number {\n  // @ts-ignore\n  const k = h<number, string>;\n  return 0;\n}",
+            "number, string",
+            count("Gen | undefined"),
+        ),
+        (
+            "function f(h: Gen | number): number {\n  // @ts-ignore\n  const k = h<number, string>;\n  return 0;\n}",
+            "number, string",
+            count("number | Gen"),
+        ),
     ] {
         let source = program(&format!("{header}{body}"));
-        assert_eq!(located(&source), [], "{source}");
+        assert_eq!(
+            located(&source),
+            pairs(&[(at, &error), ("// @ts-ignore", WARNING)]),
+            "{source}"
+        );
     }
 }
 
@@ -1130,9 +1182,9 @@ fn an_instantiation_the_checker_reports_or_instantiates_is_not_its_value() {
         )])
     );
     // An instance of the members beside the signature none takes the
-    // count of: TypeScript's object of those members, which the lowering
-    // writes none of (INT-101, I-517); beside O-46's error at the
-    // interface (PRF-013).
+    // count of: the pin's error, which a suppression directive does not
+    // hide (row `suppression-directives`) and which covers it, with the
+    // directive's warning; beside O-46's error at the interface (PRF-013).
     let source = program(
         "interface Tagged {\n  <T>(x: T): T;\n  tag: number;\n}\nfunction f(h: Tagged): number {\n  // @ts-ignore\n  const k = h<number, string>;\n  return 0;\n}",
     );
@@ -1141,12 +1193,15 @@ fn an_instantiation_the_checker_reports_or_instantiates_is_not_its_value() {
         .iter()
         .position(|diagnostic| diagnostic.message == "Interfaces with a call signature and fields are excluded from this language profile.");
     found.remove(callable.expect("O-46's error"));
-    assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-    assert!(
-        found[0]
-            .notes
+    assert_eq!(
+        found
             .iter()
-            .any(|(_, note)| note.contains("owner INT-101, I-517")),
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Type 'Tagged' has no signatures for which the type argument list is applicable.",
+            WARNING
+        ],
         "{source}\n{found:#?}"
     );
 }

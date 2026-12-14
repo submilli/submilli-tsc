@@ -41,6 +41,10 @@ fn messages(source: &str) -> Vec<String> {
     diagnostics.into_iter().map(|d| d.message).collect()
 }
 
+/// The warning at each `// @ts-ignore` (row `suppression-directives`).
+const IGNORED: &str =
+    "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -470,32 +474,35 @@ fn a_value_of_this_and_an_object_type_reads_the_class_s_members() {
 
 #[test]
 fn what_generic_classes_do_not_lower_is_refused_with_its_owner() {
-    for (source, construct) in [
-        // A base of other type arguments than its parameters, under a
-        // suppression directive (the pin's TS2314, TS2315; PRF-002).
+    // A base of other type arguments than its parameters is the pin's
+    // TS2314 or TS2315, under a suppression directive too (which hides
+    // nothing): it covers the class.
+    for (source, error) in [
         (
             "class Base2<T> {\n  constructor(public v: T) {}\n}\n// @ts-ignore\nclass S4 extends Base2<number, string> {}\nfunction main(): number { return 0; }",
-            "the base `Base2<number, string>` of the class `S4`, of other type arguments than its type parameters",
+            "Generic type 'Base2<T>' requires 1 type argument(s).",
         ),
         (
             "class N {}\n// @ts-ignore\nclass S3 extends N<number> {}\nfunction main(): number { return 0; }",
-            "the base `N<number>` of the class `S3`, of other type arguments than its type parameters",
+            "Type 'N' is not generic.",
         ),
         (
             "class Base2<T> {\n  constructor(public v: T) {}\n}\n// @ts-ignore\nclass S2 extends Base2 {}\nfunction main(): number { return 0; }",
-            "the base `Base2` of the class `S2`, of other type arguments than its type parameters",
-        ),
-        // The class itself by a key of a type parameter whose bound is no
-        // union of its statics' names (`keyof typeof C` holds `prototype`):
-        // the read's type is the class's value's (row `class-values`,
-        // EXT-001).
-        (
-            "class C {\n  static x = 1;\n}\nfunction all<K extends keyof typeof C>(k: K): unknown {\n  return C[k];\n}\nfunction main(): number { return 0; }",
-            "the type `(typeof C)[K]`",
+            "Generic type 'Base2<T>' requires 1 type argument(s).",
         ),
     ] {
-        assert_eq!(messages(source), [not_lowered(construct)], "{source}");
+        assert_eq!(messages(source), [error, IGNORED], "{source}");
     }
+    // The class itself by a key of a type parameter whose bound is no
+    // union of its statics' names (`keyof typeof C` holds `prototype`):
+    // the read's type is the class's value's (row `class-values`,
+    // EXT-001).
+    let source = "class C {\n  static x = 1;\n}\nfunction all<K extends keyof typeof C>(k: K): unknown {\n  return C[k];\n}\nfunction main(): number { return 0; }";
+    assert_eq!(
+        messages(source),
+        [not_lowered("the type `(typeof C)[K]`")],
+        "{source}"
+    );
 }
 
 #[test]
@@ -656,14 +663,14 @@ fn super_of_a_generic_method_passes_its_type_arguments() {
         messages(&source.replace("super.one()", "super.one<number>()")),
         ["Expected 0 type arguments, but got 1."]
     );
-    // (Under a suppression directive the call is refused for the type
-    // arguments its method does not take, as every call's are.)
+    // (Under a suppression directive, which hides nothing, the same
+    // error covers the call, as every call's.)
     assert_eq!(
         messages(&source.replace(
             "return super.one();",
             "// @ts-ignore\n    return super.one<number>();"
         )),
-        [not_lowered("a `CallExpression`")]
+        ["Expected 0 type arguments, but got 1.", IGNORED]
     );
     // In a field's initializer, a constructor, a getter and an arrow of a
     // method, and of a type parameter with a default: the default where
@@ -844,9 +851,15 @@ fn a_key_of_a_bound_of_one_field_s_name_reads_by_name_beside_a_method() {
 
 #[test]
 fn a_key_of_a_circular_bound_is_no_internal_failure() {
-    // `K extends K` (the pin's TS2313, under a suppression directive) has
-    // no base constraint: the key may name any member, the method among
-    // them, read and written.
+    // `K extends K` (the pin's TS2313) has no base constraint: the key may
+    // name any member, the method among them, read and written, and the
+    // pin rejects the access (TS2536), which covers it; a directive hides
+    // neither (row `suppression-directives`). So a key of no constraint at
+    // all: its write is what the error covers, no element of the instance
+    // by name (found by PRF-002: the validator rejected the tree of the
+    // write, an internal failure).
+    let circular = "Type parameter 'K' has a circular constraint.";
+    let unindexed = "Type 'K' cannot be used to index type 'C'.";
     for body in [
         "// @ts-ignore\n  c[k] = 1;",
         "// @ts-ignore\n  const v = c[k];",
@@ -854,13 +867,17 @@ fn a_key_of_a_circular_bound_is_no_internal_failure() {
         let source = format!(
             "class C {{\n  x = 1;\n  m(): number {{\n    return 2;\n  }}\n}}\n// @ts-ignore\nfunction f<K extends K>(c: C, k: K): void {{\n  {body}\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
         );
-        let found = messages(&source);
-        assert!(
-            found
-                .iter()
-                .all(|message| !message.contains("internal") && !message.contains("panicked")),
-            "{source}\n{found:?}"
+        assert_eq!(
+            messages(&source),
+            [circular, unindexed, IGNORED, IGNORED],
+            "{source}"
         );
+    }
+    for body in ["c[k] = 1;", "const v = c[k];"] {
+        let source = format!(
+            "class C {{\n  x = 1;\n  m(): number {{\n    return 2;\n  }}\n}}\nfunction f<K>(c: C, k: K): void {{\n  {body}\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
+        );
+        assert_eq!(messages(&source), [unindexed], "{source}");
     }
 }
 

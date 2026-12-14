@@ -58,6 +58,27 @@ fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
 
+/// The warning at a `// @ts-ignore`, which hides no error (row
+/// `suppression-directives`, O-10, PRF-002), with the text it is at.
+fn ignored() -> (String, String) {
+    (
+        "// @ts-ignore".to_string(),
+        "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+            .to_string(),
+    )
+}
+
+/// The source texts of `spans`.
+fn spans_text(source: &str, spans: &[Span]) -> Vec<String> {
+    spans
+        .iter()
+        .map(|span| {
+            source[usize::try_from(span.start).unwrap()..usize::try_from(span.end).unwrap()]
+                .to_string()
+        })
+        .collect()
+}
+
 /// The expression `id` as a text of its form.
 fn render(t: &TypedAst, id: ExprId) -> String {
     let expression = t.try_expr(id).unwrap();
@@ -420,9 +441,18 @@ fn a_void_parameter_may_be_left_out() {
     // TypeScript lets a call leave out a parameter whose type accepts
     // `void`: the call passes `undefined` (upstream's
     // `synthesize_default_arg`), and the function is a function of the
-    // tree.
+    // tree. `void` outside a return type is the profile's STC0064 (PRF-002),
+    // beside which the program lowers (INT-026).
     let source = "function k(x: void): number {\n  return 1;\n}\nfunction main(): number {\n  const f = (y: number, z: void): number => y;\n  return k() + f(1);\n}\n";
-    let t = lowered(source);
+    let (t, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let void_type = (
+        "void".to_string(),
+        "'void' outside a return type is excluded from this language profile.".to_string(),
+    );
+    assert_eq!(
+        at_texts(source, &diagnostics),
+        [void_type.clone(), void_type]
+    );
     assert_eq!(params_of(&function(&t, "k").params), ["x: void"]);
     assert_eq!(calls(&t, "main#k"), ["main#k(undefined)"]);
     assert_eq!(calls(&t, "call"), ["call f(1, undefined)"]);
@@ -849,45 +879,51 @@ fn a_packages_default_that_does_not_fit_is_refused_at_the_call() {
 
 #[test]
 fn a_parameter_the_lowering_does_not_take_is_refused_where_it_is() {
-    for (source, at, construct) in [
-        // A rest parameter of a type that is no array, tuple, generic
-        // value, nor a union or an intersection of them: a union with a
-        // string. (One of a tuple's type lowers since INT-044, of a type
-        // parameter's since INT-050, of `Readonly<T>`, a union of tuples
-        // or an intersection with an array since INT-072, D-456,
-        // `tests/lowering_spread_arguments.rs`.)
+    // A rest parameter of a type that is no array, tuple, generic value,
+    // nor a union or an intersection of them (a union with a string; a
+    // type parameter that is no array, of a function and of a closure) is
+    // the pin's TS2370, which a suppression directive does not hide, and
+    // which covers the parameter's refusal. (One of a tuple's type lowers
+    // since INT-044, of a type parameter's since INT-050, of
+    // `Readonly<T>`, a union of tuples or an intersection with an array
+    // since INT-072, D-456, `tests/lowering_spread_arguments.rs`.)
+    for (source, at) in [
         (
             "// @ts-ignore\nfunction f(...xs: number[] | string): number {\n  return 1;\n}\n",
             "...xs: number[] | string",
-            "a rest parameter of the type `string | number[]`",
         ),
-        // One of a type parameter that is no array (the pin's TS2370,
-        // here under a directive), of a function and of a closure: a call
-        // would pack an array where the type says a string.
         (
             "// @ts-ignore\nfunction f<T extends string>(...xs: T): number {\n  return 1;\n}\n",
             "...xs: T",
-            "a rest parameter of the type `T`",
         ),
         (
             "function f<T extends string>(): number {\n  // @ts-ignore\n  const g = (...a: T): number => 1;\n  return 1;\n}\n",
             "...a: T",
-            "a rest parameter of the type `T`",
-        ),
-        // An object literal's accessor as a computed key in a pattern (a pattern lowers
-        // since INT-057, with a default too, its computed key since INT-060).
-        (
-            "function f({ [({ get v() { return \"a\"; } }).v as \"a\"]: a }: { a: number } = { a: 1 }): number {\n  return a;\n}\n",
-            "get v() { return \"a\"; }",
-            "a `GetAccessor`",
         ),
     ] {
         assert_eq!(
             located(source),
-            [(at.to_string(), not_lowered(construct))],
+            [
+                (
+                    at.to_string(),
+                    "A rest parameter must be of an array type.".to_string()
+                ),
+                ignored(),
+            ],
             "{source}"
         );
     }
+    // An object literal's accessor as a computed key in a pattern (a pattern lowers
+    // since INT-057, with a default too, its computed key since INT-060).
+    let source = "function f({ [({ get v() { return \"a\"; } }).v as \"a\"]: a }: { a: number } = { a: 1 }): number {\n  return a;\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "get v() { return \"a\"; }".to_string(),
+            not_lowered("a `GetAccessor`")
+        )],
+        "{source}"
+    );
     // A parameter property outside a constructor is the pin's error
     // (TS2369); the parameter, refused for its syntax, is reported beside
     // it.
@@ -975,20 +1011,24 @@ fn an_argument_too_many_or_too_few_is_the_pins_error_alone() {
             .collect();
         assert_eq!(found, expected, "{source}");
     }
-    // Hidden by a suppression directive, the call is refused.
-    for (source, call) in [
+    // Under a suppression directive, which hides nothing (row
+    // `suppression-directives`), it is the pin's error and the directive's
+    // warning: the error covers the call's refusal.
+    for (source, at, message) in [
         (
             "function g(): number { return 1; }\nfunction f(): number {\n  // @ts-ignore\n  return g(2);\n}\n",
-            "g(2)",
+            "2",
+            "Expected 0 arguments, but got 1.",
         ),
         (
             "function f(): string {\n  // @ts-ignore\n  return JSON.stringify(1, null, 2, 3);\n}\n",
-            "JSON.stringify(1, null, 2, 3)",
+            "3",
+            "Expected 1-3 arguments, but got 4.",
         ),
     ] {
         assert_eq!(
             located(source),
-            [(call.to_string(), not_lowered("a `CallExpression`"))],
+            [(at.to_string(), message.to_string()), ignored()],
             "{source}"
         );
     }
@@ -1201,16 +1241,37 @@ fn a_statement_left_out_takes_back_its_closures_parameter_tables() {
 }
 
 #[test]
-fn a_call_of_a_value_with_too_few_arguments_under_a_directive_is_refused() {
-    // The pin's TS2554, hidden by `// @ts-ignore`: no `undefined` is passed
-    // for a required parameter.
-    for source in [
-        "function main(f: (a: number, b?: number) => number): number {\n  // @ts-ignore\n  return f();\n}\n",
-        "function g(a: number, b?: number): number {\n  return a;\n}\nfunction main(): number {\n  // @ts-ignore\n  return g();\n}\n",
+fn a_call_of_a_value_with_too_few_arguments_under_a_directive_is_the_pins_error() {
+    // The pin's TS2554, which `// @ts-ignore` does not hide (row
+    // `suppression-directives`): the call is its placeholder, so no
+    // `undefined` is passed for a required parameter.
+    for (source, callee) in [
+        (
+            "function main(f: (a: number, b?: number) => number): number {\n  // @ts-ignore\n  return f();\n}\n",
+            "f",
+        ),
+        (
+            "function g(a: number, b?: number): number {\n  return a;\n}\nfunction main(): number {\n  // @ts-ignore\n  return g();\n}\n",
+            "g",
+        ),
     ] {
-        let found = located(source);
-        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-        assert_eq!(found[0].1, not_lowered("a `CallExpression`"), "{source}");
+        let (t, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        assert_eq!(
+            at_texts(source, &diagnostics),
+            [
+                (
+                    callee.to_string(),
+                    "Expected 1-2 arguments, but got 0.".to_string()
+                ),
+                ignored(),
+            ],
+            "{source}"
+        );
+        assert_eq!(
+            spans_text(source, &common::placeholders(&t)),
+            [format!("{callee}()")],
+            "{source}"
+        );
     }
 }
 
@@ -1262,34 +1323,28 @@ fn a_rest_parameter_before_another_is_the_pins_error_alone() {
             "{source}\n{found:#?}"
         );
     }
-    // Hidden by a suppression directive, it is refused: in a closure, a
-    // function expression and a nested function too.
-    for (source, at) in [
-        (
-            "function main(): number {\n  // @ts-ignore\n  const g = (...xs: number[], y: number): number => y;\n  return 0;\n}\n",
-            "...xs: number[]",
-        ),
-        (
-            "function main(): number {\n  // @ts-ignore\n  const g = function (...xs: number[], y: number): number {\n    return y;\n  };\n  return 0;\n}\n",
-            "...xs: number[]",
-        ),
-        (
-            "function main(): number {\n  // @ts-ignore\n  function g(...xs: number[], y: number): number {\n    return y;\n  }\n  return 0;\n}\n",
-            "...xs: number[]",
-        ),
+    // Under a suppression directive, which hides nothing (row
+    // `suppression-directives`), it is the pin's error and the directive's
+    // warning, the error covering the refusal: in a closure, a function
+    // expression, a nested function and a top-level function called.
+    for source in [
+        "function main(): number {\n  // @ts-ignore\n  const g = (...xs: number[], y: number): number => y;\n  return 0;\n}\n",
+        "function main(): number {\n  // @ts-ignore\n  const g = function (...xs: number[], y: number): number {\n    return y;\n  };\n  return 0;\n}\n",
+        "function main(): number {\n  // @ts-ignore\n  function g(...xs: number[], y: number): number {\n    return y;\n  }\n  return 0;\n}\n",
+        "// @ts-ignore\nfunction f(...xs: number[], y: number): number {\n  return y;\n}\nfunction main(): number {\n  return f([1], 2);\n}\n",
     ] {
         assert_eq!(
             located(source),
-            [(at.to_string(), not_lowered("a `Parameter`"))],
+            [
+                (
+                    "...".to_string(),
+                    "A rest parameter must be last in a parameter list.".to_string()
+                ),
+                ignored(),
+            ],
             "{source}"
         );
     }
-    let source = "// @ts-ignore\nfunction f(...xs: number[], y: number): number {\n  return y;\n}\nfunction main(): number {\n  return f([1], 2);\n}\n";
-    let found = located(source);
-    assert_eq!(
-        found,
-        [("...xs: number[]".to_string(), not_lowered("a `Parameter`"))]
-    );
 }
 
 #[test]
@@ -1410,7 +1465,8 @@ fn a_refused_construct_in_a_default_leaves_its_function_in_the_tree() {
 #[test]
 fn a_rest_parameter_with_an_initializer_is_the_pins_error_alone() {
     // TS1186 (JavaScript rejects it too) covers the refusal, a call of the
-    // function no second error; under a directive it is refused.
+    // function no second error; a directive hides nothing (row
+    // `suppression-directives`): the error and the directive's warning.
     let source = "function f(...xs: number[] = []): number {\n  return xs.length;\n}\nfunction main(): number {\n  return f();\n}\n";
     let found: Vec<String> = located(source)
         .into_iter()
@@ -1423,25 +1479,42 @@ fn a_rest_parameter_with_an_initializer_is_the_pins_error_alone() {
     let source = "// @ts-ignore\nfunction f(...xs: number[] = []): number {\n  return xs.length;\n}\nfunction main(): number {\n  return 0;\n}\n";
     assert_eq!(
         located(source),
-        [(
-            "...xs: number[] = []".to_string(),
-            not_lowered("a `Parameter`")
-        )]
+        [
+            (
+                "xs".to_string(),
+                "A rest parameter cannot have an initializer.".to_string()
+            ),
+            ignored(),
+        ]
     );
 }
 
 #[test]
 fn a_parameter_of_a_question_mark_and_a_default_is_defaulted() {
-    // `x?: number = 3` is the pin's TS1015; JavaScript runs the default
-    // (the `?` is TypeScript's): under a directive, the parameter is
-    // initialized from its default, of a function and of a closure.
+    // `x?: number = 3` is the pin's TS1015, which a directive does not
+    // hide (row `suppression-directives`); JavaScript runs the default
+    // (the `?` is TypeScript's): the parameter keeps its initialization
+    // from its default, of a function and of a closure, the default the
+    // error's placeholder (INT-026).
     for source in [
         "// @ts-ignore\nfunction f(x?: number = 3): number {\n  return x;\n}\n",
         "function main(): number {\n  // @ts-ignore\n  const g = (x?: number = 3): number => x;\n  return g();\n}\n",
     ] {
-        let t = lowered(source);
+        let (t, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        assert_eq!(
+            at_texts(source, &diagnostics),
+            [
+                (
+                    "x".to_string(),
+                    "Parameter cannot have question mark and initializer.".to_string()
+                ),
+                ignored(),
+            ],
+            "{source}"
+        );
         assert_eq!(t.parameter_default_prologues.len(), 1, "{source}");
         assert_eq!(t.parameter_initializations.len(), 1, "{source}");
+        assert_eq!(spans_text(source, &common::placeholders(&t)), ["3"]);
     }
 }
 

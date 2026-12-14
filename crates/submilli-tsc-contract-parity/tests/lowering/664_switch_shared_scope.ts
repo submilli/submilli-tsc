@@ -1,7 +1,4 @@
-// result: 3,tdz|3,-2|7,-1|3,tdz|1,tdz|4,tdz1|1,tdz|0,5|2,tdz|0,1|4,tdz|2,tdz|tdz,0|tdz,cb
-// A clause that runs into the next is TypeScript's TS7029 in submilli mode
-// (INT-008, `noFallthroughCasesInSwitch`); `// @ts-ignore` above each one
-// suppresses it, so the program runs as JavaScript runs it.
+// result: 3,tdz|7,-1|3,tdz|1,tdz|4,tdz1|1,tdz|0,5|1,tdz|0,1|4,tdz|1,tdz|tdz,0|tdz,cb
 // The names of a `switch`'s clauses used outside their clause (INT-072,
 // D-453): JavaScript's case block is one scope, so the case block's names
 // are declared around the `switch`, each set where its declaration runs,
@@ -13,15 +10,6 @@ function lets(x: number): string {
     case 1: try { return String(y); } catch (e) { return e instanceof ReferenceError ? "tdz" : "other"; }
   }
   return "none";
-}
-function fallthrough(x: number): number {
-  let r = 0;
-  switch (x) {
-    // @ts-ignore
-    case 0: let y: number | undefined = 3;
-    case 1: try { r = y ?? -1; } catch (e) { r = -2; } break;
-  }
-  return r;
 }
 function closures(x: number): number {
   let f: () => number = () => 0;
@@ -69,8 +57,7 @@ function hoisted(x: number): number {
 }
 function mergedEnum(x: number): string {
   switch (x) {
-    // @ts-ignore
-    case 0: enum E { A = 1 }
+    case 0: enum E { A = 1 } return String(E.A);
     case 1: enum E { B = 2 } return String(E.B);
     case 2: try { return String(E.A); } catch (e) { return e instanceof ReferenceError ? "tdz" : "other"; }
   }
@@ -94,8 +81,7 @@ function shorthand(x: number): string {
 function mergedLater(x: number): string {
   try {
     switch (x) {
-      // @ts-ignore
-      case 0: enum E { A = 1 }
+      case 0: enum E { A = 1 } return String(E.A);
       case 1: enum E { B = 2 } return String(E.B);
     }
     return "none";
@@ -108,8 +94,7 @@ function values(x: number): string {
   let r = "";
   try {
     switch (x) {
-      // @ts-ignore
-      case 0: r += run(() => String(n = 5) + String(--n) + String([n] = [7]));
+      case 0: r += run(() => String(n = 5) + String(--n) + String([n] = [7])); break;
       case 1: let n: number = 0; r += String(n); break;
     }
   } catch (e) {
@@ -122,8 +107,7 @@ function callee(x: number): string {
   let r = "";
   try {
     switch (x) {
-      // @ts-ignore
-      case 0: r += run(() => cb());
+      case 0: r += run(() => cb()); break;
       case 1: const cb = (): string => "cb"; r += cb(); break;
     }
   } catch (e) {
@@ -134,7 +118,6 @@ function callee(x: number): string {
 function main(): string {
   return [
     lets(0) + "," + lets(1),
-    fallthrough(0) + "," + fallthrough(1),
     closures(0) + "," + closures(1),
     functions(0) + "," + functions(1),
     enums(0) + "," + enums(1),

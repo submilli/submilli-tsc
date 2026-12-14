@@ -650,7 +650,7 @@ fn a_member_target_of_a_pattern_or_a_loop_head_writes_the_part_that_declares_it(
 fn a_generic_target_written_what_its_constraint_does_not_take_is_refused() {
     // (I-475.) A generic part's member written a value its type at the
     // constraints does not take (TypeScript's `any` takes it): refused, row
-    // `any-ban`'s (I-287, PRF-002), in each write route, no ill-typed
+    // `any-ban`'s (I-287, PRF-015), in each write route, no ill-typed
     // write.
     let construct = not_lowered(
         "the member `this.a` of `this` narrowed to a generic class in a branch no value reaches, which TypeScript types by `any` type arguments, written a value its type at the type parameters' constraints does not take",

@@ -203,7 +203,7 @@ fn an_array_a_closure_writes_or_an_alias_holds_is_read_at_the_type_typescript_ev
     // keeps the `number[]` evolved by the function's own push,
     // TypeScript's type, though the array holds a string (row
     // `no-evolving-any`, its `Proposed` part: such an array has no proven
-    // type, PRF-002).
+    // type, PRF-015).
     for write in ["xs.push(\"s\")", "xs[1] = \"s\""] {
         let source = format!(
             "function f(): number {{\n  const xs = [];\n  const add = () => {{\n    {write};\n  }};\n  xs.push(2);\n  add();\n  return xs[1];\n}}\n"

@@ -184,7 +184,7 @@ fn a_main_the_lowering_leaves_out_is_no_missing_main() {
     // A `main` the lowering refuses is reported once, by us: the tree's
     // `unparsed_main` says its error is reported, so the engine's rule of
     // a missing `main` adds none (one root).
-    let source = "function main(this: void): number {\n  return 1;\n}\n";
+    let source = "function main(this: unknown): number {\n  return 1;\n}\n";
     let failed = compile(source).unwrap_err();
     assert_eq!(failed.fatal, None);
     assert_eq!(

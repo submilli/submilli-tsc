@@ -705,9 +705,11 @@ fn a_functions_packages_run_records_its_invocation_plan() {
 }
 
 #[test]
-fn a_global_of_the_prelude_exported_from_a_package_is_refused() {
-    // TypeScript's TS2661 covers the refusal; under a directive that hides
-    // it, the refusal is planned (PRF-002).
+fn a_global_of_the_prelude_exported_from_a_package_is_the_pins_error() {
+    // TypeScript's TS2661 covers the refusal, under a directive too, which
+    // hides nothing (row `suppression-directives`).
+    let ignored =
+        "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
     for name in ["console", "parseInt", "Math"] {
         let shown = messages(check_package(
             "@acme/p",
@@ -715,8 +717,13 @@ fn a_global_of_the_prelude_exported_from_a_package_is_refused() {
             &[],
             None,
         ));
-        assert_eq!(shown.len(), 1, "{name}: {shown:?}");
-        assert!(shown[0].starts_with("Cannot export '"), "{name}: {shown:?}");
+        assert_eq!(
+            shown,
+            [format!(
+                "Cannot export '{name}'. Only local declarations can be exported from a module."
+            )],
+            "{name}"
+        );
         assert_eq!(
             messages(check_package(
                 "@acme/p",
@@ -724,9 +731,7 @@ fn a_global_of_the_prelude_exported_from_a_package_is_refused() {
                 &[],
                 None,
             )),
-            [not_lowered(&format!(
-                "the export of `{name}`, a global of the prelude, from a package"
-            ))],
+            [shown[0].as_str(), ignored],
             "{name}"
         );
     }
@@ -750,9 +755,7 @@ fn a_global_of_the_prelude_exported_from_a_package_is_refused() {
             &[],
             None,
         )),
-        [not_lowered(
-            "the export of `undefined`, a name no module declares, from a package"
-        )]
+        [shown[0].as_str(), ignored]
     );
 }
 
