@@ -2,3 +2,4 @@ types: 7 of 26 tsc entries compared, 0 differ
 
 errors:
 line 1: ours: `Function` is not available in Submilli (tsc accepts)
+line 2: ours: TypeScript types this call 'any', as its callee's type 'Function' has no call signature; 'any' is excluded from this language profile. (tsc accepts)

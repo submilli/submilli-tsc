@@ -30,8 +30,11 @@ line 154: config
 
 errors:
 line 10: ours: `declare` is not allowed in a script (tsc accepts)
+line 13: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 81: ours: `declare` is not allowed in a script (tsc accepts)
 line 95: ours: `declare` is not allowed in a script (tsc accepts)
 line 111: ours: `declare` is not allowed in a script (tsc accepts)
 line 119: ours: `Function` is not available in Submilli (tsc accepts)
+line 144: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 147: ours: `declare` is not allowed in a script (tsc accepts)
+line 150: ours: The type 'any' is excluded from this language profile. (tsc accepts)

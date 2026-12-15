@@ -2,9 +2,10 @@
 // A `this` narrowed in a branch no value reaches (INT-086, I-431, I-433):
 // twice, to two unrelated classes or to a subclass and an unrelated
 // class, each member read off the class that has it; a pattern of names
-// of the class or of the other class; a generic class's narrowing, viewed
-// at its type parameters' constraints; writes, calls, a loop and a
-// closure inside. JavaScript never takes the branches.
+// of the class or of the other class; writes, calls, a loop and a
+// closure inside (a generic class's narrowing, which TypeScript types by
+// `any` type arguments, is row `any-ban`'s error, STC0065). JavaScript
+// never takes the branches.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -26,13 +27,6 @@ class Third {
   t = 2;
   n(): number {
     return 3;
-  }
-}
-class Box<T extends string> {
-  k: T[] = [];
-  n = 2;
-  size(): number {
-    return this.k.length;
   }
 }
 function take(o: Other): number {
@@ -60,13 +54,6 @@ class C {
       return j + a + c;
     }
     return 7;
-  }
-  generic(): number {
-    if (this instanceof Box) {
-      const { n } = this;
-      return this.k.length + this.size() + this.j + n;
-    }
-    return 8;
   }
   inside(): unknown {
     if (this instanceof Other) {
@@ -99,7 +86,6 @@ function main(): number {
   const c = new C();
   check(c.twice() === "no", 1);
   check(c.pattern() === 7, 2);
-  check(c.generic() === 8, 3);
   check(c.inside() === "no", 4);
   const d = new D();
   check(d.mixed() === 4 && d.twice() === "no" && d.pattern() === 7, 5);

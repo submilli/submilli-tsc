@@ -1,0 +1,5 @@
+types: 1 of 15 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 5: ours: a value of the type `<K extends string>(_: K) => <G>(_: G) => {}` is used as `F`, whose bound `(...args: any[]) => <G>(x: G) => void` takes no type arguments (tsc accepts)

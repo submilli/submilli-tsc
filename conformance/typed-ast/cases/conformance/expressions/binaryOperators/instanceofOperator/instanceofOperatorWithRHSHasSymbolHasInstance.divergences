@@ -8,6 +8,7 @@ line 25: ours: 'var' declarations are excluded from this language profile. (tsc 
 line 26: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 91: ours: `declare` is not allowed in a script (tsc accepts)
 line 97: ours: `globalThis` is not available in Submilli (tsc accepts)
+line 100: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 107: ours: `declare` is not allowed in a script (tsc accepts)
 line 109: ours: `declare` is not allowed in a script (tsc accepts)
 line 122: ours: `declare` is not allowed in a script (tsc accepts)

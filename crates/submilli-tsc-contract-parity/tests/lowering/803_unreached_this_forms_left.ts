@@ -2,18 +2,18 @@
 // The forms of a `this` narrowed in a branch no value reaches that the
 // full lowering left (INT-097): a pattern of a computed name, of a key of
 // several names, of an array pattern's element and of a name of a part of
-// no class (I-473); a generic part's `this` as a comma's value, a
+// no class (I-473); a part's `this` as a comma's value, a
 // receiver's, a condition's, `typeof`'s and a statement's, nested (I-474);
 // a member as a destructuring assignment's target (with a default, nested)
-// and as a `for…of` head's, of the class's own member, of a part's, of a
-// generic part's, a setter wider than its getter, a getter-only part, a
-// generic part beside a class part, a `for…in` head, through a comma
-// (I-475); a value of TypeScript's `this & Other & Third` held in a local,
+// and as a `for…of` head's, of the class's own member, of a part's, a
+// setter wider than its getter, a getter-only part, a part beside
+// another, a `for…in` head, through a comma (I-475); a value of TypeScript's `this & Other & Third` held in a local,
 // an array's element, a callback's parameter, a call's result and a
 // literal's property, taken apart by a pattern (with a rest; an optional
 // member of one part read through the part that declares it required),
 // its field and the class's method called, and beside an `in` guard's or
-// an interface guard's part (I-476).
+// an interface guard's part (I-476). (A generic part, which TypeScript
+// types by `any` type arguments, is row `any-ban`'s error, STC0065.)
 // JavaScript never takes the branches: each method returns what follows
 // them, and nothing a branch holds runs.
 let failed = 0;
@@ -60,8 +60,8 @@ class Third {
   o = 4;
   h = (n: number): number => n;
 }
-class Box<T extends string> {
-  a!: T;
+class Box {
+  a!: string;
   t = 2;
 }
 interface I {
@@ -132,7 +132,7 @@ class C {
       return 10;
     }
     if (this instanceof Box && this instanceof Other) {
-      [this.a] = [1];
+      [this.a] = [1 as never];
       return 11;
     }
     if (this instanceof Box) {

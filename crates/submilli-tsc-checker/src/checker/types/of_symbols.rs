@@ -495,6 +495,13 @@ impl<'a> Checker<'a> {
             // Use control flow tracked 'any[]' type for non-ambient, non-exported variables with an empty array
             // literal initializer.
             if initializer.is_some() && is_empty_array_literal(self.ast, initializer) {
+                // SUBMILLI INTERVENTION (O-177): in `submilli` mode an array
+                // a reference off row `no-evolving-any`'s closed lists holds
+                // (D-884) is declared `unknown[]`, as the flow walk proves no
+                // type of it (`hook_held_evolving_array`); Go: checker.go:getTypeForVariableLikeDeclaration
+                if let Some(held) = self.hook_held_evolving_array(declaration) {
+                    return held;
+                }
                 return self.auto_array_type;
             }
         }

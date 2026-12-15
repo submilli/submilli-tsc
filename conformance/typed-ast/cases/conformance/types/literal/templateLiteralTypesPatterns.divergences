@@ -1,0 +1,40 @@
+types: 34 of 364 tsc entries compared, 5 differ
+
+line 170: t1
+  tsc:  "1foo" | `foo${string}`
+  ours: "1foo" | `foo${string}` | undefined
+
+line 171: t2
+  tsc:  "1foo" | "xfoo" | `foo${string}`
+  ours: "1foo" | "xfoo" | `foo${string}` | undefined
+
+line 172: t3
+  tsc:  "xfoo" | `${number}foo` | `foo${string}`
+  ours: "xfoo" | `${number}foo` | `foo${string}` | undefined
+
+line 204: groupName
+  tsc:  "dataDowncast" | "downcast" | "editingDowncast" | (`${string}Downcast` & {})
+  ours: "dataDowncast" | "downcast" | "editingDowncast" | `${string}Downcast` & {}
+
+line 206: groupName
+  tsc:  "dataDowncast" | "downcast" | "editingDowncast" | ({} & `${string}Downcast`)
+  ours: "dataDowncast" | "downcast" | "editingDowncast" | {} & `${string}Downcast`
+
+errors:
+line 20: ours: `declare` is not allowed in a script (tsc accepts)
+line 29: ours: `declare` is not allowed in a script (tsc accepts)
+line 41: ours: `declare` is not allowed in a script (tsc accepts)
+line 75: ours: `declare` is not allowed in a script (tsc accepts)
+line 133: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 135: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 136: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 137: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 154: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 155: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 165: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 166: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 170: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 171: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 172: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 174: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 175: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

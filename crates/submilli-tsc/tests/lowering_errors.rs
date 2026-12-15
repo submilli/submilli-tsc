@@ -1334,7 +1334,7 @@ fn a_function_the_lowering_refuses_is_refused_where_it_is_called() {
     // each, lowered before them, are refused with their errors as the
     // roots, and the tree, which comes back whole (INT-026), names no
     // function it lacks and keeps nothing of their parameters.
-    let source = "function main(): number {\n  const a = f();\n  const b = g(1);\n  return 0;\n}\nfunction f(this: unknown): number {\n  return 1;\n}\nfunction g<T extends Box<any>>(x: number): number {\n  return x;\n}\nfunction h(y: number): Box<any> {\n  return { t: y };\n}\ninterface Box<T> {\n  t: T;\n}\n";
+    let source = "function main(): number {\n  const a = f();\n  const b = g(1);\n  return 0;\n}\nfunction f(this: unknown): number {\n  return 1;\n}\nfunction g<T extends Box<number | symbol>>(x: number): number {\n  return x;\n}\nfunction h(y: number): Box<number | symbol> {\n  return { t: y };\n}\ninterface Box<T> {\n  t: T;\n}\n";
     let checked = check_script(source, FILE).unwrap();
     let messages: Vec<&str> = checked
         .diagnostics
@@ -1345,8 +1345,8 @@ fn a_function_the_lowering_refuses_is_refused_where_it_is_called() {
         messages,
         [
             "this compiler cannot lower a `this` parameter to the runtime's typed AST yet",
-            "this compiler cannot lower the type `Box<any>` to the runtime's typed AST yet",
-            "this compiler cannot lower the type `Box<any>` to the runtime's typed AST yet"
+            "this compiler cannot lower the type `Box<number | symbol>` to the runtime's typed AST yet",
+            "this compiler cannot lower the type `Box<number | symbol>` to the runtime's typed AST yet"
         ]
     );
     assert!(checked.typed_ast.authored_parameter_types.is_empty());

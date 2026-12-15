@@ -1,0 +1,4 @@
+line 7, 15, 54, 56 type: row no-evolving-any an evolving array that escapes before a later write (`let y = x`, then `x.push(…)`; of `let x; x = [];` too) is `unknown[]` (O-177), and so are its reads and what it initializes, where tsc's flow walk gives `number[]`
+line 56 missed: row no-evolving-any `y` holds an evolving array that escapes before a later write, so it is `unknown[]` (O-177) and `y.push("hello")` is accepted, where tsc's `number[]` rejects it (TS2345)
+line 47, 48 type: row no-evolving-any `x;` (line 47) is a use before the later write `x.push(99)`, off the row's closed lists, so the array assigned in `f6` is held, `unknown[]` (D-884), an over-approximation where TypeScript's type is sound
+line 48 missed: row no-evolving-any `x` is held (D-884, line 47's use before the write), so `x` is `unknown[] | boolean[]`, reduced to `unknown[]`, and `x.push(99)` is accepted, where tsc's union rejects it (TS2345): sound, the stated over-approximation

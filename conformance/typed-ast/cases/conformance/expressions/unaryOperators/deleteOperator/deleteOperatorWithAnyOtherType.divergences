@@ -1,0 +1,19 @@
+types: 0 of 145 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 5: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 6: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 7: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 8: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 9: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 13: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 15: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 20: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 22: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 37: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 40: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 41: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 56: ours: 'delete' of anything but an optional property is excluded from this language profile. (tsc accepts)
+line 60: ours: 'delete' of anything but an optional property is excluded from this language profile. (tsc accepts)
+line 61: ours: 'delete' of anything but an optional property is excluded from this language profile. (tsc accepts)

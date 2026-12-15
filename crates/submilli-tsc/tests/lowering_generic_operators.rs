@@ -67,6 +67,14 @@ fn views_as(typed_ast: &TypedAst, view: &Type) -> bool {
     })
 }
 
+/// Row `any-ban`'s error at a read TypeScript makes while `name`'s type is
+/// circular, whose place it types `any` from it (PRF-015).
+fn circular(name: &str) -> String {
+    format!(
+        "TypeScript reads '{name}' here as 'any', its type waiting for the pattern's initializer where this default is checked, and types the expression its value reaches 'any' from it; 'any' is excluded from this language profile."
+    )
+}
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -470,21 +478,32 @@ fn a_circular_read_whose_place_does_not_take_its_resolved_type_is_rejected() {
 #[test]
 fn a_circular_read_whose_place_no_criterion_decides_is_refused_with_its_owner() {
     // A place TypeScript types `any` from the read: row `any-ban`'s
-    // (PRF-015); a place of another type no criterion decides yet (a
-    // logical assignment to an element of another type at the resolved
-    // key): I-496 (INT-095 decides I-461's, `instanceof` among them).
+    // STC0065 at the read, which covers its refusal (PRF-015); a place of another
+    // type no criterion decides yet (a logical assignment to an element of
+    // another type at the resolved key): I-496 (INT-095 decides I-461's,
+    // `instanceof` among them).
     let construct = not_lowered(
         "a read of `s` that TypeScript types `any`, its type circular where the read is checked",
     );
     let w = "const w: { a: 1 | 2; [k: string]: number } = { a: 1 };";
+    for default in ["id((s || \"d\") as string)", "id((s.length + 1) as number)"] {
+        let source = format!(
+            "{ID}{w}\nexport const [s, t = {default}] = id([\"x\"]);\nfunction main(): void {{}}\n"
+        );
+        let found = located(&source);
+        assert!(
+            found.contains(&("s".to_string(), circular("s"))),
+            "{source}\n{found:#?}"
+        );
+        assert!(
+            found.iter().all(
+                |(_, message)| !message.starts_with("this compiler cannot lower")
+                    && !message.contains("is read in a default of its own pattern")
+            ),
+            "{source}\n{found:#?}"
+        );
+    }
     for (declarations, default, items, owner) in [
-        (w, "id((s || \"d\") as string)", "[\"x\"]", "owner PRF-015"),
-        (
-            w,
-            "id((s.length + 1) as number)",
-            "[\"x\"]",
-            "owner PRF-015",
-        ),
         (
             w,
             "id((w[s] ??= 2))",
@@ -688,40 +707,33 @@ fn a_circular_read_beside_an_any_or_in_a_property_read_on_an_operators_left_is_d
 
 #[test]
 fn a_member_element_or_method_of_an_undecided_circular_read_is_the_reads_refusal() {
-    // (Round 2) The read's own refusal, with its owner, before the
-    // member's route asks of its `any` (`refuse_circular_receiver`): a
-    // method's call, an element, a member under `?.`.
-    let construct = not_lowered(
-        "a read of `s` that TypeScript types `any`, its type circular where the read is checked",
-    );
-    for (pattern, items) in [
-        ("[s, t = s.push(\"s\")]", "[[1, 2]]"),
-        ("[s, t = (s).at(0)]", "[\"x\"]"),
-        ("[s, t = id(s[0])]", "[\"xy\"]"),
+    // (Round 2) A method, an element: TypeScript types the member or the
+    // element `any` from the read, row `any-ban`'s STC0065 at the read
+    // (PRF-015), which covers its refusal (`refuse_circular_receiver`).
+    for (pattern, items, place) in [
+        ("[s, t = s.push(\"s\")]", "[[1, 2]]", "s.push"),
+        ("[s, t = (s).at(0)]", "[\"x\"]", "(s).at"),
+        ("[s, t = id(s[0])]", "[\"xy\"]", "s[0]"),
     ] {
         let source =
             format!("{ID}export const {pattern} = id({items});\nfunction main(): void {{}}\n");
-        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-        assert!(
-            diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.message == construct
-                    && diagnostic.notes[0].1.contains("owner PRF-015")),
-            "{source}\n{diagnostics:#?}"
+        let found = located(&source);
+        assert_eq!(
+            found,
+            [("s".to_string(), circular("s"))],
+            "{source} ({place})"
         );
     }
-    // An optional chain's step is no place decided here: refused, never
-    // an internal failure.
+    // An optional chain's step, which TypeScript types `any` from the read
+    // (`s?.length`): row `any-ban`'s error at the read, never an internal
+    // failure.
     let source = format!(
         "{ID}export const [s, t = id(s?.length)] = id([\"x\"]);\nfunction main(): void {{}}\n"
     );
-    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-    assert!(!diagnostics.is_empty());
-    assert!(
-        diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.message.starts_with("this compiler cannot lower")),
-        "{diagnostics:#?}"
+    assert_eq!(
+        located(&source),
+        [("s".to_string(), circular("s"))],
+        "{source}"
     );
 }
 
@@ -911,21 +923,16 @@ fn a_member_of_a_utility_the_first_view_did_not_reach_is_read() {
 
 #[test]
 fn a_circular_reads_property_as_a_writes_target_is_refused() {
-    // (Round 5) A write's target is no place decided here: refused (the
-    // write's value TypeScript types `any` from the read, row `any-ban`'s),
-    // never lowered nor an internal failure; its plain read is sound.
+    // (Round 5) A write's target is no place decided here: TypeScript
+    // types the property `any` from the read, row `any-ban`'s STC0065 at
+    // the read (PRF-015), which covers its refusal: never lowered nor an
+    // internal failure; its plain read is sound.
     for default in ["id(o.a = 1)", "id(o.a += 1)"] {
         let source = format!(
             "{ID}export const [o, t = {default}] = id([{{ a: 0 }}]);\nfunction main(): void {{}}\n"
         );
-        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-        assert!(!diagnostics.is_empty(), "{source}");
-        assert!(
-            diagnostics
-                .iter()
-                .all(|diagnostic| diagnostic.message.starts_with("this compiler cannot lower")),
-            "{source}\n{diagnostics:#?}"
-        );
+        let found = located(&source);
+        assert_eq!(found, [("o".to_string(), circular("o"))], "{source}");
     }
     lowered(&format!(
         "{ID}const [o, t = id(o.a)] = id([{{ a: 0 }}]);\nfunction main(): void {{}}\n"

@@ -1,0 +1,1 @@
+line 9-10, 25-26 type: artifact tsc names an alias or an interface the tree writes out, or the reverse (a union's members, a constraint, a mapped type's member)

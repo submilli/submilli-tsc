@@ -4,4 +4,7 @@ errors:
 line 2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 14: ours: `Function` is not available in Submilli (tsc accepts)
 line 17: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 18: ours: TypeScript types this call 'any', as its callee's type 'SubFunc' has no call signature; 'any' is excluded from this language profile. (tsc accepts)
+line 19: ours: TypeScript types this call 'any', as its callee's type 'SubFunc' has no call signature; 'any' is excluded from this language profile. (tsc accepts)
+line 20: ours: TypeScript types this call 'any', as its callee's type 'SubFunc' has no call signature; 'any' is excluded from this language profile. (tsc accepts)
 line 31: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

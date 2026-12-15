@@ -1,0 +1,9 @@
+types: 1 of 9 tsc entries compared, 1 differ
+
+line 4: id
+  tsc:  string
+  ours: string | undefined
+
+errors:
+line 1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 8: ours: The type 'any' is excluded from this language profile. (tsc accepts)

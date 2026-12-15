@@ -1,0 +1,1 @@
+line 170-172, 204, 206 type: artifact a template literal type of substitutions the normalizer does not read, so the type is compared as written: the `| undefined` of the slot of a `let` declared without an initializer (D-360), parentheses and the order of members are not equated: one type

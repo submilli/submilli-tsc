@@ -3,3 +3,8 @@ types: 0 of 95 tsc entries compared, 0 differ
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
 line 4: ours: method `concat` declares type parameters, but `Array.concat`, which it implements, does not (tsc accepts)
+line 19: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 20: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 21: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 22: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 23: ours: The type 'any' is excluded from this language profile. (tsc accepts)

@@ -791,6 +791,11 @@ pub struct Checker<'a> {
     /// full by `noErrorTruncation`, which `submilli` mode bounds
     /// (`profile::UNTRUNCATED_TYPE_TEXT`); Go: checker.go:Checker.
     pub(crate) untruncated_type_text: usize,
+    /// SUBMILLI INTERVENTION (O-177): the arrays declared empty that a
+    /// reference off row `no-evolving-any`'s closed lists holds, by source
+    /// file, each file's found once (`profile::hook_held_evolving_array`);
+    /// empty in `pin` mode; Go: checker.go:Checker.
+    pub(crate) held_evolving_arrays: FxHashMap<Node, FxHashSet<Node>>,
     pub enum_number_index_info: IndexInfoId,
     pub any_base_type_index_info: IndexInfoId,
     pub pattern_ambient_modules: Vec<PatternAmbientModule>,
@@ -1308,6 +1313,8 @@ impl<'a> Checker<'a> {
             typed_facts: TypedFacts::new(compiler_options.submilli_scope().is_some()),
             // SUBMILLI INTERVENTION (D-827): none printed yet; Go: checker.go:NewChecker.
             untruncated_type_text: 0,
+            // SUBMILLI INTERVENTION (O-177): none found yet; Go: checker.go:NewChecker.
+            held_evolving_arrays: FxHashMap::default(),
             enum_number_index_info: IndexInfoId::NIL,
             any_base_type_index_info: IndexInfoId::NIL,
             pattern_ambient_modules: Vec::new(),

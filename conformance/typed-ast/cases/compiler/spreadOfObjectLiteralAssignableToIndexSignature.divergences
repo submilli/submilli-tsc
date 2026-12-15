@@ -1,0 +1,129 @@
+types: 44 of 76 tsc entries compared, 31 differ
+
+line 1: foo
+  tsc:  Record<never, never>
+  ours: {}
+
+line 5: {...(foo !== undefined ? {foo} : {})}
+  tsc:  { foo?: Record<never, never> | undefined; }
+  ours: { foo?: {} }
+
+line 5: foo !== undefined ? {foo} : {}
+  tsc:  { foo: Record<never, never>; } | {}
+  ours: {} | { foo: {} }
+
+line 5: foo
+  tsc:  Record<never, never>
+  ours: {}
+
+line 5: foo
+  tsc:  Record<never, never>
+  ours: {}
+
+line 5: {foo}
+  tsc:  { foo: Record<never, never>; }
+  ours: { foo: {} }
+
+line 6: {...(foo && {foo})}
+  tsc:  { foo: Record<never, never>; }
+  ours: { foo: {} }
+
+line 6: foo && {foo}
+  tsc:  { foo: Record<never, never>; }
+  ours: { foo: {} }
+
+line 6: foo
+  tsc:  Record<never, never>
+  ours: {}
+
+line 6: foo
+  tsc:  Record<never, never>
+  ours: {}
+
+line 6: {foo}
+  tsc:  { foo: Record<never, never>; }
+  ours: { foo: {} }
+
+line 7: {...(foo !== undefined && {foo})}
+  tsc:  { foo?: Record<never, never> | undefined; }
+  ours: { foo?: {} }
+
+line 7: foo !== undefined && {foo}
+  tsc:  false | { foo: Record<never, never>; }
+  ours: false | { foo: {} }
+
+line 7: foo
+  tsc:  Record<never, never>
+  ours: {}
+
+line 7: foo
+  tsc:  Record<never, never>
+  ours: {}
+
+line 7: {foo}
+  tsc:  { foo: Record<never, never>; }
+  ours: { foo: {} }
+
+line 11: {...(foo !== undefined ? {foo} : {})}
+  tsc:  { foo?: Record<never, never> | undefined; }
+  ours: { foo?: {} }
+
+line 11: foo !== undefined ? {foo} : {}
+  tsc:  { foo: Record<never, never>; } | {}
+  ours: {} | { foo: {} }
+
+line 11: foo
+  tsc:  Record<never, never>
+  ours: {}
+
+line 11: foo
+  tsc:  Record<never, never>
+  ours: {}
+
+line 11: {foo}
+  tsc:  { foo: Record<never, never>; }
+  ours: { foo: {} }
+
+line 12: {...(foo && {foo})}
+  tsc:  { foo: Record<never, never>; }
+  ours: { foo: {} }
+
+line 12: foo && {foo}
+  tsc:  { foo: Record<never, never>; }
+  ours: { foo: {} }
+
+line 12: foo
+  tsc:  Record<never, never>
+  ours: {}
+
+line 12: foo
+  tsc:  Record<never, never>
+  ours: {}
+
+line 12: {foo}
+  tsc:  { foo: Record<never, never>; }
+  ours: { foo: {} }
+
+line 13: {...(foo !== undefined && {foo})}
+  tsc:  { foo?: Record<never, never> | undefined; }
+  ours: { foo?: {} }
+
+line 13: foo !== undefined && {foo}
+  tsc:  false | { foo: Record<never, never>; }
+  ours: false | { foo: {} }
+
+line 13: foo
+  tsc:  Record<never, never>
+  ours: {}
+
+line 13: foo
+  tsc:  Record<never, never>
+  ours: {}
+
+line 13: {foo}
+  tsc:  { foo: Record<never, never>; }
+  ours: { foo: {} }
+
+errors:
+line 3: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 9: ours: The type 'any' is excluded from this language profile. (tsc accepts)

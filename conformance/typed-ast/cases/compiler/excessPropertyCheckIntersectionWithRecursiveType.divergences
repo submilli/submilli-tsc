@@ -1,0 +1,32 @@
+types: 38 of 123 tsc entries compared, 6 differ
+
+line 21: schemaObj2
+  tsc:  { props: { l1: { props: { l2: ({ type: 'boolean'; } & Example<false>) | ({ type: 'boolean'; } & Example<true>); }; } & Example<{ l2: boolean; }>; }; } & Example<Request>
+  ours: { ex?: Request | null; props: { l1: { ex?: { l2: boolean } | null; props: { l2: { ex?: false | null; type: "boolean" } | { ex?: true | null; type: "boolean" } } } } }
+
+line 47: schemaObj4
+  tsc:  { props: Example<Request> & { l1: { props: Example<{ l2: boolean; }> & { l2: ({ type: 'boolean'; } & Example<false>) | ({ type: 'boolean'; } & Example<true>); }; }; }; }
+  ours: { props: { ex?: Request | null; l1: { props: { ex?: { l2: boolean } | null; l2: { ex?: false | null; type: "boolean" } | { ex?: true | null; type: "boolean" } } } } }
+
+line 78: grandUser
+  tsc:  User & { children: (User & { children: User[]; })[]; }
+  ours: { children: { children: User[]; name: string }[]; name: string }
+
+line 102: grandUser.children[0]
+  tsc:  User & { children: User[]; }
+  ours: { children: User[]; name: string }
+
+line 102: grandUser.children
+  tsc:  (User & { children: User[]; })[]
+  ours: { children: User[]; name: string }[]
+
+line 102: grandUser
+  tsc:  User & { children: (User & { children: User[]; })[]; }
+  ours: { children: { children: User[]; name: string }[]; name: string }
+
+errors:
+line 60: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 61: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 65: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 67: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 69: ours: The type 'any' is excluded from this language profile. (tsc accepts)

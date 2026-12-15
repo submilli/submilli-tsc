@@ -1,4 +1,4 @@
-types: 153 of 363 tsc entries compared, 70 differ
+types: 153 of 363 tsc entries compared, 80 differ
 
 line 4: x
   tsc:  any[]
@@ -112,12 +112,24 @@ line 75: x
   tsc:  any[]
   ours: unknown[]
 
+line 76: x
+  tsc:  number[]
+  ours: unknown[]
+
 line 77: x
   tsc:  any[]
   ours: unknown[]
 
+line 78: x
+  tsc:  (string | number)[]
+  ours: unknown[]
+
 line 79: x
   tsc:  any[]
+  ours: unknown[]
+
+line 80: x
+  tsc:  (string | number | boolean)[]
   ours: unknown[]
 
 line 84: x
@@ -128,8 +140,16 @@ line 86: x
   tsc:  any[]
   ours: unknown[]
 
+line 87: x
+  tsc:  number[]
+  ours: unknown[]
+
 line 90: x
   tsc:  any[]
+  ours: unknown[]
+
+line 91: x
+  tsc:  string[]
   ours: unknown[]
 
 line 96: x
@@ -140,16 +160,32 @@ line 98: x
   tsc:  any[]
   ours: unknown[]
 
+line 99: x
+  tsc:  boolean[]
+  ours: unknown[]
+
 line 102: x
   tsc:  any[]
+  ours: unknown[]
+
+line 103: x
+  tsc:  number[]
   ours: unknown[]
 
 line 105: x
   tsc:  any[]
   ours: unknown[]
 
+line 107: x
+  tsc:  (string | number)[]
+  ours: unknown[]
+
 line 109: x
   tsc:  any[]
+  ours: unknown[]
+
+line 110: x
+  tsc:  (string | number | boolean)[]
   ours: unknown[]
 
 line 114: x
@@ -238,6 +274,10 @@ line 159: x
 
 line 160: x
   tsc:  any[]
+  ours: unknown[]
+
+line 161: x
+  tsc:  (string | number | boolean | { a: number; })[]
   ours: unknown[]
 
 line 165: x

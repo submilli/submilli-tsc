@@ -465,6 +465,20 @@ impl<'a> Checker<'a> {
             }
             if declared_type == self.auto_type || declared_type == self.auto_array_type {
                 if self.is_empty_array_assignment(node) {
+                    // SUBMILLI INTERVENTION (O-177): in `submilli` mode an
+                    // empty array assigned to a variable TypeScript types by
+                    // its assignments, which a reference off row
+                    // `no-evolving-any`'s closed lists holds (D-884), is
+                    // `unknown[]`, as the flow walk proves no type of it
+                    // (`hook_held_evolving_assignment`); Go: flow.go:getTypeAtFlowAssignment
+                    if declared_type == self.auto_type
+                        && let Some(held) = self.hook_held_evolving_assignment(reference)
+                    {
+                        return FlowType {
+                            t: held,
+                            incomplete: false,
+                        };
+                    }
                     let never_type = self.never_type;
                     return FlowType {
                         t: self.get_evolving_array_type(never_type),

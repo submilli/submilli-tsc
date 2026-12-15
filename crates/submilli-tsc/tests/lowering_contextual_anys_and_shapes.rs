@@ -24,6 +24,9 @@ const FILE: FileId = FileId(4);
 
 const IMPLICIT_ANY: &str = "Parameter 'x' implicitly has an 'any' type.";
 
+/// Row `any-ban`'s error at a written `any` (STC0065, PRF-015).
+const BANNED: &str = "The type 'any' is excluded from this language profile.";
+
 /// The diagnostics of `source`, each with the source text it is at.
 fn located(source: &str) -> Vec<(String, String)> {
     typecheck_to_typed_ast(source, FILE)
@@ -104,6 +107,34 @@ fn as_fixed_refusing(body: &str) {
         "{body}: the fixed program refuses nothing"
     );
     assert_eq!(found, fixed, "{body}");
+}
+
+/// Asserts that `body` beside the error and its fixed program each report
+/// row `any-ban`'s error at the written `any` (STC0065) and refuse nothing:
+/// the error roots the type, and covers its uses (PRF-015, D-880).
+fn banned_as_fixed(body: &str) {
+    banned_beside(body, &[]);
+}
+
+/// [`banned_as_fixed`], with the refusals `residue` beside the ban's error
+/// in both programs: a closure's parameter whose contextual type the
+/// written `any` gives through an alias, a variable's declared type or a
+/// method's type parameter default, which the error does not cover yet
+/// (I-761, a cascade in a program with an error).
+fn banned_beside(body: &str, residue: &[&str]) {
+    let (found, fixed) = covered_places(body);
+    assert_eq!(found, fixed, "{body}");
+    assert_eq!(fixed, residue, "{body}");
+    for f in ["(x) => x", "(x: number) => x"] {
+        let source = program(&format!("const f = {f};\n{body}"));
+        let found = located(&source);
+        assert!(
+            found
+                .iter()
+                .any(|(text, message)| text == "any" && message == BANNED),
+            "{source}\n{found:#?}"
+        );
+    }
 }
 
 const SYM: &str = "(1 as unknown as symbol)";
@@ -216,28 +247,56 @@ fn a_parameter_of_no_any_is_refused_for_its_own_type() {
 fn a_parameter_whose_any_the_instance_does_not_make_is_refused() {
     // (A parameter's `any` written in the signature, through an alias too,
     // given as a type argument, or a type parameter's default where
-    // nothing is inferred, is no error's: refused as in the fixed
-    // program, though the call holds a value an error typed.)
-    for body in [
-        "type A = any;\nfunction n(x: number, cb: (t: A) => void): void {}\nn(f(1), (t) => { const z = [t]; });",
-        "type CB = (t: any) => void;\nfunction k(x: number, cb: CB): void {}\nk(f(1), (t) => { const z = [t]; });",
-        "function k<T>(x: number, cb: (t: T) => void): void {}\nk<any>(f(1), (t) => { const z = [t]; });",
-        "function k<T = any>(x: number, cb: (t: T) => void): void {}\nk(f(1), (t) => { const z = [t]; });",
-        "function k<T = any>(x: number, cb: (t: T) => void): void {}\nconst q = f(1);\nk(q, (t) => { const z = [t]; });",
-        "function k<T, U = any>(x: T, cb: (t: T, u: U) => void): void {}\nk(f(1), (t, u) => { const z = [u]; });",
-        "class B<T> { each<U = any>(cb: (t: T, u: U) => void): void {} }\nconst b = new B<ReturnType<typeof f>>();\nb.each((t, u) => { const z = [u]; });",
-        "function k<T>(o: { v: T; cb: (t: any) => void }): void {}\nk({ v: f(1), cb: (t) => { const z = [t]; } });",
+    // nothing is inferred, is no error's: it is the written `any`'s, row
+    // `any-ban`'s STC0065 at the keyword, whose error roots the type and
+    // covers the parameter's uses, as in the fixed program, though the
+    // call holds a value an error typed (PRF-015, D-880).)
+    for (body, residue) in [
+        (
+            "type A = any;\nfunction n(x: number, cb: (t: A) => void): void {}\nn(f(1), (t) => { const z = [t]; });",
+            &["t"][..],
+        ),
+        (
+            "type CB = (t: any) => void;\nfunction k(x: number, cb: CB): void {}\nk(f(1), (t) => { const z = [t]; });",
+            &["t"],
+        ),
+        (
+            "function k<T>(x: number, cb: (t: T) => void): void {}\nk<any>(f(1), (t) => { const z = [t]; });",
+            &[],
+        ),
+        (
+            "function k<T = any>(x: number, cb: (t: T) => void): void {}\nk(f(1), (t) => { const z = [t]; });",
+            &[],
+        ),
+        (
+            "function k<T = any>(x: number, cb: (t: T) => void): void {}\nconst q = f(1);\nk(q, (t) => { const z = [t]; });",
+            &[],
+        ),
+        (
+            "function k<T, U = any>(x: T, cb: (t: T, u: U) => void): void {}\nk(f(1), (t, u) => { const z = [u]; });",
+            &[],
+        ),
+        (
+            "class B<T> { each<U = any>(cb: (t: T, u: U) => void): void {} }\nconst b = new B<ReturnType<typeof f>>();\nb.each((t, u) => { const z = [u]; });",
+            &["u"],
+        ),
+        (
+            "function k<T>(o: { v: T; cb: (t: any) => void }): void {}\nk({ v: f(1), cb: (t) => { const z = [t]; } });",
+            &[],
+        ),
     ] {
-        as_fixed_refusing(body);
+        banned_beside(body, residue);
     }
     // (A type argument written of a type an error made is a source.)
     as_fixed(
         "function k<T>(x: number, cb: (t: T) => void): void {}\nk<ReturnType<typeof f>>(1, (t) => { const z = [t]; });",
     );
     // (A receiver's type argument of the error's beside a parameter of the
-    // method's default: the first is the error's, the second refused.)
-    as_fixed_refusing(
+    // method's default: the first is the error's, the second the written
+    // `any`'s, its refusal beside the ban's error, I-761.)
+    banned_beside(
         "class B<T> { each<U = any>(cb: (t: T, u: U) => void): void {} }\nconst b = new B<ReturnType<typeof f>>();\nb.each((t, u) => { const z = [t, u]; });",
+        &["u"],
     );
 }
 
@@ -259,12 +318,10 @@ fn a_shape_of_no_lowering_stays_refused_beside_an_error_in_a_part() {
         "function g<T extends unknown[]>(v: [...T, ReturnType<typeof f>?]) {}",
         // A `this` parameter's (O-60).
         "function g(v: (this: number, y: ReturnType<typeof f>) => void) {}",
-        // A cast's written type, of any part of its own (a `symbol`, a
-        // written `any`).
+        // A cast's written type, of any part of its own (a `symbol`).
         "const v = 1 as unknown as [number, ...ReturnType<typeof f>[]];",
         "const v = 1 as unknown as new () => ReturnType<typeof f>;",
         "const v = 1 as unknown as { a: symbol; b: ReturnType<typeof f> };",
-        "const v = 1 as unknown as { a: any; b: ReturnType<typeof f> };",
         // Types that hold themselves through a property, a parameter, a
         // tuple's element, an index signature, an intersection's member,
         // a mapped type's member.
@@ -279,6 +336,9 @@ fn a_shape_of_no_lowering_stays_refused_beside_an_error_in_a_part() {
     ] {
         as_fixed_refusing(body);
     }
+    // (A written `any` is no part of its own: row `any-ban`'s STC0065 at
+    // the keyword roots the type, in both programs, PRF-015, D-880.)
+    banned_as_fixed("const v = 1 as unknown as { a: any; b: ReturnType<typeof f> };");
     let source = program(
         "function recursive() { let x = <T>(subkey: T) => recursive(); return x as typeof x & { p }; }",
     );
@@ -358,10 +418,10 @@ fn a_closures_position_is_its_declared_parameters() {
     );
     // (Past a spread, the arguments' positions are not the declared
     // parameters': a closure there is not taken, so `t`, of the written
-    // `any` the spread's length puts it at, is refused as in the fixed
+    // `symbol` the spread's length puts it at, is refused as in the fixed
     // program, not read as the `number` parameter at its index.)
     as_fixed_refusing(
-        "function k<T>(a: T, b: number, cb: (t: any) => void): void {}\nconst v = f(1);\nk(...([v, 1] as const), (t) => { const z = [t]; });",
+        "function k<T>(a: T, b: number, cb: (t: symbol) => void): void {}\nconst v = f(1);\nk(...([v, 1] as const), (t) => { const z = [t]; });",
     );
 }
 

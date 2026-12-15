@@ -1,0 +1,1 @@
+line 26, 28-30, 33-34, 37-38, 44, 47-48 type: artifact tsc names an alias or an interface the tree writes out, or the reverse (a union's members, a constraint, a mapped type's member), at the slot of a `let` declared without an initializer, which the tree types `T | undefined` (D-360): the comparison admits the `| undefined` only where it reads tsc's type as the tree's

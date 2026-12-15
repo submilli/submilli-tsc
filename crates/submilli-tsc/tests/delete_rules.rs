@@ -149,6 +149,12 @@ fn a_delete_the_pin_rejects_is_the_pins_error_alone() {
                 "The operand of a 'delete' operator must be a property reference.".to_string(),
                 Vec::new()
             ),
+            // The cast's written `any` is row `any-ban`'s.
+            (
+                "any".to_string(),
+                "The type 'any' is excluded from this language profile.".to_string(),
+                vec!["write the type the value holds: a concrete type, an interface, or `unknown`, which is narrowed before it is used".to_string()]
+            ),
             (
                 "// @ts-ignore".to_string(),
                 "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"

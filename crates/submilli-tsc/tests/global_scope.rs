@@ -567,6 +567,63 @@ fn dependencies_are_imported_and_transitive_packages_resolve_as_types() {
 }
 
 #[test]
+fn a_packages_declaration_of_any_is_rejected_where_it_is_read() {
+    // Row `any-ban` (PRF-015): a package's function of the error type, which
+    // the renderer writes `any`, is rejected at each read of it, by name or
+    // through a namespace import (the member read, not the namespace it
+    // reads through): the innermost expression of the `any`, its calls
+    // holding it; the package's other members are no error.
+    let mut kit = PackageDeclaration::with_package("@acme/kit");
+    kit.values.insert(
+        "loose".to_string(),
+        function("@acme/kit", "loose", Vec::new(), Type::Error),
+    );
+    kit.values.insert(
+        "tight".to_string(),
+        function("@acme/kit", "tight", Vec::new(), Type::Number),
+    );
+    let made = "TypeScript types this expression '() => any', whose 'any' is excluded from this language profile.".to_string();
+    let source = "import { loose, tight } from \"@acme/kit\";\nimport * as k from \"@acme/kit\";\nconst a: number = loose();\nconst b: number = k.loose() + k.tight() + tight();\nconsole.log(a, b);\n";
+    assert_eq!(
+        infer_with(source, vec![kit.clone()], &[]),
+        Ok(vec![
+            (made.clone(), "loose".to_string()),
+            (made.clone(), "k.loose".to_string()),
+        ])
+    );
+    // (Round 14's guard audit.) A call of a package's generic function
+    // whose type parameter's default is `any`, of no context: the call,
+    // whose callee's type holds no `any`.
+    let mut generic = generic_function(
+        "@acme/kit",
+        "make",
+        &["T"],
+        Vec::new(),
+        Type::TypeVar("T".to_string()),
+    );
+    if let ValueKind::Function { generics, .. } = &mut generic.kind {
+        generics.defaults.insert("T".to_string(), Type::Error);
+    }
+    let mut maker = PackageDeclaration::with_package("@acme/kit");
+    maker.values.insert("make".to_string(), generic);
+    let source = "import { make } from \"@acme/kit\";\nconst m = make();\nconsole.log(m);\n";
+    assert_eq!(
+        infer_with(source, vec![maker], &[]),
+        Ok(vec![(
+            "TypeScript types this expression 'any', whose 'any' is excluded from this language profile.".to_string(),
+            "make()".to_string()
+        )])
+    );
+    // (Round 14's rust review.) Through the namespace by its key: the
+    // element read.
+    let source = "import * as k from \"@acme/kit\";\nconst b: number = k[\"loose\"]() + k[\"tight\"]();\nconsole.log(b);\n";
+    assert_eq!(
+        infer_with(source, vec![kit], &[]),
+        Ok(vec![(made, "k[\"loose\"]".to_string())])
+    );
+}
+
+#[test]
 fn a_reference_no_package_declares_is_an_unknown_type_not_a_failure() {
     // `@acme/units` left out: `Point.unit` names a type no package declares.
     let source =

@@ -537,9 +537,10 @@ fn what_an_export_list_names_that_the_script_does_not_declare_has_no_entry() {
     assert_eq!(messages(&diagnostics), ["Cannot find name 'nope'."]);
     assert!(typed_ast.exports.is_empty());
     // A refused type: its declaration's error, and no entry.
-    let source = "export interface I {\n  a: any;\n}\nfunction main(): number {\n  return 1;\n}\n";
+    let source =
+        "export interface I {\n  a: symbol;\n}\nfunction main(): number {\n  return 1;\n}\n";
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    assert_eq!(messages(&diagnostics), [not_lowered("the type `any`")]);
+    assert_eq!(messages(&diagnostics), [not_lowered("the type `symbol`")]);
     assert!(typed_ast.exports.is_empty());
     // A rest of a pattern is a global of its own.
     let source = "export const [h, ...t] = [1, 2, 3];\nexport const { p, ...q } = { p: 1, r: 2 };\nfunction main(): number {\n  return h + t.length + p + q.r;\n}\n";
@@ -982,8 +983,11 @@ fn a_merged_interface_is_built_after_the_types_each_part_names() {
     let source = "interface P {\n  x: number;\n}\ninterface P {\n  q: Q;\n}\ninterface Q {\n  v: number;\n}\nfunction main(): number {\n  const p: P = { x: 1, q: { v: 2 } };\n  return p.x + p.q.v;\n}\n";
     lowered(source);
     // A later part that names a refused type: its error alone.
-    let source = "interface P {\n  x: number;\n}\ninterface P {\n  q: Q;\n}\ninterface Q {\n  v: any;\n}\nfunction main(): number {\n  return 1;\n}\n";
-    assert_eq!(messages(&refused(source)), [not_lowered("the type `any`")]);
+    let source = "interface P {\n  x: number;\n}\ninterface P {\n  q: Q;\n}\ninterface Q {\n  v: symbol;\n}\nfunction main(): number {\n  return 1;\n}\n";
+    assert_eq!(
+        messages(&refused(source)),
+        [not_lowered("the type `symbol`")]
+    );
 }
 
 #[test]

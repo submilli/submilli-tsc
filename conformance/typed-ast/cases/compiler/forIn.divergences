@@ -1,6 +1,7 @@
 types: 0 of 40 tsc entries compared, 0 differ
 
 errors:
+line 13: tsc TS7005: Variable 'arr2' implicitly has an 'any[]' type. (we accept)
 line 1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 3: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 4: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

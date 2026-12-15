@@ -1,0 +1,20 @@
+types: 30 of 198 tsc entries compared, 0 differ
+
+errors:
+line 8: ours: `declare` is not allowed in a script (tsc accepts)
+line 11: ours: `declare` is not allowed in a script (tsc accepts)
+line 15: ours: `declare` is not allowed in a script (tsc accepts)
+line 18: ours: `declare` is not allowed in a script (tsc accepts)
+line 21: ours: `declare` is not allowed in a script (tsc accepts)
+line 33: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 34: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 42: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 50: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 59: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 71: ours: `declare` is not allowed in a script (tsc accepts)
+line 78: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 79: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 80: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 81: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 82: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 83: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)

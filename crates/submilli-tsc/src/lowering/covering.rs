@@ -44,6 +44,11 @@
 //! reads are of a type an error made only where the type the checker gave
 //! the read holds an `any` ([`holds_any`], I-494).
 //!
+//! Row `any-ban`'s error (STC0065, PRF-015) counts as an implicit `any`'s:
+//! at a written `any` in a type node, or at the expression where a made
+//! `any` comes in (a narrowed read, `this` among them), whatever the type
+//! that holds it.
+//!
 //! A read's declaration is its symbol's value declaration, or, of an
 //! export's local (`export let v`), its exported symbol's (I-489).
 //!
@@ -68,7 +73,7 @@
 //! it, and their branches, [`branches`]) to the declaration or part whose
 //! type it is a part of ([`Walked::part_of`]). One no error decides whose
 //! own type is refused for itself (asked by the lowering, [`Covering::own_parts`];
-//! a written `any` and a class expression's value are, whatever is asked)
+//! a class expression's value is, whatever is asked)
 //! makes what holds it, and the reads of that which flow into a type,
 //! [`Mixed`]: a refusal of what holds such a part stays once the errors
 //! are fixed, and no error inside covers it. So does a type written of a
@@ -306,7 +311,10 @@ impl Covering {
             if !code.is_some_and(is_own_error_code) {
                 elaborable.push(key);
             }
-            if code.is_some_and(is_implicit_any_code) {
+            // (Row `any-ban`'s error at an expression is of an `any` that
+            // comes in there, as an implicit `any`'s: of the value it is
+            // at, whatever type holds it, PRF-015.)
+            if code.is_some_and(is_implicit_any_code) || diagnostic.code == Code::Stc(Stc::AnyBan) {
                 implicit_any.push(key);
             }
             if code.is_some_and(is_iteration_error_code) {
@@ -730,13 +738,13 @@ impl Covering {
                 walked.part_of = Some(part);
                 walked.split = true;
             }
-            // A written `any` is a part of the type it is in that no error
-            // makes, refused for itself (`v = { a: 1 as any }`, `m(): any`),
-            // and so is a class expression's value, a constructor the
-            // lowering has no type of whatever its parts are.
+            // A class expression's value is a part of the type it is in
+            // that no error makes, refused for itself: a constructor the
+            // lowering has no type of whatever its parts are. (A written
+            // `any` is row `any-ban`'s error, STC0065, which covers its
+            // uses as an implicit `any`'s, PRF-015.)
             if let Some(holder) = walked.part_of.filter(|_| !walked.built) {
                 match node.kind(ast) {
-                    SyntaxKind::AnyKeyword => declarations.note_written_any(holder),
                     SyntaxKind::ClassExpression => declarations.note_class_value(holder),
                     // A type written of a shape the lowering has no form for
                     // whatever its parts are is a part of its own, refused
@@ -1281,7 +1289,7 @@ impl Covering {
 /// What of a program is of a type a part of its own makes refused, whatever
 /// its errors are ([`Covering::mixed`], I-524): the spans of the
 /// declarations and value parts whose type holds such a part (one no error
-/// decides, refused for itself: a written `any`, a `symbol`), and of the
+/// decides, refused for itself: a `symbol`), and of the
 /// reads of them that flow into a type, sorted. A refusal of what holds
 /// one stays once the program's errors are fixed: no error covers it.
 #[derive(Debug, Default)]
@@ -1378,22 +1386,9 @@ impl Covering {
             .map(|(index, entry)| (index, entry.own.as_slice()))
     }
 
-    /// The declarations and parts that write `any` in a deciding place,
-    /// each with the nodes whose types are its own: what the lowering asks
-    /// whether those types hold it (where an operator makes something
-    /// else of it, they do not).
-    pub(crate) fn written_any_parts(&self) -> impl Iterator<Item = (usize, &[Node])> {
-        self.graph
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| entry.written_any)
-            .map(|(index, entry)| (index, entry.own.as_slice()))
-    }
-
     /// What holds a part of its own refused for itself ([`Mixed`]): the
-    /// declarations and parts `refused` (of [`Self::own_parts`]) and those
-    /// that write `any`, and what their types are part of, through what
+    /// declarations and parts `refused` (of [`Self::own_parts`]), and what
+    /// their types are part of, through what
     /// holds them, the declarations they decide and their reads that flow
     /// into a type (a read in a body, a condition or a call's argument of a
     /// declared return type flows into none). Each declaration is visited
@@ -5032,8 +5027,6 @@ struct Declared {
     /// a type node's), asked where no error decides it
     /// ([`Covering::own_parts`]).
     own: Vec<Node>,
-    /// Whether it writes `any` in a part of its type.
-    written_any: bool,
     /// Whether a class expression's value is a part of its type, which the
     /// lowering has no type of whatever its parts are.
     class_value: bool,
@@ -5180,7 +5173,6 @@ impl Declarations {
             kind: EntryKind::Declaration,
             parent: None,
             own: Vec::new(),
-            written_any: false,
             class_value: false,
             writing: false,
             implicit_any: false,
@@ -5291,13 +5283,6 @@ impl Declarations {
     fn note_class_value(&mut self, index: usize) {
         if let Some(entry) = self.entries.get_mut(index) {
             entry.class_value = true;
-        }
-    }
-
-    /// Notes that the declaration `index` writes `any` in its type.
-    fn note_written_any(&mut self, index: usize) {
-        if let Some(entry) = self.entries.get_mut(index) {
-            entry.written_any = true;
         }
     }
 

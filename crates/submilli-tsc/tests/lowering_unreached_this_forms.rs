@@ -45,6 +45,54 @@ fn located(source: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Row `any-ban`'s error (STC0065, PRF-015) at a read of `this` that
+/// `instanceof` of a generic class narrows to `ty`, whose type arguments
+/// TypeScript gives as `any` (I-035).
+fn narrowed_any(ty: &str) -> String {
+    format!(
+        "TypeScript narrows 'this' here to '{ty}', whose 'any' is excluded from this language profile."
+    )
+}
+
+/// The type [`generic`]'s `this` is narrowed to.
+const GENERIC: &str = "this & Other<any>";
+
+/// The typed AST of `source`, whose errors are row `any-ban`'s alone, one
+/// at each of its `reads` of `this` narrowed to `ty` (none: a program that
+/// lowers): the error covers the lowering's refusals of the reads' uses,
+/// which add none.
+fn banned(source: &str, ty: &str, reads: usize) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let found: Vec<(&str, &str)> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let start = usize::try_from(diagnostic.span.start).unwrap();
+            let end = usize::try_from(diagnostic.span.end).unwrap();
+            (&source[start..end], diagnostic.message.as_str())
+        })
+        .collect();
+    let message = narrowed_any(ty);
+    assert_eq!(
+        found,
+        vec![("this", message.as_str()); reads],
+        "{source}\n{diagnostics:#?}"
+    );
+    typed_ast
+}
+
+/// The source text of each placeholder of `typed_ast` (INT-026): what an
+/// error covers.
+fn placeholders(source: &str, typed_ast: &TypedAst) -> Vec<String> {
+    common::placeholders(typed_ast)
+        .into_iter()
+        .map(|span| {
+            let start = usize::try_from(span.start).unwrap();
+            let end = usize::try_from(span.end).unwrap();
+            source[start..end].to_string()
+        })
+        .collect()
+}
+
 fn exprs(typed_ast: &TypedAst) -> Vec<&TypedExpr> {
     (0..typed_ast.exprs_len())
         .map(|index| {
@@ -794,7 +842,9 @@ fn an_assignment_pattern_of_this_under_a_non_null_or_after_commas_holds_its_view
 
 /// A program whose class `C` has the member `body` (of a result of
 /// `unknown`) under a narrowing of `this` to the generic class `Other`,
-/// which TypeScript gives `any` type arguments (INT-093, I-449).
+/// which TypeScript gives `any` type arguments (INT-093, I-449): each read
+/// of the narrowed `this` is row `any-ban`'s error (STC0065, O-04,
+/// PRF-015), and the forms below lower in a program with that error.
 fn generic(body: &str) -> String {
     format!(
         "class Other<T extends string> {{\n  a!: T;\n  k: T[] = [];\n  n = 1;\n  get(): T | undefined {{\n    return this.k[0];\n  }}\n}}\nfunction size(n: number): number {{\n  return n;\n}}\nclass C {{\n  c = 3;\n  m(): unknown {{\n    if (this instanceof Other) {{\n      {body}\n    }}\n    return 7;\n  }}\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
@@ -804,7 +854,8 @@ fn generic(body: &str) -> String {
 #[test]
 fn a_use_no_candidate_types_is_the_view_checked_at_its_type() {
     // (INT-093, D-543.) A generic part's member read, called or written
-    // where TypeScript's `any` goes: the use read first off `this` (a
+    // where TypeScript's `any` goes, beside row `any-ban`'s error at the
+    // read of `this` (PRF-015): the use read first off `this` (a
     // receiver's access, a callee's call, a write's target's write) is the
     // view of `this` as the part, checked at its place's type (the
     // method's `unknown`, a parameter's), else TypeScript's; a
@@ -825,7 +876,7 @@ fn a_use_no_candidate_types_is_the_view_checked_at_its_type() {
         ("return this.get() ?? 0;", Type::Unknown),
     ] {
         assert_eq!(
-            checked_uses(&lowered(&generic(body))),
+            checked_uses(&banned(&generic(body), GENERIC, 1)),
             [("Other".to_string(), ty, true)],
             "{body}"
         );
@@ -843,7 +894,7 @@ fn a_use_no_candidate_types_is_the_view_checked_at_its_type() {
         "switch (this.a) {\n        case \"x\":\n          return 1;\n      }\n      return 2;",
     ] {
         assert_eq!(
-            checked_uses(&lowered(&generic(body))),
+            checked_uses(&banned(&generic(body), GENERIC, 1)),
             [("Other".to_string(), Type::Unknown, true)],
             "{body}"
         );
@@ -855,7 +906,7 @@ fn a_use_no_candidate_types_is_the_view_checked_at_its_type() {
         "this.a += \"s\";\n      return 1;",
         "this.k.push(\"q\");\n      return 1;",
     ] {
-        let typed_ast = lowered(&generic(body));
+        let typed_ast = banned(&generic(body), GENERIC, 1);
         assert!(checked_uses(&typed_ast).is_empty(), "{body}");
         assert_eq!(this_narrowed_to(&typed_ast), ["Other"], "{body}");
     }
@@ -863,10 +914,13 @@ fn a_use_no_candidate_types_is_the_view_checked_at_its_type() {
     assert!(checked_uses(&typed_ast).is_empty());
     // (The inner test's operand, then the write's view.)
     assert_eq!(this_narrowed_to(&typed_ast), ["Other", "Other"]);
-    // A member of no type parameter whose read a member's read takes keeps
-    // its read at the constraints (INT-086), no checked use.
-    let typed_ast = lowered(&generic("return this.k.length + this.n;"));
+    // A member of no type parameter whose read a member's read takes (read
+    // at the constraints, INT-086): the error covers each read of `this`,
+    // the error's placeholder, no checked use.
+    let source = generic("return this.k.length + this.n;");
+    let typed_ast = banned(&source, GENERIC, 2);
     assert!(checked_uses(&typed_ast).is_empty());
+    assert_eq!(placeholders(&source, &typed_ast), ["this", "this"]);
 }
 
 #[test]
@@ -899,13 +953,12 @@ fn checked_uses_lower_in_a_program_with_errors() {
     // (INT-026, I-471.) The checker's error alone: a pattern of a name
     // TypeScript does not find (TS2339), a key's read into a place of
     // another type (TS2322), an operator TypeScript rejects at `this`
-    // (TS2365), of two parts and of a generic one.
+    // (TS2365), of two parts and of a generic one (beside row `any-ban`'s
+    // error at the read of `this`, PRF-015).
     for source in [
         twice("const { c, zz } = this;\n        return c;"),
         twice("const n: string = this[k];\n        return n;"),
         twice("return this + 1;"),
-        generic("const { n, zz } = this;\n      return n;"),
-        generic("return this.k + 1;"),
     ] {
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
         assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
@@ -916,27 +969,55 @@ fn checked_uses_lower_in_a_program_with_errors() {
             "{source}\n{diagnostics:#?}"
         );
     }
+    for (body, error) in [
+        (
+            "const { n, zz } = this;\n      return n;",
+            (
+                "zz",
+                "Property 'zz' does not exist on type 'C & Other<any>'.",
+            ),
+        ),
+        (
+            "return this.k + 1;",
+            (
+                "this.k + 1",
+                "Operator '+' cannot be applied to types 'any[]' and 'number'.",
+            ),
+        ),
+    ] {
+        assert_eq!(
+            located(&generic(body)),
+            [
+                (error.0.to_string(), error.1.to_string()),
+                ("this".to_string(), narrowed_any(GENERIC)),
+            ],
+            "{body}"
+        );
+    }
 }
 
 #[test]
 fn what_typescript_types_any_is_refused_by_its_construct() {
     // A generic part's value or member that TypeScript types `any` where
-    // no place gives a type the tree has (a name of `any`, row `any-ban`,
-    // O-04, PRF-015), and a place of a type the tree has none of (an array
-    // pattern's implied `{ k: any }`): refused.
-    for body in [
-        "const v = this.a;\n      return v;",
-        "const { k } = this;\n      return k;",
-        "for (const x of this.k) {\n        return x;\n      }\n      return 1;",
+    // no place gives a type the tree has (a name of `any`), and a place of
+    // a type the tree has none of (an array pattern's implied `{ k: any
+    // }`): row `any-ban`'s error at the read of `this` (O-04, PRF-015),
+    // which covers the lowering's refusals of them (the lowering refused
+    // them by their construct before): the error's placeholders.
+    for (body, covered) in [
+        ("const v = this.a;\n      return v;", vec!["this.a"]),
+        (
+            "const { k } = this;\n      return k;",
+            vec!["const { k } = this;", "return k;"],
+        ),
+        (
+            "for (const x of this.k) {\n        return x;\n      }\n      return 1;",
+            vec!["for (const x of this.k) {\n        return x;\n      }"],
+        ),
     ] {
-        let found = located(&generic(body));
-        assert!(!found.is_empty(), "{body}");
-        assert!(
-            found
-                .iter()
-                .all(|(_, message)| message.contains("this compiler cannot lower")),
-            "{body}: {found:#?}"
-        );
+        let source = generic(body);
+        let typed_ast = banned(&source, GENERIC, 1);
+        assert_eq!(placeholders(&source, &typed_ast), covered, "{body}");
     }
 }
 
@@ -1005,15 +1086,23 @@ fn a_logical_assignment_and_a_logical_operand_are_checked_whole() {
         assert_eq!(checked_uses(&lowered(&twice(body))).len(), 1, "{body}");
     }
     // A generic part's operand of `&&`, `||` or `??` whose slot is the
-    // operator's `any`: the operator's use, at its place's type.
-    for body in [
-        "if (this.a && this.n) {\n        return 1;\n      }\n      return 2;",
-        "return !(this.a || this.n);",
-        "return this.k ?? 0;",
-        "const x: unknown = this.k || 0;\n      return x;",
-        "return this == null;",
+    // operator's `any`: the operator's use, at its place's type (beside
+    // row `any-ban`'s error at each read of `this`, PRF-015).
+    for (body, reads) in [
+        (
+            "if (this.a && this.n) {\n        return 1;\n      }\n      return 2;",
+            2,
+        ),
+        ("return !(this.a || this.n);", 2),
+        ("return this.k ?? 0;", 1),
+        ("const x: unknown = this.k || 0;\n      return x;", 1),
+        ("return this == null;", 1),
     ] {
-        assert_eq!(checked_uses(&lowered(&generic(body))).len(), 1, "{body}");
+        assert_eq!(
+            checked_uses(&banned(&generic(body), GENERIC, reads)).len(),
+            1,
+            "{body}"
+        );
     }
 }
 
@@ -1047,11 +1136,12 @@ fn a_member_target_of_a_pattern_or_a_loop_head_writes_its_part() {
 fn a_spread_and_an_instanceof_operand_of_a_generic_part_lower() {
     // (Round 2.) A spread's operand is read at its own type, not at its
     // literal's place (`unknown`, of which the spread would be no object):
-    // the operand's checked use at its own type; two parts' arrays, spread
+    // the operand's checked use at its own type (beside row `any-ban`'s
+    // error at the read of `this`, PRF-015); two parts' arrays, spread
     // into a typed place, lower.
     let spread = generic("const v: unknown = { ...this.o };\n      return v;")
         .replace("  n = 1;\n", "  n = 1;\n  o = { p: 1 };\n");
-    let uses = checked_uses(&lowered(&spread));
+    let uses = checked_uses(&banned(&spread, GENERIC, 1));
     assert!(
         matches!(uses.as_slice(), [(_, Type::Object { .. }, true)]),
         "{uses:?}"
@@ -1061,11 +1151,14 @@ fn a_spread_and_an_instanceof_operand_of_a_generic_part_lower() {
             .replace("  a = 1;\n", "  a = 1;\n  k: number[] = [];\n")
             .replace("  t = 2;\n", "  t = 2;\n  k: string[] = [];\n");
     lowered(&arrays);
-    // `instanceof`'s operand of a place of no type the tree has: the
-    // instance as it is (no refusal, round 2).
+    // `instanceof`'s operand of a place of no type the tree has (no
+    // refusal, round 2): the read of `this`, row `any-ban`'s error, is the
+    // error's placeholder.
     let source = generic("const [x] = [this instanceof Y];\n      return x;")
         .replace("class C {", "class Y {\n  y = 1;\n}\nclass C {");
-    assert!(checked_uses(&lowered(&source)).is_empty());
+    let typed_ast = banned(&source, GENERIC, 1);
+    assert!(checked_uses(&typed_ast).is_empty());
+    assert_eq!(placeholders(&source, &typed_ast), ["this"]);
 }
 
 #[test]
@@ -1073,30 +1166,35 @@ fn a_place_of_a_part_the_back_end_does_not_test_is_unchecked() {
     // (Round 3.) A place whose type holds a part a cast's check does not
     // test (a primitive's intersection with a class or a function type, a
     // string mapping): the checked use unchecked, of two parts and of a
-    // generic part (an internal failure in round 3).
+    // generic part (an internal failure in round 3; beside row `any-ban`'s
+    // error at the generic part's read of `this`, PRF-015).
     let places = "class Y {\n  y = 1;\n}\nclass C {";
-    for (template, body) in [
+    for (template, body, reads) in [
         (
             twice("BODY"),
             "const s: number & Y = this.a;\n        return s;",
+            0,
         ),
         (
             twice("BODY"),
             "const s: Uppercase<string> = this.a;\n        return s;",
+            0,
         ),
         (
             twice("BODY"),
             "const s: string & { f(): void } = this.a;\n        return s;",
+            0,
         ),
         (
             generic("BODY"),
             "const s: number & Y = this.a;\n      return s;",
+            1,
         ),
     ] {
         let source = template
             .replace("BODY", body)
             .replacen("class C {", places, 1);
-        let uses = checked_uses(&lowered(&source));
+        let uses = checked_uses(&banned(&source, GENERIC, reads));
         assert!(
             matches!(uses.as_slice(), [(_, _, false)]),
             "{body}: {uses:?}"
@@ -1119,7 +1217,8 @@ fn each_arm_of_a_use_s_walk_lowers_its_form() {
     // two parts (`o` and `tag` of two types) and of a generic part: a
     // `delete`, a prefix and a postfix update, a tagged template's tag,
     // `!` and `<T>` around the use, a `for`'s and a `do`'s condition,
-    // `void`'s operand.
+    // `void`'s operand. (A generic part's read of `this` is row `any-ban`'s
+    // error, PRF-015, beside which the forms lower.)
     let two = |body: &str| {
         twice(body)
             .replace(
@@ -1139,28 +1238,28 @@ fn each_arm_of_a_use_s_walk_lowers_its_form() {
         )
     };
     // Values: one checked use each.
-    for source in [
-        two("return delete this.o;"),
-        generic_part("return delete this.o;"),
-        two("return this.a--;"),
-        two("const t: number = this.tag`x`;\n        return t;"),
-        two("return this.tag`x`;"),
-        generic_part("return this.tag`x`;"),
-        generic_part("return size(this.a!);"),
-        two("return size(<never>this.a);"),
-        generic_part("return void this.a;"),
+    for (source, reads) in [
+        (two("return delete this.o;"), 0),
+        (generic_part("return delete this.o;"), 1),
+        (two("return this.a--;"), 0),
+        (two("const t: number = this.tag`x`;\n        return t;"), 0),
+        (two("return this.tag`x`;"), 0),
+        (generic_part("return this.tag`x`;"), 1),
+        (generic_part("return size(this.a!);"), 1),
+        (two("return size(<never>this.a);"), 0),
+        (generic_part("return void this.a;"), 1),
     ] {
-        let uses = checked_uses(&lowered(&source));
+        let uses = checked_uses(&banned(&source, GENERIC, reads));
         assert_eq!(uses.len(), 1, "{source}\n{uses:?}");
     }
     // Statements and conditions: the view alone, or a condition's
     // `unknown`.
-    for source in [
-        two("delete this.o;\n        return 1;"),
-        generic_part("delete this.o;\n      return 1;"),
-        two("--this.a;\n        return 1;"),
+    for (source, reads) in [
+        (two("delete this.o;\n        return 1;"), 0),
+        (generic_part("delete this.o;\n      return 1;"), 1),
+        (two("--this.a;\n        return 1;"), 0),
     ] {
-        let typed_ast = lowered(&source);
+        let typed_ast = banned(&source, GENERIC, reads);
         assert!(checked_uses(&typed_ast).is_empty(), "{source}");
         assert!(
             this_narrowed_to(&typed_ast).contains(&"Other".to_string()),
@@ -1172,7 +1271,7 @@ fn each_arm_of_a_use_s_walk_lowers_its_form() {
         generic_part("do {\n      } while (this.a);\n      return 1;"),
     ] {
         assert_eq!(
-            checked_uses(&lowered(&source)),
+            checked_uses(&banned(&source, GENERIC, 1)),
             [("Other".to_string(), Type::Unknown, true)],
             "{source}"
         );
@@ -1209,19 +1308,25 @@ fn an_error_inside_or_at_a_use_covers_its_refusals() {
 fn a_use_the_checker_reports_at_is_a_placeholder() {
     // (Round 6.) A checked use typed by the checker's error recovery
     // (`this.f` of no `f`, TS2339): INT-026's placeholder, no checked
-    // cast; the checker's error alone.
+    // cast; the checker's error, and row `any-ban`'s at the read of `this`
+    // (PRF-015), none of the lowering's.
     let source = generic("return takes(this.f);").replace(
         "class C {",
         "function takes(f: (x: number) => number): number {\n  return f(1);\n}\nclass C {",
     );
-    let (typed_ast, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert!(
-        !diagnostics[0]
-            .message
-            .contains("this compiler cannot lower")
+    assert_eq!(
+        located(&source),
+        [
+            (
+                "f".to_string(),
+                "Property 'f' does not exist on type 'this & Other<any>'.".to_string()
+            ),
+            ("this".to_string(), narrowed_any(GENERIC)),
+        ]
     );
+    let (typed_ast, _) = typecheck_to_typed_ast(&source, FILE);
     assert!(checked_uses(&typed_ast).is_empty());
+    assert_eq!(placeholders(&source, &typed_ast), ["this.f"]);
 }
 
 #[test]
@@ -1229,34 +1334,38 @@ fn a_use_under_a_directive_is_the_pins_error() {
     // (Round 6's fix check.) `@ts-ignore` hides no error (row
     // `suppression-directives`): the use is the pin's TS2339, which covers
     // it, with the directive's warning; no internal failure, no refusal.
+    // (Of a generic part, row `any-ban`'s error at the read of `this`
+    // beside it, PRF-015.)
     const WARNING: &str =
         "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
-    for (source, error) in [
+    for (source, error, banned) in [
         (
             generic("// @ts-ignore\n      const n: number = this.zz;\n      return n;"),
             "Property 'zz' does not exist on type 'this & Other<any>'.",
+            true,
         ),
         (
             generic("// @ts-ignore\n      this.zz ||= 1;\n      return 1;"),
             "Property 'zz' does not exist on type 'this & Other<any>'.",
+            true,
         ),
         (
             twice("// @ts-ignore\n        const n: number = this.zz;\n        return n;"),
             "Property 'zz' does not exist on type 'this & Other & Third'.",
+            false,
         ),
         (
             twice("// @ts-ignore\n        this.zz ||= 1;\n        return 1;"),
             "Property 'zz' does not exist on type 'this & Other & Third'.",
+            false,
         ),
     ] {
-        assert_eq!(
-            located(&source),
-            [
-                ("zz".to_string(), error.to_string()),
-                ("// @ts-ignore".to_string(), WARNING.to_string()),
-            ],
-            "{source}"
-        );
+        let mut expected = vec![("zz".to_string(), error.to_string())];
+        if banned {
+            expected.push(("this".to_string(), narrowed_any(GENERIC)));
+        }
+        expected.push(("// @ts-ignore".to_string(), WARNING.to_string()));
+        assert_eq!(located(&source), expected, "{source}");
     }
 }
 

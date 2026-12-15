@@ -301,7 +301,8 @@ pub type Checked = (
 /// error reaches (`exception_rules`), in that order, with the others of
 /// the layer: of a module-level `let`'s initializer, a variable's definite
 /// assignment assertion and a `void` outside a return type among them
-/// (`declaration_rules`). Last, over all of `reported`, each suppression
+/// (`declaration_rules`); then, over every error before it, the `any` ban
+/// (`any_rules`). Last, over all of `reported`, each suppression
 /// directive's warning and the row named on each error a directive no
 /// longer hides (`directive_rules`). The detectors of the run-time causes
 /// ask them too (`causes`, test-support).
@@ -376,6 +377,8 @@ pub(crate) fn submilli_checks(
     )?;
     reported.extend(found.diagnostics);
     gate.add_lifted(found.lifted);
+    let anys = crate::any_rules::check(program, pool, files, &gate, reported)?;
+    reported.extend(anys);
     crate::directive_rules::check(program.ast(), files, reported)?;
     Ok((gate, found.made))
 }

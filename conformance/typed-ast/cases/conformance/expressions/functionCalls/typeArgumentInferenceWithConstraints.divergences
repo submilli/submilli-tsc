@@ -1,0 +1,12 @@
+types: 70 of 330 tsc entries compared, 0 differ
+
+errors:
+line 70: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 76: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 90: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 93: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 94: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 97: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 98: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 99: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 102: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

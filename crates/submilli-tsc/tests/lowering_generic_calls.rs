@@ -2239,11 +2239,21 @@ fn a_scripts_type_parameter_default_is_in_its_function() {
         pick.generics
     );
     // A default outside the subset is the refusal of its type, as the
-    // same type written anywhere else is (row `any-ban`, PRF-015's).
+    // same type written anywhere else is.
+    let source = "function bad<T = symbol>(x: T): T {\n  return x;\n}\nfunction main(): number {\n  return bad(1);\n}\n";
+    assert_eq!(
+        located(source),
+        [("symbol".to_string(), not_lowered("the type `symbol`"))]
+    );
+    // A default of a written `any` is row `any-ban`'s error at the keyword
+    // (PRF-015), as an `any` written anywhere else is, and no refusal.
     let source = "function bad<T = any>(x: T): T {\n  return x;\n}\nfunction main(): number {\n  return bad(1);\n}\n";
     assert_eq!(
         located(source),
-        [("any".to_string(), not_lowered("the type `any`"))]
+        [(
+            "any".to_string(),
+            "The type 'any' is excluded from this language profile.".to_string()
+        )]
     );
     // A default of an alias outside the subset is its refusal; a default
     // in error is the checker's error alone (the walk stops at it), on a

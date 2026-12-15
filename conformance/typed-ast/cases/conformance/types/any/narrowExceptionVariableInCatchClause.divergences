@@ -7,3 +7,6 @@ line 14: err
 line 20: err
   tsc:  unknown
   ours: never
+
+errors:
+line 10: ours: TypeScript narrows 'err' here to 'Error & { type: "foo"; dontPanic(): any; }', whose 'any' is excluded from this language profile. (tsc accepts)

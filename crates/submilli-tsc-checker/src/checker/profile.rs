@@ -34,6 +34,18 @@
 //!   it; a spread's iteration is cached apart from a destructuring's,
 //!   which the row leaves the pin's.
 //!
+//! The rows of PRF-015:
+//!
+//! - `hook_held_evolving_array` and `hook_undetermined_evolving` (row
+//!   `no-evolving-any`, O-05 and O-177): an array declared empty that a
+//!   reference off the row's closed lists holds (D-884: another flow
+//!   container, a write off a statement's own spine, a use before a later
+//!   write) is declared `unknown[]` (`held_arrays`), where the pin's flow
+//!   walk types it by the writes it sees alone; and a read the walk cannot type (the
+//!   pin's TS7034 and TS7005) is of the operator's fallback: `unknown[]`
+//!   for an array, and for a variable of no other assignment than its
+//!   declaration's its initializer's `null` or `undefined` (D-881).
+//!
 //! What a hook decides it decides from the syntax and the profile's
 //! scope ([`SubmilliScope`]); the checker's algorithms around it are the
 //! pin's.
@@ -59,6 +71,8 @@
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
 )]
+
+mod held_arrays;
 
 use super::types::iteration::{IterationTypes, IterationTypesResolver};
 use crate::prelude::*;
@@ -433,5 +447,117 @@ impl Checker<'_> {
     /// against [`UNTRUNCATED_TYPE_TEXT`] (D-827).
     pub(crate) fn note_printed_in_full(&mut self, printed: usize) {
         self.untruncated_type_text = self.untruncated_type_text.saturating_add(printed);
+    }
+}
+
+impl Checker<'_> {
+    /// Row `no-evolving-any` (O-177, D-881, D-884): the declared type of
+    /// the variable `declaration`, of an array declared empty, where the
+    /// pin's is `autoArrayType`: in `submilli` mode `unknown[]` where a
+    /// reference off the row's closed lists holds the array
+    /// (`held_arrays`), each source file asked once; `None` otherwise, and
+    /// in `pin` mode (the pin's evolving array).
+    pub(crate) fn hook_held_evolving_array(&mut self, declaration: Node) -> Option<TypeId> {
+        self.compiler_options.submilli_scope()?;
+        if !self.is_held_evolving_array(declaration) {
+            return None;
+        }
+        let unknown = self.unknown_type;
+        Some(self.create_array_type(unknown))
+    }
+
+    /// Row `no-evolving-any` (O-177, D-881, D-884): the type the flow walk gives
+    /// the assignment of an empty array literal to `reference`, a variable
+    /// TypeScript types by its assignments (`autoType`: `let x;`, `let x =
+    /// null`), where the pin's is an evolving array: in `submilli` mode
+    /// `unknown[]` where a reference off the row's closed lists holds the
+    /// variable (`held_arrays`); `None` otherwise, and in `pin`
+    /// mode.
+    pub(crate) fn hook_held_evolving_assignment(&mut self, reference: Node) -> Option<TypeId> {
+        self.compiler_options.submilli_scope()?;
+        if reference.kind(self.ast) != SyntaxKind::Identifier {
+            return None;
+        }
+        let symbol = self.get_resolved_symbol(reference);
+        if symbol.is_nil() {
+            return None;
+        }
+        let declaration = self.sym(symbol).value_declaration;
+        if declaration.is_nil() || !self.is_held_evolving_array(declaration) {
+            return None;
+        }
+        let unknown = self.unknown_type;
+        Some(self.create_array_type(unknown))
+    }
+
+    /// Whether the variable `declaration` is one `held_arrays` finds held,
+    /// each source file walked once.
+    fn is_held_evolving_array(&mut self, declaration: Node) -> bool {
+        let root = get_source_file_of_node(self.ast, declaration);
+        match self.held_evolving_arrays.get(&root) {
+            Some(held) => held.contains(&declaration),
+            None => {
+                let held = held_arrays::held_arrays(self.ast, &self.symbols, root);
+                let is_held = held.contains(&declaration);
+                self.held_evolving_arrays.insert(root, held);
+                is_held
+            }
+        }
+    }
+
+    /// Row `no-evolving-any` (O-05, D-881): the type of a read of the
+    /// evolving variable `symbol` (declared by `declaration`) whose type
+    /// the flow walk cannot determine (`flow_type`, an evolving marker:
+    /// the pin's TS7034 and TS7005 and an `any`): in `submilli` mode
+    /// `unknown[]` for an array declared empty; for a `let` of no
+    /// initializer, or of `null` or `undefined`, that nothing assigns
+    /// after its declaration, the type of the one value it holds, `null`
+    /// or `undefined`. `None` otherwise (the pin's errors: a fallback of
+    /// such a variable that something assigns is row
+    /// `evolving-variable-fallback`'s, `Proposed`), and in `pin` mode.
+    /// Not at the read `node` an element's assignment writes through
+    /// (`xs[k] = v`) that the walk does not take as the array's write (its
+    /// key no number, `getTypeAtFlowArrayMutation`): there the write would
+    /// go unseen by the later reads, so the pin's errors stay.
+    pub(crate) fn hook_undetermined_evolving(
+        &mut self,
+        node: Node,
+        symbol: SymbolId,
+        declaration: Node,
+        flow_type: TypeId,
+    ) -> Option<TypeId> {
+        self.compiler_options.submilli_scope()?;
+        if flow_type == self.auto_array_type {
+            let root = self.get_reference_root(node);
+            let access = root.parent(self.ast);
+            let assignment = access.parent(self.ast);
+            if is_element_access_expression(self.ast, access)
+                && access.expression(self.ast) == root
+                && is_binary_expression(self.ast, assignment)
+                && assignment.operator_token(self.ast).kind(self.ast) == SyntaxKind::EqualsToken
+                && assignment.left(self.ast) == access
+            {
+                return None;
+            }
+            let unknown = self.unknown_type;
+            return Some(self.create_array_type(unknown));
+        }
+        // (A `let`'s: the pin marks no assignments of a `var`,
+        // `isMutableLocalVariableDeclaration`.)
+        if flow_type != self.auto_type
+            || !is_variable_declaration(self.ast, declaration)
+            || !get_combined_node_flags(self.ast, declaration).intersects(NodeFlags::LET)
+            || self.is_symbol_assigned(symbol)
+        {
+            return None;
+        }
+        let initializer = declaration.initializer(self.ast);
+        let null = initializer.is_some()
+            && skip_parentheses(self.ast, initializer).kind(self.ast) == SyntaxKind::NullKeyword;
+        Some(if null {
+            self.null_type
+        } else {
+            self.undefined_type
+        })
     }
 }

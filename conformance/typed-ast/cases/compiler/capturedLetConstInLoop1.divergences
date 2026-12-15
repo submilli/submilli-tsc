@@ -1,0 +1,30 @@
+types: 166 of 346 tsc entries compared, 6 differ
+
+line 20: x
+  tsc:  any
+  ours: unknown
+
+line 26: x
+  tsc:  any
+  ours: unknown
+
+line 43: x
+  tsc:  any
+  ours: unknown
+
+line 43: y
+  tsc:  any
+  ours: unknown
+
+line 49: x
+  tsc:  any
+  ours: unknown
+
+line 49: y
+  tsc:  any
+  ours: unknown
+
+errors:
+line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 131: ours: `declare` is not allowed in a script (tsc accepts)
+line 135: ours: `declare` is not allowed in a script (tsc accepts)

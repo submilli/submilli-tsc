@@ -1,0 +1,132 @@
+types: 119 of 335 tsc entries compared, 31 differ
+
+line 44: x
+  tsc:  `${number}.${number}.${number}`
+  ours: `${number}.${number}.${number}` | undefined
+
+line 45: x
+  tsc:  `${number}.${number}.${number}`
+  ours: `${number}.${number}.${number}` | undefined
+
+line 46: x
+  tsc:  `${number}.${number}.${number}`
+  ours: `${number}.${number}.${number}` | undefined
+
+line 47: x
+  tsc:  `${number}.${number}.${number}`
+  ours: `${number}.${number}.${number}` | undefined
+
+line 48: x
+  tsc:  `${number}.${number}.${number}`
+  ours: `${number}.${number}.${number}` | undefined
+
+line 49: x
+  tsc:  `${number}.${number}.${number}`
+  ours: `${number}.${number}.${number}` | undefined
+
+line 50: x
+  tsc:  `${number}.${number}.${number}`
+  ours: `${number}.${number}.${number}` | undefined
+
+line 51: x
+  tsc:  `${number}.${number}.${number}`
+  ours: `${number}.${number}.${number}` | undefined
+
+line 52: x
+  tsc:  `${number}.${number}.${number}`
+  ours: `${number}.${number}.${number}` | undefined
+
+line 56: x
+  tsc:  `*${string}*`
+  ours: `*${string}*` | undefined
+
+line 57: x
+  tsc:  `*${string}*`
+  ours: `*${string}*` | undefined
+
+line 58: x
+  tsc:  `*${string}*`
+  ours: `*${string}*` | undefined
+
+line 59: x
+  tsc:  `*${string}*`
+  ours: `*${string}*` | undefined
+
+line 60: x
+  tsc:  `*${string}*`
+  ours: `*${string}*` | undefined
+
+line 61: x
+  tsc:  `*${string}*`
+  ours: `*${string}*` | undefined
+
+line 62: x
+  tsc:  `*${string}*`
+  ours: `*${string}*` | undefined
+
+line 63: x
+  tsc:  `*${string}*`
+  ours: `*${string}*` | undefined
+
+line 64: x
+  tsc:  `*${string}*`
+  ours: `*${string}*` | undefined
+
+line 68: x
+  tsc:  `*${number}*`
+  ours: `*${number}*` | undefined
+
+line 69: x
+  tsc:  `*${number}*`
+  ours: `*${number}*` | undefined
+
+line 70: x
+  tsc:  `*${number}*`
+  ours: `*${number}*` | undefined
+
+line 71: x
+  tsc:  `*${number}*`
+  ours: `*${number}*` | undefined
+
+line 72: x
+  tsc:  `*${number}*`
+  ours: `*${number}*` | undefined
+
+line 73: x
+  tsc:  `*${number}*`
+  ours: `*${number}*` | undefined
+
+line 74: x
+  tsc:  `*${number}*`
+  ours: `*${number}*` | undefined
+
+line 75: x
+  tsc:  `*${number}*`
+  ours: `*${number}*` | undefined
+
+line 168: action
+  tsc:  { type: `${string}_SUCCESS`; response: string; }
+  ours: { response: string; type: `${string}_SUCCESS` }
+
+line 169: action
+  tsc:  { type: `${string}_SUCCESS`; response: string; }
+  ours: { response: string; type: `${string}_SUCCESS` }
+
+line 199: x
+  tsc:  `-${keyof T & string}` | (keyof T & string)
+  ours: `-${keyof T & string}` | keyof T & string | undefined
+
+line 200: x
+  tsc:  `-${keyof T & string}` | (keyof T & string)
+  ours: `-${keyof T & string}` | keyof T & string | undefined
+
+line 201: x
+  tsc:  `-${keyof T & string}` | (keyof T & string)
+  ours: `-${keyof T & string}` | keyof T & string | undefined
+
+errors:
+line 11: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 17: ours: `declare` is not allowed in a script (tsc accepts)
+line 123: ours: `declare` is not allowed in a script (tsc accepts)
+line 177: ours: `declare` is not allowed in a script (tsc accepts)
+line 178: ours: `declare` is not allowed in a script (tsc accepts)

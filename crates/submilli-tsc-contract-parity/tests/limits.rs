@@ -862,12 +862,13 @@ fn nested_unreached_pattern(k: usize) -> String {
     )
 }
 
-/// A use of a generic part's member that TypeScript types `any`, below `k`
-/// additions: the view of `this` checked at the argument's place
-/// (INT-093, D-543).
+/// A use of a member two parts declare at two types (TypeScript's
+/// `never`), below `k` additions: the view of `this` checked at the
+/// argument's place (INT-093, D-543). (A generic part's member, which
+/// TypeScript types `any`, is row `any-ban`'s error, STC0065.)
 fn nested_unreached_checked_use(k: usize) -> String {
     format!(
-        "// result: 7\nclass Other<T extends string> {{\n  a!: T;\n}}\nfunction size(n: number): number {{\n  return n;\n}}\nclass C {{\n  m(): number {{\n    if (this instanceof Other) {{\n      return {}size(this.a){};\n    }}\n    return 7;\n  }}\n}}\nfunction main(): number {{\n  return new C().m();\n}}\n",
+        "// result: 7\nclass Other {{\n  a = 1;\n}}\nclass Third {{\n  a = \"x\";\n}}\nfunction size(n: number): number {{\n  return n;\n}}\nclass C {{\n  m(): number {{\n    if (this instanceof Other && this instanceof Third) {{\n      return {}size(this.a){};\n    }}\n    return 7;\n  }}\n}}\nfunction main(): number {{\n  return new C().m();\n}}\n",
         "0 + (".repeat(k),
         ")".repeat(k)
     )
@@ -4427,8 +4428,8 @@ fn int100s_forms_are_within_the_contracts_height_and_run_at_it() {
 /// A form of INT-097 (D-595) below `k` additions, in a branch no value
 /// reaches beside a method that returns 7 (each script's result): a
 /// pattern of a held `this & Other & Third`, a pattern of a computed name
-/// of `this`, a key of several names off a held value, a generic part's
-/// `this` as a comma's value checked at its place, and a member target of
+/// of `this`, a key of several names off a held value, a part's `this`
+/// as a comma's value checked at its place, and a member target of
 /// a pattern.
 fn int097_shape(form: &str, k: usize) -> String {
     let value = match form {
@@ -4440,6 +4441,8 @@ fn int097_shape(form: &str, k: usize) -> String {
         "comma" => "size((size(1), this.a))",
         _ => "(([this.a] = [1 as never]), 1)",
     };
+    // (The comma's form narrows to a class of its own: a generic class's
+    // narrowing, `Box<any>`, is row `any-ban`'s error, STC0065.)
     let guard = if form == "comma" {
         "this instanceof Box"
     } else {
@@ -4447,7 +4450,7 @@ fn int097_shape(form: &str, k: usize) -> String {
     };
     let nested = format!("{}{value}{}", "0 + (".repeat(k), ")".repeat(k));
     format!(
-        "// result: 7\nclass Other {{\n  a = 1;\n  t = 5;\n}}\nclass Third {{\n  a = \"x\";\n  t = 2;\n}}\nclass Box<T extends string> {{\n  a!: T;\n}}\nfunction size(n: unknown): number {{\n  return typeof n === \"number\" ? n : 0;\n}}\nclass C {{\n  c = 3;\n  m(): number {{\n    if ({guard}) {{\n      return {nested};\n    }}\n    return 7;\n  }}\n}}\nfunction main(): number {{\n  return new C().m();\n}}\n"
+        "// result: 7\nclass Other {{\n  a = 1;\n  t = 5;\n}}\nclass Third {{\n  a = \"x\";\n  t = 2;\n}}\nclass Box {{\n  a!: string;\n}}\nfunction size(n: unknown): number {{\n  return typeof n === \"number\" ? n : 0;\n}}\nclass C {{\n  c = 3;\n  m(): number {{\n    if ({guard}) {{\n      return {nested};\n    }}\n    return 7;\n  }}\n}}\nfunction main(): number {{\n  return new C().m();\n}}\n"
     )
 }
 

@@ -18,6 +18,11 @@ const IMPLICIT_ANY: &str = "Parameter 'x' implicitly has an 'any' type.";
 const ITERATOR: &str =
     "Type '5' must have a '[Symbol.iterator]()' method that returns an iterator.";
 const NOT_FOUND: &str = "Cannot find name 'nope'.";
+/// Row `any-ban`'s error (STC0065, PRF-015) at a written `any`.
+const WRITTEN_ANY: &str = "The type 'any' is excluded from this language profile.";
+/// Row `any-ban`'s error at an expression TypeScript types `any` of its own.
+const MADE_ANY: &str =
+    "TypeScript types this expression 'any', whose 'any' is excluded from this language profile.";
 
 /// The diagnostics of `source`, each with the source text it is at.
 fn located(source: &str) -> Vec<(String, String)> {
@@ -104,23 +109,28 @@ fn an_evolving_arrays_operations_decide_its_reads() {
 #[test]
 fn what_is_no_evolving_arrays_operation_decides_nothing() {
     // A variable of a written type is no evolving array: its use's refusal
-    // stays beside the error.
+    // (of the `symbol` its type holds) stays beside the error.
     through_implicit_any(
-        "function t() {\n  const a: any[] = [];\n  a.push(f(1));\n  return { a };\n}",
+        "function t() {\n  const a: (number | symbol)[] = [];\n  a.push(f(1));\n  return { a };\n}",
     );
     // An element's assignment by a key of no number is no operation of it
-    // (TypeScript's TS7053-like implicit `any` of the element, TS7034 and
-    // TS7005 at the array): the errors beside the error, and the written
-    // `any`'s refusal of its own alone, which stays once they are fixed
-    // (I-524).
-    for operation in ["a[\"k\"] = f(1);", "a.concat(f(1));"] {
+    // (TypeScript's TS7053-like implicit `any` of the element), nor is a
+    // `concat`: the array evolves by the `push` alone, to `symbol[]`, and
+    // the refusal of that `symbol` (at `t`, whose result holds it) is its
+    // own, which stays once the errors are fixed (I-524). (The `concat`
+    // after the write: before it, row `no-evolving-any` holds the array,
+    // D-884.)
+    for operations in [
+        "a[\"k\"] = f(1);\n  a.push(1 as unknown as symbol);",
+        "a.push(1 as unknown as symbol);\n  a.concat(f(1));",
+    ] {
         let source = format!(
-            "const f = (x) => x;\nfunction t() {{\n  const a = [];\n  {operation}\n  a.push(1 as any);\n  return {{ a }};\n}}\nfunction main(): void {{}}\n"
+            "const f = (x) => x;\nfunction t() {{\n  const a = [];\n  {operations}\n  return {{ a }};\n}}\nfunction main(): void {{}}\n"
         );
         let found = located(&source);
         assert_eq!(
             refusals(&found),
-            [("1 as any".to_string(), not_lowered("the type `any`"))],
+            [("t".to_string(), not_lowered("the type `{ a: symbol[]; }`"))],
             "{source}\n{found:#?}"
         );
     }
@@ -129,20 +139,35 @@ fn what_is_no_evolving_arrays_operation_decides_nothing() {
 #[test]
 fn an_evolving_variables_assignments_decide_its_reads() {
     // A destructuring assignment (array, object, shorthand, rest, a
-    // property's value), a logical assignment (`??=`, `||=`, `&&=`) and a
-    // `for…of` head of declared names (a name, a pattern).
+    // property's value) and a `for…of` head of declared names (a name, a
+    // pattern).
     for body in [
         "let v;\n[v] = [f(1)];\nconst o = { v };",
         "let v;\n({ v } = { v: f(1) });\nconst o = { v };",
         "let v;\n({ a: v } = { a: f(1) });\nconst o = { v };",
         "let v;\n[...v] = [f(1)];\nconst o = { v };",
         "let v;\n[v = f(1)] = [];\nconst o = { v };",
-        "let v;\nv ??= f(1);\nconst o = { v };",
-        "let v;\nv ||= f(1);\nconst o = { v };",
         "let e;\nfor (e of [f(1)]) {}\nconst o = { e };",
         "let e;\nfor ([e] of [[f(1)]]) {}\nconst o = { e };",
     ] {
         through_implicit_any(body);
+    }
+    // A logical assignment (`??=`, `||=`): the read of `v` after it is the
+    // error's, no refusal in either program. The assignment's own value is
+    // TypeScript's `any` (the auto type's), dropped as a statement: the
+    // fixed program has no error (row `any-ban` takes no dropped value,
+    // PRF-015).
+    for assignment in ["v ??= f(1)", "v ||= f(1)"] {
+        let program = format!("let v;\n{assignment};\nconst o = {{ v }};");
+        let source = format!("const f = (x) => x;\n{program}\nfunction main(): void {{}}\n");
+        let fixed = format!("const f = (x: number) => x;\n{program}\nfunction main(): void {{}}\n");
+        let found = located(&source);
+        assert!(
+            found.contains(&("x".to_string(), IMPLICIT_ANY.to_string())),
+            "{source}\n{found:#?}"
+        );
+        assert_eq!(refusals(&found), [], "{source}\n{found:#?}");
+        assert_eq!(located(&fixed), [], "{fixed}");
     }
 }
 
@@ -208,7 +233,7 @@ fn a_bodys_reads_decide_its_function_only_in_what_it_returns() {
     );
     // A closure's read inside a body, returned by the closure alone.
     through_implicit_any(
-        "function g() {\n  [1].forEach(() => {\n    return f(1);\n  });\n  return 1 as any;\n}\nconst o = { g };",
+        "function g() {\n  [1].forEach(() => {\n    return f(1);\n  });\n  return 1 as unknown as symbol;\n}\nconst o = { g };",
     );
     // What it returns: a read, a declaration's read, a closure.
     for body in [
@@ -360,10 +385,27 @@ fn a_callee_of_a_type_the_errors_closure_made_is_covered() {
 
 #[test]
 fn an_operand_of_a_type_of_any_with_no_error_inside_keeps_its_refusal() {
-    // An operand whose type holds a written `any`, the error elsewhere.
-    through_implicit_any(
-        "f(1);\nlet h = undefined as (() => any) | undefined;\nconst x = h ?? (() => 1);\nconst o = { x };",
-    );
+    // An operand whose type holds a written `any`, the implicit `any`'s
+    // error elsewhere: the written `any` is row `any-ban`'s error (PRF-015),
+    // which roots the annotated variable's type and so the operand's. Of a
+    // variable typed by a cast's written type, the operator's refusal stays
+    // beside the ban's error (I-761, a cascade in a program with an error).
+    for (declaration, residue) in [
+        ("let h: (() => any) | undefined = undefined;", false),
+        ("let h = undefined as (() => any) | undefined;", true),
+    ] {
+        let program =
+            format!("f(1);\n{declaration}\nconst x = h ?? (() => 1);\nconst o = {{ x }};");
+        let fixed = format!("const f = (x: number) => x;\n{program}\nfunction main(): void {{}}\n");
+        let mut expected = vec![("any".to_string(), WRITTEN_ANY.to_string())];
+        if residue {
+            expected.push((
+                "h ?? (() => 1)".to_string(),
+                not_lowered("the type `() => any`"),
+            ));
+        }
+        assert_eq!(located(&fixed), expected, "{fixed}");
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -376,18 +418,21 @@ fn an_auto_typed_variables_initializer_is_of_its_own_type() {
         "function main(): number {\n  let v = null;\n  v = 1;\n  const o = { v };\n  return o.v;\n}\n",
         "function main(): number {\n  let v = undefined;\n  v = 2;\n  return v;\n}\n",
         "let v = null;\nv = 3;\nconst o = { v };\nfunction main(): void {}\n",
-        "function main(): number {\n  let v;\n  v ??= 1;\n  v ||= 2;\n  v &&= 3;\n  return v;\n}\n",
     ] {
         assert_eq!(located(source), Vec::new(), "{source}");
     }
-    // A logical assignment's value used is TypeScript's `any` (the auto
-    // type's): refused, row `any-ban` (PRF-015).
+    // A logical assignment's value is TypeScript's `any` (the auto type's):
+    // as a statement, its value dropped, the slot's (no error, no refusal);
+    // used, row `any-ban`'s error (PRF-015), and no refusal. The reads after
+    // them are of the type the flow gives.
+    let source =
+        "function main(): number {\n  let v;\n  v ??= 1;\n  v ||= 2;\n  v &&= 3;\n  return v;\n}\n";
+    assert_eq!(located(source), Vec::new(), "{source}");
     let source = "function main(): void {\n  let v;\n  const r = (v ??= 1);\n}\n";
     assert_eq!(
-        refusals(&located(source)),
-        vec![("v ??= 1".to_string(), not_lowered("the type `any`"))],
-        "{:#?}",
-        located(source)
+        located(source),
+        [("v ??= 1".to_string(), MADE_ANY.to_string())],
+        "{source}"
     );
 }
 
@@ -495,38 +540,38 @@ fn the_audits_assignment_forms_decide_as_the_binder_assigns() {
 fn an_array_operation_is_the_calls_own_callee_and_the_assignments_own_target() {
     // In parentheses, `(a.push)(v)` and `(a[0]) = v` are no operation of
     // the evolving array (`isEvolvingArrayOperationTarget`), nor is an
-    // element's assignment by a key of no number: the pin's implicit
-    // `any[]` errors at `a` (TS7034, TS7005), which no suppression
-    // directive hides (row `suppression-directives`), cover the refusals
-    // of its reads, in the program with the error as in the fixed one;
-    // `(a).push` is one: its fixed program lowers.
+    // element's assignment by a key of no number or a `concat`: where the
+    // pin has its implicit `any[]` errors at `a` (TS7034, TS7005), row
+    // `no-evolving-any` (PRF-015, D-881) reads `a` as `unknown[]`, which
+    // lowers, in the program with the error as in the fixed one; `(a).push`
+    // is one: its fixed program lowers. The element's assignment by a key
+    // of no number keeps the pin's errors at the read it writes through
+    // (a write the walk does not take, D-881 (4)), beside the key's own
+    // implicit `any` (TS7053-like).
     let around = |operation: &str| {
         format!("function t() {{\n  const a = [];\n  {operation}\n  return {{ a }};\n}}")
     };
-    let at_a = |message: &str| ("a".to_string(), message.to_string());
-    let some = at_a(
-        "Variable 'a' implicitly has type 'any[]' in some locations where its type cannot be determined.",
-    );
-    let implicit = at_a("Variable 'a' implicitly has an 'any[]' type.");
-    let by_key = (
-        "\"k\"".to_string(),
-        "Element implicitly has an 'any' type because index expression is not of type 'number'."
-            .to_string(),
-    );
+    let by_key = vec![
+        (
+            "a".to_string(),
+            "Variable 'a' implicitly has type 'any[]' in some locations where its type cannot be determined."
+                .to_string(),
+        ),
+        (
+            "a".to_string(),
+            "Variable 'a' implicitly has an 'any[]' type.".to_string(),
+        ),
+        (
+            "\"k\"".to_string(),
+            "Element implicitly has an 'any' type because index expression is not of type 'number'."
+                .to_string(),
+        ),
+    ];
     for (operation, fixed_found) in [
-        (
-            "(a.push)(f(1));",
-            vec![some.clone(), implicit.clone(), implicit.clone()],
-        ),
-        (
-            "(a[0]) = f(1);",
-            vec![some.clone(), implicit.clone(), implicit.clone()],
-        ),
-        (
-            "a[\"k\"] = f(1);",
-            vec![some.clone(), implicit.clone(), by_key, implicit.clone()],
-        ),
-        ("a.concat(f(1));", vec![some, implicit.clone(), implicit]),
+        ("(a.push)(f(1));", vec![]),
+        ("(a[0]) = f(1);", vec![]),
+        ("a[\"k\"] = f(1);", by_key),
+        ("a.concat(f(1));", vec![]),
         ("(a).push(f(1));", vec![]),
     ] {
         let program = around(operation);
@@ -597,25 +642,32 @@ fn a_closure_ahead_of_an_auto_typed_variable_binds_its_unknown_slot() {
 
 #[test]
 fn a_used_value_of_an_evolving_logical_assignment_is_refused_as_any() {
-    // TypeScript types it `any` (the auto type's): refused, row `any-ban`
-    // (PRF-015), wherever it goes; as a statement it is lowered.
-    for body in [
-        "  let v;\n  return take(v ??= 1);",
-        "  let v;\n  v = \"s\";\n  const n: number = (v ??= 4);\n  return n;",
-        "  let v;\n  return v ??= 5;",
-        "  let v;\n  const s: string = (v ||= \"a\") + \"b\";\n  return s.length;",
-        "  let v;\n  if (v &&= 1) {\n    return 1;\n  }\n  return 0;",
+    // TypeScript types it `any` (the auto type's): row `any-ban`'s error
+    // (STC0065, PRF-015) at the assignment, wherever it goes, and no
+    // refusal of its use.
+    for (body, at) in [
+        ("  let v;\n  return take(v ??= 1);", "v ??= 1"),
+        (
+            "  let v;\n  v = \"s\";\n  const n: number = (v ??= 4);\n  return n;",
+            "v ??= 4",
+        ),
+        ("  let v;\n  return v ??= 5;", "v ??= 5"),
+        (
+            "  let v;\n  const s: string = (v ||= \"a\") + \"b\";\n  return s.length;",
+            "v ||= \"a\"",
+        ),
+        (
+            "  let v;\n  if (v &&= 1) {\n    return 1;\n  }\n  return 0;",
+            "v &&= 1",
+        ),
     ] {
         let source = format!(
             "function take(n: number): number {{\n  return n;\n}}\nfunction main(): number {{\n{body}\n}}\n"
         );
-        let found = located(&source);
-        assert!(
-            !found.is_empty()
-                && found
-                    .iter()
-                    .all(|(_, message)| message.contains("the type `any`")),
-            "{source}\n{found:#?}"
+        assert_eq!(
+            located(&source),
+            [(at.to_string(), MADE_ANY.to_string())],
+            "{source}"
         );
     }
 }
@@ -636,21 +688,30 @@ fn a_type_of_no_any_an_error_in_a_type_node_made_is_its_through_a_read() {
 #[test]
 fn an_operand_closure_is_the_errors_only_where_the_error_decides_its_type() {
     // An error in the body that is no part of what it returns leaves the
-    // refusal of the written `any` reported: at the closure, whose result
-    // it is a part of its own of, as in the fixed program (I-524).
+    // refusal of the `symbol` it returns reported: at the closure, whose
+    // result it is a part of its own of, as in the fixed program (I-524).
+    // A written `any` there is row `any-ban`'s error (PRF-015), which roots
+    // its type: no refusal.
     for body in ["nope;", "const z: Nope = 1;"] {
         let source = format!(
-            "let h = undefined as (() => number) | undefined;\nconst x = h ?? (() => {{\n  {body}\n  return 1 as any;\n}});\nfunction main(): void {{}}\n"
+            "let h = undefined as (() => number) | undefined;\nconst x = h ?? (() => {{\n  {body}\n  return 1 as unknown as symbol;\n}});\nfunction main(): void {{}}\n"
         );
         let found = located(&source);
         assert_eq!(
             refusals(&found),
             [(
-                format!("() => {{\n  {body}\n  return 1 as any;\n}}"),
-                not_lowered("the type `any`")
+                format!("() => {{\n  {body}\n  return 1 as unknown as symbol;\n}}"),
+                not_lowered("the type `symbol`")
             )],
             "{source}\n{found:#?}"
         );
+        let source = source.replace("1 as unknown as symbol", "1 as any");
+        let found = located(&source);
+        assert!(
+            found.contains(&("any".to_string(), WRITTEN_ANY.to_string())),
+            "{source}\n{found:#?}"
+        );
+        assert_eq!(refusals(&found), [], "{source}\n{found:#?}");
     }
 }
 

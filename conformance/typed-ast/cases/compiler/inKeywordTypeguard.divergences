@@ -1,0 +1,186 @@
+types: 306 of 639 tsc entries compared, 44 differ
+
+line 156: x
+  tsc:  Record<"a", unknown>
+  ours: { a: unknown }
+
+line 159: x
+  tsc:  Record<"a", unknown>
+  ours: { a: unknown }
+
+line 162: x
+  tsc:  object & Record<"a", unknown>
+  ours: object & { a: unknown }
+
+line 164: x
+  tsc:  object & Record<"a", unknown>
+  ours: object & { a: unknown }
+
+line 164: x
+  tsc:  object & Record<"a", unknown> & Record<"b", unknown>
+  ours: object & { a: unknown } & { b: unknown }
+
+line 165: x
+  tsc:  object & Record<"a", unknown> & Record<"b", unknown> & Record<"c", unknown>
+  ours: object & { a: unknown } & { b: unknown } & { c: unknown }
+
+line 166: x
+  tsc:  object & Record<"a", unknown> & Record<"b", unknown> & Record<"c", unknown>
+  ours: object & { a: unknown } & { b: unknown } & { c: unknown }
+
+line 167: x
+  tsc:  object & Record<"a", unknown> & Record<"b", unknown> & Record<"c", unknown>
+  ours: object & { a: unknown } & { b: unknown } & { c: unknown }
+
+line 173: x
+  tsc:  object & Record<"a", unknown>
+  ours: object & { a: unknown }
+
+line 175: x
+  tsc:  object & Record<"a", unknown>
+  ours: object & { a: unknown }
+
+line 175: x
+  tsc:  object & Record<"a", unknown> & Record<"b", unknown>
+  ours: object & { a: unknown } & { b: unknown }
+
+line 176: x
+  tsc:  object & Record<"a", unknown> & Record<"b", unknown> & Record<"c", unknown>
+  ours: object & { a: unknown } & { b: unknown } & { c: unknown }
+
+line 177: x
+  tsc:  object & Record<"a", unknown> & Record<"b", unknown> & Record<"c", unknown>
+  ours: object & { a: unknown } & { b: unknown } & { c: unknown }
+
+line 178: x
+  tsc:  object & Record<"a", unknown> & Record<"b", unknown> & Record<"c", unknown>
+  ours: object & { a: unknown } & { b: unknown } & { c: unknown }
+
+line 184: x
+  tsc:  T & Record<"a", unknown>
+  ours: T & { a: unknown }
+
+line 187: x
+  tsc:  T & Record<"a", unknown>
+  ours: T & { a: unknown }
+
+line 190: x
+  tsc:  T & object & Record<"a", unknown>
+  ours: T & object & { a: unknown }
+
+line 192: x
+  tsc:  T & object & Record<"a", unknown>
+  ours: T & object & { a: unknown }
+
+line 192: x
+  tsc:  T & object & Record<"a", unknown> & Record<"b", unknown>
+  ours: T & object & { a: unknown } & { b: unknown }
+
+line 193: x
+  tsc:  T & object & Record<"a", unknown> & Record<"b", unknown> & Record<"c", unknown>
+  ours: T & object & { a: unknown } & { b: unknown } & { c: unknown }
+
+line 194: x
+  tsc:  T & object & Record<"a", unknown> & Record<"b", unknown> & Record<"c", unknown>
+  ours: T & object & { a: unknown } & { b: unknown } & { c: unknown }
+
+line 195: x
+  tsc:  T & object & Record<"a", unknown> & Record<"b", unknown> & Record<"c", unknown>
+  ours: T & object & { a: unknown } & { b: unknown } & { c: unknown }
+
+line 203: x
+  tsc:  { a: string; } & Record<"b", unknown>
+  ours: { a: string; b: unknown }
+
+line 204: x
+  tsc:  { a: string; } & Record<"b", unknown> & Record<"c", unknown>
+  ours: { a: string; b: unknown; c: unknown }
+
+line 205: x
+  tsc:  { a: string; } & Record<"b", unknown> & Record<"c", unknown>
+  ours: { a: string; b: unknown; c: unknown }
+
+line 206: x
+  tsc:  { a: string; } & Record<"b", unknown> & Record<"c", unknown>
+  ours: { a: string; b: unknown; c: unknown }
+
+line 227: x
+  tsc:  { b: string; } & Record<"a", unknown>
+  ours: { a: unknown; b: string }
+
+line 254: x
+  tsc:  object & Record<"a", unknown>
+  ours: object & { a: unknown }
+
+line 254: x
+  tsc:  object & Record<"a", unknown> & Record<1, unknown>
+  ours: object & { a: unknown } & { "1": unknown }
+
+line 255: x
+  tsc:  object & Record<"a", unknown> & Record<1, unknown>
+  ours: object & { a: unknown } & { "1": unknown }
+
+line 256: x
+  tsc:  object & Record<"a", unknown> & Record<1, unknown>
+  ours: object & { a: unknown } & { "1": unknown }
+
+line 257: x
+  tsc:  object & Record<"a", unknown> & Record<1, unknown>
+  ours: object & { a: unknown } & { "1": unknown }
+
+line 258: x
+  tsc:  object & Record<"a", unknown> & Record<1, unknown>
+  ours: object & { a: unknown } & { "1": unknown }
+
+line 259: x
+  tsc:  object & Record<"a", unknown> & Record<1, unknown>
+  ours: object & { a: unknown } & { "1": unknown }
+
+line 264: x
+  tsc:  object & Record<"a", unknown>
+  ours: object & { a: unknown }
+
+line 264: x
+  tsc:  object & Record<"a", unknown> & Record<"1", unknown>
+  ours: object & { a: unknown } & { "1": unknown }
+
+line 265: x
+  tsc:  object & Record<"a", unknown> & Record<"1", unknown>
+  ours: object & { a: unknown } & { "1": unknown }
+
+line 266: x
+  tsc:  object & Record<"a", unknown> & Record<"1", unknown>
+  ours: object & { a: unknown } & { "1": unknown }
+
+line 267: x
+  tsc:  object & Record<"a", unknown> & Record<"1", unknown>
+  ours: object & { a: unknown } & { "1": unknown }
+
+line 268: x
+  tsc:  object & Record<"a", unknown> & Record<"1", unknown>
+  ours: object & { a: unknown } & { "1": unknown }
+
+line 269: x
+  tsc:  object & Record<"a", unknown> & Record<"1", unknown>
+  ours: object & { a: unknown } & { "1": unknown }
+
+line 335: value
+  tsc:  A & object & Record<"prop", unknown>
+  ours: A & object & { prop: unknown }
+
+line 352: f
+  tsc:  <P extends object>(a: P & {}) => void
+  ours: <P extends object>(arg0: P) => void
+
+line 352: <P extends object>(a: P & {}) => { "foo" in a; }
+  tsc:  <P extends object>(a: P & {}) => void
+  ours: <P extends object>(arg0: P) => void
+
+errors:
+line 108: ours: `declare` is not allowed in a script (tsc accepts)
+line 130: ours: `declare` is not allowed in a script (tsc accepts)
+line 132: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 282: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 358: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 367: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 376: ours: The type 'any' is excluded from this language profile. (tsc accepts)

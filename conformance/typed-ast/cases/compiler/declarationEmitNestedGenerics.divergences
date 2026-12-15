@@ -1,0 +1,21 @@
+types: 6 of 14 tsc entries compared, 4 differ
+
+line 2: g
+  tsc:  <T_1>(x: T_1) => typeof p
+  ours: <T_1>(arg0: T_1) => T
+
+line 3: g
+  tsc:  <T_1>(x: T_1) => typeof p
+  ours: <T_1>(arg0: T_1) => T
+
+line 7: y
+  tsc:  T extends (infer T_1)[] ? T_1 : T
+  ours: T extends (infer T_2)[] ? T_2 : T
+
+line 8: y
+  tsc:  T extends (infer T_1)[] ? T_1 : T
+  ours: T extends (infer T_2)[] ? T_2 : T
+
+errors:
+line 2: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 7: ours: The type 'any' is excluded from this language profile. (tsc accepts)

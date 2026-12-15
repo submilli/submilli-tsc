@@ -1,0 +1,15 @@
+types: 20 of 67 tsc entries compared, 2 differ
+
+line 4: fn
+  tsc:  (first: { value: typeof val; }) => O
+  ours: (arg0: { value: number }) => O
+
+line 9: fn
+  tsc:  (first: typeof val) => O
+  ours: (arg0: number) => O
+
+errors:
+line 3: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 8: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 13: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 19: ours: The type 'any' is excluded from this language profile. (tsc accepts)

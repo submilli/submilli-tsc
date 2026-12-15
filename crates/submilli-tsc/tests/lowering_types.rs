@@ -178,16 +178,21 @@ fn a_primitive_and_a_literal_type_are_the_contracts() {
     // `void` is a result's type.
     let typed_ast = lowered("function f(): void {}\n");
     assert_eq!(typed_ast.functions[0].return_type, Type::Void);
-    // `any` is no type of the language's (row `any-ban`), a symbol's is
-    // behind a flag (row `symbols`): neither has a variant.
-    for (annotation, text) in [
-        ("any", "any"),
-        ("symbol", "symbol"),
-        ("any[]", "any[]"),
-        ("string | symbol", "string | symbol"),
-    ] {
+    // `any` is no type of the language's: a written one is row `any-ban`'s
+    // error at the keyword (PRF-015), which takes the lowering's refusal
+    // of its type. A symbol's is behind a flag (row `symbols`): neither
+    // has a variant.
+    for annotation in ["any", "any[]"] {
         let source = format!("function f(x: {annotation}): void {{}}\n");
-        assert_eq!(refused(&source), [no_type(text)], "{annotation}");
+        assert_eq!(
+            refused(&source),
+            ["The type 'any' is excluded from this language profile."],
+            "{annotation}"
+        );
+    }
+    for annotation in ["symbol", "string | symbol"] {
+        let source = format!("function f(x: {annotation}): void {{}}\n");
+        assert_eq!(refused(&source), [no_type(annotation)], "{annotation}");
     }
 }
 

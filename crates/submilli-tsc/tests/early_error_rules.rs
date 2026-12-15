@@ -95,10 +95,12 @@ fn a_target_the_pin_reports_an_error_at_under_a_directive_is_the_pins_error() {
         "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
         "remove the directive: Submilli reports every error TypeScript reports, and a suppression directive hides none of them",
     );
+    // The written `any` is row `any-ban`'s, which covers the lowering's
+    // refusal of the type.
     let any = error(
         "any",
-        "this compiler cannot lower the type `any` to the runtime's typed AST yet",
-        "even once the program's errors are fixed, it cannot be compiled to run until the lowering supports this construct",
+        "The type 'any' is excluded from this language profile.",
+        "write the type the value holds: a concrete type, an interface, or `unknown`, which is narrowed before it is used",
     );
     for (source, expected) in [
         (
@@ -108,8 +110,8 @@ fn a_target_the_pin_reports_an_error_at_under_a_directive_is_the_pins_error() {
                     "[x]",
                     "Type '{}' must have a '[Symbol.iterator]()' method that returns an iterator.",
                 ),
-                warning.clone(),
                 any,
+                warning.clone(),
             ],
         ),
         (

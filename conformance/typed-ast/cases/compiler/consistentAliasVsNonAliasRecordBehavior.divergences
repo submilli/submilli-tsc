@@ -1,0 +1,20 @@
+types: 8 of 49 tsc entries compared, 4 differ
+
+line 9: x
+  tsc:  Record<"a", string>
+  ours: { a: string }
+
+line 10: x
+  tsc:  Record<"a", string>
+  ours: { a: string }
+
+line 25: x
+  tsc:  Record<"a", T>
+  ours: { a: T }
+
+line 26: x
+  tsc:  Record<"a", T>
+  ours: { a: T }
+
+errors:
+line 5: ours: The type 'any' is excluded from this language profile. (tsc accepts)

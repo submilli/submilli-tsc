@@ -1,0 +1,2 @@
+line 2-3 type: artifact tsc spells the type by a `typeof` query, the tree by the type it stands for
+line 7-8 type: artifact the type parameters of nested generic functions, renamed apart by each side (`T_1`, `T_2`): one type

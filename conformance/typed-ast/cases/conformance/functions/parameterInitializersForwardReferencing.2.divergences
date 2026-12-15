@@ -1,0 +1,10 @@
+types: 3 of 19 tsc entries compared, 1 differ
+
+line 11: d
+  tsc:  string
+  ours: string | undefined
+
+errors:
+line 3: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 6: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 12: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

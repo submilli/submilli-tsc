@@ -845,7 +845,7 @@ fn each_refused_part_of_a_switch_is_its_own_error() {
         "switch (k) { case k: class L5 {} }",
         // (A refused discriminant is the one root of its expression
         // labels', which compare with it.)
-        "switch (k as any) { case k: return 1; default: return 2; }",
+        "switch (k as number | symbol) { case k: return 1; default: return 2; }",
     ] {
         let source = format!(
             "function f(k: number): number {{\n  {statement}\n  return 0;\n}}\nfunction main(): number {{ return f(1); }}\n"
@@ -877,10 +877,23 @@ fn each_refused_part_of_a_switch_is_its_own_error() {
             ),
         ]
     );
-    let source = "function f(n: number, k: number): number {\n  switch (n as any) { case k: return 1; default: return 2; }\n}\nfunction main(): number { return f(1, 1); }\n";
+    let source = "function f(n: number, k: number): number {\n  switch (n as number | symbol) { case k: return 1; default: return 2; }\n}\nfunction main(): number { return f(1, 1); }\n";
     assert_eq!(
         located(source),
-        [("n as any".to_string(), not_lowered("the type `any`"))]
+        [(
+            "n as number | symbol".to_string(),
+            not_lowered("the type `number | symbol`")
+        )]
+    );
+    // A discriminant of a written `any`: row `any-ban`'s error at the
+    // keyword (STC0065, PRF-015) is the root, of the labels too.
+    let source = source.replace("n as number | symbol", "n as any");
+    assert_eq!(
+        located(&source),
+        [(
+            "any".to_string(),
+            "The type 'any' is excluded from this language profile.".to_string()
+        )]
     );
 }
 
@@ -907,9 +920,9 @@ fn a_switch_a_placeholder_replaces_leaves_nothing_in_the_side_tables() {
     // of the tree, so the tree stays whole and valid, with each error
     // reported once.
     for statement in [
-        "if ((k as any) === 1) { switch (k) { case \"a\": return 1; case \"b\": return 2; } }",
-        "switch (n as any) { case 1: switch (k) { case \"a\": return 1; case \"b\": return 2; } }",
-        "switch (n) { case 1: switch (k) { case \"a\": return 1; case \"b\": return 2; } case (k as any): break; }",
+        "if ((k as K | symbol) === \"a\") { switch (k) { case \"a\": return 1; case \"b\": return 2; } }",
+        "switch (n as number | symbol) { case 1: switch (k) { case \"a\": return 1; case \"b\": return 2; } }",
+        "switch (n) { case 1: switch (k) { case \"a\": return 1; case \"b\": return 2; } case (n as number | symbol): break; }",
     ] {
         let source = format!(
             "type K = \"a\" | \"b\";\nfunction f(n: number, k: K): number {{\n  {statement}\n  return 0;\n}}\nfunction main(): number {{ return f(1, \"a\"); }}\n"
@@ -1049,10 +1062,13 @@ fn a_shared_scope_keeps_each_refusal_of_its_names_as_its_root() {
     );
     // A name whose type has no lowering: the declaration's own error, its
     // use from another clause none.
-    let source = "function f(k: number): number {\n  switch (k) {\n    case 1:\n      let q: any = 1;\n      return 1;\n    case 2:\n      return q === undefined ? 0 : 1;\n  }\n  return 0;\n}\nfunction main(): number { return f(1); }\n";
+    let source = "function f(k: number): number {\n  switch (k) {\n    case 1:\n      let q: symbol | undefined = undefined;\n      return 1;\n    case 2:\n      return q === undefined ? 0 : 1;\n  }\n  return 0;\n}\nfunction main(): number { return f(1); }\n";
     assert_eq!(
         located(source),
-        [("any".to_string(), not_lowered("the type `any`"))]
+        [(
+            "symbol | undefined".to_string(),
+            not_lowered("the type `symbol | undefined`")
+        )]
     );
     // A function of a clause the lowering refuses: its error alone, its
     // call from another clause none.
@@ -1066,10 +1082,13 @@ fn a_shared_scope_keeps_each_refusal_of_its_names_as_its_root() {
     );
     // One whose header is refused is left out where the case block
     // starts, its calls from any clause no second error.
-    let source = "function f(k: number): number {\n  switch (k) {\n    case 1: function g(a: any): number { return 1; } return g(1);\n    case 2: return g(2);\n  }\n  return 0;\n}\nfunction main(): number { return f(2); }\n";
+    let source = "function f(k: number): number {\n  switch (k) {\n    case 1: function g(a: number | symbol): number { return 1; } return g(1);\n    case 2: return g(2);\n  }\n  return 0;\n}\nfunction main(): number { return f(2); }\n";
     assert_eq!(
         located(source),
-        [("any".to_string(), not_lowered("the type `any`"))]
+        [(
+            "number | symbol".to_string(),
+            not_lowered("the type `number | symbol`")
+        )]
     );
 }
 

@@ -21,7 +21,7 @@
 
 use rustc_hash::FxHashSet;
 
-use crate::prelude::{Checker, ObjectFlags, SignatureKind, TypeFlags, TypeId};
+use crate::prelude::{Checker, ObjectFlags, SignatureKind, SymbolId, TypeFlags, TypeId};
 
 /// The most types `covering::holds_any` reaches (pushed to its walk) before it
 /// stops undecided.
@@ -33,7 +33,18 @@ pub(crate) const MAX_HELD_TYPES: usize = 512;
 pub(crate) fn holds_part(
     checker: &mut Checker<'_>,
     ty: TypeId,
+    is_part: impl FnMut(&Checker<'_>, TypeId) -> bool,
+) -> Option<bool> {
+    holds_part_but(checker, ty, is_part, |_, _| false)
+}
+
+/// [`holds_part`], but not through a property `skip` takes (`any_rules`:
+/// a class's `prototype`, whose type arguments TypeScript writes `any`).
+pub(crate) fn holds_part_but(
+    checker: &mut Checker<'_>,
+    ty: TypeId,
     mut is_part: impl FnMut(&Checker<'_>, TypeId) -> bool,
+    skip: fn(&Checker<'_>, SymbolId) -> bool,
 ) -> Option<bool> {
     let mut seen: FxHashSet<TypeId> = FxHashSet::default();
     let mut walk = HeldWalk {
@@ -47,7 +58,7 @@ pub(crate) fn holds_part(
         if is_part(checker, t) {
             return Some(true);
         }
-        held_parts(checker, t, &mut walk)?;
+        held_parts_but(checker, t, &mut walk, skip)?;
     }
     Some(false)
 }
@@ -61,6 +72,16 @@ pub(crate) fn holds_part(
 /// its index infos' types. Each part is counted before it is asked for:
 /// `None` past [`MAX_HELD_TYPES`].
 pub(crate) fn held_parts(checker: &mut Checker<'_>, t: TypeId, walk: &mut HeldWalk) -> Option<()> {
+    held_parts_but(checker, t, walk, |_, _| false)
+}
+
+/// [`held_parts`], but not a property `skip` takes.
+fn held_parts_but(
+    checker: &mut Checker<'_>,
+    t: TypeId,
+    walk: &mut HeldWalk,
+    skip: fn(&Checker<'_>, SymbolId) -> bool,
+) -> Option<()> {
     if let Some(data) = checker.ty(t).data.as_union_or_intersection_type() {
         let parts: Vec<TypeId> = data.types.iter().take(MAX_HELD_TYPES).copied().collect();
         for part in parts {
@@ -83,6 +104,9 @@ pub(crate) fn held_parts(checker: &mut Checker<'_>, t: TypeId, walk: &mut HeldWa
         return Some(());
     }
     for property in checker.get_properties_of_type(t).iter() {
+        if skip(checker, *property) {
+            continue;
+        }
         walk.reach()?;
         walk.pending.push(checker.get_type_of_symbol(*property));
     }

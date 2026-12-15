@@ -34,8 +34,11 @@ enum Expected {
     /// STC0039.
     Decided,
     /// No STC0039, and a refusal whose note names the given text: a place
-    /// no criterion decides yet (I-496), or one row `any-ban` refuses.
+    /// no criterion decides yet (I-496).
     Refused(&'static str),
+    /// No STC0039 and no refusal: the read whose place TypeScript types
+    /// `any` from it is row `any-ban`'s STC0065, which covers it (PRF-015).
+    Banned,
 }
 
 /// The program of the declaration `default` (`const [s, t = …]`) of the
@@ -64,6 +67,16 @@ fn check(prelude: &str, default: &str, items: &str, expected: Expected) {
         Expected::Rejected => assert!(rule >= 1, "{source}\n{diagnostics:#?}"),
         Expected::Decided => assert!(
             rule == 0 && !diagnostics.is_empty(),
+            "{source}\n{diagnostics:#?}"
+        ),
+        Expected::Banned => assert!(
+            rule == 0
+                && diagnostics.iter().any(|diagnostic| diagnostic
+                    .message
+                    .contains("'any' is excluded from this language profile"))
+                && diagnostics.iter().all(|diagnostic| !diagnostic
+                    .message
+                    .starts_with("this compiler cannot lower")),
             "{source}\n{diagnostics:#?}"
         ),
         Expected::Refused(note) => assert!(
@@ -673,19 +686,20 @@ const AUDITED_GUARDS: [(&str, &str, &str, Expected); 40] = [
         "[\"a\" as const]",
         Expected::Rejected,
     ),
-    // A property's update target: refused as a place of `any` (row
-    // `any-ban`), never lowered, a read-only one (TS2540) neither.
+    // A property's update target: TypeScript types the property's read
+    // `any` from the circular read, row `any-ban`'s STC0065 there (PRF-015),
+    // never lowered, a read-only one (TS2540) neither.
     (
         "",
         "const [o, t = id(o.a++)]",
         "[{ a: 0 }]",
-        Expected::Refused("owner PRF-015"),
+        Expected::Banned,
     ),
     (
         "",
         "const [o, t = id(o.a++)]",
         "[{ a: 0 } as { readonly a: number }]",
-        Expected::Refused("owner PRF-015"),
+        Expected::Banned,
     ),
     // A compound assignment's right operand: not decided (I-496).
     (
@@ -1495,11 +1509,17 @@ fn a_rest_of_no_array_type_takes_its_bounded_arguments_and_refuses_more() {
     lowered(&source(255));
     let (_, diagnostics) = typecheck_to_typed_ast(&source(256), FILE);
     assert!(!diagnostics.is_empty());
-    // (The read's own refusal of its `any`, which the spread's route asks
-    // before the read: I-496 records it.)
+    // (Past the bound, a read's place is decided by what was asked before
+    // it: the read's own refusal of its `any`, which the spread's route
+    // asks before the read, I-496, or a read whose place it finds `any`,
+    // row `any-ban`'s error, PRF-015; never STC0039.)
     assert!(
-        diagnostics.iter().all(|diagnostic| diagnostic.message
-            == "this compiler cannot lower the type `any` to the runtime's typed AST yet"),
+        diagnostics.iter().all(|diagnostic| diagnostic
+            .message
+            .starts_with("this compiler cannot lower")
+            || diagnostic
+                .message
+                .contains("'any' is excluded from this language profile")),
         "{diagnostics:#?}"
     );
 }
@@ -1725,11 +1745,17 @@ fn the_questions_of_moved_arguments_are_bounded_per_call() {
     lowered(&source(61));
     let (_, diagnostics) = typecheck_to_typed_ast(&source(62), FILE);
     assert!(!diagnostics.is_empty());
-    // (The read's own refusal of its `any`, which the spread's route asks
-    // before the read: I-496 records it.)
+    // (Past the bound, a read's place is decided by what was asked before
+    // it: the read's own refusal of its `any`, which the spread's route
+    // asks before the read, I-496, or a read whose place it finds `any`,
+    // row `any-ban`'s error, PRF-015; never STC0039.)
     assert!(
-        diagnostics.iter().all(|diagnostic| diagnostic.message
-            == "this compiler cannot lower the type `any` to the runtime's typed AST yet"),
+        diagnostics.iter().all(|diagnostic| diagnostic
+            .message
+            .starts_with("this compiler cannot lower")
+            || diagnostic
+                .message
+                .contains("'any' is excluded from this language profile")),
         "{diagnostics:#?}"
     );
 }

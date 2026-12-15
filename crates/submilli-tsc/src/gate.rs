@@ -179,6 +179,13 @@ impl Gate {
         &self.errors
     }
 
+    /// Whether `span` lies within a construct the gate rejected (a rule
+    /// after the check leaves what is inside it to the gate's error,
+    /// `any_rules`).
+    pub(crate) fn holds_construct(&self, span: Span) -> bool {
+        self.constructs.hold(span)
+    }
+
     /// Whether the gate reported an error at exactly `span` (a reference it
     /// rejects by name, which `unavailable` reports too).
     pub(crate) fn reports_at(&self, span: Span) -> bool {

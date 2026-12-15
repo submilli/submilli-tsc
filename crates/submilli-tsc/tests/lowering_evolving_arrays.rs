@@ -196,34 +196,39 @@ fn each_form_typescript_evolves_lowers() {
 }
 
 #[test]
-fn an_array_a_closure_writes_or_an_alias_holds_is_read_at_the_type_typescript_evolves() {
+fn an_array_a_closure_writes_or_an_alias_holds_is_declared_unknown() {
     // The declaring function's flow walk does not see a closure's push or
-    // element write, which TypeScript types at the marker, nor a write
-    // after an alias took the array at the type it had then: the read
-    // keeps the `number[]` evolved by the function's own push,
-    // TypeScript's type, though the array holds a string (row
-    // `no-evolving-any`, its `Proposed` part: such an array has no proven
-    // type, PRF-015).
+    // element write, nor a write after an alias took the array at the type
+    // it had then, where TypeScript would read the `number[]` evolved by
+    // the function's own push though the array holds a string: row
+    // `no-evolving-any` (O-177, PRF-015, D-881) declares such an array
+    // `unknown[]`, read as it is declared, whose `unknown` element does not
+    // fit a `number`.
+    let unknown_to_number = "Type 'unknown' is not assignable to type 'number'.";
     for write in ["xs.push(\"s\")", "xs[1] = \"s\""] {
         let source = format!(
             "function f(): number {{\n  const xs = [];\n  const add = () => {{\n    {write};\n  }};\n  xs.push(2);\n  add();\n  return xs[1];\n}}\n"
         );
+        assert_eq!(messages(&source), [unknown_to_number], "{source}");
+        let source = source.replace("f(): number", "f(): unknown");
         let typed_ast = lowered(&source);
         assert_eq!(
             local_types(&typed_ast, "xs"),
             [array(Type::Unknown)],
             "{source}"
         );
-        assert_eq!(
-            narrowed_types(&typed_ast, "xs"),
-            [array(Type::Number)],
-            "{source}"
-        );
+        assert!(narrowed_types(&typed_ast, "xs").is_empty(), "{source}");
     }
     let source = "function f(): number {\n  const xs = [];\n  xs.push(1);\n  const ys: number[] = xs;\n  xs.push(\"s\");\n  return ys[1];\n}\n";
+    assert_eq!(
+        messages(source),
+        ["Type 'unknown[]' is not assignable to type 'number[]'."]
+    );
+    let source = "function f(): unknown {\n  const xs = [];\n  xs.push(1);\n  const ys: unknown[] = xs;\n  xs.push(\"s\");\n  return ys[1];\n}\n";
     let typed_ast = lowered(source);
-    assert_eq!(narrowed_types(&typed_ast, "xs"), [array(Type::Number)]);
-    assert_eq!(local_types(&typed_ast, "ys"), [array(Type::Number)]);
+    assert_eq!(local_types(&typed_ast, "xs"), [array(Type::Unknown)]);
+    assert!(narrowed_types(&typed_ast, "xs").is_empty());
+    assert_eq!(local_types(&typed_ast, "ys"), [array(Type::Unknown)]);
 }
 
 #[test]
@@ -270,23 +275,19 @@ fn an_array_typescript_does_not_evolve_keeps_its_type() {
 
 #[test]
 fn an_evolving_array_in_a_program_with_errors_gives_the_checkers_diagnostics_alone() {
-    // TypeScript's TS7034 and TS7005 (a read where the type cannot be
-    // determined: in another function, before any write), and an error
-    // beside an evolving array: no diagnostic of the lowering's.
+    // A read where TypeScript cannot determine the type (in another
+    // function, before any write), where the pin gives TS7034 and TS7005,
+    // is of `unknown[]` (row `no-evolving-any`, PRF-015, D-881), whose
+    // element does not fit a `number`; and an error beside an evolving
+    // array: the checker's error alone, no diagnostic of the lowering's.
     for (source, expected) in [
         (
             "const gs = [];\ngs.push(1);\nfunction f(): number {\n  return gs[0];\n}\n",
-            vec![
-                "Variable 'gs' implicitly has type 'any[]' in some locations where its type cannot be determined.",
-                "Variable 'gs' implicitly has an 'any[]' type.",
-            ],
+            vec!["Type 'unknown' is not assignable to type 'number'."],
         ),
         (
             "function f(): number {\n  const xs = [];\n  const n = xs[0];\n  xs.push(1);\n  return n;\n}\n",
-            vec![
-                "Variable 'xs' implicitly has type 'any[]' in some locations where its type cannot be determined.",
-                "Variable 'xs' implicitly has an 'any[]' type.",
-            ],
+            vec!["Type 'unknown' is not assignable to type 'number'."],
         ),
         (
             "function f(): string {\n  const xs = [];\n  xs.push(1);\n  return xs[0];\n}\n",

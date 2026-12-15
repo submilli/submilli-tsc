@@ -1,0 +1,1 @@
+line 31-32, 34-35, 37-38 type: artifact tsc names an alias or an interface the tree writes out, or the reverse (a union's members, a constraint, a mapped type's member); and the type parameters of nested generic functions, renamed apart by each side (`T_1`, `T_2`): one type

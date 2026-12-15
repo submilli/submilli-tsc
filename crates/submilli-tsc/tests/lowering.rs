@@ -373,10 +373,29 @@ fn a_refused_type_declaration_is_the_one_error_of_the_types_that_name_it() {
     // the lowering cannot express is refused at its declaration, and a
     // type that names it, in an annotation or by inference, is no error of
     // its own.
-    let source = "interface I {\n  a: any;\n}\ntype A = I[];\nfunction f(x: I, y: A, z: I | null, w: Partial<I>): I {\n  const v = x;\n  return v;\n}\n";
+    let names_it = "type A = I[];\nfunction f(x: I, y: A, z: I | null, w: Partial<I>): I {\n  const v = x;\n  return v;\n}\n";
+    let source = format!("interface I {{\n  a: symbol;\n}}\n{names_it}");
     assert_eq!(
-        refused(source),
-        [not_lowered(source, "any", "the type `any`")]
+        refused(&source),
+        [common::with_runtime_note(
+            not_lowered(&source, "symbol", "the type `symbol`"),
+            "symbols",
+            "symbols"
+        )]
+    );
+    // A member of a written `any` is row `any-ban`'s error at the keyword
+    // (PRF-015), which roots the declaration's type as the refusal did:
+    // the types that name it are no error of their own either.
+    let source = format!("interface I {{\n  a: any;\n}}\n{names_it}");
+    assert_eq!(
+        refused(&source),
+        [Diagnostic {
+            message: "The type 'any' is excluded from this language profile.".to_string(),
+            help: vec![
+                "write the type the value holds: a concrete type, an interface, or `unknown`, which is narrowed before it is used".to_string()
+            ],
+            ..not_lowered(&source, "any", "the type `any`")
+        }]
     );
     // A type declared in a block is refused there.
     let source = "function f(): number {\n  interface B {\n    new (): number;\n  }\n  const n: B | null = null;\n  return 1;\n}\n";

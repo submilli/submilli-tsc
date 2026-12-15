@@ -301,7 +301,11 @@ fn sites(sources: Vec<String>) -> Vec<BTreeSet<(Cause, usize)>> {
             .iter()
             .map(|source| {
                 let found = causes::detect(source, &request).expect("the detectors");
-                assert!(!found.type_errors, "a recorded program type checks");
+                assert!(
+                    !found.type_errors,
+                    "a recorded program type checks: {}",
+                    source.chars().take(300).collect::<String>()
+                );
                 found
                     .detections
                     .iter()
@@ -784,9 +788,8 @@ fn a_flat_whose_type_may_differ_from_its_run_by_the_depth_is_a_site() {
             "function fraction<D extends 0 | 0.5>(d: D): number { return xs.flat(d).length; }",
             true,
         ),
-        // A depth of a type that is no number's.
-        ("const anyDepth: any = 0;", false),
-        ("const an = xs.flat(anyDepth);", true),
+        // (A depth of `any`, a type that is no number's, is row `any-ban`'s
+        // error, STC0065: no program that type checks.)
         // A method `flat` of the script with a depth's type parameter.
         (
             "interface Own2 { flat<A, D extends number>(depth?: D): number }",

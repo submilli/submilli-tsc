@@ -1,0 +1,13 @@
+types: 16 of 97 tsc entries compared, 2 differ
+
+line 6: ab1
+  tsc:  A1 & B1
+  ours: { x: { a?: string; b?: string } }
+
+line 13: ab2
+  tsc:  A2 & B2
+  ours: { a?: string; b?: string }
+
+errors:
+line 26: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 33: ours: The type 'any' is excluded from this language profile. (tsc accepts)

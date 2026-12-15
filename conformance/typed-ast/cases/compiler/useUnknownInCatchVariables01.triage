@@ -1,0 +1,3 @@
+line 13 extra: row catch-binding-error the catch variable is an `Error`, which `typeof e === "string"` narrows to `never`
+line 19 extra: row catch-binding-error the catch variable is an `Error`, which `typeof e === "number"` narrows to `never`
+line 20 type: row catch-binding-error the catch variable is an `Error`, which `typeof e === "number"` narrows to `never`

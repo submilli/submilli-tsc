@@ -1,0 +1,4 @@
+types: 0 of 9 tsc entries compared, 0 differ
+
+errors:
+line 5: ours: TypeScript types this expression 'C<any>', whose 'any' is excluded from this language profile. (tsc accepts)

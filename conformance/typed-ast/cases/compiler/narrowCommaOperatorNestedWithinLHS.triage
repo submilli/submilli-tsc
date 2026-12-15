@@ -1,0 +1,1 @@
+line 10, 15 type: owner INT-127 I-762 a member read through a comma's value (`(otherValue(), value).inner`) is typed by the declared type, `number | string`, where tsc narrows it as `value.inner` (`number`)

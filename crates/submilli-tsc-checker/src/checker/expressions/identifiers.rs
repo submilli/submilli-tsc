@@ -257,6 +257,16 @@ impl<'a> Checker<'a> {
         if !is_evolving_array_operation_target && (t == self.auto_type || t == self.auto_array_type)
         {
             if flow_type == self.auto_type || flow_type == self.auto_array_type {
+                // SUBMILLI INTERVENTION (O-05): in `submilli` mode a read the
+                // flow walk cannot type is of the operator's fallback, with
+                // no TS7034 or TS7005: `unknown[]` for an array, the one
+                // value of a variable nothing assigns (`hook_undetermined_evolving`,
+                // row `no-evolving-any`); Go: checker.go:checkIdentifier
+                if let Some(fallback) =
+                    self.hook_undetermined_evolving(node, symbol, declaration, flow_type)
+                {
+                    return fallback;
+                }
                 if self.no_implicit_any {
                     let symbol_string = self.symbol_to_string(symbol);
                     let flow_type_string = self.type_to_string_exported(flow_type);

@@ -356,8 +356,15 @@ fn thrown(body: &str) -> Vec<Found> {
     located(&source, &diagnostics)
         .into_iter()
         .filter(|found| !found.1.starts_with("this compiler"))
+        // The parameter `a: any` (and a body's `catch (x: any)`) writes the
+        // type `any`, which row `any-ban` reports at its keyword
+        // (`tests/any_rules.rs`); a read of `a` is TypeScript's `any`,
+        // reported at its written type alone.
+        .filter(|found| !(found.0 == "any" && found.1 == ANY_WRITTEN))
         .collect()
 }
+
+const ANY_WRITTEN: &str = "The type 'any' is excluded from this language profile.";
 
 #[test]
 fn a_thrown_value_of_no_error_class_is_rejected() {

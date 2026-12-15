@@ -1,9 +1,11 @@
 //! The refusals of a type an error made in part (INT-105, I-524): in a
 //! program with errors, a refusal is the error's only where the refused
 //! type is refused for the parts the error made; a part of its own refused
-//! for itself (a `symbol`, a written `any`, a class's value) keeps it
-//! refused once the error is fixed, and a construct whose header an error
-//! covers still reports the refusals of its own beside or under it. Each
+//! for itself (a `symbol`, a class's value) keeps it refused once the error
+//! is fixed, and a construct whose header an error covers still reports the
+//! refusals of its own beside or under it. A written `any` is no such part
+//! since PRF-015: row `any-ban`'s error at the keyword (STC0065) roots the
+//! type, and its uses are covered (D-880). Each
 //! case is a program with an error and its fixed form: the first refuses
 //! what the second refuses, at the same places (the refused type's text
 //! may differ: the error's `any` stands where the fixed program has its
@@ -24,6 +26,12 @@ const FILE: FileId = FileId(4);
 const IMPLICIT_ANY: &str = "Parameter 'x' implicitly has an 'any' type.";
 const NOT_FOUND: &str = "Cannot find name 'nope'.";
 const NOPE_TYPE: &str = "Cannot find name 'Nope'.";
+/// Row `any-ban`'s error at a written `any` (STC0065, PRF-015).
+const BANNED: &str = "The type 'any' is excluded from this language profile.";
+/// Row `any-ban`'s error at an expression TypeScript types `any` with no
+/// error of its own (STC0065, PRF-015).
+const MADE_ANY: &str =
+    "TypeScript types this expression 'any', whose 'any' is excluded from this language profile.";
 /// The warning at a suppression directive (row `suppression-directives`).
 const WARNING: &str =
     "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
@@ -93,6 +101,46 @@ fn refuses_as_fixed(source: &str, fixed: &str, (at, error): (&str, &str), replac
     );
 }
 
+/// Asserts that `source` gives the error `error` (at `at`), that it and
+/// `fixed` (of no other error) each report row `any-ban`'s error at
+/// `banned` written `any`s (STC0065, PRF-015), and that both refuse at the
+/// same places.
+fn refuses_as_fixed_banned(source: &str, fixed: &str, (at, error): (&str, &str), banned: usize) {
+    let found = located(source);
+    assert!(
+        found
+            .iter()
+            .any(|(text, message)| text == at && message == error),
+        "{source}\n{found:#?}"
+    );
+    assert!(
+        found
+            .iter()
+            .all(|(_, message)| !message.contains("internal compiler failure")),
+        "{source}\n{found:#?}"
+    );
+    let fixed_found = located(fixed);
+    let is_banned = |(text, message): &&(String, String)| text == "any" && message == BANNED;
+    assert!(
+        fixed_found
+            .iter()
+            .all(|diagnostic| is_refusal(&diagnostic.1) || is_banned(&diagnostic)),
+        "{fixed}\n{fixed_found:#?}"
+    );
+    for (program, diagnostics) in [(source, &found), (fixed, &fixed_found)] {
+        assert_eq!(
+            diagnostics.iter().filter(is_banned).count(),
+            banned,
+            "{program}\n{diagnostics:#?}"
+        );
+    }
+    assert_eq!(
+        refused_at(&found),
+        refused_at(&fixed_found),
+        "{source}\n{found:#?}\n{fixed}\n{fixed_found:#?}"
+    );
+}
+
 /// [`refuses_as_fixed`] of the forms `program` makes of an `f` of an
 /// implicit `any` (`(x) => x`, TS7006) and of its fixed form.
 fn through_implicit_any(program: &str) {
@@ -138,16 +186,25 @@ fn refuses_nothing(source: &str) {
 fn an_evolving_variables_part_of_its_own_keeps_its_reads_refused() {
     // The error's `any` absorbs the part of its own (`any | symbol` is
     // `any`): the walk's parts decide, a push's or an assignment's value,
-    // a closure's result, a class's value, a written `any`.
+    // a closure's result, a class's value.
     for program in [
         "const a = [];\na.push(f(1));\na.push(1 as unknown as symbol);\nconst o = { a };",
         "let v;\nv = (y = f(1)) => 1 as unknown as symbol;\nconst o = { v };",
         "let v;\nv = class { constructor(p = f(1)) {} };\nconst o = { v };",
-        "let v;\nv = f(1);\nv = { a: 1 as any };\nconst o = { v };",
         "let v;\nv = f(1);\nv = 1 as unknown as symbol;\nconst o = [v];",
     ] {
         through_implicit_any(program);
     }
+    // (A written `any` is no part of its own since PRF-015: row `any-ban`'s
+    // STC0065 at the keyword roots it, and the read is covered, refused in
+    // neither program, D-880.)
+    let program = "let v;\nv = f(1);\nv = { a: 1 as any };\nconst o = { v };";
+    refuses_as_fixed_banned(
+        &format!("const f = (x) => x;\n{program}\nfunction main(): void {{}}\n"),
+        &format!("const f = (x: number) => x;\n{program}\nfunction main(): void {{}}\n"),
+        ("x", IMPLICIT_ANY),
+        1,
+    );
 }
 
 #[test]
@@ -199,17 +256,27 @@ fn an_alias_type_literal_beside_a_tainted_typeof_is_refused_for_its_own_part() {
 #[test]
 fn a_written_any_is_a_part_of_its_own() {
     // A method's written result beside a constraint's error; an alias's
-    // `any` beside its own grammar error (TS1047).
-    refuses_as_fixed(
+    // `any` beside its own grammar error (TS1047). (Since PRF-015 a written
+    // `any` is row `any-ban`'s STC0065 at the keyword, whose error roots
+    // the type, and its uses are covered (D-880, which deletes D-618's
+    // mark of it as a part refused for itself): no refusal, beside the
+    // error as in the fixed program.)
+    refuses_as_fixed_banned(
         "const o = { m<T extends Nope>(): any { return 1; } };\nconst r = o.m();\nconst x = [r];\nfunction main(): void {}\n",
         "const o = { m<T extends number>(): any { return 1; } };\nconst r = o.m();\nconst x = [r];\nfunction main(): void {}\n",
         ("Nope", NOPE_TYPE),
-        ("Nope", "number"),
+        1,
     );
+    let found = located(
+        "const o = { m<T extends number>(): any { return 1; } };\nconst r = o.m();\nconst x = [r];\nfunction main(): void {}\n",
+    );
+    assert!(refused_at(&found).is_empty(), "{found:#?}");
     let found = located("type F = (...args?: any[]) => void;\nfunction main(): void {}\n");
-    assert_eq!(
-        refused_at(&found),
-        vec!["(...args?: any[]) => void".to_string()],
+    assert!(refused_at(&found).is_empty(), "{found:#?}");
+    assert!(
+        found
+            .iter()
+            .any(|(text, message)| text == "any" && message == BANNED),
         "{found:#?}"
     );
 }
@@ -250,16 +317,22 @@ fn a_covered_header_of_parts_the_error_made_alone_reports_nothing() {
 
 #[test]
 fn an_object_rest_targets_error_type_is_no_errors() {
-    // `getAssignedType` has no case for an object rest's target: its error
-    // type is TypeScript's silent one, refused as the fixed program's
-    // `any` (at the read).
-    let found = located(
+    // `getAssignedType` has no case for an object rest's target: TypeScript
+    // types the pattern `any`, row `any-ban`'s error there (PRF-015), and
+    // the read of `v` its `any`, which the error does not cover yet (I-761,
+    // a cascade in a program with an error), with or without another
+    // error.
+    for source in [
         "const f = (x) => x;\nlet v;\n({ ...v } = { a: f(1) });\nconst o = { v };\nfunction main(): void {}\n",
-    );
-    assert_eq!(refused_at(&found), vec!["v".to_string()], "{found:#?}");
-    let fixed =
-        located("let v;\n({ ...v } = { a: 1 });\nconst o = { v };\nfunction main(): void {}\n");
-    assert_eq!(refused_at(&fixed), vec!["{ v }".to_string()], "{fixed:#?}");
+        "let v;\n({ ...v } = { a: 1 });\nconst o = { v };\nfunction main(): void {}\n",
+    ] {
+        let found = located(source);
+        assert!(
+            found.contains(&("{ ...v }".to_string(), MADE_ANY.to_string())),
+            "{found:#?}"
+        );
+        assert_eq!(refused_at(&found), vec!["v".to_string()], "{found:#?}");
+    }
 }
 
 #[test]
@@ -384,11 +457,13 @@ fn a_dropped_logical_assignment_of_an_evolving_variable_is_its_statement() {
         let found = located(source);
         assert!(found.is_empty(), "{source}\n{found:#?}");
     }
-    // A value used is TypeScript's `any`, refused.
+    // A value used is TypeScript's `any` (its target read at the declared
+    // evolving type), with no error of its own: row `any-ban`'s STC0065
+    // (PRF-015, D-880), which covers the lowering's refusal of it.
     let found = located("let v;\nconst r = (1, v ??= 2);\nfunction main(): void {}\n");
-    assert_eq!(
-        refused_at(&found),
-        vec!["v ??= 2".to_string()],
+    assert!(refused_at(&found).is_empty(), "{found:#?}");
+    assert!(
+        found.contains(&("v ??= 2".to_string(), MADE_ANY.to_string())),
         "{found:#?}"
     );
 }
@@ -475,15 +550,21 @@ fn the_marks_negative_forms_keep_the_bases_covers_and_refusals() {
 #[test]
 fn a_written_any_an_operator_makes_nothing_of_is_no_part_of_its_own() {
     // A conditional's check type, a generic's argument, a predicate's
-    // operand: the type the part has holds no `any`.
+    // operand: the type the part has holds no `any`. (The written `any` is
+    // row `any-ban`'s STC0065 at the keyword in both programs, PRF-015.)
     for program in [
         "const v = [f(1), 1 as unknown as (any extends 1 ? number : number)];\nconst o = { v };",
         "const v = [f(1), 1 as unknown as ReturnType<(x: any) => number>];\nconst o = { v };",
         "function k(x: unknown): x is (any extends 1 ? number : number) {\n  return true;\n}\nconst v = [f(1), k];\nconst o = { v };",
-        "const t = [f(1), \"a\"] as const;\nconst o = { t };",
     ] {
-        through_implicit_any(program);
+        refuses_as_fixed_banned(
+            &format!("const f = (x) => x;\n{program}\nfunction main(): void {{}}\n"),
+            &format!("const f = (x: number) => x;\n{program}\nfunction main(): void {{}}\n"),
+            ("x", IMPLICIT_ANY),
+            1,
+        );
     }
+    through_implicit_any("const t = [f(1), \"a\"] as const;\nconst o = { t };");
 }
 
 #[test]
@@ -846,18 +927,20 @@ fn a_rejected_casts_type_past_the_limit_fails_at_the_cast() {
 #[test]
 fn a_written_any_of_a_part_of_no_question_is_its_own() {
     // A binding element's default asks nothing of its type: its written
-    // `any` is a part of its own; a default of no `any` is none.
-    for default in ["1 as any", "1"] {
+    // `any` is row `any-ban`'s STC0065 at the keyword, which roots it
+    // (PRF-015, D-880: no part refused for itself), in both programs; a
+    // default of no `any` is none.
+    for (default, banned) in [("1 as any", 1), ("1", 0)] {
         let program = |f: &str| {
             format!(
                 "const f = {f};\nconst o = {{ a: 2 }} as {{ a?: number }};\nconst {{ a = {default} }} = o;\nconst r = [a, f(1)];\nfunction main(): void {{}}\n"
             )
         };
-        refuses_as_fixed(
+        refuses_as_fixed_banned(
             &program("(x) => x"),
             &program("(x: number) => x"),
             ("x", IMPLICIT_ANY),
-            ("", ""),
+            banned,
         );
     }
 }

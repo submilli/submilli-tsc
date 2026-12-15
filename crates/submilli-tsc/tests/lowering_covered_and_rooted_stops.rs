@@ -760,8 +760,13 @@ fn a_later_member_of_a_stopped_ones_name_or_type_is_its() {
         let found = located(&source);
         sound(&source, &found);
         let fixed = located(&format!("{fixed}\nfunction main(): void {{}}\n"));
+        // (Beside the refusals, the implementation's written `any` is row
+        // `any-ban`'s STC0065 in both programs, PRF-015: no part of what is
+        // asked here.)
         assert!(
-            fixed.iter().all(|(_, message)| is_refusal(message)),
+            fixed.iter().all(|(text, message)| is_refusal(message)
+                || (text == "any"
+                    && message == "The type 'any' is excluded from this language profile.")),
             "{fixed:#?}"
         );
         let first = |found: &[(String, String)]| {

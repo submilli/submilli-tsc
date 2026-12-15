@@ -2,3 +2,4 @@ types: 1 of 8 tsc entries compared, 0 differ
 
 errors:
 line 7: ours: Decorators are excluded from this language profile. (tsc accepts)
+line 9: ours: The type 'any' is excluded from this language profile. (tsc accepts)

@@ -1139,15 +1139,30 @@ fn a_loop_head_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings()
         "{found:#?}"
     );
     assert!(found.len() >= 2, "{found:#?}");
-    // A head's name whose type has no lowering: no guard, the loop's own
-    // error the root of the closure's read.
+    // A head's name whose type has no lowering: no guard, the refusal of
+    // the name (and of its value's closure) the root of the closure's
+    // read.
+    let source = "function f(): number {\n  let s = 0;\n  for (const x of (() => { const g = (): unknown => x; return [1 as unknown as symbol]; })()) s += 1;\n  return s;\n}\n";
+    assert_eq!(
+        located(source),
+        [
+            ("x".to_string(), not_lowered("the type `symbol`")),
+            (
+                "() => { const g = (): unknown => x; return [1 as unknown as symbol]; }"
+                    .to_string(),
+                not_lowered("the type `symbol[]`")
+            ),
+        ]
+    );
+    // One of a written `any`: row `any-ban`'s error at the keyword
+    // (STC0065, PRF-015) roots its type, the loop's and the read's alike.
     let source = "function f(): number {\n  let s = 0;\n  for (const x of (() => { const g = (): number => x; return [1 as any]; })()) s += 1;\n  return s;\n}\n";
-    let found = located(source);
-    assert!(
-        found
-            .iter()
-            .all(|(_, message)| message.contains("the type `any")),
-        "{found:#?}"
+    assert_eq!(
+        located(source),
+        [(
+            "any".to_string(),
+            "The type 'any' is excluded from this language profile.".to_string()
+        )]
     );
 }
 

@@ -1,0 +1,12 @@
+types: 7 of 24 tsc entries compared, 2 differ
+
+line 4: result
+  tsc:  any[]
+  ours: unknown[]
+
+line 6: result
+  tsc:  any[]
+  ours: unknown[]
+
+errors:
+line 8: ours: The type 'any' is excluded from this language profile. (tsc accepts)

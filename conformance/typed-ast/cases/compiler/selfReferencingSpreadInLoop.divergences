@@ -1,5 +1,21 @@
-types: 5 of 13 tsc entries compared, 1 differ
+types: 8 of 13 tsc entries compared, 4 differ
 
 line 1: additional
   tsc:  any[]
   ours: unknown[]
+
+line 3: additional
+  tsc:  any[]
+  ours: unknown[]
+
+line 3: additional
+  tsc:  any[]
+  ours: unknown[]
+
+line 3: [...additional, subcomponent]
+  tsc:  any[]
+  ours: unknown[]
+
+errors:
+line 1: tsc TS7034: Variable 'additional' implicitly has type 'any[]' in some locations where its type cannot be determined. (we accept)
+line 3: tsc TS7005: Variable 'additional' implicitly has an 'any[]' type. (we accept)

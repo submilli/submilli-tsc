@@ -1,10 +1,18 @@
-types: 12 of 22 tsc entries compared, 5 differ
+types: 14 of 22 tsc entries compared, 7 differ
 
 line 1: foo
   tsc:  any[]
   ours: unknown[]
 
 line 3: foo
+  tsc:  any[]
+  ours: unknown[]
+
+line 5: foo[0]
+  tsc:  any
+  ours: unknown
+
+line 5: foo
   tsc:  any[]
   ours: unknown[]
 
@@ -19,3 +27,7 @@ line 10: bar
 line 12: bar
   tsc:  any[]
   ours: unknown[]
+
+errors:
+line 1: tsc TS7034: Variable 'foo' implicitly has type 'any[]' in some locations where its type cannot be determined. (we accept)
+line 5: tsc TS7005: Variable 'foo' implicitly has an 'any[]' type. (we accept)

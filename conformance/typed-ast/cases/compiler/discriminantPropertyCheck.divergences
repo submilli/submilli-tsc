@@ -1,0 +1,18 @@
+types: 183 of 356 tsc entries compared, 3 differ
+
+line 139: obj.key
+  tsc:  Additive | Multiplicative
+  ours: "*" | "+" | "-" | "/"
+
+line 225: test
+  tsc:  any
+  ours: unknown
+
+line 226: test
+  tsc:  any
+  ours: unknown
+
+errors:
+line 117: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 153: ours: `declare` is not allowed in a script (tsc accepts)
+line 191: ours: `declare` is not allowed in a script (tsc accepts)

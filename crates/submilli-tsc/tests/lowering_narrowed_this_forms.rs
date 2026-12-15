@@ -49,6 +49,50 @@ fn located(source: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
+/// Row `any-ban`'s error (STC0065, PRF-015) at a read of `this` that
+/// `instanceof` of a generic class narrows to `ty`, whose type arguments
+/// TypeScript gives as `any` (I-035).
+fn narrowed_any(ty: &str) -> String {
+    format!(
+        "TypeScript narrows 'this' here to '{ty}', whose 'any' is excluded from this language profile."
+    )
+}
+
+/// The typed AST of `source`, whose errors are row `any-ban`'s alone, one
+/// at each of its `reads` of `this` narrowed to `ty`: the error covers the
+/// lowering's refusals of the reads' uses, which add none.
+fn banned(source: &str, ty: &str, reads: usize) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let found: Vec<(&str, &str)> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let start = usize::try_from(diagnostic.span.start).unwrap();
+            let end = usize::try_from(diagnostic.span.end).unwrap();
+            (&source[start..end], diagnostic.message.as_str())
+        })
+        .collect();
+    let message = narrowed_any(ty);
+    assert_eq!(
+        found,
+        vec![("this", message.as_str()); reads],
+        "{source}\n{diagnostics:#?}"
+    );
+    typed_ast
+}
+
+/// The source text of each placeholder of `typed_ast` (INT-026): what an
+/// error covers.
+fn placeholders(source: &str, typed_ast: &TypedAst) -> Vec<String> {
+    common::placeholders(typed_ast)
+        .into_iter()
+        .map(|span| {
+            let start = usize::try_from(span.start).unwrap();
+            let end = usize::try_from(span.end).unwrap();
+            source[start..end].to_string()
+        })
+        .collect()
+}
+
 fn exprs(typed_ast: &TypedAst) -> Vec<&TypedExpr> {
     (0..typed_ast.exprs_len())
         .map(|index| {
@@ -370,48 +414,38 @@ fn a_pattern_of_an_unreached_this_reads_the_class_its_names_belong_to() {
 #[test]
 fn a_this_narrowed_to_a_generic_class_is_viewed_at_its_constraints() {
     // I-433: `instanceof` of a generic class gives `any` arguments, which
-    // the tree has none of; the class's instance at each type parameter's
-    // base constraint (`unknown` where none or where it names a type
-    // parameter), a member whose value a member's read takes read at its
-    // type there.
-    let typed_ast = lowered(
-        "class Other<T extends string, U> {\n  k: T[] = [];\n  u?: U;\n  n = 2;\n}\nclass C {\n  j = 5;\n  t(): number {\n    if (this instanceof Other) {\n      const { n } = this;\n      return this.k.length + this.j + n;\n    }\n    return 7;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
-    );
-    let views = this_narrowed_to(&typed_ast);
-    assert_eq!(views.len(), 2, "{views:?}");
-    assert!(
-        views
-            .iter()
-            .all(|(name, args)| name == "Other" && *args == [Type::String, Type::Unknown]),
-        "{views:?}"
-    );
-    let k = exprs(&typed_ast).into_iter().any(|e| {
-        matches!(&e.kind, TypedExprKind::FieldAccess { name, .. } if name.name == "k")
-            && e.ty == Type::Array(Box::new(Type::String))
-    });
-    assert!(k);
-    // A constraint that names a type parameter: `unknown`; one that names
-    // none: itself.
-    for (constraint, argument) in [
-        ("T[]", Type::Unknown),
-        ("string[]", Type::Array(Box::new(Type::String))),
-    ] {
-        let typed_ast = lowered(&format!(
+    // the tree has none of. Each read of the narrowed `this` is row
+    // `any-ban`'s error (STC0065, O-04, PRF-015), which covers the read:
+    // a read the lowering viewed as the class's instance at each type
+    // parameter's base constraint (a member's read, a pattern's value) is
+    // the error's placeholder, no view and no refusal.
+    let source = "class Other<T extends string, U> {\n  k: T[] = [];\n  u?: U;\n  n = 2;\n}\nclass C {\n  j = 5;\n  t(): number {\n    if (this instanceof Other) {\n      const { n } = this;\n      return this.k.length + this.j + n;\n    }\n    return 7;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n";
+    let typed_ast = banned(source, "this & Other<any, any>", 3);
+    assert!(this_narrowed_to(&typed_ast).is_empty());
+    assert_eq!(placeholders(source, &typed_ast), ["this", "this", "this"]);
+    // A constraint that names a type parameter, and one that names none:
+    // the same.
+    for constraint in ["T[]", "string[]"] {
+        let source = format!(
             "class Other<T extends string, U extends {constraint}> {{\n  u!: U;\n  n = 1;\n}}\nclass C {{\n  t(): number {{\n    if (this instanceof Other) {{\n      return this.n;\n    }}\n    return 7;\n  }}\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
-        ));
-        assert_eq!(
-            this_narrowed_to(&typed_ast),
-            [("Other".to_string(), vec![Type::String, argument])]
         );
+        let typed_ast = banned(&source, "this & Other<any, any>", 1);
+        assert!(this_narrowed_to(&typed_ast).is_empty(), "{constraint}");
+        assert_eq!(placeholders(&source, &typed_ast), ["this"], "{constraint}");
     }
     // A member whose value goes anywhere else, read or written, has
-    // TypeScript's `any` (I-449, INT-093): the use the view of `this`
-    // checked at its place's type; a write, a statement's value, the view
-    // itself (nothing past its test runs).
+    // TypeScript's `any` (I-449, INT-093): beside the ban's error, the use
+    // still lowers as the view of `this` checked at its place's type; a
+    // write, a statement's value, the view itself (nothing past its test
+    // runs).
     let generic = |body: &str| {
-        lowered(&format!(
-            "class Other<T extends string> {{\n  a!: T;\n}}\nclass C {{\n  t(): number {{\n    if (this instanceof Other) {{\n      {body}\n    }}\n    return 7;\n  }}\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
-        ))
+        banned(
+            &format!(
+                "class Other<T extends string> {{\n  a!: T;\n}}\nclass C {{\n  t(): number {{\n    if (this instanceof Other) {{\n      {body}\n    }}\n    return 7;\n  }}\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
+            ),
+            "this & Other<any>",
+            1,
+        )
     };
     let typed_ast = generic("const n: number = this.a;\n      return n;");
     assert_eq!(
@@ -494,66 +528,61 @@ fn an_unreached_this_s_member_typed_by_its_class_s_this_reads_that_class() {
 
 #[test]
 fn a_generic_part_s_value_pattern_and_called_member_are_checked_at_their_place() {
-    // A part viewed at its constraints (review round 2; INT-093, I-449):
-    // its value, a pattern of a member at another type than TypeScript's,
+    // A part viewed at its constraints (review round 2; INT-093, I-449),
+    // each read of `this` row `any-ban`'s error (STC0065, O-04, PRF-015):
     // a call on a member read at its constraints (whose arguments
-    // TypeScript types `any`): the view of `this` checked at the place's
-    // type, none written into a place of another type; a write of the
-    // read member, the view itself.
+    // TypeScript types `any`) still lowers as the view of `this` checked
+    // at the place's type, and a write of the read member as the view
+    // itself.
+    const BOX: &str = "this & Box<any>";
     let source = |body: &str| {
         format!(
             "class Box<T extends string> {{\n  k: T[] = [];\n  n = 1;\n}}\nfunction take(b: {{ k: number[] }}): number {{\n  return b.k.length;\n}}\nclass C {{\n  m(): number {{\n    if (this instanceof Box) {{\n      {body}\n    }}\n    return 8;\n  }}\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
         )
     };
-    let object = |uses: Vec<(String, Type, bool)>| {
-        matches!(uses.as_slice(), [(viewed, Type::Object { fields, .. }, true)]
-            if viewed == "Box" && fields.contains_key("k"))
-    };
-    assert!(object(checked_uses(&lowered(&source(
-        "return take(this);"
-    )))));
-    assert!(object(checked_uses(&lowered(&source(
-        "const { k }: { k: number[] } = this;\n      return k.length;"
-    )))));
     assert_eq!(
-        checked_uses(&lowered(&source("return this.k.indexOf(5);"))),
+        checked_uses(&banned(&source("return this.k.indexOf(5);"), BOX, 1)),
         [("Box".to_string(), Type::Number, true)]
     );
-    let typed_ast = lowered(&source("this.k.length = 0;\n      return 0;"));
+    let typed_ast = banned(&source("this.k.length = 0;\n      return 0;"), BOX, 1);
     assert!(checked_uses(&typed_ast).is_empty());
     assert_eq!(
         this_narrowed_to(&typed_ast),
         [("Box".to_string(), vec![Type::String])]
     );
-    // A pattern of a member of no type parameter, and a read's member:
-    // lowered at the constraints, no checked use.
-    let typed_ast = lowered(&source(
-        "const { n } = this;\n      return n + this.k.length;",
-    ));
-    assert!(checked_uses(&typed_ast).is_empty());
-    // A name TypeScript types `any` (the pattern's, a value of no place,
-    // `const v = this`): no type the tree has, row `any-ban`'s (O-04,
-    // PRF-002): refused by its construct.
-    for (body, construct) in [
+    // The value as an argument or a pattern's value at another type than
+    // TypeScript's, a pattern of a member of no type parameter and a
+    // read's member, a pattern of a name TypeScript types `any`: the error
+    // covers them, each the error's placeholder (no checked use, no
+    // refusal; the pattern's names are its).
+    for (body, reads, covered) in [
+        ("return take(this);", 1, vec!["take(this)"]),
+        (
+            "const { k }: { k: number[] } = this;\n      return k.length;",
+            1,
+            vec!["this"],
+        ),
+        (
+            "const { n } = this;\n      return n + this.k.length;",
+            2,
+            vec!["this", "this"],
+        ),
         (
             "const { k } = this;\n      return k.length;",
-            "a pattern of `this` narrowed to a generic class in a branch no value reaches, which TypeScript types by `any` type arguments",
-        ),
-        (
-            "const v = this;\n      return v.n;",
-            "`this` narrowed to a generic class in a branch no value reaches, which TypeScript types by `any` type arguments, read as a value",
+            1,
+            vec!["const { k } = this;", "return k.length;"],
         ),
     ] {
-        let found = located(&source(body));
-        assert_eq!(
-            found
-                .iter()
-                .map(|(text, message, _)| (text.as_str(), message.clone()))
-                .collect::<Vec<_>>(),
-            [("this", not_lowered(construct))],
-            "{body}"
-        );
+        let source = source(body);
+        let typed_ast = banned(&source, BOX, reads);
+        assert!(checked_uses(&typed_ast).is_empty(), "{body}");
+        assert_eq!(placeholders(&source, &typed_ast), covered, "{body}");
     }
+    // A name TypeScript types `any` by its value of no place (`const v =
+    // this`): the error at the read covers the name's type too, as it does
+    // a name's narrowed to a generic class (`const v = x` of `x instanceof
+    // Box`), no refusal of the type `this & Box<any>`.
+    banned(&source("const v = this;\n      return v.n;"), BOX, 1);
 }
 
 #[test]
@@ -622,11 +651,25 @@ fn a_write_through_the_class_s_type_parameters_is_held_to_the_subclass_s_member(
 
 #[test]
 fn the_constructs_lower_in_a_program_with_errors() {
-    // The checker's error alone (INT-026): the lowering adds none.
+    // The checker's error alone (INT-026): the lowering adds none. (Of a
+    // `this` narrowed to a generic class, row `any-ban`'s error at each
+    // read beside it, PRF-015.)
+    let generic = "class Other<T> {\n  k: T[] = [];\n}\nclass C {\n  j = 5;\n  t(): number {\n    if (this instanceof Other) {\n      return this.k.length + this.j;\n    }\n    return 7;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n";
+    let source = format!("const bad: number = \"x\";\n{generic}");
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    let messages: Vec<String> = diagnostics.into_iter().map(|d| d.message).collect();
+    assert_eq!(
+        messages,
+        [
+            "Type 'string' is not assignable to type 'number'.".to_string(),
+            narrowed_any("this & Other<any>"),
+            narrowed_any("this & Other<any>"),
+        ],
+        "{source}"
+    );
     for construct in [
         DELETE,
         TWICE,
-        "class Other<T> {\n  k: T[] = [];\n}\nclass C {\n  j = 5;\n  t(): number {\n    if (this instanceof Other) {\n      return this.k.length + this.j;\n    }\n    return 7;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
         "class Other {\n  k = 1;\n}\nclass C {\n  j = 5;\n  t(): number {\n    if (this instanceof Other) {\n      const { j } = this;\n      return j;\n    }\n    return 7;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
         "const K = \"z\";\nclass C {\n  t(): string {\n    if (\"z\" in this) {\n      return String(this[K]);\n    }\n    return \"no\";\n  }\n}\nclass D extends C {\n  z = 3;\n}\nfunction main(): number {\n  return 0;\n}\n",
         "class C<T, U> {\n  w(v: U): void {\n    if (\"z\" in this) {\n      this.z = v;\n    }\n  }\n}\nclass E<V> extends C<V, V> {\n  z!: V;\n}\nfunction main(): number {\n  return 0;\n}\n",

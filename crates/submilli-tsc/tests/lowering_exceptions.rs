@@ -39,6 +39,9 @@ fn located(source: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Row `any-ban`'s error (STC0065, PRF-015) at a written `any`.
+const WRITTEN_ANY: &str = "The type 'any' is excluded from this language profile.";
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -359,12 +362,12 @@ fn jumps_out_of_a_try_are_the_statements_own() {
 fn what_of_a_catch_clause_stays_refused_is_refused_with_its_owner() {
     // A pattern as the catch variable lowers (INT-057), a computed key in
     // it too (INT-060), an assertion there refused for its syntax; an
-    // annotation `any` is the type `any`, refused
-    // where it is written, a pattern's too.
+    // annotation `any` is row `any-ban`'s error where it is written
+    // (STC0065, PRF-015), a pattern's too, and no refusal.
     let source = "function f(): string {\n  try { throw new Error(\"m\"); } catch ({ message }: any) { return message; }\n}\nfunction main(): string { return f(); }\n";
     assert_eq!(
         located(source),
-        [("any".to_string(), not_lowered("the type `any`"))]
+        [("any".to_string(), WRITTEN_ANY.to_string())]
     );
     let source = "function f(): number {\n  try { throw new Error(\"m\"); } catch ({ [({ get v() { return \"a\"; } }).v as \"a\"]: a }) { return a; }\n}\nfunction main(): number { return f(); }\n";
     let found: Vec<(String, String)> = located(source)
@@ -381,14 +384,17 @@ fn what_of_a_catch_clause_stays_refused_is_refused_with_its_owner() {
     let source = "function f(): string {\n  try { throw new Error(\"m\"); } catch (e: any) { return String(e); }\n}\nfunction main(): string { return f(); }\n";
     assert_eq!(
         located(source),
-        [("any".to_string(), not_lowered("the type `any`"))]
+        [("any".to_string(), WRITTEN_ANY.to_string())]
     );
     // Each refused part of a `try` is its own error, the others still
-    // lowered: its block, its clause's and its `finally`.
+    // lowered: its block, its clause's and its `finally` (beside the
+    // thrown value's written `any`, row `any-ban`'s error, reported
+    // first, by the rules after the check).
     let source = "function main(): number {\n  let t = 0;\n  try { class L1 {} } catch (e) { class L2 {} } finally { class L3 {} }\n  throw (t as any);\n}\n";
     assert_eq!(
         located(source),
         [
+            ("any".to_string(), WRITTEN_ANY.to_string()),
             (
                 "class L1 {}".to_string(),
                 not_lowered("the class `L1` declared below the top level")
@@ -401,7 +407,6 @@ fn what_of_a_catch_clause_stays_refused_is_refused_with_its_owner() {
                 "class L3 {}".to_string(),
                 not_lowered("the class `L3` declared below the top level")
             ),
-            ("t as any".to_string(), not_lowered("the type `any`")),
         ]
     );
 }
@@ -465,7 +470,7 @@ fn throw_and_try_in_a_program_with_errors_add_no_error_of_the_lowerings() {
     // A `try` an error covers whole is searched for what the walk refuses
     // for its syntax: in its block, its clause's variable and block, its
     // `finally` and a thrown value.
-    let source = "function main(): number {\n  let t = 0;\n  for (const z of 5) {\n    try { const k = { get w() { return 1; } }; } catch ({ [({ get v() { return \"a\"; } }).v as \"a\"]: a, b = (t as any) }) { t = 3; } finally { class L {} }\n    throw (t as any);\n  }\n  return t;\n}\n";
+    let source = "function main(): number {\n  let t = 0;\n  for (const z of 5) {\n    try { const k = { get w() { return 1; } }; } catch ({ [({ get v() { return \"a\"; } }).v as \"a\"]: a, b = ({ get x() { return 1; } }).x }) { t = 3; } finally { class L {} }\n    throw new Error(({ get m() { return \"m\"; } }).m);\n  }\n  return t;\n}\n";
     let found = located(source);
     let refused: Vec<(String, String)> = found
         .into_iter()
@@ -482,12 +487,18 @@ fn throw_and_try_in_a_program_with_errors_add_no_error_of_the_lowerings() {
                 "get v() { return \"a\"; }".to_string(),
                 not_lowered("a `GetAccessor`")
             ),
-            ("t as any".to_string(), not_lowered("the type `any`")),
+            (
+                "get x() { return 1; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
             (
                 "class L {}".to_string(),
                 not_lowered("the class `L` declared below the top level")
             ),
-            ("t as any".to_string(), not_lowered("the type `any`")),
+            (
+                "get m() { return \"m\"; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
         ]
     );
     // A covered `try`'s clause that reads its variable, or a pattern's

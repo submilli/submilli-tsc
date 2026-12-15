@@ -1,0 +1,61 @@
+types: 27 of 130 tsc entries compared, 13 differ
+
+line 5: x
+  tsc:  any
+  ours: unknown
+
+line 7: x
+  tsc:  any
+  ours: unknown
+
+line 10: x
+  tsc:  any
+  ours: unknown
+
+line 17: x
+  tsc:  any
+  ours: unknown
+
+line 19: x
+  tsc:  any
+  ours: unknown
+
+line 22: x
+  tsc:  any
+  ours: unknown
+
+line 29: x
+  tsc:  any
+  ours: unknown
+
+line 31: x
+  tsc:  any
+  ours: unknown
+
+line 34: x
+  tsc:  any
+  ours: unknown
+
+line 103: x
+  tsc:  any
+  ours: unknown
+
+line 106: x
+  tsc:  any
+  ours: unknown
+
+line 118: x
+  tsc:  any
+  ours: unknown
+
+line 121: x
+  tsc:  any
+  ours: unknown
+
+errors:
+line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 41: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 53: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 65: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 77: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 89: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

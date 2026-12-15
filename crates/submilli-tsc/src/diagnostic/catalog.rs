@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-/// A Submilli diagnostic code, `STC0001` to `STC0064` but the retired ones
+/// A Submilli diagnostic code, `STC0001` to `STC0065` but the retired ones
 /// (STC0004, STC0012, STC0020, STC0021, STC0023, STC0026, STC0030, STC0031,
 /// STC0034, STC0035).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -64,11 +64,12 @@ pub enum Stc {
     RequiredInitializer,
     DefiniteAssignmentAssertion,
     VoidPosition,
+    AnyBan,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 54] = [
+    pub const ALL: [Stc; 55] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -123,6 +124,7 @@ impl Stc {
         Stc::RequiredInitializer,
         Stc::DefiniteAssignmentAssertion,
         Stc::VoidPosition,
+        Stc::AnyBan,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -183,6 +185,7 @@ impl Stc {
             Stc::RequiredInitializer => 62,
             Stc::DefiniteAssignmentAssertion => 63,
             Stc::VoidPosition => 64,
+            Stc::AnyBan => 65,
         }
     }
 
@@ -248,6 +251,7 @@ impl Stc {
             Stc::RequiredInitializer => "a module-level `let` of no initializer",
             Stc::DefiniteAssignmentAssertion => "a definite assignment assertion",
             Stc::VoidPosition => "`void` outside a return type",
+            Stc::AnyBan => "the type `any`",
         }
     }
 
@@ -325,6 +329,7 @@ impl Stc {
             Stc::RequiredInitializer => &["required-initializer"],
             Stc::DefiniteAssignmentAssertion => &["definite-assignment-assertion"],
             Stc::VoidPosition => &["void-position"],
+            Stc::AnyBan => &["any-ban"],
         }
     }
 

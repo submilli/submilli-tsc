@@ -1,0 +1,126 @@
+types: 50 of 87 tsc entries compared, 30 differ
+
+line 3: b
+  tsc:  boolean
+  ours: true
+
+line 14: el
+  tsc:  string | false
+  ours: Element
+
+line 15: arr
+  tsc:  (string | false)[]
+  ours: Element[]
+
+line 16: elOrA
+  tsc:  (string | false)[] | (string | false)
+  ours: ElementOrArray
+
+line 19: a1
+  tsc:  (string | false)[] | (string | false)
+  ours: ElementOrArray
+
+line 19: el
+  tsc:  string | false
+  ours: Element
+
+line 20: a2
+  tsc:  (string | false)[] | (string | false)
+  ours: ElementOrArray
+
+line 20: arr
+  tsc:  (string | false)[]
+  ours: Element[]
+
+line 21: a3
+  tsc:  (string | false)[] | (string | false)
+  ours: ElementOrArray
+
+line 21: [el]
+  tsc:  (string | false)[]
+  ours: Element[]
+
+line 21: el
+  tsc:  string | false
+  ours: Element
+
+line 22: a4
+  tsc:  (string | false)[] | (string | false)
+  ours: ElementOrArray
+
+line 22: Array.isArray(elOrA) ? elOrA : [elOrA]
+  tsc:  (string | false)[]
+  ours: Element[]
+
+line 22: elOrA
+  tsc:  (string | false)[] | (string | false)
+  ours: ElementOrArray
+
+line 22: elOrA
+  tsc:  (string | false)[]
+  ours: Element[]
+
+line 22: elOrA
+  tsc:  string | false
+  ours: Element
+
+line 22: [elOrA]
+  tsc:  (string | false)[]
+  ours: Element[]
+
+line 27: a5
+  tsc:  (string | false)[] | (string | false)
+  ours: ElementOrArray
+
+line 27: [...Array.isArray(elOrA) ? elOrA : [elOrA]]
+  tsc:  (string | false)[]
+  ours: Element[]
+
+line 27: Array.isArray(elOrA) ? elOrA : [elOrA]
+  tsc:  (string | false)[]
+  ours: Element[]
+
+line 27: elOrA
+  tsc:  (string | false)[] | (string | false)
+  ours: ElementOrArray
+
+line 27: elOrA
+  tsc:  (string | false)[]
+  ours: Element[]
+
+line 27: elOrA
+  tsc:  string | false
+  ours: Element
+
+line 27: [elOrA]
+  tsc:  (string | false)[]
+  ours: Element[]
+
+line 32: x
+  tsc:  "x" | "y"
+  ours: XY
+
+line 40: x3
+  tsc:  "x" | "y"
+  ours: XY
+
+line 41: x3
+  tsc:  "x" | "y"
+  ours: XY
+
+line 56: arr
+  tsc:  ("x" | "y")[]
+  ours: XY[]
+
+line 57: arr
+  tsc:  ("x" | "y")[]
+  ours: XY[]
+
+line 60: arr
+  tsc:  ("x" | "y")[]
+  ours: XY[]
+
+errors:
+line 14: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 15: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 16: ours: The type 'any' is excluded from this language profile. (tsc accepts)

@@ -5,12 +5,11 @@
 // value, an element, a property, in places of other types and with no
 // place; a key's read into a place of `number`; a pattern name of two
 // types; a value of a class's place and of the intersection's cast;
-// writes (logical ones too); and a generic class's members TypeScript
-// types by `any` type arguments read into places of other types, called
-// with arguments TypeScript types `any`, written, and its value and
-// pattern in places of other types; conditions and a comma's value;
-// each arm of a use's walk (`delete`, updates, a tagged template, `!`,
-// `<T>`, a `for`'s and a `do`'s condition, `void`).
+// writes (logical ones too); conditions and a comma's value; each arm of
+// a use's walk (`delete`, updates, a tagged template, `!`, `<T>`, a
+// `for`'s and a `do`'s condition, `void`). (A generic class's members,
+// which TypeScript types by `any` type arguments, are row `any-ban`'s
+// error, STC0065.)
 // JavaScript never takes the branches: the methods return what follows
 // them, and the instances keep their fields.
 let failed = 0;
@@ -45,21 +44,6 @@ class Y {
 }
 function take(y: Y): number {
   return y.c;
-}
-class Box<T extends string> {
-  a!: T;
-  k: T[] = [];
-  n = 1;
-  o?: { p: T };
-  tag(s: readonly string[]): T {
-    return this.a;
-  }
-  get(): T | undefined {
-    return this.k[0];
-  }
-}
-function shape(b: { k: number[] }): number {
-  return b.k.length;
 }
 function size(n: number): number {
   return n;
@@ -128,56 +112,26 @@ class C {
     }
     return this.c;
   }
-  generic(): unknown {
-    if (this instanceof Box) {
-      const n: number = this.a;
-      this.a = 5;
-      this.k.length = 0;
-      this.k.push("q");
-      const { k }: { k: number[] } = this;
-      const b: Box<"q"> = this;
-      if (this.a) {
-        return 1;
-      }
-      let value: unknown = 0;
-      value = this.get();
-      value = String(this.a);
-      value = this.k.indexOf(5);
-      value = this.k.join(",");
-      value = shape(this);
-      value = size(this.a);
-      value = this.a.length;
-      value = this.get() ?? 0;
-      value = typeof this.a;
-      value = `${this.a}`;
-      value = n;
-      value = k;
-      value = b;
-      return value;
-    }
-    return 7;
-  }
   arms(): unknown {
     if (this instanceof Other) {
       if (this instanceof Third) {
         delete this.o;
         --this.a;
         const t: number = this.tag`x`;
-        return [delete this.o, this.a--, this.tag`x`, size(<never>this.a), t];
+        for (; this.a; ) {
+          break;
+        }
+        do {} while (this.a);
+        return [
+          delete this.o,
+          this.a--,
+          this.tag`x`,
+          size(<never>this.a),
+          t,
+          size(this.a!),
+          void this.a,
+        ];
       }
-    }
-    if (this instanceof Box) {
-      delete this.o;
-      for (; this.a; ) {
-        break;
-      }
-      do {} while (this.a);
-      let value: unknown = 0;
-      value = delete this.o;
-      value = this.tag`x`;
-      value = size(this.a!);
-      value = void this.a;
-      return value;
     }
     return 9;
   }
@@ -194,7 +148,6 @@ function main(): number {
   check(c.values() === "no", 2);
   check(c.patterns() === 4, 3);
   check(c.writes() === 3 && c.c === 3, 4);
-  check(c.generic() === 7, 5);
   check(c.comma() === 8, 6);
   check(c.arms() === 9, 7);
   return failed;

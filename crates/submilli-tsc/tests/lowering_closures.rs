@@ -2103,19 +2103,22 @@ fn a_read_before_the_declaration_in_a_closures_own_frame_is_no_closures() {
 
 #[test]
 fn a_global_read_ahead_whose_declaration_is_refused_is_declared_whole() {
-    // Its type's shapes are the tree's (no internal failure).
+    // Its type's shapes are the tree's (no internal failure). The cast is
+    // to `never`, which any value may be cast to: one to `any` would be
+    // row `any-ban`'s error (PRF-015), no refusal.
     let found = messages(
-        "const c = (): number | string => g(1);\nlet g: ((a: number) => number) | ((a: number) => string) = new (class {})() as any;\nfunction main(): number { return 0; }",
+        "const c = (): number | string => g(1);\nlet g: ((a: number) => number) | ((a: number) => string) = new (class {})() as never;\nfunction main(): number { return 0; }",
     );
     assert!(
-        found
-            .iter()
-            .all(|message| message.starts_with("this compiler cannot lower")),
+        !found.is_empty()
+            && found
+                .iter()
+                .all(|message| message.starts_with("this compiler cannot lower")),
         "{found:#?}"
     );
     // A `const` is none the script may rebind; a `let` is.
     let (typed_ast, _) = typecheck_to_typed_ast(
-        "const f = (): number => g + h;\nconst g: number = new (class {})() as any;\nlet h: number = new (class {})() as any;\nfunction main(): number { return f(); }",
+        "const f = (): number => g + h;\nconst g: number = new (class {})() as never;\nlet h: number = new (class {})() as never;\nfunction main(): number { return f(); }",
         FILE,
     );
     let rebindable: Vec<&str> = typed_ast

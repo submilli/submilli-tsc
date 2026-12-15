@@ -1,0 +1,5 @@
+types: 0 of 42 tsc entries compared, 0 differ
+
+errors:
+line 1: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 13: ours: `declare` is not allowed in a script (tsc accepts)

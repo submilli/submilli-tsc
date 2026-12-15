@@ -1,0 +1,6 @@
+types: 4 of 21 tsc entries compared, 0 differ
+
+errors:
+line 2: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 6: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 7: ours: `console.log` is written, but Submilli's built-in namespace `console` is read-only (tsc accepts)

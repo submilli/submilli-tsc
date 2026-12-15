@@ -1,4 +1,4 @@
-types: 30 of 38 tsc entries compared, 6 differ
+types: 30 of 38 tsc entries compared, 10 differ
 
 line 4: last
   tsc:  any
@@ -23,3 +23,19 @@ line 27: arr
 line 28: result
   tsc:  any
   ours: unknown
+
+line 28: arr
+  tsc:  number[]
+  ours: unknown[]
+
+line 31: result
+  tsc:  number[] | undefined
+  ours: unknown[] | undefined
+
+line 32: result!
+  tsc:  number[]
+  ours: unknown[]
+
+line 32: result
+  tsc:  number[]
+  ours: unknown[]

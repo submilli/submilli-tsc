@@ -833,13 +833,24 @@ fn the_type_a_declaration_refines_a_value_to_is_one_of_the_scope() {
         );
         assert_eq!(read_of(kept.clone()), [expected], "{kept:?}");
     }
-    // The error type, as outside a refinement.
+    // The error type a refinement refines to is refused: the checker reads
+    // a refined declaration at its original type (`unknown`), so
+    // TypeScript makes no `any` there, and the lowering's refusal of the
+    // refined type stays.
     let any = "this compiler cannot lower the type `any` to the runtime's typed AST yet";
     assert_eq!(read_of(refined_to(Type::Error)), [any]);
-    assert_eq!(read_of(Type::Error), [any]);
     assert_eq!(
         read_of(Type::Array(Box::new(refined_to(Type::Error)))),
         [any]
+    );
+    // Outside a refinement the renderer writes the error type `any`, so
+    // TypeScript types the read `any`: row `any-ban`'s error at `kit.c`
+    // (PRF-015), which covers the lowering's refusal of its type.
+    assert_eq!(
+        read_of(Type::Error),
+        [
+            "TypeScript types this expression 'any', whose 'any' is excluded from this language profile."
+        ]
     );
     // A type operator on no type parameter.
     let none = "this compiler cannot lower a value that its declaration keeps as a type no value \

@@ -4167,29 +4167,6 @@ impl Lowerer<'_, '_> {
                 refused.push(index);
             }
         }
-        // A written `any` makes its part's type its own where the type
-        // holds it (`1 as any`, `m(): any`), not where an operator or a
-        // generic makes something else of it (`any extends 1 ? number :
-        // number`, `ReturnType<(x: any) => number>`); undecided past the
-        // walk's bound, its own.
-        let written: Vec<(usize, Vec<Node>)> = self
-            .covering
-            .written_any_parts()
-            .map(|(index, nodes)| (index, nodes.to_vec()))
-            .collect();
-        for (index, nodes) in written {
-            let mut holds = nodes.is_empty();
-            for node in &nodes {
-                let ty = self.own_type_of(*node);
-                holds = holds
-                    || ty.is_some_and(|ty| {
-                        super::covering::holds_any(self.checker, ty) != Some(false)
-                    });
-            }
-            if holds {
-                refused.push(index);
-            }
-        }
         self.mixed = self.covering.mixed(self.ast, &refused);
         Ok(())
     }
@@ -4264,7 +4241,8 @@ impl Lowerer<'_, '_> {
 
     /// Whether the checker's type `t` of `node` holds its error type where
     /// what decides `node` holds a part of its own (`is_mixed_within`: a
-    /// written `any`) and nothing within it is of an error the fixed
+    /// class expression's value, a type of no form) and nothing within it
+    /// is of an error the fixed
     /// program fixes (a read of a declaration of the error type, an error,
     /// a recovered expression): the error type there is of no error within
     /// it, which the fixed program reads as `any` (I-543).
@@ -4442,7 +4420,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// Whether an error covers the refusal of `node` where its type holds a
-    /// part of its own refused for itself (a written `any`, a class
+    /// part of its own refused for itself (a class
     /// expression's value, a shape of no lowering whatever its parts are,
     /// I-524, I-528): it stays refused once the errors are fixed, so an
     /// error at it or at its callee's wrapper alone covers it. `None` where

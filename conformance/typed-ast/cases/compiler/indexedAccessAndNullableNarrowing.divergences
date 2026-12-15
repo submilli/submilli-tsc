@@ -1,0 +1,39 @@
+types: 21 of 68 tsc entries compared, 8 differ
+
+line 3: x
+  tsc:  T[K] & ({} | null)
+  ours: T[K] & null | T[K] & {}
+
+line 4: x
+  tsc:  T[K] & ({} | null)
+  ours: T[K] & null | T[K] & {}
+
+line 5: x
+  tsc:  T[K] & ({} | null)
+  ours: T[K] & null | T[K] & {}
+
+line 10: x
+  tsc:  T[K] & ({} | undefined)
+  ours: T[K] & undefined | T[K] & {}
+
+line 11: x
+  tsc:  T[K] & ({} | undefined)
+  ours: T[K] & undefined | T[K] & {}
+
+line 12: x
+  tsc:  T[K] & ({} | undefined)
+  ours: T[K] & undefined | T[K] & {}
+
+line 15: p2
+  tsc:  Partial<T>[K] & ({} | null)
+  ours: Partial<T>[K] & null | Partial<T>[K] & {}
+
+line 17: p2
+  tsc:  Partial<T>[K] & ({} | null)
+  ours: Partial<T>[K] & null | Partial<T>[K] & {}
+
+errors:
+line 1: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 8: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 22: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 25: ours: `declare` is not allowed in a script (tsc accepts)

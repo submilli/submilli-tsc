@@ -171,11 +171,27 @@ fn instanceof_of_a_host_made_class_narrows_its_value() {
         .collect();
     assert_eq!(names.len(), 4, "{names:#?}");
     // A value of `unknown` narrowed to a class of type parameters is the
-    // class at `any` for each (TypeScript's narrowing), whose members'
-    // reads the `no-any` rule's refusal takes (PRF-015), as a script's
-    // generic class's are.
+    // class at `any` for each (TypeScript's narrowing, I-035): row
+    // `any-ban`'s error at the narrowed read (PRF-015), as a script's
+    // generic class's is, which covers the lowering's refusal of its type.
     let source = "function f(x: unknown): number {\n  if (x instanceof Map) {\n    return x.size;\n  }\n  return 0;\n}\nfunction main(): number {\n  return f(1);\n}\n";
-    assert_eq!(messages(source), [not_lowered("the type `Map<any, any>`")]);
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let read = u32::try_from(source.find("x.size").unwrap()).unwrap();
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|diagnostic| (
+                diagnostic.span.start,
+                diagnostic.span.end,
+                diagnostic.message.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [(
+            read,
+            read + 1,
+            "TypeScript narrows 'x' here to 'Map<any, any>', whose 'any' is excluded from this language profile."
+        )]
+    );
 }
 
 #[test]
@@ -743,25 +759,28 @@ fn a_class_value_is_refused_where_its_place_holds_the_constructor_s_type() {
             "const m = Map satisfies unknown;",
             "the type `typeof Map`",
         ),
+        // The receiver of a member's access is refused for what the access
+        // does (a script's class here: every `prototype` of a host class
+        // is of a generic one's, `Map<any, any>`, row `any-ban`'s, below).
         (
-            "",
-            "const p: unknown = Map.prototype;",
-            "the class `Map` read as a value",
+            "class C {}\n",
+            "const p: unknown = C.prototype;",
+            "the class `C` read as a value",
         ),
         (
-            "",
-            "const p: unknown = (Map)[\"prototype\"];",
-            "the class `Map` read as a value",
+            "class C {}\n",
+            "const p: unknown = (C)[\"prototype\"];",
+            "the class `C` read as a value",
         ),
         (
-            "",
-            "const p: unknown = Map!.prototype;",
-            "the class `Map` read as a value",
+            "class C {}\n",
+            "const p: unknown = C!.prototype;",
+            "the class `C` read as a value",
         ),
         (
-            "",
-            "const p: unknown = (Map!)[\"prototype\"];",
-            "the class `Map` read as a value",
+            "class C {}\n",
+            "const p: unknown = (C!)[\"prototype\"];",
+            "the class `C` read as a value",
         ),
         (
             "class C {}\n",
@@ -775,6 +794,38 @@ fn a_class_value_is_refused_where_its_place_holds_the_constructor_s_type() {
         ),
     ] {
         assert_refused_in_main(declared, body, construct);
+    }
+    // The `prototype` of a generic class is its instance at `any` for each
+    // type parameter (`Map<any, any>`): row `any-ban`'s error at the
+    // access (PRF-015), which covers the receiver's refusal.
+    for access in [
+        "Map.prototype",
+        "(Map)[\"prototype\"]",
+        "Map!.prototype",
+        "(Map!)[\"prototype\"]",
+    ] {
+        let source = format!(
+            "function main(): number {{\n  const p: unknown = {access};\n  return 0;\n}}\n"
+        );
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        let at = u32::try_from(source.find(access).unwrap()).unwrap();
+        let end = at + u32::try_from(access.len()).unwrap();
+        assert_eq!(
+            diagnostics
+                .iter()
+                .map(|diagnostic| (
+                    diagnostic.span.start,
+                    diagnostic.span.end,
+                    diagnostic.message.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [(
+                at,
+                end,
+                "TypeScript types this expression 'Map<any, any>', whose 'any' is excluded from this language profile."
+            )],
+            "{source}"
+        );
     }
     // The class value as the key of an element's access (TS2538), and
     // `new` through the value of an `unknown` (TS18046): the pin's error,

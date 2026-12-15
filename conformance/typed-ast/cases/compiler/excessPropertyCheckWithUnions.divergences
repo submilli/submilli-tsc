@@ -1,0 +1,53 @@
+types: 51 of 226 tsc entries compared, 11 differ
+
+line 26: amb
+  tsc:  Ambiguous
+  ours: { tag: "A"; x: string } | { tag: "A"; y: number } | { tag: "B"; z: boolean } | { tag: "C" } | undefined
+
+line 28: amb
+  tsc:  Ambiguous
+  ours: { tag: "A"; x: string } | { tag: "A"; y: number } | { tag: "B"; z: boolean } | { tag: "C" } | undefined
+
+line 29: amb
+  tsc:  Ambiguous
+  ours: { tag: "A"; x: string } | { tag: "A"; y: number } | { tag: "B"; z: boolean } | { tag: "C" } | undefined
+
+line 30: amb
+  tsc:  Ambiguous
+  ours: { tag: "A"; x: string } | { tag: "A"; y: number } | { tag: "B"; z: boolean } | { tag: "C" } | undefined
+
+line 33: amb
+  tsc:  Ambiguous
+  ours: { tag: "A"; x: string } | { tag: "A"; y: number } | { tag: "B"; z: boolean } | { tag: "C" } | undefined
+
+line 34: amb
+  tsc:  Ambiguous
+  ours: { tag: "A"; x: string } | { tag: "A"; y: number } | { tag: "B"; z: boolean } | { tag: "C" } | undefined
+
+line 37: amb
+  tsc:  Ambiguous
+  ours: { tag: "A"; x: string } | { tag: "A"; y: number } | { tag: "B"; z: boolean } | { tag: "C" } | undefined
+
+line 38: amb
+  tsc:  Ambiguous
+  ours: { tag: "A"; x: string } | { tag: "A"; y: number } | { tag: "B"; z: boolean } | { tag: "C" } | undefined
+
+line 44: over
+  tsc:  Overlapping
+  ours: { a: 1; b: 1; first: string } | { a: 2; second: string } | { b: 3; third: string } | undefined
+
+line 47: over
+  tsc:  Overlapping
+  ours: { a: 1; b: 1; first: string } | { a: 2; second: string } | { b: 3; third: string } | undefined
+
+line 48: over
+  tsc:  Overlapping
+  ours: { a: 1; b: 1; first: string } | { a: 2; second: string } | { b: 3; third: string } | undefined
+
+errors:
+line 26: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 44: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 51: ours: `declare` is not allowed in a script (tsc accepts)
+line 52: ours: `declare` is not allowed in a script (tsc accepts)
+line 136: ours: `declare` is not allowed in a script (tsc accepts)
+line 137: ours: `declare` is not allowed in a script (tsc accepts)

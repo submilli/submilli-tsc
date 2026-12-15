@@ -1,0 +1,7 @@
+types: 30 of 111 tsc entries compared, 0 differ
+
+errors:
+line 4: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 5: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 10: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 11: ours: The type 'any' is excluded from this language profile. (tsc accepts)

@@ -1,0 +1,16 @@
+types: 11 of 59 tsc entries compared, 2 differ
+
+line 31: printFn
+  tsc:  (action: typeof actionA | typeof actionB) => void
+  ours: (arg0: Action<"ACTION_A", string> | Action<"ACTION_B", boolean>) => void
+
+line 31: (action: typeof actionA | typeof actionB)=> console.log(action)
+  tsc:  (action: typeof actionA | typeof actionB) => void
+  ours: (arg0: Action<"ACTION_A", string> | Action<"ACTION_B", boolean>) => void
+
+errors:
+line 4: ours: `declare` is not allowed in a script (tsc accepts)
+line 5: ours: `declare` is not allowed in a script (tsc accepts)
+line 7: ours: `declare` is not allowed in a script (tsc accepts)
+line 9: ours: `declare` is not allowed in a script (tsc accepts)
+line 26: ours: The type 'any' is excluded from this language profile. (tsc accepts)

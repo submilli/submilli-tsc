@@ -461,14 +461,16 @@ fn an_inferring_calls_argument_is_a_part_of_it() {
 
 #[test]
 fn a_casts_written_type_is_its_own() {
+    // (A written type of a part of its own, `symbol`; a written `any` is
+    // row `any-ban`'s STC0065, which roots it in both programs, PRF-015.)
     for program in [
-        "const v = f(1) as any; const o = { v };",
-        "const v = <any>f(1); const o = { v };",
-        "const v = f(1) as any as number; const o = { v };",
+        "const v = f(1) as number | symbol; const o = { v };",
+        "const v = <number | symbol>f(1); const o = { v };",
+        "const v = f(1) as number | symbol as number; const o = { v };",
         "const v = f(1) as unknown as symbol;",
-        "const v = (f(1)) as any;",
-        "const v = [f(1)] as any[];",
-        "function g(): number { return f(1) as any; }",
+        "const v = (f(1)) as number | symbol;",
+        "const v = [f(1)] as (number | symbol)[];",
+        "function g(): number | symbol { return f(1) as number | symbol; }",
     ] {
         covered_as_fixed(program);
     }
@@ -522,16 +524,16 @@ fn a_cast_the_fixed_program_reports_is_refused_for_its_type() {
 #[test]
 fn a_casts_type_an_error_writes_is_the_errors() {
     // A written type of an unknown name is its error's, not refused; a cast
-    // of an unknown name's operand to `any` refuses the `any`, as the fixed
-    // program (`1 as any`) does.
+    // of an unknown name's operand to a type of a part of its own refuses
+    // the type, as the fixed program (`1 as number | symbol`) does.
     let (found, _) = beside_implicit_any("const v = f(1) as Nope;");
     assert!(found.is_empty(), "{found:?}");
-    let source = "const v = nope as any;\nfunction main(): void {}\n";
+    let source = "const v = nope as number | symbol;\nfunction main(): void {}\n";
     let found = located(source);
     sound(source, &found);
-    let fixed = located("const v = 1 as any;\nfunction main(): void {}\n");
-    assert_eq!(refused_at(&found), ["nope as any".to_string()]);
-    assert_eq!(refused_at(&fixed), ["1 as any".to_string()]);
+    let fixed = located("const v = 1 as number | symbol;\nfunction main(): void {}\n");
+    assert_eq!(refused_at(&found), ["nope as number | symbol".to_string()]);
+    assert_eq!(refused_at(&fixed), ["1 as number | symbol".to_string()]);
 }
 
 #[test]
@@ -793,10 +795,10 @@ fn a_body_inside_a_refused_construct_is_its_own() {
         "const g = <T,>(y = f(1)) => { const a = [1 as unknown as symbol]; return 1; };",
         "function h() { const g = () => { const a = [1 as unknown as symbol]; return f(1); }; return 1; }",
         &format!(
-            "function k(o: any): number {{ return 1; }} k({{ m() {{ return {SYM}; }}, b: f(1) }});"
+            "function k(o: unknown): number {{ return 1; }} k({{ m() {{ return {SYM}; }}, b: f(1) }});"
         ),
         &format!(
-            "function k(o: any): number {{ return 1; }} k({{ p: () => {{ return {SYM}; }}, b: f(1) }});"
+            "function k(o: unknown): number {{ return 1; }} k({{ p: () => {{ return {SYM}; }}, b: f(1) }});"
         ),
         &format!("const v = [() => {{ const a = [{SYM}]; return f(1); }}];"),
         &format!("const g = () => {{ function h() {{ return [{SYM}]; }} return f(1); }};"),

@@ -1,0 +1,4 @@
+types: 4 of 17 tsc entries compared, 0 differ
+
+errors:
+line 4: ours: TypeScript types this parameter's pattern 'Iterable<any, void, undefined>', whose 'any' is excluded from this language profile. (tsc accepts)

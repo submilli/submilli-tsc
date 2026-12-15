@@ -1,0 +1,1 @@
+line 94, 114 type: owner INT-127 I-611 the key of a `for…in` over a generic object is `string`, tsc's `Extract<…, string>`

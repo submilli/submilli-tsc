@@ -232,7 +232,8 @@ impl Lowerer<'_, '_> {
         // A type the subset lacks is located where it is written.
         let at = annotation.unwrap_or(node);
         // A type that holds the checker's error type where what decides it
-        // holds a part of its own (`covering`'s `Mixed`: a written `any`):
+        // holds a part of its own (`covering`'s `Mixed`: a class
+        // expression's value, a type of no form):
         // the fixed program reads the error type there as `any`, refused for
         // itself, where this one would lower the contract's `Error`
         // (I-543). Covered as such a refusal is (`covers_type_refusal`).

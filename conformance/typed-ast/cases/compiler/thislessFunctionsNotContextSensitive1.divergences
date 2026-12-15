@@ -1,0 +1,17 @@
+types: 27 of 282 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: `declare` is not allowed in a script (tsc accepts)
+line 34: ours: `declare` is not allowed in a script (tsc accepts)
+line 54: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 89: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 91: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 113: ours: `declare` is not allowed in a script (tsc accepts)
+line 114: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 115: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 116: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 137: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 139: ours: `declare` is not allowed in a script (tsc accepts)
+line 154: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 158: ours: `declare` is not allowed in a script (tsc accepts)
+line 224: ours: `declare` is not allowed in a script (tsc accepts)

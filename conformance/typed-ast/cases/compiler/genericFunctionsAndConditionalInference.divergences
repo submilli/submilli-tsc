@@ -1,0 +1,43 @@
+types: 38 of 86 tsc entries compared, 9 differ
+
+line 31: ok
+  tsc:  <F extends Target>(at: Ops<F>) => { lr: Result<F, LR<F, string, number>>; }
+  ours: <F_1 extends "left" | "right">(arg0: Ops<F_1>) => { lr: Result<F_1, LR<F_1, string, number>> }
+
+line 31: <F extends Target>(at: Ops<F>) => ({lr: at.lr(at.str, at.num)})
+  tsc:  <F extends Target>(at: Ops<F>) => { lr: Result<F, LR<F, string, number>>; }
+  ours: <F_1 extends "left" | "right">(arg0: Ops<F_1>) => { lr: Result<F_1, LR<F_1, string, number>> }
+
+line 32: orphaned
+  tsc:  <F extends Target>(at: Ops<F>) => Result<F, { lr: LR<F, string, number>; }>
+  ours: <F_2 extends "left" | "right">(arg0: Ops<F_2>) => Result<F_2, { lr: LR<F_2, string, number> }>
+
+line 32: <F extends Target>(at: Ops<F>) => at.dict(ok(at))
+  tsc:  <F extends Target>(at: Ops<F>) => Result<F, { lr: LR<F, string, number>; }>
+  ours: <F_2 extends "left" | "right">(arg0: Ops<F_2>) => Result<F_2, { lr: LR<F_2, string, number> }>
+
+line 32: ok
+  tsc:  <F_1 extends Target>(at: Ops<F_1>) => { lr: Result<F_1, LR<F_1, string, number>>; }
+  ours: <F_1 extends "left" | "right">(arg0: Ops<F_1>) => { lr: Result<F_1, LR<F_1, string, number>> }
+
+line 34: ok
+  tsc:  <F extends Target>(at: Ops<F>) => { lr: Result<F, LR<F, string, number>>; }
+  ours: <F_1 extends "left" | "right">(arg0: Ops<F_1>) => { lr: Result<F_1, LR<F_1, string, number>> }
+
+line 35: orphaned
+  tsc:  <F extends Target>(at: Ops<F>) => Result<F, { lr: LR<F, string, number>; }>
+  ours: <F_2 extends "left" | "right">(arg0: Ops<F_2>) => Result<F_2, { lr: LR<F_2, string, number> }>
+
+line 37: ok
+  tsc:  <F extends Target>(at: Ops<F>) => { lr: Result<F, LR<F, string, number>>; }
+  ours: <F_1 extends "left" | "right">(arg0: Ops<F_1>) => { lr: Result<F_1, LR<F_1, string, number>> }
+
+line 38: orphaned
+  tsc:  <F extends Target>(at: Ops<F>) => Result<F, { lr: LR<F, string, number>; }>
+  ours: <F_2 extends "left" | "right">(arg0: Ops<F_2>) => Result<F_2, { lr: LR<F_2, string, number> }>
+
+errors:
+line 3: ours: `declare` is not allowed in a script (tsc accepts)
+line 16: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 28: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 29: ours: The type 'any' is excluded from this language profile. (tsc accepts)

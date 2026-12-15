@@ -122,11 +122,19 @@ fn a_value_typed_through_an_implicit_any_adds_no_error_of_the_lowerings() {
 
 #[test]
 fn a_construct_whose_reads_hold_no_error_is_refused_beside_the_errors() {
-    // An `any` written elsewhere is no derived type: its refusal stays.
+    // An `any` written elsewhere is no derived type: its own error, row
+    // `any-ban`'s (STC0065, PRF-015), stays beside the other, and the
+    // lowering adds no refusal of it.
     let source = "const f = (x) => x;\nconst z: any = 1;\nfunction main(): void {}\n";
     assert_eq!(
         located(source),
-        pairs(&[("x", IMPLICIT_ANY), ("any", &not_lowered("the type `any`"))])
+        pairs(&[
+            ("x", IMPLICIT_ANY),
+            (
+                "any",
+                "The type 'any' is excluded from this language profile."
+            )
+        ])
     );
     // A function's body, or the value of a variable of a written type, is
     // no part of the type of what it declares: an error there is no root
@@ -427,17 +435,17 @@ fn a_matched_calls_own_literal_error_keeps_the_closures_refusals() {
     let declarations = "function f<T>(o: { a: T }, k: (x: T) => number): number {\n  return k(o.a);\n}\nfunction g<T>(o: T[], k: (x: T) => number): number {\n  return k(o[0]);\n}\n";
     for (call, at, error) in [
         (
-            "f({ a: 1, a: 2 }, (x) => {\n    const z: any = 1;\n    return x;\n  })",
+            "f({ a: 1, a: 2 }, (x) => {\n    const z: number | symbol = 1;\n    return x;\n  })",
             "a",
             "An object literal cannot have multiple properties with the same name.",
         ),
         (
-            "f({ a }, (x) => {\n    const z: any = 1;\n    return 1;\n  })",
+            "f({ a }, (x) => {\n    const z: number | symbol = 1;\n    return 1;\n  })",
             "a",
             "No value exists in scope for the shorthand property 'a'. Either declare one or provide an initializer.",
         ),
         (
-            "g([1, 2 as string], (x) => {\n    const z: any = 1;\n    return 1;\n  })",
+            "g([1, 2 as string], (x) => {\n    const z: number | symbol = 1;\n    return 1;\n  })",
             "2 as string",
             "Conversion of type 'number' to type 'string' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.",
         ),
@@ -446,7 +454,13 @@ fn a_matched_calls_own_literal_error_keeps_the_closures_refusals() {
         let found = located(&source);
         assert_eq!(
             found,
-            pairs(&[(at, error), ("any", &not_lowered("the type `any`"))]),
+            pairs(&[
+                (at, error),
+                (
+                    "number | symbol",
+                    &not_lowered("the type `number | symbol`")
+                )
+            ]),
             "{source}"
         );
     }
@@ -454,7 +468,7 @@ fn a_matched_calls_own_literal_error_keeps_the_closures_refusals() {
     // matched no signature, and its closure is searched for its syntax
     // alone (D-343).
     let source = format!(
-        "{declarations}function h(o: {{ a: number }}, k: (x: number) => number): number {{\n  return k(o.a);\n}}\nfunction main(): void {{\n  h({{ a: \"s\" }}, (x) => {{\n    const z: any = 1;\n    return x;\n  }});\n}}\n"
+        "{declarations}function h(o: {{ a: number }}, k: (x: number) => number): number {{\n  return k(o.a);\n}}\nfunction main(): void {{\n  h({{ a: \"s\" }}, (x) => {{\n    const z: number | symbol = 1;\n    return x;\n  }});\n}}\n"
     );
     let found = located(&source);
     assert_eq!(found.len(), 1, "{source}\n{found:#?}");

@@ -1,0 +1,19 @@
+types: 82 of 316 tsc entries compared, 2 differ
+
+line 94: k
+  tsc:  Extract<K, string>
+  ours: string
+
+line 114: k
+  tsc:  Extract<K, string>
+  ours: string
+
+errors:
+line 52: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 53: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 54: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 58: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 65: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 71: ours: `declare` is not allowed in a script (tsc accepts)
+line 72: ours: `declare` is not allowed in a script (tsc accepts)
+line 129: ours: The type 'any' is excluded from this language profile. (tsc accepts)

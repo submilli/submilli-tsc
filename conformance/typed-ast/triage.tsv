@@ -24,6 +24,11 @@ extra	*	The 'arguments' object is excluded from this language profile.			row arg
 extra	*	Properties on functions are excluded from this language profile.			row function-expando a write of a property onto a function (STC0054, PRF-013)
 extra	*	Interfaces with a call signature and fields are excluded from this language profile.			row function-expando an interface of a call signature and a field (STC0054, PRF-013)
 extra	*	`new.target` in a function is always `undefined`: a function is never constructed			row new-target-function a `new.target` in a function, which no `new` reaches (O-153, STC0037)
+extra	*	The type 'any' is excluded from this language profile.			row any-ban a written `any` (STC0065, PRF-015)
+extra	*	TypeScript * 'any' is excluded from this language profile.			row any-ban an expression TypeScript types `any` no written `any`, error or context gave (STC0065, PRF-015)
+extra	*	'delete' of anything but an optional property is excluded from this language profile.			row delete a `delete` of a required property, an index signature's key or an element (O-77, STC0008)
+extra	*	`*` is written, but Submilli's built-in namespace `*` is read-only			row builtin-namespace-write a write to a member of a built-in namespace object (O-151)
+extra	*	a value of the type `*` is used as `*`, whose bound `*` takes no type arguments			row generic-value-conversions G1: a generic function value at a type parameter whose bound's function type takes no type arguments (STC0036)
 #
 # Evolving types: the slot of `let x;` and of `let xs = []` is `unknown` and `unknown[]` (O-05,
 # INT-119), where tsc writes the declaration's `any` and `any[]`, and where it reports TS7034 and
@@ -31,6 +36,8 @@ extra	*	`new.target` in a function is always `undefined`: a function is never co
 type	*	*	any	unknown	row no-evolving-any the slot of `let x;` (and of `let x = null`) is `unknown`
 type	*	*	any[]	unknown[]	row no-evolving-any the slot of `let xs = []` is `unknown[]`
 type	compiler/largeControlFlowGraph.ts	data	any	unknown[]	row no-evolving-any a read tsc types `any` where it reports TS7005 is the slot's `unknown[]`
+missed	*	TS7034: Variable '*' implicitly has type 'any[]' in some locations where its type cannot be determined.			row no-evolving-any an evolving array whose type the flow walk cannot prove is `unknown[]` (O-05, O-177), not TypeScript's implicit `any[]`
+missed	*	TS7005: Variable '*' implicitly has an 'any[]' type.			row no-evolving-any a read of an evolving array the flow walk cannot type is `unknown[]` (O-05, O-177), not TypeScript's implicit `any[]`
 #
 # Exceptions (PRF-012): a `throw` takes an `Error` (O-19, STC0043), and an unannotated catch
 # variable is an `Error` where tsc gives `unknown` under `strict`.

@@ -71,6 +71,9 @@ fn refused(source: &str) -> Vec<String> {
         .collect()
 }
 
+/// Row `any-ban`'s error at a written `any` (PRF-015).
+const ANY_WRITTEN: &str = "The type 'any' is excluded from this language profile.";
+
 /// The STC0025 message of `construct`.
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
@@ -812,8 +815,12 @@ fn an_enum_the_contract_cannot_hold_is_refused_at_its_declaration() {
 
 #[test]
 fn a_declaration_whose_member_has_no_lowering_is_the_one_error_of_the_types_that_name_it() {
+    let source = "interface I {\n  a: symbol;\n}\nfunction f(x: I): I {\n  return x;\n}\n";
+    assert_eq!(refused(source), [not_lowered("the type `symbol`")]);
+    // A member of a written `any` is row `any-ban`'s error at the keyword
+    // (PRF-015), which roots the declaration's type as a refusal does.
     let source = "interface I {\n  a: any;\n}\nfunction f(x: I): I {\n  return x;\n}\n";
-    assert_eq!(refused(source), [not_lowered("the type `any`")]);
+    assert_eq!(refused(source), [ANY_WRITTEN]);
     let source = "type F = new () => number;\nfunction f(x: F): void {}\n";
     assert_eq!(refused(source).len(), 1);
 }
@@ -1110,8 +1117,8 @@ fn an_enums_string_named_member_is_its_name() {
 
 #[test]
 fn an_index_signature_of_a_refused_type_is_no_error_of_its_own() {
-    let source = "interface R {\n  a: any;\n}\ninterface I {\n  [key: string]: R;\n}\nfunction f(x: I): void {}\n";
-    assert_eq!(refused(source), [not_lowered("the type `any`")]);
+    let source = "interface R {\n  a: symbol;\n}\ninterface I {\n  [key: string]: R;\n}\nfunction f(x: I): void {}\n";
+    assert_eq!(refused(source), [not_lowered("the type `symbol`")]);
 }
 
 #[test]
@@ -1731,21 +1738,33 @@ fn declarations_that_name_each_other_and_are_refused_give_one_error() {
 #[test]
 fn a_declaration_that_extends_a_refused_one_is_refused_with_it() {
     // The four name each other: `AnySchema` is built, at its base's stub,
-    // before its base `AnySchemaType` is refused for its bound's `any`;
-    // so `AnySchema` is refused after it, for the base it names, with no
-    // error of its own, and the tree, which comes back with the refusal
-    // (INT-026), declares no interface that names a refused one.
-    let source = "interface AbstractSchema<S, V> {\n  m2<T>(v: T): SchemaType<S, T>;\n}\ntype SchemaType<S, V> = S extends object ? AnySchema<V> : never;\ninterface AnySchema<V> extends AnySchemaType<AnySchema<undefined>, V> {}\ninterface AnySchemaType<S extends AbstractSchema<any, any>, V> extends AbstractSchema<S, V> {}\nfunction main(): number {\n  return 0;\n}\n";
-    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    assert_eq!(
-        diagnostics
-            .iter()
-            .map(|diagnostic| diagnostic.message.as_str())
-            .collect::<Vec<_>>(),
-        [not_lowered("the type `AbstractSchema<any, any>`").as_str()]
-    );
-    assert_eq!(typed_ast.types, []);
-    assert_eq!(typed_ast.functions.len(), 1);
+    // before its base `AnySchemaType` is refused for its bound's
+    // `symbol`; so `AnySchema` is refused after it, for the base it names,
+    // with no error of its own, and the tree, which comes back with the
+    // refusal (INT-026), declares no interface that names a refused one.
+    // A bound of a written `any` is so too, its errors row `any-ban`'s at
+    // each keyword (PRF-015), which root the bound's type as the refusal
+    // does.
+    let symbols = not_lowered("the type `AbstractSchema<symbol | object, symbol>`");
+    for (arguments, expected) in [
+        ("object | symbol, symbol", vec![symbols.as_str()]),
+        ("any, any", vec![ANY_WRITTEN, ANY_WRITTEN]),
+    ] {
+        let source = format!(
+            "interface AbstractSchema<S, V> {{\n  m2<T>(v: T): SchemaType<S, T>;\n}}\ntype SchemaType<S, V> = S extends object ? AnySchema<V> : never;\ninterface AnySchema<V> extends AnySchemaType<AnySchema<undefined>, V> {{}}\ninterface AnySchemaType<S extends AbstractSchema<{arguments}>, V> extends AbstractSchema<S, V> {{}}\nfunction main(): number {{\n  return 0;\n}}\n"
+        );
+        let (typed_ast, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        assert_eq!(
+            diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.message.as_str())
+                .collect::<Vec<_>>(),
+            expected,
+            "{source}"
+        );
+        assert_eq!(typed_ast.types, [], "{source}");
+        assert_eq!(typed_ast.functions.len(), 1, "{source}");
+    }
 }
 
 // ---------------------------------------------------------------------

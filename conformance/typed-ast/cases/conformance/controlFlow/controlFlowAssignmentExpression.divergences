@@ -1,0 +1,11 @@
+types: 18 of 50 tsc entries compared, 1 differ
+
+line 15: o
+  tsc:  D
+  ours: { done: false; value: 2 } | { done: true; value: 1 } | undefined
+
+errors:
+line 1: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 2: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 14: ours: `declare` is not allowed in a script (tsc accepts)
+line 15: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)

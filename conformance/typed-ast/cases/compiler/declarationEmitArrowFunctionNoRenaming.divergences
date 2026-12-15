@@ -1,0 +1,16 @@
+types: 4 of 13 tsc entries compared, 3 differ
+
+line 12: toBoundedInteger
+  tsc:  <LowerBound extends number, UpperBound extends number>(bounds: { lowerBound: LowerBound; upperBound: UpperBound; }) => (n: number) => BoundedInteger<LowerBound, UpperBound>
+  ours: <LowerBound_1 extends number, UpperBound_1 extends number>(arg0: { lowerBound: LowerBound_1; upperBound: UpperBound_1 }) => (arg0: number) => BoundedInteger<number, number>
+
+line 13: <LowerBound extends number, UpperBound extends number>(bounds: { lowerBound: LowerBound; upperBound: UpperBound; }) => ( n: number ): BoundedInteger<LowerBound, UpperBound> => // Implementation doesn't matter here ({} as any)
+  tsc:  <LowerBound extends number, UpperBound extends number>(bounds: { lowerBound: LowerBound; upperBound: UpperBound; }) => (n: number) => BoundedInteger<LowerBound, UpperBound>
+  ours: <LowerBound_1 extends number, UpperBound_1 extends number>(arg0: { lowerBound: LowerBound_1; upperBound: UpperBound_1 }) => (arg0: number) => BoundedInteger<number, number>
+
+line 17: ( n: number ): BoundedInteger<LowerBound, UpperBound> => // Implementation doesn't matter here ({} as any)
+  tsc:  (n: number) => BoundedInteger<LowerBound, UpperBound>
+  ours: (arg0: number) => BoundedInteger<number, number>
+
+errors:
+line 21: ours: The type 'any' is excluded from this language profile. (tsc accepts)

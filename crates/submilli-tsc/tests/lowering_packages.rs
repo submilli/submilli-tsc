@@ -1980,7 +1980,7 @@ fn a_delete_of_another_packages_private_static_is_its_one_refusal() {
     assert_eq!(
         script_messages(
             &PRIVATE_STATICS,
-            "import { Box } from \"@acme/p\";\nfunction main(): void {\n  // @ts-ignore\n  delete Box[\"pf\"];\n  // @ts-ignore\n  delete (Box[\"pf\"]);\n  // @ts-ignore\n  delete Box[\"pf\"]!;\n  // @ts-ignore\n  delete (Box[\"pf\"] as any);\n}\n",
+            "import { Box } from \"@acme/p\";\nfunction main(): void {\n  // @ts-ignore\n  delete Box[\"pf\"];\n  // @ts-ignore\n  delete (Box[\"pf\"]);\n  // @ts-ignore\n  delete Box[\"pf\"]!;\n  // @ts-ignore\n  delete (Box[\"pf\"] as number);\n}\n",
         ),
         expected
     );

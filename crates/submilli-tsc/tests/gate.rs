@@ -40,11 +40,17 @@ fn spanned<'s>(source: &'s str, diagnostic: &Diagnostic) -> &'s str {
     &source[start..end]
 }
 
+/// The end of each message of row `any-ban`'s rule after the check
+/// (STC0065, `tests/any_rules.rs`), which ends as the gate's do.
+const ANY_BAN: &str = "'any' is excluded from this language profile.";
+
 /// The gate's errors of `source`: each one's text and message.
 fn gate(features: Features, source: &str) -> Vec<(String, String)> {
     diagnostics(features, source)
         .iter()
-        .filter(|diagnostic| diagnostic.message.ends_with(GATE))
+        .filter(|diagnostic| {
+            diagnostic.message.ends_with(GATE) && !diagnostic.message.ends_with(ANY_BAN)
+        })
         .map(|diagnostic| {
             (
                 spanned(source, diagnostic).to_string(),
@@ -393,7 +399,10 @@ fn each_feature_toggles_its_gate_and_lifted_leaves_the_check_as_it_was() {
         // Off (every other feature on): its one error, with the feature
         // named first.
         let off = diagnostics(Features::ALL.without(feature), source);
-        let errors: Vec<&Diagnostic> = off.iter().filter(|d| d.message.ends_with(GATE)).collect();
+        let errors: Vec<&Diagnostic> = off
+            .iter()
+            .filter(|d| d.message.ends_with(GATE) && !d.message.ends_with(ANY_BAN))
+            .collect();
         assert_eq!(errors.len(), 1, "{source}: {off:?}");
         assert_eq!(spanned(source, errors[0]), text, "{source}");
         assert_eq!(errors[0].message, message, "{source}");
@@ -417,7 +426,8 @@ fn each_feature_toggles_its_gate_and_lifted_leaves_the_check_as_it_was() {
         // refusals.
         let on = diagnostics(Features::ALL, source);
         assert!(
-            on.iter().all(|d| !d.message.ends_with(GATE)),
+            on.iter()
+                .all(|d| !d.message.ends_with(GATE) || d.message.ends_with(ANY_BAN)),
             "{source}: {on:?}"
         );
         let checked = |all: &[Diagnostic]| -> Vec<(u32, u32, String)> {
@@ -729,13 +739,17 @@ fn a_rejected_construct_is_its_one_error() {
     let all = diagnostics(Features::ALL.without(Feature::ObjectAccessors), source);
     let messages: Vec<&str> = all.iter().map(|d| d.message.as_str()).collect();
     assert_eq!(messages, [VAR, ACCESSORS], "{all:?}");
-    // A refusal elsewhere, of another cause, stays beside the gate's
-    // error, though it reads what the construct declares.
+    // An error elsewhere, of another cause (row `any-ban`'s, which covers
+    // the lowering's refusal of the type), stays beside the gate's error,
+    // though it reads what the construct declares.
     let source = "var x = 1;\nlet q: any = x;\nconsole.log(q);\n";
     let all = diagnostics(Features::ALL, source);
     assert_eq!(all.len(), 2, "{all:#?}");
     assert_eq!(all[0].message, VAR);
-    assert!(all[1].message.starts_with(REFUSAL), "{all:#?}");
+    assert_eq!(
+        all[1].message, "The type 'any' is excluded from this language profile.",
+        "{all:#?}"
+    );
     assert_eq!(spanned(source, &all[1]), "any", "{all:#?}");
 }
 

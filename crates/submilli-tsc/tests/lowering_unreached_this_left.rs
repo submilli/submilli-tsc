@@ -46,6 +46,52 @@ fn located(source: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Row `any-ban`'s error (STC0065, PRF-015) at a read of `this` that
+/// `instanceof` of a generic class narrows to `ty`, whose type arguments
+/// TypeScript gives as `any` (I-035).
+fn narrowed_any(ty: &str) -> String {
+    format!(
+        "TypeScript narrows 'this' here to '{ty}', whose 'any' is excluded from this language profile."
+    )
+}
+
+/// The type [`GENERIC`] narrows `this` to.
+const BOX_ANY: &str = "this & Box<any>";
+
+/// The typed AST of `source`, whose one error is row `any-ban`'s at its
+/// one read of `this`, narrowed by [`GENERIC`]: the error covers the
+/// lowering's refusals of the read's uses, which add none.
+fn banned(source: &str) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let found: Vec<(&str, &str)> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let start = usize::try_from(diagnostic.span.start).unwrap();
+            let end = usize::try_from(diagnostic.span.end).unwrap();
+            (&source[start..end], diagnostic.message.as_str())
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [("this", narrowed_any(BOX_ANY).as_str())],
+        "{source}\n{diagnostics:#?}"
+    );
+    typed_ast
+}
+
+/// The source text of each placeholder of `typed_ast` (INT-026): what an
+/// error covers.
+fn placeholders(source: &str, typed_ast: &TypedAst) -> Vec<String> {
+    common::placeholders(typed_ast)
+        .into_iter()
+        .map(|span| {
+            let start = usize::try_from(span.start).unwrap();
+            let end = usize::try_from(span.end).unwrap();
+            source[start..end].to_string()
+        })
+        .collect()
+}
+
 fn exprs(typed_ast: &TypedAst) -> Vec<&TypedExpr> {
     (0..typed_ast.exprs_len())
         .map(|index| {
@@ -198,8 +244,9 @@ fn calls_then(typed_ast: &TypedAst) -> Vec<(String, String)> {
 /// The classes and functions every program here declares: `Other` and
 /// `Third` (of `a` at two types, `t` at one, `r` readonly in `Other`
 /// alone, `m` a method of `Other` and a field of `Third`, `g` a getter of
-/// `Other` and a field of `Third`), the generic `Box`, the interface `I`
-/// and its guard.
+/// `Other` and a field of `Third`), the generic `Box` (each read of a
+/// `this` narrowed to it row `any-ban`'s error, [`banned`]), the interface
+/// `I` and its guard.
 const HEADER: &str = "class Other {\n  k = 1;\n  a = 1;\n  t = 5;\n  readonly r: number = 1;\n  m(): number {\n    return 2;\n  }\n  get g(): number {\n    return 1;\n  }\n  only(): number {\n    return 6;\n  }\n}\nclass Third {\n  a = \"x\";\n  t = 2;\n  r = 3;\n  m = (): number => 3;\n  g = 7;\n  only(): number {\n    return 8;\n  }\n}\nclass Box<T extends string> {\n  a!: T;\n  t = 2;\n}\ninterface I {\n  q: number;\n}\nfunction isI(x: unknown): x is I {\n  return x !== null;\n}\nfunction size(n: number): number {\n  return n;\n}\nfunction id<U>(u: U): U {\n  return u;\n}\n";
 
 /// A program whose class `C` (of `members`) has a method whose branch,
@@ -487,28 +534,30 @@ fn a_computed_name_and_an_array_element_pattern_of_an_unreached_this_lower() {
         BESIDE_GUARD,
         "const { q, k } = this;\n      size(q + k);",
     ));
-    // An array literal's `this` read by an operator keeps the operator's
-    // own use (the instance tested as it is, no checked use).
-    let typed_ast = lowered(&program(
+    // An array literal's `this` read by an operator, of a generic part:
+    // row `any-ban`'s error (PRF-015), which covers the read, the error's
+    // placeholder (no checked use).
+    let source = program(
         "c = 3;",
         GENERIC,
         "const [x] = [this instanceof Other];\n      size(x ? 1 : 0);",
-    ));
+    );
+    let typed_ast = banned(&source);
     assert!(checked_uses(&typed_ast).is_empty());
+    assert_eq!(placeholders(&source, &typed_ast), ["this"]);
 }
 
 #[test]
 fn a_comma_s_value_is_checked_at_the_comma_s_place_its_left_operand_kept() {
-    // (I-474.) A generic part's `this` (`this & Box<any>`) as a comma's
-    // value: a member's receiver through the comma, viewed as the part at
-    // its constraints; a condition's, `typeof`'s and a statement's value,
-    // checked at the comma's place (`unknown`, the view itself), its left
-    // operand run first: `EffectThen` of the call and the checked use.
-    let typed_ast = lowered(&program("c = 3;", GENERIC, "size((size(1), this).t);"));
-    assert_eq!(
-        field_reads(&typed_ast, "t"),
-        [("Box".to_string(), Receiver::Plain)]
-    );
+    // (I-474.) A generic part's `this` (`this & Box<any>`, row `any-ban`'s
+    // error at the read, PRF-015) as a comma's value: a member's receiver
+    // through the comma, the error's placeholder; a condition's,
+    // `typeof`'s and a statement's value, checked at the comma's place
+    // (`unknown`, the view itself), its left operand run first:
+    // `EffectThen` of the call and the checked use.
+    let source = program("c = 3;", GENERIC, "size((size(1), this).t);");
+    let typed_ast = banned(&source);
+    assert_eq!(placeholders(&source, &typed_ast), ["this"]);
     for (body, then) in [
         ("if ((size(1), this)) {\n        size(2);\n      }", "cast"),
         (
@@ -521,7 +570,7 @@ fn a_comma_s_value_is_checked_at_the_comma_s_place_its_left_operand_kept() {
             "cast",
         ),
     ] {
-        let typed_ast = lowered(&program("c = 3;", GENERIC, body));
+        let typed_ast = banned(&program("c = 3;", GENERIC, body));
         assert_eq!(
             calls_then(&typed_ast),
             [("size".to_string(), then.to_string())],
@@ -529,7 +578,7 @@ fn a_comma_s_value_is_checked_at_the_comma_s_place_its_left_operand_kept() {
         );
     }
     // Nested commas: each left operand, outermost first, then the use.
-    let typed_ast = lowered(&program("c = 3;", GENERIC, "(size(1), (size(2), this.a));"));
+    let typed_ast = banned(&program("c = 3;", GENERIC, "(size(1), (size(2), this.a));"));
     assert_eq!(
         calls_then(&typed_ast),
         [
@@ -563,19 +612,23 @@ fn a_comma_s_value_is_checked_at_the_comma_s_place_its_left_operand_kept() {
         .count();
     assert_eq!(sizes, 1);
     assert_eq!(checked_uses(&typed_ast).len(), 1);
-    // A comma's value under `!` as a member's receiver: the receiver.
-    let typed_ast = lowered(&program("c = 3;", GENERIC, "size((size(1), this)!.t);"));
+    // A comma's value under `!` as a member's receiver: the receiver, of
+    // the part, its `this` the error's placeholder.
+    let source = program("c = 3;", GENERIC, "size((size(1), this)!.t);");
+    let typed_ast = banned(&source);
     assert_eq!(
         field_reads(&typed_ast, "t"),
         [("Box".to_string(), Receiver::Plain)]
     );
+    assert_eq!(placeholders(&source, &typed_ast), ["this"]);
     // `this` as a comma's left operand: its own use, at TypeScript's type.
     lowered(&program("c = 3;", TWO, "(this, size(1));"));
-    // A left operand the lowering refuses: its own refusal alone, the
-    // checked use's not (as a comma's, `lower_comma`).
+    // A left operand the lowering refuses (`==`; a written `any` is row
+    // `any-ban`'s error now, PRF-015): its own refusal alone, the checked
+    // use's not (as a comma's, `lower_comma`).
     assert_eq!(
-        located(&program("c = 3;", GENERIC, "(size(1) as any, this.a);")),
-        [("size(1) as any".to_string(), not_lowered("the type `any`"))]
+        located(&program("c = 3;", TWO, "size((size(1) == 1, this).a + 1);")),
+        [("size(1) == 1".to_string(), not_lowered("the operator `==`"))]
     );
     // Of two parts, a comma's value held: the classes' intersection.
     let typed_ast = lowered(&program(
@@ -629,32 +682,31 @@ fn a_member_target_of_a_pattern_or_a_loop_head_writes_the_part_that_declares_it(
         let typed_ast = lowered(&program(members, guard, body));
         assert_eq!(field_writes(&typed_ast, name), [part.to_string()], "{body}");
     }
-    // Of a generic part, TypeScript's `any`: at the member's type at its
-    // constraints (`string`), where the value written is of it.
-    for (body, name) in [
-        ("for (this.a of [\"x\"]) {}", "a"),
-        ("({ a: this.a } = { a: \"x\" });", "a"),
-        ("[this.a = \"y\"] = [];", "a"),
-        ("[this.t] = [4];", "t"),
+    // Of a generic part, TypeScript's `any`: row `any-ban`'s error at the
+    // read of `this` (PRF-015), which covers the target (the write at the
+    // member's type at its constraints before), the error's placeholder.
+    for (body, covered) in [
+        ("for (this.a of [\"x\"]) {}", "this"),
+        (
+            "({ a: this.a } = { a: \"x\" });",
+            "({ a: this.a } = { a: \"x\" });",
+        ),
+        ("[this.a = \"y\"] = [];", "[this.a = \"y\"] = [];"),
+        ("[this.t] = [4];", "[this.t] = [4];"),
     ] {
-        let typed_ast = lowered(&program("c = 3;", GENERIC, body));
-        assert_eq!(
-            field_writes(&typed_ast, name),
-            ["Box".to_string()],
-            "{body}"
-        );
+        let source = program("c = 3;", GENERIC, body);
+        let typed_ast = banned(&source);
+        assert_eq!(placeholders(&source, &typed_ast), [covered], "{body}");
     }
 }
 
 #[test]
 fn a_generic_target_written_what_its_constraint_does_not_take_is_refused() {
     // (I-475.) A generic part's member written a value its type at the
-    // constraints does not take (TypeScript's `any` takes it): refused, row
-    // `any-ban`'s (I-287, PRF-015), in each write route, no ill-typed
-    // write.
-    let construct = not_lowered(
-        "the member `this.a` of `this` narrowed to a generic class in a branch no value reaches, which TypeScript types by `any` type arguments, written a value its type at the type parameters' constraints does not take",
-    );
+    // constraints does not take (TypeScript's `any` takes it): row
+    // `any-ban`'s error at the read of `this` (I-287, PRF-015), which
+    // covers the lowering's refusal of the write in each route (no
+    // refusal, no ill-typed write: the write is the error's placeholder).
     for body in [
         "for (this.a of [5]) {}",
         "({ a: this.a } = { a: 5 });",
@@ -668,11 +720,8 @@ fn a_generic_target_written_what_its_constraint_does_not_take_is_refused() {
         } else {
             source
         };
-        assert_eq!(
-            located(&source),
-            [("this.a".to_string(), construct.clone())],
-            "{body}"
-        );
+        let typed_ast = banned(&source);
+        assert_eq!(placeholders(&source, &typed_ast), [body], "{body}");
     }
 }
 
@@ -800,40 +849,30 @@ fn a_held_member_reads_the_part_whose_type_typescript_s_read_holds() {
     )));
     assert_eq!(uses.len(), 1, "{uses:?}");
     // A generic part's `this` as an array's element, TypeScript's `this &
-    // Box<any>`: refused, row `any-ban`'s (I-287).
-    let found = located(&program(
-        "c = 3;",
-        GENERIC,
-        "const [{ t }] = [this];\n      size(t);",
-    ));
-    assert!(
-        !found.is_empty()
-            && found
-                .iter()
-                .all(|(_, m)| m.contains("this compiler cannot lower")),
-        "{found:#?}"
+    // Box<any>`: row `any-ban`'s error at the read (I-287, PRF-015), which
+    // covers the lowering's refusals of the pattern and its names.
+    let source = program("c = 3;", GENERIC, "const [{ t }] = [this];\n      size(t);");
+    let typed_ast = banned(&source);
+    assert_eq!(
+        placeholders(&source, &typed_ast),
+        ["const [{ t }] = [this];", "size(t);"]
     );
 }
 
 #[test]
 fn a_target_s_write_takes_the_write_type_and_the_part_that_holds_the_value() {
     // (D-595, the guard audit.) A setter wider than its getter takes the
-    // setter's type; a part at its type's own arguments before a generic
-    // part at its constraints (`Other`'s `a: number` takes `1`, `Box`'s
-    // `string` would not); a getter-only part is no target (`Third`'s `g`);
-    // a `for…in` head's string, through a generic part at `string` and
-    // through `Third`'s `a = "x"`; a target through a comma.
+    // setter's type; a getter-only part is no target (`Third`'s `g`); a
+    // `for…in` head's string, through `Third`'s `a = "x"`.
+    let with_w = |source: String| {
+        source.replace(
+            "  only(): number {\n    return 6;\n  }\n}",
+            "  only(): number {\n    return 6;\n  }\n  get w(): number {\n    return 1;\n  }\n  set w(v: number | string) {}\n}",
+        )
+    };
     for (members, guard, body, name, part) in [
         ("c = 3;", ONE, "[this.w] = [\"s\"];", "w", "Other"),
-        (
-            "c = 3;",
-            "this instanceof Box && this instanceof Other",
-            "[this.a] = [1];",
-            "a",
-            "Other",
-        ),
         ("c = 3;", TWO, "[this.g] = [7];", "g", "Third"),
-        ("c = 3;", GENERIC, "for (this.a in { p: 1 }) {}", "a", "Box"),
         (
             "c = 3;",
             "this instanceof Third",
@@ -841,58 +880,39 @@ fn a_target_s_write_takes_the_write_type_and_the_part_that_holds_the_value() {
             "a",
             "Third",
         ),
-        (
-            "c = 3;",
-            GENERIC,
-            "[(size(1), this).a] = [\"x\"];",
-            "a",
-            "Box",
-        ),
     ] {
-        let source = program(members, guard, body).replace(
-            "  only(): number {\n    return 6;\n  }\n}",
-            "  only(): number {\n    return 6;\n  }\n  get w(): number {\n    return 1;\n  }\n  set w(v: number | string) {}\n}",
-        );
-        let typed_ast = lowered(&source);
+        let typed_ast = lowered(&with_w(program(members, guard, body)));
         assert_eq!(field_writes(&typed_ast, name), [part.to_string()], "{body}");
     }
-    // The class's own member under a generic part, TypeScript's `any` (of
-    // `Box<any>`): its own type the write's, each value held to it, in
-    // every route.
-    let construct = not_lowered(
-        "the member `this.a` of `this` narrowed to a generic class in a branch no value reaches, which TypeScript types by `any` type arguments, written a value its type at the type parameters' constraints does not take",
-    );
-    for (members, body) in [
-        ("a = \"s\";", "for (this.a of [5]) {}"),
-        ("a = 1;", "for (this.a in { p: 1 }) {}"),
-        ("a = \"s\";", "[this.a] = [5];"),
-    ] {
-        assert_eq!(
-            located(&program(members, GENERIC, body)),
-            [("this.a".to_string(), construct.clone())],
-            "{body}"
-        );
-    }
-    let typed_ast = lowered(&program(
-        "a = \"s\";",
-        GENERIC,
-        "for (this.a of [\"x\"]) {}",
+    // A part at its type's own arguments beside a generic part at its
+    // constraints, a `for…in` head's string through a generic part, a
+    // target through a comma: each read of a `this` narrowed to `Box` is
+    // row `any-ban`'s error (PRF-015), which covers the write (the error's
+    // placeholder), of the target or of its `this`.
+    let source = with_w(program(
+        "c = 3;",
+        "this instanceof Box && this instanceof Other",
+        "[this.a] = [1];",
     ));
-    assert_eq!(field_writes(&typed_ast, "a"), ["C".to_string()]);
-    // The generic part's own in the other write routes: a rest, an object
-    // pattern's default, an assigned pattern of a loop head, a target
-    // through a comma, under `!`.
-    let construct = construct.replace("`this.a`", "`{}`");
-    for (body, at) in [
-        ("[...this.a] = [\"x\"];", "this.a"),
-        ("({ a: this.a = 5 } = { a: \"x\" });", "this.a"),
-        ("for ([this.a] of [[5]]) {}", "this.a"),
-        ("[(size(1), this).a] = [5];", "(size(1), this).a"),
-        ("[this.a!] = [5];", "this.a"),
+    assert_eq!(
+        located(&source),
+        [
+            ("this".to_string(), narrowed_any(BOX_ANY)),
+            ("this".to_string(), narrowed_any("this & Box<any> & Other")),
+        ]
+    );
+    let (typed_ast, _) = typecheck_to_typed_ast(&source, FILE);
+    assert_eq!(placeholders(&source, &typed_ast), ["[this.a] = [1];"]);
+    for (body, covered) in [
+        ("for (this.a in { p: 1 }) {}", "this"),
+        (
+            "[(size(1), this).a] = [\"x\"];",
+            "[(size(1), this).a] = [\"x\"];",
+        ),
     ] {
-        let found = located(&program("c = 3;", GENERIC, body));
-        assert_eq!(found.len(), 1, "{body}: {found:#?}");
-        assert_eq!(found[0].1, construct.replace("{}", at), "{body}");
+        let source = with_w(program("c = 3;", GENERIC, body));
+        let typed_ast = banned(&source);
+        assert_eq!(placeholders(&source, &typed_ast), [covered], "{body}");
     }
     // A target by a key of several names: through the first part that
     // declares each writable (the base refused it).
@@ -932,16 +952,63 @@ fn a_target_s_write_takes_the_write_type_and_the_part_that_holds_the_value() {
 }
 
 #[test]
+fn a_target_through_a_generic_part_is_the_any_bans_to_cover() {
+    // (D-595, the guard audit; PRF-015.)
+    // The class's own member under a generic part, TypeScript's `any` (of
+    // `Box<any>`), written in every route, a value its own type takes or
+    // not: the error covers the write (refused before where the value is
+    // not of its type).
+    for (members, body, covered) in [
+        (
+            "a = \"s\";",
+            "for (this.a of [5]) {}",
+            "for (this.a of [5]) {}",
+        ),
+        (
+            "a = 1;",
+            "for (this.a in { p: 1 }) {}",
+            "for (this.a in { p: 1 }) {}",
+        ),
+        ("a = \"s\";", "[this.a] = [5];", "[this.a] = [5];"),
+        ("a = \"s\";", "for (this.a of [\"x\"]) {}", "this"),
+    ] {
+        let source = program(members, GENERIC, body);
+        let typed_ast = banned(&source);
+        assert_eq!(placeholders(&source, &typed_ast), [covered], "{body}");
+    }
+    // The generic part's own in the other write routes: a rest, an object
+    // pattern's default, an assigned pattern of a loop head, a target
+    // through a comma, under `!`: the error covers the write (refused
+    // before).
+    for body in [
+        "[...this.a] = [\"x\"];",
+        "({ a: this.a = 5 } = { a: \"x\" });",
+        "for ([this.a] of [[5]]) {}",
+        "[(size(1), this).a] = [5];",
+        "[this.a!] = [5];",
+    ] {
+        let source = program("c = 3;", GENERIC, body);
+        let typed_ast = banned(&source);
+        assert_eq!(placeholders(&source, &typed_ast), [body], "{body}");
+    }
+}
+
+#[test]
 fn a_comma_s_left_operand_keeps_its_error_and_the_height_bound() {
-    // A comma's left operand the checker reports at (TS2345): its error
-    // alone. 1,100 nested commas around a use: the tree's height limit, no
-    // failure.
-    let (_, diagnostics) =
-        typecheck_to_typed_ast(&program("c = 3;", GENERIC, "(size(\"x\"), this.a);"), FILE);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert!(
-        diagnostics[0].message.contains("not assignable"),
-        "{diagnostics:#?}"
+    // A comma's left operand the checker reports at (TS2345): its error,
+    // beside row `any-ban`'s at the read of `this` narrowed to `Box`
+    // (PRF-015), none of the lowering's. 1,100 nested commas around a use:
+    // the tree's height limit, no failure.
+    assert_eq!(
+        located(&program("c = 3;", GENERIC, "(size(\"x\"), this.a);")),
+        [
+            (
+                "\"x\"".to_string(),
+                "Argument of type 'string' is not assignable to parameter of type 'number'."
+                    .to_string()
+            ),
+            ("this".to_string(), narrowed_any(BOX_ANY)),
+        ]
     );
     let mut nested = "this.a".to_string();
     for _ in 0..1100 {
@@ -949,11 +1016,11 @@ fn a_comma_s_left_operand_keeps_its_error_and_the_height_bound() {
     }
     let source = program("c = 3;", GENERIC, &format!("{nested};"));
     let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(messages.len(), 2, "{diagnostics:#?}");
+    assert_eq!(messages[0], narrowed_any(BOX_ANY), "{diagnostics:#?}");
     assert!(
-        diagnostics[0]
-            .message
-            .contains("lowered expression nesting exceeds the compiler limit"),
+        messages[1].contains("lowered expression nesting exceeds the compiler limit"),
         "{diagnostics:#?}"
     );
 }

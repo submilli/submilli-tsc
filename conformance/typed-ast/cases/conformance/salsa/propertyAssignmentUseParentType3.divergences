@@ -1,0 +1,8 @@
+types: 1 of 31 tsc entries compared, 0 differ
+
+errors:
+line 6: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 8: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 11: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 16: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 21: ours: Properties on functions are excluded from this language profile. (tsc accepts)

@@ -3,6 +3,7 @@
 `…`	INT-098	a meta-property the lowering does not express: `import.meta`, `new.target` outside a class form
 `…` of the value `…` that is no class	PRF-008	row `class-forms`: `instanceof` of no class
 `…` outside a class	PRF-008	row `this-outside-class`
+a `BinaryExpression`	INT-098	a brand check `#x in o` of a class the lowering does not build (INT-130 refuses it at its declaration)
 a `ClassDeclaration`	EXT-001	Cargo feature `nested-classes` (on in the run): a class that is a statement's body
 a `ConstructSignature`	EXT-001	Cargo feature `class-values` (on in the run; row `construct-signatures`, O-64)
 a `Constructor`	EXT-001	Cargo feature `overloads` (on in the run): a constructor of no body
@@ -15,6 +16,7 @@ a `MethodDeclaration`	EXT-001	Cargo feature `async` (on in the run): an `async` 
 a `MethodSignature`	INT-098	a method signature the lowering does not express
 a `ModuleDeclaration`	EXT-001	Cargo feature `namespaces` (on in the run)
 a `Parameter`	PRF-008	row `class-forms`: a parameter property's pattern or modifier
+a `PrivateIdentifier`	INT-098	a private name of a class the lowering does not build, or where TypeScript reports it (`(#x) in o`)
 a `PropertyAccessExpression`	INT-098	a member read the lowering does not express
 a `PropertyDeclaration`	PRF-008	row `class-forms`
 a `PropertySignature`	INT-098	a property signature the lowering does not express
@@ -76,7 +78,7 @@ the method `…` of the class `…` read as a value	EXT-001	Cargo feature `class
 the method `…` read as a value	INT-098	a method read as a value
 the namespace `…` read as a value	EXT-001	Cargo feature `namespaces` (on in the run)
 the operator `…`	PRF-003	rows `loose-eq-as-strict`, `eq-null`: `==` and `!=`
-the operator `…` on `…` and `…`	PRF-015	row `any-ban`: an operator on `any`
+the operator `…` on `…` and `…`	INT-116	an operator on `any` beside another error that row `any-ban`'s error does not cover (I-761)
 the overloads of `…` of the class `…`	EXT-001	Cargo feature `overloads` (on in the run)
 the overloads of `…` of the interface `…`	EXT-001	Cargo feature `overloads` (on in the run)
 the overloads of `…` that the interface `…` inherits	EXT-001	Cargo feature `overloads` (on in the run)
@@ -91,7 +93,7 @@ the static field `…` of the class `…` of no initializer	PRF-008	row `static-
 the static member `…` that no class declares, written as `…`	INT-098	a static member no class declares
 the static member that no class declares, written as `…`	INT-098	a static member no class declares
 the type `…`	INT-098	a type the lowering does not express: conditional, template and constructor types, `typeof` a class, and others
-the type `…`, of `any`	PRF-015	row `any-ban`: `any` is rejected in `submilli` mode
+the type `…`, of `any`	INT-116	an `any` beside another error that row `any-ban`'s error does not cover (I-761)
 the type `…`, of `symbol`	EXT-001	Cargo feature `symbols` (on in the run)
 the type `…` & `…`	INT-098	a type the lowering does not express
 the type argument `…` for `…`	INT-098	a type argument the lowering does not express

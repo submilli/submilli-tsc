@@ -377,6 +377,14 @@ fixes an entry removes it in the same change. IDs are never reused.
   instanceof Box) { return x.v; }` of an `x: unknown`: TypeScript narrows
   to `Box<any>`, which the lowering refuses as a type ("the type
   `Box<any>`"); same owner.
+- **Closed by PRF-015 (2026-12-15, D-880):** row `any-ban` rejects the
+  narrowed read in `submilli` mode (STC0065 "TypeScript narrows 'v' here to
+  'Map<any, any>' …", at each such read, with the repair of a declared type
+  that holds the instance's type arguments), and its error covers the
+  lowering's refusals of the read's uses; so of a script's generic class
+  (`Box<any>`) and of `this` (`this & Sub<any>`). Test:
+  `a_read_instanceof_narrows_to_erased_type_arguments_is_rejected`
+  (`crates/submilli-tsc/tests/any_rules.rs`).
 
 ## I-036 — Reading a setter-only accessor is accepted
 
@@ -2529,6 +2537,10 @@ INT-030.
 - Owner: PRF-015 (D-871; was PRF-002) (row `any-ban`, "`any` stays internal for recovery"):
   when it tells a recovery `any` from a written one, the lowering covers
   the reads of a recovery `any`. Pick up there.
+- **Closed by PRF-015 (2026-12-15, D-880):** an expression an error lies
+  within is the error's, and the covering roots the literal's and its
+  reads' refusals in it: TS2304 alone. Test: `an_any_an_error_makes_is_the_errors`
+  (`crates/submilli-tsc/tests/any_rules.rs`).
 
 ## I-181 — A write by a key that may name a member
 
@@ -4726,6 +4738,12 @@ INT-030.
   does not take (`({ a: this.a } = { a: 5 })`, `for (this.a of [5])` of an
   `a: T`, `T extends string`), refused "… written a value its type at the
   type parameters' constraints does not take".
+- **Closed by PRF-015 (2026-12-15, D-880):** the written `any` is row
+  `any-ban`'s error (STC0065 at the keyword), whose type node roots the
+  type; the closure's result, the member read and the catch variable's
+  uses are covered (the covering's written-`any` mark, D-618's, removed).
+  Test: `the_uses_of_a_written_any_are_its_errors`
+  (`crates/submilli-tsc/tests/any_rules.rs`).
 
 ## I-473 — A pattern of an unreached `this` of a computed name, or of an array pattern's element, is refused
 
@@ -6020,6 +6038,11 @@ INT-030.
   method's implied `any` and takes these uses as its own), PRF-008 for
   the second (row `setter-only-read`, O-120, whose rule replaces the
   refusal); pick up with those rows.
+- **The first closed by PRF-015 (2026-12-15, D-880):** an expression an
+  error lies within is that error's, and the method's `any` flows from
+  the caller's own declaration: STC0037 alone, no refusal at `o.k` or
+  `o.k().length`. Test: `an_any_another_rule_rejects_is_that_rules`
+  (`crates/submilli-tsc/tests/any_rules.rs`). The second stays PRF-008's.
 
 ## I-347 — Upstream note: a class's method read as a field's value is bound to its instance
 
@@ -6659,6 +6682,10 @@ INT-030.
   pin's spread type is `any`. In `submilli` mode the `any` ban (PRF-015)
   rejects the cast first.
 - Owner: PRF-015 (D-871; was PRF-002) (the `any` ban; the note then).
+- **Closed by PRF-015 (2026-12-15, D-880):** the cast's written `any` is row
+  `any-ban`'s error, which covers the spread's refusal: STC0065 alone. Test:
+  `the_uses_of_a_written_any_are_its_errors`
+  (`crates/submilli-tsc/tests/any_rules.rs`).
 
 ## I-422 — A static field redeclared at a narrower type, read before its initializer
 
@@ -10905,7 +10932,13 @@ said:
   where its class has one: `class C1 { m(x: number) { return 1; } m(x:
   number) { return 2; } } class C2 extends C1 { constructor(v2: number =
   6) { super(); } }` (TS2393 in `C1`) lists none, `C2`'s constructor's
-  included (`compiler/optionalParamArgsTest.ts`).
+  included (`compiler/optionalParamArgsTest.ts`). Also (PRF-015's
+  conformance, 2026-12-15) a default that reads a declaration the gate
+  rejects (`constructor(id: string = ID)` of a `var ID`,
+  `compiler/externalModuleQualification.ts`) or whose pattern's
+  initializer an STC0065 error covers (`function c({ b, ...c } = a(), d =
+  x)` of `a(): any`,
+  `conformance/functions/parameterInitializersForwardReferencing.2.ts`).
 - Owner: INT-127.
 
 ## I-615 — A `let` of a literal-typed `const` assigned by a compound-like assignment
@@ -13914,3 +13947,255 @@ said:
   accessor that the pin rejects is covered by that error. Test:
   `crates/submilli-tsc/tests/lowering_class_overrides.rs` (`PINS_ERRORS`,
   the TS2676 and TS1318 cases, which state it until then).
+
+## I-761 — Refusals of an `any` that row `any-ban`'s error does not cover
+
+- Program (found by PRF-015, 2026-12-15): `let h = undefined as (() =>
+  any) | undefined; const x = h ?? (() => 1); const o = { x };` (also `h
+  ?? h`, `h ?? g`).
+- TypeScript: accepts it. Row `any-ban` (PRF-015): STC0065 at the cast's
+  `any`.
+- Ours: that error, and STC0025 "the type `() => any`" at `h ?? (() =>
+  1)`, whose help says "even once the program's errors are fixed, …":
+  false, as the ban's repair removes the `any`. With an annotation (`let
+  h: (() => any) | undefined = undefined;`), a plain read (`const x = h`)
+  or an alias, the error covers it: the operator's route does not take a
+  read of a variable whose initializer's cast writes the error as of a
+  type the error made.
+- The same cascade, found by PRF-015's restating of the lowering's tests:
+  - a closure's parameter whose contextual type a written `any` gives
+    through an alias (`type A = any; … cb: (t: A) => void`, `type CB = (t:
+    any) => void`), a variable's declared type (`const cb: CB = (t) => …`)
+    or a method's type parameter default (`each<U = any>(cb: (t: T, u: U)
+    => void)`): STC0025 "the type `any`" at the parameter beside the
+    keyword's STC0065 (`k<any>(…)`, a function's `<T = any>` and a
+    parameter of an object type are covered);
+  - an object rest target (`let v; ({ ...v } = { a: 1 }); const o = { v
+    };`): STC0065 at `{ ...v }`, which TypeScript types `any`
+    (`getAssignedType` has no case for it), and STC0025 "the type `any`"
+    at the read `v`;
+  - an element read of a caller's index signature of `any` through a
+    type parameter's constraint (`interface R { [k: string]: any }
+    function f<T extends R>(r: T): number { const v: number = r["a"];
+    return v; }`): STC0025 "the type `any`" at `r["a"]` beside the
+    keyword's STC0065, where the member form `r.p` is covered (the guard
+    audit, 2026-12-15);
+  - the other way, an argument's refusal of its own hidden: `function
+    k(o: any): number { return 1; } k({ m() { return 1 as unknown as
+    symbol; }, b: 1 });` gives the STC0065 alone, where with `o: unknown`
+    the literal is refused for its `symbol` method: once the `any` is
+    fixed, the refusal shows (a program with an error publishes nothing);
+  - a construction's written type argument (`const m = new Map<string,
+    any>(); m.set("a", 1); console.log(m.get("a"));`, PRF-015's rust
+    review, round 6): STC0025 "the type `Map<string, any>`" at `m.set("a",
+    1)` and "the type `any`" at `m.get("a")` beside the keyword's STC0065
+    (a call's `k<any>(…)` and an annotation `const m: Map<string, any>`
+    are covered);
+  - a rest parameter whose contextual type a variable's declared type
+    gives (`const fn: (...a: any[]) => any = (...a) => a;`, the same
+    round): STC0025 "the type `any[]`" at `...a`, the declared type's
+    form above;
+  - a call or a tag of an interface's call signature that returns `any`
+    (`interface F { (): any } const f: F = () => 1; const n: number =
+    f();`, also ``tag`a` `` of `interface T { (s: readonly string[]): any
+    }`; PRF-015's rust review, round 14): STC0025 "the type `any`" at
+    `f()` beside the keyword's STC0065 (a method's `r.m()` of `interface R
+    { m(): any }` is covered).
+- Owner: INT-116 (the forms beside an error). Tests, which state it until
+  then: `an_operand_of_a_type_of_any_with_no_error_inside_keeps_its_refusal`
+  (`crates/submilli-tsc/tests/lowering_derived_anys.rs`),
+  `a_parameter_whose_any_the_instance_does_not_make_is_refused`
+  (`lowering_contextual_anys_and_shapes.rs`),
+  `an_object_rest_targets_error_type_is_no_errors`
+  (`lowering_part_wise_covering.rs`).
+
+## I-762 — A member read through a comma's value is typed by the declared type where TypeScript narrows it
+
+- Program (PRF-015's TypedAst conformance;
+  `compiler/narrowCommaOperatorNestedWithinLHS.ts`, a case PRF-015 no
+  longer refuses for its `any`): `const value: { inner: number | string }
+  = …; if (typeof (otherValue(), value).inner === "number") { const b:
+  number = (otherValue(), value).inner; }` (also under a type guard
+  `isNumber((otherValue(), value).inner)`).
+- TypeScript: accepted; the read `(otherValue(), value).inner` is `number`
+  (the reference `value.inner` narrowed through the comma's value).
+- Ours: the checker narrows it (`b`'s initializer is accepted), but the
+  tree types the read `number | string`, the declared type, into the
+  `number` slot.
+- Owner: INT-127.
+
+## I-763 — A `switch` on an evolving array read later panics in `resolveStructuredTypeMembers`
+
+- Program (PRF-015's guard audit, 2026-12-15): `let kept: number[] = [];
+  function main(): number { const xs = []; xs.push(1); switch (xs) { case
+  kept: console.log(1); } xs.push(2); const n: number = xs[0]; return n;
+  }`.
+- Observed: the flow walk of the later read `xs` narrows the evolving
+  array's type by the `switch` (`getTypeAtSwitchClause` →
+  `narrowTypeBySwitchOnDiscriminant`, which does not finalize it as
+  `getTypeAtFlowCondition` does), the relation resolves its members, and
+  `resolve_structured_type_members_slow` panics ("Unhandled case in
+  resolveStructuredTypeMembers"); the front end's backstop reports
+  "compiler unavailable". Not PRF-015's: the array is no held one, so the
+  checker is the pin's (`pin` mode the same).
+- Pin behavior: the same panic (`flow.go` `getTypeAtSwitchClause`,
+  `checker.go` `resolveStructuredTypeMembers`); TypeScript's
+  `Debug.fail`.
+- Owner: SAF-011 (flow analysis free of panics), with the type accessors
+  of SAF-007.
+
+
+## I-764 — A read of an object pattern's name in a later default of the same pattern is refused as the type `any`
+
+- Program (found by PRF-015's rust review, round 7, 2026-12-15; the base
+  gives the same): `const { a, b = a } = { a: 1 }; console.log(a, b);`
+  (also inside a function, `return a + b;`).
+- TypeScript: accepts it; `b` is `number`. JavaScript logs `1 1`.
+- Ours: STC0025 "this compiler cannot lower the type `any` to the
+  runtime's typed AST yet" at the read `a` in `b`'s default, alone: the
+  circular read (TypeScript reads `a` as `any` while its type waits for
+  the pattern's initializer, I-301) whose place, the default, takes the
+  resolved `number`, is not read as the slot's plain read for an object
+  pattern. The array form `const [a, b = a] = [1]` and an annotated
+  source lower. So for an operand of the read (`const { a, b = a + 1 }
+  = { a: 1 }`, PRF-015's behavior fix check of round 7): STC0065 at `a +
+  1` (TypeScript types it `any`) and STC0025 at `a` inside it, not
+  covered by the error, where the array form is accepted.
+- Fix: the object pattern's default as the place of a circular read,
+  read at the resolved type as the array pattern's is
+  (`pattern_rules::circular_read_place`, the lowering's
+  `narrowing.rs`).
+- Owner: INT-104 (the places of a circular pattern read).
+
+## I-765 — An assignment in a `case`'s test narrows nothing after the switch
+
+- Program (found by PRF-015's rust review, round 9, 2026-12-15; the pin's
+  own, `pin` and `submilli` modes): `function main(k: number): string {
+  let s: string | number = 1; switch (k) { case (s = "x", 5): break; }
+  const n: number = s; return n.toFixed(1); }`.
+- TypeScript: accepts it (`s` is `number` after the switch). JavaScript,
+  with `k = 3`: the test runs, `s` is `"x"`, and `n.toFixed` throws
+  `TypeError`.
+- Cause: `bindCaseOrDefaultClause` binds the test from `preSwitchCaseFlow`
+  and restores the flow it had, so the assignment's flow node is lost.
+- Row `case-test-assignment` (`Proposed`, rule 4); an evolving array
+  written there is held (row `no-evolving-any`, D-881 (11)).
+- Owner: PRF-005 (with the row's decision).
+
+## I-766 — An empty array literal's `never[]` value aliased by a variable that then writes it
+
+- Program (found by PRF-015's rust review, round 10, 2026-12-15): `let a:
+  unknown[] = [1]; const b: number[] = (a = []); a.push("s"); const v =
+  b[0];` (also `let xs = []; const ys: number[] = (xs = []);
+  xs.push("s");`, where row `no-evolving-any` holds `xs`, `unknown[]`).
+- TypeScript: accepts it; `b[0]` is `number | undefined`, read as
+  `number` after a test. JavaScript: `b[0]` is `"s"`.
+- Cause: the literal `[]` is `never[]`, assignable both to `number[]` and
+  to `unknown[]` (array covariance), and both names hold the one array.
+- Row `array-invariance` (O-20) makes mutable arrays invariant.
+- Owner: PRF-004 (row `array-invariance`).
+
+## I-767 — An `unknown[]` fallback array joined with another array's type absorbs it
+
+- Program (found by PRF-015's behavior fix check, round 11, 2026-12-15),
+  in `submilli` mode: `function main(c: boolean): boolean { const b:
+  boolean[] = [true]; const xs = []; const y = c ? xs : b; y.push(99);
+  return b[b.length - 1]; } const r: boolean = main(false);` (also with
+  `xs` held by row `no-evolving-any`, `xs.push(5); keep(xs); xs.push(6);`
+  before the join, and `let x; if (c) { x = []; x.push(5); } else { x = b;
+  } x.push(99);`).
+- TypeScript (tsc 6.0.3 `--strict`, the pin's semantics): the first
+  program is TS7034 and TS7005 (`xs` read where its type is undetermined,
+  implicit `any[]`); the others are TS2345 at `y.push(99)` (`number[] |
+  boolean[]`, whose `push` takes `never`). `submilli`: `xs` is O-05's
+  `unknown[]` (an undetermined read, or held by O-177), `unknown[] |
+  boolean[]` reduces to `unknown[]`, and `y.push(99)` is accepted.
+  JavaScript: `b[b.length - 1]` is `99`, read as a `boolean`.
+- Cause: array covariance, `boolean[]` assignable to `unknown[]`; the same
+  hole with no evolving array, which tsc accepts too: `function
+  main(c: boolean, u: unknown[]): boolean { const b: boolean[] = [true];
+  const y = c ? u : b; y.push(99); return b[b.length - 1]; }`.
+- Row `array-invariance` (O-20) makes mutable arrays invariant: `boolean[]`
+  then reduces with `unknown[]` to the union, and the write is an error.
+  Row `no-evolving-any`'s fallback is the operator's (O-05, O-177); its
+  over-approximation states the hole.
+- Owner: PRF-004 (row `array-invariance`), with I-766.
+
+## I-768 — Row `any-ban`'s finding beside, or in place of, another diagnostic
+
+Found by PRF-015's guard audit of `any_rules` (round 14, 2026-12-15). Each
+program is rejected in `submilli` mode, as row `any-ban` (O-04) requires,
+but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
+`--strict`) accepts each.
+
+- A refusal beside the finding (the lowering's STC0025, whose help says
+  "even once the program's errors are fixed", false once the `any` is
+  removed):
+  - a closure whose parameter a variable's declared type gives an `any`
+    (`const g: (a: any[]) => number = (a) => a.length;`, also `([x]) =>
+    1`, `([]) => 1`): STC0025 "the type `any[]`" at the parameter, beside
+    the keyword's STC0065 (a callback argument's context is covered);
+  - an untyped call whose operand holds a narrowed read's finding
+    (`if (typeof fn === "function" && v instanceof Map) { fn(v.size); }`):
+    STC0025 "the type `Function`" at `fn`, beside `v`'s Narrowed finding
+    (the call is not the innermost, `v` is).
+- Two findings for one `any` (the keyword's, and a Made one of the
+  expression it flows to):
+  - an element read of a mapped type's index signature, which has no
+    declaration (`type A = any; function f<T extends Record<string, A>>(r:
+    T): number { const v: number = r["a"]; return v; }`, also
+    `Record<string, any>`): STC0065 at `r["a"]` beside the keyword's (an
+    interface's index signature `[k: string]: any` is covered);
+  - a construction of a prelude class whose written type argument is an
+    alias of `any` (`type A = any; const m = new Map<A, number>();`), and a
+    package's generic function the same way: STC0065 at the construction
+    beside the keyword's (`new Map<string, any>()` and a caller's `id<A>(1)`
+    are covered);
+  - a read in a constraint position of a type parameter whose union
+    constraint holds a written `any` (`function f<K extends string, T
+    extends Record<K, any[] | string>>(o: T, k: K): number { return
+    o[k].length; }`, also `T extends { a: any[]; b: string }`; a name the
+    same way, `function f<T extends any[] | string>(o: T) { return
+    o.length; }`): "TypeScript narrows 'o[k]' here to 'string | any[]'"
+    beside the keyword's (the declared type `T[K]` holds no `any`, and
+    `getNarrowableTypeForReference` puts in the constraint; PRF-015's
+    behavior fix check, round 15);
+  - a `new` of a class of no written constructor whose type parameter's
+    default is `any` (`export class Box<T = any> { v: T[] = []; } export
+    const b = new Box();`): STC0065 "TypeScript types this call 'any', as
+    its callee's type 'typeof Box' has no call signature" at `new Box()`,
+    false (the default construct signature has no declaration,
+    `getDefaultConstructSignatures`), beside the keyword's (a written
+    `constructor() {}` gives the keyword's alone; PRF-015's rust review,
+    round 15).
+- A refusal in place of the finding (STC0025, where the row says STC0065):
+  - a nested parameter pattern TypeScript types with an `any` (`function
+    f({ a: [] }): number { return 1; }`, also `{ a: [, ] }`): STC0025 "the
+    type `{ a: Iterable<any, void, undefined>; }`" (the rule takes only a
+    parameter's own array pattern);
+  - a circular read's place contextually `Iterable<any>` (`const [s, t =
+    new Set([s])] = id(["x"]);`): STC0025 "the type `any[]`" at `[s]`;
+  - a package's generic function of an `any` default read as a value (`const
+    f = make;` of `make<T = any>(): T`): STC0025 "the type `<T = any>() =>
+    T`" (`holds_any` does not walk a type parameter's default).
+- Owner: INT-116 (the forms beside an error), with I-761. Tests that state
+  the duplicate until then:
+  `any_rules::a_read_through_an_index_signature_narrowed_is_rejected_where_it_is_narrowed`
+  (its last program), `a_parameters_pattern_of_a_written_type_or_context_is_the_written_anys`
+  (the rule's findings; the refusal beside is this entry's).
+
+## I-769 — An array is not an `Iterable<T>` in `submilli` mode
+
+- Program (found by PRF-015's guard audit, 2026-12-15): `function f(xs:
+  Iterable<number>): number { return 1; } console.log(f([1]));`
+- TypeScript (tsc 6.0.3 `--strict`): accepts it. `submilli`: TS2741
+  "Property 'iterator' is missing in type 'number[]' but required in type
+  'Iterable<number>'" at `[1]` (the prelude's `Iterable`
+  of the named iterator protocol, row `named-iterator-protocol`, which the
+  prelude's array does not declare; a parameter's empty array pattern,
+  `Iterable<any>`, shows the same at its argument).
+- A rejection TypeScript does not make, with no row: the prelude's array
+  (and the other built-in iterables) should satisfy the prelude's
+  `Iterable<T>`.
+- Owner: PRF-009 (the prelude rules).
+

@@ -1,0 +1,9 @@
+types: 1 of 10 tsc entries compared, 1 differ
+
+line 9: function O<T>(t: A, t2: T) { }
+  tsc:  <T_1>(t: T, t2: T_1) => void
+  ours: <T_2>(arg0: T, arg1: T_2) => void
+
+errors:
+line 1: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 3: ours: The type 'any' is excluded from this language profile. (tsc accepts)

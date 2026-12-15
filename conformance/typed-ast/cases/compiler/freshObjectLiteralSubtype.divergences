@@ -1,0 +1,18 @@
+types: 17 of 95 tsc entries compared, 3 differ
+
+line 35: normalised
+  tsc:  any[]
+  ours: unknown[]
+
+line 37: normalised
+  tsc:  any[]
+  ours: unknown[]
+
+line 39: normalised
+  tsc:  any[]
+  ours: unknown[]
+
+errors:
+line 8: ours: `declare` is not allowed in a script (tsc accepts)
+line 22: ours: `declare` is not allowed in a script (tsc accepts)
+line 34: ours: The type 'any' is excluded from this language profile. (tsc accepts)

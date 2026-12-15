@@ -1,0 +1,15 @@
+types: 96 of 208 tsc entries compared, 0 differ
+
+errors:
+line 2: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 16: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 30: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 39: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 48: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 62: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 76: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 85: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 140: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 154: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 168: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 177: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)

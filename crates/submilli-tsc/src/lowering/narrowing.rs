@@ -194,7 +194,7 @@ impl Lowerer<'_, '_> {
                         "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer, reads `{name}` as `any` there and checks nothing of where its value goes, which here is a place its resolved type does not fit: the rule of row `circular-pattern-read` (the operator's O-171) rejects it"
                     ),
                     CircularRead::Undecided(Undecided::AnyTyped) => format!(
-                        "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer and reads `{name}` as `any` there, and types the expression its value reaches `any` from it, which row `any-ban` rejects (the operator's O-04, owner PRF-015); read `{name}` after the declaration, or annotate the pattern"
+                        "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer and reads `{name}` as `any` there, and types the expression its value reaches `any` from it, which row `any-ban` rejects (the operator's O-04, STC0065); read `{name}` after the declaration, or annotate the pattern"
                     ),
                     CircularRead::Undecided(Undecided::Other) => format!(
                         "TypeScript checks this default while `{name}`'s type waits for the pattern's initializer and reads `{name}` as `any` there; the lowering reads it where the place its value reaches takes `{name}`'s type, and does not decide this place yet (I-496, owner INT-104); read `{name}` after the declaration, or annotate the pattern"

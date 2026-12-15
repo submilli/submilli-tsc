@@ -1,0 +1,2 @@
+line 3 type: artifact a shorthand property: tsc types the name by the property's widened type, the tree by the read
+line 14-16, 19-22, 27, 32, 40-41, 56-57, 60 type: artifact tsc names an alias or an interface the tree writes out, or the reverse (a union's members, a constraint, a mapped type's member)

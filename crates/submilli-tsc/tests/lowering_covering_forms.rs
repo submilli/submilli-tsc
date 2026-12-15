@@ -272,8 +272,10 @@ fn a_part_of_a_value_is_what_decides_its_type() {
         &format!(
             "function k3(x: any): symbol {{ return {SYM}; }}\nconst v = k3(f(1));\nconst o = {{ v }};"
         ),
-        // A member of a cast is read of the type the cast writes.
-        "const v = (f(1) as any).x;",
+        // A member of a cast is read of the type the cast writes (a
+        // written `any` is row `any-ban`'s STC0065, which roots it,
+        // PRF-015: a type of a part of its own here).
+        "const v = (f(1) as unknown as { x: symbol }).x;",
         // An array spread of a literal, read by a pattern at its indexes.
         &format!("const [a, b] = [...[{SYM}], f(1)];\nconst o = {{ a }};"),
         // A `for…of` pattern over several tuple rows, or object rows, each
@@ -330,9 +332,11 @@ fn a_part_of_a_value_is_what_decides_its_type() {
         &format!("const t = [{SYM}, f(1)] as const;\nconst o = {{ a: t[0] }};"),
         // A closure called two deep is of what it returns.
         &format!("const v = (() => () => [f(1), {SYM}])()();\nconst o = {{ v }};"),
-        // A cast's operand literal, and a spread of a cast to `any`.
+        // A cast's operand literal, and a spread of a cast to a type of a
+        // part of its own (`symbol[]`; a cast to `any` is row `any-ban`'s
+        // STC0065, which roots it, PRF-015).
         &format!("const v = [f(1), {SYM}] as unknown[];"),
-        "const v = [...(f(1) as any)];",
+        "const v = [...(f(1) as unknown as symbol[])];",
     ] {
         covered_as_fixed(program);
     }
@@ -978,6 +982,8 @@ fn a_type_querys_receiver_is_followed_in_bounded_steps() {
     // read stays, as at the base: as the fixed program of a value that
     // declares the member; of a call the error picks, the member's type
     // decides `[w!]` and the query, both refused (D-657 (12), I-553 (10)).
+    // (The implementation's written `any`s are row `any-ban`'s STC0065,
+    // which roots them: no refusal of theirs, PRF-015.)
     let chain = |value: &str, aliases: usize| {
         let mut program = format!("const p0 = {value};\n");
         for index in 1..=aliases {
@@ -996,7 +1002,6 @@ fn a_type_querys_receiver_is_followed_in_bounded_steps() {
         found,
         [
             "[w!]",
-            "any",
             "function k2(x: number): { b: number };",
             "function k2(x: string): { b: symbol };",
             "typeof p65.b",

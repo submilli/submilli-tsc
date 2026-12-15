@@ -1,0 +1,1 @@
+line 28, 31-32 type: row no-evolving-any `arr`, an evolving array that escapes (`result = arr`) before a later write (`arr.push(n)` in the loop), is `unknown[]` (O-177), and so is `result`, which holds it, where tsc's flow walk gives `number[]`

@@ -17,8 +17,26 @@
 # no TS1196 and is the variable's type (TS2339 of a member `Error` lacks).
 # named-iterator-protocol (O-95): an `Iterator` value is iterated by its
 # `next()`, no TS2488, and its element type checked (TS2322).
+# no-evolving-any (O-05, O-177): a read the flow walk cannot type is no
+# implicit `any` (the pin's TS7034, TS7005 go) but the fallback, `unknown[]`
+# for an array and `undefined` or `null` for a `let` nothing assigns after its
+# declaration; a held array is `unknown[]`: the errors of a use that needs more
+# come (TS2322, TS2571), the errors of an `any` go, and of an array the pin
+# types by its pushes where a held one is `unknown[]` (TS2345 of an alias's
+# push), and an error both report names `unknown[]` where the pin names
+# `any[]`.
 compiler/catchClauseRestProperties.ts	missing	TS2700	3	catch-binding-error
 compiler/catchClauseWithInitializer1.ts	extra	TS2322	3	catch-binding-error
+compiler/controlFlowArrayErrors.ts	missing	TS2345	48	no-evolving-any
+compiler/controlFlowArrayErrors.ts	missing	TS2345	56	no-evolving-any
+compiler/controlFlowArrayErrors.ts	missing	TS7005	13	no-evolving-any
+compiler/controlFlowArrayErrors.ts	missing	TS7005	22	no-evolving-any
+compiler/controlFlowArrayErrors.ts	missing	TS7005	5	no-evolving-any
+compiler/controlFlowArrayErrors.ts	missing	TS7005	63	no-evolving-any
+compiler/controlFlowArrayErrors.ts	missing	TS7034	11	no-evolving-any
+compiler/controlFlowArrayErrors.ts	missing	TS7034	19	no-evolving-any
+compiler/controlFlowArrayErrors.ts	missing	TS7034	4	no-evolving-any
+compiler/controlFlowArrayErrors.ts	missing	TS7034	60	no-evolving-any
 compiler/defaultOfAnyInStrictNullChecks.ts	missing	TS18046	7	catch-binding-error
 compiler/destructureCatchClause.ts	message	TS2339	11	catch-binding-error
 compiler/destructureCatchClause.ts	message	TS2339	2	catch-binding-error
@@ -27,13 +45,35 @@ compiler/destructureCatchClause.ts	message	TS2339	6	catch-binding-error
 compiler/destructureCatchClause.ts	message	TS2488	3	catch-binding-error
 compiler/destructureCatchClause.ts	message	TS2488	8	catch-binding-error
 compiler/destructureCatchClause.ts	message	TS2488	9	catch-binding-error
+compiler/evolvingArrayResolvedAssert.ts	message	TS2339	3	no-evolving-any
+compiler/evolvingArrayResolvedAssert.ts	missing	TS7005	2	no-evolving-any
+compiler/evolvingArrayResolvedAssert.ts	missing	TS7005	3	no-evolving-any
+compiler/evolvingArrayResolvedAssert.ts	missing	TS7034	1	no-evolving-any
+compiler/forIn.ts	missing	TS7005	13	no-evolving-any
+compiler/forIn.ts	missing	TS7005	14	no-evolving-any
+compiler/forIn.ts	missing	TS7005	15	no-evolving-any
+compiler/forIn.ts	missing	TS7034	12	no-evolving-any
+compiler/genericTypeParameterEquivalence2.ts	extra	TS2322	24	no-evolving-any
+compiler/genericTypeParameterEquivalence2.ts	missing	TS7005	24	no-evolving-any
+compiler/genericTypeParameterEquivalence2.ts	missing	TS7034	17	no-evolving-any
+compiler/globalThisCapture.ts	missing	TS7005	7	no-evolving-any
+compiler/globalThisCapture.ts	missing	TS7034	4	no-evolving-any
 compiler/implicitAnyInCatch.ts	extra	TS2339	3	catch-binding-error
 compiler/implicitAnyInCatch.ts	missing	TS18046	3	catch-binding-error
+compiler/inOperator.ts	missing	TS7005	3	no-evolving-any
+compiler/inOperator.ts	missing	TS7005	5	no-evolving-any
+compiler/inOperator.ts	missing	TS7034	1	no-evolving-any
 compiler/localVariablesReturnedFromCatchBlocks.ts	extra	TS2339	4	catch-binding-error
 compiler/localVariablesReturnedFromCatchBlocks.ts	missing	TS18046	4	catch-binding-error
+compiler/narrowSwitchOptionalChainContainmentEvolvingArrayNoCrash1.ts	missing	TS7005	5	no-evolving-any
+compiler/narrowSwitchOptionalChainContainmentEvolvingArrayNoCrash1.ts	missing	TS7034	1	no-evolving-any
+compiler/promiseEmptyTupleNoException.ts	missing	TS7005	3	no-evolving-any
+compiler/promiseEmptyTupleNoException.ts	missing	TS7034	2	no-evolving-any
 compiler/redeclareParameterInCatchBlock.ts	message	TS2339	21	catch-binding-error
 compiler/redeclareParameterInCatchBlock.ts	message	TS2339	21	catch-binding-error
 compiler/redeclareParameterInCatchBlock.ts	message	TS2488	15	catch-binding-error
+compiler/selfReferencingSpreadInLoop.ts	missing	TS7005	3	no-evolving-any
+compiler/selfReferencingSpreadInLoop.ts	missing	TS7034	1	no-evolving-any
 compiler/stringMatchAll.ts	missing	TS2488	2	named-iterator-protocol
 compiler/useUnknownInCatchVariables01.ts	extra	TS2339	13	catch-binding-error
 compiler/useUnknownInCatchVariables01.ts	extra	TS2339	19	catch-binding-error
@@ -59,7 +99,15 @@ conformance/es6/destructuring/destructuringCatch.ts	message	TS2488	4	catch-bindi
 conformance/es6/for-ofStatements/for-of12.ts	extra	TS2322	2	named-iterator-protocol
 conformance/es6/for-ofStatements/for-of12.ts	missing	TS2488	2	named-iterator-protocol
 conformance/es6/for-ofStatements/for-of13.ts	missing	TS2488	2	named-iterator-protocol
+conformance/expressions/arrayLiterals/arrayLiterals2ES5.ts	missing	TS7005	53	no-evolving-any
+conformance/expressions/arrayLiterals/arrayLiterals2ES5.ts	missing	TS7034	43	no-evolving-any
 conformance/parser/ecmascript5/CatchClauses/parserCatchClauseWithTypeAnnotation1.ts	missing	TS1196	2	typed-multi-catch
+conformance/parser/ecmascript5/Statements/parserForStatement2.ts	missing	TS7034	2	no-evolving-any
+conformance/parser/ecmascript5/Statements/parserForStatement2.ts	missing	TS7005	4	no-evolving-any
+conformance/parser/ecmascript5/Statements/parserForStatement2.ts	missing	TS7005	4	no-evolving-any
+conformance/salsa/mixedPropertyElementAccessAssignmentDeclaration.ts	extra	TS2571	3	no-evolving-any
+conformance/salsa/mixedPropertyElementAccessAssignmentDeclaration.ts	missing	TS7005	3	no-evolving-any
+conformance/salsa/mixedPropertyElementAccessAssignmentDeclaration.ts	missing	TS7034	2	no-evolving-any
 conformance/statements/tryStatements/catchClauseWithTypeAnnotation.ts	extra	TS2339	12	catch-binding-error
 conformance/statements/tryStatements/catchClauseWithTypeAnnotation.ts	extra	TS2339	39	typed-multi-catch
 conformance/statements/tryStatements/catchClauseWithTypeAnnotation.ts	message	TS2339	33	catch-binding-error
