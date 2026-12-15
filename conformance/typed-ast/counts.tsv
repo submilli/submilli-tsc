@@ -1,8 +1,8 @@
 # The outcomes of the TypedAst conformance (INT-028): outcome, construct, owner, cases.
 # A refused case counts once as `refused` and once per construct it refuses.
 # Written by `UPDATE_TYPED_AST=1`; any change fails the `typed` stage.
-compared			2467
-compared-with-errors			4247
+compared			2494
+compared-with-errors			4302
 limit			10
 multi-file		INT-129	2159
 not-a-script	.cts		5
@@ -12,7 +12,7 @@ not-a-script	.jsx		4
 not-a-script	.mts		6
 not-a-script	.tsx		312
 not-text			1
-refused			2569
+refused			2487
 refused-construct	`…`	INT-098	8
 refused-construct	`…` of the value `…` that is no class	PRF-008	3
 refused-construct	`…` outside a class	PRF-008	25
@@ -71,7 +71,7 @@ refused-construct	an update through `…`	INT-098	1
 refused-construct	the base `…` of the class `…`, which names no class	PRF-008	36
 refused-construct	the base `…` of the class `…`, which the global scope declares as no class	PRF-008	1
 refused-construct	the class `…` declared below the top level	EXT-001	43
-refused-construct	the class `…` read as a value	EXT-001	25
+refused-construct	the class `…` read as a value	EXT-001	26
 refused-construct	the computed name `…` of a member of the class `…`	PRF-008	39
 refused-construct	the element `…` of a class	INT-098	6
 refused-construct	the element `…` of a class's instance	INT-098	6
@@ -90,7 +90,6 @@ refused-construct	the method `…` of a value of the type `…` read as a value	
 refused-construct	the method `…` of the class `…` read as a value	EXT-001	16
 refused-construct	the method `…` read as a value	INT-098	3
 refused-construct	the namespace `…` read as a value	EXT-001	3
-refused-construct	the operator `…`	PRF-003	93
 refused-construct	the operator `…` on `…` and `…`	INT-116	4
 refused-construct	the overloads of `…` of the class `…`	EXT-001	62
 refused-construct	the overloads of `…` of the interface `…`	EXT-001	29

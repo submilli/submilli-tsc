@@ -367,12 +367,12 @@ fn a_name_a_closure_reads_ahead_or_a_case_block_declares_has_its_doc() {
     // A refused statement whose name a closure read before it: the name
     // is declared all the same, holding a placeholder (`closures`), a
     // global or a local.
-    let source = "const g = (): number => e;\n/** Two. */\nconst e = (1 as number) == 1 ? 1 : 0;\nfunction main(): number {\n  const h = (): number => d;\n  /** One. */\n  const d = (1 as number) == 1 ? 1 : 0;\n  return h() + g();\n}\n";
+    let source = "const g = (): number => e;\n/** Two. */\nconst e = ({ get v(): number { return 1; } }).v;\nfunction main(): number {\n  const h = (): number => d;\n  /** One. */\n  const d = ({ get v(): number { return 1; } }).v;\n  return h() + g();\n}\n";
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
     let messages: Vec<&str> = diagnostics.iter().map(|it| it.message.as_str()).collect();
     assert_eq!(
         messages,
-        ["this compiler cannot lower the operator `==` to the runtime's typed AST yet"; 2]
+        ["this compiler cannot lower a `GetAccessor` to the runtime's typed AST yet"; 2]
     );
     assert_eq!(
         global_doc(&typed_ast, "e"),

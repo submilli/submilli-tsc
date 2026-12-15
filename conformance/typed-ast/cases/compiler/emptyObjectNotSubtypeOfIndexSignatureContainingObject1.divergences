@@ -1,0 +1,5 @@
+types: 12 of 29 tsc entries compared, 0 differ
+
+errors:
+line 24: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 39: ours: '==' against 'null' compares like '===' in this language profile, so it does not also match 'undefined'. (tsc accepts)

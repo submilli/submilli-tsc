@@ -44,7 +44,6 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 236_array_method_write.ts	SUB-2342	codegen	cannot assign to named property `push` on an array
 241_uint8array_write_out_of_range.ts	SUB-2343	throws	RangeError: index 5 is out of range	(nothing)
 297_match_array_element_through_a_bound.ts	SUB-2296	throws	TypeError: type mismatch: expected string, got number	(nothing)
-315_comparisons_of_other_values.ts	SUB-2374	load	type mismatch: expected f64, found (ref $type)
 320_plus_of_a_string_and_an_object.ts	SUB-2376	load	type mismatch: expected (ref $type)
 334_compound_write_of_a_built_in_expando.ts	SUB-2357	throws	TypeError: Cannot set property 'extra' of a built-in value	(nothing)
 366_object_assign_onto_an_array.ts	SUB-2391	throws	TypeError: Object.assign cannot add named properties to an array	(nothing)

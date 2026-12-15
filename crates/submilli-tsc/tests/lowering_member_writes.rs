@@ -37,10 +37,6 @@ fn messages(source: &str) -> Vec<String> {
         .collect()
 }
 
-fn not_lowered(construct: &str) -> String {
-    format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
-}
-
 fn expr(typed_ast: &TypedAst, id: ExprId) -> &TypedExpr {
     typed_ast.try_expr(id).unwrap()
 }
@@ -512,13 +508,12 @@ fn an_update_of_a_type_parameters_value_reads_it_through_its_bound() {
     )));
     // A type parameter's value whose bound may be a number or a bigint
     // (TypeScript types the update `number`, `getUnaryResultType`, though
-    // the value may be a bigint): row `generic-update-kind`, `Proposed`.
+    // the value may be a bigint): row `generic-update-kind`'s STC0070
+    // (O-144, PRF-003), which covers the lowering's refusal.
+    let kind = "TypeScript types '++' of 'T' as 'number', though a value may be a bigint; this is excluded from this language profile.";
     assert_eq!(
         messages("function f<T extends number | bigint>(x: T, o: { v: T }): void { ++x; o.v++; }"),
-        [
-            not_lowered("the operator `++` on a value of type `T`"),
-            not_lowered("the operator `++` on a value of type `T`")
-        ]
+        [kind, kind]
     );
 }
 

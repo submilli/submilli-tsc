@@ -1,4 +1,4 @@
-//! The checker's hooks of PRF-012 in both modes: the same script, checked
+//! The checker's hooks of PRF-012 and PRF-003 in both modes: the same script, checked
 //! with the same options and global scope but for the profile, gives the
 //! pin's result in `pin` mode and the row's in `submilli` mode
 //! (`docs/refactor-rules.md` §6, the interventions of
@@ -12,7 +12,11 @@
 //!   `Error` (the pin's `unknown`), read before any assignment (no TS2454);
 //! - `named-iterator-protocol` (O-95): a `for…of` and a spread iterate an
 //!   `Iterator<T>` and a value whose `iterator()` gives one (the pin's
-//!   TS2488); a destructuring and a mixed union stay the pin's.
+//!   TS2488); a destructuring and a mixed union stay the pin's;
+//!
+//! and PRF-003's `loose-eq-as-strict` (O-11): `==` and `!=` narrow as
+//! `===` and `!==` (the pin's coercing `==` in `pin` mode), but against a
+//! value all `null` and `undefined` (row `eq-null`'s comparison).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -369,4 +373,56 @@ fn a_destructuring_and_a_mixed_union_stay_the_pins() {
     let found = submilli(&source);
     assert_eq!(found.diagnostics, Vec::<String>::new());
     assert_eq!(found.probes, ["number[]"]);
+}
+
+#[test]
+fn loose_equality_narrows_as_strict_equality_in_submilli_mode() {
+    // Row `loose-eq-as-strict` (O-11, `hook_loose_eq_as_strict`): `x == y`
+    // of a `y: number` keeps the pin's `string`, which its `==` coerces;
+    // `submilli` mode narrows as `===` does, so does `!=`'s else branch.
+    // `unknown` compared with a literal is the literal's type by `===`.
+    let source = "export function f(x: string | number, y: number, u: unknown): void {\n  if (x == y) { const probe = x; }\n  if (x != y) { } else { const probe = x; }\n  if (x === y) { const probe = x; }\n  if (u == 5) { const probe = u; }\n}\n";
+    assert_eq!(
+        pin(source).probes,
+        ["string | number", "string | number", "number", "unknown"]
+    );
+    assert_eq!(submilli(source).probes, ["number", "number", "number", "5"]);
+}
+
+#[test]
+fn loose_equality_of_an_optional_chain_narrows_as_strict_equality_in_submilli_mode() {
+    // `o?.x == v` of a `v: number | null`: the pin keeps `o`'s `undefined`
+    // (its `undefined == null` matches); `===` removes it.
+    let source = "export function f(o: { x: number } | undefined, v: number | null): void {\n  if (o?.x == v) { const probe = o; }\n}\n";
+    assert_eq!(pin(source).probes, ["{ x: number; } | undefined"]);
+    assert_eq!(submilli(source).probes, ["{ x: number; }"]);
+}
+
+#[test]
+fn loose_equality_of_a_discriminant_narrows_as_strict_equality_in_submilli_mode() {
+    // `u.k == y` of a `y: number`: the pin keeps the member whose `k` is a
+    // `string`, which its `==` coerces to a number; `===` keeps only the
+    // member whose `k` is `1`.
+    let source = "type U = { k: string; a: number } | { k: 1; b: number };\nexport function f(u: U, y: number): void {\n  if (u.k == y) { const probe = u; }\n  if (u.k != y) { } else { const probe = u; }\n}\n";
+    assert_eq!(pin(source).probes, ["U", "U"]);
+    assert_eq!(
+        submilli(source).probes,
+        ["{ k: 1; b: number; }", "{ k: 1; b: number; }"]
+    );
+}
+
+#[test]
+fn an_equality_with_a_nullish_value_narrows_as_the_pin_in_both_modes() {
+    // Row `eq-null`'s comparisons (a value all `null` and `undefined`),
+    // rejected after the check in `submilli` mode, keep the pin's `==`,
+    // which matches both: the error is their only one. (A value of `null
+    // | undefined` is no unit type: the pin's `x != n` narrows nothing.)
+    let source = "export function f(x: string | null | undefined, n: null | undefined, o: { x: number } | undefined): void {\n  if (x == null) { const probe = x; }\n  if (x != n) { const probe = x; }\n  if (o?.x != n) { const probe = o; }\n}\n";
+    let expected = [
+        "null | undefined",
+        "string | null | undefined",
+        "{ x: number; }",
+    ];
+    assert_eq!(pin(source).probes, expected);
+    assert_eq!(submilli(source).probes, expected);
 }

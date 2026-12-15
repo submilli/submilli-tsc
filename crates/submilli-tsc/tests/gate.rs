@@ -230,7 +230,7 @@ fn eval_and_function_are_rejected_where_they_name_the_global() {
         &[("Function", EVALUATION)],
     );
     // A binding of the program's own of the name is no evaluation, nor is
-    // the type `Function` (row `no-function-type`, PRF-003).
+    // the type `Function` (row `no-function-type`, PRF-017).
     assert_gate(
         Features::ALL,
         "function evaluate(s: string): number { return s.length; }\nconst eval2 = evaluate;\nclass Function {}\nconst f = new Function();\nlet g: object = f;\nconsole.log(eval2(\"a\"), g);\n",

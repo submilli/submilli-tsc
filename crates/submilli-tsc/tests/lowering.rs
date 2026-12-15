@@ -845,11 +845,8 @@ const GUARDS: [(&str, &str, &str); 57] = [
         "",
     ),
     ("function f(): number {\n  return +1;\n}\n", "", ""),
-    (
-        "function f(): boolean {\n  return 1 == 1;\n}\n",
-        "1 == 1",
-        "the operator `==`",
-    ),
+    // `==` lowers as `===` (row `loose-eq-as-strict`, PRF-003).
+    ("function f(): boolean {\n  return 1 == 1;\n}\n", "", ""),
     (
         "function f(): string {\n  return \"a\" + \"b\";\n}\n",
         "",
@@ -866,7 +863,9 @@ const GUARDS: [(&str, &str, &str); 57] = [
         "",
     ),
     (
-        "function f(u: number | string, s: string): boolean {\n  return u < s;\n}\n",
+        // (Of two kinds, `number | string` and `string`, row
+        // `relational-same-type`'s error, PRF-003.)
+        "function f(u: \"a\" | \"b\", s: string): boolean {\n  return u < s;\n}\n",
         "",
         "",
     ),
@@ -876,7 +875,12 @@ const GUARDS: [(&str, &str, &str); 57] = [
         "",
     ),
     ("function f(): boolean {\n  return !1;\n}\n", "", ""),
-    ("function f(): number {\n  return -\"1\";\n}\n", "", ""),
+    // (`-` of a string is row `unary-numeric`'s error, PRF-003.)
+    (
+        "function f(): number | bigint {\n  return -(1 as number | bigint);\n}\n",
+        "",
+        "",
+    ),
     ("function f(): number {\n  return ~\"3\";\n}\n", "", ""),
     // A defaulted, an optional and a rest parameter (INT-037,
     // `tests/lowering_parameters.rs`); a rest parameter of a tuple's type
@@ -1001,8 +1005,9 @@ const GUARDS: [(&str, &str, &str); 57] = [
         "",
         "",
     ),
+    // (`true < false` is row `relational-same-type`'s error, PRF-003.)
     (
-        "function f(): boolean {\n  return true < false;\n}\n",
+        "function f(): boolean {\n  return \"a\" < \"b\";\n}\n",
         "",
         "",
     ),
@@ -1063,8 +1068,9 @@ fn each_construct_outside_the_subset_is_refused_at_its_guard() {
             // Beside a guard: the numbers' operators, `boolean === boolean`,
             // `||` of booleans, a call signature in a type literal, `+1`;
             // since INT-020 the compound assignments, updates, `+` with a
-            // string, `-` and `~` of any value and comparisons of any two
-            // values TypeScript compares.
+            // string, `-` of a number or a bigint and `~` of any value,
+            // and comparisons of two values of one kind (PRF-003's rows
+            // reject the others); since PRF-003 `==`.
             lowered(source);
             continue;
         }

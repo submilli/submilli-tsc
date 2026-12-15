@@ -683,7 +683,7 @@ fn a_functions_other_members_are_the_pins_errors() {
 
 #[test]
 fn the_function_type_is_the_checkers_and_o_18s() {
-    // O-18 rejects the `Function` type (row `no-function-type`, PRF-003):
+    // O-18 rejects the `Function` type (row `no-function-type`, PRF-017):
     // the name is the checker's (STC0027), and a value the checker narrows
     // to it is refused as the type (INT-053, D-355).
     let found = located("const f: Function = () => 1;\nfunction main(): number { return 0; }");

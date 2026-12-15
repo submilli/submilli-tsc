@@ -75,6 +75,14 @@ fn circular(name: &str) -> String {
     )
 }
 
+/// Row `generic-arithmetic-kind`'s STC0071 of `typed` (`'*' of 'T' and
+/// 'T'`), which TypeScript types `number` (PRF-003).
+fn generic_kind(typed: &str) -> String {
+    format!(
+        "TypeScript types {typed} as 'number', though a value may be a bigint; this is excluded from this language profile."
+    )
+}
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -184,50 +192,45 @@ fn a_concatenation_of_a_generic_intersections_value_is_a_string_concatenation() 
 }
 
 #[test]
-fn arithmetic_typescript_types_number_with_a_bigint_bound_is_refused() {
-    // I-214, row `generic-arithmetic-kind` (`Proposed`, D-522): TypeScript
+fn arithmetic_typescript_types_number_with_a_bigint_bound_is_rejected() {
+    // I-214, row `generic-arithmetic-kind` (O-175, PRF-003): TypeScript
     // types these `number`, where JavaScript gives a bigint for two
-    // bigints; no tree is both. A planned refusal with the row's note.
-    for (source, at, construct) in [
+    // bigints; no tree is both. The rule's STC0071 at the operator, which
+    // covers the lowering's refusal (the guard of the tree).
+    for (source, at, typed) in [
         (
             "function f<T extends number | bigint>(a: T, b: T) { return a * b; }",
             "a * b",
-            "the operator `*` on `T` and `T`",
+            "'*' of 'T' and 'T'",
         ),
         (
             "function f<T extends bigint>(a: T, b: T) { return a - b; }",
             "a - b",
-            "the operator `-` on `T` and `T`",
+            "'-' of 'T' and 'T'",
         ),
         (
             "function f<T extends 1n | 2n>(a: T, b: T) { return a % b; }",
             "a % b",
-            "the operator `%` on `T` and `T`",
+            "'%' of 'T' and 'T'",
         ),
         (
             "function f<T extends number | bigint>(n: number, t: T) { return n * t; }",
             "n * t",
-            "the operator `*` on `number` and `T`",
+            "'*' of 'number' and 'T'",
         ),
         (
             "function f<T extends number | bigint>(t: T) { let n = 2; n *= t; return n; }",
             "n *= t",
-            "the operator `*=` on `number` and `T`",
+            "'*=' of 'number' and 'T'",
         ),
     ] {
         let source = format!("{source}\nfunction main(): void {{}}\n");
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
         assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
-        assert_eq!(diagnostics[0].message, not_lowered(construct), "{source}");
+        assert_eq!(diagnostics[0].message, generic_kind(typed), "{source}");
         let start = usize::try_from(diagnostics[0].span.start).unwrap();
         let end = usize::try_from(diagnostics[0].span.end).unwrap();
         assert_eq!(&source[start..end], at, "{source}");
-        assert!(
-            diagnostics[0].notes[0]
-                .1
-                .contains("row `generic-arithmetic-kind`"),
-            "{diagnostics:#?}"
-        );
         // A refusal of its own stays beside an error of the checker's
         // (INT-026).
         let with_error = format!("{UNRELATED_ERROR}{source}");
@@ -615,29 +618,24 @@ fn a_circular_read_in_a_tagged_templates_substitution_is_decided_as_an_argument(
 }
 
 #[test]
-fn unary_minus_or_complement_typescript_types_number_with_a_bigint_bound_is_refused() {
+fn unary_minus_or_complement_typescript_types_number_with_a_bigint_bound_is_rejected() {
     // (Round 1) `getUnaryResultType` asks `maybeTypeOfKind` of the type
-    // parameter itself: row `generic-arithmetic-kind`.
-    for (source, construct) in [
+    // parameter itself: row `generic-arithmetic-kind`'s STC0071 (PRF-003),
+    // which covers the lowering's refusal.
+    for (source, typed) in [
         (
             "function f<T extends bigint>(a: T): number { return -a; }",
-            "the operator `-` on a value of type `T`",
+            "'-' of 'T'",
         ),
         (
             "function f<T extends number | bigint>(a: T): number { return ~a; }",
-            "the operator `~` on a value of type `T`",
+            "'~' of 'T'",
         ),
     ] {
         let source = format!("{source}\nfunction main(): void {{}}\n");
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
         assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
-        assert_eq!(diagnostics[0].message, not_lowered(construct));
-        assert!(
-            diagnostics[0].notes[0]
-                .1
-                .contains("row `generic-arithmetic-kind`"),
-            "{diagnostics:#?}"
-        );
+        assert_eq!(diagnostics[0].message, generic_kind(typed));
     }
     // Of a bigint's type, or of numbers, TypeScript's result is the value's.
     for source in [
@@ -771,15 +769,16 @@ fn a_utility_view_of_mixed_union_bounds_or_past_eight_aliases_is_read_by_its_val
 }
 
 #[test]
-fn unary_minus_typescript_types_bigint_of_a_number_bound_is_refused() {
+fn unary_minus_typescript_types_bigint_of_a_number_bound_is_rejected() {
     // (Round 2) `-x` of a `bigint | T`, `T extends number`: TypeScript
-    // types it `bigint`, where JavaScript gives the number.
+    // types it `bigint`, where JavaScript gives the number (STC0071,
+    // PRF-003).
     let source = "function f<T extends number>(x: bigint | T): bigint { return -x; }\nfunction main(): void {}\n";
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     assert_eq!(
         diagnostics[0].message,
-        not_lowered("the operator `-` on a value of type `bigint | T`")
+        "TypeScript types '-' of 'bigint | T' as 'bigint', though a value may be a number; this is excluded from this language profile."
     );
 }
 

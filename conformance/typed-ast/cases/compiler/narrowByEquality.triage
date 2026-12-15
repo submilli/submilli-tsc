@@ -1,0 +1,2 @@
+line 54-55 type: row loose-eq-as-strict `==` and `!=` narrow as `===` and `!==` (O-11, D-887): `level == +level` narrows `level` to `number`, as `===`
+line 54-55 missed: row loose-eq-as-strict `==` and `!=` narrow as `===` and `!==` (O-11, D-887): `level` is a `number` there, so the pin's TS2322 of a `string | number` goes

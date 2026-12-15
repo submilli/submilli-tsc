@@ -1,0 +1,4 @@
+line 171, 180, 192, 201, 213, 222, 234, 243, 255, 264, 276, 285, 297, 390, 405 type: artifact the callee of an optional call (`o?.bar()`) is read in the chain's present branch, where the receiver is present: the tree types it by the member, tsc by the chain's `| undefined`
+line 175, 178, 196, 199, 238, 241, 244, 316, 325 type: row loose-eq-as-strict `==` and `!=` narrow as `===` and `!==` (O-11, D-887): `o?.foo == value` removes what only the pin's coercing `==` keeps (a `string` member, the receiver's `undefined` a `null` value equals)
+line 238, 241, 244 missed: row loose-eq-as-strict `==` and `!=` narrow as `===` and `!==` (O-11, D-887): `o?.foo == value` of a `value: number | null` removes the receiver's `undefined`, so the pin's TS18048 at the read goes
+line 485, 529-530 type: artifact tsc names an alias or an interface the tree writes out, or the reverse (a union's members, a constraint, a mapped type's member)

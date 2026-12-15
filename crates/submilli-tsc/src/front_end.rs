@@ -366,6 +366,12 @@ pub(crate) fn submilli_checks(
         files,
         &pin_errors,
     )?);
+    reported.extend(crate::operator_rules::check(
+        program,
+        pool,
+        files,
+        &pin_errors,
+    )?);
     let found = crate::feature_rules::check(
         program,
         pool,

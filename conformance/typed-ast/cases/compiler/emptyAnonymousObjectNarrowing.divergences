@@ -1,0 +1,7 @@
+types: 10 of 59 tsc entries compared, 0 differ
+
+errors:
+line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 9: ours: `declare` is not allowed in a script (tsc accepts)
+line 35: ours: `declare` is not allowed in a script (tsc accepts)
+line 57: ours: '==' against 'undefined' compares like '===' in this language profile, so it does not also match 'null'. (tsc accepts)

@@ -707,6 +707,11 @@ impl<'a> Checker<'a> {
             assume_true = !assume_true;
         }
         let value_type = self.get_type_of_expression(value);
+        // SUBMILLI INTERVENTION (O-11): in `submilli` mode `==` and `!=`
+        // narrow as `===` and `!==` (`hook_loose_eq_as_strict`, row
+        // `loose-eq-as-strict`, D-887), but against a value all `null` and
+        // `undefined` (row `eq-null`'s); Go: checker/flow.go:narrowTypeByEquality
+        let operator = self.hook_loose_eq_as_strict(operator, value_type);
         let double_equals = operator == SyntaxKind::EqualsEqualsToken
             || operator == SyntaxKind::ExclamationEqualsToken;
         let value_flags = self.ty(value_type).flags;
@@ -1435,6 +1440,15 @@ impl<'a> Checker<'a> {
         // When operator is !== and type of value is undefined, null and undefined is removed from type of obj in true branch.
         // When operator is == and type of value is null or undefined, null and undefined is removed from type of obj in false branch.
         // When operator is != and type of value is null or undefined, null and undefined is removed from type of obj in true branch.
+        // (The value's type first: the flags below are of the operator
+        // alone, which `submilli` mode reads by the value.)
+        let value_type = self.get_type_of_expression(value);
+        // SUBMILLI INTERVENTION (O-11): in `submilli` mode `==` and `!=`
+        // narrow as `===` and `!==` (`hook_loose_eq_as_strict`, row
+        // `loose-eq-as-strict`, D-887), but against a value all `null` and
+        // `undefined` (row `eq-null`'s); Go:
+        // checker/flow.go:narrowTypeByOptionalChainContainment
+        let operator = self.hook_loose_eq_as_strict(operator, value_type);
         let equals_operator = operator == SyntaxKind::EqualsEqualsToken
             || operator == SyntaxKind::EqualsEqualsEqualsToken;
         let nullable_flags = if operator == SyntaxKind::EqualsEqualsToken
@@ -1444,7 +1458,6 @@ impl<'a> Checker<'a> {
         } else {
             TypeFlags::UNDEFINED
         };
-        let value_type = self.get_type_of_expression(value);
         // Note that we include any and unknown in the exclusion test because their domain includes null and undefined.
         let remove_nullable = equals_operator != assume_true
             && self.every_type(value_type, &mut |c: &mut Checker, t: TypeId| {

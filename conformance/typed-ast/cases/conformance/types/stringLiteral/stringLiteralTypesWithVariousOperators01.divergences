@@ -1,7 +1,10 @@
-types: 0 of 90 tsc entries compared, 0 differ
+types: 3 of 90 tsc entries compared, 0 differ
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
 line 2: ours: `declare` is not allowed in a script (tsc accepts)
 line 3: ours: `declare` is not allowed in a script (tsc accepts)
 line 4: ours: `declare` is not allowed in a script (tsc accepts)
+line 17: ours: Unary '-' takes a number or a bigint in this language profile, not '"ABC" | "XYZ"'. (tsc accepts)
+line 24: ours: '<' compares two numbers, two bigints or two strings in this language profile, not 'number | "ABC" | "XYZ"' and 'number | "ABC" | "XYZ"'. (tsc accepts)
+line 25: ours: '>=' compares two numbers, two bigints or two strings in this language profile, not 'number | "ABC" | "XYZ"' and '"ABC" | "XYZ"'. (tsc accepts)

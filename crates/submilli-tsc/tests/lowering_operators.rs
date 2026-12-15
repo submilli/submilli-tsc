@@ -414,8 +414,10 @@ fn big_int_from_string_is_the_intrinsic() {
 }
 
 #[test]
-fn unary_plus_converts_any_operand() {
-    let typed_ast = lowered("function f(s: string, b: boolean): number { return +s + +b; }");
+fn unary_plus_converts_a_number_or_a_string() {
+    // (`+` of another value, `+b` of a boolean, is row `unary-numeric`'s
+    // error since PRF-003.)
+    let typed_ast = lowered("function f(s: string, n: number): number { return +s + +n; }");
     let pluses = expressions(&typed_ast)
         .iter()
         .filter(|e| matches!(e.kind, TypedExprKind::Unary { op: UnOp::Pos, .. }))

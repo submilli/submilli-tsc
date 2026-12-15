@@ -8,3 +8,4 @@ line 58: ours: 'var' declarations are excluded from this language profile. (tsc 
 line 86: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 104: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 119: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 126: ours: '==' against 'null' compares like '===' in this language profile, so it does not also match 'undefined'. (tsc accepts)

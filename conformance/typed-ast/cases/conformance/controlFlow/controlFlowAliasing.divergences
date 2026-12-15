@@ -1,0 +1,4 @@
+types: 304 of 556 tsc entries compared, 0 differ
+
+errors:
+line 287: ours: '!=' against 'null' compares like '!==' in this language profile, so it does not also match 'undefined'. (tsc accepts)

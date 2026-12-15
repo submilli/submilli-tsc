@@ -1,0 +1,14 @@
+types: 168 of 345 tsc entries compared, 2 differ
+
+line 10: e
+  tsc:  unknown
+  ours: Error
+
+line 25: e
+  tsc:  unknown
+  ours: Error
+
+errors:
+line 13: ours: '!=' against 'null' compares like '!==' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 170: ours: expected `Error`, got `0` (tsc accepts)
+line 199: ours: expected `Error`, got `0` (tsc accepts)

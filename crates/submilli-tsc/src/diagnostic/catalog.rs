@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-/// A Submilli diagnostic code, `STC0001` to `STC0065` but the retired ones
+/// A Submilli diagnostic code, `STC0001` to `STC0071` but the retired ones
 /// (STC0004, STC0012, STC0020, STC0021, STC0023, STC0026, STC0030, STC0031,
 /// STC0034, STC0035).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -65,11 +65,17 @@ pub enum Stc {
     DefiniteAssignmentAssertion,
     VoidPosition,
     AnyBan,
+    LooseNullishEquality,
+    RelationalKinds,
+    UnaryKind,
+    UpdateWrite,
+    GenericUpdateKind,
+    GenericArithmeticKind,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 55] = [
+    pub const ALL: [Stc; 61] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -125,6 +131,12 @@ impl Stc {
         Stc::DefiniteAssignmentAssertion,
         Stc::VoidPosition,
         Stc::AnyBan,
+        Stc::LooseNullishEquality,
+        Stc::RelationalKinds,
+        Stc::UnaryKind,
+        Stc::UpdateWrite,
+        Stc::GenericUpdateKind,
+        Stc::GenericArithmeticKind,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -186,6 +198,12 @@ impl Stc {
             Stc::DefiniteAssignmentAssertion => 63,
             Stc::VoidPosition => 64,
             Stc::AnyBan => 65,
+            Stc::LooseNullishEquality => 66,
+            Stc::RelationalKinds => 67,
+            Stc::UnaryKind => 68,
+            Stc::UpdateWrite => 69,
+            Stc::GenericUpdateKind => 70,
+            Stc::GenericArithmeticKind => 71,
         }
     }
 
@@ -252,6 +270,12 @@ impl Stc {
             Stc::DefiniteAssignmentAssertion => "a definite assignment assertion",
             Stc::VoidPosition => "`void` outside a return type",
             Stc::AnyBan => "the type `any`",
+            Stc::LooseNullishEquality => "`==` against `null` or `undefined`",
+            Stc::RelationalKinds => "a relational comparison of two kinds",
+            Stc::UnaryKind => "unary `-` or `+` of another kind",
+            Stc::UpdateWrite => "an update the target's type does not hold",
+            Stc::GenericUpdateKind => "an update typed without its operand's kind",
+            Stc::GenericArithmeticKind => "an operator typed without its operand's kind",
         }
     }
 
@@ -330,6 +354,12 @@ impl Stc {
             Stc::DefiniteAssignmentAssertion => &["definite-assignment-assertion"],
             Stc::VoidPosition => &["void-position"],
             Stc::AnyBan => &["any-ban"],
+            Stc::LooseNullishEquality => &["eq-null"],
+            Stc::RelationalKinds => &["relational-same-type"],
+            Stc::UnaryKind => &["unary-numeric"],
+            Stc::UpdateWrite => &["update-write-soundness"],
+            Stc::GenericUpdateKind => &["generic-update-kind"],
+            Stc::GenericArithmeticKind => &["generic-arithmetic-kind"],
         }
     }
 

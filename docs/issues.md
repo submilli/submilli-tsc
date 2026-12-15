@@ -2030,7 +2030,7 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Decided by INT-053 (D-355): the operator rejects the `Function` type
   (O-18, row `no-function-type`), so the name stays STC0027 and a value
   the checker narrows to it (`typeof x === "function"` of an `unknown`)
-  is refused as "the type `Function`", until PRF-003's rule (owner of
+  is refused as "the type `Function`", until PRF-017's rule (owner of
   what remains). A function's own member, `length`, lowers: the
   prelude's `Function#length`, read off any value of a type with a call
   or a construct signature; `name`, `call`, `apply` and `bind` are the
@@ -2223,11 +2223,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   `a`'s `false` is left out of the result, which JavaScript gives where `a`
   is false. This is row `and-falsy-operand`'s cause (an intersection with a
   primitive on the left of `&&`), decided by the operator as O-129 (D-232):
-  such an `&&` has the union of both operands' types, which PRF-003 builds
+  such an `&&` has the union of both operands' types, which PRF-016 builds
   as an intervention. The back end's refusal is no upstream defect: the
   tree states a `number` where the value may be `false`. (No `tests/causes/`
   program holds it: a script the back end rejects is never a cause's.)
-- Owner: PRF-003 (row `and-falsy-operand`, O-129), whose typing gives `a &&
+- Owner: PRF-016 (row `and-falsy-operand`, O-129), whose typing gives `a &&
   c` the union `number | (T & false) | (T & true)`; if the back end then
   fails on the tree, that is an upstream defect (D-190).
 ## I-159 — Upstream note: `in` on a `Uint8Array` throws
@@ -2690,6 +2690,9 @@ INT-030.
 - Upstream issue: SUB-2374. Records: row `mixed-comparisons` (§12);
   parity script `tests/lowering/315_comparisons_of_other_values.ts`, in the
   ledger.
+- Since PRF-003 (D-887): row `relational-same-type` (O-13, STC0067)
+  rejects every such comparison, so no program the profile accepts
+  reaches the defect; the parity script left with its ledger entry.
 
 ## I-194 — Upstream note: a host setter's value that an element read gave
 
@@ -3142,8 +3145,13 @@ INT-030.
   bigint for two bigints: no tree is both (INT-088, D-522); the same of a
   `T extends bigint`, which the base wrote at `number` with bigint
   operands, a tree the back end did not load, refused since INT-088.
-- Owner: row `generic-arithmetic-kind` (`Proposed`, D-522), built by
-  PRF-003 once the operator decides (INT-088 before; D-517, D-446).
+- Owner: row `generic-arithmetic-kind` (decided by O-175, D-537), built by
+  PRF-003 (INT-088 before; D-517, D-446).
+- Done by PRF-003 (D-887): STC0071 "TypeScript types '*' of 'T' and 'T'
+  as 'number', though a value may be a bigint; …" with the repair of a
+  `typeof` test, after the check; the lowering's planned refusal stays
+  behind it, covered. Test: `crates/submilli-tsc/tests/operator_rules.rs`
+  (`an_operator_typescript_types_without_its_operands_kind_is_rejected`).
 
 ## I-219 — Upstream note: a function of fixed parameters held at a rest parameter's function type gets the packed array
 
@@ -3558,7 +3566,7 @@ INT-030.
 - Record: row `shared-contextual-type-parameters` (`Proposed`, rule 4):
   reject such a read in `submilli` mode; until the operator decides,
   TypeScript's acceptance stays.
-- Owner: the operator's decision on the row, then PRF-003.
+- Owner: the operator's decision on the row (O-143, D-381), then PRF-017 (D-886).
 
 ## I-234 — The rule of row `generic-value-conversions` leaves a pair past its walk's bounds unreported
 
@@ -6958,6 +6966,11 @@ INT-030.
 - Owner: PRF-003 (row `generic-update-kind`, O-144): the rule rejects it;
   until then, whether the lowering refuses the postfix form's value too is
   that row's question.
+- Done by PRF-003 (D-887): STC0070 "TypeScript types '++' of 'T' as
+  'number', though a value may be a bigint; …" at `a++`, after the check:
+  the program is rejected, so no tree is published. Test:
+  `crates/submilli-tsc/tests/operator_rules.rs`
+  (`an_update_typescript_types_without_its_operands_kind_is_rejected`).
 
 ## I-464 — A spread of a utility type over a type parameter intersected with an object fails internally
 
@@ -14199,3 +14212,34 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `Iterable<T>`.
 - Owner: PRF-009 (the prelude rules).
 
+
+## I-770 — An arrow whose type predicate TypeScript infers is written with a `boolean` result
+
+- Program (found by PRF-003's typed-AST re-record, 2026-12-15; the case
+  `compiler/inferTypePredicates.ts`, compared since its `==` lowers):
+  `declare const foobar: { type: "foo"; foo: number } | { type: "bar";
+  bar: string }; const foobarPred = (fb: typeof foobar) => fb.type ===
+  "foo";`
+- TypeScript (5.5's inferred type predicates): `foobarPred` is `(fb:
+  typeof foobar) => fb is { type: "foo"; foo: number; }`, and a call
+  narrows its argument (`if (foobarPred(foobar)) foobar.foo;`).
+- Ours: the tree writes the arrow and `foobarPred` at `(arg0: …) =>
+  boolean`, its predicate dropped (the call's narrowing is the checker's,
+  recorded, so the read is typed right); a written predicate lowers with
+  the function type (INT-005).
+- Owner: INT-127 (the `TypedAst` types the conformance finds differing).
+
+## I-771 — A union of thousands of object types compared thousands of times takes minutes and gigabytes
+
+- Program (found by PRF-003's round-2 rust review, 2026-12-15, on the
+  base: no rule of PRF-003's is involved, the control uses `===` only):
+  `type Big = { m0: 0 } | { m1: 1 } | … | { m3999: 3999 };` and a function
+  taking `b: Big` that runs `r.push(b === b);` 4,000 times.
+- Observed (`TscFrontEnd`, `submilli` mode): 1,000 members and lines 1.3 s
+  and 4 GB resident; 4,000 members and lines 67 s and 17.8 GB, killed.
+  Each comparison's work grows with the union's size, and the memory with
+  their product.
+- TypeScript at the pin: not measured (the reference checkout is not run
+  from this repository); the shape is one HRD-002 closes by budgets.
+- Owner: HRD-002 (budgets and adversarial closure). Pick up with HRD-002's
+  adversarial shapes; run the repro only under a memory cap.

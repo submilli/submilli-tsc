@@ -46,6 +46,13 @@
 //!   for an array, and for a variable of no other assignment than its
 //!   declaration's its initializer's `null` or `undefined` (D-881).
 //!
+//! The row of PRF-003:
+//!
+//! - `hook_loose_eq_as_strict` (row `loose-eq-as-strict`, O-11): `==` and
+//!   `!=` narrow as `===` and `!==` do, as the runtime compares them
+//!   (D-887), but where the compared value is all `null` and `undefined`
+//!   (row `eq-null`'s comparison, an error after the check).
+//!
 //! What a hook decides it decides from the syntax and the profile's
 //! scope ([`SubmilliScope`]); the checker's algorithms around it are the
 //! pin's.
@@ -448,6 +455,72 @@ impl Checker<'_> {
     pub(crate) fn note_printed_in_full(&mut self, printed: usize) {
         self.untruncated_type_text = self.untruncated_type_text.saturating_add(printed);
     }
+}
+
+impl Checker<'_> {
+    /// Row `loose-eq-as-strict` (O-11, D-887): the operator a narrowing by
+    /// the equality `operator` reads, where the compared value is of the
+    /// type `value`: in `submilli` mode `===` for `==` and `!==` for `!=`,
+    /// as the runtime compares them, so that `x == y` of a `y: number`
+    /// narrows an `x: string | number` to a number as `===` does (the pin
+    /// keeps the `string`, which its `==` coerces). A value all `null` and
+    /// `undefined` keeps the pin's `==` (row `eq-null`'s comparison,
+    /// rejected after the check, whose error is then its only one), and so
+    /// does `pin` mode.
+    pub(crate) fn hook_loose_eq_as_strict(
+        &self,
+        operator: SyntaxKind,
+        value: TypeId,
+    ) -> SyntaxKind {
+        if self.compiler_options.submilli_scope().is_none() {
+            return operator;
+        }
+        let strict = match operator {
+            SyntaxKind::EqualsEqualsToken => SyntaxKind::EqualsEqualsEqualsToken,
+            SyntaxKind::ExclamationEqualsToken => SyntaxKind::ExclamationEqualsEqualsToken,
+            _ => return operator,
+        };
+        if self.nullish_values(value).is_some() {
+            operator
+        } else {
+            strict
+        }
+    }
+
+    /// Row `eq-null`'s operand (O-11, D-887), shared by its rule after the
+    /// check and by [`Self::hook_loose_eq_as_strict`], so that the two
+    /// decide the same comparisons: where every member of `ty` is `null` or
+    /// `undefined` by its flags (the pin's nullish branch of
+    /// `narrowTypeByEquality` tests one such type; a union of the two is
+    /// counted too; a `void` or a type parameter's value is none, its `==`
+    /// narrowing as `===`), whether it holds `null` and whether it holds
+    /// `undefined`.
+    pub fn nullish_values(&self, ty: TypeId) -> Option<NullishValues> {
+        let mut values = NullishValues {
+            null: false,
+            undefined: false,
+        };
+        let mut note = |flags: TypeFlags| {
+            values.null |= flags.intersects(TypeFlags::NULL);
+            values.undefined |= flags.intersects(TypeFlags::UNDEFINED);
+            flags.intersects(TypeFlags::NULLABLE)
+        };
+        let t = self.ty(ty);
+        let all = if t.flags.intersects(TypeFlags::UNION) {
+            t.types().iter().all(|&member| note(self.ty(member).flags))
+        } else {
+            note(t.flags)
+        };
+        all.then_some(values)
+    }
+}
+
+/// The nullish values a type of row `eq-null`'s operand holds
+/// ([`Checker::nullish_values`]); at least one is `true`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NullishValues {
+    pub null: bool,
+    pub undefined: bool,
 }
 
 impl Checker<'_> {

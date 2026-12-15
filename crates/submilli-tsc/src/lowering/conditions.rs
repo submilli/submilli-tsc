@@ -306,12 +306,14 @@ impl Lowerer<'_, '_> {
     }
 
     /// The binary expression `node` as a comparison of `typeof x` with a
-    /// string literal by `===` or `!==`, when it is one.
+    /// string literal by `===` or `!==` (or `==`, `!=`), when it is one.
     pub(super) fn typeof_comparison(&self, node: Node) -> Option<TypeofComparison> {
         let ast = self.ast;
         let negated = match node.operator_token(ast).kind(ast) {
-            SyntaxKind::EqualsEqualsEqualsToken => false,
-            SyntaxKind::ExclamationEqualsEqualsToken => true,
+            // (`==` and `!=` compare like `===` and `!==`, row
+            // `loose-eq-as-strict`.)
+            SyntaxKind::EqualsEqualsEqualsToken | SyntaxKind::EqualsEqualsToken => false,
+            SyntaxKind::ExclamationEqualsEqualsToken | SyntaxKind::ExclamationEqualsToken => true,
             _ => return None,
         };
         let left = skip_parentheses(ast, node.left(ast));

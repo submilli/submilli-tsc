@@ -1096,7 +1096,8 @@ fn a_logical_assignment_and_a_logical_operand_are_checked_whole() {
         ("return !(this.a || this.n);", 2),
         ("return this.k ?? 0;", 1),
         ("const x: unknown = this.k || 0;\n      return x;", 1),
-        ("return this == null;", 1),
+        // (`this == null` is row `eq-null`'s error too since PRF-003.)
+        ("return this === null;", 1),
     ] {
         assert_eq!(
             checked_uses(&banned(&generic(body), GENERIC, reads)).len(),

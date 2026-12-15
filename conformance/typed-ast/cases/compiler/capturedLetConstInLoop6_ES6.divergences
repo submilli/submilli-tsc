@@ -1,0 +1,35 @@
+types: 230 of 382 tsc entries compared, 6 differ
+
+line 37: x
+  tsc:  any
+  ours: unknown
+
+line 49: x
+  tsc:  any
+  ours: unknown
+
+line 84: x
+  tsc:  any
+  ours: unknown
+
+line 84: y
+  tsc:  any
+  ours: unknown
+
+line 96: x
+  tsc:  any
+  ours: unknown
+
+line 96: y
+  tsc:  any
+  ours: unknown
+
+errors:
+line 40: ours: '==' against 'undefined' compares like '===' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 43: ours: '==' against 'undefined' compares like '===' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 52: ours: '==' against 'undefined' compares like '===' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 55: ours: '==' against 'undefined' compares like '===' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 87: ours: '==' against 'undefined' compares like '===' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 90: ours: '==' against 'undefined' compares like '===' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 99: ours: '==' against 'undefined' compares like '===' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 102: ours: '==' against 'undefined' compares like '===' in this language profile, so it does not also match 'null'. (tsc accepts)

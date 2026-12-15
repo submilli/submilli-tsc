@@ -1813,9 +1813,8 @@ impl Lowerer<'_, '_> {
     /// the last three whose right operand TypeScript leaves out of its
     /// type is its left operand, and never reaches here:
     /// [`Self::lower_expression`]). `+` that TypeScript types `string` is
-    /// a concatenation (`strings`); `==`
-    /// and `!=` wait for the operator's rows `eq-null` and
-    /// `loose-eq-as-strict` (PRF-003). `%` is the runtime's remainder,
+    /// a concatenation (`strings`); `==` and `!=` are `===` and `!==`
+    /// (row `loose-eq-as-strict`, PRF-003). `%` is the runtime's remainder,
     /// which differs from JavaScript's at edge values (row
     /// `remainder-operator`, a §12 `runtime` row, D-172).
     fn lower_binary(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
@@ -1895,7 +1894,9 @@ impl Lowerer<'_, '_> {
         // may hold a bigint (a type parameter's value whose bound holds
         // bigints, `a * b` of a `T extends number | bigint` or of a `T
         // extends bigint`, I-214): no tree is both TypeScript's type and
-        // JavaScript's bigint (row `generic-arithmetic-kind`, `Proposed`).
+        // JavaScript's bigint (row `generic-arithmetic-kind`, O-175). Its rule
+        // (`operator_rules`, STC0071) rejects it first; this refusal stays
+        // as the guard of the tree.
         let bigint_as_number = operands == Operands::Numbers
             && !relational
             && (may_be_bigint(&left_ty) || may_be_bigint(&right_ty))
@@ -1941,8 +1942,8 @@ impl Lowerer<'_, '_> {
         let note = "TypeScript types this operator by the kind of a type parameter itself, \
                     which holds no bigint (`number`, or `bigint` beside a bigint member), where \
                     JavaScript gives the value's kind (and throws for one of each): no tree is \
-                    both (row `generic-arithmetic-kind`, `Proposed`; owner PRF-003 once the \
-                    operator decides); read the value at its primitive type first (`const x: \
+                    both (row `generic-arithmetic-kind`, O-175: rejected in this language \
+                    profile, STC0071); read the value at its primitive type first (`const x: \
                     bigint = a`; of a bound that holds both, `const x: number | bigint = a`, \
                     then test `typeof x === \"bigint\"`, which narrows `x` where it does not \
                     narrow a type parameter's value)"
@@ -2710,8 +2711,15 @@ fn binary_op(token: SyntaxKind) -> Option<(BinOp, Operands)> {
         SyntaxKind::GreaterThanToken => (BinOp::Gt, Any),
         SyntaxKind::LessThanEqualsToken => (BinOp::Le, Any),
         SyntaxKind::GreaterThanEqualsToken => (BinOp::Ge, Any),
-        SyntaxKind::EqualsEqualsEqualsToken => (BinOp::Eq, Any),
-        SyntaxKind::ExclamationEqualsEqualsToken => (BinOp::NotEq, Any),
+        // `==` and `!=` compare like `===` and `!==` (row
+        // `loose-eq-as-strict`, O-11): the checker narrows them so in
+        // `submilli` mode, and the comparisons where TypeScript's `==`
+        // matches what `===` does not (an operand all `null` and
+        // `undefined`) are row `eq-null`'s error (`operator_rules`).
+        SyntaxKind::EqualsEqualsEqualsToken | SyntaxKind::EqualsEqualsToken => (BinOp::Eq, Any),
+        SyntaxKind::ExclamationEqualsEqualsToken | SyntaxKind::ExclamationEqualsToken => {
+            (BinOp::NotEq, Any)
+        }
         SyntaxKind::AmpersandAmpersandToken => (BinOp::And, Any),
         SyntaxKind::BarBarToken => (BinOp::Or, Any),
         _ => return None,

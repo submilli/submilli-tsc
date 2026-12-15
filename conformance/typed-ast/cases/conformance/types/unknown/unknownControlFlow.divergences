@@ -1,0 +1,109 @@
+types: 344 of 520 tsc entries compared, 24 differ
+
+line 98: x
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null
+
+line 104: x
+  tsc:  T & ({} | undefined)
+  ours: (T & {}) | T & undefined
+
+line 109: x
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null
+
+line 215: x
+  tsc:  T & ({} | undefined)
+  ours: (T & {}) | T & undefined
+
+line 220: x
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null
+
+line 224: ensureNotNull(x)
+  tsc:  T & ({} | undefined)
+  ours: (T & {}) | T & undefined
+
+line 235: ensureNotNull(a)
+  tsc:  T & ({} | undefined)
+  ours: (T & {}) | T & undefined
+
+line 236: ensureNotUndefined(a)
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null
+
+line 237: ensureNotNull(a)
+  tsc:  T & ({} | undefined)
+  ours: (T & {}) | T & undefined
+
+line 238: ensureNotUndefined(a)
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null
+
+line 266: y
+  tsc:  T & ({} | undefined)
+  ours: (T & {}) | T & undefined
+
+line 304: value
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null
+
+line 305: value
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null
+
+line 309: value
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null
+
+line 313: value
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null
+
+line 314: value
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null
+
+line 318: value
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null
+
+line 349: value
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null
+
+line 350: value
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null
+
+line 354: value
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null
+
+line 362: x
+  tsc:  string | number
+  ours: number
+
+line 371: x
+  tsc:  string | number
+  ours: number
+
+line 388: value
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null
+
+line 391: value
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null
+
+errors:
+line 7: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 82: ours: '!=' against 'undefined' compares like '!==' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 88: ours: '!=' against 'null' compares like '!==' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 115: ours: '!=' against 'undefined' compares like '!==' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 121: ours: '!=' against 'null' compares like '!==' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 148: ours: '!=' against 'undefined' compares like '!==' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 154: ours: '!=' against 'null' compares like '!==' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 169: ours: '!=' against 'undefined' compares like '!==' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 172: ours: '!=' against 'null' compares like '!==' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 426: ours: The type 'any' is excluded from this language profile. (tsc accepts)

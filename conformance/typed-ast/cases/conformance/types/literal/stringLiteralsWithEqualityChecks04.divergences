@@ -1,0 +1,6 @@
+types: 7 of 85 tsc entries compared, 0 differ
+
+errors:
+line 9: ours: `declare` is not allowed in a script (tsc accepts)
+line 10: ours: `declare` is not allowed in a script (tsc accepts)
+line 12: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)

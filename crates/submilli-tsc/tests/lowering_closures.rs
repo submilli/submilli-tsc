@@ -1545,8 +1545,8 @@ fn a_variable_read_ahead_whose_declaration_the_lowering_refuses_is_one_error() {
         // (A documentation comment lowers since INT-118: its name is
         // declared with its doc, `lowering_docs`.)
         (
-            "function main(): number {\n  const g = (): number => d;\n  /** One. */\n  const d = (1 as number) == 1 ? 1 : 0;\n  return g();\n}",
-            not_lowered("the operator `==`"),
+            "function main(): number {\n  const g = (): number => d;\n  /** One. */\n  const d = ({ get v(): number { return 1; } }).v;\n  return g();\n}",
+            not_lowered("a `GetAccessor`"),
         ),
         (
             "function main(): number { const g = (): number => (typeof s === \"symbol\" ? 1 : 0); const s: symbol = Symbol(); return g(); }",

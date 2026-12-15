@@ -957,14 +957,19 @@ fn an_intrinsic_read_the_checker_narrowed_is_its_held_function_narrowed() {
         held,
         ["main##JSON.parse: false", "submilli:prelude#Math#abs: true"]
     );
-    // The guard's argument refused (`==`), the narrowed read is the first
-    // lowered: no internal failure, the refusal alone.
+    // The guard's condition refused (an accessor beside it), the narrowed
+    // read is the first lowered: no internal failure, the refusal alone.
     let source = format!(
-        "{guard}function main(): number {{\n  if (isP(JSON.parse) == true) {{\n    const p = JSON.parse;\n    return p(\"1\", 2).length;\n  }}\n  return 0;\n}}\n"
+        "{guard}function main(): number {{\n  if (isP(JSON.parse) && ({{ get v(): boolean {{ return true; }} }}).v) {{\n    const p = JSON.parse;\n    return p(\"1\", 2).length;\n  }}\n  return 0;\n}}\n"
     );
     let found = located(&source);
     assert_eq!(found.len(), 1, "{found:#?}");
-    assert_eq!(found[0].message, not_lowered("the operator `==`"));
+    assert_eq!(found[0].message, not_lowered("a `GetAccessor`"));
+    // Of `== true`, which narrows and lowers as `=== true` (row
+    // `loose-eq-as-strict`, PRF-003), the read is narrowed and lowered.
+    lowered(&format!(
+        "{guard}function main(): number {{\n  if (isP(JSON.parse) == true) {{\n    const p = JSON.parse;\n    return p(\"1\", 2).length;\n  }}\n  return 0;\n}}\n"
+    ));
     // Outside the guard's branch, the read is the function at its type.
     let typed_ast = lowered(&format!(
         "{guard}function main(): number {{\n  const p = JSON.parse;\n  return isP(p) ? 1 : 0;\n}}\n"

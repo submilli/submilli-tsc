@@ -1,0 +1,19 @@
+types: 57 of 83 tsc entries compared, 0 differ
+
+errors:
+line 2: ours: '==' against 'undefined' compares like '===' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 4: ours: '!=' against 'undefined' compares like '!==' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 10: ours: '==' against 'null' compares like '===' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 12: ours: '!=' against 'null' compares like '!==' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 18: ours: '==' against 'undefined' compares like '===' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 20: ours: '!=' against 'undefined' compares like '!==' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 26: ours: '==' against 'null' compares like '===' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 28: ours: '!=' against 'null' compares like '!==' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 37: ours: '==' against 'undefined' compares like '===' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 39: ours: '==' against 'null' compares like '===' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 41: ours: '==' against 'undefined' compares like '===' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 43: ours: '==' against 'null' compares like '===' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 48: ours: '==' against 'null' compares like '===' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 50: ours: '==' against 'null' compares like '===' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 52: ours: '==' against 'null' compares like '===' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 54: ours: '==' against 'null' compares like '===' in this language profile, so it does not also match 'undefined'. (tsc accepts)

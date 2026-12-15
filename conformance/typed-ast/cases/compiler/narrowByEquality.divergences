@@ -1,0 +1,21 @@
+types: 9 of 65 tsc entries compared, 2 differ
+
+line 54: level
+  tsc:  string | number
+  ours: number
+
+line 55: level
+  tsc:  string | number
+  ours: number
+
+errors:
+line 54: tsc TS2322: Type 'string | number' is not assignable to type 'number'. (we accept)
+line 55: tsc TS2322: Type 'string | number' is not assignable to type 'number'. (we accept)
+line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 2: ours: `declare` is not allowed in a script (tsc accepts)
+line 3: ours: `declare` is not allowed in a script (tsc accepts)
+line 4: ours: `declare` is not allowed in a script (tsc accepts)
+line 5: ours: `declare` is not allowed in a script (tsc accepts)
+line 39: ours: `declare` is not allowed in a script (tsc accepts)
+line 61: ours: '==' against 'null' compares like '===' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 67: ours: '!=' against 'null' compares like '!==' in this language profile, so it does not also match 'undefined'. (tsc accepts)

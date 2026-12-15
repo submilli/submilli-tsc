@@ -164,7 +164,9 @@ fn a_construct_whose_reads_hold_no_error_is_refused_beside_the_errors() {
     assert_eq!(found[0].0, "z", "{found:#?}");
     assert_eq!(found[1].0, "g().includes", "{found:#?}");
     // A read inside an operator's operand that is not `any` is the
-    // operand's own (D-235): the operator's refusal stays.
+    // operand's own (D-235): the operator's error stays (since PRF-003
+    // row `generic-arithmetic-kind`'s STC0071, which covers the
+    // lowering's refusal).
     let source = "const f = (x) => x;\nfunction h<T extends number | bigint>(a: T, b: T): unknown {\n  return (f(1) ? a : a) * b;\n}\nfunction main(): void {}\n";
     assert_eq!(
         located(source),
@@ -172,7 +174,7 @@ fn a_construct_whose_reads_hold_no_error_is_refused_beside_the_errors() {
             ("x", IMPLICIT_ANY),
             (
                 "(f(1) ? a : a) * b",
-                &not_lowered("the operator `*` on `T` and `T`")
+                "TypeScript types '*' of 'T' and 'T' as 'number', though a value may be a bigint; this is excluded from this language profile."
             ),
         ])
     );
@@ -188,13 +190,20 @@ fn a_construct_whose_reads_hold_no_error_is_refused_beside_the_errors() {
             "o.k",
         ),
     ] {
+        // (A union's member the lowering refuses; the operator of a
+        // bigint bound is row `generic-arithmetic-kind`'s error since
+        // PRF-003, after the check.)
         let source = format!(
-            "{declaration}function h<T extends number | bigint>(a: T, b: T): unknown {{\n  return ({read} ? a : a) * b;\n}}\nfunction main(): void {{}}\n"
+            "{declaration}type U = string[] | {{ includes: (k: string) => boolean }};\nfunction h(u: U): unknown {{\n  return ({read} ? u : u).includes(\"k\");\n}}\nfunction main(): void {{}}\n"
         );
         let found = located(&source);
         assert_eq!(found.len(), 2, "{source}\n{found:#?}");
         assert_eq!(found[0].0, "q", "{found:#?}");
-        assert_eq!(found[1].1, not_lowered("the operator `*` on `T` and `T`"));
+        assert_eq!(
+            found[1].0,
+            format!("({read} ? u : u).includes"),
+            "{found:#?}"
+        );
     }
     for (declaration, at, error) in [
         (

@@ -2384,11 +2384,14 @@ fn a_generic_member_the_runtime_calls_on_its_own_is_refused_at_its_type() {
         let found = messages(&format!(
             "{declarations}function main(): number {{\n  {body}\n}}\n"
         ));
+        // (A unary operator of an object is row `unary-numeric`'s error
+        // too since PRF-003; the type's refusal stays beside it.)
+        let refused = |message: &String| message.starts_with(&not_lowered("the type `")[..34]);
         assert!(
-            !found.is_empty()
+            found.iter().any(refused)
                 && found
                     .iter()
-                    .all(|message| message.starts_with(&not_lowered("the type `")[..34])),
+                    .all(|message| refused(message) || message.starts_with("Unary '")),
             "{body}\n{found:#?}"
         );
     }

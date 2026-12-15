@@ -1,0 +1,1 @@
+line 275-276 type: owner INT-127 I-770 an arrow whose return TypeScript infers as a type predicate is written with a `boolean` result, its predicate dropped

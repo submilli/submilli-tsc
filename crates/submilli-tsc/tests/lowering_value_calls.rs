@@ -701,8 +701,9 @@ fn an_assignment_or_an_update_reads_a_type_parameters_value_through_its_bound() 
     );
     // A bound of bigints: TypeScript types the update `number` (by the
     // type parameter, `getUnaryResultType`), where the run adds `1n`:
-    // refused for row `generic-update-kind` (review round 2), as the base
-    // refused it; of a name, a property and an element.
+    // rejected by row `generic-update-kind`'s STC0070 (O-144, PRF-003),
+    // which covers the lowering's refusal (review round 2); of a name, a
+    // property and an element.
     for update in ["++x", "o.n++", "xs[0]--"] {
         let source = format!(
             "function f<T extends bigint>(x: T, o: {{ n: T }}, xs: T[]): void {{\n  {update};\n}}\n"
@@ -712,18 +713,20 @@ fn an_assignment_or_an_update_reads_a_type_parameters_value_through_its_bound() 
             located(&source),
             [(
                 update.to_string(),
-                not_lowered(&format!("the operator `{operator}` on a value of type `T`"))
+                format!(
+                    "TypeScript types '{operator}' of 'T' as 'number', though a value may be a bigint; this is excluded from this language profile."
+                )
             )],
             "{update}"
         );
     }
-    // A bound of numbers and bigints is no one kind: refused.
+    // A bound of numbers and bigints is no one kind: rejected so too.
     let source = "function f<T extends number | bigint>(x: T): void {\n  ++x;\n}\n";
     assert_eq!(
         located(source),
         [(
             "++x".to_string(),
-            not_lowered("the operator `++` on a value of type `T`")
+            "TypeScript types '++' of 'T' as 'number', though a value may be a bigint; this is excluded from this language profile.".to_string()
         )]
     );
 }

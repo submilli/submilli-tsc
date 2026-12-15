@@ -989,8 +989,8 @@ const BESIDE: &[(&str, &str)] = &[
         "the type `<U extends number[]>(r: [...U, ...U]) => number`",
     ),
     // (The comma, `++n` and `+=` lower since INT-020, beside the
-    // checker's errors in their values.)
-    ("operators_not_lowered_beside", "the operator `==`"),
+    // checker's errors in their values, and `==` since PRF-003, as `===`:
+    // case `operators_not_lowered_beside` has no refusal left.)
     ("write_target_left_out", "a `GetAccessor`"),
     ("element_key_searched", "a `GetAccessor`"),
     ("computed_key_searched", "a `GetAccessor`"),

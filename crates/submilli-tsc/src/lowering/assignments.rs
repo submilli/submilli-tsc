@@ -713,7 +713,8 @@ impl Lowerer<'_, '_> {
     /// TypeScript's type of the update, which the one it adds is of
     /// (`step_one`): TypeScript types an update of a type parameter's value
     /// by the type parameter itself, `number` for a bound of bigints too
-    /// (row `generic-update-kind`, `Proposed`).
+    /// (row `generic-update-kind`, O-144, whose rule, STC0070 of
+    /// `operator_rules`, rejects it first; this refusal guards the tree).
     pub(super) fn refuse_step_of(
         &mut self,
         node: Node,

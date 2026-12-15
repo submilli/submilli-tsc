@@ -1,8 +1,8 @@
 # The outcomes of the harness's `submilli` mode (PRF-000): outcome, detail, cases.
 # `row` lines: the cases whose differences name the row.
 # Written by `UPDATE_SUBMILLI_MODE=1`; any change fails the `conformance` stage.
-excluded	absent-globals	28
-excluded	ambient-declarations	722
+excluded	absent-globals	30
+excluded	ambient-declarations	723
 excluded	arguments	15
 excluded	array-holes	4
 excluded	builtin-namespace-write	1
@@ -23,10 +23,10 @@ excluded	feature:using	8
 excluded	function-expando	22
 excluded	generic-value-conversions	6
 excluded	import-equals	17
-excluded	not-lowered	417
+excluded	not-lowered	393
 excluded	require	5
 excluded	runtime-evaluation	12
-excluded	var	1926
+excluded	var	1928
 limit		10
 model	catch-binding-error	3
 model	no-evolving-any	2
@@ -39,16 +39,17 @@ not-a-script	.mts	6
 not-a-script	.tsx	312
 not-text		1
 option-mismatch		2923
-pass		1614
+pass		1626
 relax	named-iterator-protocol	1
 relax	typed-multi-catch	1
-strict	any-ban	193
+strict	any-ban	197
 strict	definite-assignment-assertion	2
+strict	eq-null	2
 strict	new-target-function	1
 strict	required-initializer	50
 strict	suppression-directives	3
 strict	throw-error-only	6
-strict	void-position	11
+strict	void-position	12
 syntax		534
 row	absent-globals	122
 row	accessor-half-redefinition	3
@@ -63,6 +64,7 @@ row	decorators	238
 row	definite-assignment-assertion	65
 row	delete	5
 row	dynamic-import	22
+row	eq-null	35
 row	export-equals	74
 row	feature:async	313
 row	feature:class-values	447
@@ -78,10 +80,12 @@ row	feature:using	89
 row	function-expando	83
 row	generic-value-conversions	53
 row	import-equals	186
+row	loose-eq-as-strict	3
 row	named-iterator-protocol	3
 row	new-target-function	4
 row	no-evolving-any	12
-row	not-lowered	985
+row	not-lowered	896
+row	relational-same-type	10
 row	require	12
 row	required-initializer	137
 row	reserved-namespace	3
@@ -93,5 +97,7 @@ row	suppression-directives	19
 row	template-invalid-escape	1
 row	throw-error-only	32
 row	typed-multi-catch	2
+row	unary-numeric	16
+row	update-write-soundness	3
 row	var	3854
 row	void-position	109

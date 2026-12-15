@@ -77,7 +77,6 @@ the method `…` of a value of the type `…` read as a value	INT-098	a method o
 the method `…` of the class `…` read as a value	EXT-001	Cargo feature `class-values` (on in the run)
 the method `…` read as a value	INT-098	a method read as a value
 the namespace `…` read as a value	EXT-001	Cargo feature `namespaces` (on in the run)
-the operator `…`	PRF-003	rows `loose-eq-as-strict`, `eq-null`: `==` and `!=`
 the operator `…` on `…` and `…`	INT-116	an operator on `any` beside another error that row `any-ban`'s error does not cover (I-761)
 the overloads of `…` of the class `…`	EXT-001	Cargo feature `overloads` (on in the run)
 the overloads of `…` of the interface `…`	EXT-001	Cargo feature `overloads` (on in the run)

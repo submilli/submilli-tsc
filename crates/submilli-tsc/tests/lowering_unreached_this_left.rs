@@ -623,12 +623,20 @@ fn a_comma_s_value_is_checked_at_the_comma_s_place_its_left_operand_kept() {
     assert_eq!(placeholders(&source, &typed_ast), ["this"]);
     // `this` as a comma's left operand: its own use, at TypeScript's type.
     lowered(&program("c = 3;", TWO, "(this, size(1));"));
-    // A left operand the lowering refuses (`==`; a written `any` is row
-    // `any-ban`'s error now, PRF-015): its own refusal alone, the checked
-    // use's not (as a comma's, `lower_comma`).
+    // A left operand the lowering refuses (an object literal's accessor;
+    // a written `any` is row `any-ban`'s error now, PRF-015, and `==`
+    // lowers since PRF-003): its own refusal alone, the checked use's not
+    // (as a comma's, `lower_comma`).
     assert_eq!(
-        located(&program("c = 3;", TWO, "size((size(1) == 1, this).a + 1);")),
-        [("size(1) == 1".to_string(), not_lowered("the operator `==`"))]
+        located(&program(
+            "c = 3;",
+            TWO,
+            "size((({ get v(): number { return 1; } }).v, this).a + 1);"
+        )),
+        [(
+            "get v(): number { return 1; }".to_string(),
+            not_lowered("a `GetAccessor`")
+        )]
     );
     // Of two parts, a comma's value held: the classes' intersection.
     let typed_ast = lowered(&program(

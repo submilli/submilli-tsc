@@ -1,0 +1,144 @@
+types: 494 of 1274 tsc entries compared, 27 differ
+
+line 171: o?.bar
+  tsc:  (() => number) | undefined
+  ours: () => number
+
+line 175: o.foo
+  tsc:  string | number
+  ours: number
+
+line 178: o["foo"]
+  tsc:  string | number
+  ours: number
+
+line 180: o?.bar
+  tsc:  (() => number) | undefined
+  ours: () => number
+
+line 192: o?.bar
+  tsc:  (() => number) | undefined
+  ours: () => number
+
+line 196: o.foo
+  tsc:  string | number
+  ours: number
+
+line 199: o["foo"]
+  tsc:  string | number
+  ours: number
+
+line 201: o?.bar
+  tsc:  (() => number) | undefined
+  ours: () => number
+
+line 213: o?.bar
+  tsc:  (() => number) | undefined
+  ours: () => number
+
+line 222: o?.bar
+  tsc:  (() => number) | undefined
+  ours: () => number
+
+line 234: o?.bar
+  tsc:  (() => number) | undefined
+  ours: () => number
+
+line 238: o
+  tsc:  Thing | undefined
+  ours: Thing
+
+line 241: o
+  tsc:  Thing | undefined
+  ours: Thing
+
+line 243: o?.bar
+  tsc:  (() => number) | undefined
+  ours: () => number
+
+line 244: o
+  tsc:  Thing | undefined
+  ours: Thing
+
+line 255: o?.bar
+  tsc:  (() => number) | undefined
+  ours: () => number
+
+line 264: o?.bar
+  tsc:  (() => number) | undefined
+  ours: () => number
+
+line 276: o?.bar
+  tsc:  (() => number) | undefined
+  ours: () => number
+
+line 285: o?.bar
+  tsc:  (() => number) | undefined
+  ours: () => number
+
+line 297: o?.bar
+  tsc:  (() => number) | undefined
+  ours: () => number
+
+line 316: o.foo
+  tsc:  string | number
+  ours: number
+
+line 325: o.foo
+  tsc:  string | number
+  ours: number
+
+line 390: o?.bar
+  tsc:  (() => number) | undefined
+  ours: () => number
+
+line 405: o?.bar
+  tsc:  (() => number) | undefined
+  ours: () => number
+
+line 485: o.foo
+  tsc:  NonNullable<string | number | undefined>
+  ours: number | string
+
+line 529: shape
+  tsc:  Shape | undefined
+  ours: { height: number; type: "rectangle"; width: number } | { radius: number; type: "circle" } | undefined
+
+line 530: shape
+  tsc:  Shape | undefined
+  ours: { height: number; type: "rectangle"; width: number } | { radius: number; type: "circle" } | undefined
+
+errors:
+line 238: tsc TS18048: 'o' is possibly 'undefined'. (we accept)
+line 241: tsc TS18048: 'o' is possibly 'undefined'. (we accept)
+line 244: tsc TS18048: 'o' is possibly 'undefined'. (we accept)
+line 2: ours: `declare` is not allowed in a script (tsc accepts)
+line 3: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 4: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 5: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 8: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 12: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 16: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 20: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 25: ours: `declare` is not allowed in a script (tsc accepts)
+line 26: ours: `declare` is not allowed in a script (tsc accepts)
+line 41: ours: `declare` is not allowed in a script (tsc accepts)
+line 59: ours: `declare` is not allowed in a script (tsc accepts)
+line 74: ours: `declare` is not allowed in a script (tsc accepts)
+line 89: ours: `declare` is not allowed in a script (tsc accepts)
+line 122: ours: `declare` is not allowed in a script (tsc accepts)
+line 137: ours: `declare` is not allowed in a script (tsc accepts)
+line 138: ours: `declare` is not allowed in a script (tsc accepts)
+line 139: ours: `declare` is not allowed in a script (tsc accepts)
+line 140: ours: `declare` is not allowed in a script (tsc accepts)
+line 258: ours: '!=' against 'undefined' compares like '!==' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 261: ours: '!=' against 'undefined' compares like '!==' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 264: ours: '!=' against 'undefined' compares like '!==' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 279: ours: '!=' against 'null' compares like '!==' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 282: ours: '!=' against 'null' compares like '!==' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 285: ours: '!=' against 'null' compares like '!==' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 369: ours: '==' against 'undefined' compares like '===' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 375: ours: '!=' against 'undefined' compares like '!==' in this language profile, so it does not also match 'null'. (tsc accepts)
+line 467: ours: `declare` is not allowed in a script (tsc accepts)
+line 468: ours: `declare` is not allowed in a script (tsc accepts)
+line 582: ours: `declare` is not allowed in a script (tsc accepts)

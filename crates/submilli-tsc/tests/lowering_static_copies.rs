@@ -1141,7 +1141,9 @@ fn a_redeclared_field_its_class_may_read_before_its_initializer_reads_the_base_u
         "static x: number = D.k();",
         // An implicit call: a template's span, an operator on an object.
         "static x: string = `${{ toString: (): string => String(D.read()) }}`;",
-        "static x: number = 1 + +{ valueOf: (): number => D.read() };",
+        // (`+{ valueOf }` is row `unary-numeric`'s error since PRF-003; a
+        // string's `+` converts the object so too.)
+        "static x: string = \"\" + { valueOf: (): number => D.read() };",
     ] {
         let source = format!(
             "class B {{\n  static s: number = 1;\n  static read(): number {{\n    return this.s;\n  }}\n}}\nclass D extends B {{\n  {early}\n  static s: number = 5;\n  static k(): number {{\n    return D.s;\n  }}\n}}\nfunction main(): number {{ return D.read(); }}\n"
@@ -1327,7 +1329,8 @@ fn an_earlier_initializer_runs_code_by_what_it_holds() {
         "f()",
         "{ [f()]: 1 }",
         "o.a",
-        "-o",
+        // (`-o` is row `unary-numeric`'s error since PRF-003.)
+        "\"\" + o",
         "`${o}`",
         // A global's call converts or calls an object or a function.
         "String({ toString: (): string => \"v\" })",

@@ -3,3 +3,5 @@ types: 0 of 18 tsc entries compared, 0 differ
 errors:
 line 1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 7: ours: Unary '+' takes a number or a string in this language profile, not 'false'. (tsc accepts)
+line 11: ours: Unary '-' takes a number or a bigint in this language profile, not 'false'. (tsc accepts)

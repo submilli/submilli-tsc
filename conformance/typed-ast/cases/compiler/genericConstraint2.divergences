@@ -1,0 +1,7 @@
+types: 9 of 39 tsc entries compared, 0 differ
+
+errors:
+line 6: ours: '==' against 'null' compares like '===' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 7: ours: '==' against 'null' compares like '===' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 19: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 20: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

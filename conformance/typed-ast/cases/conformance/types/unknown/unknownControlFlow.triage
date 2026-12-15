@@ -1,0 +1,2 @@
+line 98, 104, 109, 215, 220, 224, 235-238, 266, 304-305, 309, 313-314, 318, 349-350, 354, 388, 391 type: artifact an intersection tsc keeps the tree folds into one object type or distributes over a union
+line 362, 371 type: row loose-eq-as-strict `==` and `!=` narrow as `===` and `!==` (O-11, D-887): `x == y` of a `y: number` narrows `x` to `number`, as `===`

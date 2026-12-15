@@ -85,6 +85,7 @@ mod lowering;
 mod memory_fs;
 mod modules;
 mod namespace_rules;
+mod operator_rules;
 #[cfg(any(test, feature = "test-support"))]
 pub mod oracle;
 mod package_config;

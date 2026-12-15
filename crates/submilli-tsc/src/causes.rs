@@ -14,7 +14,7 @@
 //! and nothing of the product, and is not compiled into it.
 //!
 //! What it does not own: the causes' rules and their diagnostics, which
-//! PRF-003, PRF-004 and PRF-005 build in the layer after the check, and
+//! PRF-003, PRF-004, PRF-005 and PRF-016 build in the layer after the check, and
 //! anything of the lowering.
 
 #![deny(

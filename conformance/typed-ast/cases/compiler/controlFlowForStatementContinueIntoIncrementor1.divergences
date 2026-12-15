@@ -1,0 +1,13 @@
+types: 24 of 41 tsc entries compared, 3 differ
+
+line 4: iNext
+  tsc:  any
+  ours: unknown
+
+line 11: iNext
+  tsc:  any
+  ours: unknown
+
+line 14: iNext
+  tsc:  any
+  ours: unknown

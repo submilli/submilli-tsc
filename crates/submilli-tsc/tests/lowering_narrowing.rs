@@ -1161,9 +1161,13 @@ fn an_operator_takes_a_read_narrowed_to_never() {
         _ => None,
     });
     assert_eq!(remainder.ty, Type::Never);
-    // `-` takes a value of any type TypeScript takes, converting it
-    // (JavaScript's ToNumeric; INT-020).
-    lowered("function f(x: string): number {\n  return -x;\n}\n");
+    // `-` of a string is row `unary-numeric`'s error (PRF-003), its place
+    // in the tree a placeholder (INT-026), with no error of the lowering's.
+    let source = "function f(x: string): number {\n  return -x;\n}\n";
+    assert_eq!(
+        messages(source),
+        ["Unary '-' takes a number or a bigint in this language profile, not 'string'."]
+    );
 }
 
 #[test]
@@ -1438,14 +1442,32 @@ fn the_operators_of_truth_and_equality_take_values_of_any_type() {
         );
         assert_eq!(value.ty, Type::Boolean, "{comparison}");
     }
-    // `==` and `!=` wait for the operator's rows (PRF-003).
-    for (comparison, operator) in [("a == null", "=="), ("a != null", "!=")] {
+    // `==` and `!=` compare like `===` and `!==` (row `loose-eq-as-strict`,
+    // PRF-003): the same operators; against a nullish value they are row
+    // `eq-null`'s error (`tests/operator_rules.rs`), the tree still lowered
+    // with it.
+    for (params, comparison, op) in [
+        ("a: number, b: number", "a == b", BinOp::Eq),
+        ("a: string, b: string", "a != b", BinOp::NotEq),
+        ("a: string | null, b: string", "a == b", BinOp::Eq),
+        ("a: boolean", "a != true", BinOp::NotEq),
+    ] {
+        let typed_ast = lowered(&format!(
+            "function f({params}): boolean {{\n  return {comparison};\n}}\n"
+        ));
+        let value = returned(&typed_ast);
+        assert!(
+            matches!(&value.kind, TypedExprKind::Binary { op: found, .. } if *found == op),
+            "{comparison}"
+        );
+        assert_eq!(value.ty, Type::Boolean, "{comparison}");
+    }
+    for comparison in ["a == null", "a != undefined"] {
         let source =
             format!("function f(a: string | null): boolean {{\n  return {comparison};\n}}\n");
-        assert_eq!(
-            messages(&source),
-            [not_lowered_message(&format!("the operator `{operator}`"))]
-        );
+        let found = messages(&source);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("compares like"), "{found:?}");
     }
 }
 
@@ -1734,29 +1756,37 @@ fn a_tag_no_value_has_is_false_after_the_operand() {
 }
 
 #[test]
-fn loose_comparisons_of_typeof_are_not_lowered_yet() {
-    for (body, construct) in [
-        // A tag that is no literal, refused for its value (a comparison
-        // of `typeof x` as a value with a string lowers, INT-020).
-        (
-            "const t = ({ get v() { return \"string\"; } }).v;\n  return typeof x === t ? \"a\" : \"b\";",
-            "a `GetAccessor`",
-        ),
-        (
-            "return typeof x == \"string\" ? \"a\" : \"b\";",
-            "the operator `==`",
-        ),
-        (
-            "return typeof x != \"string\" ? \"a\" : \"b\";",
-            "the operator `!=`",
-        ),
+fn comparisons_of_typeof_with_a_tag_held_by_no_literal_are_refused() {
+    // A tag that is no literal, refused for its value (a comparison
+    // of `typeof x` as a value with a string lowers, INT-020).
+    let source = "function f(x: unknown): string {\n  const t = ({ get v() { return \"string\"; } }).v;\n  return typeof x === t ? \"a\" : \"b\";\n}\n";
+    assert_eq!(
+        messages(source).first(),
+        Some(&not_lowered_message("a `GetAccessor`"))
+    );
+    // `==` and `!=` with a literal tag are `TypeofTag`s as `===` and `!==`
+    // are (row `loose-eq-as-strict`, PRF-003).
+    for (comparison, negated) in [
+        ("typeof x == \"string\"", false),
+        ("\"number\" != typeof x", true),
     ] {
-        let source = format!("function f(x: unknown): string {{\n  {body}\n}}\n");
-        assert_eq!(
-            messages(&source).first(),
-            Some(&not_lowered_message(construct)),
-            "{body}"
-        );
+        let typed_ast = lowered(&format!(
+            "function f(x: unknown): boolean {{\n  return {comparison};\n}}\n"
+        ));
+        let value = returned(&typed_ast);
+        // (`!==` is the test under a `!`.)
+        let found = match &value.kind {
+            TypedExprKind::TypeofTag { .. } => Some(false),
+            TypedExprKind::Unary {
+                op: UnOp::Not,
+                operand,
+            } => match &typed_ast.try_expr(*operand).unwrap().kind {
+                TypedExprKind::TypeofTag { .. } => Some(true),
+                _ => None,
+            },
+            _ => None,
+        };
+        assert_eq!(found, Some(negated), "{comparison}: {:?}", value.kind);
     }
     // `typeof x` as a value lowers since INT-020 (`lowering_operators.rs`),
     // and so does its comparison with a tag held by a name, one of two
