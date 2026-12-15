@@ -31,6 +31,14 @@
 # a `null` could equal, and an `unknown` a `42` could equal; `===`'s
 # narrowing removes them, so the pin's errors of the wider type go (TS2322,
 # TS18048) and the errors of the narrower one come (TS2344).
+# and-falsy-operand (O-129, D-888): `a && b` keeps a left operand that may be
+# falsy where the pin gives it no falsy part, and a `number` whole (`NaN`):
+# a spread of `n && { … }` with `n: number` is then of a `number`, which
+# TypeScript does not spread (TS2698), as upstream does not.
+# object-type-truthiness (O-131, D-888): an object type a primitive is
+# assignable to (an empty interface) has `{}`'s facts, so a truthiness test
+# of it narrows nothing away: the member it removed at the pin stays, and its
+# errors come (TS2722 of a member that may be `undefined`).
 compiler/catchClauseRestProperties.ts	missing	TS2700	3	catch-binding-error
 compiler/catchClauseWithInitializer1.ts	extra	TS2322	3	catch-binding-error
 compiler/controlFlowArrayErrors.ts	missing	TS2345	48	no-evolving-any
@@ -51,6 +59,7 @@ compiler/destructureCatchClause.ts	message	TS2339	6	catch-binding-error
 compiler/destructureCatchClause.ts	message	TS2488	3	catch-binding-error
 compiler/destructureCatchClause.ts	message	TS2488	8	catch-binding-error
 compiler/destructureCatchClause.ts	message	TS2488	9	catch-binding-error
+compiler/discriminatingUnionWithUnionPropertyAgainstUndefinedWithoutStrictNullChecks.ts	extra	TS2722	12	object-type-truthiness
 compiler/evolvingArrayResolvedAssert.ts	message	TS2339	3	no-evolving-any
 compiler/evolvingArrayResolvedAssert.ts	missing	TS7005	2	no-evolving-any
 compiler/evolvingArrayResolvedAssert.ts	missing	TS7005	3	no-evolving-any
@@ -128,6 +137,8 @@ compiler/narrowByEquality.ts	missing	TS2322	55	loose-eq-as-strict
 conformance/controlFlow/controlFlowOptionalChain.ts	missing	TS18048	238	loose-eq-as-strict
 conformance/controlFlow/controlFlowOptionalChain.ts	missing	TS18048	241	loose-eq-as-strict
 conformance/controlFlow/controlFlowOptionalChain.ts	missing	TS18048	244	loose-eq-as-strict
+conformance/types/spread/objectSpread.ts	extra	TS2698	53	and-falsy-operand
+conformance/types/spread/objectSpread.ts	extra	TS2698	55	and-falsy-operand
 conformance/types/unknown/unknownType2.ts	extra	TS2344	41	loose-eq-as-strict
 conformance/types/unknown/unknownType2.ts	extra	TS2344	45	loose-eq-as-strict
 conformance/types/unknown/unknownType2.ts	extra	TS2344	49	loose-eq-as-strict

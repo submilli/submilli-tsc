@@ -1,4 +1,4 @@
-types: 306 of 639 tsc entries compared, 44 differ
+types: 306 of 639 tsc entries compared, 51 differ
 
 line 156: x
   tsc:  Record<"a", unknown>
@@ -60,13 +60,41 @@ line 184: x
   tsc:  T & Record<"a", unknown>
   ours: T & { a: unknown }
 
+line 186: x && "a" in x
+  tsc:  boolean
+  ours: boolean | T
+
 line 187: x
   tsc:  T & Record<"a", unknown>
   ours: T & { a: unknown }
 
+line 189: x && typeof x === "object" && "a" in x
+  tsc:  boolean
+  ours: boolean | T
+
+line 189: x && typeof x === "object"
+  tsc:  boolean
+  ours: boolean | T
+
 line 190: x
   tsc:  T & object & Record<"a", unknown>
   ours: T & object & { a: unknown }
+
+line 192: x && typeof x === "object" && "a" in x && "b" in x && "c" in x
+  tsc:  boolean
+  ours: boolean | T
+
+line 192: x && typeof x === "object" && "a" in x && "b" in x
+  tsc:  boolean
+  ours: boolean | T
+
+line 192: x && typeof x === "object" && "a" in x
+  tsc:  boolean
+  ours: boolean | T
+
+line 192: x && typeof x === "object"
+  tsc:  boolean
+  ours: boolean | T
 
 line 192: x
   tsc:  T & object & Record<"a", unknown>

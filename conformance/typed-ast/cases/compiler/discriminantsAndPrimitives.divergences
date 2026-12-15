@@ -1,4 +1,8 @@
-types: 42 of 91 tsc entries compared, 1 differ
+types: 42 of 91 tsc entries compared, 2 differ
+
+line 41: x && typeof x === "object"
+  tsc:  "" | 0 | boolean | null
+  ours: number | "" | boolean | null
 
 line 72: n
   tsc:  NodeA

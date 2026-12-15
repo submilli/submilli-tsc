@@ -1,4 +1,4 @@
-types: 57 of 98 tsc entries compared, 2 differ
+types: 57 of 98 tsc entries compared, 4 differ
 
 line 7: x
   tsc:  Record<"a", unknown>
@@ -7,3 +7,11 @@ line 7: x
 line 15: y
   tsc:  Record<"a", unknown>
   ours: { a: unknown }
+
+line 29: x && x instanceof Object && 'a' in x
+  tsc:  boolean
+  ours: boolean | T
+
+line 29: x && x instanceof Object
+  tsc:  boolean
+  ours: boolean | T

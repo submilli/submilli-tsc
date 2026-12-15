@@ -1,1 +1,9 @@
-types: 57 of 112 tsc entries compared, 0 differ
+types: 57 of 112 tsc entries compared, 2 differ
+
+line 14: obj[0] && obj[1]
+  tsc:  string | 0 | null
+  ours: number | string | null
+
+line 23: obj.a && obj.b
+  tsc:  string | 0 | undefined
+  ours: number | string | undefined

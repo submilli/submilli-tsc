@@ -31,6 +31,16 @@ impl<'a> Checker<'a> {
     fn resolve_structured_type_members_slow(&mut self, t: TypeId) -> &StructuredType {
         let flags = self.ty(t).flags;
         let object_flags = self.ty(t).object_flags;
+        // SUBMILLI INTERVENTION (O-131): in `submilli` mode, note that
+        // `t`'s members resolve, and the type-resolution stack's height, so
+        // row `object-type-truthiness` relates no partial `t` (a cycle,
+        // `Checker::members_resolving`, D-895, D-896); Go: checker/checker.go:resolveStructuredTypeMembers
+        let noted = self.compiler_options.submilli_scope().is_some()
+            && !self.members_resolving.contains_key(&t);
+        if noted {
+            let height = self.type_resolutions.len();
+            self.members_resolving.insert(t, height);
+        }
         if flags.intersects(TypeFlags::OBJECT) {
             if object_flags.intersects(ObjectFlags::REFERENCE) {
                 self.resolve_type_reference_members(t);
@@ -51,6 +61,11 @@ impl<'a> Checker<'a> {
             self.resolve_intersection_type_members(t);
         } else {
             panic!("Unhandled case in resolveStructuredTypeMembers");
+        }
+        // SUBMILLI INTERVENTION (O-131): `t`'s members are resolved
+        // (D-895, D-896); Go: checker/checker.go:resolveStructuredTypeMembers
+        if noted {
+            self.members_resolving.remove(&t);
         }
         self.ty(t).as_structured_type()
     }

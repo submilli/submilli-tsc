@@ -1,4 +1,4 @@
-types: 38 of 95 tsc entries compared, 9 differ
+types: 38 of 95 tsc entries compared, 10 differ
 
 line 3: fn
   tsc:  (arg: typeof a) => boolean
@@ -31,6 +31,10 @@ line 34: fn
 line 34: (arg: typeof a) => {}
   tsc:  (arg: typeof a) => void
   ours: (arg0: number | string) => void
+
+line 35: Math.random() && typeof a === "number"
+  tsc:  0 | boolean
+  ours: number | boolean
 
 line 36: fn
   tsc:  (arg: typeof a) => void

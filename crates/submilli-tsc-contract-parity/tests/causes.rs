@@ -89,16 +89,6 @@ const NAMED: &[(&str, &[&str])] = &[
             "819_and_of_a_silent_never.ts",
         ],
     ),
-    // (The narrowing script of INT-023 holds strings and arrays at an
-    // interface, and no value it tests the truth of is a falsy primitive:
-    // it runs as JavaScript.)
-    (
-        "object-type-truthiness",
-        &[
-            "191_falsy_primitive_at_an_object_type.ts",
-            "546_narrowing_to_interfaces.ts",
-        ],
-    ),
     // (The writes through `!` of INT-023, and the optional chains of
     // fields of INT-062 (a chain's test narrows its path), read a path
     // after a call of `check`, which writes nothing the path holds: they
@@ -217,30 +207,6 @@ const NAMED: &[(&str, &[&str])] = &[
     // arrays at no array type; the script gives it `number[][]`: it runs
     // as JavaScript.)
     ("flat-static-type", &["355_array_flat.ts"]),
-    // (Their `a && b` of a type parameter's value that `typeof` narrowed
-    // to `boolean`, `number`, leaves `T & false`'s and `T & number`'s
-    // falsy values out of its type (the pin types it `string`, `boolean`);
-    // each converts it with `String(…)`, which reads the value: they run
-    // as JavaScript since the back end's fix at `fe70ef28`, SUB-2363.
-    // INT-140's script of each check and place: `if (M && M > 0)` of a
-    // chain `M` of a `number`, whose `NaN` the pin's falsy part leaves
-    // out, in a test, where only its truth is read: it runs as
-    // JavaScript.)
-    (
-        "and-falsy-operand",
-        &[
-            "289_and_of_a_narrowed_type_parameter.ts",
-            "299_and_of_a_number_narrowed_type_parameter.ts",
-            "967_a_chain_on_a_read_that_may_find_no_value_at_each_check_and_place.ts",
-            // (`G && G > 0` in a test of `973`, whose `&&` the test reads
-            // for its truth alone, INT-141.)
-            "973_checks_of_stored_reads_in_more_forms.ts",
-            // (`G && h` of `998`, a `number` on the left whose `NaN` the
-            // pin's falsy part leaves out, of values that are no `NaN`:
-            // it runs as JavaScript, INT-144.)
-            "998_stored_reads_through_operands_casts_and_defaults.ts",
-        ],
-    ),
 ];
 
 fn name_of(path: &Path) -> String {

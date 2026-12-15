@@ -1,0 +1,1 @@
+line 12 type: row and-falsy-operand `a && b` keeps `a` whole where it may be falsy and the pin gives it no falsy part, and a `number` whole for its `NaN` (O-129, D-888): `a` is of a type parameter's indexed access

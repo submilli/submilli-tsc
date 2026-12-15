@@ -222,7 +222,10 @@ impl Lowerer<'_, '_> {
     /// an expression its left operand's type, and adds the right one's
     /// only where the left may be truthy (`&&`), falsy (`||`) or nullish
     /// (`??`) (`checkBinaryLikeExpression`, by `hasTypeFacts` of the left
-    /// operand's type, asked here of the type the check recorded for it).
+    /// operand's type, asked here of the type the check recorded for it;
+    /// in `submilli` mode the checker answers by row
+    /// `object-type-truthiness`, so an object type a primitive may be
+    /// assigned to may be falsy, D-888, D-893).
     /// The right operand is then no part of the expression's type, and
     /// the contract's nodes hold both operands in the node's type
     /// (`NullishCoalesce`: "`union(strip_null(lhs.ty), rhs.ty)`"), so the

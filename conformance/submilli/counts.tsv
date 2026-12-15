@@ -54,6 +54,7 @@ syntax		534
 row	absent-globals	122
 row	accessor-half-redefinition	3
 row	ambient-declarations	2058
+row	and-falsy-operand	1
 row	any-ban	1051
 row	arguments	45
 row	array-holes	21
@@ -85,6 +86,7 @@ row	named-iterator-protocol	3
 row	new-target-function	4
 row	no-evolving-any	12
 row	not-lowered	896
+row	object-type-truthiness	1
 row	relational-same-type	10
 row	require	12
 row	required-initializer	137

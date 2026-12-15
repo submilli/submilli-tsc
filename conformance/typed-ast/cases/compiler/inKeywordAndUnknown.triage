@@ -1,1 +1,2 @@
 line 7, 15 type: artifact tsc names an alias or an interface the tree writes out, or the reverse (a union's members, a constraint, a mapped type's member)
+line 29 type: row and-falsy-operand `a && b` keeps `a` whole where it may be falsy and the pin gives it no falsy part, and a `number` whole for its `NaN` (O-129, D-888): `x` is of a type parameter

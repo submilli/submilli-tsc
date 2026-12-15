@@ -2230,6 +2230,11 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: PRF-016 (row `and-falsy-operand`, O-129), whose typing gives `a &&
   c` the union `number | (T & false) | (T & true)`; if the back end then
   fails on the tree, that is an upstream defect (D-190).
+- Done by PRF-016 (D-888): in `submilli` mode `a && c` is of `number |
+  (T & false)`, and the program runs as JavaScript through the back end at
+  the contract pin (`truefalse3` for `f(true, 1, 0) + f(false, 1, 0) +
+  f(true, 1, 3)`); parity `1013_and_of_a_left_operand_that_may_be_falsy.ts`
+  runs it.
 ## I-159 — Upstream note: `in` on a `Uint8Array` throws
 
 - Program: `const u = new Uint8Array(2); 1 in u` (also `"length" in u`,
@@ -14243,3 +14248,125 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   from this repository); the shape is one HRD-002 closes by budgets.
 - Owner: HRD-002 (budgets and adversarial closure). Pick up with HRD-002's
   adversarial shapes; run the repro only under a memory cap.
+
+## I-772 — The rows' errors (TS2698 on a spread of `n && { … }`, TS2322 of an `&&`) say nothing of why the type is wider
+
+- Program (found by PRF-016's round-1 behavior review, 2026-12-15):
+  `function f(n: number) { return { ...n && { x: n } }; }`.
+- TypeScript at the pin: no error (the `&&` is `0 | { x: number }`, and a
+  spread of `0` copies nothing). Ours in `submilli` mode (row
+  `and-falsy-operand`, O-129, D-888): the `&&` is `number | { x: number }`,
+  as upstream types it, and the spread is TS2698 "Spread types may only be
+  created from object types.", which does not say why a `number` is there
+  (`NaN` is falsy too) nor give the repair `...(n ? { x: n } : {})`, which
+  checks clean.
+- The same holds for the rows' other consequences (PRF-016's round-2
+  behavior review): `function g(n: Number, y: string): string { return n
+  && y; }` is TS2322 "Type 'string | Number' is not assignable to type
+  'string'." with no note that `n` may hold a falsy primitive (row
+  `object-type-truthiness`, O-131) nor the repair (`n ? y : …`, or `n:
+  number`); TypeScript accepts it.
+- Owner: DIA-005 (its evaluation set holds the mistakes an LLM makes and
+  the turns each costs; a hint for these is a checker hint of the
+  DIA-007 kind). Pick up when DIA-005 builds its set.
+
+## I-773 — A `NaN` enum member is typed as always truthy
+
+- Program (found by PRF-016's round-1 behavior review, 2026-12-15):
+  `enum E { A = 0 / 0, B = 1 } function g(e: E, y: string): string {
+  return String(e && y); }` at `g(E.A, "y")`.
+- JavaScript: `"NaN"`; TypeScript types `e && y` as `string` (a number
+  literal is falsy only at `0`), and the back end stops with `cast
+  failure`. `!E.A` is of type `false`; JavaScript gives `true`.
+- Ours: TypeScript's, in both modes; row `nan-literal-truthiness`,
+  `Proposed` (D-891).
+- Owner: PRF-005 (narrowing and truthiness rows), once the operator
+  decides the row.
+
+## I-774 — A falsy primitive at an object type literal or a mapped type tests truthy (upstream)
+
+- Upstream note (D-190). Program (found by PRF-016's round-2 behavior
+  review, 2026-12-15): `function cond(o: { toFixed(d?: number): string }):
+  string { if (o) { return "t"; } return "f"; }` at `cond(0)`; the same
+  with `o ? … : …`, `String(!o)`, a type alias of the literal type,
+  `{ length: number }` in `String(o || d)` at `""` and `String(o && 7)`,
+  and `Readonly<Number>` or `Partial<Number>` holding `0`.
+- JavaScript: `"f"`, `"true"`, `"d"`, `""` (the value is falsy). The back
+  end at `19268bf9`: `"t"`, `"false"`, `""`, `"7"`, as if the value were
+  truthy, though it holds the primitive (`typeof o` is `"number"`) and the
+  tree is the plain condition and both operands (row
+  `object-type-truthiness`, O-131, D-892).
+- Cause: `emit_ref_truthiness` (`codegen/function_emitter/cast.rs`) tests
+  the value's own truth for `Type::InterfaceRef` and `Void` only
+  (SUB-1848's fix); every other object type is `AlwaysTruthy`.
+- Proposed fix: the value's own truth (`Dynamic`) for every object type
+  that may hold a primitive, not only `InterfaceRef`. No contract change.
+- Upstream issue: SUB-2762 (filed 2026-12-15, the Submilli team's
+  `interpreter` project). Row `structural-object-truthiness`; parity
+  `1015_falsy_primitive_at_a_structural_object_type.ts` in the ledger.
+
+## I-775 — Lowering a large object type at each of thousands of declarations runs out of memory
+
+- Program (found by PRF-016's round-2 rust review, 2026-12-15; not rerun
+  here): `interface Big { a0?: number; … a39999?: number; zz: number }` and
+  8,000 lines `declare const vJ: Big & { kJ?: 1 }; const rJ = !vJ;`
+  (1.26 MB of source).
+- Observed: the check alone takes 90 MB (the CLI); the check and the
+  lowering together were killed for memory (exit 137). The lowering
+  likely writes the 40,000-field type out at each declaration, work that
+  grows faster than the source but ends: no finding until HRD-002
+  (D-204, D-842). Whether the base does the same is not measured (no
+  rule of PRF-016's writes types).
+- Owner: HRD-002 (budgets and adversarial closure). Run the repro only
+  under a memory cap.
+
+## I-776 — Row `object-type-truthiness` makes a class whose members narrow its own values circular
+
+- Program (PRF-016's round-4 rust review, 2026-12-15): `class Chain {
+  next?: Chain; valueOf() { return this.next ? 1 : 0; } }`.
+- TypeScript at the pin: no error. `submilli` mode: TS7023 at `valueOf`.
+  `Chain`'s facts relate `number` to `Chain` (O-131, TypeScript's
+  relation), which reads `valueOf`'s return type, whose inference asks
+  for `Chain`'s facts again: TypeScript's circularity (D-893, D-894),
+  recorded in the row with its repair (write `valueOf`'s return type).
+  The same holds where the relation then fails (`class D { toString() {
+  return h(); } length = true; }` with `h` narrowing a `D` before its
+  `return`: TS7023 and TS7022, and `D`'s facts end the pin's).
+- Only a class whose required members a primitive's apparent type all has
+  (`toString`, `valueOf`, `length`, …) is related at all; a required
+  member a primitive lacks ends the relation before any member's type.
+- The wider answer kept (D-894, D-895; PRF-016's round-5 rust review):
+  where a value of the type is narrowed by a computation the resolution
+  stack does not hold while the answer is pending or a member resolution
+  is in progress, the narrowing keeps "possibly falsy": `export function
+  f(): void { let v: W = { length: 1 } as W; if (v) { return; } interface
+  W { [k: string]: unknown; [k: number]: typeof v; length: number } let w:
+  W = { length: 1 } as W; const z: never = w[0]; }` is TS2322 at `z`
+  (TypeScript: no error, `typeof v` is `never`); likewise a loop's flow
+  cache inside a cycle (`while (…) { x; }` after `if (x) return`, TS2322
+  beside the cycle's TS7023). At a target the same wider type accepts
+  what TypeScript rejects (`interface W { [k: number]: typeof v; … }`
+  after `if (v) return`: `W`'s number index is `W`, not `never`), so the
+  residue is both ways (D-896), confined to a type whose own member
+  resolution or relation asks, through a narrowing the stack does not
+  hold, for its own facts. For the operator with row
+  `object-type-truthiness`: keep this residue, or have O-131 decided
+  where no such cycle can arise.
+- Owner: PRF-004 (owner of the `Proposed` truthiness row
+  `empty-object-route-truthiness`): bring the consequence to the operator
+  with that row; a criterion that avoids the cycle must still be
+  TypeScript's relation (D-892).
+
+## I-777 — A chain of relations nested through row `object-type-truthiness` meets the pin's per-push stack scan
+
+- Program (PRF-016's round-4 rust review, 2026-12-15): N classes, each
+  `valueOf() { return h{i+1}(); }`, with `function h{i}() { return c{i} ?
+  1 : 2; }`: each `c{i}`'s facts relate class `i`, whose `valueOf`
+  infers `h{i+1}`, so the relations nest N deep.
+- Observed: `submilli` mode 7.0 s at N = 10,000, 16.9 s at 20,000, 58 s at
+  40,000 (no overflow), the pin 0.8 s at 20,000 (flat). The time is the
+  pin's `findResolutionCycleStartIndex`, linear per push in the stack's
+  depth, newly reached at depth (the pin's own 10,000/20,000-deep chain of
+  inferred functions: 0.94 s/3.7 s, the same slope).
+- Owner: HRD-002 (budgets and adversarial closure): a depth budget or an
+  indexed cycle search for the resolution stack.

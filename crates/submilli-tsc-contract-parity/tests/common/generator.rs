@@ -330,8 +330,9 @@ struct Profile {
     /// A `number` held at the enum's type, an array at a wider one.
     holds: bool,
     /// `??` and `NaN`, the places of `coalesce-condition-narrowing` and of
-    /// `and-falsy-operand`'s `number`: kept out of the profiles of the
-    /// other causes, so that their runs are told by their own detectors.
+    /// what was `and-falsy-operand`'s `number` (a type since PRF-016):
+    /// kept out of the profiles of the other causes, so that their runs
+    /// are told by their own detectors.
     coalescing: bool,
     /// A value read back from an object literal's field, a spread's or
     /// an array literal's element (INT-019).

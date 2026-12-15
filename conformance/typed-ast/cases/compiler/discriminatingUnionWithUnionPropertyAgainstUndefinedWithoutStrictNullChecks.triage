@@ -1,0 +1,1 @@
+line 12 extra: row object-type-truthiness an object type a primitive is assignable to (the empty interfaces `A | B`) has `{}`'s facts (O-131, D-888), so the test of `opts.objectRef` removes no member, and `getObjectRef` may be `undefined`

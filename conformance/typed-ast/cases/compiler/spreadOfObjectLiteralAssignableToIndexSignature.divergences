@@ -26,11 +26,11 @@ line 5: {foo}
 
 line 6: {...(foo && {foo})}
   tsc:  { foo: Record<never, never>; }
-  ours: { foo: {} }
+  ours: { foo?: {} }
 
 line 6: foo && {foo}
   tsc:  { foo: Record<never, never>; }
-  ours: { foo: {} }
+  ours: {} | { foo: {} }
 
 line 6: foo
   tsc:  Record<never, never>
@@ -86,11 +86,11 @@ line 11: {foo}
 
 line 12: {...(foo && {foo})}
   tsc:  { foo: Record<never, never>; }
-  ours: { foo: {} }
+  ours: { foo?: {} }
 
 line 12: foo && {foo}
   tsc:  { foo: Record<never, never>; }
-  ours: { foo: {} }
+  ours: {} | { foo: {} }
 
 line 12: foo
   tsc:  Record<never, never>

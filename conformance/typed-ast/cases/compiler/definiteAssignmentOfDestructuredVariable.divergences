@@ -1,1 +1,5 @@
-types: 9 of 16 tsc entries compared, 0 differ
+types: 9 of 16 tsc entries compared, 1 differ
+
+line 12: a && b
+  tsc:  T["b"] | undefined
+  ours: T["a"] | T["b"] | undefined

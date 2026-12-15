@@ -105,7 +105,7 @@ in the table above.
 | `finalizers`: a finalizer's value type upstream's rule refuses, which TypeScript accepts | 1 | — | row `finalizers` (not in this compiler, D-125); adoption: the rule runs on the `TypedAst` |
 | `to-string-shape` | 1 | — | row `to-string-shape` |
 | runs: `json-stringify-undefined` | — | 12 | O-126 (D-198) |
-| runs: `and-falsy-operand`, `checked-as` | — | 3 | rows `and-falsy-operand` (PRF-003, Planned), `checked-as` (O-40: the test admits what TypeScript's assignability admits; `interface_primitive_truthiness.ts`'s cast of a function to a weak type, TS2559, D-785) |
+| runs: `and-falsy-operand`, `checked-as` | — | 3 | rows `and-falsy-operand` (built by PRF-016, D-888: `generics/type_parameter_presence_narrowing.ts` runs through this compiler and the back end at the pin since; the count is re-measured at the proof's next run), `checked-as` (O-40: the test admits what TypeScript's assignability admits; `interface_primitive_truthiness.ts`'s cast of a function to a weak type, TS2559, D-785) |
 | runs: `plus-object-operand`, `fixed-function-at-rest-type` | — | 3 | I-188 (SUB-2376), SUB-1828: back-end defects, in the parity ledger |
 | runs: `I-559`, `I-684` | — | 7 | INT-098; INT-143 (I-684, a `?.` of a type parameter's read that may miss) |
 | runs: `I-714`, `I-715` (PRF-012) | — | 2 | a `?.` read stored at a narrower declared type failed the validator (I-714, at the base too; fixed in INT-144, D-805); a missing element read on a held `?.` receiver names no receiver (I-715, INT-146, D-802; fixed in INT-146, D-816, for a receiver that is a constant reference, as the fixture's `const maybe` is; the count is re-measured at the proof's next run) |

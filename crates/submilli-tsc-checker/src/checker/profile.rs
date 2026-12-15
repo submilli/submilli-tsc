@@ -53,6 +53,18 @@
 //!   (D-887), but where the compared value is all `null` and `undefined`
 //!   (row `eq-null`'s comparison, an error after the check).
 //!
+//! The rows of PRF-016, the operator's truthiness decisions (D-232, D-234):
+//!
+//! - `hook_and_falsy_operand` (row `and-falsy-operand`, O-129): `a && b`
+//!   keeps whole a member of `a`'s type that may be falsy where the pin
+//!   gives it no falsy part, and `number` (whose `0` leaves `NaN` out), so
+//!   it has both operands' types, as upstream types it.
+//! - `hook_object_type_truthiness` (row `object-type-truthiness`, O-131):
+//!   an object type, or an intersection of object types, that a primitive
+//!   is assignable to (TypeScript's relation, D-893) has `{}`'s
+//!   type facts, so `!`, `||`, `&&`, a condition and `typeof` take its
+//!   value as the primitive it may be.
+//!
 //! What a hook decides it decides from the syntax and the profile's
 //! scope ([`SubmilliScope`]); the checker's algorithms around it are the
 //! pin's.
@@ -633,4 +645,241 @@ impl Checker<'_> {
             self.undefined_type
         })
     }
+}
+
+impl Checker<'_> {
+    /// Row `and-falsy-operand` (O-129, D-232): the part of `t`, the type of
+    /// the left operand of `a && b` (or `a &&= b`), that the expression may
+    /// evaluate to, where the pin's is `extractDefinitelyFalsyTypes`. In
+    /// `submilli` mode a member that may be falsy (its type facts hold
+    /// `Falsy`) but has no falsy part to the pin
+    /// (`getDefinitelyFalsyPartOfType` is `never`: a type parameter's type,
+    /// `{}`, a string mapping, an intersection with a primitive, a numeric
+    /// enum of computed members, an object type of row
+    /// `object-type-truthiness`) is kept whole, and so is `number`, whose
+    /// falsy part `0` leaves `NaN` out: the expression then has the union
+    /// of both operands' types, as upstream types it.
+    pub(crate) fn hook_and_falsy_operand(&mut self, t: TypeId) -> TypeId {
+        if self.compiler_options.submilli_scope().is_none() {
+            return self.extract_definitely_falsy_types(t);
+        }
+        self.map_type(t, &mut |c: &mut Checker, member: TypeId| {
+            if member == c.number_type {
+                return member;
+            }
+            let falsy = c.get_definitely_falsy_part_of_type(member);
+            if c.ty(falsy).flags.intersects(TypeFlags::NEVER)
+                && c.has_type_facts(member, TypeFacts::FALSY)
+            {
+                member
+            } else {
+                falsy
+            }
+        })
+    }
+
+    /// Row `object-type-truthiness` (O-131, D-234, D-893): whether the
+    /// object type `t` (not `{}`, nor a function type, whose facts the
+    /// pin's arms give first), or the intersection `t` of object types, has
+    /// the type facts of `{}`. In `submilli` mode it has when a `number`, a
+    /// `string`, a `boolean` or a `bigint` is assignable to it (TypeScript's
+    /// relation): a value of it may then be a falsy primitive, and `typeof`
+    /// of it may name the primitive, where the pin's `ObjectStrictFacts`
+    /// take it as always truthy and an object.
+    ///
+    /// An intersection is related as the relation relates an intersection
+    /// target: each member without its own weak-type check (`isRelatedTo`'s
+    /// common-property check is skipped under `IntersectionStateTarget`,
+    /// `typeRelatedToEachType`), and the weak-type check of the whole. Each
+    /// member's answers are kept (`primitive_fit`), so intersections that
+    /// share a member relate it once. A member that is not an object type
+    /// (a type parameter, a primitive) leaves the intersection the pin's,
+    /// and so does an evolving array, which is an array that no relation
+    /// takes (`resolveStructuredTypeMembers` has no case of it). Where the
+    /// intersection is not related so, the pin's walk of it takes each
+    /// object member's facts as the pin's (D-897).
+    // Go: checker/relater.go:isRelatedTo (isPerformingCommonPropertyChecks),
+    // checker/relater.go:structuredTypeRelatedToWorker (an intersection target)
+    pub(crate) fn hook_object_type_truthiness(&mut self, t: TypeId) -> bool {
+        if self.compiler_options.submilli_scope().is_none() {
+            return false;
+        }
+        if !self.ty(t).flags.intersects(TypeFlags::INTERSECTION) {
+            // A member of an intersection takes the pin's facts in the
+            // pin's walk of it, the intersection being related as a whole;
+            // asked again while its own members resolve, it is a cycle
+            // (D-896, D-897).
+            if self.facts_of_intersection_member == Some(t)
+                && !self.members_resolving.contains_key(&t)
+            {
+                self.facts_of_intersection_member = None;
+                return false;
+            }
+            return self.is_related_object(t) && self.primitive_fit(t).assignable != 0;
+        }
+        let members = self.ty(t).types().to_vec();
+        if !members.iter().all(|&m| self.is_related_object(m)) {
+            return false;
+        }
+        let fits: Vec<PrimitiveFit> = members.into_iter().map(|m| self.primitive_fit(m)).collect();
+        let all_weak = fits.iter().all(|fit| fit.weak);
+        PRIMITIVE_BITS.into_iter().any(|bit| {
+            let shares = |fit: &PrimitiveFit| fit.common & bit != 0;
+            fits.iter()
+                .all(|fit| fit.assignable & bit != 0 || (fit.weak && !shares(fit)))
+                && !(all_weak && !fits.iter().any(shares))
+        })
+    }
+
+    /// Whether `hook_object_type_truthiness` relates the type `t`: an
+    /// object type that is not an evolving array.
+    fn is_related_object(&self, t: TypeId) -> bool {
+        self.ty(t).flags.intersects(TypeFlags::OBJECT)
+            && !self
+                .ty(t)
+                .object_flags
+                .intersects(ObjectFlags::EVOLVING_ARRAY)
+    }
+
+    /// What `hook_object_type_truthiness` asks of the object type `t`, by
+    /// primitive (`number`, `string`, `boolean`, `bigint`): whether it is
+    /// assignable to `t`, whether its apparent type shares a property with
+    /// `t` (`hasCommonProperties`), and whether `t` is weak (`isWeakType`).
+    /// The answer is kept per type.
+    ///
+    /// While the relation runs, `t`'s answer is pending: the relation's
+    /// structural step, which reads no member's type and holds wherever the
+    /// relation does (`primitive_has_members_of` and the weak-type check).
+    /// A relation that asks for `t`'s facts again (a member's type inferred
+    /// from a narrowing of a value of `t`) is a cycle: every resolution
+    /// begun since the relation began is circular
+    /// (`mark_primitive_fit_cycle`), as a push that finds its own entry
+    /// makes the entries above it, so each reports TypeScript's circularity
+    /// error (TS7023, TS2310) and keeps no value computed from the pending
+    /// answer (D-894). A computation the stack does not hold (a member
+    /// resolution, a loop's flow cache) keeps the pending answer, which is
+    /// never narrower than the final one.
+    ///
+    /// While `t`'s own member resolution is in progress, its members may be
+    /// partial (`resolveObjectTypeMembers` sets them before it resolves
+    /// index signatures and bases), and a relation of a partial type would
+    /// be kept in the relation's cache: `t`'s facts asked then are a cycle,
+    /// as a fit asked again while its relation runs: the resolutions begun
+    /// since `t`'s member resolution began are circular, and the answer,
+    /// that every primitive may be assigned (`{}`'s facts, possibly falsy),
+    /// relates nothing and is not kept (D-895, D-896). Every other type is
+    /// related as it is, with the pin's own view of a type whose members
+    /// resolve, as any relation the pin runs then has.
+    fn primitive_fit(&mut self, t: TypeId) -> PrimitiveFit {
+        if let Some(&fit) = self.primitive_object_types.get(&t) {
+            if let Some(start) = fit.relating_from {
+                self.mark_primitive_fit_cycle(start);
+            }
+            return fit;
+        }
+        if let Some(&start) = self.members_resolving.get(&t) {
+            self.mark_primitive_fit_cycle(start);
+            return PrimitiveFit::WHILE_MEMBERS_RESOLVE;
+        }
+        let primitives = [
+            self.number_type,
+            self.string_type,
+            self.boolean_type,
+            self.bigint_type,
+        ];
+        let apparent = primitives.map(|primitive| self.get_apparent_type(primitive));
+        let mut fit = PrimitiveFit {
+            weak: self.is_weak_type(t),
+            common: 0,
+            assignable: 0,
+            relating_from: None,
+        };
+        for (apparent, bit) in apparent.into_iter().zip(PRIMITIVE_BITS) {
+            if self.has_common_properties(apparent, t) {
+                fit.common |= bit;
+            }
+            if self.primitive_has_members_of(apparent, t) && !(fit.weak && fit.common & bit == 0) {
+                fit.assignable |= bit;
+            }
+        }
+        let pending = PrimitiveFit {
+            relating_from: Some(self.type_resolutions.len()),
+            ..fit
+        };
+        self.primitive_object_types.insert(t, pending);
+        for (primitive, bit) in primitives.into_iter().zip(PRIMITIVE_BITS) {
+            if fit.assignable & bit != 0 && !self.is_type_assignable_to(primitive, t) {
+                fit.assignable &= !bit;
+            }
+        }
+        self.primitive_object_types.insert(t, fit);
+        fit
+    }
+
+    /// A fit asked again while its relation runs: every resolution begun
+    /// since the stack held `start` entries is circular, as
+    /// `pushTypeResolution` makes the entries from a cycle's start (and it
+    /// marks `const_type_variable_memo` as that does). The work is the
+    /// entries above `start`, a push's own cycle search.
+    // Go: checker/checker.go:pushTypeResolution (a cycle found)
+    fn mark_primitive_fit_cycle(&mut self, start: usize) {
+        self.const_type_variable_memo.mark = self.const_type_variable_memo.mark.wrapping_add(1);
+        for resolution in self.type_resolutions.iter_mut().skip(start) {
+            resolution.result = false;
+        }
+    }
+
+    /// Whether the apparent type `apparent` of a primitive has what the
+    /// object type `t` requires of its members, the relation's structural
+    /// step before it reads a member's type (`structuredTypeRelatedTo`): no
+    /// required property of `t` is missing from it (`getUnmatchedProperty`),
+    /// it has an index signature that applies to each of `t`'s keys
+    /// (`getApplicableIndexInfo`), and `t` has no call or construct
+    /// signature.
+    fn primitive_has_members_of(&mut self, apparent: TypeId, t: TypeId) -> bool {
+        if self
+            .get_unmatched_property(apparent, t, false, false)
+            .is_some()
+            || self.type_has_call_or_construct_signatures(t)
+        {
+            return false;
+        }
+        let infos = self.get_index_infos_of_type(t);
+        infos.iter().all(|&info| {
+            let key_type = self.index_info(info).key_type;
+            self.get_applicable_index_info(apparent, key_type).is_some()
+        })
+    }
+}
+
+/// The bits of the primitives `hook_object_type_truthiness` asks about in
+/// [`PrimitiveFit`]: `number`, `string`, `boolean`, `bigint`.
+const PRIMITIVE_BITS: [u8; 4] = [1, 2, 4, 8];
+
+impl PrimitiveFit {
+    /// The answer while the type's own member resolution is in progress:
+    /// every primitive may be assigned (see `Checker::primitive_fit`,
+    /// D-895, D-896).
+    const WHILE_MEMBERS_RESOLVE: Self = Self {
+        weak: false,
+        common: 0b1111,
+        assignable: 0b1111,
+        relating_from: None,
+    };
+}
+
+/// What an object type is to each primitive (see
+/// `Checker::primitive_fit`): each primitive's bit of `common` and
+/// `assignable` is its [`PRIMITIVE_BITS`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PrimitiveFit {
+    /// The type is weak (`isWeakType`).
+    weak: bool,
+    /// The primitive's apparent type shares a property with the type.
+    common: u8,
+    /// The primitive is assignable to the type.
+    assignable: u8,
+    /// While the relation runs: how many entries the type-resolution stack
+    /// held when it began.
+    relating_from: Option<usize>,
 }

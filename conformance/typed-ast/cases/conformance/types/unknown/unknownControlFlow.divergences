@@ -1,4 +1,4 @@
-types: 344 of 520 tsc entries compared, 24 differ
+types: 344 of 520 tsc entries compared, 25 differ
 
 line 98: x
   tsc:  T & ({} | null)
@@ -11,6 +11,10 @@ line 104: x
 line 109: x
   tsc:  T & ({} | null)
   ours: (T & {}) | T & null
+
+line 187: x && typeof x === "object"
+  tsc:  boolean
+  ours: boolean | T
 
 line 215: x
   tsc:  T & ({} | undefined)

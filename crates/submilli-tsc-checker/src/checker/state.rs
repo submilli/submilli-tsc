@@ -796,6 +796,23 @@ pub struct Checker<'a> {
     /// file, each file's found once (`profile::hook_held_evolving_array`);
     /// empty in `pin` mode; Go: checker.go:Checker.
     pub(crate) held_evolving_arrays: FxHashMap<Node, FxHashSet<Node>>,
+    /// SUBMILLI INTERVENTION (O-131): by object type whose facts a check
+    /// asked for, what it is to a `number`, `string`, `boolean` and
+    /// `bigint` (`profile::primitive_fit`, D-893, D-894; while the relation
+    /// runs, its structural step and the type-resolution stack's height),
+    /// empty in `pin` mode; Go: checker.go:Checker.
+    pub(crate) primitive_object_types: FxHashMap<TypeId, super::profile::PrimitiveFit>,
+    /// SUBMILLI INTERVENTION (O-131): the types whose member resolution
+    /// (`resolve_structured_type_members`) is in progress in `submilli`
+    /// mode, with the type-resolution stack's height when it began: their
+    /// members may be partial, and `profile::primitive_fit` relates none of
+    /// them (D-895, D-896); Go: checker.go:Checker.
+    pub(crate) members_resolving: FxHashMap<TypeId, usize>,
+    /// SUBMILLI INTERVENTION (O-131): the object member of an intersection
+    /// whose facts the pin's walk of the intersection is taking; the hook
+    /// leaves that one ask the pin's, as the intersection is related as a
+    /// whole (D-897); Go: checker.go:Checker.
+    pub(crate) facts_of_intersection_member: Option<TypeId>,
     pub enum_number_index_info: IndexInfoId,
     pub any_base_type_index_info: IndexInfoId,
     pub pattern_ambient_modules: Vec<PatternAmbientModule>,
@@ -1315,6 +1332,12 @@ impl<'a> Checker<'a> {
             untruncated_type_text: 0,
             // SUBMILLI INTERVENTION (O-177): none found yet; Go: checker.go:NewChecker.
             held_evolving_arrays: FxHashMap::default(),
+            // SUBMILLI INTERVENTION (O-131): none asked yet; Go: checker.go:NewChecker.
+            primitive_object_types: FxHashMap::default(),
+            // SUBMILLI INTERVENTION (O-131): none in progress; Go: checker.go:NewChecker.
+            members_resolving: FxHashMap::default(),
+            // SUBMILLI INTERVENTION (O-131): no walk yet; Go: checker.go:NewChecker.
+            facts_of_intersection_member: None,
             enum_number_index_info: IndexInfoId::NIL,
             any_base_type_index_info: IndexInfoId::NIL,
             pattern_ambient_modules: Vec::new(),

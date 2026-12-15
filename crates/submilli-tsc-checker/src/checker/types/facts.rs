@@ -243,6 +243,16 @@ impl<'a> Checker<'a> {
                     return TypeFacts::FUNCTION_STRICT_FACTS;
                 }
                 return TypeFacts::FUNCTION_FACTS;
+            // SUBMILLI INTERVENTION (O-131): in `submilli` mode an object
+            // type that a `number`, `string`, `boolean` or `bigint` is
+            // assignable to has `{}`'s facts, as a value of it may be a
+            // falsy primitive (`hook_object_type_truthiness`, row
+            // `object-type-truthiness`, D-234); Go: checker/checker.go:getTypeFactsWorker
+            } else if self.hook_object_type_truthiness(t) {
+                if strict {
+                    return TypeFacts::EMPTY_OBJECT_STRICT_FACTS;
+                }
+                return TypeFacts::EMPTY_OBJECT_FACTS;
             } else if strict {
                 return TypeFacts::OBJECT_STRICT_FACTS;
             }
@@ -289,6 +299,26 @@ impl<'a> Checker<'a> {
         t: TypeId,
         caller_only_needs: TypeFacts,
     ) -> TypeFacts {
+        // SUBMILLI INTERVENTION (O-131): in `submilli` mode an intersection
+        // of object types that a `number`, `string`, `boolean` or `bigint`
+        // is assignable to has `{}`'s facts as a whole, as a value of it may
+        // be a falsy primitive, where the caller needs a fact an object may
+        // have (the `possible_facts` with which `type_facts_of_flags` asks of
+        // an object; `hook_object_type_truthiness`, row
+        // `object-type-truthiness`, D-893); Go: checker/checker.go:getIntersectionTypeFacts
+        let possible_facts = if self.strict_null_checks {
+            TypeFacts::EMPTY_OBJECT_STRICT_FACTS
+                | TypeFacts::FUNCTION_STRICT_FACTS
+                | TypeFacts::OBJECT_STRICT_FACTS
+        } else {
+            TypeFacts::EMPTY_OBJECT_FACTS | TypeFacts::FUNCTION_FACTS | TypeFacts::OBJECT_FACTS
+        };
+        if caller_only_needs.intersects(possible_facts) && self.hook_object_type_truthiness(t) {
+            if self.strict_null_checks {
+                return TypeFacts::EMPTY_OBJECT_STRICT_FACTS;
+            }
+            return TypeFacts::EMPTY_OBJECT_FACTS;
+        }
         let mut buf: SharedListBuf<TypeId> = Default::default();
         let list = &self.ty(t).as_union_or_intersection_type().types;
         let Some(types) = list.detach(&mut buf) else {
@@ -353,18 +383,27 @@ impl<'a> Checker<'a> {
                 if ignore_objects && member_flags.intersects(TypeFlags::OBJECT) {
                     continue;
                 }
-                let f =
-                    if member_flags.intersects(TypeFlags::INTERSECTION | TypeFlags::INSTANTIABLE) {
-                        self.get_type_facts_worker(m, caller_only_needs)
-                    } else if self
-                        .type_facts_of_flags(m, member_flags, caller_only_needs)
-                        .is_none()
-                    {
-                        self.type_facts_slow(m, member_flags, caller_only_needs)
-                    } else {
-                        // Taken in the first walk.
-                        continue;
-                    };
+                let f = if member_flags
+                    .intersects(TypeFlags::INTERSECTION | TypeFlags::INSTANTIABLE)
+                {
+                    self.get_type_facts_worker(m, caller_only_needs)
+                } else if self
+                    .type_facts_of_flags(m, member_flags, caller_only_needs)
+                    .is_none()
+                {
+                    // SUBMILLI INTERVENTION (O-131): an object member's
+                    // facts are the pin's, as the intersection is
+                    // related as a whole (`facts_of_intersection_member`,
+                    // row `object-type-truthiness`, D-897); Go: checker/checker.go:getIntersectionTypeFacts
+                    let member = member_flags.intersects(TypeFlags::OBJECT).then_some(m);
+                    let outer = std::mem::replace(&mut self.facts_of_intersection_member, member);
+                    let f = self.type_facts_slow(m, member_flags, caller_only_needs);
+                    self.facts_of_intersection_member = outer;
+                    f
+                } else {
+                    // Taken in the first walk.
+                    continue;
+                };
                 ored_facts |= f;
                 anded_facts &= f;
             }

@@ -409,7 +409,14 @@ impl<'a> Checker<'a> {
                     if !self.strict_null_checks {
                         t = self.get_base_type_of_literal_type(right_type);
                     }
-                    let falsy = self.extract_definitely_falsy_types(t);
+                    // SUBMILLI INTERVENTION (O-129): in `submilli` mode a
+                    // member of the left operand's type that may be falsy,
+                    // though the pin gives it no falsy part, and `number`
+                    // (whose `0` leaves `NaN` out) are kept whole, so the
+                    // expression has both operands' types
+                    // (`hook_and_falsy_operand`, row `and-falsy-operand`,
+                    // D-232); Go: checker/checker.go:checkBinaryLikeExpressionWorker
+                    let falsy = self.hook_and_falsy_operand(t);
                     result_type = self.get_union_type(&[falsy, right_type]);
                 }
                 if operator == SyntaxKind::AmpersandAmpersandEqualsToken {

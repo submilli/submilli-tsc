@@ -14,8 +14,10 @@
 //! and nothing of the product, and is not compiled into it.
 //!
 //! What it does not own: the causes' rules and their diagnostics, which
-//! PRF-003, PRF-004, PRF-005 and PRF-016 build in the layer after the check, and
-//! anything of the lowering.
+//! PRF-004 and PRF-005 build in the layer after the check, and anything of
+//! the lowering. A cause whose row is built leaves with its detector: rows
+//! `and-falsy-operand` and `object-type-truthiness` are types in `submilli`
+//! mode since PRF-016 (D-888), and their programs run as JavaScript.
 
 #![deny(
     clippy::unwrap_used,
@@ -40,7 +42,6 @@ mod flows;
 mod loops;
 mod narrowing;
 mod predicates;
-mod truthiness;
 
 use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
 use submilli_front_end::{FileId, ScriptRequest, Span};
@@ -85,15 +86,9 @@ pub enum Cause {
     /// `coalesce-condition-narrowing` (O-128): a read narrowed after a
     /// `??` that is a condition.
     CoalesceConditionNarrowing,
-    /// `and-falsy-operand` (O-129): `a && b` whose left operand may be
-    /// falsy where the pin's falsy part of its type leaves the value out.
-    AndFalsyOperand,
     /// `loop-incomplete-narrowing` (O-130): a narrowed read whose type the
     /// flow walk took from an analysis it had not finished.
     LoopIncompleteNarrowing,
-    /// `object-type-truthiness` (O-131): the truth or `typeof` of a value
-    /// of an object type that a primitive is assignable to.
-    ObjectTypeTruthiness,
     /// `nominal-enums` (O-31): a `number` held at a numeric enum's type.
     NominalEnums,
     /// `array-invariance` (O-20): an array held at a mutable array type of
@@ -117,15 +112,13 @@ pub enum Cause {
 
 impl Cause {
     /// Every cause, in the order of `docs/divergences.md` §7.
-    pub const ALL: [Cause; 13] = [
+    pub const ALL: [Cause; 11] = [
         Cause::NarrowingAcrossCalls,
         Cause::NarrowingAcrossOwnCalls,
         Cause::PathNarrowingAcrossCalls,
         Cause::DeleteElementNarrowing,
         Cause::CoalesceConditionNarrowing,
-        Cause::AndFalsyOperand,
         Cause::LoopIncompleteNarrowing,
-        Cause::ObjectTypeTruthiness,
         Cause::NominalEnums,
         Cause::ArrayInvariance,
         Cause::AssertionPredicates,
@@ -142,9 +135,7 @@ impl Cause {
             Cause::PathNarrowingAcrossCalls => "path-narrowing-across-calls",
             Cause::DeleteElementNarrowing => "delete-element-narrowing",
             Cause::CoalesceConditionNarrowing => "coalesce-condition-narrowing",
-            Cause::AndFalsyOperand => "and-falsy-operand",
             Cause::LoopIncompleteNarrowing => "loop-incomplete-narrowing",
-            Cause::ObjectTypeTruthiness => "object-type-truthiness",
             Cause::NominalEnums => "nominal-enums",
             Cause::ArrayInvariance => "array-invariance",
             Cause::AssertionPredicates => "assertion-predicates",
@@ -294,9 +285,7 @@ impl<'s, 'a> Scan<'s, 'a> {
         self.coalesce_condition_narrowing()?;
         self.path_narrowing_across_calls()?;
         self.delete_element_narrowing()?;
-        self.and_falsy_operand()?;
         self.loop_incomplete_narrowing()?;
-        self.object_type_truthiness()?;
         self.flows()?;
         self.written_predicates()?;
         self.guards_taken_at_another_type()?;

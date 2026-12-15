@@ -12,6 +12,8 @@
 
 mod common;
 
+use std::fmt::Write as _;
+
 use common::{runtime, typecheck_checked, typecheck_to_typed_ast};
 use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::narrowing::{
@@ -397,65 +399,108 @@ fn a_read_is_narrowed_as_typescript_narrows_it_whoever_assigns_the_variable() {
 }
 
 #[test]
-fn an_and_has_the_type_typescript_gives_it() {
-    // The pin types `a && b` as the falsy part of `a`'s type or `b`'s, and
-    // a type parameter and `{}` have no falsy part to it, though their
-    // values may be falsy: the node has `b`'s type alone (row
-    // `and-falsy-operand`, `Proposed`).
-    let typed_ast =
-        lowered("function f<T>(x: T, y: number): number {\n  const v = x && y;\n  return v;\n}\n");
-    let and = only(&typed_ast, |expr| {
-        matches!(expr.kind, TypedExprKind::Binary { op: BinOp::And, .. }).then_some(expr)
-    });
-    assert_eq!(and.ty, Type::Number);
+fn an_and_has_both_operands_types_where_its_left_operand_may_be_falsy() {
+    // Row `and-falsy-operand` (O-129, D-232): the pin types `a && b` as
+    // the falsy part of `a`'s type or `b`'s, and a type parameter, `{}`
+    // and `number`'s `NaN` have no falsy part to it, though their values
+    // may be falsy; in `submilli` mode such a member is kept whole, so the
+    // node has both operands' types, and both operands are lowered.
+    let and_of = |typed_ast: &TypedAst| {
+        only(typed_ast, |expr| {
+            matches!(expr.kind, TypedExprKind::Binary { op: BinOp::And, .. })
+                .then(|| expr.ty.clone())
+        })
+    };
     let typed_ast = lowered(
-        "function f(s: string | null, u: unknown): boolean | null {\n  return (u || s) && s !== null;\n}\n",
+        "function f<T>(x: T, y: number): number | T {\n  const v = x && y;\n  return v;\n}\n",
     );
-    let and = only(&typed_ast, |expr| {
-        matches!(expr.kind, TypedExprKind::Binary { op: BinOp::And, .. }).then_some(expr)
-    });
-    assert_eq!(and.ty, Type::union(vec![Type::Boolean, Type::Null]));
-    // The falsy part of `number` is `0` to the pin, which leaves `NaN`
-    // out: `n && s` is `0` or `s`'s type.
-    let typed_ast =
-        lowered("function f(n: number, s: string): string | 0 {\n  return n && s;\n}\n");
-    let and = only(&typed_ast, |expr| {
-        matches!(expr.kind, TypedExprKind::Binary { op: BinOp::And, .. }).then_some(expr)
-    });
     assert_eq!(
-        and.ty,
-        Type::union(vec![Type::NumberLiteral(LiteralF64(0.0)), Type::String])
+        and_of(&typed_ast),
+        Type::union(vec![Type::Number, Type::TypeVar("T".to_string())])
     );
+    let typed_ast = lowered(
+        "function f(s: string | null, u: unknown): unknown {\n  return (u || s) && s !== null;\n}\n",
+    );
+    // (`u || s` is `{} | null` to the pin, and `{}` may be falsy.)
+    assert_eq!(
+        and_of(&typed_ast),
+        Type::union(vec![
+            Type::Boolean,
+            Type::Null,
+            Type::Object {
+                fields: std::collections::BTreeMap::new(),
+                index: None,
+                more_indexes: Vec::new(),
+            },
+        ])
+    );
+    // `n && s` is a `number` or `s`'s type: `NaN` is falsy too.
+    let typed_ast =
+        lowered("function f(n: number, s: string): string | number {\n  return n && s;\n}\n");
+    assert_eq!(
+        and_of(&typed_ast),
+        Type::union(vec![Type::String, Type::Number])
+    );
+    // A use that needs the pin's narrower type is a type error.
+    for source in [
+        "function f<T>(x: T, y: number): number {\n  const v = x && y;\n  return v;\n}\n",
+        "function f(n: number, s: string): string | 0 {\n  return n && s;\n}\n",
+    ] {
+        assert!(
+            messages(source)
+                .iter()
+                .any(|message| message.contains("is not assignable to type")),
+            "{source}"
+        );
+    }
 }
 
 #[test]
-fn a_value_of_an_object_type_is_always_truthy_to_typescript() {
-    // An object type has no falsy value to the pin, though TypeScript
-    // assigns a `number` to `Number` and a `string` to `String` (row
-    // `object-type-truthiness`, `Proposed`): `!n` is `false`, `s || d` is
-    // `s` alone, `n && y` is `y`'s type alone, and a read after `if (n)`
-    // returned is of `never`.
+fn a_value_of_an_object_type_a_primitive_is_assignable_to_may_be_falsy() {
+    // Row `object-type-truthiness` (O-131, D-234): TypeScript assigns a
+    // `number` to `Number` and a `string` to `String`, and in `submilli`
+    // mode such a type has `{}`'s facts: `!n` is a `boolean`, `s || d`
+    // keeps both operands, `n && y` has both operands' types, and a read
+    // after `if (n)` returned is no `never`.
     let typed_ast = lowered("function f(n: Number): boolean {\n  return !n;\n}\n");
-    assert_eq!(returned(&typed_ast).ty, Type::BooleanLiteral(false));
+    assert_eq!(returned(&typed_ast).ty, Type::Boolean);
     let source = "function f(s: String, d: string): String {\n  return s || d;\n}\n";
     let typed_ast = lowered(source);
-    let value = returned(&typed_ast);
     assert!(
-        matches!(&value.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == "s"),
-        "{value:?}"
+        matches!(
+            returned(&typed_ast).kind,
+            TypedExprKind::Binary { op: BinOp::Or, .. }
+        ),
+        "{:?}",
+        returned(&typed_ast)
     );
+    let typed_ast =
+        lowered("function f(n: Number, y: string): Number | string {\n  return n && y;\n}\n");
     assert!(
-        expressions(&typed_ast)
-            .iter()
-            .all(|expr| !matches!(expr.kind, TypedExprKind::Binary { .. }))
+        matches!(
+            returned(&typed_ast).kind,
+            TypedExprKind::Binary { op: BinOp::And, .. }
+        ),
+        "{:?}",
+        returned(&typed_ast)
     );
-    let typed_ast = lowered("function f(n: Number, y: string): string {\n  return n && y;\n}\n");
-    assert_eq!(returned(&typed_ast).ty, Type::String);
     let source = "function f(n: Number): number {\n  if (n) {\n    return 1;\n  }\n  const m = n;\n  return 0;\n}\n";
-    assert_eq!(narrowed_types(&lowered(source), "n"), [Type::Never]);
-    // `typeof` takes such a value as an object.
-    let source = "function f(h: Number | string): string {\n  if (typeof h === \"object\") {\n    return \"object\";\n  }\n  return h;\n}\n";
-    assert_eq!(narrowed_types(&lowered(source), "h"), [Type::String]);
+    assert_eq!(narrowed_types(&lowered(source), "n"), []);
+    // `typeof` may name the primitive such a value holds.
+    let source = "function f(h: Number | string): string | Number {\n  if (typeof h === \"object\") {\n    return \"object\";\n  }\n  return h;\n}\n";
+    assert_eq!(narrowed_types(&lowered(source), "h"), []);
+    // A use that needs the pin's narrower type is a type error.
+    for source in [
+        "function f(n: Number, y: string): string {\n  return n && y;\n}\n",
+        "function f(h: Number | string): string {\n  if (typeof h === \"object\") {\n    return \"object\";\n  }\n  return h;\n}\n",
+    ] {
+        assert!(
+            messages(source)
+                .iter()
+                .any(|message| message.contains("is not assignable to type")),
+            "{source}"
+        );
+    }
 }
 
 #[test]
@@ -594,7 +639,8 @@ fn the_second_check_of_a_returned_conditionals_branches_replaces_no_record() {
     assert_eq!(typed_ast.try_expr(else_).unwrap().ty, Type::Never);
     // A question inside a question: the branch holds an `||` whose right
     // operand reads its contextual type, and the `&&` after it is still
-    // of the statement's check, the falsy part of a `number` alone.
+    // of the statement's check, a `number` alone (`number`, not the pin's
+    // `0`, row `and-falsy-operand`).
     let source = source.replace("c ? \"z\" : x!", "c ? ((s || id(7)) && x!) : \"z\"");
     let source = format!(
         "function id<T>(v: T): T {{\n  return v;\n}}\n{}",
@@ -607,7 +653,7 @@ fn the_second_check_of_a_returned_conditionals_branches_replaces_no_record() {
     let and = only(&typed_ast, |expr| {
         matches!(expr.kind, TypedExprKind::Binary { op: BinOp::And, .. }).then_some(expr)
     });
-    assert_eq!(and.ty, Type::NumberLiteral(LiteralF64(0.0)));
+    assert_eq!(and.ty, Type::Number);
 }
 
 #[test]
@@ -2016,5 +2062,49 @@ fn an_element_read_keyed_by_a_narrowed_binding_is_narrowed_by_it() {
     }
     lowered(
         "class Leaf {\n  z: number | null = 3;\n}\nfunction main(): number {\n  const key: string | null = \"k\";\n  const leaves: Record<string, Leaf> = { k: new Leaf() };\n  if (key !== null && leaves[key] !== undefined && leaves[key].z !== null) {\n    const n: number = leaves[key].z;\n    return n;\n  }\n  return 0;\n}\n",
+    );
+}
+
+#[test]
+fn the_truth_of_many_object_types_is_checked_in_linear_time() {
+    // Row `object-type-truthiness` asks, once per object type, whether a
+    // primitive is assignable to it: `n` interfaces, half of which a
+    // `number` is (only `valueOf`), each tested by `!` and `||` in its own
+    // function, and a union of all of them tested once.
+    let program = |n: usize| {
+        let mut source = String::new();
+        for i in 0..n {
+            let member = if i % 2 == 0 {
+                String::new()
+            } else {
+                format!(" m{i}: number;")
+            };
+            write!(
+                source,
+                "interface I{i} {{ valueOf(): number;{member} }}\nfunction f{i}(x: I{i}, d: I{i}): boolean {{\n  return !(x || d);\n}}\n"
+            )
+            .unwrap();
+        }
+        let union: Vec<String> = (0..n).map(|i| format!("I{i}")).collect();
+        write!(
+            source,
+            "function all(u: {}): boolean {{\n  return !u;\n}}\n",
+            union.join(" | ")
+        )
+        .unwrap();
+        source
+    };
+    let time = |n: usize| {
+        let source = program(n);
+        let started = std::time::Instant::now();
+        lowered(&source);
+        started.elapsed()
+    };
+    let small = time(500);
+    let large = time(4_000);
+    // 8x the program: a relation asked per pair of types would take 64x.
+    assert!(
+        large < small * 14 + std::time::Duration::from_millis(50),
+        "{small:?} -> {large:?}"
     );
 }

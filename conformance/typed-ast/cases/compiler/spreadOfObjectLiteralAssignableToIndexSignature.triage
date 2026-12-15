@@ -1,1 +1,2 @@
-line 1, 5-7, 11-13 type: artifact tsc names an alias or an interface the tree writes out, or the reverse (a union's members, a constraint, a mapped type's member)
+line 1, 5, 7, 11, 13 type: artifact tsc names an alias or an interface the tree writes out, or the reverse (a union's members, a constraint, a mapped type's member)
+line 6, 12 type: row and-falsy-operand `a && b` keeps `a` whole where it may be falsy and the pin gives it no falsy part (O-129, D-888): `foo`, a `Record<never, never>`, may be falsy, so `foo && {foo}` keeps it and its spread makes `foo` optional; and tsc names the alias `Record<never, never>` the tree writes out (an artifact of the comparison)

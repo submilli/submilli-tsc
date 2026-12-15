@@ -1,4 +1,4 @@
-//! The checker's hooks of PRF-012 and PRF-003 in both modes: the same script, checked
+//! The checker's hooks of PRF-012, PRF-003 and PRF-016 in both modes: the same script, checked
 //! with the same options and global scope but for the profile, gives the
 //! pin's result in `pin` mode and the row's in `submilli` mode
 //! (`docs/refactor-rules.md` §6, the interventions of
@@ -14,11 +14,18 @@
 //!   `Iterator<T>` and a value whose `iterator()` gives one (the pin's
 //!   TS2488); a destructuring and a mixed union stay the pin's;
 //!
-//! and PRF-003's `loose-eq-as-strict` (O-11): `==` and `!=` narrow as
+//! PRF-003's `loose-eq-as-strict` (O-11): `==` and `!=` narrow as
 //! `===` and `!==` (the pin's coercing `==` in `pin` mode), but against a
-//! value all `null` and `undefined` (row `eq-null`'s comparison).
+//! value all `null` and `undefined` (row `eq-null`'s comparison);
+//!
+//! and PRF-016's truthiness rows: `and-falsy-operand` (O-129), `a && b` of
+//! a left operand that may be falsy has both operands' types, and
+//! `object-type-truthiness` (O-131), an object type a primitive is
+//! assignable to has `{}`'s type facts.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+use std::fmt::Write as _;
 
 use submilli_front_end::FileId;
 use submilli_front_end::compiler_error::CompilerStage;
@@ -44,6 +51,18 @@ struct Checked {
 /// `source` checked as a script with the runtime's global scope in
 /// `profile`'s mode.
 fn checked(source: &str, profile: Profile) -> Checked {
+    checked_with(
+        source,
+        CompilerOptions {
+            profile,
+            ..submilli_options()
+        },
+    )
+}
+
+/// `source` checked as a script with the runtime's global scope and
+/// `options`.
+fn checked_with(source: &str, options: CompilerOptions) -> Checked {
     let modules = [SourceModule {
         path: "/script.ts",
         file: FileId(0),
@@ -57,10 +76,7 @@ fn checked(source: &str, profile: Profile) -> Checked {
     let options = program_options_with(
         &modules,
         Library::Declarations(&scope),
-        CompilerOptions {
-            profile,
-            ..submilli_options()
-        },
+        options,
         &resolution,
     )
     .unwrap();
@@ -425,4 +441,431 @@ fn an_equality_with_a_nullish_value_narrows_as_the_pin_in_both_modes() {
     ];
     assert_eq!(pin(source).probes, expected);
     assert_eq!(submilli(source).probes, expected);
+}
+
+#[test]
+fn an_and_keeps_a_left_operand_that_may_be_falsy_in_submilli_mode() {
+    // Row `and-falsy-operand` (O-129, `hook_and_falsy_operand`): the pin
+    // gives `a && b` the falsy part of `a`'s type or `b`'s, and a member
+    // that may be falsy with no falsy part to it (a type parameter's type,
+    // `{}`, a string mapping, an intersection with a primitive) adds
+    // nothing, nor does `number`'s `NaN`; `submilli` mode keeps them whole.
+    // `&&=` is typed by the same arm.
+    let source = "export function f<T>(x: T, y: number, n: number, s: string, u: Uppercase<string>, i: string & {}, e: {}): void {\n  const probe = x && y;\n  const probe = n && s;\n  const probe = u && y;\n  const probe = i && y;\n  const probe = e && y;\n  let a: {} = e;\n  const probe = (a &&= y);\n}\n";
+    assert_eq!(
+        pin(source).probes,
+        [
+            "number",
+            "string | 0",
+            "number",
+            "number",
+            "number",
+            "number"
+        ]
+    );
+    assert_eq!(
+        submilli(source).probes,
+        [
+            "number | T",
+            "string | number",
+            "number | Uppercase<string>",
+            "number | (string & {})",
+            "number | {}",
+            "number | {}",
+        ]
+    );
+}
+
+#[test]
+fn an_and_keeps_the_pins_falsy_part_where_it_has_one_in_both_modes() {
+    // A member of a falsy part (`""`, `false`, `null`, `0n`) or never
+    // falsy (an object, a `T extends object`, a non-zero literal, a
+    // `symbol`) is the pin's in both modes.
+    let source = "export function f<T extends object>(x: T, y: number, s: string | null, b: boolean, g: bigint, o: { k: number }, l: 1 | 2, m: symbol): void {\n  const probe = x && y;\n  const probe = s && y;\n  const probe = b && y;\n  const probe = g && y;\n  const probe = o && y;\n  const probe = l && y;\n  const probe = m && y;\n}\n";
+    let expected = [
+        "number",
+        "number | \"\" | null",
+        "number | false",
+        "number | 0n",
+        "number",
+        "number",
+        "number",
+    ];
+    assert_eq!(pin(source).probes, expected);
+    assert_eq!(submilli(source).probes, expected);
+}
+
+#[test]
+fn an_object_type_a_primitive_is_assignable_to_has_the_facts_of_an_empty_object_in_submilli_mode() {
+    // Row `object-type-truthiness` (O-131, `hook_object_type_truthiness`):
+    // a `Number`, a `String`, a `Boolean`, an interface with no member
+    // and `{ length: number }` may hold a falsy primitive; the pin takes
+    // them as always truthy and as objects to `typeof`.
+    let source = "interface E {}\nexport function f(n: Number, s: String, d: string, y: string, b: Boolean, e: E, l: { length: number }, h: Number | string): void {\n  const probe = !n;\n  const probe = n && y;\n  const probe = !b;\n  const probe = !e;\n  const probe = !l;\n  const probe = s || d;\n  if (n) { return; }\n  const probe = n;\n  if (typeof h === \"object\") { return; }\n  const probe = h;\n}\n";
+    assert_eq!(
+        pin(source).probes,
+        [
+            "false", "string", "false", "false", "false", "String", "never", "string"
+        ]
+    );
+    assert_eq!(
+        submilli(source).probes,
+        [
+            "boolean",
+            "string | Number",
+            "boolean",
+            "boolean",
+            "boolean",
+            "string | String",
+            "Number",
+            "string | Number",
+        ]
+    );
+}
+
+#[test]
+fn an_object_type_no_primitive_is_assignable_to_keeps_the_pins_facts_in_both_modes() {
+    // An object type with a member no primitive has, an array, a function
+    // type and `object` stay always truthy.
+    // No primitive is assignable to a generic mapped type (the corpus's
+    // `typeGuardOfFormTypeOfFunction.ts`).
+    let source = "export function f<S extends object>(o: { k: number }, a: string[], g: () => void, w: object, r: Record<keyof S, () => void>): void {\n  const probe = !o;\n  const probe = !a;\n  const probe = !g;\n  const probe = !w;\n  const probe = !o;\n  const probe = !r;\n}\n";
+    let expected = ["false", "false", "false", "false", "false", "false"];
+    assert_eq!(pin(source).probes, expected);
+    assert_eq!(submilli(source).probes, expected);
+}
+
+#[test]
+fn an_object_type_a_primitive_is_assignable_to_has_the_facts_of_an_empty_object_without_strict_null_checks()
+ {
+    // The non-strict arm: `{}`'s facts without `strictNullChecks`, where
+    // an object's own facts already hold `Falsy` but not `typeof`'s other
+    // names.
+    let options = |profile| CompilerOptions {
+        profile,
+        strict_null_checks: submilli_tsc_core::options::Tristate::False,
+        ..submilli_options()
+    };
+    let source = "export function f(h: Number | string, i: (String & { extra?: number }) | number): void {\n  if (typeof h === \"object\") { return; }\n  const probe = h;\n  if (typeof i === \"object\") { return; }\n  const probe = i;\n}\n";
+    assert_eq!(
+        checked_with(source, options(Profile::Pin)).probes,
+        ["string", "number"]
+    );
+    assert_eq!(
+        checked_with(source, options(Profile::Submilli(Default::default()))).probes,
+        ["string | Number", "number | (String & { extra?: number; })"]
+    );
+}
+
+#[test]
+fn a_primitive_is_assigned_to_an_object_type_by_typescripts_relation() {
+    // The criterion is TypeScript's relation (D-893): a weak type takes a
+    // primitive that shares a property with it, an index signature a
+    // primitive's apparent type has with a value it is assignable to, and a
+    // `BigInt`. A weak type that shares no property, an index signature no
+    // primitive has or whose value no primitive's is assignable to
+    // (`Record<number, Item>`, which a `String`'s index has a key for), and
+    // a member of a type no primitive's is assignable to (`length:
+    // boolean`) stay the pin's, so `m && m[0]` is TypeScript's.
+    let source = "interface Item { n: number }\nexport function f(w: { toFixed?: unknown }, x: { a?: number }, i: { [k: number]: string }, r: Record<string, number>, bi: BigInt, l: { length: boolean }, n: Record<number, Item>): void {\n  const probe = !w;\n  const probe = !x;\n  const probe = !i;\n  const probe = !r;\n  const probe = !bi;\n  const probe = !l;\n  const probe = !n;\n}\nexport function first(m: Record<number, Item> | undefined): Item | undefined { return m && m[0]; }\nexport function g(m: Record<number, Item> | string): number { if (typeof m === \"object\") { return 0; } return m.length; }\n";
+    let pin = pin(source);
+    assert_eq!(
+        pin.probes,
+        [
+            "false", "false", "false", "false", "false", "false", "false"
+        ]
+    );
+    // The probes redeclare one name (TS2451), which is all.
+    assert!(pin.diagnostics.iter().all(|d| d.starts_with("TS2451")));
+    let submilli = submilli(source);
+    assert_eq!(
+        submilli.probes,
+        [
+            "boolean", "false", "boolean", "false", "boolean", "false", "false"
+        ]
+    );
+    // The probes redeclare one name (TS2451), which is all.
+    assert!(submilli.diagnostics.iter().all(|d| d.starts_with("TS2451")));
+}
+
+#[test]
+fn an_intersection_of_object_types_a_primitive_may_be_assigned_to_has_the_facts_of_an_empty_object()
+{
+    // An intersection of object types is related as a whole (D-893): a
+    // `string` is assignable to `String & { extra?: number }`, whose
+    // members' facts the pin combines into always truthy. A weak
+    // intersection takes a primitive that shares a property with one of
+    // its members. An intersection with a function type, one of weak types
+    // that share no property, and a primitive's brand keep the pin's
+    // facts.
+    let source = "export function f(s: String & { extra?: number }, w: { toFixed?: unknown } & { a?: number }, g: (() => void) & Number, x: { a?: number } & { b?: string }, b: string & { length: number }): void {\n  const probe = !s;\n  const probe = !w;\n  const probe = !g;\n  const probe = !x;\n  const probe = !b;\n  if (typeof b === \"object\") { const probe = b; }\n}\n";
+    assert_eq!(
+        pin(source).probes,
+        ["false", "false", "false", "false", "boolean", "never"]
+    );
+    assert_eq!(
+        submilli(source).probes,
+        ["boolean", "boolean", "false", "false", "boolean", "never"]
+    );
+}
+
+#[test]
+fn an_intersection_no_primitive_may_be_assigned_to_has_its_members_pin_facts() {
+    // The intersection is related as a whole (D-890, D-897): where no
+    // primitive may be assigned to it (a `number` lacks `length`, a
+    // `string` `toFixed`; `k` no primitive has), the pin's walk of it takes
+    // each object member's facts as the pin's, though a primitive may be
+    // assigned to a member alone, so `!y` and `!x` are `false` and
+    // `typeof x` is never `"function"` or other than `"object"`, in both
+    // modes.
+    let source = "type Y = { toFixed(d?: number): string } & { length: number };\nexport function g(y: Y): boolean { const b: false = !y; return b; }\ntype X = { toFixed?: unknown } & { k: number };\nexport function h(x: X): boolean {\n  const b: false = !x;\n  if (typeof x === \"function\") { const f: never = x; return f; }\n  return b;\n}\nexport function f(x: X): number {\n  if (typeof x === \"object\") { return 1; }\n  const n: never = x;\n  return n;\n}\n";
+    for checked in [pin(source), submilli(source)] {
+        assert_eq!(checked.diagnostics, Vec::<String>::new());
+    }
+    // A member alone keeps the row: `!t` of `{ toFixed(d?: number): string
+    // }` is `boolean` in `submilli` mode.
+    let member =
+        "export function g(t: { toFixed(d?: number): string }): void { const probe = !t; }\n";
+    assert_eq!(pin(member).probes, ["false"]);
+    assert_eq!(submilli(member).probes, ["boolean"]);
+}
+
+#[test]
+fn a_relation_that_needs_the_inference_in_progress_is_typescripts_circularity() {
+    // The relation is TypeScript's (D-893): where it needs a member's type
+    // that the inference asking for the facts is computing (a class whose
+    // method returns the value of a function that narrows a value of the
+    // class), the check reports TypeScript's circularity error, TS7023, in
+    // `submilli` mode, as a relation TypeScript asks in `getTypeFacts`
+    // does; the pin asks none. A written return type of the member,
+    // TypeScript's repair, checks clean, and the class is then taken as
+    // possibly falsy: `h()` is `string | D`, where JavaScript's `h()` gives
+    // `0`.
+    let source = "class D { valueOf() { return h(); } }\ndeclare const d: D | undefined;\nfunction h() { return d ? 1 : 2; }\n{ const probe = h(); }\nclass S { toString() { return k(); } }\ndeclare const s: S;\nfunction k() { return s ? \"a\" : \"b\"; }\n{ const probe = k(); }\nclass F { toFixed(n?: number) { return m(); } }\nconst f: F = 0;\nfunction m() { return f && \"s\"; }\n";
+    assert_eq!(pin(source).diagnostics, Vec::<String>::new());
+    let checked = submilli(source);
+    assert_eq!(
+        checked
+            .diagnostics
+            .iter()
+            .map(|d| d.split(':').next().unwrap_or_default())
+            .collect::<Vec<_>>(),
+        ["TS7023"; 6],
+        "{:?}",
+        checked.diagnostics
+    );
+    // The same where the relation needs an interface's base types in
+    // progress: TypeScript's TS2310 (the pin's relation would give it too).
+    let base = "interface X { (n: number): string }\ninterface J extends ReturnType<typeof g> { }\nconst d: { toFixed(n?: number): J } = { toFixed: () => (n: number) => \"a\" };\nconst x: X = (n: number) => \"x\";\nfunction g() { return d && x; }\n";
+    assert_eq!(pin(base).diagnostics, Vec::<String>::new());
+    assert!(has(&submilli(base), "TS2310"));
+    let repaired = "class D { toString(): string { return String(h()); } }\nlet d: D = 0;\nfunction h() { if (d) { return \"s\" as string; } return d; }\n{ const probe = h(); }\n";
+    let repaired = submilli(repaired);
+    assert_eq!(repaired.diagnostics, Vec::<String>::new());
+    assert_eq!(repaired.probes, ["string | D"]);
+    // The same where a written type reads the inference (`typeof y`,
+    // `ReturnType<typeof h>`): TypeScript's TS2577 and the inference's
+    // own error; the repair is the type of the variable or the function in
+    // the cycle.
+    let typeof_variable =
+        "interface W { toFixed?(d?: number): typeof y }\nconst w: W = {};\nconst y = w && \"s\";\n";
+    let return_type_of = "declare const d: D;\nconst t = !d;\ninterface D { toString(): ReturnType<typeof h>; length: boolean }\nfunction h() { if (d) { return \"s\" as string; } return d; }\nexport const r: string = h();\n";
+    for (source, errors) in [
+        (typeof_variable, ["TS2577", "TS7022"]),
+        (return_type_of, ["TS2577", "TS7023"]),
+    ] {
+        assert_eq!(pin(source).diagnostics, Vec::<String>::new());
+        let checked = submilli(source);
+        assert_eq!(codes(&checked), errors, "{:?}", checked.diagnostics);
+    }
+    let repaired = "interface W { toFixed?(d?: number): typeof y }\nconst w: W = {};\nconst y: W | \"s\" = w && \"s\";\n";
+    assert_eq!(submilli(repaired).diagnostics, Vec::<String>::new());
+}
+
+#[test]
+fn a_fit_asked_again_while_its_relation_runs_is_typescripts_circularity() {
+    // `!d` relates `D`, whose `toString` returns `h()`, so the relation
+    // infers `h`, which asks for `D`'s facts again: a cycle, so every
+    // resolution begun since the relation began is circular, as
+    // `pushTypeResolution` makes a cycle's entries (D-894). `toString` and
+    // `h` report TS7023 and keep no type computed from the pending answer,
+    // which the structural step, wider than the relation, gave (`h()` of
+    // `string | D` where `D` keeps the pin's facts: a TS2322 TypeScript
+    // does not make). The pin asks no relation.
+    let wider = "declare const d: D;\nconst t = !d;\nclass D { toString() { return h(); } length = true; }\nfunction h() { if (d) { return \"s\" as string; } return d; }\nexport const r: string = h();\n";
+    assert_eq!(pin(wider).diagnostics, Vec::<String>::new());
+    let checked = submilli(wider);
+    assert_eq!(codes(&checked), ["TS7023"; 2], "{:?}", checked.diagnostics);
+    // An arrow field, whose body the class's check defers: `m`, its
+    // variable and the arrow are circular.
+    let arrow = "class D { valueOf = () => (m(), 1 as number); }\ndeclare const d: D;\n{ const probe = !d; }\nfunction m() { const probe = !d; return probe; }\n";
+    assert_eq!(pin(arrow).diagnostics, Vec::<String>::new());
+    let checked = submilli(arrow);
+    assert_eq!(
+        codes(&checked),
+        ["TS7024", "TS7023", "TS7022"],
+        "{:?}",
+        checked.diagnostics
+    );
+    // Where the relation fails before it reads `toString` (`length` first,
+    // which no primitive's is assignable to), it infers nothing and `h()`
+    // is the pin's `string` in both modes.
+    let first = "declare const d: D;\nconst t = !d;\nclass D { length = true; toString() { return h(); } }\nfunction h() { if (d) { return \"s\" as string; } return d; }\n{ const probe = h(); }\n";
+    for checked in [pin(first), submilli(first)] {
+        assert_eq!(checked.diagnostics, Vec::<String>::new());
+        assert_eq!(checked.probes, ["string"]);
+    }
+}
+
+/// The codes of `checked`'s diagnostics, in order.
+fn codes(checked: &Checked) -> Vec<&str> {
+    checked
+        .diagnostics
+        .iter()
+        .map(|d| d.split(':').next().unwrap_or_default())
+        .collect()
+}
+
+#[test]
+fn a_type_whose_members_resolve_is_related_only_once_they_are_resolved() {
+    // `W`'s number index signature is `typeof v`, a narrowing of a `W`: the
+    // pin's `isFunctionObjectType(W)` resolves `W`'s members, whose index
+    // signature asks for `W`'s facts while they are partial. A relation of
+    // the partial `W` would be kept (`string` to `W` related without its
+    // string index) and accept `const u: W = str`; `W`'s facts asked while
+    // its own members resolve are a cycle: the hook relates and keeps
+    // nothing (D-895, D-896), so the assignment is TypeScript's TS2322 in
+    // both modes.
+    let partial = "export function f(str: string): number {\n  let v: W = { length: 1 } as W;\n  if (v) { return 0; }\n  interface W { [k: string]: number | W; [k: number]: typeof v; length: number }\n  const u: W = str;\n  return 1;\n}\n";
+    for checked in [pin(partial), submilli(partial)] {
+        assert_eq!(codes(&checked), ["TS2322"], "{:?}", checked.diagnostics);
+    }
+    // The answer while the members resolve (and the pending answer, D-894,
+    // where no resolution on the stack holds the asker) takes a value as
+    // possibly falsy, and the index signature keeps it: `typeof v` is `W`,
+    // not the pin's `never`, here a type error TypeScript does not make (the
+    // residue, I-776; at a target it may accept); `W`'s own facts, asked
+    // once resolved, are the pin's.
+    let kept = "export function f(): void {\n  let v: W = { length: 1 } as W;\n  if (v) { return; }\n  interface W { [k: string]: unknown; [k: number]: typeof v; length: number }\n  let w: W = { length: 1 } as W;\n  const z: never = w[0];\n  const q: false = !w;\n}\n";
+    assert_eq!(pin(kept).diagnostics, Vec::<String>::new());
+    let checked = submilli(kept);
+    assert_eq!(codes(&checked), ["TS2322"], "{:?}", checked.diagnostics);
+    assert!(checked.diagnostics.iter().all(|d| d.contains("'never'")));
+    // Only the type whose members resolve is taken so (D-896): `K`,
+    // resolved, is related while `W`'s members resolve, so `v` is the
+    // pin's `K` and `{ 0: "s" }` is TypeScript's TS2322 in both modes.
+    let other = "interface K { k: number }\nlet o: K = { k: 1 };\ninterface W { [k: number]: typeof v }\nlet v = o || \"s\";\nconst w: W = { 0: \"s\" };\n";
+    for checked in [pin(other), submilli(other)] {
+        assert_eq!(codes(&checked), ["TS2322"], "{:?}", checked.diagnostics);
+    }
+    // An inference begun inside `W`'s member resolution that asks for
+    // `W`'s facts is circular (D-896): TypeScript's TS7022, where it would
+    // otherwise keep `W | 1` in `W`'s index signature.
+    let inferred = "interface W { [k: number]: typeof v; length: boolean }\ndeclare const w: W;\nlet v = w && 1;\n";
+    assert_eq!(pin(inferred).diagnostics, Vec::<String>::new());
+    let checked = submilli(inferred);
+    assert_eq!(codes(&checked), ["TS7022"], "{:?}", checked.diagnostics);
+}
+
+#[test]
+fn the_facts_asked_while_a_primitives_type_resolves_are_not_circular() {
+    // A global `Number` that extends an inferred type asks, while its base
+    // types resolve, for the facts of `o`, which no primitive is
+    // assignable to: nothing is circular (TS7023, TS2310) in either mode
+    // (D-893).
+    let source = "interface Box { a?: boolean }\ndeclare const o: { k: number };\ndeclare const x: Box;\nfunction g() { return o && x; }\ninterface Number extends ReturnType<typeof g> {}\nconst probe = g();\n";
+    let pin = pin(source);
+    assert_eq!(pin.diagnostics, Vec::<String>::new());
+    assert_eq!(pin.probes, ["Box"]);
+    let submilli = submilli(source);
+    assert!(!has(&submilli, "TS7023") && !has(&submilli, "TS2310"));
+    assert_eq!(submilli.probes, ["Box"]);
+}
+
+#[test]
+fn an_intersection_asked_while_its_member_resolves_is_not_circular() {
+    // A `for-in`, an `=== undefined`, an `=== null` and an `== null` ask
+    // only whether `x` may be `null` or `undefined`, while `C`'s base
+    // resolves: no object's facts decide that (with `strictNullChecks`, an
+    // object's possible facts have none of those bits), so the pin resolves
+    // no member, and the hook relates none (D-893), and nothing is circular
+    // (TS2310, TS2506, TS7024) in either mode.
+    for test in [
+        "for (const _ in x)",
+        "if (x === undefined)",
+        "if (x === null)",
+        "if (x == null)",
+    ] {
+        let source = format!(
+            "class Base {{}}\nfunction pick<A>(a: unknown, b: A): A {{ return b; }}\nclass C extends (() => {{ let x!: C & {{ d?: number }}; {test} {{ return pick(x, Base); }} return Base; }})() {{}}\n"
+        );
+        assert_eq!(pin(&source).diagnostics, Vec::<String>::new(), "{test}");
+        let submilli = submilli(&source);
+        assert!(
+            !has(&submilli, "TS2310") && !has(&submilli, "TS2506") && !has(&submilli, "TS7024"),
+            "{test}: {submilli:?}"
+        );
+    }
+}
+
+#[test]
+fn intersections_that_share_a_large_member_are_related_in_linear_time() {
+    // Row `object-type-truthiness` relates each member of an intersection
+    // once (D-893): `k` intersections share a member of `n` properties, one
+    // with a required property no primitive has and one weak that shares
+    // `toFixed` with a `number`, each tested by `!`.
+    let program = |n: usize, k: usize| {
+        let optional: String = (0..n).map(|i| format!(" a{i}?: number;")).collect();
+        let mut source = format!(
+            "interface R {{{optional} zz: number }}\ninterface W {{{optional} toFixed?: string }}\n"
+        );
+        for j in 0..k {
+            write!(
+                source,
+                "declare const r{j}: R & {{ k{j}?: 1 }};\nconst x{j} = !r{j};\ndeclare const w{j}: W & {{ k{j}?: 1 }};\nconst y{j} = !w{j};\n"
+            )
+            .unwrap();
+        }
+        source
+    };
+    let time = |n: usize, k: usize| {
+        let source = program(n, k);
+        let started = std::time::Instant::now();
+        let checked = submilli(&source);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        started.elapsed()
+    };
+    let small = time(1_000, 200);
+    let large = time(8_000, 1_600);
+    // 8x the program: each intersection relating its shared member would
+    // take 64x.
+    assert!(
+        large < small * 14 + std::time::Duration::from_millis(50),
+        "{small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn the_facts_of_an_evolving_array_are_the_pins_in_both_modes() {
+    // The narrowing of an optional chain asks for the facts of an evolving
+    // array, which no relation takes (the corpus's
+    // `narrowSwitchOptionalChainContainmentEvolvingArrayNoCrash1.ts`): its
+    // facts are the pin's, and the check ends without an internal failure.
+    let source = "let foo = [];\nswitch (foo?.length) {\n  case 1:\n    foo[0];\n}\nlet bar = [];\nswitch (bar?.length) {\n  case 1: {\n    bar.push(\"baz\");\n    const probe: string[] = bar;\n  }\n}\n";
+    assert_eq!(pin(source).probes, ["string[]"]);
+    assert_eq!(submilli(source).probes, ["string[]"]);
+}
+
+#[test]
+fn a_spread_of_an_and_of_a_number_is_a_spread_of_a_number_in_submilli_mode() {
+    // A consequence of row `and-falsy-operand`'s `number` (in place of the
+    // pin's `0`, which a spread takes as copying nothing): `n && { x: n }`
+    // may be a `number`, which TypeScript does not spread (TS2698), as
+    // upstream does not; the repair `...(n ? { x: n } : {})` spreads an
+    // object.
+    let source = "export function f(n: number): number {\n  const probe = { ...n && { x: n } };\n  return 0;\n}\n";
+    assert!(!has(&pin(source), "TS2698"));
+    assert!(has(&submilli(source), "TS2698"));
+    let repaired = source.replace("...n && { x: n }", "...(n ? { x: n } : {})");
+    assert!(!has(&submilli(&repaired), "TS2698"));
 }

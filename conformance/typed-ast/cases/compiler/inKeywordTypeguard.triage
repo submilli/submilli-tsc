@@ -1,3 +1,5 @@
-line 156, 159, 162, 164-167, 173, 175-178, 184, 187, 190, 192-195, 254-259, 264-269, 335 type: artifact tsc names an alias or an interface the tree writes out, or the reverse (a union's members, a constraint, a mapped type's member)
+line 156, 159, 162, 164-167, 173, 175-178, 184, 187, 190, 193-195, 254-259, 264-269, 335 type: artifact tsc names an alias or an interface the tree writes out, or the reverse (a union's members, a constraint, a mapped type's member)
 line 203-206, 227 type: artifact tsc names an alias or an interface the tree writes out, or the reverse (a union's members, a constraint, a mapped type's member); and an intersection tsc keeps the tree folds into one object type or distributes over a union
 line 352 type: artifact an intersection tsc keeps the tree folds into one object type or distributes over a union
+line 186, 189 type: row and-falsy-operand `a && b` keeps `a` whole where it may be falsy and the pin gives it no falsy part, and a `number` whole for its `NaN` (O-129, D-888): `x` is of a type parameter
+line 192 type: row and-falsy-operand `a && b` keeps `a` whole where it may be falsy and the pin gives it no falsy part, and a `number` whole for its `NaN` (O-129, D-888): `x` is of a type parameter; and tsc names an alias or an interface the tree writes out (an artifact of the comparison)
