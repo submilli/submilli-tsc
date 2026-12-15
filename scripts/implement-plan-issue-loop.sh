@@ -28,6 +28,9 @@ Options:
                        only, without --conformance
       --heartbeat MIN  Minutes between heartbeat lines (default: 5)
       --stall MIN      Warn when nothing moved for this long (default: 20)
+      --note FILE      The operator's instructions, appended to the first
+                       session's prompt (a redesign decided while the loop
+                       was stopped); later sessions get the plain prompt
   -h, --help           Show this help
 
 Each session works on one issue of docs/plan.md. If a row is `In progress`
@@ -98,10 +101,11 @@ quick=false
 bedrock=false
 heartbeat_minutes=5
 stall_minutes=20
+note_file=
 extra_args=()
 while (($#)); do
   case $1 in
-    -a | --agent | -n | --max | -m | --model | -e | --effort | -p | --permission | --max-resumes | --heartbeat | --stall)
+    -a | --agent | -n | --max | -m | --model | -e | --effort | -p | --permission | --max-resumes | --heartbeat | --stall | --note)
       (($# >= 2)) && [[ -n $2 ]] || argument_error "$1 needs a value"
       case $1 in
         -a | --agent) agent=$2 ;;
@@ -112,6 +116,7 @@ while (($#)); do
         --max-resumes) max_resumes=$2 ;;
         --heartbeat) heartbeat_minutes=$2 ;;
         --stall) stall_minutes=$2 ;;
+        --note) note_file=$2 ;;
       esac
       shift 2 ;;
     --quick) quick=true; shift ;;
@@ -121,6 +126,12 @@ while (($#)); do
     *) argument_error "unknown argument: $1 (use --help)" ;;
   esac
 done
+note=
+if [[ -n $note_file ]]; then
+  [[ -f $note_file && -r $note_file ]] || argument_error "--note: cannot read $note_file"
+  note=$(<"$note_file")
+  [[ -n ${note//[[:space:]]/} ]] || argument_error "--note: $note_file is empty"
+fi
 if $bedrock; then
   [[ $agent == claude ]] || argument_error '--bedrock needs --agent claude'
   export CLAUDE_CODE_USE_BEDROCK=1
@@ -336,6 +347,15 @@ The last line of your final response must be exactly one of:
 PLAN-ISSUE-STATUS: done $issue
 PLAN-ISSUE-STATUS: blocked $issue
 Use done only after $issue is Done, committed, and the working tree is clean."
+  if [[ -n $note ]] && ((session_number == 1)); then
+    prompt="$prompt
+
+The operator's note for this session (it comes before the default course
+above where they differ; the status line rule still holds):
+
+$note"
+    echo "Operator note from $note_file added to session 1's prompt."
+  fi
 
   stream=$log_dir/session-$session_number-$issue.jsonl
   started=$SECONDS
