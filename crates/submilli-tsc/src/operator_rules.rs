@@ -645,7 +645,7 @@ fn update(ast: &Ast, checker: &mut Checker<'_>, node: Node) -> Option<Finding> {
 
 /// Row `update-write-soundness`: the update or compound assignment `node`
 /// (`operator`) of literal-typed storage (a target whose declared type
-/// holds a literal type, D10) whose result is not assignable to that
+/// holds a literal type, D10, or an enum, O-31) whose result is not assignable to that
 /// type. A target of another type its result is not assignable to (a type
 /// parameter's, `x++` of a `T extends number`; an indexed access's; a
 /// branded number's; a `never`) is TypeScript's: row `generic-update-write` is `Proposed`.
@@ -662,8 +662,10 @@ fn write(
         node.operand(ast)
     };
     let declared = declared_type(ast, checker, target)?;
-    if !checker.maybe_type_of_kind(declared, TypeFlags::LITERAL)
-        || checker.is_type_assignable_to(result, declared)
+    // (The profile's assignability: a `number` result at a numeric enum,
+    // of literal members or not, is row `nominal-enums`'s, O-31, D-907.)
+    if !checker.maybe_type_of_kind(declared, TypeFlags::LITERAL | TypeFlags::ENUM)
+        || checker.is_type_assignable_in_profile(result, declared)
     {
         return None;
     }

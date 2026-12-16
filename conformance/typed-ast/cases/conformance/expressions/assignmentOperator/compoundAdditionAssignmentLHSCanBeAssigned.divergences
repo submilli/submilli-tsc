@@ -7,6 +7,8 @@ line 6: ours: 'var' declarations are excluded from this language profile. (tsc a
 line 17: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 28: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 35: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 37: ours: Type 'number' is not assignable to type 'E'. (tsc accepts)
+line 38: ours: Type 'number' is not assignable to type 'E'. (tsc accepts)
 line 42: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 45: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 49: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

@@ -629,7 +629,7 @@ impl<'l> Lowerer<'l, '_> {
     ///   checker's (TypeScript assigns it, as no TS2417 says); a function's
     ///   value whose parameters do not take a method's the checker
     ///   resolved (method bivariance) is refused, row
-    ///   `method-parameter-variance` (O-23, PRF-004); an accessor of no
+    ///   `method-parameter-variance` (O-23, PRF-018); an accessor of no
     ///   getter, row `setter-only-read`'s.
     /// - A write of a value TypeScript assigns to the redeclared static is
     ///   its (the back end converts it); another is refused, as the
@@ -639,10 +639,10 @@ impl<'l> Lowerer<'l, '_> {
     ///   I-577, owner PRF-008).
     /// - A call of a method over the checker's method or function: of one
     ///   that declares fewer parameters, or of another rest parameter,
-    ///   refused, row `rest-and-overrides` (O-35, PRF-004); of one whose
+    ///   refused, row `rest-and-overrides` (O-35, PRF-018); of one whose
     ///   parameter TypeScript does not assign the base's argument to
     ///   (method bivariance), refused, row `method-parameter-variance`
-    ///   (O-23, PRF-004); its result viewed at the checker's as a read's.
+    ///   (O-23, PRF-018); its result viewed at the checker's as a read's.
     pub(super) fn redeclared_static(
         &mut self,
         node: Node,

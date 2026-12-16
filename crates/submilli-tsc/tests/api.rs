@@ -360,10 +360,19 @@ fn the_entry_points_need_no_big_stack_from_their_caller() {
         .unwrap()
         .join()
         .unwrap();
-    // The array lowers (INT-019), on the compile thread's stack.
+    // The array lowers (INT-019), on the compile thread's stack; its type,
+    // nested past the relation's 100 levels, is row `relation-depth`'s
+    // error (O-121, D-906).
     let checked = result.unwrap();
     no_panic(&checked);
-    assert_eq!(checked.len(), 0);
+    assert_eq!(checked.len(), 1, "{checked:#?}");
+    assert!(
+        checked[0]
+            .help
+            .iter()
+            .any(|help| help.starts_with("Excessive stack depth comparing types")),
+        "{checked:#?}"
+    );
 }
 
 #[test]

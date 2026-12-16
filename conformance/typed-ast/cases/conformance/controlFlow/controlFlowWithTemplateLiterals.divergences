@@ -1,5 +1,6 @@
-types: 0 of 22 tsc entries compared, 0 differ
+types: 1 of 22 tsc entries compared, 0 differ
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
 line 6: ours: `declare` is not allowed in a script (tsc accepts)
+line 7: ours: Type '{ test: string; } | {}' is not assignable to type 'object'. (tsc accepts)

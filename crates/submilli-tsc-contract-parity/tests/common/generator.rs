@@ -7,8 +7,9 @@
 //! statements: conditions, narrowed reads and typed uses of them, `&&`,
 //! `||`, `??`, `? :`, `!`, `typeof` and `===` tests, loops (each bounded
 //! by a counter) that assign the locals to one another, calls of a setter
-//! between a test of a global and a read of it, a `number` held at an
-//! enum's type and an array held at a wider element type: the places where
+//! between a test of a global and a read of it, an array held at a wider
+//! element type (a `number` held at an enum's type too, until PRF-004's
+//! rule of row `nominal-enums` rejected it): the places where
 //! INT-006's reviews found the causes of `docs/divergences.md` §7. Since
 //! INT-019, a value may also pass through an object literal, a spread or
 //! an array literal and be read back by its field or element (profile
@@ -327,7 +328,8 @@ struct Profile {
     globals: bool,
     /// Locals, assigned to one another, and loops.
     locals: bool,
-    /// A `number` held at the enum's type, an array at a wider one.
+    /// An array held at a wider element type (and, until PRF-004 made
+    /// row `nominal-enums` the checker's, a `number` at the enum's type).
     holds: bool,
     /// `??` and `NaN`, the places of `coalesce-condition-narrowing` and of
     /// what was `and-falsy-operand`'s `number` (a type since PRF-016):
@@ -1453,8 +1455,9 @@ impl Script {
             82..=89 if self.profile.writes && (self.globals.is_empty() || self.rng.chance(50)) => {
                 self.member_write(indent)
             }
-            90..=92 if self.profile.holds => self.enum_hold(indent),
-            93..=94 if self.profile.holds => self.array_hold(indent),
+            // (A `number` held at the enum's type was `90..=92` until
+            // PRF-004: row `nominal-enums` rejects it since, D-906.)
+            90..=94 if self.profile.holds => self.array_hold(indent),
             95..=97 if loops > 0 => {
                 let condition = self.condition(0);
                 let jump = self.jump();
@@ -2022,24 +2025,6 @@ impl Script {
         };
         format!(
             "{indent}if ({test}) {{\n{inner}set{setter}();\n{inner}acc = acc.concat(String({read}), \",\");\n{indent}}}\n"
-        )
-    }
-
-    /// A `number` held at the enum's type, then tested.
-    fn enum_hold(&mut self, indent: &str) -> String {
-        let Some(number) = self.atom_where(|name| name.ty.text == "number") else {
-            return String::new();
-        };
-        let name = format!("k{}", self.constants);
-        self.constants += 1;
-        let use_ = match self.rng.below(3) {
-            0 => format!("String({name} || \"d\")"),
-            1 => format!("String(!{name})"),
-            _ => format!("String({name} ? \"t\" : \"f\")"),
-        };
-        format!(
-            "{indent}const {name}: E = {};\n{indent}acc = acc.concat({use_}, \",\");\n",
-            number.text
         )
     }
 

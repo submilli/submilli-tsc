@@ -1308,6 +1308,15 @@ fixes an entry removes it in the same change. IDs are never reused.
 
 ## I-108 — A question the lowering asks of the checker past its instantiation depth is "no lowering"
 
+- **Fixed (PRF-004, D-907).** The checker keeps the error of its
+  instantiation limit that a question after the check reached
+  (`note_instantiation_limit`, a marked intervention), and the lowering,
+  meeting the error type in a program with no error, reports that error
+  (TS2589, or its circular forms) at the construct, naming row
+  `relation-depth` (O-121), not "the type `Partial<…`" (test
+  `a_type_the_lowering_instantiates_past_the_checkers_depth_reports_its_error`,
+  `relation_hooks.rs`). 49 levels still lower. In a program with errors,
+  the error type is read as before (the contract's `Error`).
 - Repro: `function f(x: Partial<Partial<…<{ a: number }>…>>): void {}`
   with `Partial` nested 50 times (found by the INT-005 review, round 1,
   2026-11-12).
@@ -3354,7 +3363,7 @@ INT-030.
 - Proposed fix (a runtime change): `delete_builtin` removes an index of a
   built-in array (a hole, as the runtime's array holes are represented),
   or throws where the runtime cannot represent a hole; the language side
-  is PRF-004's (rows `writable-member-invariance`, `array-invariance`),
+  is PRF-020's (rows `writable-member-invariance`, `array-invariance`),
   which reject the assignment that makes the view.
 - Upstream issue: SUB-2429 (filed 2026-11-22, the Submilli team's `interpreter` project).
   Records: row `delete-builtin-element` (§12). The parity script waits for
@@ -5791,7 +5800,7 @@ INT-030.
   the slot; a rest override packs the slot's arguments.
 - Upstream issue: SUB-2488 (filed 2026-11-25, the Submilli team's `interpreter` project). Records: row `override-extra-parameters`
   (§12); the parity script waits for the issue's id (D-219). The rest
-  form may also be row `rest-and-overrides`' (O-35, PRF-004), which
+  form may also be row `rest-and-overrides`' (O-35, PRF-018), which
   decides whether an override may replace parameters with a rest.
 - Fixed upstream at `465e9495` (INT-091's re-pin, D-689): SUB-2488
   (`2deb070f`); parity `856_override_extra_parameters.ts` runs
@@ -6505,8 +6514,8 @@ INT-030.
   JavaScript: `x.length` of `5`, `undefined`.
 - Ours: `TypeError: Member is not callable`: the tree calls `m` with a
   number where its parameter is `string`. Row `method-parameter-variance`
-  (O-23) rejects the assignment once PRF-004 builds it.
-- Owner: PRF-004 (row `method-parameter-variance`).
+  (O-23) rejects the assignment once PRF-018 builds it.
+- Owner: PRF-018 (row `method-parameter-variance`).
 
 ## I-399 — A spread of a value held at an interface whose method a class's instance has copies the method
 
@@ -14116,7 +14125,7 @@ said:
 - Cause: the literal `[]` is `never[]`, assignable both to `number[]` and
   to `unknown[]` (array covariance), and both names hold the one array.
 - Row `array-invariance` (O-20) makes mutable arrays invariant.
-- Owner: PRF-004 (row `array-invariance`).
+- Owner: PRF-020 (row `array-invariance`).
 
 ## I-767 — An `unknown[]` fallback array joined with another array's type absorbs it
 
@@ -14142,7 +14151,7 @@ said:
   then reduces with `unknown[]` to the union, and the write is an error.
   Row `no-evolving-any`'s fallback is the operator's (O-05, O-177); its
   over-approximation states the hole.
-- Owner: PRF-004 (row `array-invariance`), with I-766.
+- Owner: PRF-020 (row `array-invariance`), with I-766.
 
 ## I-768 — Row `any-ban`'s finding beside, or in place of, another diagnostic
 
@@ -14357,9 +14366,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   hold, for its own facts. For the operator with row
   `object-type-truthiness`: keep this residue, or have O-131 decided
   where no such cycle can arise.
-- Owner: PRF-004 (owner of the `Proposed` truthiness row
-  `empty-object-route-truthiness`): bring the consequence to the operator
-  with that row; a criterion that avoids the cycle must still be
+- Owner: PRF-010 (owner of the `Proposed` truthiness row
+  `empty-object-route-truthiness`, passed from PRF-004 by D-907): bring
+  the consequence to the operator with that row; a criterion that avoids the cycle must still be
   TypeScript's relation (D-892).
 
 ## I-777 — A chain of relations nested through row `object-type-truthiness` meets the pin's per-push stack scan
@@ -14451,7 +14460,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   D-899); the declared value is beyond O-143's words.
 - Record: row `shared-type-parameter-assignment` (`Proposed`, rule 4,
   D-902).
-- Owner: the operator's decision on the row, then PRF-004 (relation
+- Owner: the operator's decision on the row, then PRF-018 (relation
   hooks).
 
 
@@ -14479,3 +14488,185 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   share the open parts of the outer walk.
 - Owner: PRF-010 (profile closure: no unexplained `submilli` failure).
   Pick up with PRF-010, or earlier if a corpus or fixture case shows it.
+
+## I-783 — The strict check's error is not elaborated where the pin elaborates
+
+- Program (PRF-004's round-1 behavior review, 2026-12-16): `declare const
+  e: {}; const o: { a: object } = { a: e };` in `submilli` mode.
+- TypeScript (`tsc --strict`): no error (`{}` is assignable to `object`).
+- Ours (`submilli` mode): row `empty-object-type`'s TS2322 is reported at
+  `o` with the relation's chain; where the pin itself reports such a
+  relation (`checkTypeRelatedToAndOptionallyElaborate`), `elaborateError`
+  would point at the property `a` of the literal. The error is right; its
+  place is coarser.
+- Cause: site 1 of the strict check (D-906) runs the reported relation
+  only, not the pin's elaboration of an expression's parts.
+- Fix: at an elaborating site, run `elaborate_error` with the strict
+  relation before the reported run, as the pin does with its own.
+- A second form (PRF-004's round-2 behavior review): `enum E { A = 1 }
+  declare const src: { k: "a" | "b"; e: number }; const v: { k: "a"; e: E }
+  | { k: "b"; e: E } = src;` gets TS2322 naming `nominal-enums` whose chain
+  ends at the last union member's elaboration ("Type '"a"' is not
+  assignable to type '"b"'"), not at the enum: the pin accepts by
+  discriminant decomposition, and the reported strict run's chain is the
+  last member's. The chain should end at the hook's reason.
+- A third form (PRF-004's round-9 rust review): `enum E { A = 1 }
+  interface S { f: { (x: string): E; (x: number): number } }
+  interface T { f: (x: number) => E } const s = null as unknown as S;
+  const w: T = s;` gets TS2322 naming `nominal-enums` whose chain is the
+  first overload's ("Types of parameters 'x' and 'x' are incompatible."):
+  the pin elaborates only a source's first signature, and the hook fired
+  in the second, unreported, so no hook fired on the reported path and
+  the row is the unreported run's (D-907 (26)). The chain should show the
+  hook's reason (the second overload's `number` at `E`).
+- Owner: PRF-018 (relation rows after PRF-004). Pick up with PRF-018.
+
+## I-784 — Rows `nominal-enums` and `empty-object-type` give their TS2322 no repair
+
+- Program (PRF-004's round-1 behavior review, 2026-12-16): `enum E { A, B
+  } let n = 1; const e: E = n;` and `declare const v: {}; const o: object
+  = v;` in `submilli` mode.
+- TypeScript: no error.
+- Ours: TS2322 naming the row, with the row's text and no `Help` (a cast
+  `n as E` for O-31; a narrowing or `object` for O-26). A cast's TS2352
+  under row `cast-call-missing-argument` has its note (D-907 (17)).
+- Fix: a hint per row, from its repair column, in `hints.rs`.
+- Owner: DIA-004 (diagnostic repairs). Pick up with DIA-004.
+
+## I-785 — The pin resolves a call in a flow loop again at each walk, exponential in its nesting
+
+- Program (PRF-004's round-1 performance review, 2026-12-16): `function
+  id<T>(v: T): T { return v; } let x: number | string = 0; for (let i =
+  0; i < 3; i++) { x = id(id(id(... x ...))); }` with the call nested 18
+  deep.
+- TypeScript: no error; the pin's own check takes time that grows
+  exponentially with the nesting (each loop walk resolves the inner calls
+  again under a new flow type), in `pin` mode too.
+- Ours: the same cost (the strict check adds no walk of its own:
+  `nested_generic_calls_in_a_loop_cost_what_the_pins_cost`).
+- Owner: HRD-002 (budgets on source input). Pick up with HRD-002's
+  per-program check budget.
+
+## I-786 — The strict check's nested runs reach the instantiation depth the pin does not
+
+- Program (PRF-004's round-2 rust review, 2026-12-16): a chain of
+  functions `f_k` returning `t_k(n) ? "a" : "b"`, with `t_k(e: E | {
+  toString: (radix?: number) => ReturnType<typeof f_{k+1}> | string })`
+  and `n: number`, 150 links.
+- TypeScript (`tsc --strict`): no error.
+- Ours (`submilli` mode): TS5114 "Instantiations of type 'ReturnType'
+  appear infinitely circular." with no row (besides row `nominal-enums`'s
+  errors at each call).
+- Cause: the pin relates `n` to `E`, the union's first member, and stops;
+  the strict check's hook turns that false, so it relates `n` to the
+  second member, which resolves `f_{k+1}`'s return type, whose body's
+  call runs the next strict check inside this one: the strict runs nest
+  until the instantiation depth (100).
+- Fix: a site reached while a strict run is in progress is queued and
+  run when the outermost run ends (iteration, not nesting), so each
+  link's lazy resolution starts at depth zero as in the pin.
+- Owner: PRF-018 (relation rows after PRF-004). Pick up with PRF-018.
+
+## I-787 — An index signature's constraint on a property is no site of the strict check
+
+- Program (PRF-004's round-2 behavior review, 2026-12-16): `enum E { A =
+  1 } interface I { [k: string]: E; x: number }`.
+- TypeScript: no error (`number` is assignable to `E`).
+- Ours (`submilli` mode): no error; row `nominal-enums` would give the
+  pin's TS2411. `checkIndexConstraintForProperty` relates with
+  `isTypeAssignableTo` and reports with `error`, which the strict check's
+  sites do not see. No run-time hole is known (an object literal built
+  for `I` is checked; a class's index signature is refused).
+- Fix: a site at `checkIndexConstraintForProperty` (and the other
+  `isTypeAssignableTo` + `error` reporting sites), as D-907's heritage
+  site does for `issueMemberSpecificError`.
+- Owner: PRF-018. Pick up with PRF-018.
+
+## I-788 — O-26's emptiness resolves a class's members where the pin does not, in a program with errors
+
+- Program (PRF-004's round-7 rust review, 2026-12-16):
+  `function mk(x: unknown) { return class { k = 1; }; }`
+  `const c = null as unknown as C; const o: object = c;`
+  `const x = new C().k; class C extends mk(x) {}`.
+- TypeScript: TS7022, TS2449, TS2339, TS2506.
+- Ours (`submilli` mode): the same four, the row's TS2322 at `o`, and a
+  rowless TS2310 ("Type 'C' recursively references itself as a base
+  type") the pin does not report: with no resolution in progress, the
+  hook resolves `C`'s members (and so its base) at `o`, before the
+  statement where the pin first resolves them, which moves the
+  circularity the pin reports. No program free of the pin's errors was
+  found whose result changes (the undecided rule of D-907 (22) covers a
+  resolution in progress).
+- Fix: also leave a type whose members are unresolved undecided outside
+  a resolution, and decide it when the file's check ends (every O-26
+  site over an unresolved class deferred), if a program with no pin
+  error is found.
+- Owner: PRF-018. Pick up with PRF-018.
+
+## I-789 — A cast's strict check assumes a pair related across cast orientations
+
+- Program (PRF-004's round-10 rust review, 2026-12-16):
+  `interface P { f: (x?: number) => number; h: HP }`
+  `interface Q { f: (x: number) => number; h: HQ }`
+  `interface HP { m(x: P): void } interface HQ { m(x: Q): void }`
+  `function mk(q: Q, hq: HQ) { const c1 = hq as HP; }`.
+- TypeScript: no error.
+- Ours (`submilli` mode): no error. Row `cast-call-missing-argument`
+  (O-172) would reject it: `hq.m` is given a `P` as a `Q`, and its `h.m`
+  then calls `f()` of a `Q` with no argument, whose `x: number` gets
+  `undefined`.
+- Cause: inside `m`'s flipped parameter, `(HP, HQ)` is met again with the
+  value at the source; the relater's maybe stack holds it from the cast's
+  start, with the value at the target, and answers it as assumed related.
+  A key on the maybe stack does not carry its cast orientation (D-907
+  (13) records it with each key, but membership ignores it).
+- Fix: look a key up on the stack together with its orientation (an
+  orientation-tagged key), so a pair assumed in one orientation is related
+  in the other.
+- Fixed in PRF-004 (D-916, D-907 (28)), not PRF-018 as first recorded: a
+  strict relater's keys carry the cast's orientation (`oriented_key`), in
+  the maybe stack, the caches and the overflow record; `c1` is TS2352
+  naming row `cast-call-missing-argument`
+  (`a_cast_assumed_related_under_a_flipped_method_is_recorded_in_its_own_orientation`).
+
+## I-790 — Lowering a deep interface chain's signature costs a step of seconds past about 170 levels
+
+- Program (found by PRF-004's round-12 rust review, 2026-12-16):
+  `interface T{k} { m(x: T{k-1} | null): T{k-1} & { z?: 1 } }` for
+  k = 1..171 (with `interface T0 {}`), and
+  `export function g(t: T171): T171 { return t; }`.
+- Observed (`check_submilli`): about 0.15 to 0.19 s at 170 levels, 2.1
+  to 2.6 s at 171 (peak RSS about 0.43 GB by `/usr/bin/time -l` in
+  PRF-004's round-13 performance check; the round-12 reviewer saw about
+  1 GB); one more such function at 180 levels added about 1 s (not
+  reproduced). The pin's check takes about 5 ms at either size.
+- Cause, as far as measured: the lowering, not the strict check. The same
+  step appears where the strict check has nothing to relate
+  (`T171 → T171`); the lowering writes the expanded type out at each use
+  (D-204, D-842: work that grows faster than the source but ends, no
+  finding until HRD-002). The base (b3568c572, before PRF-004) has the
+  same step: 0.162 s at 170 levels, 2.06 s at 171, against the
+  candidate's 0.155 s and 2.17 s.
+- Owner: HRD-002 (budgets and adversarial closure). Run the repro only
+  under a memory cap.
+
+## I-791 — O-172 does not read a generic rest constrained by a tuple
+
+- Program (found by PRF-004's round-13 rust review, 2026-12-16):
+  `function h<T extends [number, string]>(...args: T): number { return 1; }`
+  `export const c6 = h as (...x: number[]) => number;`
+- TypeScript: no error. A call `h()` is TS2555 (the constraint's tuple
+  requires its elements), so the cast lets a call leave out arguments the
+  value requires: within O-172's words.
+- Ours (`submilli` mode): no TS2352. The lowering refuses the cast's value
+  (STC0025, "a value of the type `<T extends [number, string]>(...args:
+  T) => number` used as `(...x: number[]) => number`"), so nothing
+  unsound runs.
+- Cause: `hook_cast_call_missing_argument` counts the value's required
+  arguments by `get_min_argument_count` of its signature; a rest of a type
+  parameter is no tuple there (0 required), though its constraint's tuple
+  requires two.
+- Fix: read a type-parameter rest's constraint (its tuple's required
+  elements) in the hook.
+- Owner: PRF-018 (signature relation hooks), with row
+  `cast-call-absent-argument`. Pick up with PRF-018.

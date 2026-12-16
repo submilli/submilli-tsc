@@ -132,6 +132,10 @@ use crate::sources::{Files, text_of};
 
 use rank::{Work, count};
 
+/// Row `cast-call-missing-argument` (O-172), whose cast error has its own
+/// repair note.
+const CAST_CALL_MISSING_ARGUMENT: &str = "cast-call-missing-argument";
+
 /// The most candidates a list names (`docs/diagnostics.md`, "Hint
 /// catalog"); the help names the total beside them.
 const CANDIDATES: usize = 20;
@@ -382,6 +386,17 @@ pub(crate) fn attach(
                     hinter.unassigned(node, &mut related)?
                 }
                 (Some(Family::Definite), Some(&node)) => hinter.uninitialized(root, node)?,
+                // A relation hook's cast error (D-907): a cast through
+                // `unknown` steers around the row, so no such rewrite; row
+                // `cast-call-missing-argument`'s repair is its note.
+                (Some(Family::Cast), Some(_))
+                    if diagnostic.submilli_rule == Some(CAST_CALL_MISSING_ARGUMENT) =>
+                {
+                    vec![Help::Note {
+                        text: "pass every argument the function requires: cast to a function type whose parameters it requires too, or call the function where it is named".to_string(),
+                    }]
+                }
+                (Some(Family::Cast), Some(_)) if diagnostic.submilli_rule.is_some() => Vec::new(),
                 (Some(Family::Cast), Some(&node)) => hinter.cast(root, node)?,
                 _ => Vec::new(),
             };

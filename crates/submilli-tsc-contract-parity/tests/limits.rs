@@ -4655,8 +4655,10 @@ fn int130_shape(form: &str, k: usize) -> String {
         "union" => (nested("o.#x"), "7".to_string(), run),
         "brand" => (nested("(#x in o ? 7 : 0)"), "7".to_string(), run),
         "static-brand" => (nested("(#s in o ? 0 : 7)"), "7".to_string(), run),
-        // A brand check guarded for the four primitive tags `{}` may
-        // hold, and for the one of `{ length: number }` (D-748 (c)).
+        // A brand check guarded for the four primitive tags `object` may
+        // hold (an interface holding a primitive assigned to it; `{}` is
+        // no `object` since PRF-004, row `empty-object-type`), and for the
+        // one of `{ length: number }` (D-748 (c)).
         "guarded-four" => (nested("(#x in p ? 7 : 0)"), "7".to_string(), run),
         "guarded-one" => (nested("(#x in l ? 0 : 7)"), "7".to_string(), run),
         // A private name read on an intersection: a checked view.
@@ -4667,7 +4669,7 @@ fn int130_shape(form: &str, k: usize) -> String {
         _ => (nested("this.a"), "7".to_string(), run),
     };
     format!(
-        "// result: 7\nclass C {{\n  #x = 7;\n  static #s = 0;\n  accessor a = 7;\n  static #t(): number {{\n    return 0;\n  }}\n  #m(): number {{\n    return 7;\n  }}\n  run(o: C | D, p: {{}}, l: {{ length: number }}): number {{\n    return {inner};\n  }}\n  static probe(q: C & {{ k: number }}): number {{\n    try {{\n      return {probe};\n    }} catch (e) {{\n      return 7;\n    }}\n  }}\n}}\nclass D extends C {{\n  d = 1;\n  k = 1;\n}}\nfunction main(): number {{\n  return {call};\n}}\n"
+        "// result: 7\nclass C {{\n  #x = 7;\n  static #s = 0;\n  accessor a = 7;\n  static #t(): number {{\n    return 0;\n  }}\n  #m(): number {{\n    return 7;\n  }}\n  run(o: C | D, p: object, l: {{ length: number }}): number {{\n    return {inner};\n  }}\n  static probe(q: C & {{ k: number }}): number {{\n    try {{\n      return {probe};\n    }} catch (e) {{\n      return 7;\n    }}\n  }}\n}}\nclass D extends C {{\n  d = 1;\n  k = 1;\n}}\nfunction main(): number {{\n  return {call};\n}}\n"
     )
 }
 

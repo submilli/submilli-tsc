@@ -14,10 +14,12 @@
 //! and nothing of the product, and is not compiled into it.
 //!
 //! What it does not own: the causes' rules and their diagnostics, which
-//! PRF-004 and PRF-005 build in the layer after the check, and anything of
+//! PRF-004, PRF-018 to PRF-021 and PRF-005 build after the check, and anything of
 //! the lowering. A cause whose row is built leaves with its detector: rows
 //! `and-falsy-operand` and `object-type-truthiness` are types in `submilli`
-//! mode since PRF-016 (D-888), and their programs run as JavaScript.
+//! mode since PRF-016 (D-888), and their programs run as JavaScript;
+//! `nominal-enums` is the checker's strict check since PRF-004 (D-906),
+//! which rejects its programs.
 
 #![deny(
     clippy::unwrap_used,
@@ -89,8 +91,6 @@ pub enum Cause {
     /// `loop-incomplete-narrowing` (O-130): a narrowed read whose type the
     /// flow walk took from an analysis it had not finished.
     LoopIncompleteNarrowing,
-    /// `nominal-enums` (O-31): a `number` held at a numeric enum's type.
-    NominalEnums,
     /// `array-invariance` (O-20): an array held at a mutable array type of
     /// another element type.
     ArrayInvariance,
@@ -112,14 +112,13 @@ pub enum Cause {
 
 impl Cause {
     /// Every cause, in the order of `docs/divergences.md` §7.
-    pub const ALL: [Cause; 11] = [
+    pub const ALL: [Cause; 10] = [
         Cause::NarrowingAcrossCalls,
         Cause::NarrowingAcrossOwnCalls,
         Cause::PathNarrowingAcrossCalls,
         Cause::DeleteElementNarrowing,
         Cause::CoalesceConditionNarrowing,
         Cause::LoopIncompleteNarrowing,
-        Cause::NominalEnums,
         Cause::ArrayInvariance,
         Cause::AssertionPredicates,
         Cause::GuardFalseBranch,
@@ -136,7 +135,6 @@ impl Cause {
             Cause::DeleteElementNarrowing => "delete-element-narrowing",
             Cause::CoalesceConditionNarrowing => "coalesce-condition-narrowing",
             Cause::LoopIncompleteNarrowing => "loop-incomplete-narrowing",
-            Cause::NominalEnums => "nominal-enums",
             Cause::ArrayInvariance => "array-invariance",
             Cause::AssertionPredicates => "assertion-predicates",
             Cause::GuardFalseBranch => "guard-false-branch",

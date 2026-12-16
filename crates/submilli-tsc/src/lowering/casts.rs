@@ -1038,7 +1038,7 @@ impl Lowerer<'_, '_> {
                     "a call of the method `{text}` through a cast whose parameters it does not take"
                 ),
                 format!(
-                    "TypeScript compares a method's parameters both ways, so the cast lets the call pass `{text}` arguments its parameters do not take, which Submilli rejects once PRF-004 builds row `method-parameter-variance` (the operator's O-23); widen the method's parameters, or cast to a function type of its own"
+                    "TypeScript compares a method's parameters both ways, so the cast lets the call pass `{text}` arguments its parameters do not take, which Submilli rejects once PRF-018 builds row `method-parameter-variance` (the operator's O-23); widen the method's parameters, or cast to a function type of its own"
                 ),
             ),
             CastCall::Unrelated { .. } | CastCall::View(_) | CastCall::Value => {
@@ -1067,7 +1067,7 @@ enum CastCall {
     /// run time (O-40), of a function type (row `cast-targets`).
     Unproven { access: Node, cast: TypeId },
     /// Assignable only by a method's parameters compared both ways: the
-    /// member does not take the cast's parameters (O-23, PRF-004).
+    /// member does not take the cast's parameters (O-23, PRF-018).
     Bivariant { access: Node },
     /// A defence: the call resolved to no signature of the cast's type, or
     /// to one no signature of the member's relates to, which TypeScript's

@@ -470,7 +470,9 @@ fn a_class_expression_a_type_meets_first_is_refused_at_its_place() {
     // alone: no refusal of its own.
     for (source, text, construct) in [
         (
-            "function f([a, t = new (class {})()]: [number, object?]): number {\n  return a;\n}\nfunction main(): number {\n  return f([1]);\n}\n",
+            // (`unknown?`: an empty class's instance is no `object` in
+            // `submilli` mode, row `empty-object-type`, D-906.)
+            "function f([a, t = new (class {})()]: [number, unknown?]): number {\n  return a;\n}\nfunction main(): number {\n  return f([1]);\n}\n",
             "new (class {})()",
             "a `new` of a value of type `typeof (Anonymous class)`",
         ),

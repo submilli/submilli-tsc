@@ -1,6 +1,7 @@
-//! The detectors of the two causes that operator rows of `docs/divergences.md`
-//! end where a value is held at a declared type (§7's opening):
-//! `nominal-enums` (O-31) and `array-invariance` (O-20). A value is held at
+//! The detector of the cause that an operator row of `docs/divergences.md`
+//! ends where a value is held at a declared type (§7's opening):
+//! `array-invariance` (O-20; `nominal-enums`, O-31, is the checker's since
+//! PRF-004, D-906). A value is held at
 //! a declared type where it initializes a variable of an annotated type,
 //! is assigned to a variable (`=`, or the value of `x op= y`; `x++` and
 //! `x--` are not lowered yet), is an argument of a call (at the parameter's
@@ -8,8 +9,8 @@
 //! function of an annotated return type. Where both types are functions
 //! of one call signature, what the held function returns is held at what
 //! the place's returns, and what a caller gives the place's parameters is
-//! held at the held function's (one level). A type parameter's type is
-//! held as its base constraint. An array is held at another type where
+//! held at the held function's (one level). An array is held at another
+//! type where
 //! another place may hold it too (`holds_a_shared_array`): a fresh array
 //! is written through one type only.
 
@@ -17,7 +18,7 @@ use submilli_front_end::compiler_error::CompilerFailure;
 
 use super::{Cause, Scan};
 use crate::prelude::{
-    Node, SignatureKind, SyntaxKind, TypeFlags, TypeId, get_source_file_of_node, is_function_like,
+    Node, SignatureKind, SyntaxKind, TypeId, get_source_file_of_node, is_function_like,
 };
 
 /// A type held at another: the value's own, or one of a function type's.
@@ -32,24 +33,13 @@ struct Held {
 }
 
 impl Scan<'_, '_> {
-    /// Both detectors, over every place a value is held at a declared type.
+    /// The detector, over every place a value is held at a declared type.
     pub(super) fn flows(&mut self) -> Result<(), CompilerFailure> {
         for (value, target) in self.held_values() {
             let Some(source) = self.facts(value).map(|facts| facts.ty) else {
                 continue;
             };
             for held in self.held_types(source, target) {
-                if self.number_at_an_enum(held.source, held.target) {
-                    let (text, target) =
-                        (self.text(value), self.checker.type_to_string(held.target));
-                    self.found(
-                        Cause::NominalEnums,
-                        value,
-                        format!(
-                            "a `number` of `{text}` is held at the numeric enum type `{target}`"
-                        ),
-                    )?;
-                }
                 if (!held.direct || self.holds_a_shared_array(value))
                     && let Some(element) = self.array_at_another_element(held.source, held.target)
                 {
@@ -265,22 +255,6 @@ impl Scan<'_, '_> {
             self.constituents(facts.ty)
                 .into_iter()
                 .any(|member| self.checker.is_array_or_tuple_type(member))
-        })
-    }
-
-    /// `nominal-enums` (O-31): the type `source` has the member `number`
-    /// (a type parameter's by its base constraint), and `target` a member
-    /// of a numeric enum; the row's rule makes `number` no numeric enum. (A
-    /// place of `E | number` has no member of `E` left: the union's literal
-    /// reduction takes the enum's members into `number`.)
-    fn number_at_an_enum(&mut self, source: TypeId, target: TypeId) -> bool {
-        let number = self.checker.number_type;
-        if !self.constrained_constituents(source).contains(&number) {
-            return false;
-        }
-        self.constituents(target).into_iter().any(|member| {
-            let flags = self.checker.ty(member).flags;
-            flags.intersects(TypeFlags::ENUM_LIKE) && flags.intersects(TypeFlags::NUMBER_LIKE)
         })
     }
 

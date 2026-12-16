@@ -105,9 +105,17 @@ impl<'a> Checker<'a> {
         recursion_flags: RecursionFlags,
     ) -> Ternary {
         // PORT: perf. One borrow of `r` for `overflow` and the relation.
-        let (overflow, kind) = {
+        // SUBMILLI INTERVENTION (D-907): and the relating stack's depth, at
+        // which a strict failure the depth's hook caused holds; Go:
+        // checker/relater.go:recursiveTypeRelatedTo.
+        let (overflow, kind, strictness, depth) = {
             let rb = r.borrow();
-            (rb.overflow, rb.kind)
+            (
+                rb.overflow,
+                rb.kind,
+                rb.strictness,
+                rb.source_stack.len().max(rb.target_stack.len()),
+            )
         };
         if overflow {
             // Note that stack depth overflows can cause _any_ relation involving structured types to become false, so it is
@@ -122,7 +130,13 @@ impl<'a> Checker<'a> {
             is_identity,
             false, /*ignoreConstraints*/
         );
-        let entry = self.relation_of(kind).borrow().get(id);
+        // SUBMILLI INTERVENTION (D-907): a strict relater holds the pair by
+        // a key of its cast orientation (`oriented_key`); Go:
+        // checker/relater.go:recursiveTypeRelatedTo.
+        let id = self.oriented_key(strictness, id);
+        // SUBMILLI INTERVENTION (D-906): a strict check's relater reads its
+        // own cache (`profile::relations`); Go: checker/relater.go:recursiveTypeRelatedTo.
+        let entry = self.relater_relation(kind, strictness).borrow().get(id);
         if entry != RelationComparisonResult::NONE {
             if report_errors
                 && entry.intersects(RelationComparisonResult::FAILED)
@@ -130,6 +144,13 @@ impl<'a> Checker<'a> {
             {
                 // We are elaborating errors and the cached result is a failure not due to a comparison overflow,
                 // so we will do the comparison again to generate an error message.
+            } else if entry.intersects(RelationComparisonResult::FAILED)
+                && !self.cached_failure_stands(kind, strictness, id, depth)
+            {
+                // SUBMILLI INTERVENTION (D-907): a strict failure that does
+                // not hold here (a hook was undecided in it, or the depth's
+                // hook caused it deeper than here) is related again; Go:
+                // checker/relater.go:recursiveTypeRelatedTo.
             } else {
                 self.reliability_flags |= entry
                     & (RelationComparisonResult::REPORTS_UNMEASURABLE
@@ -146,6 +167,9 @@ impl<'a> Checker<'a> {
                 if entry.intersects(RelationComparisonResult::SUCCEEDED) {
                     return Ternary::TRUE;
                 }
+                // SUBMILLI INTERVENTION (D-907): a strict failure a hook
+                // caused names that hook; Go: checker/relater.go:recursiveTypeRelatedTo.
+                self.note_cached_failure(kind, strictness, id);
                 return Ternary::FALSE;
             }
         }
@@ -174,6 +198,9 @@ impl<'a> Checker<'a> {
                 is_identity,
                 true, /*ignoreConstraints*/
             );
+            // SUBMILLI INTERVENTION (D-907): as `id`; Go:
+            // checker/relater.go:recursiveTypeRelatedTo.
+            let broadest_equivalent_id = self.oriented_key(strictness, broadest_equivalent_id);
             if r.borrow().maybe_keys_contain(&broadest_equivalent_id) {
                 return Ternary::MAYBE;
             }
@@ -189,7 +216,12 @@ impl<'a> Checker<'a> {
                 // We stop relating if we reach 100 levels of nesting. This is a backstop to catch infinite recursion
                 // that wasn't caught by isDeeplyNestedType. It will also stop relating types that truly are over 100
                 // levels deep, but those are exceedingly rare.
-                return Ternary::MAYBE;
+                // SUBMILLI INTERVENTION (O-121): a strict check's relation
+                // fails here (row `relation-depth`), the pin's assumes the
+                // types related (`hook_relation_depth`); Go:
+                // checker/relater.go:recursiveTypeRelatedTo.
+                drop(guard);
+                return self.hook_relation_depth(r, strictness, source, target, report_errors);
             }
             let maybe_start = rb.maybe_keys.len() as i32;
             rb.push_maybe_key(id);
@@ -224,11 +256,16 @@ impl<'a> Checker<'a> {
         };
         let save_reliability_flags = self.reliability_flags;
         self.reliability_flags = RelationComparisonResult::NONE;
+        // SUBMILLI INTERVENTION (D-907): a strict run keeps the hook that
+        // fired in the pair apart, and beside the pair's failure in its
+        // cache; Go: checker/relater.go:recursiveTypeRelatedTo.
+        let scope = self.enter_fired_scope();
         let result = if expanding_flags == ExpandingFlags::BOTH {
             Ternary::MAYBE
         } else {
             self.structured_type_related_to(r, source, target, report_errors, intersection_state)
         };
+        self.leave_pair_scope(scope, kind, strictness, id, result == Ternary::FALSE, depth);
         let propagating_variance_flags = self.reliability_flags;
         self.reliability_flags |= save_reliability_flags;
         let at_depth_zero = {
@@ -262,10 +299,14 @@ impl<'a> Checker<'a> {
             // A false result goes straight into global cache (when something is false under
             // assumptions it will also be false without assumptions)
             let mut rb = r.borrow_mut();
-            self.relation_of(rb.kind).borrow_mut().set(
-                id,
-                RelationComparisonResult::FAILED | propagating_variance_flags,
-            );
+            // SUBMILLI INTERVENTION (D-906): into the strict check's own
+            // cache for its relater; Go: checker/relater.go:recursiveTypeRelatedTo.
+            self.relater_relation(rb.kind, rb.strictness)
+                .borrow_mut()
+                .set(
+                    id,
+                    RelationComparisonResult::FAILED | propagating_variance_flags,
+                );
             rb.relation_count -= 1;
             drop(rb);
             self.reset_maybe_stack(r, maybe_start, propagating_variance_flags, false);
@@ -286,7 +327,9 @@ impl<'a> Checker<'a> {
         let rb = &mut *guard;
         let maybe_start = maybe_start as usize;
         if mark_all_as_succeeded {
-            let mut relation = self.relation_of(rb.kind).borrow_mut();
+            // SUBMILLI INTERVENTION (D-906): into the strict check's own
+            // cache for its relater; Go: checker/relater.go:resetMaybeStack.
+            let mut relation = self.relater_relation(rb.kind, rb.strictness).borrow_mut();
             for &key in &rb.maybe_keys[maybe_start..] {
                 relation.set(
                     key,

@@ -23,7 +23,7 @@ refused-construct	a `Constructor`	EXT-001	9
 refused-construct	a `DebuggerStatement`	INT-098	6
 refused-construct	a `DeclareKeyword`	INT-098	1
 refused-construct	a `FunctionDeclaration`	EXT-001	469
-refused-construct	a `GetAccessor`	EXT-001	46
+refused-construct	a `GetAccessor`	EXT-001	47
 refused-construct	a `HeritageClause`	PRF-008	2
 refused-construct	a `MethodDeclaration`	EXT-001	38
 refused-construct	a `MethodSignature`	INT-098	3
@@ -46,7 +46,7 @@ refused-construct	a call of a callee that is not a name	EXT-001	14
 refused-construct	a call of a value of type `…`	INT-098	1
 refused-construct	a call that packs its arguments into `…`	INT-126	1
 refused-construct	a cast to `…`	PRF-006	18
-refused-construct	a class expression	EXT-001	62
+refused-construct	a class expression	EXT-001	63
 refused-construct	a default export (`…`)	PRF-008	98
 refused-construct	a function with properties	EXT-001	31
 refused-construct	a rest parameter of the type `…`	INT-124	1
@@ -68,7 +68,7 @@ refused-construct	an index signature of the class `…`	PRF-008	95
 refused-construct	an instantiation expression of a value of type `…`	INT-101	1
 refused-construct	an interface merged with the class `…`	PRF-008	32
 refused-construct	an update through `…`	INT-098	1
-refused-construct	the base `…` of the class `…`, which names no class	PRF-008	36
+refused-construct	the base `…` of the class `…`, which names no class	PRF-008	35
 refused-construct	the base `…` of the class `…`, which the global scope declares as no class	PRF-008	1
 refused-construct	the class `…` declared below the top level	EXT-001	43
 refused-construct	the class `…` read as a value	EXT-001	26

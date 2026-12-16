@@ -28,6 +28,10 @@ impl<'a> Checker<'a> {
             RelationKind::StrictSubtype
         } else if Rc::ptr_eq(relation, &self.comparable_relation) {
             RelationKind::Comparable
+        } else if let Some(kind) = self.strict_relation_kind(relation) {
+            // SUBMILLI INTERVENTION (D-906): the strict check's relations
+            // are of the pin's kinds (`profile::relations`); Go: none.
+            kind
         } else {
             debug_assert!(Rc::ptr_eq(relation, &self.identity_relation));
             RelationKind::Identity

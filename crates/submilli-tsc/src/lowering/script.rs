@@ -3801,6 +3801,14 @@ impl Lowerer<'_, '_> {
                 }
             }
             super::types::Outside::ArgumentsObject => return self.refuse_arguments_object(node),
+            // (Written through an alias of the script whose own type reached
+            // the limit, reported there: the alias's, as below.)
+            super::types::Outside::InstantiationLimit if self.is_rooted_type(t, outside, node) => {
+                return self.refuse_rooted(node);
+            }
+            super::types::Outside::InstantiationLimit => {
+                return self.report_instantiation_limit(node);
+            }
             super::types::Outside::TemplateStrings => {
                 return self.refuse_template_strings_type(node);
             }
@@ -3886,6 +3894,38 @@ impl Lowerer<'_, '_> {
             super::types::Outside::Unexpressed => {}
         }
         self.refuse_type_for_itself(node, t)
+    }
+
+    /// The checker's error of its instantiation limit, which a question
+    /// of the lowering's reached on a type at `node` (I-108, D-907),
+    /// reported at `node` under the checker's code and text: the type
+    /// holds the error type that limit gave, a type nested past the
+    /// checker's depth, which row `relation-depth` rejects (O-121).
+    fn report_instantiation_limit(&mut self, node: Node) -> Stop {
+        let Some((code, text)) = self.checker.instantiation_limit_after_check() else {
+            return Stop::Failed(CompilerFailure::Internal {
+                stage: CompilerStage::Infer,
+                span: None,
+                message: "lowering: an instantiation limit's refusal with no limit reached"
+                    .to_string(),
+            });
+        };
+        let message = crate::sources::text_of(text);
+        let span = match self.node_span(node) {
+            Ok(span) => span,
+            Err(failure) => return Stop::Failed(failure),
+        };
+        self.refusals.push(Diagnostic {
+            code: crate::diagnostic::Code::Ts(code),
+            severity: crate::diagnostic::Severity::Error,
+            span,
+            message,
+            chain: Vec::new(),
+            related: Vec::new(),
+            help: Vec::new(),
+            rule: Some("relation-depth"),
+        });
+        Stop::Refused
     }
 
     /// The text of the array type of `t`'s elements (`(number | boolean)[]`
@@ -4003,7 +4043,9 @@ impl Lowerer<'_, '_> {
         node: Node,
     ) -> bool {
         match outside {
-            super::types::Outside::Unexpressed => self.is_rooted_at_refused_alias(node),
+            super::types::Outside::Unexpressed | super::types::Outside::InstantiationLimit => {
+                self.is_rooted_at_refused_alias(node)
+            }
             // (Of a refused alias, or of declarations refused for a covered
             // or rooted stop alone, I-542.)
             super::types::Outside::ScriptDeclaration => {

@@ -105,6 +105,11 @@ pub(super) enum Outside {
     /// constraint the contract's `Conditional` holds since `041ff024`
     /// (`infer_constraints`, CD-031), which INT-079 writes.
     ConstrainedInfer,
+    /// It is or holds the checker's error type where a question the
+    /// lowering asked reached the checker's instantiation depth or count
+    /// (TS2589, I-108, D-907): the checker's error is reported at the
+    /// construct, which row `relation-depth`'s O-121 rejects.
+    InstantiationLimit,
 }
 
 /// Why the lowering of a type stopped.
@@ -564,6 +569,16 @@ impl Lowerer<'_, '_> {
         // (INT-026). Asked before the alias: an unresolved alias is one.
         if self.covering().has_errors() && self.checker.is_error_type(t) {
             return Ok(Type::Error);
+        }
+        // In a program with no error, the error type is the one a question
+        // of the lowering's met past the checker's instantiation limit
+        // (I-108): that error was reported after the program's were
+        // collected, so the construct reports it (D-907). (In a program
+        // with errors it is read as above: the error type there may be an
+        // error's, and the program fails on its errors either way.)
+        if self.checker.is_error_type(t) && self.checker.instantiation_limit_after_check().is_some()
+        {
+            return Err(Outside::InstantiationLimit.into());
         }
         // An instance of a generic declaration whose type parameter is a
         // variadic element beside fixed ones, at an argument that makes a

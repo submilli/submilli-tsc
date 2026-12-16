@@ -274,33 +274,44 @@ fn has_guarded_brand_check(source: &str, name: &str) -> bool {
 
 #[test]
 fn a_brand_check_of_a_value_that_may_be_primitive_tests_its_tag_first() {
-    // `{}`, an interface a string has the members of, a type parameter of
-    // `{}`, a private static's check, and `object` (which TypeScript lets
-    // a `{}` holding a primitive be assigned to): each may hold a
-    // primitive (D-748 (c)).
+    // An interface a string has the members of, and `object` (which
+    // TypeScript lets such an interface holding a primitive be assigned
+    // to): each may hold a primitive (D-748 (c)).
     for (source, name) in [
         (
             "class A {\n  #x = 1;\n  static f(o: object): boolean {\n    return #x in o;\n  }\n}\nfunction main(): number {\n  return A.f(new A()) ? 1 : 0;\n}\n",
             "#x",
         ),
         (
-            "class A {\n  #x = 1;\n  static f(o: {}): boolean {\n    return #x in o;\n  }\n}\nfunction main(): number {\n  return A.f(new A()) ? 1 : 0;\n}\n",
-            "#x",
-        ),
-        (
             "interface HasLen {\n  length: number;\n}\nclass A {\n  #x = 1;\n  static f(o: HasLen): boolean {\n    return #x in o;\n  }\n}\nfunction main(): number {\n  return A.f([1]) ? 1 : 0;\n}\n",
             "#x",
         ),
+    ] {
+        assert!(has_guarded_brand_check(source, name), "{source}");
+    }
+    // `{}` and a type parameter of `{}`, of a private instance's check or
+    // a private static's: the operand of a brand check must be an
+    // `object`, which an empty object type is not in `submilli` mode (row
+    // `empty-object-type`, O-26, D-906).
+    for (source, ty) in [
+        (
+            "class A {\n  #x = 1;\n  static f(o: {}): boolean {\n    return #x in o;\n  }\n}\nfunction main(): number {\n  return A.f(new A()) ? 1 : 0;\n}\n",
+            "{}",
+        ),
         (
             "class A {\n  #x = 1;\n  static f<T extends {}>(o: T): boolean {\n    return #x in o;\n  }\n}\nfunction main(): number {\n  return A.f(new A()) ? 1 : 0;\n}\n",
-            "#x",
+            "T",
         ),
         (
             "class A {\n  static #s = 1;\n  static f(o: {}): boolean {\n    return #s in o;\n  }\n}\nfunction main(): number {\n  return A.f({}) ? 1 : 0;\n}\n",
-            "#s",
+            "{}",
         ),
     ] {
-        assert!(has_guarded_brand_check(source, name), "{source}");
+        assert_eq!(
+            messages(source),
+            [format!("Type '{ty}' is not assignable to type 'object'.")],
+            "{source}"
+        );
     }
     // A class's instance, a union of classes: no primitive.
     for source in [

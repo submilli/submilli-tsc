@@ -598,10 +598,11 @@ fn an_initial_value_is_the_runtimes_for_the_declared_type() {
         ("string | boolean", "` = \"\"`"),
         ("5", "` = value`"),
         ("number[]", "` = value`"),
-        // An enum takes a `number` but `0` only by a member of 0.
+        // An enum takes no number in `submilli` mode, `0` not even by a
+        // member of 0 (row `nominal-enums`, D-906).
         ("E", "` = value`"),
         ("E.A", "` = value`"),
-        ("Z", "` = 0`"),
+        ("Z", "` = value`"),
         ("\"\" | \"a\"", "` = \"\"`"),
         ("true", "` = value`"),
     ] {
@@ -813,6 +814,37 @@ fn a_cast_of_no_overlap_is_cast_through_unknown() {
     }
 }
 
+#[test]
+fn a_cast_a_relation_hook_rejects_gets_its_rows_repair_not_unknown() {
+    // Row `cast-call-missing-argument` (O-172, D-907): its note, no cast
+    // through `unknown`, which steers around the row.
+    let source = "function n(x: number): number {\n  return x;\n}\nexport const f = n as (...x: number[]) => number;\n";
+    let found = diagnostic(source, "TS2352");
+    assert_eq!(found.rule.as_deref(), Some("cast-call-missing-argument"));
+    assert_eq!(
+        shown(&found),
+        [
+            "[note] pass every argument the function requires: cast to a function type whose parameters it requires too, or call the function where it is named"
+        ]
+    );
+    // Row `relation-depth` (O-121): neither that note nor `unknown`.
+    let mut deep = String::new();
+    for level in 0..150 {
+        if level == 0 {
+            deep.push_str("interface A0 { a: number }\ninterface B0 { a: number }\n");
+        } else {
+            let below = level - 1;
+            deep.push_str(&format!(
+                "interface A{level} {{ a: A{below} }}\ninterface B{level} {{ a: B{below} }}\n"
+            ));
+        }
+    }
+    deep.push_str("export function f(x: A149): B149 {\n  return x as B149;\n}\n");
+    let found = diagnostic(&deep, "TS2352");
+    assert_eq!(found.rule.as_deref(), Some("relation-depth"));
+    assert!(shown(&found).is_empty(), "{:?}", shown(&found));
+}
+
 // --- Bounds ---------------------------------------------------------------
 
 /// Whether `elapsed` is within three times the check's own `control`
@@ -964,4 +996,18 @@ fn each_bounds_index_definite_and_cast_code_has_its_golden() {
         return;
     }
     assert_eq!(text, std::fs::read_to_string(path).unwrap());
+}
+
+#[test]
+fn a_read_past_a_tuples_end_at_a_place_the_profile_rejects_gets_the_at_in_words() {
+    // `number | undefined` at `E | undefined` holds in the pin's relation;
+    // row `nominal-enums` rejects it (D-906): no rewrite to `.at`.
+    let source =
+        "enum E { A = 1 }\nconst t: [number, number] = [1, 2];\nconst e: E | undefined = t[5];\n";
+    assert_eq!(
+        hints(source, "TS2493"),
+        [[
+            "[note] a read with `.at(5)` is of type `number | undefined` (it gives `undefined` past the tuple's end), which the use here must take"
+        ]]
+    );
 }

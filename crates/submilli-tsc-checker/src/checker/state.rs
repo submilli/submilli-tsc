@@ -813,6 +813,10 @@ pub struct Checker<'a> {
     /// leaves that one ask the pin's, as the intersection is related as a
     /// whole (D-897); Go: checker.go:Checker.
     pub(crate) facts_of_intersection_member: Option<TypeId>,
+    /// SUBMILLI INTERVENTION (D-906): the strict check of the relation
+    /// hooks (`profile::relations`): its two relations' caches and what its
+    /// running check found; unused in `pin` mode; Go: checker.go:Checker.
+    pub(crate) strict_check: super::profile::StrictCheck,
     pub enum_number_index_info: IndexInfoId,
     pub any_base_type_index_info: IndexInfoId,
     pub pattern_ambient_modules: Vec<PatternAmbientModule>,
@@ -1338,6 +1342,8 @@ impl<'a> Checker<'a> {
             members_resolving: FxHashMap::default(),
             // SUBMILLI INTERVENTION (O-131): no walk yet; Go: checker.go:NewChecker.
             facts_of_intersection_member: None,
+            // SUBMILLI INTERVENTION (D-906): empty caches, nothing running; Go: checker.go:NewChecker.
+            strict_check: super::profile::StrictCheck::default(),
             enum_number_index_info: IndexInfoId::NIL,
             any_base_type_index_info: IndexInfoId::NIL,
             pattern_ambient_modules: Vec::new(),

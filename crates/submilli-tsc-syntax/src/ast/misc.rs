@@ -498,6 +498,8 @@ pub fn new_diagnostic(
         reports_unnecessary: message.reports_unnecessary(),
         reports_deprecated: message.reports_deprecated(),
         repopulate_info: None,
+        // SUBMILLI INTERVENTION (D-906): no row's; Go: ast/diagnostic.go:NewDiagnostic.
+        submilli_rule: None,
     }
 }
 
@@ -560,6 +562,8 @@ pub fn new_external_diagnostic(
         reports_unnecessary: false,
         reports_deprecated: false,
         repopulate_info: None,
+        // SUBMILLI INTERVENTION (D-906): no row's; Go: ast/diagnostic.go:NewExternalDiagnostic.
+        submilli_rule: None,
     }
 }
 

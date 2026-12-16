@@ -1343,10 +1343,12 @@ fn each_global_type_a_rejected_construct_needs_is_related() {
 fn a_lowering_that_fails_keeps_the_gates_errors_and_drops_its_refusals() {
     // The lowering stops at a limit after the `var` statement's refusal:
     // the prior diagnostics are the gate's error and the limit's, the
-    // refusal of the statement dropped.
+    // refusal of the statement dropped. (The literal's `length` is read:
+    // held at a declared type, a type nested past 100 levels is the
+    // checker's error, row `relation-depth`.)
     let depth = 1_000;
     let source = format!(
-        "var x = 1;\nconst v = {}1{};\n",
+        "var x = 1;\nconst v = {}1{}.length;\n",
         "[".repeat(depth),
         "]".repeat(depth)
     );

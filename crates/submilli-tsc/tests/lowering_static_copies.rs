@@ -507,8 +507,8 @@ fn a_redeclared_method_of_wider_parameters_is_called() {
 
 #[test]
 fn a_redeclared_method_of_narrower_parameters_is_refused() {
-    // Method bivariance: row `method-parameter-variance` (O-23, PRF-004);
-    // fewer parameters: row `rest-and-overrides` (O-35, PRF-004).
+    // Method bivariance: row `method-parameter-variance` (O-23, PRF-018);
+    // fewer parameters: row `rest-and-overrides` (O-35, PRF-018).
     for (redeclared, construct) in [
         (
             "static k(x: string): number {\n    return x.length;\n  }",
@@ -1270,7 +1270,7 @@ fn a_super_write_to_the_running_classs_own_narrower_field_is_checked() {
 
 #[test]
 fn a_redeclared_methods_rest_parameter_must_be_the_bases() {
-    // Row `rest-and-overrides` (O-35, PRF-004).
+    // Row `rest-and-overrides` (O-35, PRF-018).
     for (base, redeclared, call) in [
         (
             "static f(x: number, y: number): number {\n    return x + y;\n  }",

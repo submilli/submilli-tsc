@@ -360,7 +360,10 @@ impl Hinter<'_, '_, '_, '_> {
         if contextual.is_nil() {
             return place;
         }
-        self.work.charge(512) && self.checker.is_type_assignable_to(value, contextual)
+        self.work.charge(512)
+            && self
+                .checker
+                .is_type_assignable_in_profile(value, contextual)
     }
 
     /// The runtime's note for a read of `Map.get` (`m.get(k)`): it gives

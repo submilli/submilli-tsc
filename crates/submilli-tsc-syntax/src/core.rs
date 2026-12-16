@@ -2260,6 +2260,10 @@ pub struct Diagnostic {
     /// Go `repopulateInfo`: lets an incremental build recompute a module
     /// resolution diagnostic chain.
     pub repopulate_info: Option<Rc<crate::ast::RepopulateDiagnosticInfo>>,
+    /// SUBMILLI INTERVENTION (D-906): new, the `docs/divergences.md` row
+    /// of the relation hook whose strict check reported the diagnostic
+    /// (`profile::relations`), none of every other; Go: ast/diagnostic.go:Diagnostic.
+    pub submilli_rule: Option<&'static str>,
 }
 
 /// Go `...any` diagnostic arguments. Go formats each with `%v`; we use

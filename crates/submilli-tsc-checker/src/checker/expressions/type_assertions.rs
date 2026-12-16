@@ -341,12 +341,22 @@ impl<'a> Checker<'a> {
         if !self.is_error_type(target_type) {
             let widened_type = self.get_widened_type(expr_type);
             if !self.is_type_comparable_to(target_type, widened_type) {
+                // SUBMILLI INTERVENTION (D-906): the strict check of this
+                // comparison, where the pin's holds, is a cast's
+                // (`profile::relations`); Go: checker/checker.go:checkAssertionDeferred.
+                let saved = self.enter_cast_comparison(node);
                 self.check_type_comparable_to(
                     expr_type,
                     target_type,
                     node,
                     Some(diag::Conversion_of_type_0_to_type_1_may_be_a_mistake_because_neither_type_sufficiently_overlaps_with_the_other_If_this_was_intentional_convert_the_expression_to_unknown_first),
                 );
+                self.leave_cast_comparison(saved);
+            } else {
+                // SUBMILLI INTERVENTION (D-906): a cast the pin accepts is
+                // checked again by the strict check, which may add its error
+                // (`profile::relations`); Go: checker/checker.go:checkAssertionDeferred.
+                self.strict_check_assertion(node, expr_type, widened_type, target_type);
             }
         }
     }

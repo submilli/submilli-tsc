@@ -1,4 +1,4 @@
-types: 57 of 98 tsc entries compared, 4 differ
+types: 50 of 98 tsc entries compared, 4 differ
 
 line 7: x
   tsc:  Record<"a", unknown>
@@ -15,3 +15,6 @@ line 29: x && x instanceof Object && 'a' in x
 line 29: x && x instanceof Object
   tsc:  boolean
   ours: boolean | T
+
+errors:
+line 4: ours: Type '{}' is not assignable to type 'object'. (tsc accepts)

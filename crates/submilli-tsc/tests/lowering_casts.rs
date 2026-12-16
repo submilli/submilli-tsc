@@ -1060,7 +1060,7 @@ fn a_method_called_through_a_cast_its_type_does_not_prove_is_refused() {
 fn a_call_through_a_cast_whose_parameters_the_member_does_not_take_is_refused_with_its_owner() {
     // (INT-073's review, round 1.) A cast whose signature a method
     // declares, which TypeScript's assignability compares both ways: the
-    // member does not take its parameters (O-23, owner PRF-004).
+    // member does not take its parameters (O-23, owner PRF-018).
     let source = format!(
         "{CALLED}interface I {{\n  m(x: number | string): number;\n}}\nfunction main(): unknown {{\n  return (C.n as I[\"m\"])(5);\n}}\n"
     );
@@ -1072,7 +1072,7 @@ fn a_call_through_a_cast_whose_parameters_the_member_does_not_take_is_refused_wi
         "{source}"
     );
     assert!(
-        diagnostics[0].notes[0].1.contains("PRF-004"),
+        diagnostics[0].notes[0].1.contains("PRF-018"),
         "{diagnostics:#?}"
     );
 }
@@ -1225,8 +1225,10 @@ fn calls_through_casts_bind_their_arguments_as_javascript_does() {
     }
     // A parameter of no `undefined` the call may leave out (fewer written
     // arguments, or a spread of an array, through a rest parameter's cast):
-    // no tree is both TypeScript's type and JavaScript's value, refused for
-    // row `cast-call-missing-argument` (`Proposed`, owner PRF-004).
+    // no tree is both TypeScript's type and JavaScript's value; row
+    // `cast-call-missing-argument` (O-172) rejects the cast (TS2352 with
+    // the arity's reason, D-906), and its error covers the lowering's
+    // refusal of the call.
     for body in [
         "(C.n as (...x: number[]) => number)()",
         "(C.n as (...x: number[]) => number)(...xs)",
@@ -1237,12 +1239,29 @@ fn calls_through_casts_bind_their_arguments_as_javascript_does() {
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
         assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
         assert!(
-            diagnostics[0].message.starts_with(
-                "this compiler cannot lower a call through a cast that may leave out the argument"
-            ) && diagnostics[0].notes[0]
-                .1
-                .contains("row `cast-call-missing-argument`")
-                && diagnostics[0].notes[0].1.contains("PRF-004"),
+            diagnostics[0].message.starts_with("Conversion of type '")
+                && diagnostics[0]
+                    .help
+                    .iter()
+                    .any(|help| help.starts_with("Target signature provides too few arguments.")),
+            "{source}\n{diagnostics:#?}"
+        );
+    }
+    // A position the cast's type does not have (`() => number` of a
+    // member of one required parameter): TypeScript's behavior, row
+    // `cast-call-absent-argument` (`Proposed`, owner PRF-018, D-907): no
+    // error of the checker's, and the cast stays the lowering's planned
+    // refusal (a cast to a function type of fewer parameters, row
+    // `cast-targets`).
+    for body in ["(C.n as () => number)()", "(C.t as () => number)()"] {
+        let source =
+            format!("{classes}function main(xs: number[]): unknown {{\n  return {body};\n}}\n");
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
+        assert!(
+            diagnostics[0]
+                .message
+                .starts_with("this compiler cannot lower a cast to `() => number`"),
             "{source}\n{diagnostics:#?}"
         );
     }
@@ -1522,7 +1541,7 @@ fn a_call_through_a_cast_in_a_program_with_errors_adds_no_error_of_the_lowerings
         // (I-395.) A generic member, more arguments, fewer, a spread, a
         // `!` and a `?.` through a cast, beside an error.
         (
-            "const z: number = \"x\";\n  (C.g as (x: number) => unknown)(1);\n  (C.n as (x: number, y?: string) => number)(1, \"a\");\n  (C.n as (...x: number[]) => number)(1, ...xs);\n  (o.m! as (x: number) => unknown)(1);\n  return (c?.i as ((x: number) => number) | undefined)?.(1);",
+            "const z: number = \"x\";\n  (C.g as (x: number) => unknown)(1);\n  (C.n as (x: number, y?: string) => number)(1, \"a\");\n  (C.n as (x: number, ...y: number[]) => number)(1, ...xs);\n  (o.m! as (x: number) => unknown)(1);\n  return (c?.i as ((x: number) => number) | undefined)?.(1);",
             "Type 'string' is not assignable to type 'number'.",
         ),
         // An argument past the member's parameters the checker rejects.

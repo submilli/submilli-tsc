@@ -3,4 +3,5 @@ types: 0 of 216 tsc entries compared, 0 differ
 errors:
 line 17: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 32: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 220: ours: Type 'TLGroupShapeProps' does not satisfy the constraint 'object'. (tsc accepts)
 line 428: ours: The type 'any' is excluded from this language profile. (tsc accepts)

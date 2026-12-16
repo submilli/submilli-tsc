@@ -1,4 +1,5 @@
-types: 0 of 163 tsc entries compared, 0 differ
+types: 1 of 163 tsc entries compared, 0 differ
 
 errors:
 line 321: ours: `declare` is not allowed in a script (tsc accepts)
+line 322: ours: Type 'A0' is not assignable to type 'B0'. (tsc accepts)

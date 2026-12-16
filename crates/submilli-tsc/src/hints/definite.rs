@@ -165,8 +165,8 @@ impl Hinter<'_, '_, '_, '_> {
     /// the type `declared`: the runtime's `0`, `""`, `false` or `0n` where
     /// the type takes that literal, else a placeholder to replace.
     fn initial_value(&mut self, at: submilli_front_end::Span, declared: TypeId) -> Help {
-        // The value's own literal type, not its primitive's: an enum takes
-        // a `number` but not `0` unless a member is 0.
+        // The value's own literal type, not its primitive's: the pin's enum
+        // takes a `number` but not `0` unless a member is 0.
         let zero = self
             .checker
             .get_number_literal_type(crate::jsnum::Number(0.0));
@@ -185,7 +185,9 @@ impl Hinter<'_, '_, '_, '_> {
             if !self.work.charge(512) {
                 break;
             }
-            if self.checker.is_type_assignable_to(ty, declared) {
+            // The program's relation: `0` is no member of an enum in
+            // `submilli` mode (row `nominal-enums`, D-906).
+            if self.checker.is_type_assignable_in_profile(ty, declared) {
                 value = Some(text);
                 break;
             }

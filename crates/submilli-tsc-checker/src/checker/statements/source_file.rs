@@ -22,6 +22,10 @@ impl<'a> Checker<'a> {
                 self.check_unused_renamed_binding_elements();
             }
             self.produce_deferred_diagnostics();
+            // SUBMILLI INTERVENTION (D-907): the strict check's sites that a
+            // hook could not decide while a resolution was in progress are
+            // checked again (`profile::relations`); Go: checker/checker.go:checkSourceFile.
+            self.check_deferred_sites();
             self.reported_unreachable_nodes.clear();
             self.source_file_links.get(source_file).type_checked = true;
         }

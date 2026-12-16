@@ -376,7 +376,7 @@ fn an_array_through_an_object_view_is_deleted_by_name() {
     // the tree is the property's removal by its name (the back end leaves
     // the element, row `delete-builtin-element`, I-225; rows
     // `writable-member-invariance` and `array-invariance` reject the
-    // assignment once PRF-004 builds them).
+    // assignment once PRF-020 builds them).
     let source = "function rm(o: { 0?: number; length: number }): boolean {\n  return delete o[0];\n}\nfunction main(): boolean {\n  const xs: number[] = [1, 2, 3];\n  return rm(xs);\n}\n";
     assert_eq!(deletes(source), ["delete o.0: boolean"]);
 }

@@ -380,7 +380,7 @@ fn an_intersection_with_a_class_s_instance_is_that_class_s_group() {
         ("(A & T) | B", "return u.x;"),
     ] {
         let source = format!(
-            "class A {{\n  x = 1;\n  y = 2;\n  m(): number {{\n    return 10;\n  }}\n}}\nclass B {{\n  x = 2;\n  y = 3;\n  m(): number {{\n    return 20;\n  }}\n}}\nclass C {{\n  c = 0;\n}}\nfunction f<T extends object>(u: {union}): number {{\n  {body}\n}}\nfunction main(): number {{\n  return f<{{}}>(new B());\n}}\n"
+            "class A {{\n  x = 1;\n  y = 2;\n  m(): number {{\n    return 10;\n  }}\n}}\nclass B {{\n  x = 2;\n  y = 3;\n  m(): number {{\n    return 20;\n  }}\n}}\nclass C {{\n  c = 0;\n}}\nfunction f<T extends object>(u: {union}): number {{\n  {body}\n}}\nfunction main(): number {{\n  return f<C>(new B());\n}}\n"
         );
         lowered(&source);
     }

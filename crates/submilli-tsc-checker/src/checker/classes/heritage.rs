@@ -1,6 +1,7 @@
 //! Class and interface declarations: base types, overrides, inherited properties,
 //! index constraints and duplicate index signatures.
 
+use crate::checker::profile::StaticSide;
 use crate::diagnostics::Message;
 use crate::prelude::*;
 
@@ -78,13 +79,25 @@ impl<'a> Checker<'a> {
                 } else {
                     // Report static side error only when instance type is assignable
                     let without_signatures = self.get_type_without_signatures(static_base_type);
-                    self.check_type_assignable_to(
-                        static_type,
-                        without_signatures,
-                        or_else_node(node.name(self.ast), node),
-                        Some(
-                            diag::Class_static_side_0_incorrectly_extends_base_class_static_side_1,
-                        ),
+                    let static_node = or_else_node(node.name(self.ast), node);
+                    // SUBMILLI INTERVENTION (D-907): the strict check of the
+                    // relation the pin found to hold, then the pin's relation of
+                    // the static side, which site 1 does not check where the
+                    // strict check reported (one side's error, as the pin
+                    // reports), or checks with it where a hook is undecided; Go:
+                    // checker/checker.go:checkClassLikeDeclaration.
+                    self.check_heritage_sides(
+                        node,
+                        type_with_this,
+                        base_with_this,
+                        diag::Class_0_incorrectly_extends_base_class_1,
+                        StaticSide {
+                            source: static_type,
+                            target: without_signatures,
+                            error_node: static_node,
+                            head_message:
+                                diag::Class_static_side_0_incorrectly_extends_base_class_static_side_1,
+                        },
                     );
                 }
                 if self
@@ -190,6 +203,15 @@ impl<'a> Checker<'a> {
                         None,
                     ) {
                         self.issue_member_specific_error(
+                            node,
+                            type_with_this,
+                            base_with_this,
+                            generic_diag,
+                        );
+                    } else {
+                        // SUBMILLI INTERVENTION (D-907): the strict check of
+                        // the relation the pin found to hold; Go: checker/checker.go:checkClassLikeDeclaration.
+                        self.strict_check_heritage(
                             node,
                             type_with_this,
                             base_with_this,

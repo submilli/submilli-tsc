@@ -11,7 +11,11 @@ impl<'a> Checker<'a> {
         ignore_return_types: bool,
     ) -> bool {
         let compare_types = self.compare_types_assignable.clone();
-        self.compare_signatures_related(
+        // SUBMILLI INTERVENTION (D-906): a relation of the pin's runs no
+        // hook of a cast's strict check (`profile::relations`); Go:
+        // checker/relater.go:isSignatureAssignableTo.
+        let cast = self.enter_pin_relation();
+        let related = self.compare_signatures_related(
             source,
             target,
             if ignore_return_types {
@@ -23,7 +27,9 @@ impl<'a> Checker<'a> {
             None,  /*errorReporter*/
             compare_types,
             MapperId::NIL, /*reportUnreliableMarkers*/
-        ) != Ternary::FALSE
+        ) != Ternary::FALSE;
+        self.leave_pin_relation(cast);
+        related
     }
 
     // PORT: a nil Go `ErrorReporter` is `None`. Go only calls it when
@@ -43,6 +49,23 @@ impl<'a> Checker<'a> {
         let mut target = target;
         if source == target {
             return Ternary::TRUE;
+        }
+        // SUBMILLI INTERVENTION (O-172): in a cast's strict check, a
+        // signature of the value that requires an argument, of a type that
+        // holds no `undefined`, where the cast's signature lets a call leave
+        // it out, is not related (row `cast-call-missing-argument`,
+        // `profile::relations`), before a top signature relates it (a
+        // cast's erased generic signature, `(...x: any[]) => any`, D-907);
+        // Go: checker/relater.go:compareSignaturesRelated.
+        if let Some((message, args)) =
+            self.hook_cast_call_missing_argument(source, target, report_errors)
+        {
+            if report_errors {
+                if let Some(reporter) = error_reporter.as_deref_mut() {
+                    reporter(self, message, args);
+                }
+            }
+            return Ternary::FALSE;
         }
         if !(check_mode.intersects(SignatureCheckMode::STRICT_TOP_SIGNATURE)
             && self.is_top_signature(source))
@@ -124,12 +147,17 @@ impl<'a> Checker<'a> {
                 // void sources are assignable to anything.
                 let mut related = Ternary::FALSE;
                 if !strict_variance {
+                    // SUBMILLI INTERVENTION (D-906): against the flow of a
+                    // cast's value (`flip_cast_value`); Go:
+                    // checker/relater.go:compareSignaturesRelated.
+                    self.flip_cast_value();
                     related = compare_types(
                         self,
                         source_this_type,
                         target_this_type,
                         false, /*reportErrors*/
                     );
+                    self.flip_cast_value();
                 }
                 if related == Ternary::FALSE {
                     related =
@@ -221,12 +249,17 @@ impl<'a> Checker<'a> {
                     );
                 } else {
                     if !check_mode.intersects(SignatureCheckMode::CALLBACK) && !strict_variance {
+                        // SUBMILLI INTERVENTION (D-906): against the flow of
+                        // a cast's value (`flip_cast_value`); Go:
+                        // checker/relater.go:compareSignaturesRelated.
+                        self.flip_cast_value();
                         related = compare_types(
                             self,
                             source_type,
                             target_type,
                             false, /*reportErrors*/
                         );
+                        self.flip_cast_value();
                     }
                     if related == Ternary::FALSE {
                         related = compare_types(self, target_type, source_type, report_errors);
@@ -298,12 +331,17 @@ impl<'a> Checker<'a> {
                 // wouldn't be co-variant for T without this rule.
                 let mut related = Ternary::FALSE;
                 if check_mode.intersects(SignatureCheckMode::BIVARIANT_CALLBACK) {
+                    // SUBMILLI INTERVENTION (D-906): against the flow of a
+                    // cast's value (`flip_cast_value`); Go:
+                    // checker/relater.go:compareSignaturesRelated.
+                    self.flip_cast_value();
                     related = compare_types(
                         self,
                         target_return_type,
                         source_return_type,
                         false, /*reportErrors*/
                     );
+                    self.flip_cast_value();
                 }
                 if related == Ternary::FALSE {
                     related =

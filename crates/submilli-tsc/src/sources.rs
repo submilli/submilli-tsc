@@ -378,7 +378,8 @@ impl<'p> Files<'p> {
             chain: self.flattened_chain(diagnostic),
             related,
             help: Vec::new(),
-            rule: None,
+            // A relation hook's strict check names its row (D-906).
+            rule: diagnostic.submilli_rule,
         })
     }
 

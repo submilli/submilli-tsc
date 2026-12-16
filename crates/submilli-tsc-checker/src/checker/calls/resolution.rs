@@ -745,6 +745,13 @@ impl<'a> Checker<'a> {
         self.call_resolution_stack.pop();
         if result.is_some() {
             set_candidates_out(candidates_out_array, &mut s);
+            // SUBMILLI INTERVENTION (D-906): where the pin reports a call's
+            // errors, the arguments of the signature it chose are checked
+            // again with the strict check, which may add its errors; the
+            // choice stands (`profile::relations`); Go: checker/checker.go:resolveCall.
+            if report_errors {
+                self.strict_check_call(s.node, &s.args, &s.type_arguments, result);
+            }
             return result;
         }
         // PORT: Go passes `s.candidates` by slice, so the callee's in-place edits are seen by
@@ -1233,6 +1240,11 @@ impl<'a> Checker<'a> {
         report_errors: bool,
         mut diagnostic_output: Option<&mut Vec<Diagnostic>>,
     ) -> bool {
+        // SUBMILLI INTERVENTION (D-907): in `submilli` mode the relations
+        // that hold are kept for the strict check of the call
+        // (`profile::relations`, `note_applicable`), and site 1 does not
+        // check them (`in_applicability`); Go: checker/checker.go:isSignatureApplicable.
+        let mut pairs = self.applicable_pairs(relation);
         let this_type = self.get_this_type_of_signature(signature);
         if this_type.is_some()
             && this_type != self.void_type
@@ -1254,16 +1266,26 @@ impl<'a> Checker<'a> {
             }
             let head_message =
                 diag::The_this_context_of_type_0_is_not_assignable_to_method_s_this_of_type_1;
-            if !self.check_type_related_to_ex(
-                this_argument_type,
-                this_type,
-                relation,
-                error_node,
-                Some(head_message),
-                diagnostic_output.as_deref_mut(),
-            ) {
+            // SUBMILLI INTERVENTION (D-907): see `pairs`; Go: checker/checker.go:isSignatureApplicable.
+            if !self.in_applicability(error_node, |c| {
+                c.check_type_related_to_ex(
+                    this_argument_type,
+                    this_type,
+                    relation,
+                    error_node,
+                    Some(head_message),
+                    diagnostic_output.as_deref_mut(),
+                )
+            }) {
                 return false;
             }
+            Self::keep_pair(
+                &mut pairs,
+                this_argument_type,
+                this_type,
+                crate::checker::profile::PairPlace::This,
+                head_message,
+            );
         }
         let head_message = diag::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1;
         let rest_type = self.get_non_array_rest_type(signature);
@@ -1293,19 +1315,23 @@ impl<'a> Checker<'a> {
                     check_arg_type = arg_type;
                 }
                 let effective_check_argument_node = self.get_effective_check_node(arg);
-                if !self.check_type_related_to_and_optionally_elaborate(
-                    check_arg_type,
-                    param_type,
-                    relation,
-                    if report_errors {
-                        effective_check_argument_node
-                    } else {
-                        Node::NIL
-                    },
-                    effective_check_argument_node,
-                    Some(head_message),
-                    diagnostic_output.as_deref_mut(),
-                ) {
+                // SUBMILLI INTERVENTION (D-907): see `pairs`; Go: checker/checker.go:isSignatureApplicable.
+                let arg_error_node = if report_errors {
+                    effective_check_argument_node
+                } else {
+                    Node::NIL
+                };
+                if !self.in_applicability(arg_error_node, |c| {
+                    c.check_type_related_to_and_optionally_elaborate(
+                        check_arg_type,
+                        param_type,
+                        relation,
+                        arg_error_node,
+                        effective_check_argument_node,
+                        Some(head_message),
+                        diagnostic_output.as_deref_mut(),
+                    )
+                }) {
                     self.maybe_add_missing_await_info(
                         arg,
                         check_arg_type,
@@ -1316,6 +1342,13 @@ impl<'a> Checker<'a> {
                     );
                     return false;
                 }
+                Self::keep_pair(
+                    &mut pairs,
+                    check_arg_type,
+                    param_type,
+                    crate::checker::profile::PairPlace::Argument(i),
+                    head_message,
+                );
             }
         }
         if rest_type.is_some() {
@@ -1347,14 +1380,17 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            if !self.check_type_related_to_ex(
-                spread_type,
-                rest_type,
-                relation,
-                error_node,
-                Some(head_message),
-                diagnostic_output.as_deref_mut(),
-            ) {
+            // SUBMILLI INTERVENTION (D-907): see `pairs`; Go: checker/checker.go:isSignatureApplicable.
+            if !self.in_applicability(error_node, |c| {
+                c.check_type_related_to_ex(
+                    spread_type,
+                    rest_type,
+                    relation,
+                    error_node,
+                    Some(head_message),
+                    diagnostic_output.as_deref_mut(),
+                )
+            }) {
                 self.maybe_add_missing_await_info(
                     error_node,
                     spread_type,
@@ -1365,7 +1401,16 @@ impl<'a> Checker<'a> {
                 );
                 return false;
             }
+            Self::keep_pair(
+                &mut pairs,
+                spread_type,
+                rest_type,
+                crate::checker::profile::PairPlace::Rest(arg_count),
+                head_message,
+            );
         }
+        // SUBMILLI INTERVENTION (D-907): see `pairs`; Go: checker/checker.go:isSignatureApplicable.
+        self.note_applicable(node, signature, pairs);
         true
     }
 

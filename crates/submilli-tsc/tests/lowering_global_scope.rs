@@ -4894,8 +4894,7 @@ fn an_operand_of_an_aliased_union_or_an_enum_is_read_as_typescript_does() {
             "k: a.Kind, j: a.Kind",
             "if (k === j) {\n    return 1;\n  }\n  return 0;",
         ),
-        // An enum as the target of `%=`, and unions of enums.
-        ("l: a.Level", "l %= 2;\n  return 0;"),
+        // Unions of enums.
         ("x: a.Level | a.Other", "return x + 1;"),
         ("x: a.Level | a.Other", "return -x;"),
         (
@@ -4916,6 +4915,19 @@ fn an_operand_of_an_aliased_union_or_an_enum_is_read_as_typescript_does() {
         let (_, diagnostics) = outcome.unwrap_or_else(|error| panic!("{body}: {error:?}"));
         assert_eq!(diagnostics, [], "{parameter}: {body}");
     }
+    // An enum as the target of `%=` holds the `number` `l % 2` at the
+    // enum's type, which row `nominal-enums` rejects (O-31, D-906).
+    let source = "import * as a from \"@acme/aliases\";\nfunction g(l: a.Level): number {\n  l %= 2;\n  return 0;\n}\n";
+    let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
+    assert_eq!(diagnostics, []);
+    let outcome = infer_with_features(Features::ALL, source, "main", &tree, &refs, &[]);
+    let (_, diagnostics) = outcome.unwrap();
+    let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["Type 'number' is not assignable to type 'Level'."],
+        "{diagnostics:#?}"
+    );
 }
 
 #[test]

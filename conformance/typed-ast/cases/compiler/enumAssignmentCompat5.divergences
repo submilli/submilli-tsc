@@ -1,4 +1,11 @@
-types: 3 of 46 tsc entries compared, 0 differ
+types: 10 of 46 tsc entries compared, 0 differ
 
 errors:
 line 9: ours: `declare` is not allowed in a script (tsc accepts)
+line 10: ours: Type 'number' is not assignable to type 'E'. (tsc accepts)
+line 11: ours: Type '0' is not assignable to type 'E'. (tsc accepts)
+line 13: ours: Type '0' is not assignable to type 'E.A'. (tsc accepts)
+line 15: ours: Type 'number' is not assignable to type 'E.A'. (tsc accepts)
+line 17: ours: Type 'number' is not assignable to type 'Computed'. (tsc accepts)
+line 18: ours: Type 'number' is not assignable to type 'Computed'. (tsc accepts)
+line 19: ours: Type '4' is not assignable to type 'Computed'. (tsc accepts)

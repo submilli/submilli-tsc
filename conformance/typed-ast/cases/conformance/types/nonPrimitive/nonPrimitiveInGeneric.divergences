@@ -1,8 +1,11 @@
-types: 9 of 54 tsc entries compared, 0 differ
+types: 8 of 54 tsc entries compared, 0 differ
 
 errors:
 line 4: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 5: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 8: ours: Argument of type '{}' is not assignable to parameter of type 'object'. (tsc accepts)
 line 13: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
-line 29: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 17: ours: Argument of type '{}' is not assignable to parameter of type 'object'. (tsc accepts)
+line 23: ours: Type '{}' does not satisfy the constraint 'object'. (tsc accepts)
+line 29: ours: Type 'T' is not assignable to type 'object'. (tsc accepts)
 line 43: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

@@ -78,9 +78,11 @@ function main(): number {
   (box.p satisfies number) = 19;
   [(box.p satisfies number)] = [20];
   check(box.p === 20, 18);
-  // A name's postfix update through `!` of an enum (round 3).
+  // A name's write through `!` of an enum (round 3); an update `e!++`
+  // is row `nominal-enums`'s (O-31, STC0069), so its repair, the cast.
   let e: Level | undefined = Level.Low;
-  const before = e!++;
+  const before = e!;
+  e! = (e! + 1) as Level;
   check(before === Level.Low && e === Level.High, 19);
   return failed;
 }

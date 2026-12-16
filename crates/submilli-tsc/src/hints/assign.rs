@@ -349,7 +349,7 @@ impl Hinter<'_, '_, '_, '_> {
                 continue;
             }
             let actual = self.checker.get_type_of_symbol(found);
-            if self.checker.is_type_assignable_to(actual, expected) {
+            if self.checker.is_type_assignable_in_profile(actual, expected) {
                 continue;
             }
             // Optional where the target requires it (a spread's field).

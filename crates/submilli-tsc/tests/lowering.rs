@@ -309,16 +309,16 @@ fn narrowed_reads(typed_ast: &TypedAst) -> Vec<Type> {
         .collect()
 }
 
-// D-173 (PRF-011): no operator decision refuses a type deeper than the
-// pin's relation relates (D-165 reverted; row `relation-depth` is
-// `Proposed`), so it lowers as the pin checks it: `g` returning itself
-// through 102 levels, and a function whose parameter is 100 levels deep.
-// The first is TypeScript's unsound acceptance: through the back end `main`
-// returns `"[object Function]1"` from a `number` function, which row
-// `relation-depth` records for the operator; the parity crate's `limits.rs`
-// runs a sound parameter type of 511 levels, the type-depth bound.
+// Row `relation-depth` (O-121, D-176; PRF-004, D-906): where a type is
+// related past the relation's 100 levels, the pin takes it as related, and
+// `submilli` mode rejects it: `g` returning itself through 102 levels,
+// TypeScript's unsound acceptance (through the back end `main` would return
+// `"[object Function]1"` from a `number` function), is the row's error at
+// the `return`; a function whose parameter is 100 levels deep, related to
+// nothing past them, lowers (the parity crate's `limits.rs` runs a sound
+// parameter type of 511 levels, the type-depth bound).
 #[test]
-fn a_type_deeper_than_the_relation_relates_lowers_as_the_pin_checks_it() {
+fn a_type_deeper_than_the_relation_relates_is_rejected_where_it_is_related() {
     let arrows = |levels: usize| format!("{}number", "() => ".repeat(levels - 1));
     let mut source = format!(
         "function g(): {} {{\n  return g;\n}}\nfunction main(): number {{\n  const a1 = g();\n",
@@ -328,8 +328,24 @@ fn a_type_deeper_than_the_relation_relates_lowers_as_the_pin_checks_it() {
         writeln!(source, "  const a{i} = a{}();", i - 1).unwrap();
     }
     source.push_str("  return a102 + 1;\n}\n");
-    let typed_ast = lowered(&source);
-    assert_eq!(typed_ast.functions.len(), 2);
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    // (At the `return`, where the pin reports a returned value's error.)
+    let at = source.find("return g;").unwrap();
+    assert_eq!(
+        (
+            diagnostics[0].span.start as usize,
+            diagnostics[0].span.end as usize
+        ),
+        (at, at + "return".len())
+    );
+    assert!(
+        diagnostics[0]
+            .help
+            .iter()
+            .any(|help| help.starts_with("Excessive stack depth comparing types")),
+        "{diagnostics:#?}"
+    );
     let source = format!(
         "function f(g: {}): number {{\n  return 1;\n}}\nfunction h(): number {{\n  const k = f;\n  return 1;\n}}\n",
         arrows(100)

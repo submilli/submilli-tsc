@@ -2193,3 +2193,16 @@ fn each_call_assignment_and_nullable_code_has_its_golden() {
     }
     assert_eq!(text, std::fs::read_to_string(path).unwrap());
 }
+
+#[test]
+fn a_field_the_profile_rejects_is_a_mismatch_where_the_pin_holds_it() {
+    // `e: number` at `E` holds in the pin's relation; row `nominal-enums`
+    // rejects it (D-906), so the difference lists it beside `s`.
+    let source = "enum E { A = 1 }\ninterface T { e: E; s: string }\nconst v = { e: 1 as number, s: 2 };\nconst w: T = v;\n";
+    let reported = diagnostic(source, "TS2322");
+    let Some(Help::FieldDiff { mismatched, .. }) = reported.help.first() else {
+        panic!("{:?}", reported.help);
+    };
+    let names: Vec<&str> = mismatched.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["e", "s"], "{mismatched:?}");
+}

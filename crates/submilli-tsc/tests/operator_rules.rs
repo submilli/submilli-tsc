@@ -460,7 +460,9 @@ fn a_contextual_parameter_is_written_at_its_declared_type() {
 
 #[test]
 fn an_update_the_target_holds_is_typescripts() {
-    let source = "enum E { A, B }\nclass C {\n  get v(): 1 {\n    return 1;\n  }\n  set v(x: number) {}\n}\nexport function f(c: C, e: E, xs: number[], o: { n: number }, nb: number | bigint): void {\n  let n = 1;\n  n++;\n  let m: number = 1;\n  if (m === 1) {\n    m++;\n    m += 1;\n  }\n  let u: number | string = \"a\";\n  u += \"b\";\n  e++;\n  xs[0]++;\n  o.n -= 1;\n  c.v++;\n  nb++;\n  let b = 1n;\n  b++;\n  b **= 2n;\n}\n";
+    // An update of a numeric enum (`e++`) is row `nominal-enums`'s (O-31,
+    // D-907): `relation_hooks.rs`.
+    let source = "class C {\n  get v(): 1 {\n    return 1;\n  }\n  set v(x: number) {}\n}\nexport function f(c: C, xs: number[], o: { n: number }, nb: number | bigint): void {\n  let n = 1;\n  n++;\n  let m: number = 1;\n  if (m === 1) {\n    m++;\n    m += 1;\n  }\n  let u: number | string = \"a\";\n  u += \"b\";\n  xs[0]++;\n  o.n -= 1;\n  c.v++;\n  nb++;\n  let b = 1n;\n  b++;\n  b **= 2n;\n}\n";
     assert_eq!(rules(source), []);
 }
 

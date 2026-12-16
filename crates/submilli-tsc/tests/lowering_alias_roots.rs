@@ -823,8 +823,15 @@ fn the_values_the_walk_follows_are_found_in_bounded_time() {
     for i in 0..depth {
         let _ = writeln!(body, "const w{i} = [b{i}];");
     }
+    // (The pattern's type, nested past the relation's 100 levels, is the
+    // checker's error first, row `relation-depth`, O-121, D-906.)
     let found = bounded(&program(&format!("{SYMBOL}{body}")));
-    assert_eq!(found, [alias_refusal()]);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found[0].0.starts_with("{ a499: ") && found[0].1.starts_with("Type '{ a499: "),
+        "{found:?}"
+    );
+    assert_eq!(found[1], alias_refusal());
 }
 
 #[test]

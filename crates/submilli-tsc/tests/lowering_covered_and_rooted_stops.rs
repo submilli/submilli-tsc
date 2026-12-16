@@ -683,8 +683,10 @@ fn fails_at_the_type_limit(source: &str) {
 fn a_limit_in_a_body_walked_past_its_header_fails_the_program() {
     // The walk of a body past a covered or rooted header part passes an
     // internal failure or a limit on: a closure's, a top-level function's,
-    // an object literal's method's.
-    let nested = format!("{}1{}", "[".repeat(1_100), "]".repeat(1_100));
+    // an object literal's method's. (The literal's `length` is read: held
+    // at a declared type, a type nested past 100 levels is the checker's
+    // error, row `relation-depth`, whose cover the walk does not enter.)
+    let nested = format!("{}1{}.length", "[".repeat(1_100), "]".repeat(1_100));
     for header in [
         "const g = (y = f(1)) => {BODY};",
         "const g = (y: S) => {BODY};",

@@ -49,3 +49,17 @@ missed	*	TS7005: Variable '*' implicitly has an 'any[]' type.			row no-evolving-
 # variable is an `Error` where tsc gives `unknown` under `strict`.
 extra	*	expected `Error`, got `*`			row throw-error-only a `throw` of no `Error` class (STC0043)
 type	*	*	unknown	Error	row catch-binding-error an unannotated catch variable is the global `Error`'s instance
+#
+# The strict check's rows (PRF-004, D-906): an error with the pin's code and message where
+# tsc relates the types and a hook of the row turns the relation false.
+extra	*	Type '*' is not assignable to type 'object'.			row empty-object-type an empty object type, which a primitive may hold, at `object` (O-26)
+extra	*	Argument of type '*' is not assignable to parameter of type 'object'.			row empty-object-type an argument of an empty object type at `object` (O-26)
+extra	*	Type '*' does not satisfy the constraint 'object'.			row empty-object-type a type argument of an empty object type at a constraint `object` (O-26)
+extra	compiler/enumAssignmentCompat5.ts	Type '*' is not assignable to type '*'.			row nominal-enums a number of no enum, a literal or a `number`, at a numeric enum (O-31)
+extra	conformance/es7/exponentiationOperator/compoundExponentiationAssignmentLHSCanBeAssigned1.ts	Type '*' is not assignable to type '*'.			row nominal-enums a number of no enum, a literal or a `number`, at a numeric enum (O-31)
+extra	conformance/expressions/assignmentOperator/compoundAdditionAssignmentLHSCanBeAssigned.ts	Type '*' is not assignable to type '*'.			row nominal-enums a number of no enum, a literal or a `number`, at a numeric enum (O-31)
+extra	conformance/expressions/assignmentOperator/compoundArithmeticAssignmentLHSCanBeAssigned.ts	Type '*' is not assignable to type '*'.			row nominal-enums a number of no enum, a literal or a `number`, at a numeric enum (O-31)
+extra	conformance/expressions/contextualTyping/functionExpressionContextualTyping1.ts	Type '*' is not assignable to type '*'.			row nominal-enums a number of no enum, a literal or a `number`, at a numeric enum (O-31)
+extra	conformance/types/primitives/enum/validEnumAssignments.ts	Type '*' is not assignable to type '*'.			row nominal-enums a number of no enum, a literal or a `number`, at a numeric enum (O-31)
+extra	conformance/types/primitives/number/validNumberAssignments.ts	Type '*' is not assignable to type '*'.			row nominal-enums a number of no enum, a literal or a `number`, at a numeric enum (O-31)
+extra	compiler/veryDeepRelations.ts	Type 'A0' is not assignable to type 'B0'.			row relation-depth types related past 100 levels, which tsc assumes related (O-121)

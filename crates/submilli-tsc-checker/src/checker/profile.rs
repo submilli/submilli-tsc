@@ -65,6 +65,17 @@
 //!   type facts, so `!`, `||`, `&&`, a condition and `typeof` take its
 //!   value as the primitive it may be.
 //!
+//! The relation hooks of PRF-004 (D-906), in a strict check that runs
+//! beside the pin's relation at the sites that report it (`relations`):
+//!
+//! - `hook_simple_relation` (rows `nominal-enums`, O-31, and
+//!   `empty-object-type`, O-26), `hook_relation_depth` (row
+//!   `relation-depth`, O-121) and `hook_cast_call_missing_argument` (row
+//!   `cast-call-missing-argument`, O-172), each turning a relation of the
+//!   strict check false where the pin's holds; `strict_check_related`,
+//!   `strict_check_call` and `strict_check_assertion` run the check and
+//!   report its errors, each naming its row.
+//!
 //! What a hook decides it decides from the syntax and the profile's
 //! scope ([`SubmilliScope`]); the checker's algorithms around it are the
 //! pin's.
@@ -92,6 +103,10 @@
 )]
 
 mod held_arrays;
+mod relations;
+
+pub use relations::Strictness;
+pub(crate) use relations::{CastValue, PairPlace, StaticSide, StrictCheck};
 
 use super::types::iteration::{IterationTypes, IterationTypesResolver};
 use crate::prelude::*;

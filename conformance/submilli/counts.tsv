@@ -39,11 +39,12 @@ not-a-script	.mts	6
 not-a-script	.tsx	312
 not-text		1
 option-mismatch		2923
-pass		1625
+pass		1624
 relax	named-iterator-protocol	1
 relax	typed-multi-catch	1
 strict	any-ban	198
 strict	definite-assignment-assertion	2
+strict	empty-object-type	1
 strict	eq-null	2
 strict	new-target-function	1
 strict	no-function-type	1
@@ -67,6 +68,7 @@ row	decorators	238
 row	definite-assignment-assertion	65
 row	delete	5
 row	dynamic-import	22
+row	empty-object-type	14
 row	eq-null	35
 row	export-equals	74
 row	feature:async	313
@@ -88,8 +90,10 @@ row	named-iterator-protocol	3
 row	new-target-function	4
 row	no-evolving-any	12
 row	no-function-type	6
+row	nominal-enums	10
 row	not-lowered	894
 row	object-type-truthiness	1
+row	relation-depth	1
 row	relational-same-type	10
 row	require	12
 row	required-initializer	137
@@ -104,6 +108,6 @@ row	template-invalid-escape	1
 row	throw-error-only	32
 row	typed-multi-catch	2
 row	unary-numeric	16
-row	update-write-soundness	3
+row	update-write-soundness	5
 row	var	3854
 row	void-position	109

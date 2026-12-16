@@ -73,9 +73,55 @@ impl<'a> Checker<'a> {
         relation: &Rc<RefCell<Relation>>,
         error_node: Node,
         head_message: Option<&'static Message>,
+        mut diagnostic_output: Option<&mut Vec<Diagnostic>>,
+    ) -> bool {
+        // SUBMILLI INTERVENTION (D-906): the body is
+        // `check_type_related_to_hooked`, of the strictness of `relation`;
+        // where the pin's relation holds and reports at `error_node`, the
+        // strict check runs too and may add its error, and the pin's answer
+        // stands (`profile::relations`); Go: checker/relater.go:checkTypeRelatedToEx.
+        let related = self.check_type_related_to_hooked(
+            source,
+            target,
+            relation,
+            error_node,
+            head_message,
+            diagnostic_output.as_deref_mut(),
+        );
+        if related {
+            self.strict_check_related(
+                source,
+                target,
+                relation,
+                error_node,
+                head_message,
+                diagnostic_output,
+            );
+        }
+        related
+    }
+
+    /// `checkTypeRelatedToEx` by a relater of `relation`'s strictness
+    /// (D-906): the pin's relation, or the strict check's.
+    // Go: checker/relater.go:358 checkTypeRelatedToEx
+    pub(crate) fn check_type_related_to_hooked(
+        &mut self,
+        source: TypeId,
+        target: TypeId,
+        relation: &Rc<RefCell<Relation>>,
+        error_node: Node,
+        head_message: Option<&'static Message>,
         diagnostic_output: Option<&mut Vec<Diagnostic>>,
     ) -> bool {
+        let strictness = self.strictness_of(relation);
         let mut error_node = error_node;
+        // SUBMILLI INTERVENTION (D-906): a relation of the pin's runs no
+        // hook of a cast's strict check around it; Go: none.
+        let cast = if strictness == crate::checker::profile::Strictness::Pin {
+            Some(self.enter_pin_relation())
+        } else {
+            None
+        };
         let r = self.get_relater();
         {
             let kind = self.relation_kind(relation);
@@ -84,6 +130,8 @@ impl<'a> Checker<'a> {
             rb.kind = kind;
             rb.error_node = error_node;
             rb.relation_count = (16_000_000 - relation_size) / 8;
+            // SUBMILLI INTERVENTION (D-906): the relater's strictness; Go: none.
+            rb.strictness = strictness;
         }
         let result = self.is_related_to_ex(
             &r,
@@ -108,22 +156,31 @@ impl<'a> Checker<'a> {
                 is_identity,
                 false, /*ignoreConstraints*/
             );
+            // SUBMILLI INTERVENTION (D-907): a strict relater's key of its
+            // cast orientation (`oriented_key`); Go:
+            // checker/relater.go:checkTypeRelatedToEx.
+            let id = self.oriented_key(strictness, id);
             relation.borrow_mut().set(
                 id,
                 RelationComparisonResult::FAILED | RelationComparisonResult::COMPLEXITY_OVERFLOW,
             );
-            if error_node.is_nil() {
-                error_node = self.current_node;
+            // SUBMILLI INTERVENTION (D-907): an unreported strict run reports
+            // no overflow of its own (the strict relation relates more than
+            // the pin's); Go: checker/relater.go:checkTypeRelatedToEx.
+            if strictness == crate::checker::profile::Strictness::Pin || error_node.is_some() {
+                if error_node.is_nil() {
+                    error_node = self.current_node;
+                }
+                let source_string = self.type_to_string(source);
+                let target_string = self.type_to_string(target);
+                let diagnostic = new_diagnostic_for_node(
+                    self.ast,
+                    error_node,
+                    diag::Excessive_complexity_comparing_types_0_and_1,
+                    args![source_string, target_string],
+                );
+                self.report_diagnostic(diagnostic, diagnostic_output);
             }
-            let source_string = self.type_to_string(source);
-            let target_string = self.type_to_string(target);
-            let diagnostic = new_diagnostic_for_node(
-                self.ast,
-                error_node,
-                diag::Excessive_complexity_comparing_types_0_and_1,
-                args![source_string, target_string],
-            );
-            self.report_diagnostic(diagnostic, diagnostic_output);
         } else if has_error_chain {
             // Check if we should issue an extra diagnostic to produce a quickfix for a slightly incorrect import statement
             let source_symbol = self.ty(source).symbol;
@@ -170,6 +227,10 @@ impl<'a> Checker<'a> {
             }
         }
         self.put_relater(r);
+        // SUBMILLI INTERVENTION (D-906): the cast's state given back; Go: none.
+        if let Some(cast) = cast {
+            self.leave_pin_relation(cast);
+        }
         result != Ternary::FALSE
     }
 }
@@ -263,6 +324,18 @@ impl<'a> Checker<'a> {
         mut diagnostic_output: Option<&mut Vec<Diagnostic>>,
     ) -> bool {
         if self.is_type_related_to(source, target, relation) {
+            // SUBMILLI INTERVENTION (D-906): where the pin's relation holds
+            // and reports at `error_node`, the strict check runs too and
+            // may add its error; the pin's answer stands; Go:
+            // checker/relater.go:checkTypeRelatedToAndOptionallyElaborate.
+            self.strict_check_related(
+                source,
+                target,
+                relation,
+                error_node,
+                head_message,
+                diagnostic_output,
+            );
             return true;
         }
         if error_node.is_some()

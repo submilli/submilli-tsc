@@ -384,25 +384,29 @@ impl<'a> Checker<'a> {
         self.const_type_variable_memo.mark += 1;
         let circular_type_names = self.get_circular_type_names();
         let current_node = self.current_node;
-        if circular_type_names.len() == 1 {
+        // SUBMILLI INTERVENTION (D-907): the reported error is kept for the
+        // lowering (`note_instantiation_limit`, I-108); the branches report
+        // as before.
+        let reported = if circular_type_names.len() == 1 {
             self.error(
                 current_node,
                 diag::Instantiations_of_type_0_appear_infinitely_circular,
                 args![circular_type_names[0].clone()],
-            );
+            )
         } else if circular_type_names.len() > 1 {
             self.error(
                 current_node,
                 diag::Instantiations_of_the_following_types_appear_infinitely_circular_Colon_0,
                 args![quoted_and_comma_separated(&circular_type_names)],
-            );
+            )
         } else {
             self.error(
                 current_node,
                 diag::Type_instantiation_is_excessively_deep_and_possibly_infinite,
                 args![],
-            );
-        }
+            )
+        };
+        self.note_instantiation_limit(&reported);
         self.error_type
     }
 

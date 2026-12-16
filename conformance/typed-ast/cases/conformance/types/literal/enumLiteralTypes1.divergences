@@ -1,4 +1,4 @@
-types: 62 of 245 tsc entries compared, 0 differ
+types: 60 of 245 tsc entries compared, 0 differ
 
 errors:
 line 8: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
@@ -24,6 +24,8 @@ line 36: ours: 'var' declarations are excluded from this language profile. (tsc 
 line 37: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 38: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 39: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 43: ours: The result of '++', of type 'number', is not assignable to the target's type 'Choice.Yes' in this language profile. (tsc accepts)
+line 44: ours: The result of '++', of type 'number', is not assignable to the target's type 'YesNo' in this language profile. (tsc accepts)
 line 47: ours: `declare` is not allowed in a script (tsc accepts)
 line 48: ours: `declare` is not allowed in a script (tsc accepts)
 line 49: ours: `declare` is not allowed in a script (tsc accepts)

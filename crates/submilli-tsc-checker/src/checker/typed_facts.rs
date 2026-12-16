@@ -134,6 +134,16 @@ pub struct TypedFacts {
     /// it runs (the lowering's, the rules') records only what nothing
     /// recorded, and replaces no record of the program's check.
     check_over: bool,
+    // SUBMILLI INTERVENTION (D-907): the instantiation limit a question
+    // after the check reached (`Checker::note_instantiation_limit`);
+    // Go: checker.go:instantiateTypeWithAlias
+    /// The code and text of the error the checker reported where a
+    /// question asked after the check (the lowering's) first reached its
+    /// instantiation depth or count (TS2589 and its circular forms, I-108):
+    /// that error is reported after the program's diagnostics were
+    /// collected, so the lowering reports it where it meets the error type
+    /// that limit gave.
+    limit_after_check: Option<(i32, String)>,
     // SUBMILLI INTERVENTION (D-238): the walk record, test-support only:
     // how the flow walk of each reference started, for the detector of
     // the loop cause (INT-027); nothing reads it in the checker; Go:
@@ -251,6 +261,7 @@ impl TypedFacts {
             pending: Vec::new(),
             to_pin: None,
             check_over: false,
+            limit_after_check: None,
             #[cfg(any(test, feature = "test-support"))]
             walks: FxHashMap::default(),
         }
@@ -752,6 +763,33 @@ impl Checker<'_> {
     /// mode nothing is recorded anyway.
     pub fn settle_typed_facts(&mut self) {
         self.typed_facts.check_over = true;
+    }
+
+    // SUBMILLI INTERVENTION (D-907): new; called where the checker reports
+    // its instantiation limit; Go: checker.go:instantiateTypeWithAlias
+    /// The checker reported `reported`, its instantiation limit's error: a
+    /// question asked after the check (in `submilli` mode) keeps the first
+    /// one's code and text ([`Checker::instantiation_limit_after_check`],
+    /// I-108). Nothing in `pin` mode, nor during the check, whose error is
+    /// among the program's.
+    pub(crate) fn note_instantiation_limit(&mut self, reported: &Diagnostic) {
+        let facts = &self.typed_facts;
+        if facts.recording && facts.check_over && facts.limit_after_check.is_none() {
+            let text = reported.formatted_text_or_fail(self.ast);
+            self.typed_facts.limit_after_check = Some((reported.code(), text));
+        }
+    }
+
+    // SUBMILLI INTERVENTION (D-907): new; Go: none
+    /// The code and text of the instantiation limit's error that a
+    /// question after the check first reached, if one did (I-108): the
+    /// checker's error type is then the type that limit gave.
+    #[must_use]
+    pub fn instantiation_limit_after_check(&self) -> Option<(i32, &str)> {
+        self.typed_facts
+            .limit_after_check
+            .as_ref()
+            .map(|(code, text)| (*code, text.as_str()))
     }
 
     /// Starts a question the lowering asks after the check (a member's

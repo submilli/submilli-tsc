@@ -91,6 +91,10 @@ pub struct Relater {
     pub overflow: bool,
     pub relation_count: i32,
     pub next: Option<Rc<RefCell<Relater>>>,
+    /// SUBMILLI INTERVENTION (D-906): new, whether the relater runs the
+    /// pin's relation or the strict check's, whose hooks may turn a
+    /// relation false (`profile::relations`); Go: checker/relater.go:Relater.
+    pub strictness: crate::checker::profile::Strictness,
 }
 
 // PORT: perf. Up to this many maybe keys, membership is a linear scan of
@@ -221,6 +225,7 @@ impl<'a> Checker<'a> {
                 overflow,
                 relation_count,
                 next,
+                strictness,
             } = &mut *rb;
             *error_node = Node::NIL;
             *error_chain = None;
@@ -239,6 +244,8 @@ impl<'a> Checker<'a> {
             *overflow = false;
             *relation_count = 0;
             *next = self.free_relater.take();
+            // SUBMILLI INTERVENTION (D-906): back to the pin's; Go: checker/relater.go:putRelater.
+            *strictness = crate::checker::profile::Strictness::Pin;
         }
         self.free_relater = Some(r);
     }
@@ -299,9 +306,37 @@ impl<'a> Checker<'a> {
         )
     }
 
-    // Go: checker/relater.go:2634 isRelatedToEx
+    // SUBMILLI INTERVENTION (D-907): in a strict run, the hook that fires
+    // in a relation that holds (an alternative another satisfies) is no
+    // cause of the run's failure; Go: checker/relater.go:isRelatedToEx.
     #[allow(clippy::too_many_arguments)]
     pub fn is_related_to_ex(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        original_source: TypeId,
+        original_target: TypeId,
+        recursion_flags: RecursionFlags,
+        report_errors: bool,
+        head_message: Option<&'static Message>,
+        intersection_state: IntersectionState,
+    ) -> Ternary {
+        let scope = self.enter_fired_scope();
+        let result = self.is_related_to_ex_unscoped(
+            r,
+            original_source,
+            original_target,
+            recursion_flags,
+            report_errors,
+            head_message,
+            intersection_state,
+        );
+        self.leave_fired_scope(scope, result != Ternary::FALSE);
+        result
+    }
+
+    // Go: checker/relater.go:2634 isRelatedToEx
+    #[allow(clippy::too_many_arguments)]
+    fn is_related_to_ex_unscoped(
         &mut self,
         r: &Rc<RefCell<Relater>>,
         original_source: TypeId,
@@ -314,7 +349,19 @@ impl<'a> Checker<'a> {
         if original_source == original_target {
             return Ternary::TRUE;
         }
-        let kind = r.borrow().kind;
+        // SUBMILLI INTERVENTION (D-906): the relater's strictness is read
+        // with its kind, for the simple relation's hooks below; Go:
+        // checker/relater.go:isRelatedToEx.
+        let (kind, strictness) = {
+            let rb = r.borrow();
+            (rb.kind, rb.strictness)
+        };
+        // SUBMILLI INTERVENTION (D-907): after a hook was undecided, a
+        // strict relation fails at once, undecided, relating nothing
+        // (`fail_if_abandoned`); Go: checker/relater.go:isRelatedToEx.
+        if self.fail_if_abandoned(strictness) {
+            return Ternary::FALSE;
+        }
         let is_comparable = kind == RelationKind::Comparable;
         // Before normalization: if `source` is type an object type, and `target` is primitive,
         // skip all the checks we don't need and just return `isSimpleTypeRelatedTo` result
@@ -439,7 +486,18 @@ impl<'a> Checker<'a> {
                 self.is_simple_type_related_to_kind(source, target, kind, None)
             }
         {
-            return Ternary::TRUE;
+            // SUBMILLI INTERVENTION (O-31): a strict check's assignability
+            // of a number of no enum to a numeric enum is false (row
+            // `nominal-enums`), and the relation goes on as where the
+            // simple relation fails; `hook_simple_relation` decides it and
+            // the next row's (`profile::relations`); Go:
+            // checker/relater.go:isRelatedToEx.
+            // SUBMILLI INTERVENTION (O-26): so is one of an empty object
+            // type to `object` (row `empty-object-type`), by the same call;
+            // Go: checker/relater.go:isRelatedToEx.
+            if !self.hook_simple_relation(strictness, kind, source, target, report_errors) {
+                return Ternary::TRUE;
+            }
         }
         if self
             .ty(source)
