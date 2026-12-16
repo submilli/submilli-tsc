@@ -47,7 +47,8 @@
 //! Row `any-ban`'s error (STC0065, PRF-015) counts as an implicit `any`'s:
 //! at a written `any` in a type node, or at the expression where a made
 //! `any` comes in (a narrowed read, `this` among them), whatever the type
-//! that holds it.
+//! that holds it. So does row `no-function-type`'s (STC0072, PRF-017), at
+//! a read TypeScript narrows to `Function`.
 //!
 //! A read's declaration is its symbol's value declaration, or, of an
 //! export's local (`export let v`), its exported symbol's (I-489).
@@ -313,8 +314,13 @@ impl Covering {
             }
             // (Row `any-ban`'s error at an expression is of an `any` that
             // comes in there, as an implicit `any`'s: of the value it is
-            // at, whatever type holds it, PRF-015.)
-            if code.is_some_and(is_implicit_any_code) || diagnostic.code == Code::Stc(Stc::AnyBan) {
+            // at, whatever type holds it, PRF-015; so is row
+            // `no-function-type`'s at a read narrowed to `Function`,
+            // PRF-017.)
+            if code.is_some_and(is_implicit_any_code)
+                || diagnostic.code == Code::Stc(Stc::AnyBan)
+                || diagnostic.code == Code::Stc(Stc::FunctionType)
+            {
                 implicit_any.push(key);
             }
             if code.is_some_and(is_iteration_error_code) {

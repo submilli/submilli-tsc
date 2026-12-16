@@ -685,7 +685,8 @@ fn a_functions_other_members_are_the_pins_errors() {
 fn the_function_type_is_the_checkers_and_o_18s() {
     // O-18 rejects the `Function` type (row `no-function-type`, PRF-017):
     // the name is the checker's (STC0027), and a value the checker narrows
-    // to it is refused as the type (INT-053, D-355).
+    // to it is the rule's error (STC0072, D-898), which covers the
+    // lowering's refusal of the type (INT-053, D-355).
     let found = located("const f: Function = () => 1;\nfunction main(): number { return 0; }");
     assert!(
         found
@@ -697,9 +698,15 @@ fn the_function_type_is_the_checkers_and_o_18s() {
         "function f(x: unknown): number {\n  if (typeof x === \"function\") {\n    return x.length;\n  }\n  return 0;\n}\nfunction main(): number { return 0; }",
     );
     assert!(
+        found.iter().any(|l| l.at == "x"
+            && l.message
+                .starts_with("TypeScript narrows 'x' here to 'Function'")),
+        "{found:#?}"
+    );
+    assert!(
         found
             .iter()
-            .any(|l| l.message == not_lowered("the type `Function`")),
+            .all(|l| l.message != not_lowered("the type `Function`")),
         "{found:#?}"
     );
 }

@@ -301,11 +301,13 @@ pub type Checked = (
 /// error reaches (`exception_rules`), in that order, with the others of
 /// the layer: of a module-level `let`'s initializer, a variable's definite
 /// assignment assertion and a `void` outside a return type among them
-/// (`declaration_rules`); then, over every error before it, the `any` ban
-/// (`any_rules`). Last, over all of `reported`, each suppression
-/// directive's warning and the row named on each error a directive no
-/// longer hides (`directive_rules`). The detectors of the run-time causes
-/// ask them too (`causes`, test-support).
+/// (`declaration_rules`); then a read narrowed to the type `Function`
+/// (`function_type_rules`) and a value of a type parameter a function
+/// literal shares with an enclosing one (`generic_rules`); then, over
+/// every error before it, the `any` ban (`any_rules`). Last, over all of
+/// `reported`, each suppression directive's warning and the row named on
+/// each error a directive no longer hides (`directive_rules`). The
+/// detectors of the run-time causes ask them too (`causes`, test-support).
 pub(crate) fn submilli_checks(
     program: &Program,
     pool: &mut CheckerPool<'_>,
@@ -383,6 +385,10 @@ pub(crate) fn submilli_checks(
     )?;
     reported.extend(found.diagnostics);
     gate.add_lifted(found.lifted);
+    let function_types = crate::function_type_rules::check(program, pool, files)?;
+    reported.extend(function_types);
+    let shared = crate::generic_rules::check(program, pool, files)?;
+    reported.extend(shared);
     let anys = crate::any_rules::check(program, pool, files, &gate, reported)?;
     reported.extend(anys);
     crate::directive_rules::check(program.ast(), files, reported)?;

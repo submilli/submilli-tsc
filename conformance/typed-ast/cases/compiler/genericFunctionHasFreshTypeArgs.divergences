@@ -1,1 +1,4 @@
-types: 6 of 14 tsc entries compared, 0 differ
+types: 3 of 14 tsc entries compared, 0 differ
+
+errors:
+line 2: ours: 'x' holds a value of the enclosing function's type parameter 'T', which this function takes from its contextual type and reads as its own; this is excluded from this language profile. (tsc accepts)

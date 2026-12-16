@@ -231,11 +231,19 @@ fn a_narrowing_to_a_type_the_value_holds_is_no_any() {
 
 #[test]
 fn a_call_of_a_value_of_no_call_signature_is_rejected() {
-    let source = "function f(v: unknown): number { if (typeof v === \"function\") { const r: number = v(); return r; } return 0; }\nconsole.log(f(() => 1));\n";
-    assert_eq!(found(source), [untyped_call("v()", "Function")]);
+    // A callee of the type `Function` (the name the checker's, STC0027,
+    // row `absent-globals`).
+    let source = "function f(v: Function): number { const r: number = v(); return r; }\nconsole.log(f(() => 1));\n";
+    assert_eq!(rule(source), [untyped_call("v()", "Function")]);
     // A tagged template's callee is its tag.
-    let source = "function f(v: unknown): number { if (typeof v === \"function\") { const r: number = v`a`; return r; } return 0; }\nconsole.log(f(() => 1));\n";
-    assert_eq!(found(source), [untyped_call("v`a`", "Function")]);
+    let source = "function f(v: Function): number { const r: number = v`a`; return r; }\nconsole.log(f(() => 1));\n";
+    assert_eq!(rule(source), [untyped_call("v`a`", "Function")]);
+    // A value narrowed to `Function` is row `no-function-type`'s error
+    // (STC0072, PRF-017), within the call, so the call's `any` is its.
+    let source = "function f(v: unknown): number { if (typeof v === \"function\") { const r: number = v(); return r; } return 0; }\nconsole.log(f(() => 1));\n";
+    assert_eq!(rule(source), []);
+    assert_eq!(found(source).len(), 1, "{:?}", found(source));
+    assert_eq!(found(source)[0].0, "v");
 }
 
 #[test]
@@ -570,9 +578,8 @@ fn a_circular_reads_place_with_an_error_is_the_errors() {
 fn a_dropped_value_of_no_logical_assignment_is_rejected() {
     // A call of a value of no call signature as a statement: its value is
     // dropped, but it is no logical assignment of an evolving variable.
-    let source =
-        "function f(v: unknown): void { if (typeof v === \"function\") { v(); } }\nf(() => 1);\n";
-    assert_eq!(found(source), [untyped_call("v()", "Function")]);
+    let source = "function f(v: Function): void { v(); }\nf(() => 1);\n";
+    assert_eq!(rule(source), [untyped_call("v()", "Function")]);
 }
 
 #[test]
@@ -708,7 +715,7 @@ fn each_guard_of_the_innermost_expression_holds_its_side() {
         ),
         // A receiver of no symbol is no namespace: the call's finding.
         (
-            "function f(v: unknown): number { if (typeof v === \"function\") { const r: number = v().length; return r; } return 0; }\nconsole.log(f(() => \"a\"));\n",
+            "function f(v: Function): number { const r: number = v().length; return r; }\nconsole.log(f(() => \"a\"));\n",
             vec![untyped_call("v()", "Function")],
         ),
         // The findings in source order, a made one before a written one

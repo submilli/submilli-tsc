@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-/// A Submilli diagnostic code, `STC0001` to `STC0071` but the retired ones
+/// A Submilli diagnostic code, `STC0001` to `STC0073` but the retired ones
 /// (STC0004, STC0012, STC0020, STC0021, STC0023, STC0026, STC0030, STC0031,
 /// STC0034, STC0035).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -71,11 +71,13 @@ pub enum Stc {
     UpdateWrite,
     GenericUpdateKind,
     GenericArithmeticKind,
+    FunctionType,
+    SharedTypeParameter,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 61] = [
+    pub const ALL: [Stc; 63] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -137,6 +139,8 @@ impl Stc {
         Stc::UpdateWrite,
         Stc::GenericUpdateKind,
         Stc::GenericArithmeticKind,
+        Stc::FunctionType,
+        Stc::SharedTypeParameter,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -204,6 +208,8 @@ impl Stc {
             Stc::UpdateWrite => 69,
             Stc::GenericUpdateKind => 70,
             Stc::GenericArithmeticKind => 71,
+            Stc::FunctionType => 72,
+            Stc::SharedTypeParameter => 73,
         }
     }
 
@@ -276,6 +282,10 @@ impl Stc {
             Stc::UpdateWrite => "an update the target's type does not hold",
             Stc::GenericUpdateKind => "an update typed without its operand's kind",
             Stc::GenericArithmeticKind => "an operator typed without its operand's kind",
+            Stc::FunctionType => "the type `Function`",
+            Stc::SharedTypeParameter => {
+                "a value of a type parameter shared with an enclosing function"
+            }
         }
     }
 
@@ -360,6 +370,8 @@ impl Stc {
             Stc::UpdateWrite => &["update-write-soundness"],
             Stc::GenericUpdateKind => &["generic-update-kind"],
             Stc::GenericArithmeticKind => &["generic-arithmetic-kind"],
+            Stc::FunctionType => &["no-function-type"],
+            Stc::SharedTypeParameter => &["shared-contextual-type-parameters"],
         }
     }
 

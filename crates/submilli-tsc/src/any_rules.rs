@@ -667,7 +667,7 @@ impl Rule<'_, '_> {
                 }
             }
             SyntaxKind::ThisKeyword => {
-                let declared = self.declared_this(node);
+                let declared = declared_this(self.ast, self.checker, node);
                 if narrowed(self, declared) {
                     return Some(self.narrowed(root, node, facts.ty));
                 }
@@ -744,53 +744,6 @@ impl Rule<'_, '_> {
         }
     }
 
-    /// The type of `this` at `node` before the flow narrows it
-    /// (`tryGetThisTypeAtEx` without `getFlowTypeOfReference`): a function's
-    /// `this` parameter's or, of none, its context's (an object literal's
-    /// method: the literal's, or its `ThisType`), a class member's instance
-    /// (its `this` type) or, of a static member, the class; none elsewhere
-    /// (a module's top level, `undefined`).
-    fn declared_this(&mut self, node: Node) -> Option<TypeId> {
-        let ast = self.ast;
-        let container = self.checker.get_this_container(node, false, false);
-        if container.is_nil() {
-            return None;
-        }
-        if is_function_like(ast, container)
-            && (!self
-                .checker
-                .is_in_parameter_initializer_before_containing_function(node)
-                || get_this_parameter(ast, container).is_some())
-        {
-            let signature = self.checker.get_signature_from_declaration(container);
-            let mut this_type = self.checker.get_this_type_of_signature(signature);
-            if this_type.is_nil() {
-                this_type = self.checker.get_contextual_this_parameter_type(container);
-            }
-            if this_type.is_some() {
-                return Some(this_type);
-            }
-        }
-        let class = container.parent(ast);
-        if class.is_nil() || !is_class_like(ast, class) {
-            return None;
-        }
-        let symbol = self.checker.get_symbol_of_declaration(class);
-        if symbol.is_nil() {
-            return None;
-        }
-        let ty = if is_static(ast, container) {
-            self.checker.get_type_of_symbol(symbol)
-        } else {
-            let declared = self.checker.get_declared_type_of_symbol(symbol);
-            match self.checker.ty(declared).data.as_interface_type() {
-                Some(interface) => interface.this_type,
-                None => return None,
-            }
-        };
-        ty.is_some().then_some(ty)
-    }
-
     /// Whether the element access `node` of no member reads an index
     /// signature declared in one of the caller's files (its `any` the
     /// written one's).
@@ -822,4 +775,48 @@ impl Rule<'_, '_> {
             ty: self.checker.type_to_string(ty),
         }
     }
+}
+
+/// The type of `this` at `node` before the flow narrows it
+/// (`tryGetThisTypeAtEx` without `getFlowTypeOfReference`): a function's
+/// `this` parameter's or, of none, its context's (an object literal's
+/// method: the literal's, or its `ThisType`), a class member's instance
+/// (its `this` type) or, of a static member, the class; none elsewhere
+/// (a module's top level, `undefined`).
+pub(crate) fn declared_this(ast: &Ast, checker: &mut Checker<'_>, node: Node) -> Option<TypeId> {
+    let container = checker.get_this_container(node, false, false);
+    if container.is_nil() {
+        return None;
+    }
+    if is_function_like(ast, container)
+        && (!checker.is_in_parameter_initializer_before_containing_function(node)
+            || get_this_parameter(ast, container).is_some())
+    {
+        let signature = checker.get_signature_from_declaration(container);
+        let mut this_type = checker.get_this_type_of_signature(signature);
+        if this_type.is_nil() {
+            this_type = checker.get_contextual_this_parameter_type(container);
+        }
+        if this_type.is_some() {
+            return Some(this_type);
+        }
+    }
+    let class = container.parent(ast);
+    if class.is_nil() || !is_class_like(ast, class) {
+        return None;
+    }
+    let symbol = checker.get_symbol_of_declaration(class);
+    if symbol.is_nil() {
+        return None;
+    }
+    let ty = if is_static(ast, container) {
+        checker.get_type_of_symbol(symbol)
+    } else {
+        let declared = checker.get_declared_type_of_symbol(symbol);
+        match checker.ty(declared).data.as_interface_type() {
+            Some(interface) => interface.this_type,
+            None => return None,
+        }
+    };
+    ty.is_some().then_some(ty)
 }

@@ -1201,7 +1201,14 @@ fn only_a_function_is_callable_untyped() {
     );
     assert!(!found.is_empty(), "{found:?}");
     checks(
-        "const f = (a: number, b: number) => a + b;\nconst n: number = f.length + f(1, 2);\nconst g: unknown = f;\nif (typeof g === \"function\") { console.log(g); }\n",
+        "const f = (a: number, b: number) => a + b;\nconst n: number = f.length + f(1, 2);\nconst g: number | ((a: number, b: number) => number) = f;\nif (typeof g === \"function\") { console.log(g(1, 2)); }\n",
+    );
+    // A value of no function type the test narrows to `Function`: row
+    // `no-function-type`'s error (STC0072, PRF-017).
+    rejects(
+        "const f = (a: number, b: number) => a + b;\nconst g: unknown = f;\nif (typeof g === \"function\") { console.log(g); }\n",
+        "this language profile has no 'Function' type",
+        "g",
     );
 }
 

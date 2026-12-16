@@ -2031,7 +2031,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   (O-18, row `no-function-type`), so the name stays STC0027 and a value
   the checker narrows to it (`typeof x === "function"` of an `unknown`)
   is refused as "the type `Function`", until PRF-017's rule (owner of
-  what remains). A function's own member, `length`, lowers: the
+  what remains; done, STC0072, D-898). A function's own member, `length`, lowers: the
   prelude's `Function#length`, read off any value of a type with a call
   or a construct signature; `name`, `call`, `apply` and `bind` are the
   pin's TS2339, the prelude declaring `length` only (O-112). `FlatArray` is done (INT-036, D-291):
@@ -3572,6 +3572,11 @@ INT-030.
   reject such a read in `submilli` mode; until the operator decides,
   TypeScript's acceptance stays.
 - Owner: the operator's decision on the row (O-143, D-381), then PRF-017 (D-886).
+- Fixed in PRF-017 (D-899): STC0073 at `x` in `b`'s body (row
+  `shared-contextual-type-parameters`, `generic_rules.rs`); the lowering's
+  failure "a closure does not list the type parameters in scope" of a
+  generic closure nested in a literal that shares its function's type
+  parameters is fixed with it (D-901).
 
 ## I-234 — The rule of row `generic-value-conversions` leaves a pair past its walk's bounds unreported
 
@@ -14370,3 +14375,107 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   inferred functions: 0.94 s/3.7 s, the same slope).
 - Owner: HRD-002 (budgets and adversarial closure): a depth budget or an
   indexed cycle search for the resolution stack.
+
+## I-778 — A member or an element narrowed twice to `Function` is `never` in `submilli` mode
+
+- Program (PRF-017, 2026-12-15): `function f(o: { p: unknown }): number {
+  if (typeof o["p"] === "function") { const n: number = o["p"]; return n; }
+  return 0; }` (and `t[0]` of `t: [unknown]`, `o.p` read through a
+  literal element access).
+- TypeScript (`tsc --strict`, lib `esnext`): TS2322 at `n`, `o["p"]` of
+  type `Function`. `submilli` mode: no error, `o["p"]` of type `never`, so
+  the program is accepted and the lowering refuses nothing it reports
+  (unsound: a function held at `number`).
+- Cause: such a read is narrowed twice (the reference's flow, then the
+  element access's `getNarrowedTypeOfSymbol` path), and the second
+  narrowing of `Function` by `typeof … === "function"` asks
+  `isFunctionObjectType(Function)`, which needs a `bind` member. The
+  runtime's internal file declares `interface Function { readonly length:
+  number; readonly [__submilli_function]: never; }`, with no `bind`
+  (O-112), so `Function` is not a function object type and the narrowing
+  gives `never`. The pin's lib declares `bind`.
+- Closed as an acceptance by PRF-017 (D-898, review round 1): row
+  `no-function-type` judges such a read by its first narrowing
+  (`ExpressionFacts::narrowed_inside`), so each program above is STC0072.
+  What remains is the typing: the read is `never` where the pin's is
+  `Function`, inside programs the rule rejects.
+- Note for the fix: once `Function` counts as a function object type,
+  TypeScript infers `x is Function` for `(x: unknown) => typeof x ===
+  "function"`, so `xs.filter((x) => typeof x === "function")` gives
+  `Function[]` with no narrowed read; today no predicate is inferred
+  (`(x: unknown) => boolean`). Row `no-function-type` then needs a check of
+  such inferred predicates.
+- Owner: PRF-005 (narrowing restrictions, §7).
+
+## I-779 — A local recursive alias of a generic signature in a generic function is an internal failure
+
+- Program (PRF-017's round-1 rust review, 2026-12-15): `function
+  outer<X>(xv: X): X { type R = <P0>(x: X) => R; let r0: R | 0 = 0; return
+  xv; } console.log(outer(1));`.
+- TypeScript: no error; JavaScript: `1`. Ours (`submilli` mode): the
+  internal failure "the typed AST is invalid: a type names a type of the
+  tree's package it does not declare". The same alias at the top level,
+  or of a signature of no type parameters, lowers. No PRF-017 code is on
+  its path (no closure, no narrowing to `Function`); likely at the base
+  too.
+- Owner: INT-098 (the audit that closes the full lowering).
+
+## I-780 — A destructured binding of a reference narrowed to `Function` is refused, not row `no-function-type`'s error
+
+- Program (PRF-017's round-2 behavior review, 2026-12-16): `function f(o: {
+  p: unknown }): number { if (typeof o.p === "function") { const { p } = o;
+  const q = [p]; return q.length; } return 0; }` (and `const [a] = t`
+  after `typeof t[0] === "function"`).
+- TypeScript: no error (the binding is narrowed to `Function`,
+  `getFlowTypeOfDestructuring`). Ours: the lowering's refusals STC0025
+  "the type `Function`" at `p` and `[p]`, owned by INT-098's class of
+  types; no STC0072, which reports reads only (D-898).
+- Not an acceptance: the program is refused. Fix: row `no-function-type`
+  also reports a binding element whose type holds `Function` where the
+  destructured value's member before narrowing holds none, which then
+  covers the refusal.
+- Owner: PRF-005 (narrowing restrictions, §7), with I-778.
+
+## I-781 — A declared non-generic function holding a generic function's `T` assigned to its generic type
+
+- Program (PRF-017's round-2 behavior review, 2026-12-16): `function
+  id<T>(x: T): T { const f = (y: T): T => x; const b: typeof id = f; const
+  s: string = b("s"); console.log(s.length); return x; } id(3);` (and
+  `function g(y: T): T { return x; } const b: typeof id = g;`).
+- TypeScript (`tsc --strict`): no error; JavaScript: `undefined` logged
+  where `s.length` is typed `number` (`s` holds `3`). TypeScript relates
+  the non-generic `(y: T) => T` to `<T>(x: T) => T` with the generic
+  signature's `T` itself (an unsoundness of TypeScript, I-231's cause).
+- Ours: the same acceptance, in both modes. The literal written at the
+  generic type is row `shared-contextual-type-parameters`' (STC0073,
+  D-899); the declared value is beyond O-143's words.
+- Record: row `shared-type-parameter-assignment` (`Proposed`, rule 4,
+  D-902).
+- Owner: the operator's decision on the row, then PRF-004 (relation
+  hooks).
+
+
+## I-782 — STC0073 at a value of a local generic type instantiated with no shared type parameter
+
+- Program (PRF-017's round-3 rust review, 2026-12-16): `function
+  id<T>(x: T): T { type Box<V> = { v: V }; const r: Box<number> = { v: 1
+  }; const b: typeof id = (y) => { const c = r.v; return y; }; return
+  b(x); } console.log(id(3));` (and `type M = { [K in 'a' | 'b']: { k: K }
+  }; const r = {} as M;` declared inside `id`).
+- TypeScript (`tsc --strict`): no error; JavaScript logs `3`.
+- Ours (`submilli` mode): STC0073 at `r` ("holds a value of the enclosing
+  function's type parameter 'T'"), an over-refusal of row
+  `shared-contextual-type-parameters`. Declared at the top level, the same
+  types are accepted.
+- Cause: the rule's walk never expands an instantiated type (D-899); it
+  takes the types its mapper gives the declaration's outer type
+  parameters. For a declaration inside a function body the checker keeps
+  every outer type parameter (`isTypeParameterPossiblyReferenced`), and
+  the mapper maps `id`'s `T` to itself, so the value is taken to hold it.
+- Fix: of an outer type parameter the mapper maps to itself, count it
+  only where the declared, uninstantiated target holds it free (the
+  target has no mapper, so its walk makes no type); the walk of the
+  target is a nested walk, which needs its own depth bound and must not
+  share the open parts of the outer walk.
+- Owner: PRF-010 (profile closure: no unexplained `submilli` failure).
+  Pick up with PRF-010, or earlier if a corpus or fixture case shows it.

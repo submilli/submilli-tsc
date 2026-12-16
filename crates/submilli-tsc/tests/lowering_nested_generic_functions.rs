@@ -490,9 +490,12 @@ fn nested_contextual_closures_of_one_type_parameter_name_it_apart() {
     // same contextual signature's type parameter (TypeScript's
     // `assignContextualParameterTypes`, I-231): the inner one names it
     // afresh, so it binds no name in scope (the pin's
-    // `compiler/genericFunctionHasFreshTypeArgs.ts`).
+    // `compiler/genericFunctionHasFreshTypeArgs.ts`, whose write of the
+    // inner's `y` to the outer's `x` is row
+    // `shared-contextual-type-parameters`' error since PRF-017, STC0073:
+    // `tests/generic_rules.rs`).
     let typed_ast = lowered(
-        "function f(p: <T>(x: T) => void): void {}\nfunction main(): number {\n  f((x) => f((y) => {\n    x = y;\n  }));\n  return 0;\n}\n",
+        "function f(p: <T>(x: T) => void): void {}\nfunction main(): number {\n  f((x) => f((y) => {\n    const z = y;\n  }));\n  return 0;\n}\n",
     );
     let names: Vec<Vec<String>> = expressions(&typed_ast)
         .into_iter()
@@ -503,6 +506,112 @@ fn nested_contextual_closures_of_one_type_parameter_name_it_apart() {
         .collect();
     assert_eq!(names.len(), 2, "{names:?}");
     assert_ne!(names[0], names[1], "{names:?}");
+}
+
+#[test]
+fn a_closure_inside_one_sharing_its_functions_type_parameter_lists_the_functions_by_its_name() {
+    // A closure inside the generic function whose type it takes (`const b:
+    // typeof id = (y) => …` in `id`) shares the function's type parameter
+    // (`assignContextualParameterTypes`) and names it afresh; a closure
+    // inside it lists the function's by the function's name, then the
+    // closure's (PRF-017, D-901: an internal failure before, "a closure
+    // does not list the type parameters in scope"). Parity
+    // `1016_closure_sharing_its_functions_type_parameters.ts` runs it.
+    let typed_ast = lowered(
+        "function id<T>(x: T): T {\n  const b: typeof id = (y) => {\n    const k = () => y;\n    return k();\n  };\n  return b(x);\n}\nfunction main(): number { return id(3); }\n",
+    );
+    let closures: Vec<(Vec<String>, Vec<String>)> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|(_, e)| match &e.kind {
+            TypedExprKind::Closure {
+                generics,
+                runtime_generics,
+                ..
+            } => Some((generics.names.clone(), runtime_generics.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closures.len(), 2, "{closures:?}");
+    // (The inner closure first: the walk lists an expression after those
+    // it holds.)
+    let (k_own, k_scope) = &closures[0];
+    let (b_own, b_scope) = &closures[1];
+    assert_eq!(b_scope, &["T".to_string()], "{closures:?}");
+    assert_eq!(b_own.len(), 1, "{closures:?}");
+    assert_ne!(b_own[0], "T", "{closures:?}");
+    assert!(k_own.is_empty(), "{closures:?}");
+    assert_eq!(
+        k_scope,
+        &["T".to_string(), b_own[0].clone()],
+        "{closures:?}"
+    );
+}
+
+#[test]
+fn a_closure_inside_one_sharing_a_renamed_type_parameter_lists_it_by_that_name() {
+    // A method's type parameter that shadows its class's is named afresh
+    // before any closure (`T%0` beside the class's `T`); a closure sharing
+    // it, and one inside that, list it by that name (D-901).
+    let typed_ast = lowered(
+        "class K<T> {\n  constructor(public t: T) {}\n  id<T>(x: T): T {\n    const b: typeof this.id = (y) => {\n      const k = () => y;\n      return k();\n    };\n    return b(x);\n  }\n}\nfunction main(): number { return new K(\"s\").id(3); }\n",
+    );
+    let closures: Vec<(Vec<String>, Vec<String>)> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|(_, e)| match &e.kind {
+            TypedExprKind::Closure {
+                generics,
+                runtime_generics,
+                ..
+            } => Some((generics.names.clone(), runtime_generics.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closures.len(), 2, "{closures:?}");
+    let (k_own, k_scope) = &closures[0];
+    let (b_own, b_scope) = &closures[1];
+    assert_eq!(b_scope.len(), 2, "{closures:?}");
+    assert_eq!(b_scope[0], "T", "{closures:?}");
+    assert_ne!(b_scope[1], "T", "{closures:?}");
+    assert_eq!(b_own.len(), 1, "{closures:?}");
+    assert!(!b_scope.contains(&b_own[0]), "{closures:?}");
+    assert!(k_own.is_empty(), "{closures:?}");
+    let mut expected = b_scope.clone();
+    expected.push(b_own[0].clone());
+    assert_eq!(k_scope, &expected, "{closures:?}");
+}
+
+#[test]
+fn a_sharing_closure_inside_another_keeps_the_functions_name_for_its_type_parameter() {
+    // `c` shares `id`'s `T` inside `b`, which shares it too: each names it
+    // afresh, and the closures inside them list `id`'s by its own name,
+    // the name it had before the outermost (D-901), not `b`'s.
+    let typed_ast = lowered(
+        "function id<T>(x: T): T {\n  const b: typeof id = (y) => {\n    const c: typeof id = (z) => {\n      const k = () => z;\n      return k();\n    };\n    const m = () => y;\n    return c(m());\n  };\n  const n = () => x;\n  return b(n());\n}\nfunction main(): number { return id(3); }\n",
+    );
+    let closures: Vec<(Vec<String>, Vec<String>)> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|(_, e)| match &e.kind {
+            TypedExprKind::Closure {
+                generics,
+                runtime_generics,
+                ..
+            } => Some((generics.names.clone(), runtime_generics.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closures.len(), 5, "{closures:?}");
+    // Every closure lists `id`'s `T` first, by its own name.
+    assert!(
+        closures
+            .iter()
+            .all(|(_, scope)| scope.first().map(String::as_str) == Some("T")),
+        "{closures:?}"
+    );
+    // The two sharing closures name it apart from it and from each other.
+    let own: Vec<&String> = closures.iter().flat_map(|(own, _)| own.iter()).collect();
+    assert_eq!(own.len(), 2, "{closures:?}");
+    assert!(own.iter().all(|name| name.as_str() != "T"), "{closures:?}");
+    assert_ne!(own[0], own[1], "{closures:?}");
 }
 
 // ---------------------------------------------------------------------

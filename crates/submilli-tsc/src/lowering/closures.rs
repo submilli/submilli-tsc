@@ -101,6 +101,17 @@ pub(super) struct ClosureState {
     /// bodies are being lowered (INT-038), which a closure created inside
     /// one lists among the type parameters in scope.
     generic_names: Vec<String>,
+    /// Of each type parameter those closures name, the name it had before
+    /// the outermost of them named it (`renamed_type_parameters`, none for
+    /// its source name): a closure that shares its contextual signature's
+    /// type parameters with the function whose body holds it (`const b:
+    /// typeof id = (y) => …` in `id`, `assignContextualParameterTypes`)
+    /// names them afresh, and the function's own keep their names in scope
+    /// around it.
+    named_before: FxHashMap<TypeId, Option<String>>,
+    /// The type parameters `named_before` holds, in the order the closures
+    /// entered them: a closure's own are removed when it is left.
+    named_log: Vec<TypeId>,
     /// The blocks inside a statement whose `var`s the walk of a block
     /// around them noted (`note_pending`): each is walked so once, so the
     /// walks of nested blocks are linear in the script.
@@ -678,6 +689,14 @@ impl Lowerer<'_, '_> {
         self.closure_state
             .generic_names
             .extend(generic_names.iter().cloned());
+        let named = self.closure_state.named_log.len();
+        for parameter in &type_parameters {
+            if !self.closure_state.named_before.contains_key(parameter) {
+                let before = self.renamed_type_parameters.get(parameter).cloned();
+                self.closure_state.named_before.insert(*parameter, before);
+                self.closure_state.named_log.push(*parameter);
+            }
+        }
         // (A plain closure's types are the memos' as anywhere.)
         let lowered = if type_parameters.is_empty() {
             self.lower_closure_parts(node, &header)
@@ -687,6 +706,11 @@ impl Lowerer<'_, '_> {
             })
         };
         self.closure_state.generic_names.truncate(enclosing);
+        while self.closure_state.named_log.len() > named
+            && let Some(parameter) = self.closure_state.named_log.pop()
+        {
+            self.closure_state.named_before.remove(&parameter);
+        }
         let name_used = own
             .and_then(|symbol| self.closure_state.own_names.remove(&symbol))
             .unwrap_or(false);
@@ -763,7 +787,12 @@ impl Lowerer<'_, '_> {
         let mut names: Vec<String> = Vec::new();
         if let Some(function) = self.current_function {
             for parameter in function.type_parameters(ast).iter() {
-                names.push(self.type_parameter_name(parameter));
+                let name = match self.name_before_closures(parameter) {
+                    Some(Some(name)) => name,
+                    Some(None) => literal_text(parameter.name(ast).text(ast)),
+                    None => self.type_parameter_name(parameter),
+                };
+                names.push(name);
             }
         }
         // An instance member of a generic class: the class's own.
@@ -782,6 +811,21 @@ impl Lowerer<'_, '_> {
         names.sort();
         names.dedup();
         names
+    }
+
+    /// Of the type parameter declared by `parameter`, the name it had
+    /// before the outermost generic closure around the place named it
+    /// afresh ([`ClosureState::named_before`]'s), where one did.
+    fn name_before_closures(&mut self, parameter: Node) -> Option<Option<String>> {
+        if self.closure_state.named_before.is_empty() {
+            return None;
+        }
+        let symbol = self.checker.get_symbol_of_declaration(parameter);
+        if symbol.is_nil() {
+            return None;
+        }
+        let declared = self.checker.get_declared_type_of_symbol(symbol);
+        self.closure_state.named_before.get(&declared).cloned()
     }
 
     // ------------------------------------------------------------------

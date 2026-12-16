@@ -1323,12 +1323,15 @@ fn a_narrowed_read_to_a_type_outside_the_subset_is_that_types_error() {
     let source = "function f(x: unknown): number {\n  if (typeof x === \"symbol\") {\n    const y = x;\n  }\n  return 0;\n}\n";
     assert_eq!(messages(source), [not_lowered_message("the type `symbol`")]);
     // TypeScript's `Function`, which `typeof x === \"function\"` narrows
-    // an `unknown` to, is a type the lowering has not (row
-    // `no-function-type`).
+    // an `unknown` to, is a type the lowering has not: row
+    // `no-function-type`'s error (STC0072, PRF-017) at the read, which
+    // covers the refusal.
     let source = "function f(x: unknown): number {\n  if (typeof x === \"function\") {\n    const g = x;\n  }\n  return 0;\n}\n";
-    assert_eq!(
-        messages(source),
-        [not_lowered_message("the type `Function`")]
+    let found = messages(source);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("TypeScript narrows 'x' here to 'Function'"),
+        "{found:?}"
     );
     // A read narrowed to `never` is one of no value.
     let source = "function f(x: string): number {\n  if (typeof x === \"string\") {\n    return 1;\n  }\n  const rest: never = x;\n  return rest;\n}\n";

@@ -1,0 +1,8 @@
+types: 49 of 108 tsc entries compared, 0 differ
+
+errors:
+line 1: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 9: ours: TypeScript narrows 'x' here to 'Function', and this language profile has no 'Function' type: a 'typeof' test of "function" narrows a value of no function type to nothing. (tsc accepts)
+line 15: ours: TypeScript narrows 'x' here to 'Function', and this language profile has no 'Function' type: a 'typeof' test of "function" narrows a value of no function type to nothing. (tsc accepts)
+line 21: ours: TypeScript narrows 'x' here to 'T & Function', and this language profile has no 'Function' type: a 'typeof' test of "function" narrows a value of no function type to nothing. (tsc accepts)
+line 83: ours: The type 'any' is excluded from this language profile. (tsc accepts)

@@ -1,0 +1,4 @@
+types: 21 of 29 tsc entries compared, 0 differ
+
+errors:
+line 12: ours: TypeScript narrows 'fn' here to 'T[K] & Function', and this language profile has no 'Function' type: a 'typeof' test of "function" narrows a value of no function type to nothing. (tsc accepts)

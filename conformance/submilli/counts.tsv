@@ -23,7 +23,7 @@ excluded	feature:using	8
 excluded	function-expando	22
 excluded	generic-value-conversions	6
 excluded	import-equals	17
-excluded	not-lowered	393
+excluded	not-lowered	391
 excluded	require	5
 excluded	runtime-evaluation	12
 excluded	var	1928
@@ -39,14 +39,16 @@ not-a-script	.mts	6
 not-a-script	.tsx	312
 not-text		1
 option-mismatch		2923
-pass		1626
+pass		1625
 relax	named-iterator-protocol	1
 relax	typed-multi-catch	1
-strict	any-ban	197
+strict	any-ban	198
 strict	definite-assignment-assertion	2
 strict	eq-null	2
 strict	new-target-function	1
+strict	no-function-type	1
 strict	required-initializer	50
+strict	shared-contextual-type-parameters	1
 strict	suppression-directives	3
 strict	throw-error-only	6
 strict	void-position	12
@@ -85,13 +87,15 @@ row	loose-eq-as-strict	3
 row	named-iterator-protocol	3
 row	new-target-function	4
 row	no-evolving-any	12
-row	not-lowered	896
+row	no-function-type	6
+row	not-lowered	894
 row	object-type-truthiness	1
 row	relational-same-type	10
 row	require	12
 row	required-initializer	137
 row	reserved-namespace	3
 row	runtime-evaluation	25
+row	shared-contextual-type-parameters	1
 row	static-method-value-this	8
 row	super-call-value	9
 row	super-object-literal	3
