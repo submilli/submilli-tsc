@@ -1,1 +1,18 @@
 types: 0 of 86 tsc entries compared, 0 differ
+
+errors:
+line 10: ours: Interface 'I1' incorrectly extends interface 'Base'. (tsc accepts)
+line 22: ours: Interface 'I2' incorrectly extends interface 'Base'. (tsc accepts)
+line 26: ours: Interface 'I2B' incorrectly extends interface 'Base'. (tsc accepts)
+line 30: ours: Interface 'I3' incorrectly extends interface 'Base'. (tsc accepts)
+line 40: ours: Interface 'I4' incorrectly extends interface 'Base'. (tsc accepts)
+line 44: ours: Interface 'I4B' incorrectly extends interface 'Base'. (tsc accepts)
+line 48: ours: Interface 'I5' incorrectly extends interface 'Base'. (tsc accepts)
+line 52: ours: Interface 'I6' incorrectly extends interface 'Base'. (tsc accepts)
+line 64: ours: Interface 'I6D' incorrectly extends interface 'Base'. (tsc accepts)
+line 68: ours: Interface 'I6E' incorrectly extends interface 'Base'. (tsc accepts)
+line 74: ours: Interface 'I7' incorrectly extends interface 'Base'. (tsc accepts)
+line 78: ours: Interface 'I8' incorrectly extends interface 'Base'. (tsc accepts)
+line 82: ours: Interface 'I9' incorrectly extends interface 'Base'. (tsc accepts)
+line 106: ours: Interface 'I11' incorrectly extends interface 'Base'. (tsc accepts)
+line 122: ours: Interface 'I15' incorrectly extends interface 'Base'. (tsc accepts)

@@ -3,3 +3,4 @@ types: 5 of 25 tsc entries compared, 0 differ
 errors:
 line 10: ours: `declare` is not allowed in a script (tsc accepts)
 line 14: ours: `declare` is not allowed in a script (tsc accepts)
+line 20: ours: Type '(arg: string | number | boolean) => void' is not assignable to type '((a: number) => void) & ((b: string) => void) & ((c: boolean) => void)'. (tsc accepts)

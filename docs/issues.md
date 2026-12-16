@@ -3246,13 +3246,16 @@ INT-030.
   (ledger, SUB-1828).
 - Upstream issue: SUB-1828 (Backlog), which names the adapter. Records:
   row `fixed-function-at-rest-type` (§12); parity scripts
-  `tests/lowering/382_fixed_function_at_a_rest_type.ts`,
-  `386_fixed_function_in_a_dispatched_rest_field.ts`,
-  `423_fixed_closure_at_a_tuple_rest_type.ts`,
-  `424_fixed_function_in_a_dispatched_tuple_rest_field.ts`,
-  `432_generic_function_at_a_rest_type.ts` and
-  `461_fixed_closure_at_an_instantiated_rest_type_parameter.ts`, in the
+  `386_fixed_function_in_a_dispatched_rest_field.ts` and
+  `424_fixed_function_in_a_dispatched_tuple_rest_field.ts`, in the
   ledger.
+- Since PRF-018 (2026-12-16, row `rest-and-overrides`, O-35(b), D-918):
+  `submilli` mode rejects a function at a function type of a rest
+  parameter unless it declares as many parameters, the last a rest too,
+  so the programs of parity `382`, `423`, `432`, `461`, `672`, `712`,
+  `864`, `865` and `867` no longer reach the back end; their scripts and
+  ledger entries are removed. The union's dispatched field (`386`,
+  `424`) and the cast with a spread still do.
 - Also (INT-085's rust review, round 2): a union's member of a method and
   a property called through a cast to a function type of a rest parameter
   past the member's parameters (`(u.m as (x: 1, ...y: string[]) =>
@@ -6443,6 +6446,10 @@ INT-030.
   parameter, `call((...a: number[]) => a.length, 1, 2)`, runs: `2`). Parity
   `672_parameters_rest_fixed_closure.ts` in the ledger (SUB-1828,
   `throws`, `cast failure`).
+- Closed by PRF-018 (2026-12-16, D-918): the closure of fixed parameters
+  at the bound's rest is rejected in `submilli` mode (row
+  `rest-and-overrides`, O-35(b), TS2345 at the closure); parity `672` and
+  its ledger entry are removed.
 
 ## I-393 — The type `[...U]` of an array-bounded `U` is refused
 
@@ -6516,6 +6523,9 @@ INT-030.
   number where its parameter is `string`. Row `method-parameter-variance`
   (O-23) rejects the assignment once PRF-018 builds it.
 - Owner: PRF-018 (row `method-parameter-variance`).
+- Fixed by PRF-018 (2026-12-16, D-918): `i` is TS2322 naming row
+  `method-parameter-variance` (`signature_hooks.rs`,
+  `a_method_whose_parameter_is_narrower_is_rejected`).
 
 ## I-399 — A spread of a value held at an interface whose method a class's instance has copies the method
 
@@ -14460,8 +14470,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   D-899); the declared value is beyond O-143's words.
 - Record: row `shared-type-parameter-assignment` (`Proposed`, rule 4,
   D-902).
-- Owner: the operator's decision on the row, then PRF-018 (relation
-  hooks).
+- Owner: the operator's decision on the row, then PRF-021 (relation
+  hooks; moved from PRF-018, which ended with the row `Proposed`, D-918).
 
 
 ## I-782 — STC0073 at a value of a local generic type instantiated with no shared type parameter
@@ -14520,6 +14530,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   the row is the unreported run's (D-907 (26)). The chain should show the
   hook's reason (the second overload's `number` at `E`).
 - Owner: PRF-018 (relation rows after PRF-004). Pick up with PRF-018.
+- Moved to PRF-021 by PRF-018 (2026-12-16, D-918): the error is right and
+  only its place is coarser; the elaboration is one change to PRF-004's
+  site 1 under every row's hooks, built once with the last of the
+  relation rows (PRF-021), which adds the layer's relation rows, rather
+  than with each row. Pick up with PRF-021.
 
 ## I-784 — Rows `nominal-enums` and `empty-object-type` give their TS2322 no repair
 
@@ -14532,6 +14547,17 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   under row `cast-call-missing-argument` has its note (D-907 (17)).
 - Fix: a hint per row, from its repair column, in `hints.rs`.
 - Owner: DIA-004 (diagnostic repairs). Pick up with DIA-004.
+- So too PRF-018's three rows (its behavior review, round 1): their
+  TS2322, TS2345, TS2416, TS2411 and TS2413 carry no `Help`: a method's
+  narrower parameter (widen it to the target's, or take a callback),
+  a callback's result (return the target's type), a function of fixed
+  parameters at a rest type (declare the rest parameter, `(...args:
+  number[]) => …`). The O-35(b) error of `wrap(add)` reads `Argument of
+  type '(x: number, y: number) => number' is not assignable to parameter
+  of type '(x: number, y: number) => number'` (the target printed at the
+  instance) with only the pin's "Source provides no match for variadic
+  element at position 0": the hint should say the row's reason. Same
+  owner.
 
 ## I-785 — The pin resolves a call in a flow loop again at each walk, exponential in its nesting
 
@@ -14566,6 +14592,14 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   run when the outermost run ends (iteration, not nesting), so each
   link's lazy resolution starts at depth zero as in the pin.
 - Owner: PRF-018 (relation rows after PRF-004). Pick up with PRF-018.
+- Fixed by PRF-018 (2026-12-16, D-918): a site met while a run of the
+  strict check is in progress is deferred to the source file's end
+  (`defers_nested`), so the runs follow one another and do not nest;
+  while deferred sites are checked again, a site met inside a run is
+  deferred once more at most. 150 links check with no error
+  (`relation_hooks.rs`,
+  `a_site_a_strict_run_meets_is_checked_after_the_run_not_inside_it`,
+  which also holds a nested site's own error reported once).
 
 ## I-787 — An index signature's constraint on a property is no site of the strict check
 
@@ -14581,6 +14615,27 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `isTypeAssignableTo` + `error` reporting sites), as D-907's heritage
   site does for `issueMemberSpecificError`.
 - Owner: PRF-018. Pick up with PRF-018.
+- Fixed by PRF-018 (2026-12-16, D-918): a site after the pin's relation
+  holds in `checkIndexConstraintForProperty` (marker I-787), giving the
+  pin's TS2411 naming the row: `x` above is TS2411 naming
+  `nominal-enums` (`signature_hooks.rs`,
+  `a_property_at_an_index_signatures_type_is_checked`). So too
+  `checkIndexConstraintForIndexSignature` (TS2413), which relates one
+  index signature's type to another's, any types (PRF-018's behavior
+  review, round 1: a `[k: number]: (x: number) => number` under a
+  `[k: string]: (...xs: number[]) => number`, read through a string key
+  and called with two arguments, was accepted and ran otherwise than
+  JavaScript; a method's narrower parameter and an enum the same):
+  TS2413 naming the row (`an_index_signature_at_another_index_signatures_type_is_checked`).
+  The pin's other sites that relate by `isTypeAssignableTo` and then
+  report (a dynamic
+  import's specifier at `string`, a rest parameter's type at an array's,
+  `undefined` at a function's return type, a `for … in` variable at
+  `string`, an arithmetic operand at `number | bigint`, a computed
+  property name at `string | number | symbol`) relate to a primitive or
+  `readonly any[]` target that no row built so far turns false (no enum,
+  `{}` or signature at the target); each later relation row reads them
+  again for its own hooks.
 
 ## I-788 — O-26's emptiness resolves a class's members where the pin does not, in a program with errors
 
@@ -14602,6 +14657,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   site over an unresolved class deferred), if a program with no pin
   error is found.
 - Owner: PRF-018. Pick up with PRF-018.
+- Moved to PRF-019 by PRF-018 (2026-12-16, D-918): PRF-018's hooks read
+  signatures, not a class's members; row `nominal-classes` (O-30,
+  PRF-019) resolves a class's instance side in its hook too, so the rule
+  for a hook over an unresolved class is decided there, once for both
+  rows. Pick up with PRF-019.
 
 ## I-789 — A cast's strict check assumes a pair related across cast orientations
 
@@ -14670,3 +14730,51 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   elements) in the hook.
 - Owner: PRF-018 (signature relation hooks), with row
   `cast-call-absent-argument`. Pick up with PRF-018.
+- Fixed by PRF-018 (2026-12-16, D-918): the hook reads a rest of a type
+  parameter by its constraint's tuple (`tuple_constrained_rest`), its
+  required elements and their types; `c6` is TS2352 naming row
+  `cast-call-missing-argument` (`signature_hooks.rs`,
+  `a_cast_of_a_rest_constrained_by_a_tuple_counts_its_elements`).
+
+## I-792 — The back end rejects `(e ?? xs[0]) || true` of a numeric enum
+
+- Program (found by PRF-018's differential fuzz, `CAUSES_FUZZ=6000
+  CAUSES_FUZZ_SEED=1218`, 2026-12-16; reduced):
+  `enum E { A = 1, B }`,
+  `function f(b: E, xs: (number | null)[]): string { return String((b ?? xs[0]) || true); }`,
+  `function main(): string { return f(E.A, [null]); }`.
+- JavaScript: `"1"`. TypeScript accepts it.
+- Ours: the front end lowers it with no diagnostic; the back end at the
+  pin stops the load: `type mismatch: expected (ref $type), found (ref
+  $type)`. The same at the base (`517082852`, before PRF-018, judged with
+  `CAUSES_FUZZ_DIR` on a build of its own): not PRF-018's. With `b:
+  number` it runs; `b ?? xs[0]` alone runs, and `(b ?? c) || !c` of a
+  `c: number | null` too: the `||` over the `??` of an enum and an
+  element read that may be `null` is the form.
+- Not yet triaged: whether the tree (the `??` carrier's type at the `||`)
+  or the back end is wrong decides between a lowering fix and an upstream
+  note (D-190).
+- Owner: INT-098 (the audit that closes the lowering). Pick up there, or
+  sooner if a fuzz seed of the gate meets it.
+
+## I-793 — An overload's compatibility with its implementation is no site of the strict check
+
+- Program (PRF-018's behavior review, round 1, 2026-12-16):
+  `class C { m(x: string | number): string; m(x: string): string { return
+  x.toUpperCase(); } }` and `new C().m(5)`; and
+  `function f(cb: (x: number) => number): number; function f(cb: (...xs:
+  number[]) => number) { return cb(1, 2); }`.
+- TypeScript: no error (the overload is assignable to the implementation
+  with a method's parameters compared both ways; a fixed callback at a
+  rest one).
+- Ours (`submilli` mode): no row's error. `checkFunctionOrConstructorSymbol`'s
+  TS2394 relates by `isImplementationCompatibleWithOverload` →
+  `isSignatureAssignableTo`, which runs with `SignatureHooks::Pin`, so
+  rows `method-parameter-variance` and `rest-and-overrides` do not read
+  it. Nothing runs today: the lowering refuses a class method's overloads
+  and a function declaration's (STC0025).
+- Fix: a site of the strict check after the pin's compatibility holds,
+  its error the pin's TS2394 naming the row (as I-787's sites).
+- Owner: PRF-021 (the relation rows of the layer and the sites PRF-004
+  left). Pick up there, and before overloads are lowered.
+

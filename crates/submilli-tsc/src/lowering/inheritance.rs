@@ -677,7 +677,11 @@ impl<'l> Lowerer<'l, '_> {
                 }
                 let mangled =
                     self.called_static_function(member, super::static_copies::Half::Method);
-                self.lower_static_call(node, (member.owner, mangled), sig)
+                // (A static `super` names the base's method as JavaScript
+                // binds it, by the class that declares the call, so the
+                // call takes that method's parameters: never a copy's
+                // redeclaration below the checker's, D-918.)
+                self.lower_static_call(node, (member.owner, mangled), sig, false)
             }
             // A static method a write names, held in a static field (or a
             // static field of a function's type): the call of the value

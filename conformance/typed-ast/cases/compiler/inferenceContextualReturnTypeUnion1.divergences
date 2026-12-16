@@ -1,7 +1,8 @@
-types: 0 of 29 tsc entries compared, 0 differ
+types: 1 of 29 tsc entries compared, 0 differ
 
 errors:
 line 3: ours: `Function` is not available in Submilli (tsc accepts)
 line 5: ours: `declare` is not allowed in a script (tsc accepts)
 line 8: ours: `declare` is not allowed in a script (tsc accepts)
 line 13: ours: `declare` is not allowed in a script (tsc accepts)
+line 16: ours: Argument of type '(x: string) => void' is not assignable to parameter of type '(...args: any[]) => any'. (tsc accepts)

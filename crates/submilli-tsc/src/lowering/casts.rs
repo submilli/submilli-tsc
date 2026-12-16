@@ -165,9 +165,14 @@ impl Lowerer<'_, '_> {
             return Ok((value, value_ty));
         }
         // (A question after the check, with its own instantiation count.)
+        // Proven by TypeScript's assignability, and in `submilli` mode by
+        // a method's parameters and callbacks compared as rows
+        // `method-parameter-variance` and `callback-return-variance` do
+        // (D-919): a cast TypeScript proves only by their bivariance is
+        // checked. (No other row's: `n as E` stays TypeScript's, O-31.)
         self.checker.begin_query();
-        let check = (!self.checker.is_type_assignable_to(source, target))
-            .then(|| Box::new(target_ty.clone()));
+        let check =
+            (!self.checker.is_cast_proven(source, target)).then(|| Box::new(target_ty.clone()));
         // A proven cast tests nothing, so any target lowers (upstream's
         // rule too); a checked one only to a target the back end tests.
         if check.is_some()
@@ -665,10 +670,7 @@ impl Lowerer<'_, '_> {
     pub(super) fn cast_call_view(&mut self, node: Node) -> Option<CastCallView> {
         match self.cast_call(node)? {
             CastCall::View(view) => Some(view),
-            CastCall::Value
-            | CastCall::Unproven { .. }
-            | CastCall::Bivariant { .. }
-            | CastCall::Unrelated { .. } => None,
+            CastCall::Value | CastCall::Unproven { .. } | CastCall::Unrelated { .. } => None,
         }
     }
 
@@ -702,6 +704,10 @@ impl Lowerer<'_, '_> {
             member = self.checker.get_non_nullable_type(member);
         }
         // (A question after the check, with its own instantiation count.)
+        // (The call binds its arguments as JavaScript does, past the
+        // parameters below, so a rest parameter's form, row
+        // `rest-and-overrides`, is no question of it: TypeScript's
+        // assignability, its parameters taken below, D-919.)
         self.checker.begin_query();
         if !self.checker.is_type_assignable_to(member, cast) {
             return Some(CastCall::Unproven { access, cast });
@@ -719,9 +725,12 @@ impl Lowerer<'_, '_> {
         };
         // Assignability compares a method's parameters both ways (the
         // cast's signature declared by a method, `relater.go`'s
-        // `strictVariance`): the member must take each of the cast's.
+        // `strictVariance`): the member must take each of the cast's, or
+        // the cast is no proof (row `method-parameter-variance`, O-23) and
+        // one the run time checks, of a function type it tests only in
+        // part (row `cast-targets`, D-919).
         if !self.takes_parameters_of(signature, cast_signature) {
-            return Some(CastCall::Bivariant { access });
+            return Some(CastCall::Unproven { access, cast });
         }
         // A function a property holds may take more parameters than its
         // declared type says (TypeScript assigns `(x, y?) => …` to `(x) =>
@@ -953,7 +962,10 @@ impl Lowerer<'_, '_> {
             .all(|position| {
                 let given = self.checker.get_type_at_position(cast_signature, position);
                 let taken = self.checker.get_type_at_position(signature, position);
-                self.checker.is_type_assignable_to(given, taken)
+                // (The program's: a parameter's own methods and callbacks
+                // compared as rows `method-parameter-variance` and
+                // `callback-return-variance` do, D-919.)
+                self.checker.is_cast_proven(given, taken)
             })
     }
 
@@ -991,26 +1003,22 @@ impl Lowerer<'_, '_> {
     /// The refusal of the call through the cast callee `node` of a method
     /// (`(C.m as F)(…)`) that is neither of a type identical to the
     /// method's nor viewed as its call ([`Self::cast_call_view`]): where
-    /// the method's type is not assignable to the cast's, the cast is one
+    /// the method's type is not assignable to the cast's, or is only by its
+    /// parameters compared both ways (O-23, D-919), the cast is one
     /// Submilli checks at run time (O-40), whose target the run time tests
-    /// only in part (row `cast-targets`), refused as such a cast is; where
-    /// it is only by a method's parameters compared both ways, refused as
-    /// row `method-parameter-variance` will reject it; and, as a defence, a
-    /// call of no signature of the cast's type that one of the member's
-    /// relates to. `None` where the callee is no such cast: a field's
+    /// only in part (row `cast-targets`), refused as such a cast is; and,
+    /// as a defence, a call of no signature of the cast's type that one of
+    /// the member's relates to. `None` where the callee is no such cast: a field's
     /// function through a cast is called as the value it reads.
     pub(super) fn refuse_cast_method_callee(&mut self, node: Node) -> Option<Stop> {
         let kind = self.cast_call(node)?;
         let access = match kind {
             CastCall::View(_) | CastCall::Value => return None,
-            CastCall::Unproven { access, .. }
-            | CastCall::Bivariant { access }
-            | CastCall::Unrelated { access } => access,
+            CastCall::Unproven { access, .. } | CastCall::Unrelated { access } => access,
         };
         let symbol = self.expression_facts(access)?.symbol?;
-        // (A method by its symbol's flags; of an unproven cast or one
-        // assignable only by a method's parameters compared both ways, a
-        // member some value has as a method too, a union's, whose symbol
+        // (A method by its symbol's flags; of an unproven cast, a member
+        // some value has as a method too, a union's, whose symbol
         // the checker makes a property, `(u.m as F)!()` of an `A | B` of
         // optional methods, I-439: the cast's refusal, not the unbound
         // method's of its operand's read.)
@@ -1019,33 +1027,23 @@ impl Lowerer<'_, '_> {
             .sym(symbol)
             .flags
             .intersects(SymbolFlags::METHOD)
-            || (matches!(kind, CastCall::Unproven { .. } | CastCall::Bivariant { .. })
+            || (matches!(kind, CastCall::Unproven { .. })
                 && self.member_kind(access) != MemberKind::Property);
         if !method {
             return None;
         }
-        let text = self.source_text(access);
-        let (construct, note) = match kind {
+        match kind {
             CastCall::Unproven { cast, .. } => {
                 let target = match self.lower_type_at(cast, node) {
                     Ok(target) => target,
                     Err(stop) => return Some(stop),
                 };
-                return Some(self.refuse_untested_cast(node, cast, Untested::Callable(target)));
+                Some(self.refuse_untested_cast(node, cast, Untested::Callable(target)))
             }
-            CastCall::Bivariant { .. } => (
-                format!(
-                    "a call of the method `{text}` through a cast whose parameters it does not take"
-                ),
-                format!(
-                    "TypeScript compares a method's parameters both ways, so the cast lets the call pass `{text}` arguments its parameters do not take, which Submilli rejects once PRF-018 builds row `method-parameter-variance` (the operator's O-23); widen the method's parameters, or cast to a function type of its own"
-                ),
-            ),
             CastCall::Unrelated { .. } | CastCall::View(_) | CastCall::Value => {
-                return Some(self.refuse_kind(node));
+                Some(self.refuse_kind(node))
             }
-        };
-        Some(self.refuse_with_note(node, &construct, note))
+        }
     }
 
     /// Whether the cast `node` is to its operand's own type, by the
@@ -1063,12 +1061,11 @@ enum CastCall {
     /// A function a property holds, called with arguments past its declared
     /// parameters: the cast's value, called with every argument.
     Value,
-    /// The member's type is not assignable to the cast's: a cast checked at
-    /// run time (O-40), of a function type (row `cast-targets`).
+    /// The member's type is not assignable to the cast's, or is only by its
+    /// parameters compared both ways, which row `method-parameter-variance`
+    /// rejects (O-23, D-919): a cast checked at run time (O-40), of a
+    /// function type (row `cast-targets`).
     Unproven { access: Node, cast: TypeId },
-    /// Assignable only by a method's parameters compared both ways: the
-    /// member does not take the cast's parameters (O-23, PRF-018).
-    Bivariant { access: Node },
     /// A defence: the call resolved to no signature of the cast's type, or
     /// to one no signature of the member's relates to, which TypeScript's
     /// assignability of the member's type to the cast's rules out (a call

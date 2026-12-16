@@ -3,3 +3,8 @@ types: 0 of 73 tsc entries compared, 0 differ
 errors:
 line 9: ours: `declare` is not allowed in a script (tsc accepts)
 line 11: ours: `declare` is not allowed in a script (tsc accepts)
+line 28: ours: Argument of type '(t1: D) => void' is not assignable to parameter of type '(t: D, t1: D, ...ts: D[]) => void'. (tsc accepts)
+line 29: ours: Argument of type '(t1: C, t2: C, t3: C) => void' is not assignable to parameter of type '(t: C, t1: C, ...ts: C[]) => void'. (tsc accepts)
+line 30: ours: Argument of type '(t1: D, t2: D, t3: D) => void' is not assignable to parameter of type '(t: D, t1: D, ...ts: D[]) => void'. (tsc accepts)
+line 31: ours: Argument of type '(t1: D, t2: D, t3: D) => void' is not assignable to parameter of type '(t: D, t1: D, ...ts: D[]) => void'. (tsc accepts)
+line 32: ours: Argument of type '(t2: D, t1: D, ...ts: D[]) => void' is not assignable to parameter of type '(t: D, t1: D, ...ts: D[]) => void'. (tsc accepts)

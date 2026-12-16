@@ -1,5 +1,6 @@
-types: 0 of 17 tsc entries compared, 0 differ
+types: 2 of 17 tsc entries compared, 0 differ
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
 line 2: ours: `declare` is not allowed in a script (tsc accepts)
+line 4: ours: Argument of type '{ x: (x: unknown) => unknown; }' is not assignable to parameter of type '{ x: (args_0: number) => unknown; }'. (tsc accepts)

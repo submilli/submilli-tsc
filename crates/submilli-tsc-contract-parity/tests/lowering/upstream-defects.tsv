@@ -47,20 +47,11 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 320_plus_of_a_string_and_an_object.ts	SUB-2376	load	type mismatch: expected (ref $type)
 334_compound_write_of_a_built_in_expando.ts	SUB-2357	throws	TypeError: Cannot set property 'extra' of a built-in value	(nothing)
 366_object_assign_onto_an_array.ts	SUB-2391	throws	TypeError: Object.assign cannot add named properties to an array	(nothing)
-382_fixed_function_at_a_rest_type.ts	SUB-1828	result	1	1\n2\n3\n
 383_omitted_argument_through_a_function_type.ts	SUB-2115	result	1	1\n2\n3\n
 385_rest_closure_at_an_optional_type.ts	SUB-2115	result	1	1\n2\n
 386_fixed_function_in_a_dispatched_rest_field.ts	SUB-1828	throws	TypeError: type mismatch: expected (arg0: number, ...arg1: number[]) => number, got function	(nothing)
 420_tuple_rest_function_at_an_optional_type.ts	SUB-2115	result	1	1\n
-423_fixed_closure_at_a_tuple_rest_type.ts	SUB-1828	throws	cast failure	(nothing)
 424_fixed_function_in_a_dispatched_tuple_rest_field.ts	SUB-1828	throws	TypeError: type mismatch: expected (...arg0: [number, number]) => number, got function	(nothing)
-432_generic_function_at_a_rest_type.ts	SUB-1828	result	[5,6]	(nothing)
-461_fixed_closure_at_an_instantiated_rest_type_parameter.ts	SUB-1828	throws	cast failure	(nothing)
-672_parameters_rest_fixed_closure.ts	SUB-1828	throws	cast failure	(nothing)
-712_generic_rest_tail_fixed_closure.ts	SUB-1828	throws	cast failure	(nothing)
-864_fixed_closure_at_a_variadic_rest_type.ts	SUB-1828	throws	cast failure	(nothing)
-865_rest_function_at_a_tuple_rest_type.ts	SUB-1828	result	1	1\n2\n
-867_split_function_at_a_variadic_rest_type_in_a_generic_body.ts	SUB-1828	result	1	1\n
 485_written_method_of_a_built_in_at_the_script_interface.ts	SUB-2357	throws	TypeError: Cannot set property 'join' of a built-in value	(nothing)
 498_function_length_of_optional_parameters.ts	SUB-1829	result	1	1\n2\n3\n
 500_built_in_function_length.ts	SUB-1829	result	1	1\n2\n5\n

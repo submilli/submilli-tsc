@@ -1,6 +1,7 @@
 types: 0 of 33 tsc entries compared, 0 differ
 
 errors:
+line 8: ours: The method 'D.foo' declares 1 parameter where 'C.foo', which it overrides, declares 2 parameters; this language profile requires an override to declare every parameter of the member it overrides. (tsc accepts)
 line 15: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 16: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 17: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

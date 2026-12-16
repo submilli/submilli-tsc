@@ -28,7 +28,7 @@ function main(): string {
     String(genericIntersection(1, 2)),
     String(genericUnion<[number] | [string, string]>("a", "b")),
     String(readonly(1, "a")),
-    String(params((a: number, b: number) => a + b, 1, 2)),
+    String(params((...a: number[]) => a[0] + a[1], 1, 2)),
     String(subtype((...zs: number[]) => zs.length, [1, 2])),
   ].join("|");
 }

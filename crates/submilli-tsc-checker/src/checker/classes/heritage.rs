@@ -1,7 +1,7 @@
 //! Class and interface declarations: base types, overrides, inherited properties,
 //! index constraints and duplicate index signatures.
 
-use crate::checker::profile::StaticSide;
+use crate::checker::profile::{IndexConstrained, IndexConstraintSite, StaticSide};
 use crate::diagnostics::Message;
 use crate::prelude::*;
 
@@ -1169,6 +1169,21 @@ impl<'a> Checker<'a> {
                     )));
                 }
                 self.add_diagnostic(diagnostic);
+            } else if error_node.is_some() {
+                // SUBMILLI INTERVENTION (I-787): the strict check of the
+                // relation the pin found to hold, its error the pin's
+                // TS2411 naming the row; Go:
+                // checker/checker.go:checkIndexConstraintForProperty.
+                self.strict_check_index_constraint(IndexConstraintSite {
+                    of: IndexConstrained::Property {
+                        prop,
+                        declaration: prop_declaration,
+                    },
+                    source_type: prop_type,
+                    key_type: info_key_type,
+                    value_type: info_value_type,
+                    error_node,
+                });
             }
         }
     }
@@ -1251,6 +1266,20 @@ impl<'a> Checker<'a> {
                     diag::X_0_index_type_1_is_not_assignable_to_2_index_type_3,
                     args![a0, a1, a2, a3],
                 );
+            } else if error_node.is_some() {
+                // SUBMILLI INTERVENTION (I-787): the strict check of the
+                // relation the pin found to hold, its error the pin's
+                // TS2413 naming the row; Go:
+                // checker/checker.go:checkIndexConstraintForIndexSignature.
+                self.strict_check_index_constraint(IndexConstraintSite {
+                    of: IndexConstrained::IndexSignature {
+                        key_type: check_key_type,
+                    },
+                    source_type: check_value_type,
+                    key_type: info_key_type,
+                    value_type: info_value_type,
+                    error_node,
+                });
             }
         }
     }

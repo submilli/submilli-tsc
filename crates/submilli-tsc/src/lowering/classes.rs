@@ -5964,13 +5964,14 @@ impl<'l> Lowerer<'l, '_> {
                 };
                 let mangled =
                     self.called_static_function(member, super::static_copies::Half::Method);
+                let below = member.declared.is_some();
                 Some(match view {
-                    None => self.lower_static_call(node, (member.owner, mangled), sig),
+                    None => self.lower_static_call(node, (member.owner, mangled), sig, below),
                     // The call's result, of the method's own type, viewed at
                     // the call's (the checker's).
                     Some(_) => self.view_redeclared(node, |lowerer| {
                         let (kind, ty) =
-                            lowerer.lower_static_call(node, (member.owner, mangled), sig)?;
+                            lowerer.lower_static_call(node, (member.owner, mangled), sig, below)?;
                         Ok(((kind, sig.ret.clone()), ty))
                     }),
                 })

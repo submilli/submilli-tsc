@@ -4,8 +4,9 @@
 // alone, after a written argument, before one, into a method, a closure,
 // a dispatched method, a generic function's union and a generic class's
 // constructor; a copy is no alias;
-// a spread of `never`, which never completes, or, where TypeScript's
-// bivariance put a value there, iterates it as JavaScript does.
+// a spread of `never`, which never completes (a program whose method's
+// bivariance put a value there is rejected since PRF-018, row
+// `method-parameter-variance`).
 let log = "";
 function L<T>(tag: string, v: T): T { log += tag; return v; }
 function u(...xs: [number] | [string, string]): number { return xs.length; }
@@ -20,7 +21,6 @@ const closure = (...xs: [number] | [string, string]): number => xs.length;
 function thrower(): never { throw new TypeError("never"); }
 function pick(n: number): [number] | [string, string] { return n === 1 ? [1] : ["a", "b"]; }
 class G<T> { n: number; constructor(...xs: [T] | [string, string]) { this.n = xs.length; } }
-class N { m(x: "a" | "b"): number { if (x === "a") return 1; if (x === "b") return 2; return u(...x) + 100; } }
 function main(): number {
   const v1 = pick(1);
   const v2 = pick(2);
@@ -39,8 +39,6 @@ function main(): number {
   log = "";
   if (w(L("a", 1), ...L("b", v1)) !== 2 || log !== "ab") return 11;
   if (new G(...v2).n !== 2) return 16;
-  const bivariant: { m(x: string): number } = new N();
-  if (bivariant.m("cd") !== 102) return 17;
   try {
     u(...thrower());
     return 12;

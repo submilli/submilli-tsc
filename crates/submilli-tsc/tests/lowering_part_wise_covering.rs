@@ -608,9 +608,11 @@ fn a_predicate_of_a_gates_error_narrows_to_a_type_its_error_makes() {
 #[test]
 fn an_aliases_own_error_makes_no_use_of_it_the_errors() {
     // A mixin's base of a constructor alias of an error of its own: the
-    // class's base is refused as in the fixed program.
+    // class's base is refused as in the fixed program. (`E`'s constructor
+    // takes the alias's rest: one of fixed parameters is row
+    // `rest-and-overrides`' error, O-35, D-918.)
     let found = located(
-        "type Ctor = new (...args?: any[]) => {};\nfunction Mixin<T extends Ctor>(Base: T) {\n  return class extends Base {};\n}\nclass E {}\nclass X extends Mixin(E) {}\nfunction main(): void {}\n",
+        "type Ctor = new (...args?: any[]) => {};\nfunction Mixin<T extends Ctor>(Base: T) {\n  return class extends Base {};\n}\nclass E {\n  constructor(...args: any[]) {}\n}\nclass X extends Mixin(E) {}\nfunction main(): void {}\n",
     );
     assert!(
         refused_at(&found).contains(&"Mixin(E)".to_string()),

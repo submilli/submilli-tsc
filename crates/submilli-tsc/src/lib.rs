@@ -90,6 +90,7 @@ mod namespace_rules;
 mod operator_rules;
 #[cfg(any(test, feature = "test-support"))]
 pub mod oracle;
+mod override_rules;
 mod package_config;
 mod pattern_rules;
 pub mod prelude;

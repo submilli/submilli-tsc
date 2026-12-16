@@ -2,5 +2,7 @@ types: 1 of 23 tsc entries compared, 0 differ
 
 errors:
 line 1: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 2: ours: Type '() => void' is not assignable to type '(...args: any[]) => any'. (tsc accepts)
+line 9: ours: Argument of type '(source: any, args2: any) => void' is not assignable to parameter of type '(...args: any[]) => any'. (tsc accepts)
 line 11: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 12: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

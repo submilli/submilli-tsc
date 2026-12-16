@@ -433,15 +433,16 @@ fn an_unproven_cast_of_a_method_called_is_the_casts_refusal() {
         );
     }
     // A cast assignable only by a method's parameters compared both ways,
-    // of a union's member of methods and properties: row
-    // `method-parameter-variance`'s refusal, not the method read as a
+    // of a union's member of methods and properties: no proof in
+    // `submilli` mode (row `method-parameter-variance`, O-23, D-919), so
+    // the cast's refusal (row `cast-targets`), not the method read as a
     // value.
     let source = "interface I {\n  f(x: 1): number;\n}\ninterface J {\n  g(x: 1 | 2, y: string): number;\n}\nclass A {\n  k = 1;\n  m(x: 1 | 2): number {\n    return this.k + x;\n  }\n}\nclass B {\n  m: I[\"f\"] | ((x: 1 | 2, y?: string) => number) = (x: 1 | 2, y?: string): number => 100 + x;\n}\nfunction f(u: A | B): number {\n  return (u.m as J[\"g\"])(2, \"s\");\n}\n";
     let found = diagnostics_of(source);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(
         found[0].0,
-        not_lowered("a call of the method `u.m` through a cast whose parameters it does not take")
+        not_lowered("a cast to `(x: 1 | 2, y: string) => number`")
     );
     // A proven cast under `!` lowers (the guard's other edge).
     let source = "class C {\n  v = 1;\n  m?(): number {\n    return this.v;\n  }\n}\nfunction main(): number {\n  const c = new C();\n  return (c.m as (() => number) | undefined)!();\n}\n";

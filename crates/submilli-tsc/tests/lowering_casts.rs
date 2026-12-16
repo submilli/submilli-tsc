@@ -261,6 +261,59 @@ fn a_cast_the_types_prove_has_no_check_and_any_other_checks_its_type() {
 }
 
 #[test]
+fn a_cast_only_another_rows_hook_rejects_has_no_check() {
+    // (PRF-018's review, round 2.) What proves a cast in `submilli` mode
+    // is TypeScript's assignability and the hooks of a method's parameters
+    // and a callback's results (O-23, O-24) alone (D-919): a number at a
+    // numeric enum (O-31) and a `{}` at `object` (O-26) stay TypeScript's
+    // casts, of no check, as JavaScript returns their values.
+    let source = "enum E {\n  A = 1,\n  B = 2,\n}\nenum F {\n  A = 1,\n  B = 4,\n}\nfunction f(n: number, o: {}): number {\n  const e = n as E;\n  const v = (F.A | F.B) as F;\n  const p = o as object;\n  return e + v + (p === null ? 0 : 1);\n}\n";
+    assert_eq!(
+        casts(source),
+        [
+            cast("n as E", "E", "-"),
+            cast("(F.A | F.B) as F", "F", "-"),
+            cast("o as object", "object", "-"),
+        ]
+    );
+    // Nor does row `rest-and-overrides` (O-35) decide a proof: TypeScript's
+    // answer stands.
+    let source = "function f(g: (a?: number) => number): number {\n  const h = g as (...a: number[]) => number;\n  return h(1);\n}\n";
+    assert_eq!(
+        casts(source),
+        [cast(
+            "g as (...a: number[]) => number",
+            "(...arg0: number[]) => number",
+            "-"
+        )]
+    );
+    // A cast TypeScript proves only by a method's parameters compared both
+    // ways is no proof (O-23): one the run time checks, of a type it tests
+    // only in part (row `cast-targets`).
+    let source = "class Animal {\n  name = \"a\";\n}\nclass Dog extends Animal {\n  bark(): string {\n    return \"w\";\n  }\n}\ninterface Keeper {\n  keep(a: Animal): number;\n}\ninterface DogKeeper {\n  keep(d: Dog): number;\n}\nfunction f(k: DogKeeper): number {\n  const a = k as Keeper;\n  return a.keep(new Animal());\n}\n";
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect::<Vec<_>>(),
+        [not_lowered("a cast to `Keeper`").as_str()],
+        "{source}"
+    );
+    // A method of the same parameters is a proof: the cast is of no check.
+    let source = source
+        .replace("keep(a: Animal)", "keep(a: Dog)")
+        .replace("a.keep(new Animal())", "a.keep(new Dog())");
+    assert_eq!(casts(&source), [cast("k as Keeper", "Keeper", "-")]);
+    // So a method called through a cast takes the cast's parameters by
+    // TypeScript's assignability and those rows alone: a number where it
+    // takes an enum (O-31) is TypeScript's call, which lowers.
+    let source = "enum E {\n  A = 1,\n}\nclass C {\n  static n(x: E): number {\n    return x;\n  }\n}\ninterface I {\n  m(x: number): number;\n}\nfunction main(): number {\n  return (C.n as I[\"m\"])(3);\n}\n";
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+}
+
+#[test]
 fn a_cast_of_any_target_the_run_time_tests_checks_that_target() {
     // The check is the cast's type, which the back end tests the value
     // against: an object, an array, a tuple, an interface of fields of the
@@ -1057,10 +1110,13 @@ fn a_method_called_through_a_cast_its_type_does_not_prove_is_refused() {
 }
 
 #[test]
-fn a_call_through_a_cast_whose_parameters_the_member_does_not_take_is_refused_with_its_owner() {
+fn a_call_through_a_cast_whose_parameters_the_member_does_not_take_is_a_checked_cast() {
     // (INT-073's review, round 1.) A cast whose signature a method
     // declares, which TypeScript's assignability compares both ways: the
-    // member does not take its parameters (O-23, owner PRF-018).
+    // member does not take its parameters, so in `submilli` mode the cast
+    // proves nothing (row `method-parameter-variance`, O-23, PRF-018,
+    // D-919) and is one the run time checks, of a function type it tests
+    // only in part (row `cast-targets`, owner PRF-006).
     let source = format!(
         "{CALLED}interface I {{\n  m(x: number | string): number;\n}}\nfunction main(): unknown {{\n  return (C.n as I[\"m\"])(5);\n}}\n"
     );
@@ -1068,13 +1124,44 @@ fn a_call_through_a_cast_whose_parameters_the_member_does_not_take_is_refused_wi
     assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
     assert_eq!(
         diagnostics[0].message,
-        not_lowered("a call of the method `C.n` through a cast whose parameters it does not take"),
+        not_lowered("a cast to `(x: string | number) => number`"),
         "{source}"
     );
     assert!(
-        diagnostics[0].notes[0].1.contains("PRF-018"),
+        diagnostics[0].help[0].contains("row `cast-targets`"),
         "{diagnostics:#?}"
     );
+    // So too a cast of the method's value, held at the cast's type: a
+    // cast TypeScript proves only by the parameters compared both ways.
+    let source = "class K {\n  static n(x: number): number {\n    return x;\n  }\n}\ninterface I {\n  m(x: number | string): number;\n}\nfunction main(): unknown {\n  const f = K.n as I[\"m\"];\n  return f(5);\n}\n";
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect::<Vec<_>>(),
+        [not_lowered("a cast to `(x: string | number) => number`").as_str()],
+        "{source}"
+    );
+    // A parameter the member takes only by its own method's parameters
+    // compared both ways (`Q.f`'s `string` at `P.f`'s `string | number`):
+    // no proof in `submilli` mode either (D-919), where TypeScript's would
+    // call `C.n`, which calls `p.f(1)`, with a `Q` whose `f` takes strings.
+    let source = "interface P {\n  f(x: string | number): number;\n}\ninterface Q {\n  f(x: string): number;\n}\nclass C {\n  static n(p: P): number {\n    return p.f(1);\n  }\n}\ninterface I {\n  m(p: Q): number;\n}\nfunction main(): unknown {\n  const q: Q = { f: (x: string) => x.length };\n  return (C.n as I[\"m\"])(q);\n}\n";
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect::<Vec<_>>(),
+        [not_lowered("a cast to `(p: Q) => number`").as_str()],
+        "{source}"
+    );
+    // A parameter whose method takes the cast's in the strict relation
+    // too (`P.f`'s at `Q.f`'s) proves the cast: the call lowers.
+    let source = "interface P {\n  f(x: string | number): number;\n}\ninterface Q {\n  f(x: string): number;\n}\nclass C {\n  static n(q: Q): number {\n    return q.f(\"a\");\n  }\n}\ninterface I {\n  m(p: P): number;\n}\nfunction main(): unknown {\n  const p: P = { f: (x: string | number) => 1 };\n  return (C.n as I[\"m\"])(p);\n}\n";
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
 }
 
 /// The call of `source` at the text `at`, which must lower: its kind's

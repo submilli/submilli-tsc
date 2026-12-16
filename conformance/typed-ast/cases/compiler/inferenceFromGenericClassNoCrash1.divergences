@@ -2,3 +2,4 @@ types: 0 of 8 tsc entries compared, 0 differ
 
 errors:
 line 3: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 7: ours: Argument of type 'typeof Container' is not assignable to parameter of type 'new (...args: any[]) => object'. (tsc accepts)

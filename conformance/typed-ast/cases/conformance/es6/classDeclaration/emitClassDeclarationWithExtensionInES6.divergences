@@ -1,1 +1,5 @@
 types: 8 of 33 tsc entries compared, 0 differ
+
+errors:
+line 6: ours: Property 'baz' in type 'C' is not assignable to the same property in base type 'B'. (tsc accepts)
+line 19: ours: The method 'D.baz' declares no parameter where 'C.baz', which it overrides, declares 2 parameters; this language profile requires an override to declare every parameter of the member it overrides. (tsc accepts)

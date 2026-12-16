@@ -1,5 +1,10 @@
-types: 4 of 32 tsc entries compared, 0 differ
+types: 9 of 32 tsc entries compared, 1 differ
+
+line 11: max
+  tsc:  number
+  ours: number | undefined
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 10: ours: Argument of type '{ checkLimit: (ctx: { count: number; }, max?: number) => void; hasAccess: (ctx: { count: number; }, user: { name: string; }) => void; }' is not assignable to parameter of type 'Record<string, (ctx: { count: number; }, ...args: never[]) => unknown>'. (tsc accepts)
 line 16: ours: `declare` is not allowed in a script (tsc accepts)

@@ -36,7 +36,7 @@ function main(): string {
   const xs: [number, string, boolean] = [1, "a", true];
   const ys: [number, string] = [1, "a"];
   return (
-    count(id, 1) + "|" + first(inc) + "|" + call(<U>(x: U): number => 5, "a") + "|" +
+    count(id, 1) + "|" + first(inc) + "|" + call(<U>(...x: U[]): number => 5, "a") + "|" +
     apply((...p: [number, number]): number => add(...p), 1, 2) + "|" + String(wrap(1, 2)()) + "|" +
     g(1, 2) + "|" + take(count) + "|" + count(...xs) + "|" + count(0, ...ys)
   );

@@ -506,24 +506,34 @@ fn a_redeclared_method_of_wider_parameters_is_called() {
 }
 
 #[test]
-fn a_redeclared_method_of_narrower_parameters_is_refused() {
-    // Method bivariance: row `method-parameter-variance` (O-23, PRF-018);
-    // fewer parameters: row `rest-and-overrides` (O-35, PRF-018).
-    for (redeclared, construct) in [
+fn a_redeclared_method_of_narrower_parameters_is_the_rules_error() {
+    // Method bivariance: row `method-parameter-variance` (O-23, PRF-018),
+    // the strict check's TS2417 at `D`; fewer parameters: row
+    // `rest-and-overrides` (O-35, PRF-018), STC0074 at `D.k`. Each covers
+    // the copy's call (D-918).
+    for (redeclared, error) in [
         (
             "static k(x: string): number {\n    return x.length;\n  }",
-            "the static method `D.k`, whose parameters are narrower than `B.k`'s, called through `this` of a static member run on the class `D`",
+            STATIC_SIDE,
         ),
         (
             "static k(): number {\n    return 2;\n  }",
-            "the static method `D.k`, which declares fewer parameters than `B.k`, called through `this` of a static member run on the class `D`",
+            "The static method 'D.k' declares no parameter where 'B.k', which it overrides, declares 1 parameter; this language profile requires an override to declare every parameter of the member it overrides.",
         ),
     ] {
         let source = format!(
             "class B {{\n  static k(x: string | number): number {{\n    return 1;\n  }}\n  static m(): number {{\n    return this.k(5);\n  }}\n}}\nclass D extends B {{\n  {redeclared}\n}}\nfunction main(): number {{ return D.m(); }}\n"
         );
-        assert_eq!(messages(&source), [not_lowered(construct)], "{source}");
+        assert_eq!(messages(&source), [error], "{source}");
     }
+    // The error at a class between covers the copy's call of a class
+    // below it that inherits the narrower method.
+    assert_eq!(
+        messages(
+            "class B {\n  static k(x: string | number): number {\n    return 1;\n  }\n  static m(): number {\n    return this.k(5);\n  }\n}\nclass C extends B {\n  static k(x: number): number {\n    return x;\n  }\n}\nclass D extends C {}\nfunction main(): number { return D.m(); }\n"
+        ),
+        ["Class static side 'typeof C' incorrectly extends base class static side 'typeof B'."]
+    );
     // An optional parameter past the base's: the call omits it.
     lowered(
         "class B {\n  static k(x: string): number {\n    return x.length;\n  }\n  static m(): number {\n    return this.k(\"ab\");\n  }\n}\nclass D extends B {\n  static k(x: string, y?: number): number {\n    return y ?? 9;\n  }\n}\nfunction main(): number { return D.m(); }\n",
@@ -586,14 +596,13 @@ fn a_redeclared_function_value_of_another_type_is_viewed() {
         matches!(&views[0].1.kind, TypedExprKind::FunctionRef { mangled, .. } if *mangled == static_of("D", "k"))
     );
     // Of narrower parameters, where the checker's is a method (method
-    // bivariance), refused: row `method-parameter-variance`.
+    // bivariance): row `method-parameter-variance`'s error at `D` (O-23,
+    // D-918), which covers the read.
     assert_eq!(
         messages(
             "class B {\n  static k(x: string | number): number {\n    return 1;\n  }\n  static m(): (x: string | number) => number {\n    return this.k;\n  }\n}\nclass D extends B {\n  static k = (x: number): number => x;\n}\nfunction main(): number {\n  D.m();\n  return 0;\n}\n"
         ),
-        [not_lowered(
-            "the static `D.k`, whose parameters are narrower than `B.k`'s, read through `this` of a static member run on the class `D`"
-        )]
+        [STATIC_SIDE]
     );
 }
 
@@ -1269,31 +1278,30 @@ fn a_super_write_to_the_running_classs_own_narrower_field_is_checked() {
 }
 
 #[test]
-fn a_redeclared_methods_rest_parameter_must_be_the_bases() {
-    // Row `rest-and-overrides` (O-35, PRF-018).
-    for (base, redeclared, call) in [
-        (
-            "static f(x: number, y: number): number {\n    return x + y;\n  }",
-            "static f(...xs: number[]): number {\n    return xs.length;\n  }",
-            "this.f(1, 2)",
-        ),
-        (
-            "static f(...xs: number[]): number {\n    return xs.length;\n  }",
-            "static f(x?: number, y?: number): number {\n    return 2;\n  }",
-            "this.f(1, 2, 3)",
-        ),
-    ] {
-        let source = format!(
-            "class B {{\n  {base}\n  static m(): number {{\n    return {call};\n  }}\n}}\nclass D extends B {{\n  {redeclared}\n}}\nfunction main(): number {{ return D.m(); }}\n"
-        );
-        assert_eq!(
-            messages(&source),
-            [not_lowered(
-                "the static method `D.f`, whose rest parameter is not `B.f`'s, called through `this` of a static member run on the class `D`"
-            )],
-            "{source}"
-        );
-    }
+fn a_redeclared_method_without_the_bases_rest_parameter_is_the_rules_error() {
+    // Row `rest-and-overrides` (O-35, PRF-018, D-918): a method of no rest
+    // parameter over one of a rest parameter is the strict check's TS2417
+    // at `D`, which covers the copy's call.
+    let source = "class B {\n  static f(...xs: number[]): number {\n    return xs.length;\n  }\n  static m(): number {\n    return this.f(1, 2, 3);\n  }\n}\nclass D extends B {\n  static f(x?: number, y?: number): number {\n    return 2;\n  }\n}\nfunction main(): number { return D.m(); }\n";
+    assert_eq!(messages(source), [STATIC_SIDE], "{source}");
+    // The error at a class between the one the copy runs on and the base
+    // (`D`'s, which `E` redeclares as it is) covers the call too.
+    let source = "class B {\n  static f(...xs: number[]): number {\n    return xs.length;\n  }\n  static m(): number {\n    return this.f(1, 2, 3);\n  }\n}\nclass D extends B {\n  static f(x?: number, y?: number): number {\n    return 2;\n  }\n}\nclass E extends D {\n  static f(x?: number, y?: number): number {\n    return 3;\n  }\n}\nfunction main(): number { return E.m(); }\n";
+    assert_eq!(messages(source), [STATIC_SIDE], "{source}");
+}
+
+#[test]
+fn a_redeclared_method_of_a_rest_parameter_takes_the_bases_arguments() {
+    // A rest parameter over the base's fixed ones declares every one
+    // (D-918): the copy's call packs the arguments by its own slots.
+    let typed_ast = lowered(
+        "class B {\n  static f(x: number, y: number): number {\n    return x + y;\n  }\n  static m(): number {\n    return this.f(1, 2);\n  }\n}\nclass D extends B {\n  static f(...xs: number[]): number {\n    return xs.length;\n  }\n}\nfunction main(): number { return D.m() + B.m(); }\n",
+    );
+    assert_eq!(calls_of(&typed_ast, &static_of("D", "f")), 1);
+    // And of fixed parameters before it.
+    lowered(
+        "class B {\n  static f(x: number, y: number, z: number): number {\n    return x + y + z;\n  }\n  static m(): number {\n    return this.f(1, 2, 3);\n  }\n}\nclass D extends B {\n  static f(x: number, ...xs: number[]): number {\n    return x + xs.length;\n  }\n}\nfunction main(): number { return D.m(); }\n",
+    );
 }
 
 #[test]
@@ -1348,26 +1356,27 @@ fn an_earlier_initializer_runs_code_by_what_it_holds() {
 fn a_copys_call_of_a_method_over_a_field_is_held_to_the_fields_parameters() {
     // A static method a subclass declares over a base's field of a
     // function's type (I-352): one of fewer parameters (row
-    // `rest-and-overrides`), or whose rest parameter is not the field's
-    // function's, is refused, as over a method.
-    for (base, redeclared, call, construct) in [
+    // `rest-and-overrides`, STC0074 at it), or of no rest parameter where
+    // the field's function has one (the strict check's TS2417 at `D`), is
+    // the rule's error, as over a method (D-918).
+    for (base, redeclared, call, error) in [
         (
             "static f: (x: number) => number = (x: number): number => x;",
             "static f(): number {\n    return 2;\n  }",
             "this.f(1)",
-            "the static method `D.f`, which declares fewer parameters than `B.f`, called through `this` of a static member run on the class `D`",
+            "The static method 'D.f' declares no parameter where 'B.f', which it overrides, declares 1 parameter; this language profile requires an override to declare every parameter of the member it overrides.",
         ),
         (
             "static f: (...xs: number[]) => number = (...xs: number[]): number => xs.length;",
             "static f(x?: number, y?: number): number {\n    return 2;\n  }",
             "this.f(1, 2)",
-            "the static method `D.f`, whose rest parameter is not `B.f`'s, called through `this` of a static member run on the class `D`",
+            STATIC_SIDE,
         ),
     ] {
         let source = format!(
             "class B {{\n  {base}\n  static m(): number {{\n    return {call};\n  }}\n}}\nclass D extends B {{\n  {redeclared}\n}}\nfunction main(): number {{ return D.m(); }}\n"
         );
-        assert_eq!(messages(&source), [not_lowered(construct)], "{source}");
+        assert_eq!(messages(&source), [error], "{source}");
     }
     // One of wider parameters takes the field's arguments.
     lowered(
@@ -1496,7 +1505,8 @@ fn a_generic_redeclared_method_is_related_as_typescript_relates_signatures() {
     // (Round 1.) A generic method a subclass redeclares at the same
     // signature, its type parameter renamed, or a rest of it: instantiated
     // in the context of the checker's (`compareSignaturesRelated`), its
-    // parameters take the base's; one of a narrower parameter refused.
+    // parameters take the base's; one of a narrower parameter is row
+    // `method-parameter-variance`'s error (O-23, D-918).
     for redeclared in [
         "static s<U>(x: U): number {\n    return 100;\n  }",
         "static s<V>(x: V): number {\n    return 100;\n  }",
@@ -1513,9 +1523,7 @@ fn a_generic_redeclared_method_is_related_as_typescript_relates_signatures() {
         messages(
             "class K {\n  static s<U>(x: U, y: string | number): number {\n    return 1;\n  }\n  static run(): number {\n    return this.s(5, \"a\");\n  }\n}\nclass L extends K {\n  static s<U>(x: U, y: number): number {\n    return 100;\n  }\n}\nfunction main(): number { return L.run(); }\n"
         ),
-        [not_lowered(
-            "the static method `L.s`, whose parameters are narrower than `K.s`'s, called through `this` of a static member run on the class `L`"
-        )]
+        ["Class static side 'typeof L' incorrectly extends base class static side 'typeof K'."]
     );
 }
 
@@ -1662,13 +1670,8 @@ fn parameters_past_a_rest_are_held_to_the_bases_arguments() {
         let source = format!(
             "class B {{\n  static k(a: number, b: number | string): number {{\n    return 0;\n  }}\n  static value(): (a: number, b: number | string) => number {{\n    return this.k;\n  }}\n}}\nclass D extends B {{\n  {redeclared}\n}}\nfunction main(): number {{\n  return D.value()(1, \"s\");\n}}\n"
         );
-        assert_eq!(
-            messages(&source),
-            [not_lowered(
-                "the static `D.k`, whose parameters are narrower than `B.k`'s, read through `this` of a static member run on the class `D`"
-            )],
-            "{source}"
-        );
+        // (Row `method-parameter-variance`'s error at `D`, O-23, D-918.)
+        assert_eq!(messages(&source), [STATIC_SIDE], "{source}");
     }
     // A rest that takes the base's arguments at their types lowers.
     lowered(

@@ -1,6 +1,7 @@
 //! `recursive_type_related_to` and the relation of object, conditional, mapped and
 //! generic types.
 
+use crate::checker::profile::{Generic, Variances};
 use crate::diagnostics::Message;
 use crate::prelude::*;
 
@@ -754,31 +755,47 @@ impl<'a> Checker<'a> {
                 && sa.symbol == ta.symbol
                 && !(self.is_marker_type(source) || self.is_marker_type(target))
             {
-                let variances = self.get_alias_variances(sa.symbol);
-                if variances.is_empty() {
-                    return Ternary::UNKNOWN;
-                }
-                let params = self.type_alias_links.get(sa.symbol).type_parameters.clone();
-                let min_params = self.get_min_type_argument_count(&params);
-                let source_types =
-                    self.fill_missing_type_arguments(&sa.type_arguments, &params, min_params);
-                let target_types =
-                    self.fill_missing_type_arguments(&ta.type_arguments, &params, min_params);
-                let (variance_result, ok) = relate_variances(
-                    self,
-                    r,
-                    &source_types,
-                    &target_types,
-                    &variances,
-                    intersection_state,
-                    report_errors,
-                    &save_error_state,
-                    &mut result,
-                    &mut variance_check_failed,
-                    &mut original_error_chain,
-                );
-                if ok {
-                    return variance_result;
+                // SUBMILLI INTERVENTION (O-23): as a generic type's
+                // reference, an alias the program declares by the variances
+                // the strict check measured (`hook_variances`), or
+                // structurally where a hook could not decide them; Go:
+                // checker/relater.go:structuredTypeRelatedToWorker.
+                let (variances, strict_row) = match self
+                    .hook_variances(r, Generic::Alias(sa.symbol))
+                {
+                    None => (Some(self.get_alias_variances(sa.symbol)), None),
+                    Some(Variances::Measured(measured)) => (Some(measured.variances), measured.row),
+                    Some(Variances::Structural) => (None, None),
+                };
+                if let Some(variances) = variances {
+                    if variances.is_empty() {
+                        return Ternary::UNKNOWN;
+                    }
+                    let params = self.type_alias_links.get(sa.symbol).type_parameters.clone();
+                    let min_params = self.get_min_type_argument_count(&params);
+                    let source_types =
+                        self.fill_missing_type_arguments(&sa.type_arguments, &params, min_params);
+                    let target_types =
+                        self.fill_missing_type_arguments(&ta.type_arguments, &params, min_params);
+                    let (variance_result, ok) = relate_variances(
+                        self,
+                        r,
+                        &source_types,
+                        &target_types,
+                        &variances,
+                        intersection_state,
+                        report_errors,
+                        &save_error_state,
+                        &mut result,
+                        &mut variance_check_failed,
+                        &mut original_error_chain,
+                    );
+                    if ok {
+                        if variance_result == Ternary::FALSE {
+                            self.note_variances_failed(strict_row, source, target, report_errors);
+                        }
+                        return variance_result;
+                    }
                 }
             }
         }
@@ -1622,30 +1639,48 @@ impl<'a> Checker<'a> {
                 // type references (which are intended by be compared structurally). Obtain the variance
                 // information for the type parameters and relate the type arguments accordingly.
                 let source_target = self.ty(source).target();
-                let variances = self.get_variances(source_target);
-                // We return Ternary.Maybe for a recursive invocation of getVariances (signaled by emptyArray). This
-                // effectively means we measure variance only from type parameter occurrences that aren't nested in
-                // recursive instantiations of the generic type.
-                if variances.is_empty() {
-                    return Ternary::UNKNOWN;
-                }
-                let source_type_arguments = self.get_type_arguments(source);
-                let target_type_arguments = self.get_type_arguments(target);
-                let (variance_result, ok) = relate_variances(
-                    self,
-                    r,
-                    &source_type_arguments,
-                    &target_type_arguments,
-                    &variances,
-                    intersection_state,
-                    report_errors,
-                    &save_error_state,
-                    &mut result,
-                    &mut variance_check_failed,
-                    &mut original_error_chain,
-                );
-                if ok {
-                    return variance_result;
+                // SUBMILLI INTERVENTION (O-23): the strict check's assignability
+                // relates two references to a generic type the program
+                // declares by the variances it measured itself, not the
+                // pin's, which hold a method's parameters bivariant
+                // (`hook_variances`), or structurally where a hook could not
+                // decide them; Go:
+                // checker/relater.go:structuredTypeRelatedToWorker.
+                let (variances, strict_row) = match self
+                    .hook_variances(r, Generic::Reference(source_target))
+                {
+                    None => (Some(self.get_variances(source_target)), None),
+                    Some(Variances::Measured(measured)) => (Some(measured.variances), measured.row),
+                    Some(Variances::Structural) => (None, None),
+                };
+                if let Some(variances) = variances {
+                    // We return Ternary.Maybe for a recursive invocation of getVariances (signaled by emptyArray). This
+                    // effectively means we measure variance only from type parameter occurrences that aren't nested in
+                    // recursive instantiations of the generic type.
+                    if variances.is_empty() {
+                        return Ternary::UNKNOWN;
+                    }
+                    let source_type_arguments = self.get_type_arguments(source);
+                    let target_type_arguments = self.get_type_arguments(target);
+                    let (variance_result, ok) = relate_variances(
+                        self,
+                        r,
+                        &source_type_arguments,
+                        &target_type_arguments,
+                        &variances,
+                        intersection_state,
+                        report_errors,
+                        &save_error_state,
+                        &mut result,
+                        &mut variance_check_failed,
+                        &mut original_error_chain,
+                    );
+                    if ok {
+                        if variance_result == Ternary::FALSE {
+                            self.note_variances_failed(strict_row, source, target, report_errors);
+                        }
+                        return variance_result;
+                    }
                 }
             } else if self.is_array_type(target)
                 && (self.is_readonly_array_type(target)
@@ -1844,7 +1879,11 @@ impl<'a> Checker<'a> {
                     }
                 } else {
                     // Propagate unreliable variance flag in variance computations
-                    if !self.variance_stack.is_empty()
+                    // SUBMILLI INTERVENTION (O-23): the strict check's own
+                    // measure of variances (`strict_variances`) is a variance
+                    // computation too; Go:
+                    // checker/relater.go:structuredTypeRelatedToWorker.
+                    if (!self.variance_stack.is_empty() || self.in_strict_variance_measure())
                         && variance_flags.intersects(VarianceFlags::UNRELIABLE)
                     {
                         let m = self.report_unreliable_mapper;

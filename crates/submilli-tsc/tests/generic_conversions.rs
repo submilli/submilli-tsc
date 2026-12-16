@@ -976,12 +976,14 @@ fn a_call_held_at_a_generic_type_whose_type_parameters_it_infers_is_rejected_wit
             &[],
         );
     }
-    let program = "function ident<T>(x: T): T {\n  return x;\n}\nfunction once<F extends (...a: never[]) => unknown>(f: F): F {\n  return f;\n}\nfunction main(): number {\n  const g: typeof ident = once(ident);\n  return g(3);\n}\n";
+    let program = "function ident<T>(x: T): T {\n  return x;\n}\nfunction once<F extends (x: never) => unknown>(f: F): F {\n  return f;\n}\nfunction main(): number {\n  const g: typeof ident = once(ident);\n  return g(3);\n}\n";
+    // (A bound of a parameter, not a rest: a rest one is also row
+    // `rest-and-overrides`' error, O-35(b), D-918.)
     assert_eq!(
         located_messages(program),
         [(
             "ident".to_string(),
-            "a value of the type `<T>(x: T) => T` is used as `F`, whose bound `(...a: never[]) => unknown` takes no type arguments".to_string()
+            "a value of the type `<T>(x: T) => T` is used as `F`, whose bound `(x: never) => unknown` takes no type arguments".to_string()
         )]
     );
     // An instantiation expression fixes the instance (`pipe(id)<number>`):

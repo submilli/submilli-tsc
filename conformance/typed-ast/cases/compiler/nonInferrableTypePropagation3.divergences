@@ -1,5 +1,6 @@
-types: 0 of 29 tsc entries compared, 0 differ
+types: 1 of 29 tsc entries compared, 0 differ
 
 errors:
 line 3: ours: `declare` is not allowed in a script (tsc accepts)
 line 4: ours: `declare` is not allowed in a script (tsc accepts)
+line 8: ours: Argument of type '(age: number) => (data: { id: string; age: number; }[]) => { id: string; age: number; }[]' is not assignable to parameter of type 'Callback<[age: number], { id: string; age: number; }[], { id: string; age: number; }[]>'. (tsc accepts)

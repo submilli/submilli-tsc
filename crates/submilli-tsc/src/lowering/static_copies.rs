@@ -628,9 +628,11 @@ impl<'l> Lowerer<'l, '_> {
     ///   redeclaration's as it is; one of another type is viewed at the
     ///   checker's (TypeScript assigns it, as no TS2417 says); a function's
     ///   value whose parameters do not take a method's the checker
-    ///   resolved (method bivariance) is refused, row
-    ///   `method-parameter-variance` (O-23, PRF-018); an accessor of no
-    ///   getter, row `setter-only-read`'s.
+    ///   resolved (method bivariance) is the error of row
+    ///   `method-parameter-variance` (O-23, PRF-018) at the static side of
+    ///   the class that redeclares it, or of one between
+    ///   ([`Self::is_error_between`]; refused where none is, a defence);
+    ///   an accessor of no getter, row `setter-only-read`'s.
     /// - A write of a value TypeScript assigns to the redeclared static is
     ///   its (the back end converts it); another is refused, as the
     ///   static's global holds the field's narrower type, where an
@@ -638,11 +640,15 @@ impl<'l> Lowerer<'l, '_> {
     ///   (row `field-redeclaration-narrowing`, O-163; the static's form,
     ///   I-577, owner PRF-008).
     /// - A call of a method over the checker's method or function: of one
-    ///   that declares fewer parameters, or of another rest parameter,
-    ///   refused, row `rest-and-overrides` (O-35, PRF-018); of one whose
-    ///   parameter TypeScript does not assign the base's argument to
-    ///   (method bivariance), refused, row `method-parameter-variance`
-    ///   (O-23, PRF-018); its result viewed at the checker's as a read's.
+    ///   that declares fewer parameters, or none of the checker's rest
+    ///   parameter, the error of row `rest-and-overrides` (O-35, PRF-018:
+    ///   STC0074 at the method, the strict check's TS2417 at the static
+    ///   side) of the class that redeclares it, or of one between; of one
+    ///   whose parameter TypeScript does not assign the base's argument to
+    ///   (method bivariance), row `method-parameter-variance`'s (O-23) so;
+    ///   each refused where no such error is (a defence). A rest parameter
+    ///   over fixed ones takes the call's arguments. Its result viewed at
+    ///   the checker's as a read's.
     pub(super) fn redeclared_static(
         &mut self,
         node: Node,
@@ -715,6 +721,12 @@ impl<'l> Lowerer<'l, '_> {
                     && let Parameters::Narrower = self.accepts_parameters(found, expected)
                     && matches!(declared, ClassMemberKind::StaticMethod(..))
                 {
+                    // (Row `method-parameter-variance`'s error at the
+                    // static side of a class between: a defence where none
+                    // is.)
+                    if self.is_error_between(member.owner, declared_owner)? {
+                        return Err(self.refused_elsewhere());
+                    }
                     let construct = format!(
                         "the static `{}.{name}`, whose parameters are narrower than `{}.{name}`'s, read through {} of a static member run on the class `{}`",
                         self.declaring_class_name(member),
@@ -766,13 +778,24 @@ impl<'l> Lowerer<'l, '_> {
                 // (Each static's call signature as the checker has it: a
                 // method's, a function's a field holds or a getter gives,
                 // an intersection's function part's.)
+                // (A rest parameter over the checker's fixed ones takes
+                // every argument, as a call of it by name does; the
+                // parameters it declares are compared below.)
                 let found_rest = found.params.last().is_some_and(|param| param.rest);
                 let expected_rest = declared_symbol
                     .and_then(|symbol| self.call_signature_has_rest(symbol))
                     .unwrap_or(found_rest);
-                if found_rest != expected_rest {
+                let covered = |lowerer: &mut Self| -> Step<Option<Stop>> {
+                    Ok(lowerer
+                        .is_error_between(member.owner, declared_owner)?
+                        .then(|| lowerer.refused_elsewhere()))
+                };
+                if expected_rest && !found_rest {
+                    if let Some(stop) = covered(self)? {
+                        return Err(stop);
+                    }
                     let construct = format!(
-                        "the static method `{}.{name}`, whose rest parameter is not `{}.{name}`'s, called through `this` of a static member run on the class `{running}`",
+                        "the static method `{}.{name}`, which declares no rest parameter where `{}.{name}` declares one, called through `this` of a static member run on the class `{running}`",
                         member.owner.name, declared_owner.name
                     );
                     return Err(self.refuse(node, &construct));
@@ -782,6 +805,9 @@ impl<'l> Lowerer<'l, '_> {
                     match self.accepts_parameters(found_symbol, declared_symbol) {
                         Parameters::Accepted => {}
                         Parameters::Fewer => {
+                            if let Some(stop) = covered(self)? {
+                                return Err(stop);
+                            }
                             let construct = format!(
                                 "the static method `{}.{name}`, which declares fewer parameters than `{}.{name}`, called through `this` of a static member run on the class `{running}`",
                                 member.owner.name, declared_owner.name
@@ -789,6 +815,9 @@ impl<'l> Lowerer<'l, '_> {
                             return Err(self.refuse(node, &construct));
                         }
                         Parameters::Narrower => {
+                            if let Some(stop) = covered(self)? {
+                                return Err(stop);
+                            }
                             let construct = format!(
                                 "the static method `{}.{name}`, whose parameters are narrower than `{}.{name}`'s, called through `this` of a static member run on the class `{running}`",
                                 member.owner.name, declared_owner.name
@@ -1023,6 +1052,46 @@ impl<'l> Lowerer<'l, '_> {
         } else {
             "`this`"
         }
+    }
+
+    /// Whether the program has an error reported within the declaration of
+    /// a class of the script from `class`, which a copy's `this` reached a
+    /// static of, up to the class below `declared_owner`, whose static the
+    /// checker resolved: where the static `class`'s takes fewer or other
+    /// parameters than `declared_owner`'s, one of those classes redeclares
+    /// it so against its base's, and the rules of rows
+    /// `method-parameter-variance` and `rest-and-overrides` (O-23, O-35)
+    /// reject that class (the strict check's TS2417 at it, or STC0074 at
+    /// its method). Each class once.
+    fn is_error_between(
+        &mut self,
+        class: &'l TypeSymbol,
+        declared_owner: &TypeSymbol,
+    ) -> Step<bool> {
+        let mut next = Some(class);
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some(entry) = next.take() {
+            if entry.mangled_name == declared_owner.mangled_name
+                || !seen.insert(&entry.mangled_name)
+            {
+                return Ok(false);
+            }
+            if self.is_error_within_class(entry)? {
+                return Ok(true);
+            }
+            let TypeKind::Class {
+                extends: Some(extends),
+                ..
+            } = &entry.kind
+            else {
+                return Ok(false);
+            };
+            next = self
+                .library
+                .type_by_mangled(&extends.parent)
+                .map(|(parent, _)| parent);
+        }
+        Ok(false)
     }
 
     /// Whether the program has an error reported within the declaration of

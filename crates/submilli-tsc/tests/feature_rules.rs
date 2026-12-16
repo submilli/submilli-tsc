@@ -600,7 +600,7 @@ fn a_use_of_an_alias_of_a_reported_rest_tuple_is_that_errors() {
     // A rest tuple no reported reference is (a function's inferred
     // parameters through a generic) stays the lowering's refusal beside
     // the error of another reference.
-    let source = "function f(a: string, ...r: number[]) {}\nfunction g(a: number, ...r: string[]) {}\ntype P = Parameters<typeof f>;\nlet p: P | undefined;\nfunction args<A extends unknown[]>(fn: (...a: A) => void): A | undefined { return undefined; }\nconst q = args(g);\nconsole.log(p, q);\n";
+    let source = "function f(a: string, ...r: number[]) {}\nfunction g(a: number, ...r: string[]) {}\ntype P = Parameters<typeof f>;\nlet p: P | undefined;\nfunction args<F>(fn: F): (F extends (...a: infer A) => void ? A : never) | undefined { return undefined; }\nconst q = args(g);\nconsole.log(p, q);\n";
     let all = found(without(feature), source);
     assert!(
         all.iter()
@@ -705,7 +705,7 @@ fn an_inferred_rest_tuple_identical_to_a_reported_one_is_covered_by_it() {
     // reference's error stands, and shows once the reference is fixed
     // (D-867, I-756).
     let feature = Feature::TupleRest;
-    let source = "function f(a: string, ...r: number[]) {}\nfunction args<A extends unknown[]>(fn: (...a: A) => void): A | undefined { return undefined; }\nconst q = args(f);\nlet p: Parameters<typeof f> | undefined;\nconsole.log(q, p);\n";
+    let source = "function f(a: string, ...r: number[]) {}\nfunction args<F>(fn: F): (F extends (...a: infer A) => void ? A : never) | undefined { return undefined; }\nconst q = args(f);\nlet p: Parameters<typeof f> | undefined;\nconsole.log(q, p);\n";
     let all = found(without(feature), source);
     assert_eq!(all.len(), 1, "{all:?}");
     assert_eq!(all[0].0, "Parameters<typeof f>");

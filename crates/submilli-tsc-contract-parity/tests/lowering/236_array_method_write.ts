@@ -3,7 +3,7 @@
 // property, which a later call calls in JavaScript. The back end gave a
 // module that did not load until `fe70ef28`; since then the engine's rules
 // reject the write (SUB-2342, in the ledger).
-function fake(n: number): number {
+function fake(...ns: number[]): number {
   return 99;
 }
 function main(): number {

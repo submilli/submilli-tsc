@@ -1082,13 +1082,15 @@ fn a_rest_parameter_of_an_intersection_or_a_generic_type_packs_by_its_part_or_in
     );
     assert_eq!(packed(&t), ["<\"a\", \"b\">: [string, string]"]);
     // `Readonly<T>` and `Parameters<F>`, generic rests packed by their
-    // instance.
+    // instance. (`F` of a bound of fixed parameters: at a bound of a rest
+    // parameter, a function of fixed ones is row `rest-and-overrides`'
+    // error, O-35, D-918.)
     let t = lowered(
         "function r<T extends unknown[]>(...xs: Readonly<T>): number { return xs.length; }\nfunction main(): number { return r(1, \"a\"); }\n",
     );
     assert_eq!(packed(&t).len(), 1, "{:?}", packed(&t));
     let t = lowered(
-        "function p<F extends (...a: number[]) => number>(fn: F, ...args: Parameters<F>): number { return args.length; }\nfunction main(): number { return p((a: number, b: number) => a + b, 1, 2); }\n",
+        "function p<F extends (a: number, b: number) => number>(fn: F, ...args: Parameters<F>): number { return 2; }\nfunction main(): number { return p((a: number, b: number) => a + b, 1, 2); }\n",
     );
     assert_eq!(packed(&t).len(), 1, "{:?}", packed(&t));
     // A generic intersection with an array part is a generic rest, packed

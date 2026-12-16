@@ -346,6 +346,7 @@ pub(crate) fn submilli_checks(
     )?);
     reported.extend(crate::generic_conversions::check(program, pool, files)?);
     reported.extend(crate::class_rules::check(program, pool, files)?);
+    reported.extend(crate::override_rules::check(program, pool, files)?);
     reported.extend(crate::namespace_rules::check(program, pool, files)?);
     reported.extend(crate::pattern_rules::check(program, pool, files)?);
     reported.extend(crate::array_rules::check(program, pool, files)?);

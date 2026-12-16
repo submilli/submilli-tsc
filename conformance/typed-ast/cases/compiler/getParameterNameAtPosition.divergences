@@ -6,3 +6,4 @@ line 4: ours: The type 'any' is excluded from this language profile. (tsc accept
 line 6: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 7: ours: `declare` is not allowed in a script (tsc accepts)
 line 8: ours: `declare` is not allowed in a script (tsc accepts)
+line 9: ours: Argument of type '(opts: any) => void' is not assignable to parameter of type '(opts: any) => any'. (tsc accepts)

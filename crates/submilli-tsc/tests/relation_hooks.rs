@@ -1776,11 +1776,20 @@ fn a_call_and_a_type_argument_past_100_levels_are_reported_with_their_heads() {
 #[test]
 fn a_comparison_and_an_assignment_of_functions_are_no_casts() {
     // O-172 is a cast's: a `case` comparison, an assignment and an
-    // argument of a function that requires its argument are accepted.
+    // argument of a function that requires its argument are not O-172's
+    // (at a rest position they are row `rest-and-overrides`' errors, a
+    // function of fixed parameters there: O-35, D-918).
     let source = format!(
         "{N}type F = (x?: number) => number;\ntype G = (x: number) => number;\nconst f = null as unknown as F;\nconst g = null as unknown as G;\nexport function s(): number {{\n  switch (f) {{\n    case g:\n      return 1;\n  }}\n  return 0;\n}}\nexport const r: (...x: number[]) => number = C.n;\nfunction take(f: (...x: number[]) => number): number {{\n  return 1;\n}}\nexport const t = take(C.n);\n"
     );
-    assert_eq!(checked_sites(&source), [], "{source}");
+    assert_eq!(
+        checked_sites(&source),
+        [
+            error("TS2322", "r", "rest-and-overrides"),
+            error("TS2345", "C.n", "rest-and-overrides"),
+        ],
+        "{source}"
+    );
 }
 
 #[test]
@@ -2036,4 +2045,35 @@ fn a_comparison_outside_a_cast_is_no_answer_for_a_cast() {
         [error("TS2352", "g as Cx<T>", CAST_CALL_MISSING_ARGUMENT)],
         "{source}"
     );
+}
+
+/// `links` functions, each calling a function whose parameter's second
+/// member reads the next one's return type: the pin relates each call's
+/// `number` to the enum and stops; the strict check turns that false, so
+/// its run resolves the next function's return type, whose call is a site
+/// of its own (I-786).
+fn chained_returns(links: usize) -> String {
+    let mut source = String::from("enum E {\n  A = 1,\n}\n");
+    for k in 1..links {
+        let _ = writeln!(
+            source,
+            "function t_{k}(e: E | {{ toString: (radix?: number) => ReturnType<typeof f_{}> | string }}): boolean {{\n  return true;\n}}\nexport function f_{k}(n: number) {{\n  return t_{k}(n) ? \"a\" : \"b\";\n}}",
+            k + 1
+        );
+    }
+    let _ = writeln!(
+        source,
+        "export function f_{links}(n: number) {{\n  return \"a\";\n}}"
+    );
+    source
+}
+
+#[test]
+fn a_site_a_strict_run_meets_is_checked_after_the_run_not_inside_it() {
+    // Nested, 150 runs would reach the instantiation depth ("Instantiations
+    // of type 'ReturnType' appear infinitely circular.", TS5114).
+    accepted(&chained_returns(150));
+    // A site met inside a run still reports its error, once.
+    let source = "enum E {\n  A = 1,\n}\nfunction t(e: E | { toString: (radix?: number) => ReturnType<typeof g> | string }): boolean {\n  return true;\n}\nexport function f(n: number) {\n  return t(n) ? 1 : 2;\n}\nfunction u(e: E): number {\n  return e;\n}\nexport function g(m: number) {\n  return u(m) ? \"a\" : \"b\";\n}\n";
+    rejected(source, "TS2345", "m", NOMINAL_ENUMS);
 }

@@ -187,7 +187,7 @@ class Leaf extends Mid {
   constructor(public area: number) {
     super();
   }
-  name(): string {
+  name(prefix?: string, ...rest: number[]): string {
     return "leaf";
   }
   extra(): number {

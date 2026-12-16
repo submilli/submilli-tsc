@@ -25,10 +25,22 @@
 //! - a cast the pin accepts ([`Checker::strict_check_assertion`]);
 //! - a class's heritage the pin relates unreported and finds to hold
 //!   ([`Checker::strict_check_heritage`], D-907), reported as the pin's
-//!   `issueMemberSpecificError` reports.
+//!   `issueMemberSpecificError` reports;
+//! - a property's relation to an index signature's type that the pin's
+//!   `checkIndexConstraintForProperty` finds to hold
+//!   ([`Checker::strict_check_index_constraint`], I-787), reported as its
+//!   TS2411.
 //!
-//! A relation the strict relater starts afresh (a nested `isTypeRelatedTo`,
-//! a variance) is the pin's. A strict failure no hook explains (the hooks
+//! A site met while a run of the strict check is in progress (a
+//! declaration the run resolves lazily, whose check reports) is deferred
+//! to the source file's end, so the runs follow one another and do not
+//! nest (I-786, [`Checker::defers_nested`]).
+//!
+//! A relation the strict relater starts afresh (a nested `isTypeRelatedTo`)
+//! is the pin's; a variance of a generic type or alias the program
+//! declares is the strict assignability's own
+//! ([`Checker::strict_variances`], D-918), as the pin's measure holds a
+//! method's parameters bivariant. A strict failure no hook explains (the hooks
 //! are the only difference) is not reported. The strict caches keep, beside
 //! each failure a hook caused, that hook (`failed_rows`), so a later run
 //! that meets the cached failure names its row with no relation again; and
@@ -60,14 +72,28 @@
 //! - [`Checker::hook_relation_depth`]: row `relation-depth` (O-121): the
 //!   relation's backstop of 100 levels, where the pin assumes the types
 //!   related, is a failure;
-//! - [`Checker::hook_cast_call_missing_argument`]: row
-//!   `cast-call-missing-argument` (O-172, D-907): in a cast's
+//! - [`Checker::hook_cast_call_missing_argument`]: the row of O-172,
+//!   `cast-call-missing-argument` (D-907): in a cast's
 //!   comparability, a signature of the value that requires a parameter, of
 //!   a type that holds no `undefined`, where the cast's type has an
 //!   optional or a rest parameter, which lets a call leave it out; it
 //!   reads a generic signature's written parameters, and runs wherever the
 //!   cast's comparability relates two signatures (a member's function, a
-//!   callback's parameter).
+//!   callback's parameter); a rest of a type parameter is read by its
+//!   constraint's tuple (I-791);
+//! - [`Checker::hook_method_variance`]: row `method-parameter-variance`
+//!   (O-23, D-918): in the strict assignability, the parameters and `this`
+//!   of a method, a method signature or a constructor target the program
+//!   declares relate contravariantly only (a target the prelude declares
+//!   keeps the pin's comparison); [`Checker::hook_variances`] relates two
+//!   references to a generic type or alias the program declares by the
+//!   variances the strict assignability measures;
+//! - [`Checker::hook_callback_return_variance`]: the row of O-24,
+//!   `callback-return-variance` (D-918): a callback's results under such a
+//!   method relate covariantly only;
+//! - [`Checker::hook_rest_function`]: row `rest-and-overrides` (O-35(b),
+//!   D-918): a target of a rest parameter is satisfied only by a source of
+//!   a rest parameter with as many declared parameters.
 //!
 //! SUBMILLI INTERVENTION (D-231): this module is Submilli's, with no
 //! counterpart in the pin; each hook's and site's call in the pin's code is
@@ -102,6 +128,12 @@ const EMPTY_OBJECT_TYPE: &str = "empty-object-type";
 const RELATION_DEPTH: &str = "relation-depth";
 /// Row `cast-call-missing-argument` (O-172).
 const CAST_CALL_MISSING_ARGUMENT: &str = "cast-call-missing-argument";
+/// Row `method-parameter-variance` (O-23).
+const METHOD_PARAMETER_VARIANCE: &str = "method-parameter-variance";
+/// Row `callback-return-variance` (O-24).
+const CALLBACK_RETURN_VARIANCE: &str = "callback-return-variance";
+/// Row `rest-and-overrides` (O-35).
+const REST_AND_OVERRIDES: &str = "rest-and-overrides";
 
 /// The mark of a key held in a cast's orientation
 /// ([`Checker::oriented_key`]): a bit no intersection state has (they are
@@ -131,6 +163,23 @@ pub enum Strictness {
     #[default]
     Pin,
     Strict,
+}
+
+/// Which hooks of the strict check a comparison of two signatures
+/// (`compareSignaturesRelated`) runs (D-918).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignatureHooks {
+    /// None of these: a relation of the pin's, or the strict
+    /// comparability, whose cast's hook (O-172) its orientation decides.
+    Pin,
+    /// The strict assignability's: a target's rest parameter (O-35), a
+    /// method's parameters and `this` (O-23) and its callbacks' results
+    /// (O-24).
+    Assignable,
+    /// The strict assignability's, within a callback parameter of a method
+    /// the prelude declares: O-35's only, as such a method's parameters
+    /// keep TypeScript's bivariance (D-918), its callbacks' results too.
+    AssignableUnderPreludeMethod,
 }
 
 /// What the first hook that turned a strict relation false found: its row,
@@ -205,6 +254,31 @@ impl CastValue {
     }
 }
 
+/// What a run of the strict check relates for: a site's relation, a
+/// cast's value at its type (oriented by the value, D-907), or a cast's
+/// proof (D-919).
+#[derive(Clone, Copy, Debug)]
+enum RunOf {
+    /// A relation of no cast.
+    Plain,
+    /// A cast's strict comparability, with the value at this side.
+    Cast(CastValue),
+    /// Whether a cast's value is proven of its type, so the lowering
+    /// needs no check of it at run time (D-919): the strict assignability
+    /// with only the hooks of a method's parameters (O-23), of a
+    /// callback's results under one (O-24), as the strict variances
+    /// measure them, and of the depth (O-121); the others keep the pin's
+    /// answer, as a cast does (`n as E` of a number at a numeric enum,
+    /// O-31).
+    CastProof,
+}
+
+impl From<Option<CastValue>> for RunOf {
+    fn from(cast: Option<CastValue>) -> Self {
+        cast.map_or(Self::Plain, Self::Cast)
+    }
+}
+
 /// The strict check's state (D-906).
 pub struct StrictCheck {
     /// The strict assignability's cache.
@@ -214,6 +288,13 @@ pub struct StrictCheck {
     /// the cast's hook answers by it, so a pair related one way is no
     /// answer for the other.
     comparable: Rc<RefCell<Relation>>,
+    /// The cache of a cast's proof ([`RunOf::CastProof`]): its hooks are
+    /// fewer than the strict assignability's, so a pair it relates is no
+    /// answer for that.
+    cast_proof: Rc<RefCell<Relation>>,
+    /// While a cast's proof runs (and no other run of the strict check
+    /// inside it): only the hooks of O-23 and O-24 run.
+    proving_cast: bool,
     /// What the running strict check found so far (all clear outside
     /// one).
     run: RunState,
@@ -247,14 +328,27 @@ pub struct StrictCheck {
     /// While a site deferred by an undecided relation is checked again
     /// (no resolution is in progress then): the hooks decide.
     deciding: bool,
-    /// The sites whose relation a hook could not decide, to check again
-    /// when the source file's check ends ([`Checker::check_deferred_sites`]).
+    /// The sites whose relation a hook could not decide, or that a run of
+    /// the strict check met (I-786), to check again when the source file's
+    /// check ends ([`Checker::check_deferred_sites`]).
     deferred: Vec<DeferredSite>,
+    /// The nodes of the sites met by a run while deferred sites are checked
+    /// again, each deferred once more at most ([`Checker::defers_nested`]).
+    redeferred: FxHashSet<Node>,
     /// What made each pair the strict caches hold failed fail (D-907), so
     /// that a later run that meets the cached failure names its row
     /// without relating it again, or relates it again where the failure
     /// does not hold.
     failed_rows: FxHashMap<(StrictCache, RelationKey), FailedPair>,
+    /// Whether each source file met is a library file of the program (the
+    /// prelude's, or a package's), for [`Checker::is_prelude_declaration`].
+    library_files: FxHashMap<Node, bool>,
+    /// The variances the strict assignability measured of each generic
+    /// type or alias the program declares ([`Checker::strict_variances`]).
+    variances: FxHashMap<SymbolId, MeasuredVariances>,
+    /// The generic types and aliases whose variances are being measured,
+    /// innermost last: one met again is circular.
+    variance_stack: Vec<SymbolId>,
 }
 
 /// What made a pair of a strict cache fail: the first hook that fired in
@@ -381,6 +475,60 @@ enum DeferredSite {
         broad_diag: &'static Message,
         static_side: Option<StaticSide>,
     },
+    /// A property's relation to an index signature's type
+    /// ([`Checker::strict_check_index_constraint_at`], I-787).
+    IndexConstraint(IndexConstraintSite),
+}
+
+/// A generic type ([`Checker::hook_variances`]): the target of a
+/// reference, or an alias's symbol.
+#[derive(Clone, Copy)]
+pub(crate) enum Generic {
+    Reference(TypeId),
+    Alias(SymbolId),
+}
+
+/// How the strict assignability relates two references to a generic type
+/// or alias the program declares ([`Checker::hook_variances`]).
+pub(crate) enum Variances {
+    /// By the variances it measured (empty: circular, the pin's `Maybe`).
+    Measured(MeasuredVariances),
+    /// By their members: a hook could not decide a marker's relation.
+    Structural,
+}
+
+/// The variances the strict assignability measured of a generic type
+/// ([`Checker::strict_variances`]), and the row of the first hook that
+/// failed a relation of its marker types (none where none did: they are
+/// the pin's), which a relation they fail names
+/// ([`Checker::note_variances_failed`]).
+#[derive(Clone, Debug)]
+pub(crate) struct MeasuredVariances {
+    pub(crate) variances: SharedList<VarianceFlags>,
+    pub(crate) row: Option<&'static str>,
+}
+
+/// The pin's relation of a member to an applicable index signature's
+/// type: `source_type`, the member's (`of`), assignable to `value_type`,
+/// the type of the signature of `key_type`, reported at `error_node`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct IndexConstraintSite {
+    pub(crate) of: IndexConstrained,
+    pub(crate) source_type: TypeId,
+    pub(crate) key_type: TypeId,
+    pub(crate) value_type: TypeId,
+    pub(crate) error_node: Node,
+}
+
+/// What an index signature constrains.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum IndexConstrained {
+    /// The property `prop` (`checkIndexConstraintForProperty`, TS2411),
+    /// related to `declaration` where it is another node than the error's.
+    Property { prop: SymbolId, declaration: Node },
+    /// The index signature of `key_type`
+    /// (`checkIndexConstraintForIndexSignature`, TS2413).
+    IndexSignature { key_type: TypeId },
 }
 
 /// The pin's relation of a class's static side to its base's
@@ -399,6 +547,7 @@ pub(crate) struct StaticSide {
 enum StrictCache {
     Assignable,
     Comparable,
+    CastProof,
 }
 
 impl Default for StrictCheck {
@@ -406,6 +555,8 @@ impl Default for StrictCheck {
         Self {
             assignable: Rc::new(RefCell::new(Relation::default())),
             comparable: Rc::new(RefCell::new(Relation::default())),
+            cast_proof: Rc::new(RefCell::new(Relation::default())),
+            proving_cast: false,
             run: RunState::default(),
             cast_value: None,
             cast_node: None,
@@ -414,9 +565,26 @@ impl Default for StrictCheck {
             running: 0,
             deciding: false,
             deferred: Vec::new(),
+            redeferred: FxHashSet::default(),
             failed_rows: FxHashMap::default(),
+            library_files: FxHashMap::default(),
+            variances: FxHashMap::default(),
+            variance_stack: Vec::new(),
         }
     }
+}
+
+/// The count of the tuple `tuple`'s leading required elements, as
+/// `getMinArgumentCount` counts a rest of a tuple's.
+fn tuple_required_count(checker: &Checker<'_>, tuple: TypeId) -> i32 {
+    let target = checker.target_tuple_type(tuple);
+    target
+        .element_infos
+        .iter()
+        .position(|info| !info.flags.intersects(ElementFlags::REQUIRED))
+        .map_or(target.fixed_length, |index| {
+            i32::try_from(index).unwrap_or(i32::MAX)
+        })
 }
 
 /// Whether a parameter of the type `t` may be left out of a call: its
@@ -452,6 +620,7 @@ impl Checker<'_> {
     pub(crate) fn strictness_of(&self, relation: &Rc<RefCell<Relation>>) -> Strictness {
         if Rc::ptr_eq(relation, &self.strict_check.assignable)
             || Rc::ptr_eq(relation, &self.strict_check.comparable)
+            || Rc::ptr_eq(relation, &self.strict_check.cast_proof)
         {
             Strictness::Strict
         } else {
@@ -464,7 +633,9 @@ impl Checker<'_> {
         &self,
         relation: &Rc<RefCell<Relation>>,
     ) -> Option<RelationKind> {
-        if Rc::ptr_eq(relation, &self.strict_check.assignable) {
+        if Rc::ptr_eq(relation, &self.strict_check.assignable)
+            || Rc::ptr_eq(relation, &self.strict_check.cast_proof)
+        {
             Some(RelationKind::Assignable)
         } else if Rc::ptr_eq(relation, &self.strict_check.comparable) {
             Some(RelationKind::Comparable)
@@ -474,14 +645,17 @@ impl Checker<'_> {
     }
 
     /// The cache of a relater of `kind` and `strictness`: the pin's
-    /// relation, or the strict check's of an assignability or a
-    /// comparability.
+    /// relation, or the strict check's of an assignability (a cast's
+    /// proof's, while one runs) or a comparability.
     pub(crate) fn relater_relation(
         &self,
         kind: RelationKind,
         strictness: Strictness,
     ) -> &Rc<RefCell<Relation>> {
         match (strictness, kind) {
+            (Strictness::Strict, RelationKind::Assignable) if self.strict_check.proving_cast => {
+                &self.strict_check.cast_proof
+            }
             (Strictness::Strict, RelationKind::Assignable) => &self.strict_check.assignable,
             (Strictness::Strict, RelationKind::Comparable) => &self.strict_check.comparable,
             _ => self.relation_of(kind),
@@ -589,8 +763,8 @@ impl Checker<'_> {
         abandoned
     }
 
-    /// Runs the strict check of `kind` from `source` to `target`, with
-    /// `cast` as the cast's orientation (none outside a cast), reporting
+    /// Runs the strict check of `kind` from `source` to `target`, for
+    /// `of` (a cast's orientation, or proof), reporting
     /// into `output` at `error_node` (none: unreported): whether it
     /// relates, the first hook that fired, and whether a hook was
     /// undecided.
@@ -599,13 +773,19 @@ impl Checker<'_> {
         source: TypeId,
         target: TypeId,
         kind: RelationKind,
-        cast: Option<CastValue>,
+        of: RunOf,
         error_node: Option<Node>,
         head_message: Option<&'static Message>,
         output: Option<&mut Vec<Diagnostic>>,
     ) -> StrictRun {
+        let (cast, proving_cast) = match of {
+            RunOf::Plain => (None, false),
+            RunOf::Cast(value) => (Some(value), false),
+            RunOf::CastProof => (None, true),
+        };
         let saved_run = std::mem::take(&mut self.strict_check.run);
         let saved_cast = std::mem::replace(&mut self.strict_check.cast_value, cast);
+        let saved_proving = std::mem::replace(&mut self.strict_check.proving_cast, proving_cast);
         let relation = self.relater_relation(kind, Strictness::Strict).clone();
         self.strict_check.running = self.strict_check.running.saturating_add(1);
         let related = self.check_type_related_to_hooked(
@@ -619,12 +799,17 @@ impl Checker<'_> {
         );
         self.strict_check.running = self.strict_check.running.saturating_sub(1);
         self.strict_check.cast_value = saved_cast;
+        self.strict_check.proving_cast = saved_proving;
         let run = std::mem::replace(&mut self.strict_check.run, saved_run);
+        // (A run a hook was undecided in is undecided, though it held: a
+        // relation it gave up on may have held for it, as the type
+        // arguments of a generic whose variances it could not measure do,
+        // `hook_variances`.)
         StrictRun {
-            related,
+            related: related && !run.abandoned,
             fired: run.fired,
             reported_row: run.reported_row,
-            undecided: !related && run.undecided,
+            undecided: run.abandoned || (!related && run.undecided),
         }
     }
 
@@ -661,7 +846,7 @@ impl Checker<'_> {
     ) {
         if failed
             && strictness == Strictness::Strict
-            && let Some(cache) = Self::strict_cache(kind)
+            && let Some(cache) = self.strict_cache(kind)
         {
             // (What a failure records replaces what an earlier one did: a
             // failure of no cause stands as the cache's plain failure, so a
@@ -700,7 +885,7 @@ impl Checker<'_> {
         if strictness != Strictness::Strict {
             return true;
         }
-        let Some(cache) = Self::strict_cache(kind) else {
+        let Some(cache) = self.strict_cache(kind) else {
             return true;
         };
         self.strict_check
@@ -726,7 +911,7 @@ impl Checker<'_> {
         if strictness != Strictness::Strict {
             return;
         }
-        let Some(cache) = Self::strict_cache(kind) else {
+        let Some(cache) = self.strict_cache(kind) else {
             return;
         };
         let check = &mut self.strict_check;
@@ -746,8 +931,11 @@ impl Checker<'_> {
     }
 
     /// The strict check's cache a strict relater of `kind` reads.
-    fn strict_cache(kind: RelationKind) -> Option<StrictCache> {
+    fn strict_cache(&self, kind: RelationKind) -> Option<StrictCache> {
         match kind {
+            RelationKind::Assignable if self.strict_check.proving_cast => {
+                Some(StrictCache::CastProof)
+            }
             RelationKind::Assignable => Some(StrictCache::Assignable),
             RelationKind::Comparable => Some(StrictCache::Comparable),
             _ => None,
@@ -766,17 +954,39 @@ impl Checker<'_> {
             return true;
         }
         // (Undecided, while a resolution is in progress, the pin's answer.)
-        self.strict_assignable(source, target).unwrap_or(true)
+        self.strict_assignable(source, target, RunOf::Plain)
+            .unwrap_or(true)
     }
 
-    /// The strict check's assignability of `source` to `target`, unreported;
-    /// `None` where a hook could not decide it.
-    fn strict_assignable(&mut self, source: TypeId, target: TypeId) -> Option<bool> {
+    /// Whether a cast's value of type `source` is proven of its type
+    /// `target`, so that the lowering checks nothing of it at run time
+    /// (D-919): the pin's assignability, and in `submilli` mode the strict
+    /// one by the hooks of a method's parameters (O-23) and a callback's
+    /// results (O-24) only ([`RunOf::CastProof`]), which the runtime
+    /// relies on where TypeScript's bivariance is unsound, and the depth's
+    /// (O-121), past which nothing is proven. The other rows leave a cast
+    /// TypeScript's (`n as E`, O-31; `o as object` of a `{}`, O-26; a
+    /// function at a rest parameter's type, O-35).
+    pub fn is_cast_proven(&mut self, source: TypeId, target: TypeId) -> bool {
+        if !self.is_type_assignable_to(source, target) {
+            return false;
+        }
+        if self.compiler_options.submilli_scope().is_none() {
+            return true;
+        }
+        // (Undecided, while a resolution is in progress, the pin's answer.)
+        self.strict_assignable(source, target, RunOf::CastProof)
+            .unwrap_or(true)
+    }
+
+    /// The strict check's assignability of `source` to `target` for `of`,
+    /// unreported; `None` where a hook could not decide it.
+    fn strict_assignable(&mut self, source: TypeId, target: TypeId, of: RunOf) -> Option<bool> {
         let run = self.run_strict(
             source,
             target,
             RelationKind::Assignable,
-            None,
+            of,
             None,
             None,
             None,
@@ -790,66 +1000,121 @@ impl Checker<'_> {
     /// checker's diagnostics (a caller's `output` is gone by then).
     pub(crate) fn check_deferred_sites(&mut self) {
         let saved = std::mem::replace(&mut self.strict_check.deciding, true);
-        // (A deciding check defers nothing.)
-        for site in std::mem::take(&mut self.strict_check.deferred) {
-            match site {
-                DeferredSite::Related {
-                    source,
-                    target,
-                    kind,
-                    cast,
-                    error_node,
-                    head_message,
-                } => {
-                    self.strict_check_at(
+        // (A deciding check defers no site for a hook, only one its runs
+        // meet, each once at most, `defers_nested`: the rounds end.)
+        loop {
+            let sites = std::mem::take(&mut self.strict_check.deferred);
+            if sites.is_empty() {
+                break;
+            }
+            for site in sites {
+                match site {
+                    DeferredSite::Related {
                         source,
                         target,
                         kind,
                         cast,
                         error_node,
                         head_message,
-                        None,
-                    );
-                }
-                DeferredSite::Call {
-                    node,
-                    args,
-                    type_arguments,
-                    signature,
-                    pairs,
-                } => {
-                    self.strict_check_applicable(node, &args, &type_arguments, signature, &pairs);
-                }
-                DeferredSite::Heritage {
-                    node,
-                    type_with_this,
-                    base_with_this,
-                    broad_diag,
-                    static_side,
-                } => {
-                    let outcome = self.strict_check_heritage_at(
+                    } => {
+                        self.strict_check_at(
+                            source,
+                            target,
+                            kind,
+                            cast,
+                            error_node,
+                            head_message,
+                            None,
+                        );
+                    }
+                    DeferredSite::Call {
+                        node,
+                        args,
+                        type_arguments,
+                        signature,
+                        pairs,
+                    } => {
+                        self.strict_check_applicable(
+                            node,
+                            &args,
+                            &type_arguments,
+                            signature,
+                            &pairs,
+                        );
+                    }
+                    DeferredSite::IndexConstraint(site) => {
+                        self.strict_check_index_constraint_at(site);
+                    }
+                    DeferredSite::Heritage {
                         node,
                         type_with_this,
                         base_with_this,
                         broad_diag,
-                    );
-                    if let Some(side) = static_side
-                        && outcome != Outcome::Reported
-                    {
-                        self.strict_check_at(
-                            side.source,
-                            side.target,
-                            RelationKind::Assignable,
-                            None,
-                            side.error_node,
-                            Some(side.head_message),
-                            None,
+                        static_side,
+                    } => {
+                        let outcome = self.strict_check_heritage_at(
+                            node,
+                            type_with_this,
+                            base_with_this,
+                            broad_diag,
                         );
+                        if let Some(side) = static_side
+                            && outcome != Outcome::Reported
+                        {
+                            self.strict_check_at(
+                                side.source,
+                                side.target,
+                                RelationKind::Assignable,
+                                None,
+                                side.error_node,
+                                Some(side.head_message),
+                                None,
+                            );
+                        }
                     }
                 }
             }
         }
         self.strict_check.deciding = saved;
+    }
+
+    /// I-786: whether the site of `node` is met by a run of the strict
+    /// check in progress (a declaration the run resolves lazily, whose
+    /// check reports), and so is deferred to the source file's end: the
+    /// strict check's runs follow one another, as the pin's resolutions
+    /// do, and do not nest (each its own depth of instantiation). While
+    /// the deferred sites are checked again, a site is deferred once more
+    /// at most, and run where it is met after that.
+    fn defers_nested(&mut self, node: Node) -> bool {
+        self.strict_check.running > 0
+            && (!self.strict_check.deciding || self.strict_check.redeferred.insert(node))
+    }
+
+    /// Whether the relation reported at `error_node` with `head_message`
+    /// is a type argument's at its constraint in a reference to a type
+    /// alias (`Result<typeof parse>` of `type Result<T extends Fn>`): no
+    /// site of the strict check (D-918), as an alias holds no code that
+    /// calls or reads through its type parameter's constraint, and no value
+    /// is related there; a value of the alias's type is related where it is
+    /// made or passed. (Any other reference's type arguments are sites: a
+    /// class's, whose code calls through the constraint, a heritage
+    /// clause's, a call's.)
+    fn is_alias_type_argument_constraint(
+        &mut self,
+        error_node: Node,
+        head_message: Option<&'static Message>,
+    ) -> bool {
+        if !head_message.is_some_and(|message| {
+            std::ptr::eq(message, diag::Type_0_does_not_satisfy_the_constraint_1)
+        }) {
+            return false;
+        }
+        let reference = error_node.parent(self.ast);
+        if reference.is_nil() || reference.kind(self.ast) != SyntaxKind::TypeReference {
+            return false;
+        }
+        let symbol = self.get_resolved_symbol_or_nil(reference);
+        symbol.is_some() && self.sym(symbol).flags.intersects(SymbolFlags::TYPE_ALIAS)
     }
 
     /// Site (1) of the strict check (D-906): `source` is related to
@@ -873,6 +1138,7 @@ impl Checker<'_> {
             || error_node.is_nil()
             || Some(error_node) == self.strict_check.applicability_node
             || self.strictness_of(relation) == Strictness::Strict
+            || self.is_alias_type_argument_constraint(error_node, head_message)
         {
             return;
         }
@@ -913,9 +1179,12 @@ impl Checker<'_> {
         head_message: Option<&'static Message>,
         output: Option<&mut Vec<Diagnostic>>,
     ) -> Outcome {
+        if self.defers_nested(error_node) {
+            return Outcome::Undecided;
+        }
         // Unreported first, as most hold: a reported run writes out the
         // types of each level it fails at.
-        let run = self.run_strict(source, target, kind, cast, None, None, None);
+        let run = self.run_strict(source, target, kind, cast.into(), None, None, None);
         if run.related {
             return Outcome::Held;
         }
@@ -960,7 +1229,7 @@ impl Checker<'_> {
             source,
             target,
             kind,
-            cast,
+            cast.into(),
             Some(error_node),
             head_message,
             Some(&mut reported),
@@ -1064,11 +1333,14 @@ impl Checker<'_> {
         base_with_this: TypeId,
         broad_diag: &'static Message,
     ) -> Outcome {
+        if self.defers_nested(node) {
+            return Outcome::Undecided;
+        }
         let run = self.run_strict(
             type_with_this,
             base_with_this,
             RelationKind::Assignable,
-            None,
+            RunOf::Plain,
             None,
             None,
             None,
@@ -1144,6 +1416,85 @@ impl Checker<'_> {
             self.add_diagnostic(diagnostic);
         }
         Outcome::Reported
+    }
+
+    /// I-787: in `submilli` mode, the strict check of a property's relation
+    /// to an index signature's type that the pin's holds
+    /// (`checkIndexConstraintForProperty`); where a hook is undecided,
+    /// checked again when the file's check ends.
+    pub(crate) fn strict_check_index_constraint(&mut self, site: IndexConstraintSite) {
+        if self.compiler_options.submilli_scope().is_none() {
+            return;
+        }
+        if self.strict_check_index_constraint_at(site) == Outcome::Undecided {
+            self.strict_check
+                .deferred
+                .push(DeferredSite::IndexConstraint(site));
+        }
+    }
+
+    /// The strict check of `site`: where it fails, the pin's TS2411 or
+    /// TS2413 (its diagnostic of `checkIndexConstraintForProperty` or
+    /// `checkIndexConstraintForIndexSignature`, copied over the strict
+    /// check so that the pin's functions stay the pin's) naming the row of
+    /// the hook that failed it; nothing is reported where a hook is
+    /// undecided.
+    fn strict_check_index_constraint_at(&mut self, site: IndexConstraintSite) -> Outcome {
+        let mut reported = Vec::new();
+        let outcome = self.strict_check_at(
+            site.source_type,
+            site.value_type,
+            RelationKind::Assignable,
+            None,
+            site.error_node,
+            None,
+            Some(&mut reported),
+        );
+        if outcome != Outcome::Reported {
+            return outcome;
+        }
+        let row = reported
+            .into_iter()
+            .next()
+            .and_then(|first| first.submilli_rule);
+        let mut diagnostic = match site.of {
+            IndexConstrained::Property { prop, declaration } => {
+                let mut diagnostic = new_diagnostic_for_node(
+                    self.ast,
+                    site.error_node,
+                    diag::Property_0_of_type_1_is_not_assignable_to_2_index_type_3,
+                    args![
+                        self.symbol_to_string(prop),
+                        self.type_to_string(site.source_type),
+                        self.type_to_string(site.key_type),
+                        self.type_to_string(site.value_type)
+                    ],
+                );
+                if declaration.is_some() && site.error_node != declaration {
+                    diagnostic.add_related_info(Some(new_diagnostic_for_node(
+                        self.ast,
+                        declaration,
+                        diag::X_0_is_declared_here,
+                        args![self.symbol_to_string(prop)],
+                    )));
+                }
+                diagnostic
+            }
+            IndexConstrained::IndexSignature { key_type } => new_diagnostic_for_node(
+                self.ast,
+                site.error_node,
+                diag::X_0_index_type_1_is_not_assignable_to_2_index_type_3,
+                args![
+                    self.type_to_string(key_type),
+                    self.type_to_string(site.source_type),
+                    self.type_to_string(site.key_type),
+                    self.type_to_string(site.value_type)
+                ],
+            ),
+        };
+        diagnostic.submilli_rule = row;
+        self.add_diagnostic(diagnostic);
+        outcome
     }
 
     /// Reports each of `reported`, the strict check's errors, naming `row`,
@@ -1277,6 +1628,9 @@ impl Checker<'_> {
         signature: SignatureId,
         pairs: &[ApplicablePair],
     ) -> Outcome {
+        if self.defers_nested(node) {
+            return Outcome::Undecided;
+        }
         let generic = self.sig(signature).target;
         let mapper = self.sig(signature).mapper;
         let mut at = signature;
@@ -1318,7 +1672,7 @@ impl Checker<'_> {
                 pair.source,
                 target,
                 RelationKind::Assignable,
-                None,
+                RunOf::Plain,
                 None,
                 None,
                 None,
@@ -1482,7 +1836,7 @@ impl Checker<'_> {
                 if self.is_related_by_the_pin_already(type_argument, target) {
                     // (The pin's relation holds: the strict check's decides.)
                     let holds = self
-                        .strict_assignable(type_argument, target)
+                        .strict_assignable(type_argument, target, RunOf::Plain)
                         .ok_or(Undecided)?;
                     if !holds {
                         type_arguments.push(instantiated);
@@ -1522,7 +1876,7 @@ impl Checker<'_> {
             target_type,
             widened_type,
             RelationKind::Comparable,
-            Some(CastValue::Target),
+            RunOf::Cast(CastValue::Target),
             None,
             None,
             None,
@@ -1534,7 +1888,7 @@ impl Checker<'_> {
             expr_type,
             target_type,
             RelationKind::Comparable,
-            Some(CastValue::Source),
+            RunOf::Cast(CastValue::Source),
             None,
             None,
             None,
@@ -1555,7 +1909,7 @@ impl Checker<'_> {
                 expr_type,
                 target_type,
                 RelationKind::Comparable,
-                Some(CastValue::Source),
+                RunOf::Cast(CastValue::Source),
                 Some(node),
                 Some(head),
                 Some(&mut reported),
@@ -1603,7 +1957,10 @@ impl Checker<'_> {
         target: TypeId,
         report_errors: bool,
     ) -> bool {
-        if strictness != Strictness::Strict || kind != RelationKind::Assignable {
+        if strictness != Strictness::Strict
+            || kind != RelationKind::Assignable
+            || self.strict_check.proving_cast
+        {
             return false;
         }
         let (s, t) = (self.ty(source).flags, self.ty(target).flags);
@@ -1651,12 +2008,19 @@ impl Checker<'_> {
     /// resolve its members while a resolution of types or members is in
     /// progress, outside a deferred site's check.
     fn emptiness_is_undecided(&self, source: TypeId) -> bool {
-        !self.strict_check.deciding
-            && (!self.type_resolutions.is_empty() || !self.members_resolving.is_empty())
+        self.resolving_outside_a_deciding_check()
             && !self
                 .ty(source)
                 .object_flags
                 .intersects(ObjectFlags::MEMBERS_RESOLVED)
+    }
+
+    /// Whether a resolution of types or members is in progress, outside a
+    /// deferred site's check: a hook that would resolve types the pin's
+    /// relation does not is undecided then.
+    fn resolving_outside_a_deciding_check(&self) -> bool {
+        !self.strict_check.deciding
+            && (!self.type_resolutions.is_empty() || !self.members_resolving.is_empty())
     }
 
     /// Row `relation-depth` (O-121): the answer of a relater of
@@ -1671,6 +2035,8 @@ impl Checker<'_> {
         target: TypeId,
         report_errors: bool,
     ) -> Ternary {
+        // (In a cast's proof too, D-919: a cast whose types relate past 100
+        // levels is no proof, as the cast's comparability fails there.)
         if strictness != Strictness::Strict {
             return Ternary::MAYBE;
         }
@@ -1691,6 +2057,522 @@ impl Checker<'_> {
         );
         self.strict_check.run.depth_failed = true;
         Ternary::FALSE
+    }
+
+    /// The hooks of the signature comparisons a relater of `kind` and
+    /// `strictness` runs (`signatureRelatedTo`): the strict
+    /// assignability's, or none. (`signature_related_to` reads both in the
+    /// one borrow it reads the kind in.)
+    pub(crate) fn signature_hooks_of(kind: RelationKind, strictness: Strictness) -> SignatureHooks {
+        if strictness == Strictness::Strict && kind == RelationKind::Assignable {
+            SignatureHooks::Assignable
+        } else {
+            SignatureHooks::Pin
+        }
+    }
+
+    /// [`Checker::signature_hooks_of`] the relater `r`, for the relater's
+    /// generic references (`hook_variances`), whose callers in
+    /// `structured.rs` hold no borrow of it across the call: a relater
+    /// borrowed mutably there would be a defect of that code, and then its
+    /// variances are the pin's.
+    pub(crate) fn signature_hooks(&self, r: &Rc<RefCell<Relater>>) -> SignatureHooks {
+        r.try_borrow().map_or(SignatureHooks::Pin, |relater| {
+            Self::signature_hooks_of(relater.kind, relater.strictness)
+        })
+    }
+
+    /// Whether the declaration `node` is the prelude's: a library file's
+    /// (the runtime's declarations, or the harness's `lib.*.d.ts`) at its
+    /// global scope, outside a package's ambient module (`declare module
+    /// "name"`, the packages' files are library files too). Each file's
+    /// answer is kept; the walk up is bounded by the declaration's depth.
+    pub(crate) fn is_prelude_declaration(&mut self, node: Node) -> bool {
+        if node.is_nil() {
+            return false;
+        }
+        let ast = self.ast;
+        let file = get_source_file_of_node(ast, node);
+        let library = match self.strict_check.library_files.get(&file) {
+            Some(&library) => library,
+            None => {
+                let library =
+                    is_source_file_default_library(self.program, &source_file_info(ast, file).path);
+                self.strict_check.library_files.insert(file, library);
+                library
+            }
+        };
+        if !library {
+            return false;
+        }
+        let mut current = node.parent(ast);
+        while current.is_some() && current != file {
+            if current.kind(ast) == SyntaxKind::ModuleDeclaration
+                && current.name(ast).kind(ast) == SyntaxKind::StringLiteral
+            {
+                return false;
+            }
+            current = current.parent(ast);
+        }
+        true
+    }
+
+    /// Row `method-parameter-variance` (O-23, D-918): of a comparison of
+    /// signatures with `hooks`, in `check_mode`, of a target declared by
+    /// `target_declaration` whose parameters the pin relates bivariantly
+    /// (`strict_variance` false: a method's, a method signature's or a
+    /// constructor's), whether they and its `this` relate contravariantly,
+    /// as a function's: in the strict assignability, where the program
+    /// declares it, or the source's, `source_declaration` (the prelude's
+    /// methods compared with the prelude's keep TypeScript's bivariance,
+    /// as the variance of its containers is row `array-invariance`'s,
+    /// O-20, PRF-020; a method the program writes, at a method of the
+    /// prelude it overrides or implements, `set(k, v: Dog)` of a class
+    /// extending `Map<string, Animal>`, is called through the prelude's
+    /// type with what it takes). With the hooks a callback parameter's
+    /// comparison runs (O-24 only under such a method).
+    pub(crate) fn hook_method_variance(
+        &mut self,
+        hooks: SignatureHooks,
+        check_mode: SignatureCheckMode,
+        strict_variance: bool,
+        target_declaration: Node,
+        source_declaration: Node,
+    ) -> (bool, SignatureHooks) {
+        if hooks != SignatureHooks::Assignable
+            || strict_variance
+            || check_mode.intersects(SignatureCheckMode::CALLBACK)
+            || !self.strict_function_types
+            || target_declaration.is_nil()
+        {
+            return (false, hooks);
+        }
+        // (A source of no declaration is the checker's own, no method the
+        // program wrote.)
+        if self.is_prelude_declaration(target_declaration)
+            && (source_declaration.is_nil() || self.is_prelude_declaration(source_declaration))
+        {
+            return (false, SignatureHooks::AssignableUnderPreludeMethod);
+        }
+        (true, hooks)
+    }
+
+    /// A parameter (or `this`) of a method that relates contravariantly
+    /// (O-23) failed, from `target_type` to `source_type`: the row's
+    /// where the pin's other try, from `source_type` to `target_type`,
+    /// holds in the pin's relation ([`Checker::pin_try_holds`]), so the
+    /// pin's bivariant relation holds there.
+    pub(crate) fn note_method_variance(
+        &mut self,
+        source_type: TypeId,
+        target_type: TypeId,
+        report_errors: bool,
+    ) {
+        if self.pin_try_holds(source_type, target_type) {
+            self.fire(
+                METHOD_PARAMETER_VARIANCE,
+                diag::Type_0_is_not_assignable_to_type_1,
+                FiredArgs::Types(target_type, source_type),
+                report_errors,
+            );
+        }
+    }
+
+    /// Row `callback-return-variance` (O-24, D-918): whether, of a
+    /// callback's comparison with `hooks` in `check_mode`, the results
+    /// relate covariantly only: a callback parameter of a method of the
+    /// program (`BIVARIANT_CALLBACK`, which the pin relates both ways), in
+    /// the strict assignability.
+    pub(crate) fn hook_callback_return_variance(
+        &self,
+        hooks: SignatureHooks,
+        check_mode: SignatureCheckMode,
+    ) -> bool {
+        hooks == SignatureHooks::Assignable
+            && check_mode.intersects(SignatureCheckMode::BIVARIANT_CALLBACK)
+    }
+
+    /// A callback's results under a method (O-24) failed, from
+    /// `source_return` to `target_return`: the row's where the pin's first
+    /// try, from `target_return` to `source_return`, holds in the pin's
+    /// relation ([`Checker::pin_try_holds`]).
+    pub(crate) fn note_callback_return_variance(
+        &mut self,
+        source_return: TypeId,
+        target_return: TypeId,
+        report_errors: bool,
+    ) {
+        if self.pin_try_holds(target_return, source_return) {
+            self.fire(
+                CALLBACK_RETURN_VARIANCE,
+                diag::Type_0_is_not_assignable_to_type_1,
+                FiredArgs::Types(source_return, target_return),
+                report_errors,
+            );
+        }
+    }
+
+    /// Whether the pin's assignability relates `source` to `target`, as
+    /// the pin's try of a bivariant comparison that the strict
+    /// assignability drops does (O-23, O-24: only in an assignability,
+    /// never a cast's). The pin's relation, not the strict one: where the
+    /// strict try would fail only by a hook nested in it (a method's
+    /// parameter again, an enum), the pin's bivariant relation still holds,
+    /// so the failure is still the row's. A relation of the pin's fires no
+    /// hook.
+    fn pin_try_holds(&mut self, source: TypeId, target: TypeId) -> bool {
+        self.is_type_assignable_to(source, target)
+    }
+
+    /// Row `rest-and-overrides` (O-35, D-918) at a top signature `target`
+    /// (TypeScript's type of any function, `(...a: never[]) => unknown`),
+    /// which the pin relates before it compares parameters: as
+    /// [`Checker::hook_rest_function`] where the program declares it; one
+    /// the prelude declares (the constraint of `ReturnType` and
+    /// `Parameters`, which no call is made through), or none does, keeps
+    /// the pin's answer.
+    pub(crate) fn hook_top_rest_function(
+        &mut self,
+        hooks: SignatureHooks,
+        source: SignatureId,
+        target: SignatureId,
+        report_errors: bool,
+    ) -> Option<(&'static Message, Vec<String>)> {
+        let declaration = self.sig(target).declaration;
+        // (A signature of no declaration is the checker's own, no type a
+        // program wrote.)
+        if hooks == SignatureHooks::Pin
+            || declaration.is_nil()
+            || self.is_prelude_declaration(declaration)
+        {
+            return None;
+        }
+        self.hook_rest_function(hooks, source, target, report_errors)
+    }
+
+    /// Row `rest-and-overrides` (O-35, D-918): in the strict
+    /// assignability (`hooks`), whether the signature `target`, of a rest
+    /// parameter, is not satisfied by `source` (of a generic source, its
+    /// instance in the target's context): a function type of a rest
+    /// parameter is satisfied only by a function of a rest parameter of the
+    /// same arity: as many declared parameters (`this` aside), the last
+    /// one each's rest, whatever its type (an array's, a tuple's, a type
+    /// parameter's), as the runtime gives a function one slot of each
+    /// declared parameter and packs a rest's arguments into its slot by
+    /// the type a call is made through (SUB-1828). The reason,
+    /// the pin's message of a tuple's variadic element, where it is not.
+    pub(crate) fn hook_rest_function(
+        &mut self,
+        hooks: SignatureHooks,
+        source: SignatureId,
+        target: SignatureId,
+        report_errors: bool,
+    ) -> Option<(&'static Message, Vec<String>)> {
+        // (A cast's proof keeps the pin's answer, D-919: no call is made
+        // through the cast's type that a check at run time could guard.)
+        if hooks == SignatureHooks::Pin
+            || self.strict_check.proving_cast
+            || !self.signature_has_rest_parameter(target)
+        {
+            return None;
+        }
+        let source_rest = self.signature_has_rest_parameter(source);
+        let source_count = self.sig(source).parameters.len();
+        let target_count = self.sig(target).parameters.len();
+        if source_rest && source_count == target_count {
+            return None;
+        }
+        let target_position = target_count.saturating_sub(1);
+        let (message, args) = if source_rest {
+            let source_position = source_count.saturating_sub(1);
+            (
+                diag::Variadic_element_at_position_0_in_source_does_not_match_element_at_position_1_in_target,
+                args![source_position, target_position],
+            )
+        } else {
+            (
+                diag::Source_provides_no_match_for_variadic_element_at_position_0_in_target,
+                args![target_position],
+            )
+        };
+        self.fire(
+            REST_AND_OVERRIDES,
+            message,
+            FiredArgs::Texts(args.clone()),
+            report_errors,
+        );
+        Some((message, args))
+    }
+
+    /// The variances by which the strict assignability, the relater `r`,
+    /// relates two references to the generic type or alias `generic`
+    /// (D-918): of a type the program declares, the
+    /// variances the strict assignability itself measures
+    /// ([`Checker::strict_variances`]), as the pin's measured by its own
+    /// hold a method's parameters bivariant (O-23) and a callback's results
+    /// under one (O-24); `None` otherwise (any other relation, a type the
+    /// prelude declares, which keeps the pin's variances: row
+    /// `array-invariance`, O-20, PRF-020), so the pin's apply.
+    pub(crate) fn hook_variances(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        generic: Generic,
+    ) -> Option<Variances> {
+        if self.signature_hooks(r) != SignatureHooks::Assignable {
+            return None;
+        }
+        let symbol = match generic {
+            // (Arrays and tuples keep the pin's covariance, as
+            // `getVariances` gives it before any symbol: O-20, PRF-020.)
+            Generic::Reference(target) => {
+                let data = self.ty(target);
+                if target == self.global_array_type
+                    || target == self.global_readonly_array_type
+                    || data.object_flags.intersects(ObjectFlags::TUPLE)
+                {
+                    return None;
+                }
+                data.symbol
+            }
+            Generic::Alias(symbol) => symbol,
+        };
+        if symbol.is_nil() {
+            return None;
+        }
+        // (Measured already: only a generic the program declares is, so the
+        // declarations and type parameters need not be read again.)
+        if let Some(measured) = self.strict_check.variances.get(&symbol) {
+            return Some(Variances::Measured(measured.clone()));
+        }
+        // (By position: the declarations are not copied per relation.)
+        let count = self.sym(symbol).declarations.len();
+        if (0..count).all(|index| {
+            let declaration = self
+                .sym(symbol)
+                .declarations
+                .get(index)
+                .copied()
+                .unwrap_or(Node::NIL);
+            self.is_prelude_declaration(declaration)
+        }) {
+            return None;
+        }
+        let type_parameters = match generic {
+            Generic::Reference(target) => self
+                .ty(target)
+                .data
+                .as_interface_type()?
+                .type_parameters()
+                .to_vec(),
+            Generic::Alias(symbol) => self.type_alias_links.get(symbol).type_parameters.clone(),
+        };
+        // A measure relates the generic's members, resolving their types,
+        // which the pin's relation by its own variances does not: while a
+        // resolution is in progress, it may re-enter one (a class's property
+        // whose initializer the relation reaches, TypeScript's #52813) and
+        // change the pin's types. The run is undecided, and its site checked
+        // again when the source file's check ends (D-907), as O-26's
+        // emptiness is.
+        if self.resolving_outside_a_deciding_check() {
+            self.strict_check.run.undecided = true;
+            self.strict_check.run.abandoned = true;
+            return Some(Variances::Measured(MeasuredVariances {
+                variances: SharedList::default(),
+                row: None,
+            }));
+        }
+        Some(match self.strict_variances(symbol, &type_parameters) {
+            Some(variances) => Variances::Measured(variances),
+            // (A defence: no marker run is undecided, as the run is given
+            // up above before a measure while a resolution is in progress,
+            // and no hook is undecided while a deferred site is decided;
+            // were one, its members relate it, as an unmeasurable alias's
+            // do.)
+            None => Variances::Structural,
+        })
+    }
+
+    /// The variance of each of `type_parameters` of the generic type or
+    /// alias `symbol`, as the pin's `getVariancesWorker` measures them
+    /// with marker types but by the strict assignability (and with no
+    /// variance annotation taken on trust: `out T` of a method's parameter
+    /// is measured), kept for the program; empty where it is met again
+    /// while measured (circular: the pin's `Maybe` for the reference, as
+    /// for its own); `None` where a hook could not decide a marker's
+    /// relation (a resolution in progress), measured again when met again.
+    fn strict_variances(
+        &mut self,
+        symbol: SymbolId,
+        type_parameters: &[TypeId],
+    ) -> Option<MeasuredVariances> {
+        if let Some(measured) = self.strict_check.variances.get(&symbol) {
+            return Some(measured.clone());
+        }
+        if self.strict_check.variance_stack.contains(&symbol) {
+            return Some(MeasuredVariances {
+                variances: SharedList::default(),
+                row: None,
+            });
+        }
+        // As the pin's measure (`getVariancesWorker`): the outermost one
+        // sees as circular only the resolutions it starts, not one in
+        // progress around it (a class's property whose initializer the
+        // relation reaches, TypeScript's #52813).
+        let saved_resolution_start = self.resolution_start;
+        let outermost =
+            self.variance_stack.is_empty() && self.strict_check.variance_stack.is_empty();
+        if outermost {
+            self.resolution_start = i32::try_from(self.type_resolutions.len()).unwrap_or(i32::MAX);
+        }
+        self.strict_check.variance_stack.push(symbol);
+        let saved_reliability = self.reliability_flags;
+        let mut variances = Vec::with_capacity(type_parameters.len());
+        let mut row = None;
+        let mut decided = true;
+        for &type_parameter in type_parameters {
+            self.reliability_flags = RelationComparisonResult::NONE;
+            let marker_super = self.marker_super_type;
+            let marker_sub = self.marker_sub_type;
+            let with_super = self.create_marker_type(symbol, type_parameter, marker_super);
+            let with_sub = self.create_marker_type(symbol, type_parameter, marker_sub);
+            let (Some(covariant), Some(contravariant)) = (
+                self.marker_assignable(with_sub, with_super, &mut row),
+                self.marker_assignable(with_super, with_sub, &mut row),
+            ) else {
+                decided = false;
+                break;
+            };
+            let mut variance = VarianceFlags::default();
+            if covariant {
+                variance |= VarianceFlags::COVARIANT;
+            }
+            if contravariant {
+                variance |= VarianceFlags::CONTRAVARIANT;
+            }
+            if variance == VarianceFlags::BIVARIANT {
+                let marker_other = self.marker_other_type;
+                let with_other = self.create_marker_type(symbol, type_parameter, marker_other);
+                match self.marker_assignable(with_other, with_super, &mut row) {
+                    Some(true) => variance = VarianceFlags::INDEPENDENT,
+                    Some(false) => {}
+                    None => {
+                        decided = false;
+                        break;
+                    }
+                }
+            }
+            if self
+                .reliability_flags
+                .intersects(RelationComparisonResult::REPORTS_UNMEASURABLE)
+            {
+                variance |= VarianceFlags::UNMEASURABLE;
+            }
+            if self
+                .reliability_flags
+                .intersects(RelationComparisonResult::REPORTS_UNRELIABLE)
+            {
+                variance |= VarianceFlags::UNRELIABLE;
+            }
+            variances.push(variance);
+        }
+        self.reliability_flags = saved_reliability;
+        self.strict_check.variance_stack.pop();
+        if outermost {
+            self.resolution_start = saved_resolution_start;
+        }
+        if !decided {
+            return None;
+        }
+        let measured = MeasuredVariances {
+            variances: variances.into(),
+            row,
+        };
+        self.strict_check.variances.insert(symbol, measured.clone());
+        Some(measured)
+    }
+
+    /// Whether the strict check measures a generic type's variances
+    /// ([`Checker::strict_variances`]), in which an unreliable variance
+    /// propagates as in the pin's measure.
+    pub(crate) fn in_strict_variance_measure(&self) -> bool {
+        !self.strict_check.variance_stack.is_empty()
+    }
+
+    /// The strict assignability of the marker type `source` to `target`
+    /// ([`Checker::strict_variances`]), unreported; where it fails, the row
+    /// of the hook that failed it kept in `row` if none is; `None` where a
+    /// hook could not decide it.
+    /// (With every hook, in a cast's proof too: the program's variances are
+    /// one measure, kept for every run.)
+    fn marker_assignable(
+        &mut self,
+        source: TypeId,
+        target: TypeId,
+        row: &mut Option<&'static str>,
+    ) -> Option<bool> {
+        let run = self.run_strict(
+            source,
+            target,
+            RelationKind::Assignable,
+            RunOf::Plain,
+            None,
+            None,
+            None,
+        );
+        if run.undecided {
+            return None;
+        }
+        if !run.related
+            && row.is_none()
+            && let Some(fired) = run.fired
+        {
+            *row = Some(fired.row);
+        }
+        Some(run.related)
+    }
+
+    /// Two references to a generic type the program declares failed by
+    /// the variances the strict assignability measured (`source` at
+    /// `target`): the row whose hook made them stricter than the pin's
+    /// (`row`) fires, as a hook does in the relation it fails.
+    pub(crate) fn note_variances_failed(
+        &mut self,
+        row: Option<&'static str>,
+        source: TypeId,
+        target: TypeId,
+        report_errors: bool,
+    ) {
+        if let Some(row) = row {
+            self.fire(
+                row,
+                diag::Type_0_is_not_assignable_to_type_1,
+                FiredArgs::Types(source, target),
+                report_errors,
+            );
+        }
+    }
+
+    /// I-791: where the signature `signature`'s rest parameter is of a
+    /// type parameter whose base constraint is a tuple (`<T extends
+    /// [number, string]>(...args: T)`), the count of the parameters before
+    /// it and that tuple; `None` otherwise.
+    fn tuple_constrained_rest(&mut self, signature: SignatureId) -> Option<(i32, TypeId)> {
+        if !self.signature_has_rest_parameter(signature) {
+            return None;
+        }
+        let parameters = &self.sig(signature).parameters;
+        let fixed = i32::try_from(parameters.len().checked_sub(1)?).ok()?;
+        let rest = *parameters.last()?;
+        let rest_type = self.get_type_of_symbol(rest);
+        if !self
+            .ty(rest_type)
+            .flags
+            .intersects(TypeFlags::TYPE_PARAMETER)
+        {
+            return None;
+        }
+        let constraint = self.get_base_constraint_of_type(rest_type);
+        (constraint.is_some() && self.is_tuple_type(constraint)).then_some((fixed, constraint))
     }
 
     /// The generic signature `signature` erases (`getErasedSignature`),
@@ -1723,7 +2605,20 @@ impl Checker<'_> {
             CastValue::Source => (source, target),
             CastValue::Target => (target, source),
         };
-        let required = self.get_min_argument_count(value);
+        // (A comparability compares erased signatures, a type parameter
+        // `any`: the parameter's type is read where it is written, so a
+        // `T` that a call may instantiate with `number` holds no
+        // `undefined`.)
+        let written = self.unerased_signature(value);
+        // (A rest of a type parameter constrained by a tuple requires the
+        // tuple's required elements, as a call checks them: I-791.)
+        let constrained = self.tuple_constrained_rest(written);
+        let required = match constrained {
+            Some((fixed, tuple)) => self
+                .get_min_argument_count(value)
+                .max(fixed.saturating_add(tuple_required_count(self, tuple))),
+            None => self.get_min_argument_count(value),
+        };
         let passed = self.get_min_argument_count(view);
         // The cast's positions the value's required ones meet: its own
         // optional ones and its rest's. (A position the cast's type does
@@ -1733,13 +2628,17 @@ impl Checker<'_> {
         } else {
             self.get_parameter_count(view).min(required)
         };
-        // (A comparability compares erased signatures, a type parameter
-        // `any`: the parameter's type is read where it is written, so a
-        // `T` that a call may instantiate with `number` holds no
-        // `undefined`.)
-        let written = self.unerased_signature(value);
         let left_out = (passed.max(0)..positions).any(|position| {
-            let parameter = self.try_get_type_at_position(written, position);
+            let parameter = match constrained {
+                Some((fixed, tuple)) if position >= fixed => {
+                    let index = usize::try_from(position.saturating_sub(fixed)).unwrap_or(0);
+                    self.get_type_arguments(tuple)
+                        .get(index)
+                        .copied()
+                        .unwrap_or(TypeId::NIL)
+                }
+                _ => self.try_get_type_at_position(written, position),
+            };
             !holds_undefined(self, parameter)
         });
         if !left_out {

@@ -891,7 +891,13 @@ impl<'a> Checker<'a> {
         report_errors: bool,
         intersection_state: IntersectionState,
     ) -> Ternary {
-        let relation = r.borrow().kind;
+        // SUBMILLI INTERVENTION (D-918): the relater's strictness is read
+        // with its kind, in the one borrow, for the signature hooks below;
+        // Go: checker/relater.go:signatureRelatedTo.
+        let (relation, strictness) = {
+            let rb = r.borrow();
+            (rb.kind, rb.strictness)
+        };
         let mut check_mode = SignatureCheckMode::NONE;
         if relation == RelationKind::Subtype {
             check_mode = SignatureCheckMode::STRICT_TOP_SIGNATURE;
@@ -924,6 +930,10 @@ impl<'a> Checker<'a> {
             },
         );
         let report_unreliable_mapper = self.report_unreliable_mapper;
+        // SUBMILLI INTERVENTION (D-918): the strict check's assignability
+        // runs its signature hooks (`signature_hooks_of`); Go:
+        // checker/relater.go:signatureRelatedTo.
+        let hooks = Self::signature_hooks_of(relation, strictness);
         self.compare_signatures_related(
             source,
             target,
@@ -936,6 +946,7 @@ impl<'a> Checker<'a> {
             ),
             is_related_to_worker,
             report_unreliable_mapper,
+            hooks,
         )
     }
 

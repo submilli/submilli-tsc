@@ -1,1 +1,10 @@
 types: 0 of 26 tsc entries compared, 0 differ
+
+errors:
+line 13: ours: Property 'foo' in type 'AD2' is not assignable to the same property in base type 'AB'. (tsc accepts)
+line 17: ours: Property 'foo' in type 'AD3' is not assignable to the same property in base type 'AB'. (tsc accepts)
+line 18: ours: The method 'AD3.bar' declares no parameter where 'AB.bar', which it overrides, declares 1 parameter; this language profile requires an override to declare every parameter of the member it overrides. (tsc accepts)
+line 19: ours: The method 'AD3.baz' declares no parameter where 'AB.baz', which it overrides, declares 1 parameter; this language profile requires an override to declare every parameter of the member it overrides. (tsc accepts)
+line 23: ours: Property 'foo' in type 'D4' is not assignable to the same property in base type 'AB'. (tsc accepts)
+line 24: ours: Property 'bar' in type 'D4' is not assignable to the same property in base type 'AB'. (tsc accepts)
+line 25: ours: The method 'D4.baz' declares no parameter where 'AB.baz', which it overrides, declares 1 parameter; this language profile requires an override to declare every parameter of the member it overrides. (tsc accepts)

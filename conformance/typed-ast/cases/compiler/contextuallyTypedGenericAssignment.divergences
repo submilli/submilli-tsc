@@ -2,3 +2,4 @@ types: 0 of 13 tsc entries compared, 0 differ
 
 errors:
 line 1: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 5: ours: Argument of type '<T extends { a: number; }>(t: T, u: number) => number' is not assignable to parameter of type '<T extends { a: number; }>(t: T, u: number) => number'. (tsc accepts)

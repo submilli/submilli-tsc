@@ -3,7 +3,12 @@ types: 0 of 42 tsc entries compared, 0 differ
 errors:
 line 3: ours: `declare` is not allowed in a script (tsc accepts)
 line 5: ours: `declare` is not allowed in a script (tsc accepts)
+line 6: ours: Argument of type 'typeof Banana' is not assignable to parameter of type 'new (...args: any[]) => Banana<any>'. (tsc accepts)
 line 8: ours: `declare` is not allowed in a script (tsc accepts)
+line 9: ours: Argument of type 'typeof Banana' is not assignable to parameter of type 'new (a: string, ...args: any[]) => Banana<any>'. (tsc accepts)
 line 11: ours: `declare` is not allowed in a script (tsc accepts)
+line 12: ours: Argument of type 'typeof Banana' is not assignable to parameter of type 'new (a: string, s: "foo", ...args: any[]) => Banana<"foo">'. (tsc accepts)
 line 14: ours: `declare` is not allowed in a script (tsc accepts)
+line 15: ours: Argument of type 'typeof Banana' is not assignable to parameter of type 'new (a: string, ...args: "foo"[]) => Banana<"foo">'. (tsc accepts)
 line 17: ours: `declare` is not allowed in a script (tsc accepts)
+line 18: ours: Argument of type 'typeof Banana' is not assignable to parameter of type 'new (...args: "foo"[]) => Banana<"foo">'. (tsc accepts)

@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-/// A Submilli diagnostic code, `STC0001` to `STC0073` but the retired ones
+/// A Submilli diagnostic code, `STC0001` to `STC0074` but the retired ones
 /// (STC0004, STC0012, STC0020, STC0021, STC0023, STC0026, STC0030, STC0031,
 /// STC0034, STC0035).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -73,11 +73,12 @@ pub enum Stc {
     GenericArithmeticKind,
     FunctionType,
     SharedTypeParameter,
+    OverrideParameters,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 63] = [
+    pub const ALL: [Stc; 64] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -141,6 +142,7 @@ impl Stc {
         Stc::GenericArithmeticKind,
         Stc::FunctionType,
         Stc::SharedTypeParameter,
+        Stc::OverrideParameters,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -210,6 +212,7 @@ impl Stc {
             Stc::GenericArithmeticKind => 71,
             Stc::FunctionType => 72,
             Stc::SharedTypeParameter => 73,
+            Stc::OverrideParameters => 74,
         }
     }
 
@@ -286,6 +289,7 @@ impl Stc {
             Stc::SharedTypeParameter => {
                 "a value of a type parameter shared with an enclosing function"
             }
+            Stc::OverrideParameters => "an override of fewer parameters",
         }
     }
 
@@ -372,6 +376,7 @@ impl Stc {
             Stc::GenericArithmeticKind => &["generic-arithmetic-kind"],
             Stc::FunctionType => &["no-function-type"],
             Stc::SharedTypeParameter => &["shared-contextual-type-parameters"],
+            Stc::OverrideParameters => &["rest-and-overrides"],
         }
     }
 

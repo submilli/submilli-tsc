@@ -27,6 +27,7 @@ impl<'a> Checker<'a> {
             None,  /*errorReporter*/
             compare_types,
             MapperId::NIL, /*reportUnreliableMarkers*/
+            crate::checker::profile::SignatureHooks::Pin,
         ) != Ternary::FALSE;
         self.leave_pin_relation(cast);
         related
@@ -34,7 +35,13 @@ impl<'a> Checker<'a> {
 
     // PORT: a nil Go `ErrorReporter` is `None`. Go only calls it when
     // `reportErrors` is true, and then it is never nil.
+    // SUBMILLI INTERVENTION (D-918): `hooks`, new, the hooks of the strict
+    // check's assignability the comparison runs (`SignatureHooks`, rows
+    // `method-parameter-variance`, `callback-return-variance` and
+    // `rest-and-overrides`, `profile::relations`), `Pin` from the pin's
+    // relations; Go: checker/relater.go:compareSignaturesRelated.
     // Go: checker/relater.go:1491 compareSignaturesRelated
+    #[allow(clippy::too_many_arguments)]
     pub fn compare_signatures_related(
         &mut self,
         source: SignatureId,
@@ -44,6 +51,7 @@ impl<'a> Checker<'a> {
         mut error_reporter: Option<ErrorReporter>,
         compare_types: TypeComparer,
         report_unreliable_markers: MapperId,
+        hooks: crate::checker::profile::SignatureHooks,
     ) -> Ternary {
         let mut source = source;
         let mut target = target;
@@ -71,6 +79,22 @@ impl<'a> Checker<'a> {
             && self.is_top_signature(source))
             && self.is_top_signature(target)
         {
+            // SUBMILLI INTERVENTION (O-35): a top signature the program
+            // declares (`(...a: never[]) => unknown`) is a rest function
+            // type too, satisfied in the strict check's assignability only
+            // by a rest function of one declared parameter
+            // (`hook_top_rest_function`; declared parameters are a generic
+            // source's in any context); the prelude's (the constraint of
+            // `ReturnType`, `Parameters`) keeps the pin's answer; Go:
+            // checker/relater.go:compareSignaturesRelated.
+            if let Some((message, args)) =
+                self.hook_top_rest_function(hooks, source, target, report_errors)
+            {
+                if report_errors && let Some(reporter) = error_reporter.as_deref_mut() {
+                    reporter(self, message, args);
+                }
+                return Ternary::FALSE;
+            }
             return Ternary::TRUE;
         }
         if check_mode.intersects(SignatureCheckMode::STRICT_TOP_SIGNATURE)
@@ -116,6 +140,18 @@ impl<'a> Checker<'a> {
                 Some(compare_types.clone()),
             );
         }
+        // SUBMILLI INTERVENTION (O-35): in the strict check's assignability,
+        // a target of a rest parameter is satisfied only by a source of a
+        // rest parameter at the same position (row `rest-and-overrides`,
+        // `hook_rest_function`), a generic source in the target's context;
+        // Go: checker/relater.go:compareSignaturesRelated.
+        if let Some((message, args)) = self.hook_rest_function(hooks, source, target, report_errors)
+        {
+            if report_errors && let Some(reporter) = error_reporter.as_deref_mut() {
+                reporter(self, message, args);
+            }
+            return Ternary::FALSE;
+        }
         let source_count = self.get_parameter_count(source);
         let source_rest_type = self.get_non_array_rest_type(source);
         let target_rest_type = self.get_non_array_rest_type(target);
@@ -139,6 +175,21 @@ impl<'a> Checker<'a> {
             && kind != SyntaxKind::MethodDeclaration
             && kind != SyntaxKind::MethodSignature
             && kind != SyntaxKind::Constructor;
+        // SUBMILLI INTERVENTION (O-23): in the strict check's assignability,
+        // the parameters and `this` of a method or a constructor relate
+        // contravariantly where the program declares it or the source, as a
+        // function's (row
+        // `method-parameter-variance`, `hook_method_variance`), and a
+        // callback's results under one covariantly (O-24, the hooks passed
+        // on); Go: checker/relater.go:compareSignaturesRelated.
+        let source_declaration = self.sig(source).declaration;
+        let (method_variance, callback_hooks) = self.hook_method_variance(
+            hooks,
+            check_mode,
+            strict_variance,
+            target_declaration,
+            source_declaration,
+        );
         let mut result = Ternary::TRUE;
         let source_this_type = self.get_this_type_of_signature(source);
         if source_this_type.is_some() && source_this_type != self.void_type {
@@ -146,7 +197,10 @@ impl<'a> Checker<'a> {
             if target_this_type.is_some() {
                 // void sources are assignable to anything.
                 let mut related = Ternary::FALSE;
-                if !strict_variance {
+                // SUBMILLI INTERVENTION (O-23): no try from source to target
+                // where a method's `this` relates contravariantly; Go:
+                // checker/relater.go:compareSignaturesRelated.
+                if !strict_variance && !method_variance {
                     // SUBMILLI INTERVENTION (D-906): against the flow of a
                     // cast's value (`flip_cast_value`); Go:
                     // checker/relater.go:compareSignaturesRelated.
@@ -162,6 +216,13 @@ impl<'a> Checker<'a> {
                 if related == Ternary::FALSE {
                     related =
                         compare_types(self, target_this_type, source_this_type, report_errors);
+                }
+                // SUBMILLI INTERVENTION (O-23): a failure the pin's try from
+                // source to target would have held is the row's
+                // (`note_method_variance`); Go:
+                // checker/relater.go:compareSignaturesRelated.
+                if related == Ternary::FALSE && method_variance {
+                    self.note_method_variance(source_this_type, target_this_type, report_errors);
                 }
                 if related == Ternary::FALSE {
                     if report_errors {
@@ -246,9 +307,21 @@ impl<'a> Checker<'a> {
                         error_reporter.as_deref_mut().map(|r| r as ErrorReporter),
                         compare_types.clone(),
                         report_unreliable_markers,
+                        // SUBMILLI INTERVENTION (O-24): the callback's
+                        // results under a method the program declares
+                        // relate covariantly only (`callback_hooks`); Go:
+                        // checker/relater.go:compareSignaturesRelated.
+                        callback_hooks,
                     );
                 } else {
-                    if !check_mode.intersects(SignatureCheckMode::CALLBACK) && !strict_variance {
+                    // SUBMILLI INTERVENTION (O-23): no try from source to
+                    // target where a method's parameters relate
+                    // contravariantly; Go:
+                    // checker/relater.go:compareSignaturesRelated.
+                    if !check_mode.intersects(SignatureCheckMode::CALLBACK)
+                        && !strict_variance
+                        && !method_variance
+                    {
                         // SUBMILLI INTERVENTION (D-906): against the flow of
                         // a cast's value (`flip_cast_value`); Go:
                         // checker/relater.go:compareSignaturesRelated.
@@ -263,6 +336,13 @@ impl<'a> Checker<'a> {
                     }
                     if related == Ternary::FALSE {
                         related = compare_types(self, target_type, source_type, report_errors);
+                    }
+                    // SUBMILLI INTERVENTION (O-23): a failure the pin's try
+                    // from source to target would have held is the row's
+                    // (`note_method_variance`); Go:
+                    // checker/relater.go:compareSignaturesRelated.
+                    if related == Ternary::FALSE && method_variance {
+                        self.note_method_variance(source_type, target_type, report_errors);
                     }
                 }
                 // With strict arity, (x: number | undefined) => void is a subtype of (x?: number | undefined) => void
@@ -330,7 +410,13 @@ impl<'a> Checker<'a> {
                 // the containing type wouldn't be co-variant. For example, interface Foo<T> { add(cb: () => T): void }
                 // wouldn't be co-variant for T without this rule.
                 let mut related = Ternary::FALSE;
-                if check_mode.intersects(SignatureCheckMode::BIVARIANT_CALLBACK) {
+                // SUBMILLI INTERVENTION (O-24): no try from target to source
+                // where a callback's results under a method relate
+                // covariantly only (`hook_callback_return_variance`); Go:
+                // checker/relater.go:compareSignaturesRelated.
+                let covariant_only = self.hook_callback_return_variance(hooks, check_mode);
+                if check_mode.intersects(SignatureCheckMode::BIVARIANT_CALLBACK) && !covariant_only
+                {
                     // SUBMILLI INTERVENTION (D-906): against the flow of a
                     // cast's value (`flip_cast_value`); Go:
                     // checker/relater.go:compareSignaturesRelated.
@@ -346,6 +432,17 @@ impl<'a> Checker<'a> {
                 if related == Ternary::FALSE {
                     related =
                         compare_types(self, source_return_type, target_return_type, report_errors);
+                }
+                // SUBMILLI INTERVENTION (O-24): a failure the pin's try from
+                // target to source would have held is the row's
+                // (`note_callback_return_variance`); Go:
+                // checker/relater.go:compareSignaturesRelated.
+                if related == Ternary::FALSE && covariant_only {
+                    self.note_callback_return_variance(
+                        source_return_type,
+                        target_return_type,
+                        report_errors,
+                    );
                 }
                 result &= related;
                 if result == Ternary::FALSE && report_errors {

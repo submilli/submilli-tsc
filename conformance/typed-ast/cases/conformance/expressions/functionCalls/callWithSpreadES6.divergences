@@ -5,3 +5,4 @@ line 8: ours: 'var' declarations are excluded from this language profile. (tsc a
 line 9: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 10: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 11: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 45: ours: Property 'foo' in type 'D' is not assignable to the same property in base type 'C'. (tsc accepts)

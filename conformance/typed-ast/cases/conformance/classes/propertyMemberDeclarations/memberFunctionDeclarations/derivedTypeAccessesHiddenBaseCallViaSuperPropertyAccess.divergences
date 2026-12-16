@@ -1,5 +1,6 @@
 types: 0 of 42 tsc entries compared, 0 differ
 
 errors:
+line 8: ours: Property 'foo' in type 'Derived' is not assignable to the same property in base type 'Base'. (tsc accepts)
 line 13: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 15: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

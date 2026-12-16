@@ -105,8 +105,11 @@
 mod held_arrays;
 mod relations;
 
-pub use relations::Strictness;
-pub(crate) use relations::{CastValue, PairPlace, StaticSide, StrictCheck};
+pub(crate) use relations::{
+    CastValue, Generic, IndexConstrained, IndexConstraintSite, MeasuredVariances, PairPlace,
+    StaticSide, StrictCheck, Variances,
+};
+pub use relations::{SignatureHooks, Strictness};
 
 use super::types::iteration::{IterationTypes, IterationTypesResolver};
 use crate::prelude::*;

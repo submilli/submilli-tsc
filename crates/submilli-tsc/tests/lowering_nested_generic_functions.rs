@@ -1012,10 +1012,12 @@ fn every_form_the_tree_check_pairs_is_refused_past_the_rules_walk() {
             nested_in(depth, &format!("{{ [k: string]: {p} }}")),
             nested_in(depth, "{ f: id }"),
         ),
+        // (A rest at a rest of its arity: a function of fixed parameters
+        // there is row `rest-and-overrides`' error, O-35, D-918.)
         (
-            nested_in(depth, &format!("(f: {p}) => number")),
+            nested_in(depth, &format!("(...f: ({p})[]) => number")),
             nested_in(depth, &format!("(...fs: ({g})[]) => number")),
-            nested_in(depth, "(f) => 0"),
+            nested_in(depth, "(...f) => 0"),
         ),
         (
             nested_in(depth, &format!("(f: {p}) => number")),

@@ -1,0 +1,4 @@
+types: 0 of 18 tsc entries compared, 0 differ
+
+errors:
+line 17: ours: Argument of type 'typeof MenuWorkbenchToolBar' is not assignable to parameter of type 'new (...args: any[]) => any'. (tsc accepts)

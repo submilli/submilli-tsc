@@ -988,3 +988,53 @@ fn a_class_rule_s_error_at_another_module_s_constructor_is_in_that_module() {
         "{found:?}"
     );
 }
+
+/// The module `b` of a chain of `links` functions `f{k}` whose results a
+/// function `t{k}`'s parameter names (`ReturnType<typeof f{k+1}>`), each
+/// `f{k}` calling `t{k}` with a number at an enum or an object, the last
+/// calling `u` with a number at the enum (row `nominal-enums`, O-31).
+fn deferred_chain(links: usize) -> String {
+    let mut b = String::from("import { f1 } from \"./a\";\nexport enum E {\n  A = 1,\n}\n");
+    for k in 2..links {
+        let next = k + 1;
+        write!(
+            b,
+            "export function t{k}(e: E | {{ toString: (radix?: number) => ReturnType<typeof f{next}> | string }}): boolean {{\n  return true;\n}}\nexport function f{k}(n: number) {{\n  return t{k}(n) ? \"a\" : \"b\";\n}}\n"
+        )
+        .unwrap();
+    }
+    write!(
+        b,
+        "function u(e: E): number {{\n  return e;\n}}\nexport function f{links}(k: number) {{\n  return u(k) ? \"a\" : \"b\";\n}}\nexport const z = f1;\n"
+    )
+    .unwrap();
+    b
+}
+
+#[test]
+fn a_site_met_while_a_deferred_site_is_decided_is_deferred_once_more() {
+    // I-786 (PRF-018's rust review, round 1): `a` is checked first; its
+    // call `t1(n)` is deferred while `f2`'s result is resolved (`b` is not
+    // checked yet), and deciding it at `a`'s end meets `b`'s call sites in
+    // its strict run: each is deferred once more, to a round of its own,
+    // and decided there. The rounds end; the row's one error is reported
+    // once, and no resolution is circular. (`a` is checked before `b`
+    // only through the cycle, which row `import-cycles` reports.)
+    let a = "import { t2, E } from \"./b\";\nexport function f1(n: number) {\n  return t1(n) ? \"a\" : \"b\";\n}\nfunction t1(e: E | { toString: (radix?: number) => ReturnType<typeof f2> | string }): boolean {\n  return true;\n}\nexport function f2(n: number) {\n  return t2(n) ? \"a\" : \"b\";\n}\n";
+    for links in [3, 400] {
+        let b = deferred_chain(links);
+        let found = package(&[("b", &b), ("a", a)], Vec::new(), Vec::new());
+        assert_eq!(
+            located(&found),
+            [
+                (
+                    "b",
+                    "Argument of type 'number' is not assignable to parameter of type 'E'.",
+                    "k"
+                ),
+                ("b", "circular import: a -> b -> a", "\"./a\"")
+            ],
+            "{links}"
+        );
+    }
+}

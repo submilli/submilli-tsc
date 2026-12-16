@@ -1569,22 +1569,28 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The call `node` of the static method `sig` of a class, the function
     /// `mangled` (`classes`): `Call` of its mangled name, its class named
-    /// with no value of its own.
+    /// with no value of its own. `below`: a copy's `this` reached it below
+    /// the static the checker resolved the call to (`static_copies`), whose
+    /// parameters are not the method's (a rest parameter over fixed ones,
+    /// D-918), so the arguments are packed by its own declared slots, as a
+    /// `new` of `this` constructing a subclass does (I-353).
     pub(super) fn lower_static_call(
         &mut self,
         node: Node,
         (owner, mangled): (&TypeSymbol, MangledName),
         sig: &'l submilli_front_end::MethodSig,
+        below: bool,
     ) -> Step<(TypedExprKind, Type)> {
         let facts = self.parameter_facts(&sig.params);
         // (A static method of the script's class is a function of the
         // tree.)
-        let rest_slots = if !sig.generics.is_empty()
-            && self
-                .library
-                .script()
-                .and_then(|script| script.of_entry(owner))
-                .is_some()
+        let rest_slots = if below
+            || (!sig.generics.is_empty()
+                && self
+                    .library
+                    .script()
+                    .and_then(|script| script.of_entry(owner))
+                    .is_some())
         {
             RestSlots::Declared
         } else {
