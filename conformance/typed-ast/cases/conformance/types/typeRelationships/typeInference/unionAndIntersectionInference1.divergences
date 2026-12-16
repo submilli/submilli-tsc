@@ -2,12 +2,12 @@ types: 40 of 141 tsc entries compared, 0 differ
 
 errors:
 line 15: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
-line 19: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
-line 23: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
-line 27: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
-line 35: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
-line 45: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
-line 47: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 19: ours: A union with 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 23: ours: A union with 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 27: ours: A union with 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 35: ours: A union with 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 45: ours: A union with 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 47: ours: A union with 'void' outside a return type is excluded from this language profile. (tsc accepts)
 line 68: ours: `declare` is not allowed in a script (tsc accepts)
 line 69: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 86: ours: `declare` is not allowed in a script (tsc accepts)

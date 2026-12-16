@@ -1,11 +1,11 @@
 // result: 0
 // Optional chains of INT-062's first review round: a `?.` of a value
-// TypeScript may find nullish through `undefined` (where the round had
-// `void`, row `void-position`'s error since PRF-002) or an unconstrained
-// type parameter tests it; a tested chain that ends in a built-in method whose
-// result is a primitive reads that result at the method's type; a `?.`
-// after another, whose value only the chain's `undefined` could make
-// nullish, is the plain call.
+// TypeScript may find nullish through `undefined` (where the round had a
+// union with `void`, row `void-position`'s error since PRF-002) or an
+// unconstrained type parameter tests it; a tested chain that ends in a
+// built-in method whose result is a primitive reads that result at the
+// method's type; a `?.` after another, whose value only the chain's
+// `undefined` could make nullish, is the plain call.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

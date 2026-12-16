@@ -632,10 +632,10 @@ fn a_class_value_is_read_where_its_place_holds_any_object() {
 fn a_class_value_is_read_at_an_empty_type_through_its_bases_and_beside_void() {
     // The empty object type is read through an interface's bases and a
     // generic interface's instance, and the place may hold `undefined`
-    // and `void` beside it (an optional parameter's too; `void` named
-    // through a return type, as a written one elsewhere is STC0064's).
-    // The non-primitive type in an intersection with one, too.
-    let source = "interface E {}\ninterface F extends E {}\ninterface H<T> extends F {}\ntype V = ReturnType<() => void>;\nfunction a(k: H<string> | number): string {\n  return typeof k;\n}\nfunction b(k: object | undefined | V): string {\n  return typeof k;\n}\nfunction c(k?: {}): string {\n  return typeof k;\n}\nfunction d(k: object & E): string {\n  return typeof k;\n}\nfunction main(): number {\n  return (a(Set) + b(Map) + c(Set) + c() + d(Map)).length;\n}\n";
+    // and `void` beside it (an optional parameter's too; `void` as a type
+    // argument, TypeScript's, as a union written with it is STC0064's,
+    // PRF-022). The non-primitive type in an intersection with one, too.
+    let source = "interface E {}\ninterface F extends E {}\ninterface H<T> extends F {}\ntype Or<T> = object | undefined | T;\nfunction a(k: H<string> | number): string {\n  return typeof k;\n}\nfunction b(k: Or<void>): string {\n  return typeof k;\n}\nfunction c(k?: {}): string {\n  return typeof k;\n}\nfunction d(k: object & E): string {\n  return typeof k;\n}\nfunction main(): number {\n  return (a(Set) + b(Map) + c(Set) + c() + d(Map)).length;\n}\n";
     assert_eq!(
         class_values(&lowered(source)),
         [

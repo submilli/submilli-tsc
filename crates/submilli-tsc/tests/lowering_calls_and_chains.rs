@@ -597,7 +597,7 @@ fn an_instantiation_expression_of_a_value_that_may_be_absent_keeps_the_absent_va
     // parameter's value whose bound is a generic function type (that may be
     // `undefined` or not): the absent value kept, each kind tested, and the
     // instance otherwise, through the bound's view for a type parameter's.
-    // (A written `void` there is row `void-position`'s error, STC0064.)
+    // (A union with `void` there is row `void-position`'s error, STC0064.)
     for (parameters, kept) in [
         ("h: typeof id | null", vec!["null"]),
         ("h: typeof id | undefined", vec!["undefined"]),
@@ -714,8 +714,8 @@ fn an_instantiation_expression_of_an_interface_or_a_generic_intersection_lowers(
     }
     // (INT-100.) Of a type parameter of a bound that may be `void`, whose
     // value may be any value: refused with its owner, I-520's kind test
-    // (INT-101), beside row `void-position`'s error at the written `void`
-    // (STC0064, PRF-002).
+    // (INT-101), beside row `void-position`'s error at the `void` of the
+    // union (STC0064, PRF-022).
     let source = format!(
         "{GENERICS}function main<F extends typeof id | void>(h: F): unknown {{\n  const g = h<number>;\n  return g;\n}}\n"
     );
@@ -723,7 +723,7 @@ fn an_instantiation_expression_of_an_interface_or_a_generic_intersection_lowers(
     assert_eq!(found.len(), 2, "{source}\n{found:#?}");
     assert_eq!(
         found[0].message,
-        "'void' outside a return type is excluded from this language profile."
+        "A union with 'void' outside a return type is excluded from this language profile."
     );
     assert!(
         found[1].notes[0].1.contains("owner INT-101, I-520"),

@@ -441,18 +441,10 @@ fn a_void_parameter_may_be_left_out() {
     // TypeScript lets a call leave out a parameter whose type accepts
     // `void`: the call passes `undefined` (upstream's
     // `synthesize_default_arg`), and the function is a function of the
-    // tree. `void` outside a return type is the profile's STC0064 (PRF-002),
-    // beside which the program lowers (INT-026).
+    // tree. A parameter of `void` is TypeScript's (D-920: no union).
     let source = "function k(x: void): number {\n  return 1;\n}\nfunction main(): number {\n  const f = (y: number, z: void): number => y;\n  return k() + f(1);\n}\n";
     let (t, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    let void_type = (
-        "void".to_string(),
-        "'void' outside a return type is excluded from this language profile.".to_string(),
-    );
-    assert_eq!(
-        at_texts(source, &diagnostics),
-        [void_type.clone(), void_type]
-    );
+    assert_eq!(at_texts(source, &diagnostics), []);
     assert_eq!(params_of(&function(&t, "k").params), ["x: void"]);
     assert_eq!(calls(&t, "main#k"), ["main#k(undefined)"]);
     assert_eq!(calls(&t, "call"), ["call f(1, undefined)"]);

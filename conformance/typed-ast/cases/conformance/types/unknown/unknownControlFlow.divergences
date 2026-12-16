@@ -101,7 +101,6 @@ line 391: value
   ours: (T & {}) | T & null
 
 errors:
-line 7: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
 line 82: ours: '!=' against 'undefined' compares like '!==' in this language profile, so it does not also match 'null'. (tsc accepts)
 line 88: ours: '!=' against 'null' compares like '!==' in this language profile, so it does not also match 'undefined'. (tsc accepts)
 line 115: ours: '!=' against 'undefined' compares like '!==' in this language profile, so it does not also match 'null'. (tsc accepts)

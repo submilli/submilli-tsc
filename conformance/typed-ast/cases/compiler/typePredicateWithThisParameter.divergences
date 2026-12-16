@@ -1,7 +1,0 @@
-types: 2 of 30 tsc entries compared, 0 differ
-
-errors:
-line 11: ours: Type '{}' is not assignable to type 'object'. (tsc accepts)
-line 14: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
-line 15: ours: Type '{}' is not assignable to type 'object'. (tsc accepts)
-line 18: ours: `declare` is not allowed in a script (tsc accepts)

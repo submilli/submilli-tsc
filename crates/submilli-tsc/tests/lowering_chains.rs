@@ -670,11 +670,12 @@ fn a_long_chain_is_walked_once_and_meets_the_typed_height() {
 fn a_value_nullish_by_void_or_a_type_parameter_is_tested() {
     // TypeScript's criterion: `getNonNullableType` changes the type (a
     // `void`, a type parameter of no bound), not `isNullableType`. (A
-    // written `void` outside a return type is the profile's STC0064,
-    // PRF-002, beside which the program lowers, INT-026.)
+    // union with `void` outside a return type is the profile's STC0064,
+    // PRF-022, beside which the program lowers, INT-026.)
     let void_type = [(
         "void".to_string(),
-        "'void' outside a return type is excluded from this language profile.".to_string(),
+        "A union with 'void' outside a return type is excluded from this language profile."
+            .to_string(),
     )];
     for (source, errors, tests) in [
         // (Each parameter assigned, so that a temporary holds it.)

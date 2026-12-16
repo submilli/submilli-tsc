@@ -19,7 +19,7 @@ extra	*	Array literal holes are excluded from this language profile.			row array
 extra	*	Invalid escape sequences in tagged templates are excluded from this language profile.			row template-invalid-escape an escape no string holds in a tagged template (STC0045, the syntax gate)
 extra	*	A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile.			row required-initializer a module-level `let` read before any store could reach it (STC0062, PRF-002)
 extra	*	A definite assignment assertion on a variable is excluded from this language profile.			row definite-assignment-assertion a `let x!: T` the checker trusts unchecked (STC0063, PRF-002)
-extra	*	'void' outside a return type is excluded from this language profile.			row void-position a `void` that holds `undefined` at a value's place (STC0064, PRF-002)
+extra	*	A union with 'void' outside a return type is excluded from this language profile.			row void-position a union whose `void` narrowing takes for `undefined` (STC0064, PRF-022)
 extra	*	The 'arguments' object is excluded from this language profile.			row arguments a read of the `arguments` object (STC0055, PRF-013)
 extra	*	Properties on functions are excluded from this language profile.			row function-expando a write of a property onto a function (STC0054, PRF-013)
 extra	*	Interfaces with a call signature and fields are excluded from this language profile.			row function-expando an interface of a call signature and a field (STC0054, PRF-013)

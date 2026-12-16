@@ -300,13 +300,13 @@ pub type Checked = (
 /// the exceptions, a thrown value of no `Error` class and a catch clause no
 /// error reaches (`exception_rules`), in that order, with the others of
 /// the layer: of a module-level `let`'s initializer, a variable's definite
-/// assignment assertion and a `void` outside a return type among them
-/// (`declaration_rules`); then a read narrowed to the type `Function`
-/// (`function_type_rules`) and a value of a type parameter a function
-/// literal shares with an enclosing one (`generic_rules`); then, over
-/// every error before it, the `any` ban (`any_rules`). Last, over all of
-/// `reported`, each suppression directive's warning and the row named on
-/// each error a directive no longer hides (`directive_rules`). The
+/// assignment assertion and a union with `void` outside a return type
+/// among them (`declaration_rules`); then a read narrowed to the type
+/// `Function` (`function_type_rules`) and a value of a type parameter a
+/// function literal shares with an enclosing one (`generic_rules`); then,
+/// over every error before it, the `any` ban (`any_rules`). Last, over all
+/// of `reported`, each suppression directive's warning and the row named
+/// on each error a directive no longer hides (`directive_rules`). The
 /// detectors of the run-time causes ask them too (`causes`, test-support).
 pub(crate) fn submilli_checks(
     program: &Program,

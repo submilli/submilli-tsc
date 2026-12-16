@@ -4181,12 +4181,12 @@ fn a_read_by_name_held_for_its_key_is_ours_at_its_bound() {
 
 /// The forms INT-089 lowers (D-530), each at the bottom of `k` additions:
 /// an instantiation expression of a value that may be absent, kept where it
-/// is (one kind tested, two, `void`, written as `ReturnType<() => void>`
-/// since row `void-position` rejects a written `void` there, D-874), or of
-/// a type parameter's value through its bound; a copy of a union of tuples; a built-in's member by a
-/// key of one name at its constraint, and through `?.`; a call by a key of
-/// a bound of classes; a member of classes by a key of a number; and
-/// `Object`'s member of a union's objects.
+/// is (one kind tested, two, `void`, a type argument of a generic alias
+/// since row `void-position` rejects a union written with `void`, D-920),
+/// or of a type parameter's value through its bound; a copy of a union of
+/// tuples; a built-in's member by a key of one name at its constraint, and
+/// through `?.`; a call by a key of a bound of classes; a member of classes
+/// by a key of a number; and `Object`'s member of a union's objects.
 fn int089_shape(form: &str, k: usize) -> String {
     let (declarations, value) = match form {
         "undefined" | "null" | "both" | "void" | "bounded" | "bounded-undefined" => {
@@ -4194,13 +4194,13 @@ fn int089_shape(form: &str, k: usize) -> String {
                 "undefined" => "h: typeof id | undefined",
                 "null" => "h: typeof id | null",
                 "both" => "h: typeof id | null | undefined",
-                "void" => "h: typeof id | V",
+                "void" => "h: OrId<void>",
                 "bounded" => "h: F",
                 _ => "h: F | undefined",
             };
             (
                 format!(
-                    "type V = ReturnType<() => void>;\nfunction id<T>(x: T): T {{\n  return x;\n}}\nfunction g(f: ((x: number) => number) | null | undefined | V): number {{\n  return f ? f(7) : 0;\n}}\nfunction run<F extends typeof id>({parameter}): number {{\n  return {{VALUE}};\n}}\n"
+                    "type OrId<T> = typeof id | T;\ntype OrNumber<T> = ((x: number) => number) | null | undefined | T;\nfunction id<T>(x: T): T {{\n  return x;\n}}\nfunction g(f: OrNumber<void>): number {{\n  return f ? f(7) : 0;\n}}\nfunction run<F extends typeof id>({parameter}): number {{\n  return {{VALUE}};\n}}\n"
                 ),
                 "g(h<number>)",
             )

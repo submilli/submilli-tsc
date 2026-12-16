@@ -277,7 +277,7 @@ impl Stc {
             Stc::ConstructorAccessor => "a class accessor named `constructor`",
             Stc::RequiredInitializer => "a module-level `let` of no initializer",
             Stc::DefiniteAssignmentAssertion => "a definite assignment assertion",
-            Stc::VoidPosition => "`void` outside a return type",
+            Stc::VoidPosition => "a union with `void` outside a return type",
             Stc::AnyBan => "the type `any`",
             Stc::LooseNullishEquality => "`==` against `null` or `undefined`",
             Stc::RelationalKinds => "a relational comparison of two kinds",

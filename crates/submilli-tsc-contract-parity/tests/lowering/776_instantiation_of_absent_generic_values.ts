@@ -1,9 +1,10 @@
 // result: 0
 // An instantiation expression of a generic function value that may be
-// `null` or `undefined`, or of a type parameter's value whose bound
-// is a generic function type, read as a value (INT-089, I-414): the value
-// itself where it is absent, as JavaScript gives it, and the instance
-// otherwise.
+// `null`, `undefined` or `void` (a type argument of a generic alias: a
+// union written with `void` is row `void-position`'s error, PRF-022), or
+// of a type parameter's value whose bound is a generic function type, read
+// as a value (INT-089, I-414): the value itself where it is absent, as
+// JavaScript gives it, and the instance otherwise.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -19,6 +20,11 @@ function id<T>(x: T): T {
 function ofNull(o: { h: typeof id | null }): number {
   const g = o.h<number>;
   return g === null ? -1 : g(4);
+}
+type OrId<T> = typeof id | T;
+function ofVoid(h: OrId<void>): number {
+  const g = h<number>;
+  return g ? g(5) : -2;
 }
 function ofBoth(h: typeof id | null | undefined): number {
   const g = h<number>;
@@ -51,6 +57,8 @@ function ofChain<A extends typeof id | null, B extends A | undefined>(h: B): num
 function main(): number {
   check(ofNull({ h: id }) === 4, 1);
   check(ofNull({ h: null }) === -1, 2);
+  check(ofVoid(id) === 5, 3);
+  check(ofVoid(undefined) === -2, 4);
   check(ofBoth(id) === 6, 5);
   check(ofBoth(null) === -1, 6);
   check(ofBoth(undefined) === -2, 7);

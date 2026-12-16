@@ -8053,9 +8053,12 @@ said:
   other value, which throws (a type mismatch at the instantiation).
 - Owner: INT-101 (D-594): the run-time test of the value's kind (`typeof
   h === "function"`) between the instance and the value as it is, I-517's;
-  row `void-position` (O-07, PRF-002) rejects a written `void` there in
-  `submilli` mode, but not a bound that holds `void` the script writes as
-  no `void` (`ReturnType<() => void>`, INT-100's behavior review, round 2).
+  row `void-position` (O-07 as D-920 revised it, PRF-022) rejects a union
+  written there with `void` or with an alias of it (`ReturnType<() =>
+  void>` too) in `submilli` mode, but not a bound that holds `void` by a
+  type argument (`F extends Or<void>` of `type Or<T> = typeof id | T`,
+  row `void-union-instantiation`, `Proposed`; INT-100's behavior review,
+  round 2).
   Until then the base's forms keep their lowering and the type parameter's
   form this refusal.
 

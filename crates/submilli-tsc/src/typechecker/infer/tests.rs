@@ -345,8 +345,7 @@ fn a_name_a_test_module_does_not_export_is_the_pins_error() {
 fn only_the_owner_sees_its_finalizer() {
     // Upstream's `infer_with_transitive_for_owner_checked`: every other
     // consumer gets `PackageDeclaration::without_finalizer`.
-    // (A call statement: `void` annotates no variable, STC0064.)
-    let source = "import { finalizer } from \"@acme/paths\";\nfinalizer();\n";
+    let source = "import { finalizer } from \"@acme/paths\";\nconst v: void = finalizer();\nconsole.log(v);\n";
     let modules = BTreeMap::new();
     assert_eq!(
         infer_test(

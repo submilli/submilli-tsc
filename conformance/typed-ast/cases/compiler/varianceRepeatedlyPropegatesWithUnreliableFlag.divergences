@@ -9,7 +9,6 @@ line 17: i
   ours: I<{ a: number; b: number }>
 
 errors:
-line 3: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
 line 11: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 12: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 15: ours: The type 'any' is excluded from this language profile. (tsc accepts)

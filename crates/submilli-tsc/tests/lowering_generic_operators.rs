@@ -455,10 +455,8 @@ fn a_circular_read_whose_place_does_not_take_its_resolved_type_is_rejected() {
         ("[s", "id(s * 2)", "[1n]"),
         // `checkNonNullType` and `checkTruthinessOfType` (round 1).
         ("[s", "id(+s)", "[undefined as string | undefined]"),
-        // (A `void` value from a call of an arrow of no return: `void`
-        // outside a return type is STC0064's, PRF-002.)
-        ("[s", "id(s ? 1 : 2)", "[(() => {})()]"),
-        ("[s", "id(!s)", "[(() => {})()]"),
+        ("[s", "id(s ? 1 : 2)", "[undefined as void]"),
+        ("[s", "id(!s)", "[undefined as void]"),
         ("[s", "id(s < 1)", "[1 as unknown]"),
         ("[s", "id(s.k)", "[{} as Record<number, number>]"),
     ] {

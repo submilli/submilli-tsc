@@ -16,16 +16,17 @@
 //!   `definite-assignment-field` (`Proposed`), TypeScript's until the
 //!   operator decides it. A declaration of a `!` has its error alone, not
 //!   `required-initializer`'s too: removing the `!` is the repair of both.
-//! - **`void-position`** (STC0064; O-07): a written `void` that is not
-//!   within the return type of a function or a signature (D-876: a return
-//!   type's union, type argument or element, `Promise<void>`, `void |
-//!   number`, is a return type's): a variable's, a parameter's (`this:
-//!   void` too), a field's or an index signature's type, a union's member,
-//!   an array's or a tuple's element or a type argument outside a return
-//!   type (`Map<string, void>`), a constraint or default of a type
-//!   parameter, a type alias. The `void` operator (`void 0`) is a value,
-//!   no type; a value TypeScript types `void` that no `void` is written
-//!   for (`const x = f()` of an `f(): void`) is TypeScript's (D-874).
+//! - **`void-position`** (STC0064; O-07 as the operator revised it,
+//!   D-920, D-921): a member of a union type that is not within the return
+//!   type of a function or a signature (D-876: a return type's union, type
+//!   argument or element, `void | number`, is a return type's), where the
+//!   member, through parentheses, is `void` written (`boolean | void`) or
+//!   a type the checker types `void` or a union with it (`V | null` of
+//!   `type V = void`, `I["v"] | null`), but an alias of the caller's whose
+//!   own union is the error; the error is at the member. Every other `void` is
+//!   TypeScript's: a variable's, a parameter's (`this: void` too), a
+//!   field's, a type argument (`Box<void>`), a type alias of `void`, a
+//!   tuple's or an array's element, a constraint.
 //!
 //! None where the pin reports an error within the finding's node: the
 //! error is the pin's alone (`pin_errors`).
@@ -48,11 +49,12 @@
     clippy::cast_precision_loss
 )]
 
+use rustc_hash::FxHashMap;
 use submilli_front_end::compiler_error::CompilerFailure;
 
 use crate::ast::Ast;
 use crate::diagnostic::{Diagnostic, Stc};
-use crate::prelude::{Checker, Node, NodeFlags, SyntaxKind};
+use crate::prelude::{Checker, Node, NodeFlags, SymbolId, SyntaxKind, TypeFlags, TypeId};
 use crate::program::{CheckerPool, Program};
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
@@ -68,15 +70,15 @@ const DEFINITE_ASSIGNMENT: &str =
 /// The repair of a variable's definite assignment assertion.
 const DEFINITE_ASSIGNMENT_REPAIR: &str = "remove the `!` and assign the variable before it is read: TypeScript then checks every read of a function's `let`, and a module-level `let` needs an initializer or a type that holds `undefined`";
 
-/// The error of a `void` outside a return type.
-const VOID_POSITION: &str = "'void' outside a return type is excluded from this language profile.";
+/// The error of a union with `void` outside a return type.
+const VOID_POSITION: &str =
+    "A union with 'void' outside a return type is excluded from this language profile.";
 
-/// The repair of a `void` outside a return type.
-const VOID_POSITION_REPAIR: &str = "write `undefined` where the value is absent, or `unknown` where it holds what a `void` function returns (a `void` function may return any value)";
+/// Why the repair of a union with `void` holds, after what it writes.
+const VOID_POSITION_REASON: &str = "where the value is absent (a parameter that calls leave out: an optional one, `x?: T`), or `unknown` for the whole union where it holds what a `void` function returns: a `void` value may hold any value, and narrowing the union takes it for `undefined`";
 
-/// The repair of a `this: void` parameter.
-const VOID_THIS_REPAIR: &str =
-    "remove the `this` parameter, or write `this: unknown` if the function reads no `this`";
+/// The repair of a union with `void` that is a `this` parameter's type.
+const VOID_THIS_REPAIR: &str = "the union is a `this` parameter's type: write `this: unknown` (a plain call passes `void` as `this`, which `undefined` does not hold), or remove the parameter";
 
 /// A finding of the rules.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -91,9 +93,12 @@ enum Finding {
         or_undefined: String,
     },
     DefiniteAssignment,
-    /// A `void` outside a return type; whether it is a `this` parameter's
-    /// type, whose repair is the parameter's.
+    /// A union's member `void` outside a return type, written (`None`) or
+    /// another member, quoted for the repair, the checker types `void` or a
+    /// union with it; whether the union is a `this` parameter's type, whose
+    /// repair is the parameter's.
     VoidPosition {
+        reference: Option<String>,
         this_parameter: bool,
     },
 }
@@ -127,10 +132,17 @@ impl Finding {
             Finding::DefiniteAssignment => DEFINITE_ASSIGNMENT_REPAIR.to_string(),
             Finding::VoidPosition {
                 this_parameter: true,
+                ..
             } => VOID_THIS_REPAIR.to_string(),
             Finding::VoidPosition {
-                this_parameter: false,
-            } => VOID_POSITION_REPAIR.to_string(),
+                reference: None, ..
+            } => format!("write `undefined` in place of `void` {VOID_POSITION_REASON}"),
+            Finding::VoidPosition {
+                reference: Some(reference),
+                ..
+            } => format!(
+                "`{reference}` is `void` or a union with it here: write `undefined` in place of its `void` {VOID_POSITION_REASON}"
+            ),
         }
     }
 }
@@ -151,6 +163,8 @@ pub(crate) fn check(
     let ast = program.ast();
     let checker = pool.checker();
     let mut diagnostics = Vec::new();
+    // Each alias's one-root decision, made once (`holds_unreported_void`).
+    let mut excused = FxHashMap::default();
     for root in files.roots() {
         let mut found: Vec<(i32, i32, Finding)> = Vec::new();
         // An explicit stack: a source nests as deep as the parser allows.
@@ -177,7 +191,9 @@ pub(crate) fn check(
                 ));
                 false
             });
-            for (within, at, finding) in findings(ast, checker, root, node, context) {
+            for (within, at, finding) in
+                findings(ast, checker, files, &mut excused, root, node, context)
+            {
                 let start = get_token_pos_of_node(ast, within, root, false);
                 if pin_errors.any_within(files.span(root, start, within.end(ast))?) {
                     continue;
@@ -217,6 +233,8 @@ struct Context {
 fn findings(
     ast: &Ast,
     checker: &mut Checker<'_>,
+    files: &Files<'_>,
+    excused: &mut FxHashMap<SymbolId, bool>,
     root: Node,
     node: Node,
     context: Context,
@@ -232,14 +250,8 @@ fn findings(
         SyntaxKind::VariableStatement if context.at_load => {
             module_level_lets(ast, checker, root, node)
         }
-        SyntaxKind::VoidKeyword if !context.in_return => {
-            vec![(
-                node,
-                node,
-                Finding::VoidPosition {
-                    this_parameter: is_this_type(ast, node),
-                },
-            )]
+        SyntaxKind::UnionType if !context.in_return && !is_single_union(ast, node) => {
+            void_members(ast, checker, files, excused, root, node)
         }
         _ => Vec::new(),
     }
@@ -350,15 +362,145 @@ fn in_return_type(ast: &Ast, parent: Node, parent_in_return: bool, child: Node) 
         && crate::ast::is_type_node(ast, parent)
 }
 
-/// Whether the written `void` is, through parentheses, the type of a `this`
-/// parameter (`this: void`). (Linear over the rule's findings: a chain of
-/// parentheses holds one type, so each is climbed for one `void` alone.)
-fn is_this_type(ast: &Ast, void: Node) -> bool {
-    let mut parent = void.parent(ast);
-    while parent.kind(ast) == SyntaxKind::ParenthesizedType {
+/// The findings of row `void-position` of `union`, a union type outside a
+/// return type (D-921): each member that is, through parentheses, `void`
+/// written, or another type the checker types `void` or a union with it
+/// (an alias of it, `V` of `type V = void`, `Id<void>`, `import("./m").V`,
+/// an indexed access `I["v"]`, a `typeof` query of a `void` value, a
+/// conditional type that resolves to it), except a union an alias of the
+/// caller's sources declares with `void` in it, whose declaration is the
+/// error (one root). A member that is a union is that union's own, which
+/// the walk visits. (Linear: each chain of parentheses is a member's
+/// alone, each member's type is asked once, and each alias's declaration
+/// read once, `excused`.)
+fn void_members(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    files: &Files<'_>,
+    excused: &mut FxHashMap<SymbolId, bool>,
+    root: Node,
+    union: Node,
+) -> Vec<(Node, Node, Finding)> {
+    let mut found = Vec::new();
+    let mut this_parameter = None;
+    for member in union.types(ast).nodes(ast).iter() {
+        let at = written_member(ast, member);
+        let reference = match at.kind(ast) {
+            SyntaxKind::VoidKeyword => None,
+            SyntaxKind::UnionType => continue,
+            _ if holds_unreported_void(ast, checker, files, excused, at) => {
+                Some(crate::quoting::quoted_source(ast, root, at))
+            }
+            _ => continue,
+        };
+        let this_parameter = *this_parameter.get_or_insert_with(|| is_this_type(ast, union));
+        found.push((
+            union,
+            at,
+            Finding::VoidPosition {
+                reference,
+                this_parameter,
+            },
+        ));
+    }
+    found
+}
+
+/// Whether the checker types the type node `node` as `void`, or as a union
+/// with a member `void` that is not the declared type of an alias the
+/// caller's sources declare as a written union with it (`W` of `type W =
+/// void | null`, reported at its own members), nor an instance of one. An
+/// alias whose declaration writes no union (`type W = Maybe<void>`, whose
+/// instance TypeScript names `W`) reports nothing there: the reference is
+/// the error. Each alias is decided once, in `excused`.
+fn holds_unreported_void(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    files: &Files<'_>,
+    excused: &mut FxHashMap<SymbolId, bool>,
+    node: Node,
+) -> bool {
+    checker.begin_query();
+    let ty = checker.get_type_from_type_node(node);
+    if checker.ty(ty).flags.intersects(TypeFlags::VOID) {
+        return true;
+    }
+    if !is_union_with_void(checker, ty) {
+        return false;
+    }
+    let Some(alias) = checker.ty(ty).alias.as_ref().map(|alias| alias.symbol) else {
+        return true;
+    };
+    if let Some(&excused) = excused.get(&alias) {
+        return !excused;
+    }
+    let written_here = checker.sym(alias).declarations.iter().any(|&declaration| {
+        declaration.kind(ast) == SyntaxKind::TypeAliasDeclaration
+            && files.is_source(crate::ast::get_source_file_of_node(ast, declaration))
+            && is_written_union(ast, declaration.type_(ast))
+    });
+    let is_excused = written_here && {
+        let declared = checker.get_declared_type_of_type_alias(alias);
+        is_union_with_void(checker, declared)
+    };
+    excused.insert(alias, is_excused);
+    !is_excused
+}
+
+/// Whether the type node `node` is, through parentheses, a union.
+fn is_written_union(ast: &Ast, node: Node) -> bool {
+    written_member(ast, node).kind(ast) == SyntaxKind::UnionType
+}
+
+/// The type node `node` is, through parentheses and unions of one member
+/// (`| void`, a leading `|`, which TypeScript types as its member alone).
+/// A union it gives has two members or more.
+fn written_member(ast: &Ast, node: Node) -> Node {
+    let mut at = node;
+    loop {
+        at = match at.kind(ast) {
+            SyntaxKind::ParenthesizedType => at.type_(ast),
+            SyntaxKind::UnionType if is_single_union(ast, at) => {
+                match at.types(ast).nodes(ast).first() {
+                    Some(member) => member,
+                    None => return at,
+                }
+            }
+            _ => return at,
+        };
+    }
+}
+
+/// Whether the union type node `union` has one member (a leading `|`).
+fn is_single_union(ast: &Ast, union: Node) -> bool {
+    union.types(ast).nodes(ast).len() == 1
+}
+
+/// Whether the union type `union` is, through parentheses, the type of a
+/// `this` parameter (`this: void | T`). (Linear: a chain of parentheses
+/// holds one union, climbed once for it.)
+fn is_this_type(ast: &Ast, union: Node) -> bool {
+    let mut parent = union.parent(ast);
+    while parent.kind(ast) == SyntaxKind::ParenthesizedType
+        || parent.kind(ast) == SyntaxKind::UnionType && is_single_union(ast, parent)
+    {
         parent = parent.parent(ast);
     }
     // (A type node a parameter holds is its type: its other children are
     // its modifiers, its name and its initializer.)
     parent.kind(ast) == SyntaxKind::Parameter && crate::ast::is_this_parameter(ast, parent)
+}
+
+/// Whether `ty` is a union with a member `void`.
+fn is_union_with_void(checker: &Checker<'_>, ty: TypeId) -> bool {
+    checker.ty(ty).flags.intersects(TypeFlags::UNION)
+        && checker
+            .ty(ty)
+            .data
+            .as_union_or_intersection_type()
+            .is_some_and(|data| {
+                data.types
+                    .iter()
+                    .any(|&member| checker.ty(member).flags.intersects(TypeFlags::VOID))
+            })
 }

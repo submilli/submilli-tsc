@@ -25,7 +25,6 @@ line 76: ours: The type 'any' is excluded from this language profile. (tsc accep
 line 78: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 81: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 84: ours: `declare` is not allowed in a script (tsc accepts)
-line 85: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
 line 88: ours: `declare` is not allowed in a script (tsc accepts)
 line 89: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 94: ours: The type 'any' is excluded from this language profile. (tsc accepts)

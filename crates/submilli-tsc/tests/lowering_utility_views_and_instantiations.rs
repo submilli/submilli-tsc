@@ -454,8 +454,8 @@ fn an_instantiation_of_a_bound_that_may_be_void_is_refused_naming_its_owner() {
     // any value (a `void` function's result), which TypeScript's instance
     // (`((x: number) => number) | (void & {})`) keeps as it is, which needs
     // a run-time test of its kind (owner INT-101; row `void-position`, O-07,
-    // rejects a written `void` there in `submilli` mode, STC0064 at it,
-    // PRF-002). Narrowed, written made non-nullable, asserted, plain,
+    // rejects a union written with `void` in `submilli` mode, STC0064 at
+    // it, PRF-022). Narrowed, written made non-nullable, asserted, plain,
     // beside `undefined` and through an indexed access: refused, beside
     // the row's error.
     for (parameters, body) in [
@@ -489,7 +489,7 @@ fn an_instantiation_of_a_bound_that_may_be_void_is_refused_naming_its_owner() {
         assert_eq!(found.len(), 2, "{source}\n{found:#?}");
         assert_eq!(
             found[0].message,
-            "'void' outside a return type is excluded from this language profile.",
+            "A union with 'void' outside a return type is excluded from this language profile.",
             "{source}"
         );
         assert!(
@@ -606,7 +606,7 @@ fn the_refusals_left_name_their_owners() {
             "owner INT-101, I-517",
         ),
         (
-            "type R = typeof id | ReturnType<() => void>;\nfunction f<F extends R>(h: F): number {\n  if (h) {\n    const k = h<number>;\n    return typeof k === \"function\" ? k(3) : 2;\n  }\n  return 0;\n}\n",
+            "type Or<T> = typeof id | T;\nfunction f<F extends Or<void>>(h: F): number {\n  if (h) {\n    const k = h<number>;\n    return typeof k === \"function\" ? k(3) : 2;\n  }\n  return 0;\n}\n",
             "owner INT-101, I-520",
         ),
         (

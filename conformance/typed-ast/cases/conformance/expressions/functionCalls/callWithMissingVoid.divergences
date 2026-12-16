@@ -1,4 +1,4 @@
-types: 30 of 198 tsc entries compared, 0 differ
+types: 33 of 198 tsc entries compared, 0 differ
 
 errors:
 line 8: ours: `declare` is not allowed in a script (tsc accepts)
@@ -6,11 +6,8 @@ line 11: ours: `declare` is not allowed in a script (tsc accepts)
 line 15: ours: `declare` is not allowed in a script (tsc accepts)
 line 18: ours: `declare` is not allowed in a script (tsc accepts)
 line 21: ours: `declare` is not allowed in a script (tsc accepts)
-line 33: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
-line 34: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
-line 42: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
-line 50: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
-line 59: ours: 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 34: ours: A union with 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 59: ours: A union with 'void' outside a return type is excluded from this language profile. (tsc accepts)
 line 71: ours: `declare` is not allowed in a script (tsc accepts)
 line 76: ours: Argument of type '(x: number, y: number) => number' is not assignable to parameter of type '(args_0: number, args_1: number) => unknown'. (tsc accepts)
 line 78: ours: Argument of type '(x: number, y: void) => number' is not assignable to parameter of type '(args_0: number, args_1: undefined) => unknown'. (tsc accepts)
