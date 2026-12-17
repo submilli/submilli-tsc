@@ -28,6 +28,11 @@ Options:
                        only, without --conformance
       --heartbeat MIN  Minutes between heartbeat lines (default: 5)
       --stall MIN      Warn when nothing moved for this long (default: 20)
+      --min-free-gb N  Stop before a session when the disk holding the
+                       repository has less than N GB free (default: 40)
+      --keep-scratch   Keep a finished row's scratch directory (by default
+                       ~/scratch-<row>, e.g. ~/scratch-prf019, is deleted
+                       once the row is committed and verified)
       --note FILE      The operator's instructions, appended to the first
                        session's prompt (a redesign decided while the loop
                        was stopped); later sessions get the plain prompt
@@ -102,10 +107,12 @@ bedrock=false
 heartbeat_minutes=5
 stall_minutes=20
 note_file=
+min_free_gb=40
+keep_scratch=false
 extra_args=()
 while (($#)); do
   case $1 in
-    -a | --agent | -n | --max | -m | --model | -e | --effort | -p | --permission | --max-resumes | --heartbeat | --stall | --note)
+    -a | --agent | -n | --max | -m | --model | -e | --effort | -p | --permission | --max-resumes | --heartbeat | --stall | --note | --min-free-gb)
       (($# >= 2)) && [[ -n $2 ]] || argument_error "$1 needs a value"
       case $1 in
         -a | --agent) agent=$2 ;;
@@ -117,9 +124,11 @@ while (($#)); do
         --heartbeat) heartbeat_minutes=$2 ;;
         --stall) stall_minutes=$2 ;;
         --note) note_file=$2 ;;
+        --min-free-gb) min_free_gb=$2 ;;
       esac
       shift 2 ;;
     --quick) quick=true; shift ;;
+    --keep-scratch) keep_scratch=true; shift ;;
     --bedrock) bedrock=true; shift ;;
     -h | --help) usage; exit 0 ;;
     --) shift; extra_args=("$@"); break ;;
@@ -172,6 +181,24 @@ fi
 command -v "$agent" >/dev/null || fail "$agent CLI not found on PATH"
 command -v cargo >/dev/null || fail 'cargo not found on PATH'
 command -v jq >/dev/null || fail 'jq not found on PATH (renders session progress)'
+
+[[ $min_free_gb =~ ^[0-9]+$ ]] || argument_error "--min-free-gb needs a whole number of GB"
+
+# Free space, in GB, on the disk that holds the repository (the scratch
+# directories and every target directory are on it too).
+free_gb() { df -Pk . | awk 'NR == 2 {print int($4 / 1048576)}'; }
+
+# A row's scratch directory: the reviewers' and probes' builds, 2 to 19 GB
+# each, left behind by every row (the disk filled during PRF-022).
+remove_scratch() {
+  local id=$1 lower dir size
+  lower=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')
+  for dir in "$HOME/scratch-${lower//-/}" "$HOME/scratch-$lower"; do
+    [[ -d $dir && ! -L $dir ]] || continue
+    size=$(du -sh "$dir" 2>/dev/null | awk '{print $1}')
+    rm -rf -- "$dir" && echo "Removed $dir (${size:-?}) after $id."
+  done
+}
 
 tree_is_clean() { [[ -z $(git status --porcelain --untracked-files=all) ]]; }
 require_clean_tree() {
@@ -295,6 +322,9 @@ check_args=(--conformance)
 last_issue=''
 resumes=0
 for ((session_number = 1; session_number <= max_sessions; session_number++)); do
+  free=$(free_gb)
+  [[ -z $free ]] || ((free >= min_free_gb)) ||
+    fail "Only ${free} GB free on this disk (--min-free-gb $min_free_gb); free space (old ~/scratch-* directories, target directories) and restart"
   rows=$(plan_rows)
   [[ -n $rows ]] || fail 'No issue rows found in docs/plan.md'
   active=$(printf '%s\n' "$rows" | awk '$2 == "In" || $2 == "Review" {print $1}')
@@ -436,6 +466,7 @@ $note"
   fi
   record done
   echo "=== $issue committed and verified: $(git rev-parse --short HEAD) ==="
+  $keep_scratch || remove_scratch "$issue"
 done
 
 echo "Reached $max_sessions sessions; logs: $log_dir"
