@@ -6,3 +6,5 @@ line 4: ours: 'var' declarations are excluded from this language profile. (tsc a
 line 11: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 14: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 15: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 18: ours: Type '{ x: <T>(y: T) => T; }' is not assignable to type 'I'. (tsc accepts)
+line 21: ours: Type '{ x: (y: any) => any; }' is not assignable to type 'I2'. (tsc accepts)

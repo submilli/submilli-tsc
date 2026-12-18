@@ -93,7 +93,14 @@
 //!   method relate covariantly only;
 //! - [`Checker::hook_rest_function`]: row `rest-and-overrides` (O-35(b),
 //!   D-918): a target of a rest parameter is satisfied only by a source of
-//!   a rest parameter with as many declared parameters.
+//!   a rest parameter with as many declared parameters;
+//! - [`Checker::hook_nominal_relation`]: rows `nominal-classes` (O-30: a
+//!   class's instance type relates only from an instance of the class or
+//!   a subclass) and `nominal-method-interfaces` (O-32: an interface with
+//!   a method not from a plain object type), before the structural
+//!   comparison of two object types (D-924); the values a union of
+//!   subtype reduction absorbs are sites of their own
+//!   (`profile::absorbed`, [`Checker::strict_check_value`]).
 //!
 //! SUBMILLI INTERVENTION (D-231): this module is Submilli's, with no
 //! counterpart in the pin; each hook's and site's call in the pin's code is
@@ -134,6 +141,10 @@ const METHOD_PARAMETER_VARIANCE: &str = "method-parameter-variance";
 const CALLBACK_RETURN_VARIANCE: &str = "callback-return-variance";
 /// Row `rest-and-overrides` (O-35).
 const REST_AND_OVERRIDES: &str = "rest-and-overrides";
+/// Row `nominal-classes` (O-30).
+const NOMINAL_CLASSES: &str = "nominal-classes";
+/// Row `nominal-method-interfaces` (O-32).
+const NOMINAL_METHOD_INTERFACES: &str = "nominal-method-interfaces";
 
 /// The mark of a key held in a cast's orientation
 /// ([`Checker::oriented_key`]): a bit no intersection state has (they are
@@ -325,8 +336,9 @@ pub struct StrictCheck {
     /// relation keeps the hook that fired in it apart from its siblings'
     /// ([`Checker::enter_fired_scope`]).
     running: usize,
-    /// While a site deferred by an undecided relation is checked again
-    /// (no resolution is in progress then): the hooks decide.
+    /// While a site deferred by an undecided relation is checked again,
+    /// or the absorbed sites are checked at the file's end (D-931; no
+    /// resolution is in progress then): the hooks decide.
     deciding: bool,
     /// The sites whose relation a hook could not decide, or that a run of
     /// the strict check met (I-786), to check again when the source file's
@@ -349,6 +361,53 @@ pub struct StrictCheck {
     /// The generic types and aliases whose variances are being measured,
     /// innermost last: one met again is circular.
     variance_stack: Vec<SymbolId>,
+    /// Whether each interface met as a target of the nominal hooks (its
+    /// declared type) has a method, own or inherited (O-32,
+    /// [`Checker::hook_nominal_relation`]).
+    method_interfaces: FxHashMap<TypeId, bool>,
+    /// Whether each declared type of an interface met by the nominal hooks
+    /// is a class the global scope renders as an interface beside a value
+    /// of its name (O-30, [`Checker::is_class_type`]).
+    class_interfaces: FxHashMap<TypeId, bool>,
+    /// The pair of an interface's relation to a type it extends, while its
+    /// heritage is checked (`checkInterfaceDeclaration`, D-924): an
+    /// interface that extends a class declares a type, no value of the
+    /// class, so O-30 leaves the pair alone (its values are the row's
+    /// where they are held at the class).
+    interface_heritage: Option<(TypeId, TypeId)>,
+    /// The unions of subtype reduction that dropped members while the
+    /// source file is checked, each with the node being checked
+    /// (`profile::absorbed`, D-924): checked as the file's check ends.
+    pub(super) absorbing: Vec<super::absorbed::AbsorbingUnion>,
+    /// While a union that holds no value of the program is made (an
+    /// evolving array's final type, an inference, a failed call's combined
+    /// signature): the node being checked there and the depth of the type
+    /// resolutions (`pushTypeResolution`) then, at which no union is noted
+    /// (a check of another node it starts, of a declaration's initializer,
+    /// and a resolution it starts, of a function's return type from its
+    /// body, note their own).
+    pub(super) absorbing_held: Option<(Node, usize)>,
+    /// The evolving arrays the flow walk made final at a read of a union
+    /// element type, in `submilli` mode (`getFlowTypeOfReference`, D-924):
+    /// by the read's source file, each read with its evolving array type,
+    /// in the order met; checked as that file's check ends.
+    pub(super) evolving_reads: FxHashMap<Node, Vec<(Node, TypeId)>>,
+    /// The pairs of `evolving_reads`, each kept once.
+    pub(super) evolving_seen: FxHashSet<(Node, TypeId)>,
+    /// What the last subtype reduction dropped, in `submilli` mode
+    /// (`profile::absorbed`): kept for `getUnionTypeEx`'s cache.
+    pub(super) last_dropped: Option<super::absorbed::Dropped>,
+    /// What the subtype reductions of the unions `getUnionTypeEx`'s cache
+    /// of a union with another type keeps dropped, by the pair of types:
+    /// noted at each of its answers.
+    pub(super) cached_dropped: FxHashMap<(TypeId, TypeId), super::absorbed::Dropped>,
+    /// Each list of members a subtype reduction dropped, once (the pin's
+    /// cache of a reduction answers one set at many nodes), with its index:
+    /// the notes of one list share it.
+    pub(super) dropped_lists: FxHashMap<Rc<[TypeId]>, usize>,
+    /// What the strict check of the dropped members keeps for the whole
+    /// program (`profile::absorbed`): the pairs that held, the plans.
+    pub(super) absorbed: super::absorbed::Shared,
 }
 
 /// What made a pair of a strict cache fail: the first hook that fired in
@@ -430,7 +489,7 @@ struct StrictRun {
 
 /// What a site's strict check of a relation the pin's holds did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Outcome {
+pub(super) enum Outcome {
     /// The strict check relates it too (or reports nothing of it).
     Held,
     /// A hook turned it false: its error is reported.
@@ -570,6 +629,17 @@ impl Default for StrictCheck {
             library_files: FxHashMap::default(),
             variances: FxHashMap::default(),
             variance_stack: Vec::new(),
+            method_interfaces: FxHashMap::default(),
+            class_interfaces: FxHashMap::default(),
+            interface_heritage: None,
+            absorbing: Vec::new(),
+            absorbing_held: None,
+            evolving_reads: FxHashMap::default(),
+            evolving_seen: FxHashSet::default(),
+            last_dropped: None,
+            cached_dropped: FxHashMap::default(),
+            dropped_lists: FxHashMap::default(),
+            absorbed: super::absorbed::Shared::default(),
         }
     }
 }
@@ -994,6 +1064,18 @@ impl Checker<'_> {
         (!run.undecided).then_some(run.related)
     }
 
+    /// Runs `run` as the deferred sites are checked again, where the
+    /// hooks decide (no resolution is in progress): the absorbed sites
+    /// (D-924, D-931), checked as the file's check ends just before the
+    /// deferred sites, so that a pair the strict caches hold undecided is
+    /// decided once, not deferred at each site that meets it.
+    pub(super) fn deciding<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> R {
+        let saved = std::mem::replace(&mut self.strict_check.deciding, true);
+        let result = run(self);
+        self.strict_check.deciding = saved;
+        result
+    }
+
     /// The sites a hook could not decide while a resolution was in
     /// progress (D-907), checked again as the source file's check ends:
     /// none is in progress then, and the hooks decide. Reported into the
@@ -1083,8 +1165,9 @@ impl Checker<'_> {
     /// check reports), and so is deferred to the source file's end: the
     /// strict check's runs follow one another, as the pin's resolutions
     /// do, and do not nest (each its own depth of instantiation). While
-    /// the deferred sites are checked again, a site is deferred once more
-    /// at most, and run where it is met after that.
+    /// the hooks decide (the deferred sites checked again, or the absorbed
+    /// sites, D-931), a site is deferred once more at most, and run where
+    /// it is met after that.
     fn defers_nested(&mut self, node: Node) -> bool {
         self.strict_check.running > 0
             && (!self.strict_check.deciding || self.strict_check.redeferred.insert(node))
@@ -1165,6 +1248,35 @@ impl Checker<'_> {
         }
     }
 
+    /// The strict assignability of a value of `source` held at `target`
+    /// with no relation of the pin's reported there (an operand a union
+    /// absorbed, D-924), where the pin's relates them: reported at
+    /// `error_node` (TS2322) where a hook turns it false. Its caller runs
+    /// it under `deciding` (D-931), so a hook decides; the undecided arm
+    /// (the site checked again as the file's check ends) stays as a
+    /// defence. What it did (whether it held is so at any site:
+    /// `error_node` only places a report).
+    pub(super) fn strict_check_value(
+        &mut self,
+        source: TypeId,
+        target: TypeId,
+        error_node: Node,
+    ) -> Outcome {
+        let kind = RelationKind::Assignable;
+        let outcome = self.strict_check_at(source, target, kind, None, error_node, None, None);
+        if outcome == Outcome::Undecided {
+            self.strict_check.deferred.push(DeferredSite::Related {
+                source,
+                target,
+                kind,
+                cast: None,
+                error_node,
+                head_message: None,
+            });
+        }
+        outcome
+    }
+
     /// The strict check of `kind`, oriented as a cast's by `cast`, of a
     /// relation from `source` to `target` that the pin's holds, reported
     /// at `error_node` by `head_message`, into `output` (else the checker's
@@ -1182,6 +1294,32 @@ impl Checker<'_> {
         if self.defers_nested(error_node) {
             return Outcome::Undecided;
         }
+        // (An interface's relation to a type it extends is a declaration's:
+        // O-30 leaves its pair alone, D-924.)
+        let heritage = head_message
+            .is_some_and(|head| {
+                std::ptr::eq(head, diag::Interface_0_incorrectly_extends_interface_1)
+            })
+            .then_some((source, target));
+        let saved = std::mem::replace(&mut self.strict_check.interface_heritage, heritage);
+        let outcome =
+            self.strict_check_runs(source, target, kind, cast, error_node, head_message, output);
+        self.strict_check.interface_heritage = saved;
+        outcome
+    }
+
+    /// [`Checker::strict_check_at`]'s runs: unreported, then reported
+    /// where a hook turned the relation false.
+    fn strict_check_runs(
+        &mut self,
+        source: TypeId,
+        target: TypeId,
+        kind: RelationKind,
+        cast: Option<CastValue>,
+        error_node: Node,
+        head_message: Option<&'static Message>,
+        output: Option<&mut Vec<Diagnostic>>,
+    ) -> Outcome {
         // Unreported first, as most hold: a reported run writes out the
         // types of each level it fails at.
         let run = self.run_strict(source, target, kind, cast.into(), None, None, None);
@@ -1988,7 +2126,15 @@ impl Checker<'_> {
                 self.strict_check.run.abandoned = true;
                 return true;
             }
-            if !self.is_empty_object_type(source) {
+            // (An empty class's instance holds no primitive: a class's
+            // instance type relates only from an instance, O-30, D-924.)
+            let declared = self.get_target_type(source);
+            if self
+                .ty(declared)
+                .object_flags
+                .intersects(ObjectFlags::CLASS)
+                || !self.is_empty_object_type(source)
+            {
                 return false;
             }
             EMPTY_OBJECT_TYPE
@@ -2021,6 +2167,307 @@ impl Checker<'_> {
     fn resolving_outside_a_deciding_check(&self) -> bool {
         !self.strict_check.deciding
             && (!self.type_resolutions.is_empty() || !self.members_resolving.is_empty())
+    }
+
+    /// Row `nominal-classes` (O-30, D-924): the source and target a strict
+    /// assignability relates, of the normalized pair (each `(original,
+    /// normalized)`): where the normalization took a class's instance type
+    /// that adds no member for its base class's
+    /// (`getSingleBaseForNonAugmentingSubtype`), the class is kept, on
+    /// either side: as a target, since an instance of the base is no
+    /// instance of the class; as a source, whatever the target, since the
+    /// relation may go on to a target's member that is the class (a union,
+    /// a type argument) and the base is no instance of it. The class has
+    /// its base's members, so the pin's structural answer is the same.
+    /// Else the normalized pair.
+    pub(crate) fn hook_normalized_classes(
+        &mut self,
+        strictness: Strictness,
+        kind: RelationKind,
+        (original_source, source): (TypeId, TypeId),
+        (original_target, target): (TypeId, TypeId),
+    ) -> (TypeId, TypeId) {
+        if strictness != Strictness::Strict || kind != RelationKind::Assignable {
+            return (source, target);
+        }
+        (
+            self.kept_normalized_class(original_source, source),
+            self.kept_normalized_class(original_target, target),
+        )
+    }
+
+    /// `original` where `normalized`, its normalized type, took its class's
+    /// instance type for a base class's; else `normalized`.
+    fn kept_normalized_class(&mut self, original: TypeId, normalized: TypeId) -> TypeId {
+        if normalized == original || !self.ty(original).flags.intersects(TypeFlags::OBJECT) {
+            return normalized;
+        }
+        let declared = self.get_target_type(original);
+        if declared == self.get_target_type(normalized) || !self.is_class_type(declared) {
+            return normalized;
+        }
+        original
+    }
+
+    /// Rows `nominal-classes` (O-30) and `nominal-method-interfaces`
+    /// (O-32, D-924): whether the strict assignability of the relater `r`
+    /// turns false where the pin relates `source` (an object type or an
+    /// intersection, the source's apparent type) to the object type
+    /// `target` by their members (`structuredTypeRelatedTo`'s structural
+    /// comparison, which resolves the same members this reads):
+    ///
+    /// - a class's instance type relates only from an instance of its own
+    ///   class or a subclass, by the chain of the classes' bases
+    ///   ([`Checker::is_instance_of_class`]), the prelude's classes among
+    ///   them; the pair of an interface's relation to a class it extends
+    ///   is a declaration's, left alone (`interface_heritage`);
+    /// - an interface with a method, own or inherited, does not relate
+    ///   from a plain object type ([`Checker::is_plain_object_type`]); an
+    ///   object literal's own type is written for it: as the runtime, a
+    ///   class's instance, another interface's value and a primitive
+    ///   relate by their members. `Object`, whose members every object's
+    ///   apparent type has, is left alone.
+    ///
+    /// A cast's comparability keeps the pin's answer (a cast stays
+    /// TypeScript's); a cast's proof runs O-30 alone, as the back end
+    /// holds a class's type only of its instances (D-924).
+    pub(crate) fn hook_nominal_relation(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        source: TypeId,
+        target: TypeId,
+        report_errors: bool,
+    ) -> bool {
+        let Ok((kind, strictness)) = r
+            .try_borrow()
+            .map(|relater| (relater.kind, relater.strictness))
+        else {
+            return false;
+        };
+        if strictness != Strictness::Strict || kind != RelationKind::Assignable {
+            return false;
+        }
+        let declared = self.get_target_type(target);
+        let declared_flags = self.ty(declared).object_flags;
+        let row = if self.is_class_type(declared) {
+            if self.strict_check.interface_heritage == Some((source, target))
+                || self.is_instance_of_class(source, declared)
+            {
+                return false;
+            }
+            NOMINAL_CLASSES
+        } else if declared_flags.intersects(ObjectFlags::INTERFACE)
+            && !self.strict_check.proving_cast
+            // (`Object`'s members are those of every object's apparent
+            // type, which no value declares: D-924.)
+            && declared != self.global_object_type
+            && self.is_plain_object_type(source)
+            && self.has_method(target, declared)
+        {
+            NOMINAL_METHOD_INTERFACES
+        } else {
+            return false;
+        };
+        self.fire(
+            row,
+            diag::Type_0_is_not_assignable_to_type_1,
+            FiredArgs::Types(source, target),
+            report_errors,
+        );
+        true
+    }
+
+    /// Whether `source` (or a member of an intersection `source`) is an
+    /// instance of the class whose declared type is `class`: of the class
+    /// itself, or of a class whose chain of base classes reaches it (O-30).
+    /// The walk follows classes only, each once: an interface that extends
+    /// the class, or a class whose base is such an interface, is no
+    /// subclass, as its values may be plain objects.
+    fn is_instance_of_class(&mut self, source: TypeId, class: TypeId) -> bool {
+        let mut pending = vec![source];
+        let mut seen: FxHashSet<TypeId> = FxHashSet::default();
+        while let Some(t) = pending.pop() {
+            let data = self.ty(t);
+            if let TypeData::Intersection(intersection) = &data.data {
+                pending.extend(intersection.union_or_intersection.types.iter().copied());
+                continue;
+            }
+            if !data
+                .object_flags
+                .intersects(ObjectFlags::CLASS_OR_INTERFACE | ObjectFlags::REFERENCE)
+            {
+                continue;
+            }
+            let declared = self.get_target_type(t);
+            if declared == class {
+                return true;
+            }
+            if !self.is_class_type(declared) || !seen.insert(declared) {
+                continue;
+            }
+            pending.extend(self.get_base_types_shared(declared).iter().copied());
+        }
+        false
+    }
+
+    /// Whether `declared`, the declared type of an object type, is a
+    /// class's instance type (O-30): a class's, or of a class the global
+    /// scope renders as an interface beside a value of its name (D-703:
+    /// `RegExp`, `TextEncoder`, the `Temporal` types, a package's class
+    /// beside a value of its name), which `SubmilliScope::class_interfaces`
+    /// names by its file and its path of names. Kept per type.
+    fn is_class_type(&mut self, declared: TypeId) -> bool {
+        let data = self.ty(declared);
+        if data.object_flags.intersects(ObjectFlags::CLASS) {
+            return true;
+        }
+        if !data.object_flags.intersects(ObjectFlags::INTERFACE) {
+            return false;
+        }
+        if let Some(&known) = self.strict_check.class_interfaces.get(&declared) {
+            return known;
+        }
+        let symbol = data.symbol;
+        let known = self.is_class_interface(symbol);
+        self.strict_check.class_interfaces.insert(declared, known);
+        known
+    }
+
+    /// Whether an interface declaration of `symbol` is one the global
+    /// scope renders for a class ([`Checker::is_class_type`]).
+    fn is_class_interface(&self, symbol: SymbolId) -> bool {
+        let Some(scope) = self.compiler_options.submilli_scope() else {
+            return false;
+        };
+        if symbol.is_nil() || scope.class_interfaces.is_empty() {
+            return false;
+        }
+        let ast = self.ast;
+        self.sym(symbol).declarations.iter().any(|&declaration| {
+            if declaration.kind(ast) != SyntaxKind::InterfaceDeclaration {
+                return false;
+            }
+            let name = declaration.name(ast);
+            if name.kind(ast) != SyntaxKind::Identifier {
+                return false;
+            }
+            // (Its path of names, as the global scope's entries read it:
+            // the namespaces around it and its own; an ambient module's
+            // name is its file's.)
+            let mut path = vec![name.text(ast).to_string()];
+            let mut node = declaration.parent(ast);
+            while node.is_some() && node.kind(ast) != SyntaxKind::SourceFile {
+                if node.kind(ast) == SyntaxKind::ModuleDeclaration {
+                    let name = node.name(ast);
+                    if name.kind(ast) == SyntaxKind::Identifier {
+                        path.push(name.text(ast).to_string());
+                    }
+                }
+                node = node.parent(ast);
+            }
+            path.reverse();
+            let file = get_source_file_of_node(ast, declaration);
+            let file_path = source_file_info(ast, file).path.clone();
+            scope.class_interfaces.contains(&(file_path, path))
+        })
+    }
+
+    /// Whether `source` is a plain object type (O-32): an object type of
+    /// no class or interface (a type literal, a widened object literal's
+    /// type, a function's, a mapped type), or an intersection of only
+    /// such. An object literal's own type is no plain one: the literal is
+    /// written at the place (its fresh type; the regular type the pin
+    /// relates in its place at a union, `isRelatedTo`; a literal with a
+    /// spread's, which is never fresh), and is typed as the interface it is
+    /// written for (D17, D-924); so is the widened type of a literal a
+    /// function expression or an arrow returns, written for the place of
+    /// the function ([`Checker::is_returned_literal`]). A value held at a
+    /// variable first, or returned by a function declaration or a method,
+    /// has the literal's widened type, which is plain
+    /// (`getWidenedTypeOfObjectLiteral` keeps no `ObjectLiteral` flag). A
+    /// class's static side is a class's, no plain object.
+    fn is_plain_object_type(&self, source: TypeId) -> bool {
+        let data = self.ty(source);
+        match &data.data {
+            TypeData::Intersection(intersection) => intersection
+                .union_or_intersection
+                .types
+                .iter()
+                .all(|&member| self.is_plain_object_member(member)),
+            _ => self.is_plain_object_member(source),
+        }
+    }
+
+    /// Whether the type `ty`, no intersection, is a plain object type
+    /// ([`Checker::is_plain_object_type`]).
+    fn is_plain_object_member(&self, ty: TypeId) -> bool {
+        let data = self.ty(ty);
+        if !data.flags.intersects(TypeFlags::OBJECT)
+            || data.object_flags.intersects(
+                ObjectFlags::CLASS_OR_INTERFACE
+                    | ObjectFlags::REFERENCE
+                    | ObjectFlags::OBJECT_LITERAL,
+            )
+        {
+            return false;
+        }
+        let symbol = data.symbol;
+        if symbol.is_nil() {
+            return true;
+        }
+        let flags = self.sym(symbol).flags;
+        if flags.intersects(SymbolFlags::CLASS) {
+            return false;
+        }
+        !(flags.intersects(SymbolFlags::OBJECT_LITERAL)
+            && self.is_returned_literal(self.sym(symbol).value_declaration))
+    }
+
+    /// Whether the object literal `literal` is returned by a function
+    /// expression or an arrow (its expression body, or a `return`'s value,
+    /// through parentheses and a conditional's branches): written for the
+    /// place of the function, whose contextual return type it takes
+    /// (O-32, D-924).
+    fn is_returned_literal(&self, literal: Node) -> bool {
+        let ast = self.ast;
+        if literal.is_nil() || literal.kind(ast) != SyntaxKind::ObjectLiteralExpression {
+            return false;
+        }
+        let mut node = literal;
+        let mut parent = node.parent(ast);
+        while !parent.is_nil()
+            && (parent.kind(ast) == SyntaxKind::ParenthesizedExpression
+                || parent.kind(ast) == SyntaxKind::ConditionalExpression
+                    && parent.condition(ast) != node)
+        {
+            node = parent;
+            parent = node.parent(ast);
+        }
+        let function = if parent.kind(ast) == SyntaxKind::ArrowFunction && parent.body(ast) == node
+        {
+            parent
+        } else if parent.kind(ast) == SyntaxKind::ReturnStatement {
+            get_containing_function(ast, parent)
+        } else {
+            return false;
+        };
+        is_function_expression_or_arrow_function(ast, function)
+    }
+
+    /// Whether the interface `target`, of the declared type `declared`, has
+    /// a method, own or inherited (O-32): a property of its members
+    /// declared as a method. Kept per declared type, as its type arguments
+    /// change no declaration.
+    fn has_method(&mut self, target: TypeId, declared: TypeId) -> bool {
+        if let Some(&known) = self.strict_check.method_interfaces.get(&declared) {
+            return known;
+        }
+        let properties = self.get_properties_of_type(target);
+        let has = properties
+            .iter()
+            .any(|&property| self.sym(property).flags.intersects(SymbolFlags::METHOD));
+        self.strict_check.method_interfaces.insert(declared, has);
+        has
     }
 
     /// Row `relation-depth` (O-121): the answer of a relater of

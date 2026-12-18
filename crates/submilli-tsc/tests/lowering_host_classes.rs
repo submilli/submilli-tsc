@@ -845,59 +845,77 @@ fn a_class_value_is_refused_where_its_place_holds_the_constructor_s_type() {
 }
 
 #[test]
-fn a_class_value_is_refused_where_its_place_names_a_class() {
-    // D-737, after round 2: a class's instance type holds its instances
-    // alone (row `nominal-classes`, O-30), though it has no member: the
-    // class's own type, a class of statics alone, an abstract class, an
-    // instance of a generic class, an interface that extends a class
-    // (directly and through another), an intersection with one, an
-    // element of an array of one and a field of one.
-    for (declared, body, construct) in [
+fn a_class_value_is_rejected_where_its_place_names_a_class() {
+    // A class's instance type holds its instances alone (row
+    // `nominal-classes`, O-30), though it has no member: since PRF-019 the
+    // pin's error naming the row (D-924), which D-737 refused until then:
+    // the class's own type, a class of statics alone, an abstract class, an
+    // instance of a generic class, an interface that extends a class and
+    // adds nothing (the pin relates it as the class, `getNormalizedType`),
+    // directly and through another, an intersection with one, an element
+    // of an array of one and a field of one.
+    for (declared, body, error) in [
         (
             "class K {}\nfunction f(k: K): boolean {\n  return k instanceof K;\n}\n",
             "f(Map);",
-            "the class `Map` read as a value at the type `K`",
+            "Argument of type 'typeof Map' is not assignable to parameter of type 'K'.",
         ),
         (
             "class K {\n  static s: number = 1;\n}\n",
             "const k: K = Map;",
-            "the class `Map` read as a value at the type `K`",
+            "Type 'typeof Map' is not assignable to type 'K'.",
         ),
         (
             "abstract class K {}\nfunction g(k: K): string {\n  return typeof k;\n}\n",
             "g(Set);",
-            "the class `Set` read as a value at the type `K`",
+            "Argument of type 'typeof Set' is not assignable to parameter of type 'K'.",
         ),
         (
             "class G<T> {}\nfunction g(k: G<string>): string {\n  return typeof k;\n}\n",
             "g(Set);",
-            "the class `Set` read as a value at the type `G<string>`",
+            "Argument of type 'typeof Set' is not assignable to parameter of type 'G<string>'.",
         ),
         (
             "class K {}\ninterface I extends K {}\nfunction g(k: I): string {\n  return typeof k;\n}\n",
             "g(Set);",
-            "the class `Set` read as a value at the type `I`",
+            "Argument of type 'typeof Set' is not assignable to parameter of type 'I'.",
         ),
         (
             "class K {}\ninterface I extends K {}\ninterface J extends I {}\nfunction g(k: J | null): string {\n  return typeof k;\n}\n",
             "g(Set);",
-            "the class `Set` read as a value at the type `J | null`",
+            "Argument of type 'typeof Set' is not assignable to parameter of type 'K'.",
         ),
         (
             "class K {}\ninterface E {}\nfunction g(k: E & K): string {\n  return typeof k;\n}\n",
             "g(Set);",
-            "the class `Set` read as a value at the type `E & K`",
+            "Argument of type 'typeof Set' is not assignable to parameter of type 'E & K'.",
         ),
         (
             "class K {}\n",
             "const ks: K[] = [];\n  ks.push(Map);",
-            "the class `Map` read as a value at the type `K`",
+            "Argument of type 'typeof Map' is not assignable to parameter of type 'K'.",
         ),
         (
             "class K {}\nclass H {\n  k: K = new K();\n}\n",
             "new H().k = Set;",
-            "the class `Set` read as a value at the type `K`",
+            "Type 'typeof Set' is not assignable to type 'K'.",
         ),
+        (
+            // (The subclass that adds no member is kept at a nullable
+            // place too, D-924: the message names it.)
+            "class K {}\nclass L extends K {}\nfunction g(k: L | undefined): string {\n  return typeof k;\n}\n",
+            "g(Set);",
+            "Argument of type 'typeof Set' is not assignable to parameter of type 'L'.",
+        ),
+    ] {
+        let source = format!("{declared}function main(): number {{\n  {body}\n  return 0;\n}}\n");
+        assert_eq!(messages(&source), [error], "{source}");
+    }
+    // An interface that extends a class and is no class to the pin (a
+    // generic one, one of two bases) holds what its members take; the class
+    // read as a value at it stays refused (D-737), as its place's type
+    // names a class.
+    for (declared, body, construct) in [
         (
             "class K {}\ninterface I<T> extends K {}\nfunction g(k: I<string>): string {\n  return typeof k;\n}\n",
             "g(Set);",
@@ -907,11 +925,6 @@ fn a_class_value_is_refused_where_its_place_names_a_class() {
             "class K {}\ninterface E {}\ninterface I extends E, K {}\nfunction g(k: object & I): string {\n  return typeof k;\n}\n",
             "g(Set);",
             "the class `Set` read as a value at the type `object & I`",
-        ),
-        (
-            "class K {}\nclass L extends K {}\nfunction g(k: L | undefined): string {\n  return typeof k;\n}\n",
-            "g(Set);",
-            "the class `Set` read as a value at the type `L | undefined`",
         ),
     ] {
         assert_refused_in_main(declared, body, construct);

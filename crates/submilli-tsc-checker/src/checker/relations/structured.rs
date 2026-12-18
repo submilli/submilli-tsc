@@ -1728,8 +1728,17 @@ impl<'a> Checker<'a> {
             // In a check of the form X = A & B, we will have previously checked if A relates to X or B relates
             // to X. Failing both of those we want to check if the aggregation of A and B's members structurally
             // relates to X. Thus, we include intersection types on the source side here.
+            // SUBMILLI INTERVENTION (O-30): a strict check's assignability
+            // relates a class's instance type only from an instance of the
+            // class or a subclass (row `nominal-classes`), and
+            // SUBMILLI INTERVENTION (O-32): an interface with a method not
+            // from a plain object type (row `nominal-method-interfaces`):
+            // `hook_nominal_relation` turns the structural comparison false
+            // (`profile::relations`, D-924); Go:
+            // checker/relater.go:structuredTypeRelatedToWorker.
             if source_flags.intersects(TypeFlags::OBJECT | TypeFlags::INTERSECTION)
                 && target_flags.intersects(TypeFlags::OBJECT)
+                && !self.hook_nominal_relation(r, source, target, report_errors)
             {
                 // Report structural errors only if we haven't reported any errors yet
                 let report_structural_errors = report_errors

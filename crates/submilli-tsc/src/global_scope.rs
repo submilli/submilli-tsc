@@ -76,7 +76,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_front_end::mangle::PRELUDE_PACKAGE;
-use submilli_front_end::{MangledName, ModulePath, PackageDeclaration, ValueKind, VirtualDispatch};
+use submilli_front_end::{
+    MangledName, ModulePath, PackageDeclaration, TypeKind, TypeSymbol, ValueKind, VirtualDispatch,
+};
 use submilli_tsc_core::options::SubmilliScope;
 
 pub(crate) use entries::{Entries, Entry, Key, Meaning, Symbol, path_of};
@@ -288,19 +290,6 @@ impl<'d> GlobalScope<'d> {
             .map(|hidden| (hidden.package.clone(), hidden.name.clone()))
             .collect();
         let entries = renderer.into_entries();
-        let submilli_scope = SubmilliScope {
-            packages: by_name
-                .keys()
-                .chain(type_only.keys())
-                .map(|name| (*name).to_string())
-                .collect(),
-            prelude_namespaces: std::iter::once(prelude)
-                .chain(host.iter().copied())
-                .flat_map(|declaration| declaration.namespaces.keys().cloned())
-                .chain(std::iter::once(JSON_NAMESPACE.to_string()))
-                .collect(),
-        };
-
         let mut files = vec![
             DeclarationFile {
                 name: GLOBALS_FILE.to_string(),
@@ -312,6 +301,21 @@ impl<'d> GlobalScope<'d> {
             },
         ];
         files.extend(module_files);
+        let class_interfaces = class_interfaces(&entries, &files);
+        let submilli_scope = SubmilliScope {
+            packages: by_name
+                .keys()
+                .chain(type_only.keys())
+                .map(|name| (*name).to_string())
+                .collect(),
+            prelude_namespaces: std::iter::once(prelude)
+                .chain(host.iter().copied())
+                .flat_map(|declaration| declaration.namespaces.keys().cloned())
+                .chain(std::iter::once(JSON_NAMESPACE.to_string()))
+                .collect(),
+            class_interfaces,
+        };
+
         Ok(Self {
             files,
             entries,
@@ -489,6 +493,37 @@ type ScopePackages<'d> = (
     BTreeMap<&'d str, &'d PackageDeclaration>,
     BTreeMap<&'d str, &'d PackageDeclaration>,
 );
+
+/// The classes rendered as interfaces beside a value of their name
+/// (D-703): each class entry with a value entry at its path of names in its
+/// file, as the renderer's `type_declaration` writes such a class
+/// (`class_interface`), by the file's program path (under
+/// [`LIBRARY_DIRECTORY`]) and the path: what the checker's row
+/// `nominal-classes` reads as a class (O-30, D-924,
+/// `SubmilliScope::class_interfaces`).
+fn class_interfaces(
+    entries: &Entries<'_>,
+    files: &[DeclarationFile],
+) -> BTreeSet<(String, Vec<String>)> {
+    entries
+        .iter()
+        .filter(|((_, _, meaning), entry)| {
+            *meaning == Meaning::Type
+                && matches!(
+                    entry.symbol,
+                    Symbol::Type(TypeSymbol {
+                        kind: TypeKind::Class { .. },
+                        ..
+                    })
+                )
+        })
+        .filter(|((file, path, _), _)| entries.at(*file, path, Meaning::Value).is_some())
+        .filter_map(|((file, path, _), _)| {
+            let file = files.get(file)?;
+            Some((format!("{LIBRARY_DIRECTORY}/{}", file.name), path))
+        })
+        .collect()
+}
 
 /// The packages a scope of `packages` and `transitive` holds, each by its
 /// name: those of `packages`, a later one replacing an earlier one of its

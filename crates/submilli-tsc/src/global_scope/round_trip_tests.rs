@@ -4561,6 +4561,14 @@ fn the_class_forms_of_the_repin_render_as_typescript_declares_them() {
             "import { w } from \"@acme/classes\";\nconst n: number = w().p();\nexport {};",
             "Property 'p' does not exist",
         ),
+        // The interface is the package's class (`class_interfaces`, by the
+        // module's file and its path, the module's name no part of it): a
+        // copy of its members with a class's instance (no plain object,
+        // which O-32 would reject) is no instance of it (O-30, D-924).
+        (
+            "import { W } from \"@acme/classes\";\ntype Copy = { [P in keyof W]: W[P] };\nclass Holder {\n  h = 1;\n}\nexport function f(c: Copy & Holder): number {\n  const x: W = c;\n  return x.run();\n}\n",
+            "Type 'Copy & Holder' is not assignable to type 'W'.",
+        ),
     ] {
         let found = errors(script);
         assert!(

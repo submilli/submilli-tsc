@@ -244,11 +244,9 @@ fn an_empty_object_type_at_object_is_rejected() {
             "TS2322",
             "o",
         ),
-        (
-            "class C {}\nconst c: C = 3;\nconst o: object = c;\n",
-            "TS2322",
-            "o",
-        ),
+        // (A class of no member holds no primitive since PRF-019: `3` at
+        // it is row `nominal-classes`' error, and its instance relates to
+        // `object`, below.)
         (
             "function g<T extends {}>(t: T): object {\n  return t;\n}\n",
             "TS2322",
@@ -289,6 +287,9 @@ fn an_object_literal_and_a_type_of_members_at_object_are_accepted() {
         "const xs: number[] = [];\nconst o: object = xs;\n",
         // `{}` at `{}` or `unknown`.
         "const e: {} = 5;\nconst u: unknown = e;\nconst f: {} = e;\n",
+        // An instance of a class of no member, which holds only instances
+        // (O-30, D-924).
+        "class C {}\nfunction f(c: C): object {\n  const o: object = c;\n  return o;\n}\n",
     ] {
         accepted(body);
     }
@@ -1038,12 +1039,17 @@ fn a_class_whose_base_expression_relates_the_class_keeps_the_pins_base() {
     assert_eq!(checked_sites(source), [], "{source}");
     let source = "function mk(x: object) {\n  return class {\n    k = 1;\n  };\n}\nfunction pick(): C {\n  return new C();\n}\nclass C extends mk(pick()) {}\nexport const kk: number = new C().k;\n";
     assert_eq!(checked_sites(source), [], "{source}");
-    // A class of no member at `object` is rejected, when the file's check
-    // ends.
-    let source = "function mk(x: object) {\n  return class {};\n}\nclass C extends mk(null as unknown as C) {}\nexport const c = new C();\n";
+    // A type of no member of the class's, at `object`, is rejected when
+    // the file's check ends (a class of no member holds only its
+    // instances since O-30, D-924: no `{}` of O-26).
+    let source = "function mk(x: object) {\n  return class {};\n}\nclass C extends mk(null as unknown as Partial<C>) {}\nexport const c = new C();\n";
     assert_eq!(
         checked_sites(source),
-        [error("TS2345", "null as unknown as C", EMPTY_OBJECT_TYPE)],
+        [error(
+            "TS2345",
+            "null as unknown as Partial<C>",
+            EMPTY_OBJECT_TYPE
+        )],
         "{source}"
     );
 }
@@ -1053,7 +1059,7 @@ fn a_variable_whose_inference_relates_an_unresolved_class_is_checked() {
     // The initializer's call relates a class whose declaration is checked
     // later (which resolves its members) while the variable's type
     // resolves: rejected by its row, or accepted, all the same.
-    let source = "function f(x: object): number {\n  return 1;\n}\nconst e = null as unknown as Empty;\nexport const n = f(e);\nclass Empty {}\n";
+    let source = "function f(x: object): number {\n  return 1;\n}\nconst e = null as unknown as Partial<Empty>;\nexport const n = f(e);\nclass Empty {}\n";
     assert_eq!(sites(source), [error("TS2345", "e", EMPTY_OBJECT_TYPE)]);
     let source = "function f(x: object): number {\n  return 1;\n}\nconst e = null as unknown as Full;\nexport const n = f(e);\nclass Full {\n  k = 1;\n}\n";
     accepted(source);
@@ -1202,7 +1208,7 @@ fn many_class_bases_over_shared_unions_cost_what_the_pins_cost() {
 #[test]
 fn a_relation_a_hook_cannot_decide_in_a_base_expression_is_checked_when_the_file_ends() {
     // Site 1: a `satisfies` in a class's base expression.
-    let source = "function mk(x: unknown) {\n  return class {};\n}\nclass C extends mk((null as unknown as C) satisfies object) {}\nexport const c = new C();\n";
+    let source = "function mk(x: unknown) {\n  return class {};\n}\nclass C extends mk((null as unknown as Partial<C>) satisfies object) {}\nexport const c = new C();\n";
     assert_eq!(
         checked_sites(source),
         [error("TS1360", "satisfies", EMPTY_OBJECT_TYPE)],
@@ -1211,7 +1217,7 @@ fn a_relation_a_hook_cannot_decide_in_a_base_expression_is_checked_when_the_file
     let source = "function mk(x: unknown) {\n  return class {\n    k = 1;\n  };\n}\nclass C extends mk((null as unknown as C) satisfies object) {}\nexport const kk: number = new C().k;\n";
     assert_eq!(checked_sites(source), [], "{source}");
     // A heritage clause: a class expression's member of the class's type.
-    let source = "class B {\n  o: object = { a: 1 };\n}\nfunction mk(x: unknown) {\n  return class {};\n}\nclass C extends mk(class extends B { o: C = new C(); }) {}\nexport const c = new C();\n";
+    let source = "class B {\n  o: object = { a: 1 };\n}\nfunction mk(x: unknown) {\n  return class {};\n}\nclass C extends mk(class extends B { o: Partial<C> = new C(); }) {}\nexport const c = new C();\n";
     assert_eq!(
         checked_sites(source),
         [error("TS2416", "o", EMPTY_OBJECT_TYPE)],
@@ -1220,10 +1226,10 @@ fn a_relation_a_hook_cannot_decide_in_a_base_expression_is_checked_when_the_file
     let source = "class B {\n  o: object = { a: 1 };\n}\nfunction mk(x: unknown) {\n  return class {\n    k = 1;\n  };\n}\nclass C extends mk(class extends B { o: C = new C(); }) {}\nexport const kk: number = new C().k;\n";
     assert_eq!(checked_sites(source), [], "{source}");
     // A written type argument at its constraint.
-    let source = "function id<T extends object>(t: T): T {\n  return t;\n}\nfunction mk(x: unknown) {\n  return class {};\n}\nclass C extends mk(id<C>(null as unknown as C)) {}\nexport const c = new C();\n";
+    let source = "function id<T extends object>(t: T): T {\n  return t;\n}\nfunction mk(x: unknown) {\n  return class {};\n}\nclass C extends mk(id<Partial<C>>(null as unknown as Partial<C>)) {}\nexport const c = new C();\n";
     assert_eq!(
         checked_sites(source),
-        [error("TS2344", "C", EMPTY_OBJECT_TYPE)],
+        [error("TS2344", "Partial<C>", EMPTY_OBJECT_TYPE)],
         "{source}"
     );
     let source = "function id<T extends object>(t: T): T {\n  return t;\n}\nfunction mk(x: unknown) {\n  return class {\n    k = 1;\n  };\n}\nclass C extends mk(id<C>(null as unknown as C)) {}\nexport const kk: number = new C().k;\n";
@@ -1342,7 +1348,7 @@ fn an_inferred_type_argument_a_hook_cannot_decide_is_checked_when_the_file_ends(
     // undecided; the call is checked when the file's check ends, its type
     // argument taken as its constraint and its argument rejected (with
     // `T` as `{ p: D }` the argument would relate to itself).
-    let source = "function id<T extends { p: object }>(t: T): T {\n  return t;\n}\nfunction mk(x: unknown) {\n  return class {\n    k = 1;\n  };\n}\nclass C extends mk(id(null as unknown as { p: D })) {}\nclass D {}\nexport const kk: number = new C().k;\n";
+    let source = "function id<T extends { p: object }>(t: T): T {\n  return t;\n}\nfunction mk(x: unknown) {\n  return class {\n    k = 1;\n  };\n}\nclass C extends mk(id(null as unknown as { p: D })) {}\nclass D0 {}\ntype D = Partial<D0>;\nexport const kk: number = new C().k;\n";
     assert_eq!(
         checked_sites(source),
         [error(
@@ -1451,7 +1457,7 @@ fn a_deferred_class_base_reports_one_sides_error() {
     // the rows (no TS2417 beside it).
     let classes = |own: &str| {
         format!(
-            "enum E {{\n  A = 1,\n}}\nclass B {{\n  o: object = {{ a: 1 }};\n  static s: E = E.A;\n}}\nfunction mk(x: unknown) {{\n  return class {{}};\n}}\nclass C extends mk(class extends B {{\n  o: C = new C();\n  static s: number = 1;\n}}) {{{own}}}\nexport const c = new C();\n"
+            "enum E {{\n  A = 1,\n}}\nclass B {{\n  o: object = {{ a: 1 }};\n  static s: E = E.A;\n}}\nfunction mk(x: unknown) {{\n  return class {{}};\n}}\nclass C extends mk(class extends B {{\n  o: Partial<C> = new C();\n  static s: number = 1;\n}}) {{{own}}}\nexport const c = new C();\n"
         )
     };
     let source = classes("");
@@ -1478,7 +1484,7 @@ fn a_deferred_implements_clause_is_checked_when_the_file_ends() {
     // The class expression's `implements I` relates `C` while `C`'s base
     // is resolved (an undecided emptiness, D-907 (22)): the clause is
     // checked when the file ends, and rejected at `o`.
-    let source = "interface I {\n  o: object;\n}\nfunction mk(x: unknown) {\n  return class {};\n}\nclass C extends mk(class implements I {\n  o: C = new C();\n}) {}\nexport const c = new C();\n";
+    let source = "interface I {\n  o: object;\n}\nfunction mk(x: unknown) {\n  return class {};\n}\nclass C extends mk(class implements I {\n  o: Partial<C> = new C();\n}) {}\nexport const c = new C();\n";
     assert_eq!(
         checked_sites(source),
         [error("TS2416", "o", EMPTY_OBJECT_TYPE)],
@@ -1497,7 +1503,7 @@ fn a_deferred_class_base_whose_static_side_the_pin_rejects_reports_the_pins_erro
     // O-31 (a second TS2417).
     let classes = |own: &str| {
         format!(
-            "enum E {{\n  A = 1,\n}}\nclass B {{\n  o: object = {{ a: 1 }};\n  static s: E = E.A;\n  static t: number = 1;\n}}\nfunction mk(x: unknown) {{\n  return class {{}};\n}}\nclass C extends mk(class extends B {{\n  o: C = new C();\n  static s: number = 1;\n  static t: string = \"\";\n}}) {{{own}}}\nexport const c = new C();\n"
+            "enum E {{\n  A = 1,\n}}\nclass B {{\n  o: object = {{ a: 1 }};\n  static s: E = E.A;\n  static t: number = 1;\n}}\nfunction mk(x: unknown) {{\n  return class {{}};\n}}\nclass C extends mk(class extends B {{\n  o: Partial<C> = new C();\n  static s: number = 1;\n  static t: string = \"\";\n}}) {{{own}}}\nexport const c = new C();\n"
         )
     };
     // The deferred instance side holds (`C` has a member).
@@ -1648,11 +1654,16 @@ fn an_undecided_relation_relates_no_other_alternative() {
     // Checked when the file ends, `C` is not empty: accepted.
     let source = "function mk(x: object | { k: number }) {\n  return class {\n    k = 1;\n  };\n}\nclass C extends mk(null as unknown as C) {}\nexport const kk: number = new C().k;\n";
     assert_eq!(checked_sites(source), [], "{source}");
-    // An empty `C` at `object`: rejected when the file ends.
-    let source = "function mk(x: object | { k: number }) {\n  return class {};\n}\nclass C extends mk(null as unknown as C) {}\nexport const c = new C();\n";
+    // An empty `Partial<C>` at `object`: rejected when the file ends (an
+    // empty class is no `{}` since O-30, D-924).
+    let source = "function mk(x: object | { k: number }) {\n  return class {};\n}\nclass C extends mk(null as unknown as Partial<C>) {}\nexport const c = new C();\n";
     assert_eq!(
         checked_sites(source),
-        [error("TS2345", "null as unknown as C", EMPTY_OBJECT_TYPE)],
+        [error(
+            "TS2345",
+            "null as unknown as Partial<C>",
+            EMPTY_OBJECT_TYPE
+        )],
         "{source}"
     );
 }
@@ -1852,7 +1863,7 @@ fn a_cached_failure_by_depth_is_related_again_met_shallower() {
 fn a_cached_undecided_failure_is_undecided_again() {
     // The second argument meets the first's undecided failure in the
     // cache: it is undecided too, and each is checked when the file ends.
-    let source = "function mk(x: unknown, y: unknown) {\n  return class {};\n}\nfunction f(x: { p: object }): number {\n  return 1;\n}\ntype P = { p: C };\nclass C extends mk(f(null as unknown as P), f(null as unknown as P)) {}\nexport const c = new C();\n";
+    let source = "function mk(x: unknown, y: unknown) {\n  return class {};\n}\nfunction f(x: { p: object }): number {\n  return 1;\n}\ntype P = { p: Partial<C> };\nclass C extends mk(f(null as unknown as P), f(null as unknown as P)) {}\nexport const c = new C();\n";
     assert_eq!(
         checked_sites(source),
         [
@@ -1866,7 +1877,7 @@ fn a_cached_undecided_failure_is_undecided_again() {
 #[test]
 fn a_class_with_a_decided_and_an_undecided_member_reports_both_when_the_file_ends() {
     let source = format!(
-        "{ENUM}class B {{\n  e: E = E.A;\n  o: object = {{ a: 1 }};\n}}\nfunction mk(x: unknown) {{\n  return class {{}};\n}}\nclass C extends mk(class extends B {{\n  e: number = 1;\n  o: C = new C();\n}}) {{}}\nexport const c = new C();\n"
+        "{ENUM}class B {{\n  e: E = E.A;\n  o: object = {{ a: 1 }};\n}}\nfunction mk(x: unknown) {{\n  return class {{}};\n}}\nclass C extends mk(class extends B {{\n  e: number = 1;\n  o: Partial<C> = new C();\n}}) {{}}\nexport const c = new C();\n"
     );
     assert_eq!(
         checked_sites(&source),

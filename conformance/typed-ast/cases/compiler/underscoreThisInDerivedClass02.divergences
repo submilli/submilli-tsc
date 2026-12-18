@@ -1,0 +1,5 @@
+types: 2 of 8 tsc entries compared, 0 differ
+
+errors:
+line 9: ours: Type '{}' is not assignable to type 'C'. (tsc accepts)
+line 16: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

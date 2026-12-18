@@ -22,6 +22,13 @@ impl<'a> Checker<'a> {
                 self.check_unused_renamed_binding_elements();
             }
             self.produce_deferred_diagnostics();
+            // SUBMILLI INTERVENTION (D-924): the strict check's sites of the
+            // members the unions of subtype reduction made while the file
+            // was checked dropped, each at its union (reported at the
+            // operand that gave it), and of an evolving array's writes its
+            // final type dropped, at the reads whose type it is
+            // (`profile::absorbed`); Go: checker/checker.go:checkSourceFile.
+            self.strict_check_absorbed(source_file);
             // SUBMILLI INTERVENTION (D-907): the strict check's sites that a
             // hook could not decide while a resolution was in progress are
             // checked again (`profile::relations`); Go: checker/checker.go:checkSourceFile.

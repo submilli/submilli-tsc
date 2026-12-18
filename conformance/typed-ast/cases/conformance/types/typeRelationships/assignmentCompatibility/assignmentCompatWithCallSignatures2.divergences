@@ -3,7 +3,9 @@ types: 0 of 132 tsc entries compared, 0 differ
 errors:
 line 6: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 7: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 9: ours: Type '{ f(x: number): void; }' is not assignable to type 'T'. (tsc accepts)
 line 15: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 16: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 18: ours: Type '{ f(x: number): string; }' is not assignable to type 'T'. (tsc accepts)
 line 39: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 40: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

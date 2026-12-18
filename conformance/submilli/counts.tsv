@@ -23,10 +23,10 @@ excluded	feature:using	8
 excluded	function-expando	22
 excluded	generic-value-conversions	6
 excluded	import-equals	17
-excluded	not-lowered	393
+excluded	not-lowered	388
 excluded	require	5
 excluded	runtime-evaluation	12
-excluded	var	1928
+excluded	var	1931
 limit		10
 model	catch-binding-error	3
 model	no-evolving-any	2
@@ -39,7 +39,7 @@ not-a-script	.mts	6
 not-a-script	.tsx	312
 not-text		1
 option-mismatch		2923
-pass		1626
+pass		1618
 relax	named-iterator-protocol	1
 relax	typed-multi-catch	1
 strict	any-ban	200
@@ -49,6 +49,7 @@ strict	eq-null	2
 strict	method-parameter-variance	5
 strict	new-target-function	1
 strict	no-function-type	1
+strict	nominal-classes	10
 strict	required-initializer	50
 strict	rest-and-overrides	2
 strict	shared-contextual-type-parameters	1
@@ -88,20 +89,22 @@ row	function-expando	83
 row	generic-value-conversions	53
 row	import-equals	186
 row	loose-eq-as-strict	3
-row	method-parameter-variance	13
+row	method-parameter-variance	12
 row	named-iterator-protocol	3
 row	new-target-function	4
 row	no-evolving-any	12
 row	no-function-type	6
+row	nominal-classes	117
 row	nominal-enums	11
-row	not-lowered	896
+row	nominal-method-interfaces	7
+row	not-lowered	890
 row	object-type-truthiness	1
 row	relation-depth	1
 row	relational-same-type	10
 row	require	12
 row	required-initializer	137
 row	reserved-namespace	3
-row	rest-and-overrides	97
+row	rest-and-overrides	96
 row	runtime-evaluation	25
 row	shared-contextual-type-parameters	1
 row	static-method-value-this	8

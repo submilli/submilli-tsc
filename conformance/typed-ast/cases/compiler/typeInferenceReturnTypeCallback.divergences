@@ -1,1 +1,4 @@
 types: 5 of 27 tsc entries compared, 0 differ
+
+errors:
+line 13: ours: Argument of type '(t: T, acc: Nil<U>) => Cons<U>' is not assignable to parameter of type '(t: T, acc: Nil<U>) => Nil<U>'. (tsc accepts)

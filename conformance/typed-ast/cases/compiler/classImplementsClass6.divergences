@@ -1,5 +1,8 @@
 types: 0 of 26 tsc entries compared, 0 differ
 
 errors:
+line 7: ours: Class 'C' incorrectly implements class 'A'. Did you mean to extend 'A' and inherit its members as a subclass? (tsc accepts)
 line 16: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 17: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 18: ours: Type 'C2' is not assignable to type 'C'. (tsc accepts)
+line 19: ours: Type 'C' is not assignable to type 'C2'. (tsc accepts)

@@ -7,7 +7,9 @@
 // several names, refused, I-443); and dispatched
 // calls in a static member whose copies lower other forms before them (a
 // write through `this` to a redeclared accessor, a redeclared static of a
-// wider type): each copy names its held arguments by their place.
+// wider type): each copy names its held arguments by their place. (`C`
+// extends `B`: a class's place holds only its instances, row
+// `nominal-classes`, PRF-019.)
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -42,13 +44,13 @@ class B {
     return 70;
   }
 }
-class C {
-  w = 3;
-  x = 5;
-  m(...xs: number[]): number {
+class C extends B {
+  override w = 3;
+  override x = 5;
+  override m(...xs: number[]): number {
     return xs.length * 100;
   }
-  n(): number {
+  override n(): number {
     return 700;
   }
 }

@@ -11,7 +11,8 @@
 // which TypeScript types by `any` type arguments, are row `any-ban`'s
 // error, STC0065.)
 // JavaScript never takes the branches: the methods return what follows
-// them, and the instances keep their fields.
+// them, and the instances keep their fields. (`C` extends `Y`: a class's
+// place holds only its instances, row `nominal-classes`, PRF-019.)
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -48,8 +49,8 @@ function take(y: Y): number {
 function size(n: number): number {
   return n;
 }
-class C {
-  c = 3;
+class C extends Y {
+  override c = 3;
   j = 2;
   operands(k: "a" | "t"): unknown {
     if (this instanceof Other) {

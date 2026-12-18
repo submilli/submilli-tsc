@@ -1,1 +1,5 @@
-types: 6 of 15 tsc entries compared, 0 differ
+types: 3 of 15 tsc entries compared, 0 differ
+
+errors:
+line 7: ours: Argument of type '{}' is not assignable to parameter of type 'TemplateStringsArray'. (tsc accepts)
+line 9: ours: Argument of type 'TemplateStringsArray' is not assignable to parameter of type 'TemplateStringsArray'. (tsc accepts)

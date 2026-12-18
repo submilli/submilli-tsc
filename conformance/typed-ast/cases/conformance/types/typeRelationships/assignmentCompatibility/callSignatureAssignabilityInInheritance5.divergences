@@ -1,1 +1,4 @@
 types: 0 of 110 tsc entries compared, 0 differ
+
+errors:
+line 32: ours: Interface 'I' incorrectly extends interface 'B'. (tsc accepts)

@@ -487,17 +487,28 @@ fn a_place_only_the_intersection_fits_is_the_part_checked_as_the_place() {
         matches!(uses.as_slice(), [(viewed, Type::Refined { .. }, false)] if viewed == "Other"),
         "{uses:?}"
     );
-    // A place of a class's instance no candidate is (I-471): the cast to
-    // the class, checked by its `instanceof` since INT-120 (D-662: a value
-    // of its shape that no `new` of it made fails the cast).
+    // A place of a class's instance no candidate is (I-471): since PRF-019
+    // a value of no class `Y` is not one in `submilli` mode (row
+    // `nominal-classes`, O-30), the pin's error naming the row; until then
+    // it was the cast to the class, checked by its `instanceof` (D-662).
+    // Lowered with its error (D-235), the call is the error's
+    // placeholder: no checked use (whether that view is reached now is
+    // I-794's).
     let source = once("return take(this);").replace(
         "class C {",
         "class Y {\n  k = 1;\n  j = 2;\n}\nfunction take(y: Y): number {\n  return y.k;\n}\nclass C {",
     );
-    let uses = checked_uses(&lowered(&source));
-    assert_eq!(uses.len(), 1);
-    assert_eq!(class_name(&uses[0].1), "Y");
-    assert!(uses[0].2);
+    let (typed_ast, _) = typecheck_to_typed_ast(&source, FILE);
+    assert_eq!(checked_uses(&typed_ast), []);
+    assert_eq!(placeholders(&source, &typed_ast), ["take(this)"]);
+    assert_eq!(
+        located(&source),
+        [(
+            "this".to_string(),
+            "Argument of type 'this & Other' is not assignable to parameter of type 'Y'."
+                .to_string()
+        )]
+    );
 }
 
 #[test]

@@ -3,3 +3,4 @@ types: 5 of 36 tsc entries compared, 0 differ
 errors:
 line 24: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 25: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 27: ours: Type 'Employee' is not assignable to type 'Employee2'. (tsc accepts)

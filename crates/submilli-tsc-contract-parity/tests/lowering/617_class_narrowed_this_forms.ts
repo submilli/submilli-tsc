@@ -6,6 +6,10 @@
 // `instanceof` of an unrelated class) as the receiver of its class's
 // member; a class's optional method called through `?.` and `!` off a
 // narrowed `this` and off a receiver an optional chain tests.
+// (`E` extends `D`: TypeScript's subtype reduction holds the union of
+// `this & D` and `this & E` at `this & D`, which an `E` is; two unrelated
+// classes of one shape there would be row `nominal-classes`' error,
+// PRF-019.)
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -83,7 +87,7 @@ class C extends B {
 class D extends A {
   u: number = 4;
 }
-class E extends A {
+class E extends D {
   u: number = 5;
 }
 class N extends A {
@@ -96,7 +100,7 @@ function take(b: B): number {
   return b.w * 10;
 }
 function pick(x: D | E): number {
-  return x.v * (x instanceof D ? 1 : 10);
+  return x.v * (x instanceof E ? 10 : 1);
 }
 function opt(w: A | undefined): number {
   return (w?.opt?.() ?? -1) + (w?.opt!() ?? -2);

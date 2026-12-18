@@ -1,0 +1,12 @@
+types: 0 of 31 tsc entries compared, 0 differ
+
+errors:
+line 4: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 6: ours: Type 'number' is not assignable to type 'C'. (tsc accepts)
+line 7: ours: Type '{ foo: string; }' is not assignable to type 'C'. (tsc accepts)
+line 8: ours: Type '() => void' is not assignable to type 'C'. (tsc accepts)
+line 12: ours: Type 'number' is not assignable to type 'D'. (tsc accepts)
+line 16: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 18: ours: Type 'number' is not assignable to type 'D'. (tsc accepts)
+line 19: ours: Type '{ foo: string; }' is not assignable to type 'D'. (tsc accepts)
+line 20: ours: Type '() => void' is not assignable to type 'D'. (tsc accepts)

@@ -3,3 +3,4 @@ types: 0 of 18 tsc entries compared, 0 differ
 errors:
 line 13: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 14: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 15: ours: Type 'C2' is not assignable to type 'C'. (tsc accepts)

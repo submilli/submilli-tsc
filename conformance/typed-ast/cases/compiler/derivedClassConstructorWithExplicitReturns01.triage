@@ -1,0 +1,2 @@
+line 7, 24 extra: row nominal-classes a value of no subclass held at a class's instance type (O-30)
+line 17, 24, 26 type: artifact the contract has no `this` type: the tree writes the class `this` stands for

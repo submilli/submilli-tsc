@@ -714,7 +714,14 @@ impl<'a> Checker<'a> {
         // Otherwise, infer a common supertype.
         let unwidened_type = if priority.intersects(InferencePriority::PRIORITY_IMPLIES_COMBINATION)
         {
-            self.get_union_type_ex(&base_candidates, UnionReduction::SUBTYPE, None, TypeId::NIL)
+            // SUBMILLI INTERVENTION (D-924): an inference's union holds no
+            // value of the program (the arguments are related to the
+            // instantiated signature): it notes no absorbed member
+            // (`profile::absorbed`);
+            // Go: checker/inference.go:getCovariantInference.
+            self.with_absorbing_held(|c| {
+                c.get_union_type_ex(&base_candidates, UnionReduction::SUBTYPE, None, TypeId::NIL)
+            })
         } else {
             self.get_common_supertype(&base_candidates)
         };

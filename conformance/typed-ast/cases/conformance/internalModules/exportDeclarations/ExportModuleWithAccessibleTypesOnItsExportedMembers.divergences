@@ -2,3 +2,4 @@ types: 0 of 23 tsc entries compared, 0 differ
 
 errors:
 line 8: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 16: ours: Argument of type '{ x: number; y: number; }' is not assignable to parameter of type 'Point'. (tsc accepts)

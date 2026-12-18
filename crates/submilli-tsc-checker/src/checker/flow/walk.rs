@@ -239,6 +239,12 @@ impl<'a> Checker<'a> {
         {
             self.auto_array_type
         } else {
+            // SUBMILLI INTERVENTION (D-924): in `submilli` mode, an evolving
+            // array made final at a read is noted with the read: the
+            // members its final type's subtype reduction drops are held at
+            // the final type there (`profile::absorbed`);
+            // Go: checker/flow.go:getFlowTypeOfReferenceEx.
+            self.note_evolving_read(reference, evolved_type);
             self.finalize_evolving_array_type(evolved_type)
         };
         // PERF: chkA. The parent of `reference` and its kind are read once.

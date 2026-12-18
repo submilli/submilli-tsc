@@ -1,1 +1,4 @@
 types: 0 of 12 tsc entries compared, 0 differ
+
+errors:
+line 15: ours: Class 'StringFoo3' incorrectly implements class 'IFoo<string>'. Did you mean to extend 'IFoo<string>' and inherit its members as a subclass? (tsc accepts)

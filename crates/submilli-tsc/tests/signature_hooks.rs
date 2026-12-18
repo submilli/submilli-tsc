@@ -134,7 +134,9 @@ fn a_method_whose_parameter_is_narrower_is_rejected() {
             "o",
         ),
         (
-            "interface T {\n  m(this: { a: string | number }): void;\n}\nfunction mk(): { m(this: { a: string }): void } {\n  return { m(this: { a: string }): void {} };\n}\nexport const t: T = mk();\n",
+            // (A type alias: a plain object at an interface with a method
+            // is row `nominal-method-interfaces`' first, O-32.)
+            "type T = {\n  m(this: { a: string | number }): void;\n};\nfunction mk(): { m(this: { a: string }): void } {\n  return { m(this: { a: string }): void {} };\n}\nexport const t: T = mk();\n",
             "TS2322",
             "t",
         ),

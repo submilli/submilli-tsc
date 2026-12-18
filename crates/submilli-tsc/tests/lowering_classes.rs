@@ -393,8 +393,10 @@ const REFUSED: [(&str, &str, &str); 18] = [
         "the private name `#x` beside a member named by its text, of the class `C`",
     ),
     (
-        "class C {\n  x: number = 1;\n  constructor() {\n    return { x: 2 };\n  }\n}\nfunction main(): number { return new C().x; }",
-        "return { x: 2 };",
+        // (Of a value of the class's own type: an object literal is not a
+        // `C` in `submilli` mode, row `nominal-classes`, O-30.)
+        "class C {\n  x: number = 1;\n  constructor(o?: C) {\n    if (o !== undefined) {\n      return o;\n    }\n  }\n}\nfunction main(): number { return new C().x; }",
+        "return o;",
         "a `return` of a value in the constructor of the class `C`",
     ),
     (
@@ -482,7 +484,7 @@ fn the_rejected_contract_rows_refusals_name_the_operator_s_repair() {
         // CD-029 and CD-027 (b), rejected for now (D-450): owner EXT-001,
         // moved by INT-078.
         (
-            "class C {\n  x: number = 1;\n  constructor() {\n    return { x: 2 };\n  }\n}\nfunction main(): number { return new C().x; }",
+            "class C {\n  x: number = 1;\n  constructor(o?: C) {\n    if (o !== undefined) {\n      return o;\n    }\n  }\n}\nfunction main(): number { return new C().x; }",
             "Submilli does not take a constructor's `return` of a value, which JavaScript's `new` gives in the place of the instance (the operator's decision on CD-029, owner EXT-001): return nothing from the constructor, and give the value from a static factory method (`static create(): C { … }`)",
         ),
         (
@@ -611,6 +613,10 @@ fn a_member_reached_only_under_a_suppression_directive_is_the_pins_error() {
         (
             "class C {\n  // @ts-ignore\n  static prototype = 1;\n}\nfunction main(): number { return 0; }",
             vec![
+                // (The pin relates the initializer to the property's type,
+                // the class's instance type: a `number` is no `C` in
+                // `submilli` mode, row `nominal-classes`, O-30.)
+                "Type 'number' is not assignable to type 'C'.",
                 "Static property 'prototype' conflicts with built-in property 'Function.prototype' of constructor function 'C'.",
                 IGNORED,
             ],

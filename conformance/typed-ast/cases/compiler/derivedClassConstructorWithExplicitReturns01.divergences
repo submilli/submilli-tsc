@@ -1,0 +1,17 @@
+types: 12 of 36 tsc entries compared, 3 differ
+
+line 17: () => this
+  tsc:  () => this
+  ours: () => D
+
+line 24: { cProp: 1, dProp: () => this, foo() { return "You win!!!!!" } }
+  tsc:  { cProp: number; dProp: () => this; foo(): string; }
+  ours: { cProp: number; dProp: () => D; foo: () => string }
+
+line 26: () => this
+  tsc:  () => this
+  ours: () => D
+
+errors:
+line 7: ours: Type '{ cProp: number; foo(): string; }' is not assignable to type 'C'. (tsc accepts)
+line 24: ours: Type '{ cProp: number; dProp: () => this; foo(): string; }' is not assignable to type 'D'. (tsc accepts)

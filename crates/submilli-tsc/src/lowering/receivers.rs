@@ -55,10 +55,12 @@ enum ThisNarrowing {
     /// class's, `this & Other<any>`, I-433): a branch no value reaches,
     /// as JavaScript's `instanceof` reads the prototype chain, which no
     /// instance of the class has the other class in. (A type predicate or
-    /// an assertion, `this is Other`, gives the same record; a value of
-    /// the class's structure may reach it, whose view as the other class's
-    /// instance stops at the back end's class check: row `nominal-classes`'
-    /// interim, O-30.) Each use views it as one class's instance
+    /// an assertion, `this is Other`, gives the same record; an instance
+    /// the predicate holds to be of the other class's structure may reach
+    /// it, whose view as the other class's instance stops at the back
+    /// end's class check: a predicate's narrowing relates no value, so row
+    /// `nominal-classes`, O-30, does not reach it.) Each use views it as
+    /// one class's instance
     /// (`note_unreached_this`).
     Unreached,
 }

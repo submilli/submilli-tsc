@@ -131,12 +131,19 @@ impl<'a> Checker<'a> {
                 .filter(|&t| self.is_object_or_array_literal_type(t))
                 .collect();
             if !object_literals.is_empty() {
-                let literals_type = self.get_union_type_ex(
-                    &object_literals,
-                    UnionReduction::SUBTYPE,
-                    None,
-                    TypeId::NIL,
-                );
+                // SUBMILLI INTERVENTION (D-924): an inference's union holds no
+                // value of the program (the arguments are related to the
+                // instantiated signature): it notes no absorbed member
+                // (`profile::absorbed`);
+                // Go: checker/inference.go:unionObjectAndArrayLiteralCandidates.
+                let literals_type = self.with_absorbing_held(|c| {
+                    c.get_union_type_ex(
+                        &object_literals,
+                        UnionReduction::SUBTYPE,
+                        None,
+                        TypeId::NIL,
+                    )
+                });
                 let mut non_literal_types: SmallVec<[TypeId; 8]> = candidates
                     .iter()
                     .copied()
@@ -223,7 +230,14 @@ impl<'a> Checker<'a> {
             )
         };
         if !candidates.is_empty() {
-            return self.get_union_type_ex(&candidates, UnionReduction::SUBTYPE, None, TypeId::NIL);
+            // SUBMILLI INTERVENTION (D-924): an inference's union holds no
+            // value of the program (the arguments are related to the
+            // instantiated signature): it notes no absorbed member
+            // (`profile::absorbed`);
+            // Go: checker/inference.go:getTypeFromInference.
+            return self.with_absorbing_held(|c| {
+                c.get_union_type_ex(&candidates, UnionReduction::SUBTYPE, None, TypeId::NIL)
+            });
         }
         if !contra_candidates.is_empty() {
             return self.get_intersection_type(&contra_candidates);

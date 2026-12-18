@@ -2,4 +2,9 @@ types: 0 of 42 tsc entries compared, 0 differ
 
 errors:
 line 11: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
-line 21: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 18: ours: Type 'typeof C' is not assignable to type 'B'. (tsc accepts)
+line 19: ours: Type 'A' is not assignable to type 'B'. (tsc accepts)
+line 21: ours: Type 'B' is not assignable to type 'C'. (tsc accepts)
+line 22: ours: Type 'typeof B' is not assignable to type 'C'. (tsc accepts)
+line 23: ours: Type 'typeof C' is not assignable to type 'C'. (tsc accepts)
+line 24: ours: Type 'A' is not assignable to type 'C'. (tsc accepts)

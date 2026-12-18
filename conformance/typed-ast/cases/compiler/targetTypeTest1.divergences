@@ -4,4 +4,6 @@ errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
 line 23: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 35: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 40: ours: Type '{ x: number; y: number; add: (dx: number, dy: number) => Point; }' is not assignable to type 'Point'. (tsc accepts)
 line 53: ours: `declare` is not allowed in a script (tsc accepts)
+line 65: ours: Type '{ a: number; b: number; C1M1: (c: number, d: number) => number; }' is not assignable to type 'C'. (tsc accepts)

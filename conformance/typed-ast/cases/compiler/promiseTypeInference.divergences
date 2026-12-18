@@ -4,4 +4,4 @@ errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
 line 7: ours: `declare` is not allowed in a script (tsc accepts)
 line 8: ours: `declare` is not allowed in a script (tsc accepts)
-line 10: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 10: ours: Argument of type '(s: string) => IPromise<number>' is not assignable to parameter of type '(value: string) => CPromise<number>'. (tsc accepts)

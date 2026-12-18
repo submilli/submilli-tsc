@@ -413,7 +413,20 @@ impl<'a> Checker<'a> {
         // conditional types, and resolve substitution types to either the substitution (on the source
         // side) or the type variable (on the target side).
         let source = self.get_normalized_type(original_source, false /*writing*/);
-        let mut target = self.get_normalized_type(original_target, true /*writing*/);
+        let target = self.get_normalized_type(original_target, true /*writing*/);
+        // SUBMILLI INTERVENTION (O-30): a strict check's assignability
+        // keeps the class it relates to, and the class of the source,
+        // where the normalization took a class that adds no member for its
+        // base class (`getSingleBaseForNonAugmentingSubtype`): a class's
+        // instance type relates only from an instance of the class or a
+        // subclass (row `nominal-classes`, `profile::relations`, D-924);
+        // Go: checker/relater.go:isRelatedToEx.
+        let (source, mut target) = self.hook_normalized_classes(
+            strictness,
+            kind,
+            (original_source, source),
+            (original_target, target),
+        );
         if source == target {
             return Ternary::TRUE;
         }
@@ -463,6 +476,15 @@ impl<'a> Checker<'a> {
             }
             if candidate.is_some() && !self.ty(candidate).flags.intersects(TypeFlags::NULLABLE) {
                 target = self.get_normalized_type(candidate, true /*writing*/);
+                // SUBMILLI INTERVENTION (O-30): so is the target's member
+                // that remains, as above (`C | undefined` holds no instance
+                // of `C`'s base, D-924); Go: checker/relater.go:isRelatedToEx.
+                (_, target) = self.hook_normalized_classes(
+                    strictness,
+                    kind,
+                    (source, source),
+                    (candidate, target),
+                );
                 if source == target {
                     return Ternary::TRUE;
                 }

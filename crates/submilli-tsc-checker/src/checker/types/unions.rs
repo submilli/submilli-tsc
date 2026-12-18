@@ -165,14 +165,22 @@ impl<'a> Checker<'a> {
                 .get(&key)
                 .copied()
                 .unwrap_or_default();
+            // SUBMILLI INTERVENTION (D-924): what the subtype reduction of
+            // a union the cache keeps dropped is kept with it, and noted
+            // at each of its answers as where it is made
+            // (`profile::absorbed`); Go: checker/checker.go:getUnionTypeEx.
             if t.is_nil() {
+                self.begin_cached_absorbed();
                 t = self.get_union_type_worker(
                     types,
                     union_reduction,
                     alias,
                     TypeId::NIL, /*origin*/
                 );
+                self.keep_cached_absorbed(types, union_reduction);
                 self.union_of_union_types.insert(key, t);
+            } else {
+                self.note_absorbed_cached(types, union_reduction, t);
             }
             return t;
         }
@@ -236,10 +244,19 @@ impl<'a> Checker<'a> {
             if includes.intersects(TypeFlags::INCLUDES_CONSTRAINED_TYPE_VARIABLE) {
                 self.remove_constrained_type_variables(&mut type_set);
             }
-            if union_reduction == UnionReduction::SUBTYPE
-                && !self.remove_subtypes(&mut type_set, includes.intersects(TypeFlags::OBJECT))
-            {
-                return self.error_type;
+            if union_reduction == UnionReduction::SUBTYPE {
+                // SUBMILLI INTERVENTION (D-924): in `submilli` mode, the
+                // members the subtype reduction drops are noted with the
+                // node being checked, as their values are held at the
+                // union's other members' types (`profile::absorbed`); Go:
+                // checker/checker.go:getUnionTypeEx.
+                let before = self.absorption_snapshot(&type_set);
+                let reduced =
+                    self.remove_subtypes(&mut type_set, includes.intersects(TypeFlags::OBJECT));
+                self.note_absorbed(before, &type_set, reduced);
+                if !reduced {
+                    return self.error_type;
+                }
             }
             if type_set.is_empty() {
                 if includes.intersects(TypeFlags::NULL) {

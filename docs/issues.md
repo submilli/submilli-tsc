@@ -14561,6 +14561,26 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   instance) with only the pin's "Source provides no match for variadic
   element at position 0": the hint should say the row's reason. Same
   owner.
+- So too PRF-019's two rows: their TS2322, TS2345 and TS2720 carry no
+  `Help`: construct the class, or extend it (`nominal-classes`, O-30);
+  implement the interface with a class, or write the object literal at
+  the interface's type (`nominal-method-interfaces`, O-32). Same owner.
+  At a value a union absorbed (D-924) the error names the union's other
+  member (`Type '{ x: number; }' is not assignable to type 'K'` at the
+  literal of `[new K(), { x: 3 }]`) with no note of why the literal is
+  held at `K`: the hint should say the array's (or the conditional's, the
+  return's) type is the other value's class, and offer a written element
+  type (`const a: (K | { x: number })[]`) or a cast (PRF-019's round-1
+  behavior review). Same owner.
+- So too the place of that error where a function's return type is a
+  union that absorbs a returned literal (PRF-019's round-2 behavior
+  review): `export const v = g(); function g() { if (c) { return new
+  K(); } return { x: 1 }; }` reports the literal at `v`, where `g`'s
+  return type is first resolved, and a method's `this.make()` before
+  `make()` at the call; the hint should name the `return { x: 1 }` that
+  gave the value. So too where it is first resolved inside an evolving
+  array's final type (a class's method compared there): the read of the
+  array (PRF-019's round-3 fix check). Same owner.
 
 ## I-785 — The pin resolves a call in a flow loop again at each walk, exponential in its nesting
 
@@ -14665,6 +14685,15 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   PRF-019) resolves a class's instance side in its hook too, so the rule
   for a hook over an unresolved class is decided there, once for both
   rows. Pick up with PRF-019.
+- Decided for O-30 and O-32 by PRF-019 (2026-12-17, D-924): their hook
+  runs where the structural comparison of the two object types would,
+  and reads only what that comparison resolves (the source's members,
+  and so its chain of base classes; the target's declared type and its
+  properties), so it needs no undecided rule. O-26's question stays:
+  moved to PRF-020, whose member and container hooks read members where
+  no structural comparison may have resolved them, so the rule for a
+  hook over unresolved members is decided there for O-26 and them. Pick
+  up with PRF-020.
 
 ## I-789 — A cast's strict check assumes a pair related across cast orientations
 
@@ -14781,3 +14810,52 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Owner: PRF-021 (the relation rows of the layer and the sites PRF-004
   left). Pick up there, and before overloads are lowered.
 
+## I-794 — The lowering's checked view of `this` at a class no candidate is has no error-free program since O-30
+
+- Program (PRF-019's round-2 rust review, 2026-12-18):
+  `class Other { k = 1; z = 3; } class Y { k = 1; j = 2; } function
+  take(y: Y): number { return y.k; } class C { j = 2; m(): number { if
+  (this instanceof Other) { return take(this); } return 5; } }`.
+- TypeScript: no error. Ours since PRF-019: row `nominal-classes`' TS2345
+  at `this` (`this & Other` is no instance of `Y`, O-30), and the
+  call lowers as a placeholder (D-235). Before PRF-019 the lowering
+  viewed the use as `Y`, cast and checked by its `instanceof` (I-471,
+  D-662, `lowering_unreached_this_forms.rs`).
+- A type predicate does not reach it either (`isY(this)` of a `v is Y`
+  keeps `this & Other`, the same error): no error-free program views an
+  unreached `this` as a class no candidate is, so that branch of the
+  lowering's views (`receivers.rs`, `ThisNarrowing::Unreached`) may be
+  dead in `submilli` mode.
+- Fix: decide whether the branch is reachable (a cast's proof, a
+  generic place) and remove it if not, with its test.
+- Owner: INT-098 (the audit that closes the lowering). Pick up there.
+
+## I-795 — A diagnostic that renders an object type keeps its printer nodes
+
+- Program (PRF-019's round-2 performance review, 2026-12-18): 16,000
+  lines `const v{i}: number = { x: {i} };` in `pin` mode.
+- TypeScript: 16,000 TS2322.
+- Ours: the same errors, 772 MB at the base (343bf4e82): each diagnostic
+  that renders an object type keeps about 44 KB of the printer's
+  synthetic nodes. Rows whose errors render object types (O-30's,
+  O-32's) grow alike: 16,000 such errors, 778 MB. Not PRF-019's.
+- Fix: free the printer's synthetic nodes once a message is rendered, or
+  render into a scratch arena per diagnostic.
+- Owner: HRD-002 (budgets and adversarial closure: memory). Pick up there.
+
+## I-796 — An absorbed site passes the members of its own literal key again at each site
+
+- Program (PRF-019's round-9 rust review, 2026-12-18): `type U = {} | 1
+  | 2 | ... | 900;` and 64,000 sites `const r = c ? 1 : u;` in
+  `submilli` mode.
+- TypeScript: no error. Ours: none either, 0.56 s against the pin's
+  0.43 s (50 members: 0.31 s against 0.28 s).
+- Cause: the number literals `{}` absorbs share one key (`number`, their
+  base). A site with an operand of that key checks them at it and passes
+  them in its union key's chain. A member passed and not held stays in
+  the chain, so each site of the reduction passes it again. Only literals
+  of one base share a key, and the pin's limit (TS2590, about 4,000
+  members) bounds them.
+- Fix: keep a reduction's members of one key in a chain of their own,
+  passed whole, or cut a passed member once its key's own check met it.
+- Owner: HRD-002 (budgets and adversarial closure). Pick up there.

@@ -156,7 +156,13 @@ impl<'a> Checker<'a> {
             .is_nil()
         {
             let element_type = self.ty(t).as_evolving_array_type().element_type;
-            let final_array_type = self.create_final_array_type(element_type);
+            // SUBMILLI INTERVENTION (D-924): the reduction notes no union:
+            // the flow walk makes an array final where it narrows too, so
+            // its values are held at the final type only where a read's
+            // type is it, noted at the read (`profile::absorbed`);
+            // Go: checker/flow.go:getFinalArrayType.
+            let final_array_type =
+                self.with_absorbing_held(|c| c.create_final_array_type(element_type));
             self.ty_mut(t).as_evolving_array_type_mut().final_array_type = final_array_type;
         }
         self.ty(t).as_evolving_array_type().final_array_type

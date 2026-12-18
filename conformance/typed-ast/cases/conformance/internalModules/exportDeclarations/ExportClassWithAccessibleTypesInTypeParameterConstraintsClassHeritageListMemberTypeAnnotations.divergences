@@ -1,5 +1,5 @@
 types: 0 of 24 tsc entries compared, 0 differ
 
 errors:
-line 8: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
-line 14: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 8: ours: Type '{ x: number; y: number; }' is not assignable to type 'Point'. (tsc accepts)
+line 14: ours: Type '{ x: number; y: number; z: number; }' is not assignable to type 'Point3d'. (tsc accepts)

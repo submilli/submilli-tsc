@@ -1,1 +1,4 @@
 types: 0 of 2 tsc entries compared, 0 differ
+
+errors:
+line 2: ours: Class 'C' incorrectly implements class 'A'. Did you mean to extend 'A' and inherit its members as a subclass? (tsc accepts)

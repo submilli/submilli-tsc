@@ -499,12 +499,16 @@ fn a_class_expression_a_type_meets_first_is_refused_at_its_place() {
         assert_eq!(found[0].1, not_lowered("a class expression"), "{source}");
     }
     // One the walk reaches is refused there, once, though a later type
-    // meets it too.
-    let source = "function main(): number {\n  const x = [1, new (class {})()];\n  const y = x;\n  return y.length;\n}\n";
+    // meets it too. (A class of a member: the array's union would absorb
+    // `1` into an empty class's instance, row `nominal-classes`' error.)
+    let source = "function main(): number {\n  const x = [1, new (class { z = 1; })()];\n  const y = x;\n  return y.length;\n}\n";
     let found = located(source);
     assert_eq!(
         found,
-        [("class {}".to_string(), not_lowered("a class expression"))],
+        [(
+            "class { z = 1; }".to_string(),
+            not_lowered("a class expression")
+        )],
         "{source}"
     );
 }

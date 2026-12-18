@@ -30,7 +30,11 @@ impl<'a> Checker<'a> {
         {
             return self.pick_longest_candidate_signature(node, candidates, args, check_mode);
         }
-        self.create_union_of_signatures_for_overload_failure(candidates)
+        // SUBMILLI INTERVENTION (D-924): the unions of the failed overloads'
+        // parameter types are noted by no absorbed value (they hold no
+        // value, and the call is already an error). Go:
+        // checker/checker.go:getCandidateForOverloadFailure.
+        self.with_absorbing_held(|c| c.create_union_of_signatures_for_overload_failure(candidates))
     }
 
     // Go: checker/checker.go:9732 pickLongestCandidateSignature

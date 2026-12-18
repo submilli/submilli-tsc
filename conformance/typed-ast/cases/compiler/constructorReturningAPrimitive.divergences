@@ -1,0 +1,7 @@
+types: 0 of 11 tsc entries compared, 0 differ
+
+errors:
+line 6: ours: Type 'number' is not assignable to type 'A'. (tsc accepts)
+line 10: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 14: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 19: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

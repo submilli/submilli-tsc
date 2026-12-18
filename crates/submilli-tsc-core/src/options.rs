@@ -181,6 +181,13 @@ pub struct SubmilliScope {
     /// `JSON`, which an import of their own names from a specifier that
     /// names nothing does not bind (row `prelude-import-noop`).
     pub prelude_namespaces: std::collections::BTreeSet<String>,
+    /// The classes the global scope renders as interfaces beside a value of
+    /// their name (D-703: `RegExp`, `TextEncoder`, the `Temporal` types, a
+    /// package's class beside a value of its name), by their file's
+    /// program path and their path of names in it (the namespaces around
+    /// them and their own): their instance types are classes' (row
+    /// `nominal-classes`, O-30, D-924).
+    pub class_interfaces: std::collections::BTreeSet<(String, Vec<String>)>,
 }
 
 impl CompilerOptions {

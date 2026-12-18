@@ -639,9 +639,10 @@ fn a_relation_that_needs_the_inference_in_progress_is_typescripts_circularity() 
     // `submilli` mode, as a relation TypeScript asks in `getTypeFacts`
     // does; the pin asks none. A written return type of the member,
     // TypeScript's repair, checks clean, and the class is then taken as
-    // possibly falsy: `h()` is `string | D`, where JavaScript's `h()` gives
-    // `0`.
-    let source = "class D { valueOf() { return h(); } }\ndeclare const d: D | undefined;\nfunction h() { return d ? 1 : 2; }\n{ const probe = h(); }\nclass S { toString() { return k(); } }\ndeclare const s: S;\nfunction k() { return s ? \"a\" : \"b\"; }\n{ const probe = k(); }\nclass F { toFixed(n?: number) { return m(); } }\nconst f: F = 0;\nfunction m() { return f && \"s\"; }\n";
+    // possibly falsy: `h()` is `string | D` (TypeScript holds a `0` at
+    // `D`; `submilli` mode does not since PRF-019, row `nominal-classes`,
+    // so the programs declare their values).
+    let source = "class D { valueOf() { return h(); } }\ndeclare const d: D | undefined;\nfunction h() { return d ? 1 : 2; }\n{ const probe = h(); }\nclass S { toString() { return k(); } }\ndeclare const s: S;\nfunction k() { return s ? \"a\" : \"b\"; }\n{ const probe = k(); }\nclass F { toFixed(n?: number) { return m(); } }\ndeclare const f: F;\nfunction m() { return f && \"s\"; }\n";
     assert_eq!(pin(source).diagnostics, Vec::<String>::new());
     let checked = submilli(source);
     assert_eq!(
@@ -659,7 +660,7 @@ fn a_relation_that_needs_the_inference_in_progress_is_typescripts_circularity() 
     let base = "interface X { (n: number): string }\ninterface J extends ReturnType<typeof g> { }\nconst d: { toFixed(n?: number): J } = { toFixed: () => (n: number) => \"a\" };\nconst x: X = (n: number) => \"x\";\nfunction g() { return d && x; }\n";
     assert_eq!(pin(base).diagnostics, Vec::<String>::new());
     assert!(has(&submilli(base), "TS2310"));
-    let repaired = "class D { toString(): string { return String(h()); } }\nlet d: D = 0;\nfunction h() { if (d) { return \"s\" as string; } return d; }\n{ const probe = h(); }\n";
+    let repaired = "class D { toString(): string { return String(h()); } }\ndeclare let d: D;\nfunction h() { if (d) { return \"s\" as string; } return d; }\n{ const probe = h(); }\n";
     let repaired = submilli(repaired);
     assert_eq!(repaired.diagnostics, Vec::<String>::new());
     assert_eq!(repaired.probes, ["string | D"]);
@@ -868,4 +869,766 @@ fn a_spread_of_an_and_of_a_number_is_a_spread_of_a_number_in_submilli_mode() {
     assert!(has(&submilli(source), "TS2698"));
     let repaired = source.replace("...n && { x: n }", "...(n ? { x: n } : {})");
     assert!(!has(&submilli(&repaired), "TS2698"));
+}
+
+// ---------------------------------------------------------------------
+// PRF-019's absorbed sites (D-924): the cost of the cache's answers
+// ---------------------------------------------------------------------
+
+/// The times the checks of `source` take in `submilli` mode and in `pin`
+/// mode, its diagnostics' codes in both asserted to be `codes`.
+fn timed(source: &str, codes: &[&str]) -> (std::time::Duration, std::time::Duration) {
+    let time = |profile: Profile| {
+        let mode = format!("{profile:?}");
+        let started = std::time::Instant::now();
+        let checked = checked(source, profile);
+        let elapsed = started.elapsed();
+        let seen: Vec<&str> = checked
+            .diagnostics
+            .iter()
+            .map(|d| d.split(':').next().unwrap())
+            .collect();
+        assert_eq!(seen, codes, "{mode}: {:#?}", checked.diagnostics.first());
+        elapsed
+    };
+    (
+        time(Profile::Submilli(Default::default())),
+        time(Profile::Pin),
+    )
+}
+
+/// Many sites of `c ? u : v` whose union the pin's cache of a union with
+/// another type answers (`getUnionTypeEx`): each answer notes what the
+/// reduction dropped, kept with the cache's entry and shared, and a pair
+/// that held is not checked again. So the sites cost in `submilli` mode
+/// what they cost in `pin` mode, whatever the union's size (each costing
+/// it, the notes would cost the sites times the members): where the
+/// literal reduction alone drops (`v`'s literals for `string`), where the
+/// subtype reduction drops (each `S` for its `K`), and where the reduction
+/// fails at the pin's limit (TS2590, the error type).
+#[test]
+fn a_union_the_cache_answers_costs_no_more_with_more_members() {
+    let literals = |members: usize| {
+        let mut source = String::from("type V = \"s0\"");
+        for i in 1..members {
+            let _ = write!(source, " | \"s{i}\"");
+        }
+        source.push_str(";\n");
+        for f in 0..8_000 {
+            let _ = writeln!(
+                source,
+                "export function f{f}(c: boolean, u: string | number, v: V) {{\n  const r = c ? u : v;\n  return r;\n}}"
+            );
+        }
+        timed(&source, &[])
+    };
+    let subclasses = |members: usize, codes: &[&str]| {
+        let mut source = String::new();
+        for i in 0..members {
+            let _ = writeln!(
+                source,
+                "class K{i} {{\n  k{i} = {i};\n}}\nclass S{i} extends K{i} {{\n  s{i} = {i};\n}}"
+            );
+        }
+        let union = |prefix: &str| {
+            (0..members)
+                .map(|i| format!("{prefix}{i}"))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        };
+        let _ = writeln!(source, "type U = {};\ntype V = {};", union("K"), union("S"));
+        for f in 0..8_000 {
+            let _ = writeln!(
+                source,
+                "export function f{f}(c: boolean, u: U, v: V) {{\n  const r = c ? u : v;\n  return r;\n}}"
+            );
+        }
+        timed(&source, codes)
+    };
+    for (case, (ours, pin)) in [
+        ("literals", literals(800)),
+        ("subclasses", subclasses(400, &[])),
+        ("the limit", subclasses(1_600, &["TS2590"])),
+    ] {
+        eprintln!("{case}: {ours:?} against {pin:?}");
+        assert!(
+            ours < pin * 2 + std::time::Duration::from_millis(100),
+            "{case}: {ours:?} against {pin:?}"
+        );
+    }
+}
+
+/// A site whose operand is of a union of many plain shapes, each absorbed
+/// into a class: one error at the operand, whatever the union's size (an
+/// error per member at one place would cost the diagnostics' collection
+/// the square of the members).
+#[test]
+fn a_union_typed_operand_costs_one_error_whatever_its_members() {
+    let mut source = String::from("class K {\n  x = 0;\n}\ntype U =");
+    for i in 0..4_000 {
+        let _ = write!(source, " | {{ x: number; t{i}: number }}");
+    }
+    source.push_str(";\nexport function f(k: K, u: U) {\n  return [k, u, k];\n}\n");
+    let started = std::time::Instant::now();
+    let ours = submilli(&source);
+    let ours_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let pin = pin(&source);
+    let pin_time = started.elapsed();
+    assert_eq!(pin.diagnostics, Vec::<String>::new());
+    let codes: Vec<&str> = ours
+        .diagnostics
+        .iter()
+        .map(|d| d.split(':').next().unwrap())
+        .collect();
+    assert_eq!(codes, ["TS2322"], "{:#?}", ours.diagnostics.first());
+    assert!(
+        ours_time < pin_time * 2 + std::time::Duration::from_millis(100),
+        "{ours_time:?} against {pin_time:?}"
+    );
+}
+
+/// An array literal of many operands of distinct unions' types, absorbed
+/// into a class (each a subclass with `null`, quiet; each a plain shape
+/// with `null`, rejected): each dropped member finds its operand through
+/// one index of the literal's union operands, and its slot in the note's
+/// plan by a map, so the sites cost in `submilli` mode what they cost in
+/// `pin` mode, but the errors.
+#[test]
+fn many_union_typed_operands_cost_what_the_pin_s_union_costs() {
+    for (operand, count, rejected) in [
+        ("S{i} | null", 16_000, false),
+        ("{ x: number; t{i}: number } | null", 64_000, true),
+    ] {
+        let mut source = String::from("class K {\n  x = 0;\n}\n");
+        let mut parameters = String::from("k: K");
+        let mut elements = String::from("k");
+        for i in 0..count {
+            if !rejected {
+                let _ = writeln!(source, "class S{i} extends K {{\n  t{i} = 0;\n}}");
+            }
+            let ty = operand.replace("{i}", &i.to_string());
+            let _ = write!(parameters, ", u{i}: {ty}");
+            let _ = write!(elements, ", u{i}");
+        }
+        let _ = writeln!(
+            source,
+            "export function f({parameters}) {{\n  return [{elements}];\n}}"
+        );
+        let started = std::time::Instant::now();
+        let ours = submilli(&source);
+        let ours_time = started.elapsed();
+        let started = std::time::Instant::now();
+        let pin = pin(&source);
+        let pin_time = started.elapsed();
+        assert_eq!(pin.diagnostics, Vec::<String>::new());
+        assert_eq!(
+            ours.diagnostics.is_empty(),
+            !rejected,
+            "{:#?}",
+            ours.diagnostics.first()
+        );
+        // (The rejected form reports an error at each operand, which the
+        // pin's program does not make.)
+        let factor = if rejected { 4 } else { 2 };
+        assert!(
+            ours_time < pin_time * factor + std::time::Duration::from_millis(100),
+            "{operand}: {ours_time:?} against {pin_time:?}"
+        );
+    }
+}
+
+/// Many rejected sites of one large union of plain shapes absorbed into a
+/// class (`c ? u : k`, whose union the pin's cache answers, and `[k, u]`):
+/// the first site's note walks the union's members, a later one of its
+/// shape takes the plan (one error at `u`), so a site costs no more with
+/// more members.
+#[test]
+fn many_rejected_sites_of_one_large_union_cost_no_more_with_more_members() {
+    // (The returns of the last form differ in order and number from one
+    // function to the next, of the same two types: the pin's cache
+    // answers each.)
+    for site in ["c ? u : k", "[k, u]", "returns"] {
+        let mut source = String::from("class K {\n  x = 0;\n}\ntype U =");
+        for i in 0..4_000 {
+            let _ = write!(source, " | {{ x: number; t{i}: number }}");
+        }
+        source.push_str(";\ndeclare function g(): U;\n");
+        for f in 0..8_000 {
+            if site == "returns" {
+                let _ = writeln!(source, "export function f{f}(c: number, k: K) {{");
+                for bit in 0..3 {
+                    let value = if (f >> bit) & 1 == 1 { "g()" } else { "k" };
+                    let _ = writeln!(source, "  if (c === {bit}) return {value};");
+                }
+                let _ = writeln!(source, "  if (c === 3) return g();\n  return k;\n}}");
+            } else {
+                let _ = writeln!(
+                    source,
+                    "export function f{f}(c: boolean, k: K, u: U) {{\n  const r = {site};\n  return r;\n}}"
+                );
+            }
+        }
+        let started = std::time::Instant::now();
+        let ours = submilli(&source);
+        let ours_time = started.elapsed();
+        let started = std::time::Instant::now();
+        let pin = pin(&source);
+        let pin_time = started.elapsed();
+        assert_eq!(pin.diagnostics, Vec::<String>::new());
+        assert_eq!(
+            ours.diagnostics.len(),
+            8_000,
+            "{:#?}",
+            ours.diagnostics.first()
+        );
+        eprintln!("{site}: {ours_time:?} against {pin_time:?}");
+        // (Each site reports an error, which the pin's program does not.)
+        assert!(
+            ours_time < pin_time * 4 + std::time::Duration::from_millis(100),
+            "{site}: {ours_time:?} against {pin_time:?}"
+        );
+    }
+}
+
+/// Many rejected array literals of one large union and a literal of
+/// another value at each (`[1, u]`, `[2, u]`): the pin's cache answers
+/// each by the literal's widened type, and the notes share one shape by
+/// the operands' keys (a `number`, a `string`), so a site costs no more
+/// with more members.
+#[test]
+fn many_array_literals_of_distinct_literals_cost_what_the_pin_s_cached_union_costs() {
+    for literal in ["{i}", "\"s{i}\""] {
+        let mut source = String::from("class K {\n  x = 0;\n}\ntype U = K");
+        for i in 0..4_000 {
+            let _ = write!(source, " | {{ x: number; t{i}: number }}");
+        }
+        source.push_str(";\n");
+        for i in 0..8_000 {
+            let value = literal.replace("{i}", &i.to_string());
+            let _ = writeln!(
+                source,
+                "export function f{i}(u: U) {{\n  const r = [{value}, u];\n  return r;\n}}"
+            );
+        }
+        let started = std::time::Instant::now();
+        let ours = submilli(&source);
+        let ours_time = started.elapsed();
+        let started = std::time::Instant::now();
+        let pin = pin(&source);
+        let pin_time = started.elapsed();
+        assert_eq!(pin.diagnostics, Vec::<String>::new());
+        assert_eq!(
+            ours.diagnostics.len(),
+            8_000,
+            "{:#?}",
+            ours.diagnostics.first()
+        );
+        eprintln!("{literal}: {ours_time:?} against {pin_time:?}");
+        // (Each site reports an error, which the pin's program does not;
+        // a walk of the union per site took 3.7 times the pin's.)
+        assert!(
+            ours_time < pin_time * 2 + std::time::Duration::from_millis(100),
+            "{literal}: {ours_time:?} against {pin_time:?}"
+        );
+    }
+}
+
+/// Many evolving arrays of one large final type, each written once with
+/// a value of the union: the pin makes one evolving type and one final
+/// type for them all, and the check shares their dropped members (once
+/// per evolving type: every pair held, or one shape's plan), so an array
+/// costs no more with more members. Subclasses hold (no error); plain
+/// shapes do not (one error per array, at its write).
+#[test]
+fn many_evolving_arrays_of_one_large_final_type_cost_what_the_pin_s_cost() {
+    for (subclasses, arrays) in [(true, 8_000), (false, 4_000)] {
+        let mut source = String::from("class K {\n  x = 0;\n}\n");
+        for i in 0..4_000 {
+            if subclasses {
+                let _ = writeln!(source, "class S{i} extends K {{\n  t{i} = 0;\n}}");
+            }
+        }
+        source.push_str("type U = K");
+        for i in 0..4_000 {
+            if subclasses {
+                let _ = write!(source, " | S{i}");
+            } else {
+                let _ = write!(source, " | {{ x: number; t{i}: number }}");
+            }
+        }
+        source.push_str(";\n");
+        for f in 0..arrays {
+            let _ = writeln!(
+                source,
+                "export function f{f}(u: U): number {{\n  const xs = [];\n  xs.push(u);\n  const r = xs;\n  return r.length;\n}}"
+            );
+        }
+        let started = std::time::Instant::now();
+        let ours = submilli(&source);
+        let ours_time = started.elapsed();
+        let started = std::time::Instant::now();
+        let pin = pin(&source);
+        let pin_time = started.elapsed();
+        assert_eq!(pin.diagnostics, Vec::<String>::new());
+        let expected = if subclasses { 0 } else { arrays };
+        assert_eq!(
+            ours.diagnostics.len(),
+            expected,
+            "{:#?}",
+            ours.diagnostics.first()
+        );
+        eprintln!("subclasses {subclasses}: {ours_time:?} against {pin_time:?}");
+        let factor = if subclasses { 2 } else { 4 };
+        assert!(
+            ours_time < pin_time * factor + std::time::Duration::from_millis(100),
+            "subclasses {subclasses}: {ours_time:?} against {pin_time:?}"
+        );
+    }
+}
+
+/// The codes of the diagnostics of `files` (a path and a text each),
+/// checked as the command line's modules in `profile`'s mode.
+fn checked_files(files: &[(String, String)], profile: Profile) -> Vec<String> {
+    let modules: Vec<SourceModule<'_>> = files
+        .iter()
+        .enumerate()
+        .map(|(index, (path, text))| SourceModule {
+            path,
+            file: FileId(u32::try_from(index).unwrap()),
+            text,
+            edits: &[],
+        })
+        .collect();
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let packages = runtime.packages();
+    let scope = GlobalScope::new(&packages, &[]).unwrap();
+    let resolution = Resolution::new(Modules::Files, &scope);
+    let options = program_options_with(
+        &modules,
+        Library::Declarations(&scope),
+        CompilerOptions {
+            profile,
+            ..submilli_options()
+        },
+        &resolution,
+    )
+    .unwrap();
+    boundary::check_program_with_checker(options, |_, _, diagnostics| {
+        diagnostics
+            .iter()
+            .map(|diagnostic| format!("TS{}", diagnostic.code))
+            .collect()
+    })
+    .unwrap()
+}
+
+/// Many files, each with a site of one large union of another module's
+/// types, absorbed into a class (`c ? u : k`): the pin's cache of the
+/// union is the program's, and so are the strict check's pairs that held
+/// and its plans, so a file costs no more with more members. Subclasses
+/// hold (no error); plain shapes do not (one error per file).
+#[test]
+fn many_files_of_one_large_union_cost_what_the_pin_s_cached_union_costs() {
+    for subclasses in [true, false] {
+        let mut common = String::from("export class K {\n  x = 1;\n}\n");
+        let mut union = String::from("export type U = K");
+        for i in 0..4_000 {
+            if subclasses {
+                let _ = writeln!(common, "export class S{i} extends K {{\n  y{i} = 0;\n}}");
+                let _ = write!(union, " | S{i}");
+            } else {
+                let _ = write!(union, " | {{ x: number; y{i}: 0 }}");
+            }
+        }
+        common.push_str(&union);
+        common.push_str(";\n");
+        let mut files = vec![("/common.ts".to_string(), common)];
+        for f in 0..4_000 {
+            files.push((
+                format!("/f{f}.ts"),
+                "import { K, U } from \"./common\";\nexport function f(c: boolean, u: U, k: K) {\n  const r = c ? u : k;\n  return r;\n}\n".to_string(),
+            ));
+        }
+        let started = std::time::Instant::now();
+        let ours = checked_files(&files, Profile::Submilli(Default::default()));
+        let ours_time = started.elapsed();
+        let started = std::time::Instant::now();
+        let pin = checked_files(&files, Profile::Pin);
+        let pin_time = started.elapsed();
+        assert_eq!(pin, Vec::<String>::new());
+        let expected = if subclasses { 0 } else { 4_000 };
+        assert_eq!(ours.len(), expected, "{:#?}", ours.first());
+        eprintln!("subclasses {subclasses}: {ours_time:?} against {pin_time:?}");
+        // (A walk of the union per file took 19 times the pin's, quiet.)
+        assert!(
+            ours_time < pin_time * 2 + std::time::Duration::from_millis(100),
+            "subclasses {subclasses}: {ours_time:?} against {pin_time:?}"
+        );
+    }
+}
+
+/// Many rejected array literals of one large union and a `unique symbol`
+/// of its own at each (`[s0, u]`, `[s1, u]`): the pin's union takes each
+/// symbol widened (`symbol`), and the notes share one plan by the union
+/// types alone (a site's own keys are checked at its operands), so a site
+/// costs what the pin's does, whatever its members.
+#[test]
+fn many_array_literals_of_distinct_unique_symbols_cost_what_the_pin_s_costs() {
+    let mut source = String::from("class K {\n  x = 0;\n}\ntype U = K");
+    for i in 0..4_000 {
+        let _ = write!(source, " | {{ x: number; t{i}: number }}");
+    }
+    source.push_str(";\n");
+    for i in 0..8_000 {
+        let _ = writeln!(
+            source,
+            "declare const s{i}: unique symbol;\nexport function f{i}(u: U) {{\n  const r = [s{i}, u];\n  return r;\n}}"
+        );
+    }
+    let files = [("/main.ts".to_string(), source)];
+    let started = std::time::Instant::now();
+    let ours = checked_files(&files, Profile::Submilli(Default::default()));
+    let ours_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let pin = checked_files(&files, Profile::Pin);
+    let pin_time = started.elapsed();
+    assert_eq!(pin, Vec::<String>::new());
+    assert_eq!(ours.len(), 8_000, "{:#?}", ours.first());
+    eprintln!("{ours_time:?} against {pin_time:?}");
+    // (A walk of the union per site took 3.7 times the pin's.)
+    assert!(
+        ours_time < pin_time * 2 + std::time::Duration::from_millis(100),
+        "{ours_time:?} against {pin_time:?}"
+    );
+}
+
+/// Many evolving arrays of one evolving type, each written with the union
+/// and two values of its members' own types, a distinct pair each: the
+/// arrays share one plan by the writes' union types alone (each array's
+/// own keys are checked at its writes), so an array costs what the pin's
+/// does, whatever the union's members.
+#[test]
+fn many_evolving_arrays_of_distinct_writes_cost_what_the_pin_s_cost() {
+    let mut source = String::from("class K {\n  x = 0;\n}\n");
+    for i in 0..4_000 {
+        let _ = writeln!(source, "type T{i} = {{ x: number; t{i}: number }};");
+    }
+    source.push_str("type U = K");
+    for i in 0..4_000 {
+        let _ = write!(source, " | T{i}");
+    }
+    source.push_str(";\n");
+    let mut arrays = 0;
+    'pairs: for j in 0..130 {
+        for k in (j + 1)..130 {
+            if arrays == 8_000 {
+                break 'pairs;
+            }
+            let _ = writeln!(
+                source,
+                "export function f{arrays}(u: U, a: T{j}, b: T{k}): number {{\n  const xs = [];\n  xs.push(u);\n  xs.push(a);\n  xs.push(b);\n  const r = xs;\n  return r.length;\n}}"
+            );
+            arrays += 1;
+        }
+    }
+    let started = std::time::Instant::now();
+    let ours = submilli(&source);
+    let ours_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let pin = pin(&source);
+    let pin_time = started.elapsed();
+    assert_eq!(pin.diagnostics, Vec::<String>::new());
+    // (Each array: its two members at their writes, the rest at `u`.)
+    assert_eq!(
+        ours.diagnostics.len(),
+        3 * arrays,
+        "{:#?}",
+        ours.diagnostics.first()
+    );
+    eprintln!("{ours_time:?} against {pin_time:?}");
+    // (A walk of the union per array took 4.5 times the pin's.)
+    assert!(
+        ours_time < pin_time * 2 + std::time::Duration::from_millis(100),
+        "{ours_time:?} against {pin_time:?}"
+    );
+}
+
+/// Many rejected sites of one union of many object literals' types (each
+/// a namespace's `const`), whose union with a class the pin's cache
+/// answers (`c ? g() : k`): whether a literal of the base is inside a
+/// site's node is asked of those within its text alone, so a site costs no
+/// more with more literals.
+#[test]
+fn many_sites_of_a_union_of_object_literals_cost_no_more_with_more_literals() {
+    let mut source = String::from("class K {\n  x = 1;\n}\ndeclare const k: K;\n");
+    for i in 0..4_000 {
+        let _ = writeln!(
+            source,
+            "namespace N{i} {{\n  export const l = {{ x: 1, y{i}: 0 }};\n}}"
+        );
+    }
+    source.push_str("type U = typeof N0.l");
+    for i in 1..4_000 {
+        let _ = write!(source, " | typeof N{i}.l");
+    }
+    source.push_str(";\ndeclare function g(): U;\n");
+    for f in 0..8_000 {
+        let _ = writeln!(
+            source,
+            "export function r{f}(c: boolean) {{\n  const v = c ? g() : k;\n  return v;\n}}"
+        );
+    }
+    let files = [("/main.ts".to_string(), source)];
+    let started = std::time::Instant::now();
+    let ours = checked_files(&files, Profile::Submilli(Default::default()));
+    let ours_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let pin = checked_files(&files, Profile::Pin);
+    let pin_time = started.elapsed();
+    assert_eq!(pin, Vec::<String>::new());
+    assert_eq!(ours.len(), 8_000, "{:#?}", ours.first());
+    eprintln!("{ours_time:?} against {pin_time:?}");
+    // (A scan of every literal per site took 7 times the pin's.)
+    assert!(
+        ours_time < pin_time * 2 + std::time::Duration::from_millis(100),
+        "{ours_time:?} against {pin_time:?}"
+    );
+}
+
+/// Many sites of one large union, absorbed into a class, each with a small
+/// union of two of its members of its own (`[k, u, v0]`, `[k, u, v1]`, an
+/// evolving array written `u` then `v0`, and `x ?? v0` of a left of the
+/// large union): the sites share their reduction's (or evolving type's)
+/// base, and each adds the chain of its own small union, so a site costs
+/// what the pin's does, whatever the large union's members. (A plan per
+/// list of the site's union keys held every member: 1.2 GB at 1,000 sites
+/// of 4,000 members, 3.5 times the pin's time. Whether `x ?? v0`'s union
+/// has every member is answered by its size, not a walk of the base.)
+#[test]
+fn many_sites_of_distinct_small_unions_of_one_large_union_cost_what_the_pin_s_cost() {
+    for form in ["array", "evolving", "logical"] {
+        let mut source = String::from("class K {\n  x = 0;\n}\ntype U = K");
+        for i in 0..4_000 {
+            let _ = write!(source, " | T{i}");
+        }
+        source.push_str(";\n");
+        for i in 0..4_000 {
+            let _ = writeln!(source, "type T{i} = {{ x: number; t{i}: number }};");
+        }
+        for f in 0..1_000 {
+            let (a, b) = (f * 3, f * 3 + 1);
+            let _ = writeln!(source, "type V{f} = T{a} | T{b} | null;");
+            if form == "logical" {
+                let _ = writeln!(
+                    source,
+                    "export function f{f}(x: U | undefined, v: V{f}) {{\n  const r = x ?? v;\n  return r;\n}}"
+                );
+            } else if form == "evolving" {
+                let _ = writeln!(
+                    source,
+                    "export function f{f}(u: U, v: V{f}): number {{\n  const xs = [];\n  xs.push(u);\n  xs.push(v);\n  const r = xs;\n  return r.length;\n}}"
+                );
+            } else {
+                let _ = writeln!(
+                    source,
+                    "export function f{f}(k: K, u: U, v: V{f}) {{\n  const r = [k, u, v];\n  return r;\n}}"
+                );
+            }
+        }
+        let files = [("/main.ts".to_string(), source)];
+        let started = std::time::Instant::now();
+        let ours = checked_files(&files, Profile::Submilli(Default::default()));
+        let ours_time = started.elapsed();
+        let started = std::time::Instant::now();
+        let pin = checked_files(&files, Profile::Pin);
+        let pin_time = started.elapsed();
+        assert_eq!(pin, Vec::<String>::new());
+        assert!(
+            !ours.is_empty() && ours.iter().all(|code| code == "TS2322"),
+            "{:#?}",
+            ours.first()
+        );
+        eprintln!(
+            "{form}: {} errors, {ours_time:?} against {pin_time:?}",
+            ours.len()
+        );
+        assert!(
+            ours_time < pin_time * 2 + std::time::Duration::from_millis(100),
+            "{form}: {ours_time:?} against {pin_time:?}"
+        );
+    }
+}
+
+/// Many sites `h() ?? g()`, whose union the pin's cache of a union with a
+/// union answers: `g()`'s union has each member but one, the left's, which
+/// comes last. The scan of the members no union of the site has starts
+/// where the list of union types' last stopped passing members, so a site
+/// costs no more with more members. (Each site passed every member of
+/// `g()`'s union first: 1.24 s against 0.04 s at 8,000 members.)
+#[test]
+fn many_sites_of_a_left_member_after_a_large_union_cost_no_more_with_more_members() {
+    let mut source = String::from("class K {\n  x = 1;\n}\n");
+    for i in 0..8_000 {
+        let _ = writeln!(source, "type T{i} = {{ x: number; t{i}: number }};");
+    }
+    source.push_str("type V = K");
+    for i in 0..8_000 {
+        let _ = write!(source, " | T{i}");
+    }
+    source.push_str(
+        ";\ndeclare function g(): V;\ndeclare function h(): { x: number; l: number } | undefined;\n",
+    );
+    for f in 0..8_000 {
+        let _ = writeln!(
+            source,
+            "export function f{f}() {{\n  return h() ?? g();\n}}"
+        );
+    }
+    let files = [("/main.ts".to_string(), source)];
+    let started = std::time::Instant::now();
+    let ours = checked_files(&files, Profile::Submilli(Default::default()));
+    let ours_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let pin = checked_files(&files, Profile::Pin);
+    let pin_time = started.elapsed();
+    assert_eq!(pin, Vec::<String>::new());
+    assert_eq!(ours.len(), 16_000, "{:#?}", ours.first());
+    eprintln!("{ours_time:?} against {pin_time:?}");
+    // (Each site reports two errors, which the pin's program does not.)
+    assert!(
+        ours_time < pin_time * 2 + std::time::Duration::from_millis(100),
+        "{ours_time:?} against {pin_time:?}"
+    );
+}
+
+/// The source of `sites` functions of `body` (`{f}` their number) after
+/// `class K`, `members` plain shapes `T{i}`, `type V = K | T0 | ...` and
+/// `prelude`.
+fn sites_of_a_large_union(members: usize, prelude: &str, sites: usize, body: &str) -> String {
+    let mut source = String::from("class K {\n  x = 1;\n}\n");
+    source.push_str(prelude);
+    for i in 0..members {
+        let _ = writeln!(source, "type T{i} = {{ x: number; t{i}: number }};");
+    }
+    source.push_str("type V = K");
+    for i in 0..members {
+        let _ = write!(source, " | T{i}");
+    }
+    source.push_str(";\ndeclare function g(): V;\ndeclare const c: boolean;\n");
+    for f in 0..sites {
+        let _ = writeln!(source, "{}", body.replace("{f}", &f.to_string()));
+    }
+    source
+}
+
+/// The times of `source` checked in `submilli` and `pin` mode, its
+/// `submilli` codes asserted to be `errors` TS2322 and the pin's none.
+fn timed_files(source: String, errors: usize) -> (std::time::Duration, std::time::Duration) {
+    let files = [("/main.ts".to_string(), source)];
+    let started = std::time::Instant::now();
+    let ours = checked_files(&files, Profile::Submilli(Default::default()));
+    let ours_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let pin = checked_files(&files, Profile::Pin);
+    let pin_time = started.elapsed();
+    assert_eq!(pin, Vec::<String>::new());
+    assert_eq!(ours.len(), errors, "{:#?}", ours.first());
+    assert!(ours.iter().all(|code| code == "TS2322"), "{ours:#?}");
+    (ours_time, pin_time)
+}
+
+/// Many sites of two union types of one reduction, the second's members
+/// the first's and one more (`c ? g() : gb()`, and an evolving array
+/// written `g()` then `gb()`), whose union the pin's cache answers: a
+/// list of union types scans the second's members the first claims once,
+/// so a site costs no more with more members. And many sites of an
+/// operand's own type whose member comes before the union's (`c ? lf() :
+/// g()`, and returns of both): the member is kept for the list, not walked
+/// past again. (Each site passed every member of `g()`'s union: 1.2 s
+/// against 0.04 s at 8,000 members.)
+#[test]
+fn many_sites_of_members_another_slot_takes_cost_no_more_with_more_members() {
+    let two = "declare function gb(): V | { x: number; l: number };\n";
+    let own = "type L0 = { x: number; l: number };\ndeclare function lf(): L0;\n";
+    for (case, prelude, body, errors) in [
+        (
+            "two unions",
+            two,
+            "export function f{f}() {\n  return c ? g() : gb();\n}",
+            16_000,
+        ),
+        (
+            "two unions, evolving",
+            two,
+            "export function f{f}(): number {\n  const xs = [];\n  xs.push(g());\n  xs.push(gb());\n  const r = xs;\n  return r.length;\n}",
+            16_000,
+        ),
+        (
+            "own first",
+            own,
+            "export function f{f}() {\n  return c ? lf() : g();\n}",
+            16_000,
+        ),
+        (
+            "own first, returns",
+            own,
+            "export function f{f}() {\n  if (c) return lf();\n  return g();\n}",
+            16_000,
+        ),
+    ] {
+        let source = sites_of_a_large_union(8_000, prelude, 8_000, body);
+        let (ours, pin) = timed_files(source, errors);
+        eprintln!("{case}: {ours:?} against {pin:?}");
+        // (A site reports one or two errors, which the pin's program does
+        // not.)
+        assert!(
+            ours < pin * 2 + std::time::Duration::from_millis(100),
+            "{case}: {ours:?} against {pin:?}"
+        );
+    }
+}
+
+/// Many sites of a union whose members' pairs a cached failure of the
+/// strict check left undecided (`C`'s base expression resolves `P`'s
+/// relation to `O`): the absorbed sites are decided as the deferred sites
+/// are, once per pair, and each site reports one error at its operand, so
+/// the sites cost what the pin's do. (Each site checked and deferred
+/// every member again, an error each: 1.09 s against 0.009 s at 200
+/// members and 200 sites.)
+#[test]
+fn many_sites_of_members_left_undecided_cost_what_the_pin_s_cost() {
+    let mut source = String::from(
+        "function mk(x: unknown) {\n  return class {};\n}\ntype O = { p: object };\nfunction f(x: O): number {\n  return 1;\n}\ntype P = { p: Partial<C> };\nclass C extends mk(f(null as unknown as P)) {}\ntype Y = { q: O };\n",
+    );
+    source.push_str("type V = Y");
+    for i in 0..400 {
+        let _ = write!(source, " | X{i}");
+    }
+    source.push_str(";\n");
+    for i in 0..400 {
+        let _ = writeln!(source, "type X{i} = {{ q: P; t{i}: number }};");
+    }
+    source.push_str("declare function g(): V;\ndeclare const c: boolean;\ndeclare const y: Y;\n");
+    for s in 0..400 {
+        let _ = writeln!(
+            source,
+            "export function s{s}() {{\n  return c ? g() : y;\n}}"
+        );
+    }
+    let files = [("/main.ts".to_string(), source)];
+    let started = std::time::Instant::now();
+    let ours = checked_files(&files, Profile::Submilli(Default::default()));
+    let ours_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let pin = checked_files(&files, Profile::Pin);
+    let pin_time = started.elapsed();
+    assert_eq!(pin, Vec::<String>::new());
+    let absorbed = ours.iter().filter(|code| *code == "TS2322").count();
+    assert_eq!(absorbed, 400, "{ours:#?}");
+    eprintln!("{ours_time:?} against {pin_time:?}");
+    assert!(
+        ours_time < pin_time * 2 + std::time::Duration::from_millis(100),
+        "{ours_time:?} against {pin_time:?}"
+    );
 }
