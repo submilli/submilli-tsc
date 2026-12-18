@@ -80,25 +80,41 @@ def crate_dir(root, path):
     return None
 
 
-def body_of(text, name):
-    """The text of `fn name(` up to the next `#[test]`, or None."""
-    m = re.search(r"\bfn " + re.escape(name) + r"\s*\(", text)
+ITEM_START = re.compile(r"^\s*(#\[|(pub(\([^)]*\))? )?(const |async |unsafe )*fn )", re.M)
+CALLED = re.compile(r"\b([a-z_][a-z0-9_]*)\s*\(")
+
+
+def helper_body(text, name):
+    """The text of a function `fn name(` (a test or a helper) up to the next item or attribute, or None."""
+    m = re.search(r"\bfn " + re.escape(name) + r"\s*[(<]", text)
     if not m:
         return None
     rest = text[m.end():]
-    n = re.search(r"^\s*#\[test\]", rest, re.M)
+    n = ITEM_START.search(rest)
     return rest[: n.start()] if n else rest
+
+
+def measures_time(text, body):
+    """The body reads the clock, itself or through a function of the same file it calls (D-870)."""
+    if any(t in body for t in TIMING):
+        return True
+    for called in sorted(set(CALLED.findall(body))):
+        helper = helper_body(text, called)
+        if helper is not None and any(t in helper for t in TIMING):
+            return True
+    return False
 
 
 def is_timing(root, crate, target, name, panic_file):
     short = name.rsplit("::", 1)[-1]
     for path in (root / panic_file, crate / target.source):
         try:
-            body = body_of(path.read_text(errors="replace"), short)
+            text = path.read_text(errors="replace")
         except OSError:
             continue
+        body = helper_body(text, short)
         if body is not None:
-            return any(t in body for t in TIMING)
+            return measures_time(text, body)
     return False
 
 
@@ -170,6 +186,10 @@ def selftest():
         (crate / "tests" / "t.rs").write_text(
             "#[test]\nfn linear() {\n    let s = Instant::now();\n    assert!(s.elapsed() < LIMIT);\n}\n"
             "#[test]\nfn plain() {\n    assert_eq!(1, 2);\n}\n"
+            "fn timed(n: usize) -> Duration {\n    let s = Instant::now();\n    work(n);\n    s.elapsed()\n}\n"
+            "fn work(n: usize) -> usize {\n    n\n}\n"
+            "#[test]\nfn through_helper() {\n    assert!(timed(8) < timed(2) * 5);\n}\n"
+            "#[test]\nfn through_plain_helper() {\n    assert_eq!(work(1), 2);\n}\n"
         )
         deps = root / "target" / "release" / "deps"
         deps.mkdir(parents=True)
@@ -191,8 +211,12 @@ def selftest():
 
         linear = ("linear", "crates/c/tests/t.rs:4:5")
         plain = ("plain", "crates/c/tests/t.rs:8:5")
+        helper = ("through_helper", "crates/c/tests/t.rs:15:5")
+        plain_helper = ("through_plain_helper", "crates/c/tests/t.rs:19:5")
         cases = [
             ("timing failure passes alone", output(linear), "0", 0, 1),
+            ("timing through a helper passes alone", output(helper), "0", 0, 1),
+            ("a helper that reads no clock", output(plain_helper), "0", 101, 0),
             ("timing failure fails alone twice", output(linear), "101", 101, 2),
             ("other failure", output(plain), "0", 101, 0),
             ("timing and other failures", output(linear, plain), "0", 101, 0),
@@ -218,9 +242,9 @@ def selftest():
             if (got, n) != (want, want_calls):
                 print(f"selftest: {title}: exit {got} after {n} reruns, expected {want} after {want_calls}")
                 bad += 1
-        want_call = f"{crate.resolve()} --exact linear --test-threads=1"
-        if not all_calls or any(c != want_call for c in all_calls):
-            print(f"selftest: reruns {all_calls!r}, expected each {want_call!r}")
+        want_calls = {f"{crate.resolve()} --exact {n} --test-threads=1" for n in ("linear", "through_helper")}
+        if not all_calls or any(c not in want_calls for c in all_calls):
+            print(f"selftest: reruns {all_calls!r}, expected each one of {sorted(want_calls)!r}")
             bad += 1
         plan, reason = retry_plan(root, ["anything"], 0)
         if plan is not None or reason != "passed":
