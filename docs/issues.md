@@ -14972,7 +14972,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   host only reads as `readonly T[]` (`submilli:llm`'s `batch` and
   `texts`, and any other host parameter of an array of a union or of a
   wider element than callers hold).
-- Upstream issue: to file (the Submilli team's `interpreter` project).
+- Upstream issue: SUB-2773.
 - The curated packages (`rules/curated-outcomes.tsv`) meet the rows too,
   in programs of their own: an options object built in a variable and
   passed at a type of more optional members (`optional-member-width`,
@@ -14999,11 +14999,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Proposed fix (a runtime change): a structural write of a member that an
   instance's class declares as a getter alone throws JavaScript's
   `TypeError`.
-- Upstream issue: to file (the Submilli team's `interpreter` project).
+- Upstream issue: SUB-2774.
   The script was restated to write through a class's pair only (row
   `readonly-member-view` rejects the base-typed write since PRF-020), so
   no parity script holds the program yet; its script and ledger entry
-  wait for the issue's id (D-219).
+  (D-219) are left to a later row.
 - Owner: PRF-020 recorded it; the upstream filing routine files it.
 
 ## I-803 — A corpus case the rows reject now refuses its object-literal getters
