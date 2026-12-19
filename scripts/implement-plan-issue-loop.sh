@@ -225,7 +225,7 @@ row_status() {
 # Codex's --json events. Lines that are not JSON are skipped, so a stray line
 # cannot stop the progress view.
 claude_progress_filter='
-  def short: tostring | gsub("\\s+"; " ") | .[0:150];
+  def short: tostring | .[0:600] | gsub("\\s+"; " ") | .[0:150];
   (now | strflocaltime("%H:%M:%S")) as $t
   | (if .parent_tool_use_id then "  sub " else "" end) as $who
   | if .type == "assistant" then
@@ -241,7 +241,7 @@ claude_progress_filter='
       "\($t) session ended: \(.subtype), \((.duration_ms // 0) / 60000 | floor) min, \(.num_turns // "?") turns"
     else empty end'
 codex_progress_filter='
-  def short: tostring | gsub("\\s+"; " ") | .[0:150];
+  def short: tostring | .[0:600] | gsub("\\s+"; " ") | .[0:150];
   (now | strflocaltime("%H:%M:%S")) as $t
   | if .type == "item.started" and .item.type == "command_execution" then
       "\($t) run: \(.item.command | short)"
@@ -261,6 +261,19 @@ codex_progress_filter='
     elif .type == "turn.failed" then "\($t) turn failed: \(.error.message // "" | short)"
     elif .type == "error" then "\($t) error: \(.message // "" | short)"
     else empty end'
+
+# Shows the progress lines of a session's raw events ($1, filtered by $2)
+# until killed. The agent writes its events to the file, never to this
+# view, so a view that falls behind (a slow terminal, a long event) cannot
+# make the agent drop the end of its output, its final status line with it.
+follow() {
+  local stream=$1 filter=$2 reader=''
+  trap 'pkill -P "$reader" 2>/dev/null; kill "$reader" 2>/dev/null; exit 0' TERM
+  # A subshell, so its pid names the pipeline's processes for the trap.
+  (tail -n +1 -f "$stream" | jq -Rr --unbuffered "fromjson? | $filter") &
+  reader=$!
+  wait "$reader" || true
+}
 
 # Last-modified time of a file in epoch seconds (BSD and GNU date).
 mtime() { date -r "$1" +%s 2>/dev/null || echo 0; }
@@ -397,10 +410,12 @@ $note"
   : >"$log"
   case $agent in
     claude)
+      follow "$stream" "$claude_progress_filter" &
+      follow_pid=$!
       claude -p --model "$model" --effort "$effort" --permission-mode "$permission" \
         --output-format stream-json --verbose ${extra_args[@]+"${extra_args[@]}"} "$prompt" </dev/null \
-        2> >(tee "$log.stderr" >&2) | tee "$stream" | jq -Rr --unbuffered "fromjson? | $claude_progress_filter"
-      codes=("${PIPESTATUS[@]}") ;;
+        >"$stream" 2>"$log.stderr"
+      codes=($?) ;;
     codex)
       # --approve-for-me sets workspace-write itself and conflicts with --sandbox.
       # The final response goes to the log (-o), which carries the status line.
@@ -409,15 +424,18 @@ $note"
       codex_roots=()
       [[ $permission == read-only || $permission == danger-full-access ]] ||
         codex_roots=(-c "sandbox_workspace_write.writable_roots=[\"$git_dir\", \"${CARGO_HOME:-$HOME/.cargo}\"]")
+      follow "$stream" "$codex_progress_filter" &
+      follow_pid=$!
       codex exec --model "$model" -c "model_reasoning_effort=\"$effort\"" \
         "${codex_permissions[@]}" "${codex_roots[@]+"${codex_roots[@]}"}" \
         --json -o "$log" ${extra_args[@]+"${extra_args[@]}"} "$prompt" </dev/null \
-        2> >(tee "$log.stderr" >&2) | tee "$stream" | jq -Rr --unbuffered "fromjson? | $codex_progress_filter"
-      codes=("${PIPESTATUS[@]}") ;;
+        >"$stream" 2>"$log.stderr"
+      codes=($?) ;;
   esac
   set -e
-  kill "$heartbeat_pid" 2>/dev/null || true
-  wait "$heartbeat_pid" 2>/dev/null || true
+  kill "$heartbeat_pid" "$follow_pid" 2>/dev/null || true
+  wait "$heartbeat_pid" "$follow_pid" 2>/dev/null || true
+  [[ ! -s $log.stderr ]] || { echo "--- agent stderr ($log.stderr) ---"; cat "$log.stderr"; }
   minutes=$(( (SECONDS - started) / 60 ))
   turns=-
   cost=-
@@ -444,6 +462,13 @@ $note"
   fi
   proposed=$(awk -F '|' '$2 ~ /CD-[0-9]+/ && $8 ~ /Proposed/ {gsub(/ /, "", $2); printf "%s ", $2}' docs/contract-divergences.md 2>/dev/null)
   [[ -z $proposed ]] || echo "Contract divergences awaiting the operator's decision: $proposed(docs/contract-divergences.md)"
+  # A session whose final response was lost (no status line) but which set
+  # the row Done and committed it is verified like a reported one.
+  if [[ $status != "PLAN-ISSUE-STATUS: done $issue" && $before != "$after" &&
+        $(row_status "$issue") == Done && $(git log -1 --format=%s) == "$issue: "* ]]; then
+    echo "No done status line (status: ${status:-missing}), but $issue is Done and committed as '$(git log -1 --format=%s)'; verifying it."
+    status="PLAN-ISSUE-STATUS: done $issue"
+  fi
   if [[ $status != "PLAN-ISSUE-STATUS: done $issue" ]]; then
     case $(row_status "$issue") in
       'In progress' | Review)
