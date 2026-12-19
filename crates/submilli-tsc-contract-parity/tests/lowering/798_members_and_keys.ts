@@ -69,9 +69,17 @@ function defaultedFraction(u: B | number[]): number {
 function oneConstant<Q extends "EPSILON">(k: Q): number {
   return (log("c"), Number)[k];
 }
+// (PRF-021, D-935) union-member-write: the writes are in the branch of
+// each kind of receiver (O-25 rejects a write through the union); the
+// read is still the union's.
 function written(u: A | Uint8Array): number {
-  u[0] = 9;
-  u[0] += 2;
+  if (u instanceof Uint8Array) {
+    u[0] = 9;
+    u[0] += 2;
+  } else {
+    u[0] = 9;
+    u[0] += 2;
+  }
   return u[0];
 }
 function narrowed(u: A | Uint8Array): number {

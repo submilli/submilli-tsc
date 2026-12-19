@@ -25,6 +25,39 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes through a union at each of
+/// `writes` (row `union-member-write`'s error, STC0075, PRF-021, D-935)
+/// and must lower with no other diagnostic (D-235).
+fn lowered_writing(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_through_unions(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
+/// The typed AST of `source`, whose diagnostics are exactly `expected`:
+/// each one's source text and message, in order (D-235).
+fn lowered_reporting(source: &str, expected: &[(&str, String)]) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let found: Vec<(&str, String)> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let start = usize::try_from(diagnostic.span.start).unwrap();
+            let end = usize::try_from(diagnostic.span.end).unwrap();
+            (&source[start..end], diagnostic.message.clone())
+        })
+        .collect();
+    assert_eq!(found, expected, "{source}");
+    typed_ast
+}
+
+/// Row `generic-limits`' error at a tuple's key that is no numeric
+/// literal (STC0077, O-34, PRF-021, D-935).
+fn tuple_key(tuple: &str) -> String {
+    format!(
+        "A tuple of type '{tuple}' is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal."
+    )
+}
+
 /// The messages of the diagnostics of `source`.
 fn messages(source: &str) -> Vec<String> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
@@ -106,8 +139,10 @@ fn a_key_that_may_name_a_member_tests_its_name() {
     // element>`, on every route by index: an array, a tuple, a string, a
     // type parameter's value through its bound, a union (one group, and
     // decided by the tag), an intersection's indexed part; a string enum
-    // of both, a `keyof`, and a key of members only.
-    let typed_ast = lowered(
+    // of both, a `keyof`, and a key of members only. (PRF-021, D-935: the
+    // tuple's `x[k]` is row `generic-limits`' STC0077 at its key, which
+    // may be the number 0.)
+    let typed_ast = lowered_reporting(
         "enum L { N = \"length\", Z = \"0\" }\n\
          type KK = keyof { length: number; 0: number };\n\
          function a(xs: number[], k: \"length\" | 0): number { return xs[k]; }\n\
@@ -122,6 +157,7 @@ fn a_key_that_may_name_a_member_tests_its_name() {
          function m(x: RegExpMatchArray, k: \"index\" | \"input\"): number | string | undefined { return x[k]; }\n\
          function n(x: string | { length: number; 0: string }, k: \"length\" | 0): number | string { return x[k]; }\n\
          function main(): number { return 0; }",
+        &[("k", tuple_key("[number, string]"))],
     );
     assert_eq!(keyed_sequences(&typed_ast), 11);
     let tests = key_tests(&typed_ast);
@@ -178,13 +214,15 @@ fn an_element_of_a_union_with_an_intersection_member_views_its_part() {
     // `(number[] & { extra?: number }) | number[]` (I-169): the group that
     // holds the intersection viewed as its indexed part, decided by the
     // tag, or the one group's receiver viewed as the union of its parts;
-    // a write too.
-    let typed_ast = lowered(
+    // a write too. (PRF-021, D-935: `w`'s `x[i] = 1` writes through the
+    // union, row `union-member-write`'s STC0075.)
+    let typed_ast = lowered_writing(
         "function a(x: (number[] & { extra?: number }) | string): number | string { return x[0]; }\n\
          function b(x: (number[] & { extra?: number }) | number[], i: number): number { return x[i]; }\n\
          function w(x: (number[] & { extra?: number }) | number[], i: number): void { x[i] = 1; }\n\
          function c(x: (number[] & { e?: number }) | (string[] & { f?: string }), i: number): number | string { return x[i]; }\n\
          function main(): number { return 0; }",
+        &["x[i]"],
     );
     let part_views: Vec<&Type> = expressions(&typed_ast)
         .iter()

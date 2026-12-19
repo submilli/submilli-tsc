@@ -56,13 +56,17 @@ function main(): number {
   check(new B().kind() === "B2!" && new C().kind() === "C3" && new A().kind() === "A", 1);
   const u = pick(0);
   check(u.m() === 1 && u.v === 1, 2);
-  u.v = 5;
+  // (PRF-021, D-935) union-member-write: the inherited member is written on
+  // each class of the union, narrowed by `instanceof`.
+  if (u instanceof B) u.v = 5;
+  else u.v = 5;
   check(u.m() === 5, 3);
   const w = pick(1);
   check(w.m() === 30 && w.v === 1, 4);
   const items = [new B(), new C()];
   check(items[1].m() === 30 && items[0].v === 1, 5);
-  w.v += 2;
+  if (w instanceof B) w.v += 2;
+  else w.v += 2;
   check(w.v === 3, 6);
   const x: N & { extra?: number } = new N();
   check(x.n === 4 && x.twice() === 8, 7);

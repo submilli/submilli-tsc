@@ -4,16 +4,19 @@
 // or `Array.isArray` (INT-120): a byte array's wraps as JavaScript's does.
 // A string reaches the record by a cast (PRF-020, D-933: O-22 rejects the
 // implicit view; the cast keeps the run).
-function w0(x: number[] | Uint8Array): void { x[0] = 1; }
-function wi(x: number[] | Uint8Array, i: number): void { x[i] = 9; }
-function ci(x: number[] | Uint8Array, i: number): void { x[i] += 1; }
-function ui(x: number[] | Uint8Array, i: number): number { return x[i]++; }
-function pi(x: number[] | Uint8Array, i: number): number { return ++x[i]; }
-function av(x: number[] | Uint8Array, i: number): number { return x[i] = 4; }
-function dw(x: string[] | { [k: number]: string }, i: number): void { x[i] = "a"; }
-function dc(x: string[] | { [k: number]: string }, i: number): void { x[i] += "b"; }
-function mw(x: string[] | RegExpMatchArray, i: number): void { x[i] = "w"; }
-function bw(x: Uint8Array | { [k: number]: number }, i: number): void { x[i] = 3; }
+// (PRF-021, D-935) union-member-write: each write is in the branch of its
+// receiver's kind, after `instanceof Uint8Array` or `Array.isArray` (O-25
+// rejects a write through the union); the reads are still the union's.
+function w0(x: number[] | Uint8Array): void { if (x instanceof Uint8Array) { x[0] = 1; } else { x[0] = 1; } }
+function wi(x: number[] | Uint8Array, i: number): void { if (x instanceof Uint8Array) { x[i] = 9; } else { x[i] = 9; } }
+function ci(x: number[] | Uint8Array, i: number): void { if (x instanceof Uint8Array) { x[i] += 1; } else { x[i] += 1; } }
+function ui(x: number[] | Uint8Array, i: number): number { return x instanceof Uint8Array ? x[i]++ : x[i]++; }
+function pi(x: number[] | Uint8Array, i: number): number { return x instanceof Uint8Array ? ++x[i] : ++x[i]; }
+function av(x: number[] | Uint8Array, i: number): number { return x instanceof Uint8Array ? (x[i] = 4) : (x[i] = 4); }
+function dw(x: string[] | { [k: number]: string }, i: number): void { if (Array.isArray(x)) { x[i] = "a"; } else { x[i] = "a"; } }
+function dc(x: string[] | { [k: number]: string }, i: number): void { if (Array.isArray(x)) { x[i] += "b"; } else { x[i] += "b"; } }
+function mw(x: string[] | RegExpMatchArray, i: number): void { const v: string[] = x; v[i] = "w"; }
+function bw(x: Uint8Array | { [k: number]: number }, i: number): void { if (x instanceof Uint8Array) { x[i] = 3; } else { x[i] = 3; } }
 function rn(x: number[] | Uint8Array, i: number): number { return x[i]; }
 function rs(x: string[] | { [k: number]: string }, i: number): string { return x[i]; }
 function main(): number {

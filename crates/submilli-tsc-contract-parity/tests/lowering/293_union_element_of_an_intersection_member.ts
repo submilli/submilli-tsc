@@ -15,7 +15,9 @@ function check(ok: boolean, id: number): void {
 type A = number[];
 function a(x: (number[] & { extra?: number }) | string): number | string { return x[0]; }
 function b(x: (number[] & { extra?: number }) | number[], i: number): number { return x[i]; }
-function w(x: (number[] & { extra?: number }) | number[], i: number): void { x[i] = 7; }
+// (PRF-021, D-935) union-member-write: the write is made at the array type
+// both members are.
+function w(x: (number[] & { extra?: number }) | number[], i: number): void { const xs: number[] = x; xs[i] = 7; }
 function c(x: (number[] & { e?: number }) | (string[] & { f?: string }), i: number): number | string { return x[i]; }
 function al(x: (A & { e?: number }) | string, i: number): number | string { return x[i]; }
 function ro(x: (readonly number[] & { e?: number }) | string, i: number): number | string { return x[i]; }

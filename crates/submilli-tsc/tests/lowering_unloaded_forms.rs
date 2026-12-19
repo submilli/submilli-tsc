@@ -31,6 +31,15 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes through a union at each of
+/// `writes` (row `union-member-write`'s error, STC0075, PRF-021, D-935)
+/// and must lower with no other diagnostic (D-235).
+fn lowered_writing(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_through_unions(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -158,7 +167,8 @@ fn objects_of_no_class_beside_an_array_read_the_index_by_name_on_the_union() {
     // An element of a union of a class's instance and tuples by a key of a
     // number: refused, as at the base. (Of a union of an index signature's
     // object and an array: the array told apart by `Array.isArray` since
-    // INT-120, parity script 835.)
+    // INT-120, parity script 835.) (PRF-021, D-935: its key `k` is row
+    // `generic-limits`' STC0077, the receiver a union with a tuple.)
     lowered(&format!(
         "{CLASS_A}function r(u: {{ [k: number]: string }} | number[], k: 0): unknown {{\n  return u[k];\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
     ));
@@ -167,18 +177,27 @@ fn objects_of_no_class_beside_an_array_read_the_index_by_name_on_the_union() {
     );
     assert_eq!(
         located(&source),
-        [(
-            "u[k]".to_string(),
-            not_lowered("the element `u[k]` of a union of types")
-        )],
+        [
+            (
+                "k".to_string(),
+                "A value of type 'A | [number, number]', which may be a tuple, is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal.".to_string()
+            ),
+            (
+                "u[k]".to_string(),
+                not_lowered("the element `u[k]` of a union of types")
+            )
+        ],
         "{source}"
     );
 }
 
 #[test]
 fn an_array_s_element_beside_a_class_s_field_is_written_by_index() {
-    let typed_ast = lowered(
+    // (PRF-021, D-935: each write through `u` is row
+    // `union-member-write`'s STC0075.)
+    let typed_ast = lowered_writing(
         "class N {\n  0 = 1;\n}\nfunction r(u: N | number[], k: 0): unknown {\n  u[k] = 7;\n  u[0] += 1;\n  return u[k];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["u[k]", "u[0]"],
     );
     let array = Type::Array(Box::new(Type::Number));
     let stores: Vec<(Type, f64, Type)> = stmts(&typed_ast)
@@ -208,8 +227,9 @@ fn an_array_s_element_beside_a_class_s_field_is_written_by_index() {
     );
     // Of a type parameter's array (`A | T`, `T extends number[]`): viewed
     // through its bound, as the read views it.
-    let typed_ast = lowered(
+    let typed_ast = lowered_writing(
         "class N {\n  0 = 1;\n}\nfunction r<T extends number[]>(u: N | T): unknown {\n  u[0] = 7;\n  u[0] += 1;\n  return u[0];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["u[0]", "u[0]"],
     );
     let generic_stores = stmts(&typed_ast)
         .into_iter()
@@ -222,8 +242,9 @@ fn an_array_s_element_beside_a_class_s_field_is_written_by_index() {
         })
         .count();
     assert_eq!(generic_stores, 2);
-    let typed_ast = lowered(
+    let typed_ast = lowered_writing(
         "class N {\n  0 = 1;\n}\nfunction r(u: N | number[], k: 0): unknown {\n  u[k] = 7;\n  u[0] += 1;\n  return u[k];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["u[k]", "u[0]"],
     );
     let field_stores = stmts(&typed_ast)
         .into_iter()

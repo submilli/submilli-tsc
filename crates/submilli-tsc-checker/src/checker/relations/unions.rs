@@ -514,15 +514,28 @@ impl<'a> Checker<'a> {
         let mut result = Ternary::TRUE;
         for i in 0..self.ty(target).types().len() {
             let target_type = self.type_at(target, i);
-            let related = self.is_related_to_ex(
+            // SUBMILLI INTERVENTION (O-28): in the strict assignability, a
+            // brand relates to an object member of another brand by its own
+            // object part, or its primitive part, as both are phantom (row
+            // `branded-primitive-object-view`, `hook_branded_target_member`,
+            // D-935); Go: checker/relater.go:typeRelatedToEachType.
+            let related = match self.hook_branded_target_member(
                 r,
-                source,
-                target_type,
-                RecursionFlags::TARGET,
+                (source, target, target_type),
                 report_errors,
-                None, /*headMessage*/
                 intersection_state,
-            );
+            ) {
+                Some(related) => related,
+                None => self.is_related_to_ex(
+                    r,
+                    source,
+                    target_type,
+                    RecursionFlags::TARGET,
+                    report_errors,
+                    None, /*headMessage*/
+                    intersection_state,
+                ),
+            };
             if related == Ternary::FALSE {
                 return Ternary::FALSE;
             }

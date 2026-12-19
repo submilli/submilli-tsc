@@ -68,7 +68,10 @@ function main(): number {
   check(c.kind() === 30 && bOf(c) === 3, 3);
   const e: RangeError | TypeError = Math.random() > 2 ? new TypeError("t") : new RangeError("x");
   check(e.message === "x", 4);
-  e.message = "y";
+  // (PRF-021, D-935) union-member-write: the member is written on each class
+  // of the union, narrowed by `instanceof`.
+  if (e instanceof RangeError) e.message = "y";
+  else e.message = "y";
   let joined = "";
   for (const w of [e]) {
     joined += w.message;

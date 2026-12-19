@@ -27,6 +27,16 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes through a union at each of
+/// `writes` (a `delete`'s operand among them: row `union-member-write`'s
+/// error, STC0075, PRF-021, D-935) and must lower with no other diagnostic
+/// (D-235).
+fn lowered_writing(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_through_unions(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 /// The diagnostics of `source`, each with the source text it is at.
 fn located(source: &str) -> Vec<(String, String)> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
@@ -184,11 +194,12 @@ fn every_receiver_that_declares_the_property_optional_is_the_value_as_it_is() {
     // (one optional), an intersection, a type parameter's value (no view
     // through its bound: the back end removes the property by name), a
     // mapped type, an optional method, an interface and a class of the
-    // global scope.
+    // global scope. (PRF-021, D-935: `delete u.a` deletes through a union,
+    // row `union-member-write`'s error; the tree is the same.)
     let source = "interface I { a?: number; m?(): number }\n\
                   function f<T extends { a?: number }>(i: I, u: { a?: number } | { a: number }, n: { a?: number } & { b: number }, t: T, p: Partial<{ a: number }>, q: { [K in \"a\" | \"b\"]?: number }, x: Base64Options, e: Error): void {\n  delete i.a;\n  delete i.m;\n  delete u.a;\n  delete n.a;\n  delete t.a;\n  delete p.a;\n  delete q.b;\n  delete x.alphabet;\n  delete e.cause;\n}\n";
     assert_eq!(
-        deletes(source),
+        deletes_in(&lowered_writing(source, &["u.a"])),
         [
             "delete i.a: boolean",
             "delete i.m: boolean",
@@ -322,42 +333,79 @@ fn a_delete_as_a_value_is_a_boolean() {
 // What is refused
 // ---------------------------------------------------------------------
 
+/// A `delete` case: the receiver's type, the `delete`, and the other
+/// row's error (its operand and message), where one fires.
+type Case<'a> = (&'a str, &'a str, Option<(String, String)>);
+
 #[test]
 fn a_delete_of_what_is_no_optional_property_is_refused() {
     // TypeScript accepts each (a required property whose type holds
     // `undefined`, or is `unknown`; a key an index signature
     // reads; an element of an array or a tuple, an optional one too; a key
     // of no one literal type), which O-77 does not allow: row `delete`'s
-    // rule rejects them (PRF-013).
-    let cases: [(&str, &str); 13] = [
-        ("{ a: number | undefined }", "delete o.a"),
-        ("{ a: unknown }", "delete o.a"),
-        ("Record<string, number>", "delete o.a"),
-        ("Record<string, number>", "delete o[\"a\"]"),
-        ("number[]", "delete o[0]"),
-        ("[number, number?]", "delete o[1]"),
-        ("[number, number?] | { 1?: number }", "delete o[1]"),
+    // rule rejects them (PRF-013). (PRF-021, D-935: a `delete` through a
+    // union is row `union-member-write`'s error too, STC0075, and through a
+    // brand row `branded-primitive-object-view`'s, STC0076, each at the
+    // operand.)
+    let union = |operand: &str, ty: &str| {
+        Some((
+            operand.to_string(),
+            format!(
+                "'{operand}' writes a member of a value of the union type '{ty}'; {}",
+                common::UNION_WRITE
+            ),
+        ))
+    };
+    let brand = |operand: &str, ty: &str| {
+        Some((
+            operand.to_string(),
+            format!(
+                "'{operand}' writes a member of a value of the branded type '{ty}', whose values are primitives with no such member; a write through a brand is excluded from this language profile."
+            ),
+        ))
+    };
+    let cases: [Case<'_>; 13] = [
+        ("{ a: number | undefined }", "delete o.a", None),
+        ("{ a: unknown }", "delete o.a", None),
+        ("Record<string, number>", "delete o.a", None),
+        ("Record<string, number>", "delete o[\"a\"]", None),
+        ("number[]", "delete o[0]", None),
+        ("[number, number?]", "delete o[1]", None),
+        (
+            "[number, number?] | { 1?: number }",
+            "delete o[1]",
+            union(
+                "o[1]",
+                "{ 1?: number | undefined; } | [number, (number | undefined)?]",
+            ),
+        ),
         // An array's element that an object type beside it declares
         // optional (INT-035's review, round 1), and a string's.
-        ("number[] & { 0?: number }", "delete o[0]"),
-        ("{ 1?: number } | number[]", "delete o[1]"),
-        ("readonly number[] & { 0?: number }", "delete o[0]"),
-        ("string & { 0?: string }", "delete o[0]"),
+        ("number[] & { 0?: number }", "delete o[0]", None),
+        (
+            "{ 1?: number } | number[]",
+            "delete o[1]",
+            union("o[1]", "number[] | { 1?: number | undefined; }"),
+        ),
+        ("readonly number[] & { 0?: number }", "delete o[0]", None),
+        (
+            "string & { 0?: string }",
+            "delete o[0]",
+            brand("o[0]", "string & { 0?: string | undefined; }"),
+        ),
         // A key of several names, one a required property's or an
         // element's (INT-080, I-365; of names of optional properties alone,
         // it lowers).
-        ("{ a?: number; b: number }", "delete o[k]"),
-        ("{ a?: number; 0?: number } & number[]", "delete o[n]"),
+        ("{ a?: number; b: number }", "delete o[k]", None),
+        ("{ a?: number; 0?: number } & number[]", "delete o[n]", None),
     ];
-    for (ty, statement) in cases {
+    for (ty, statement, write) in cases {
         let source = format!(
             "function f(o: {ty}, k: \"a\" | \"b\", n: \"a\" | \"0\"): void {{\n  {statement};\n}}\n"
         );
-        assert_eq!(
-            located(&source),
-            [(statement.to_string(), NO_OPTIONAL.to_string())],
-            "{source}"
-        );
+        let mut expected = vec![(statement.to_string(), NO_OPTIONAL.to_string())];
+        expected.extend(write);
+        assert_eq!(located(&source), expected, "{source}");
     }
 }
 
@@ -635,8 +683,11 @@ fn many_deletes_are_linear() {
             "function f{i}(o: {{ a?: number; b?: string }}, u: {{ a?: number }} | {{ a: number; c: string }}, r: Record<string, number>): boolean {{ delete o.a; delete o[\"b\"]; delete u[k]; return delete o.b; }}"
         );
     }
+    // (PRF-021, D-935: each `delete u[k]` deletes through a union, row
+    // `union-member-write`'s error.)
+    let writes = vec!["u[k]"; 6_000];
     let started = Instant::now();
-    lowered(&source);
+    lowered_writing(&source, &writes);
     assert!(
         started.elapsed() < Duration::from_secs(20),
         "{:?}",
@@ -648,7 +699,8 @@ fn many_deletes_are_linear() {
 fn the_tables_are_the_same_in_any_order_of_deletes() {
     // The receivers' types each have their runtime tests and shapes, built
     // from the set of the script's types: the order of the `delete`s
-    // decides none.
+    // decides none. (PRF-021, D-935: `delete u["a"]` deletes through a
+    // union, row `union-member-write`'s error.)
     let statements = [
         "function a(o: { a?: number[] }): boolean {\n  return delete o.a;\n}\n",
         "function b(u: { a?: bigint } | { a: bigint; c: string[] }): boolean {\n  return delete u[\"a\"];\n}\n",
@@ -658,7 +710,7 @@ fn the_tables_are_the_same_in_any_order_of_deletes() {
     ];
     let tables = |order: &[usize]| {
         let body: String = order.iter().map(|index| statements[*index]).collect();
-        let typed_ast = lowered(&body);
+        let typed_ast = lowered_writing(&body, &["u[\"a\"]"]);
         (typed_ast.runtime_type_tests, typed_ast.shapes.len())
     };
     let first = tables(&[0, 1, 2, 3, 4]);

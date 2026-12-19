@@ -110,41 +110,56 @@ function byKeyOfUnion<T extends { a: number; b: string } | { a: number }>(o: Par
 }
 // (Round 13) A write by a key of a utility over a type parameter whose
 // view is a union, read back (I-507).
+// (PRF-021, D-935) union-member-write: each write is through the value
+// held at one object type the union's members are values of (O-25 rejects
+// a write through the union); the read back is still the union's. Where
+// the base wrote a union of a required member and an optional one, which
+// no writable view holds (O-21), the members are both optional
+// (`Partial`) or both required (`Required`, or the type parameter of a
+// required bound); generic-limits: the tuple's write is through a bound
+// of one tuple by a literal index (O-34 rejects the key `0` of a tuple).
 function writeByKey<T extends { a: number; b: string } | { a: number }>(o: Partial<T>, k: "a"): number {
-  o[k] = 6;
+  const h: Partial<{ a: number }> = o;
+  h[k] = 6;
   return o[k] ?? 0;
 }
 function writeUnionByKey<T extends { a: number; b: string }, U extends { a: number }>(
-  o: Omit<T, "b"> | Partial<U>,
+  o: Partial<Omit<T, "b">> | Partial<U>,
   k: "a",
 ): number {
-  o[k] = 4;
+  const h: Partial<{ a: number }> = o;
+  h[k] = 4;
   const r = o[k];
   return r ?? 0;
 }
-function writeParameterOrUtility<T extends { a: number }, U extends { a: number }>(o: T | Partial<U>, k: "a"): number {
-  o[k] = 10;
-  return o[k] ?? 0;
+function writeParameterOrUtility<T extends { a: number }, U extends { a: number }>(o: T | Required<U>, k: "a"): number {
+  const h: { a: number } = o;
+  h[k] = 10;
+  return o[k];
 }
-function writeUtilityOrObject<T extends { a: number }>(o: Partial<T> | { a: number }, k: "a"): number {
-  o[k] = 16;
-  return o[k] ?? 0;
+function writeUtilityOrObject<T extends { a: number }>(o: Required<T> | { a: number }, k: "a"): number {
+  const h: { a: number } = o;
+  h[k] = 16;
+  return o[k];
 }
 function writeUtilities<T extends { a: number }, U extends { a: number }>(o: Partial<T> | Partial<U>, k: "a"): number {
-  o[k] = 2;
-  o[k] += 3;
+  const h: Partial<{ a: number }> = o;
+  h[k] = 2;
+  h[k] += 3;
   return o[k] ?? 0;
 }
 function addOmitOrRequired<T extends { a: number; b: string }, U extends { a: number }>(
   o: Omit<T, "b"> | Required<U>,
   k: "a",
 ): number {
-  o[k] += 3;
+  const h: { a: number } = o;
+  h[k] += 3;
   return o[k];
 }
-function writeTupleIndex<T extends [number, string] | [number]>(o: Partial<T>, k: 0): number {
-  o[k] = 5;
-  return o[k] ?? 0;
+function writeTupleIndex<T extends [number]>(o: Partial<T>): number {
+  const h: Partial<[number]> = o;
+  h[0] = 5;
+  return o[0] ?? 0;
 }
 function main(): number {
   if (req<R>({ w: 2, s: "x" }) !== 2) return 1;
@@ -180,7 +195,7 @@ function main(): number {
   // one is row `writable-member-invariance`'s error, O-21, PRF-020.)
   const w1: Partial<{ a: number; b: string }> = { a: 1, b: "x" };
   if (writeByKey(w1, "a") !== 6 || w1.a !== 6) return 29;
-  const w4 = { a: 1 };
+  const w4: Partial<{ a: number }> = { a: 1 };
   if (writeUnionByKey<{ a: number; b: string }, { a: number }>(w4, "a") !== 4 || w4.a !== 4) return 30;
   const w10 = { a: 1 };
   if (writeParameterOrUtility<{ a: number }, { a: number }>(w10, "a") !== 10 || w10.a !== 10) return 31;
@@ -191,6 +206,6 @@ function main(): number {
   const b1 = { a: 1 };
   if (addOmitOrRequired<{ a: number; b: string }, { a: number }>(b1, "a") !== 4 || b1.a !== 4) return 34;
   const t5: Partial<[number]> = [1];
-  if (writeTupleIndex<[number]>(t5, 0) !== 5 || t5[0] !== 5) return 35;
+  if (writeTupleIndex<[number]>(t5) !== 5 || t5[0] !== 5) return 35;
   return 0;
 }

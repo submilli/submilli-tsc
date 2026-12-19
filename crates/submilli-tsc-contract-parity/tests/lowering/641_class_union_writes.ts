@@ -22,35 +22,61 @@ class B {
   y: number | undefined = 5;
   b = 0;
 }
+// (PRF-021, D-935) union-member-write: every write is made on each class of
+// the union, narrowed by `instanceof`, so that it is the member's write of
+// the class it is.
 function assign(u: A | B): number {
-  u.x = 7;
+  if (u instanceof A) u.x = 7;
+  else u.x = 7;
   return u.x;
 }
 function asValue(u: A | B): number {
+  if (u instanceof A) return (u.x = 8) + u.x;
   return (u.x = 8) + u.x;
 }
 function compound(u: A | B): number {
-  u.x += 10;
-  u.x++;
-  --u.x;
-  u.x *= 2;
+  if (u instanceof A) {
+    u.x += 10;
+    u.x++;
+    --u.x;
+    u.x *= 2;
+  } else {
+    u.x += 10;
+    u.x++;
+    --u.x;
+    u.x *= 2;
+  }
   return u.x;
 }
 function postfix(u: A | B): number {
+  if (u instanceof A) {
+    const before = u.x++;
+    return before * 100 + u.x;
+  }
   const before = u.x++;
   return before * 100 + u.x;
 }
 function logical(u: A | B): number {
+  if (u instanceof A) {
+    u.y ??= 9;
+    return u.y;
+  }
   u.y ??= 9;
   return u.y;
 }
 function keyed(u: A | B): number {
-  u["x"] = u["x"] + 5;
+  if (u instanceof A) u["x"] = u["x"] + 5;
+  else u["x"] = u["x"] + 5;
   return u["x"];
 }
 function patterns(u: A | B): number {
-  ({ x: u.x } = { x: 7 });
-  [u.x] = [u.x + 1];
+  if (u instanceof A) {
+    ({ x: u.x } = { x: 7 });
+    [u.x] = [u.x + 1];
+  } else {
+    ({ x: u.x } = { x: 7 });
+    [u.x] = [u.x + 1];
+  }
   return u.x;
 }
 class S {
@@ -63,14 +89,16 @@ class S {
   }
 }
 function setter(u: S | B): number {
-  u.x = 5;
+  if (u instanceof S) u.x = 5;
+  else u.x = 5;
   return u.x;
 }
 class E {
   kind: string = "e";
 }
 function mixed(r: E | { kind: string }): string {
-  r.kind = r.kind + "!";
+  if (r instanceof E) r.kind = r.kind + "!";
+  else r.kind = r.kind + "!";
   return r.kind;
 }
 function main(): number {

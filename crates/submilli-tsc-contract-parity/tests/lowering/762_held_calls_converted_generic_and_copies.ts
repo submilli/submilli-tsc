@@ -60,12 +60,28 @@ function call<T extends A | B, K extends "m">(c: T, k: K): number {
 function asserted<T extends A | B, K extends "m">(c: T, k: K): number {
   return c[k]!();
 }
+// (PRF-021, D-935) union-member-write: the write and the update by the key
+// are through the value held at its class in the class's branch (O-25
+// rejects a write through a value whose bound is a union, and `T & A` is
+// read as `A | (B & A)`).
 function write<T extends A | B, K extends "x">(c: T, k: K): number {
-  c[k] = 9;
+  if (c instanceof A) {
+    const a: A = c;
+    a[k] = 9;
+  } else if (c instanceof B) {
+    const b: B = c;
+    b[k] = 9;
+  }
   return c.x;
 }
 function update<T extends A | B, K extends "x">(c: T, k: K): number {
-  c[k] += 9;
+  if (c instanceof A) {
+    const a: A = c;
+    a[k] += 9;
+  } else if (c instanceof B) {
+    const b: B = c;
+    b[k] += 9;
+  }
   return c.x;
 }
 class P {

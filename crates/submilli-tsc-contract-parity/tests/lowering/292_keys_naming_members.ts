@@ -15,7 +15,9 @@ function check(ok: boolean, id: number): void {
 enum L { N = "length", Z = "0" }
 type KK = keyof { length: number; 0: number };
 function arr(xs: number[], k: "length" | 0): number { return xs[k]; }
-function tup(t: [number, string], k: "length" | 0): number { return t[k]; }
+// (PRF-021, D-935) generic-limits: the tuple is read by the key through the
+// array type it is held at.
+function tup(t: [number, string], k: "length" | 0): number | string { const xs: (number | string)[] = t; return xs[k]; }
 function str(s: string, k: "length" | 0): number | string { return s[k]; }
 function names(xs: readonly number[], k: "0" | "1" | "length"): number { return xs[k]; }
 function en(xs: number[], k: L): number { return xs[k]; }

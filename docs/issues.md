@@ -14487,6 +14487,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   D-902).
 - Owner: the operator's decision on the row, then PRF-021 (relation
   hooks; moved from PRF-018, which ended with the row `Proposed`, D-918).
+- Fixed by PRF-021 (2026-12-19, D-935): the operator approved O-185
+  (D-920); the strict assignability relates the source to the target's
+  instance at fresh type parameters, so both programs are TS2322 naming
+  row `shared-type-parameter-assignment` in `submilli` mode
+  (`tests/signature_hooks.rs`); `pin` mode keeps TypeScript's acceptance.
 
 
 ## I-782 — STC0073 at a value of a local generic type instantiated with no shared type parameter
@@ -14550,6 +14555,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   site 1 under every row's hooks, built once with the last of the
   relation rows (PRF-021), which adds the layer's relation rows, rather
   than with each row. Pick up with PRF-021.
+- Moved to PRF-023 by PRF-021's split (2026-12-19, D-934). Pick up with
+  PRF-023.
 
 ## I-784 — Rows `nominal-enums` and `empty-object-type` give their TS2322 no repair
 
@@ -14827,8 +14834,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   and a function declaration's (STC0025).
 - Fix: a site of the strict check after the pin's compatibility holds,
   its error the pin's TS2394 naming the row (as I-787's sites).
-- Owner: PRF-021 (the relation rows of the layer and the sites PRF-004
-  left). Pick up there, and before overloads are lowered.
+- Owner: PRF-023 (the strict check's remaining sites, split from PRF-021
+  by D-934). Pick up there, and before overloads are lowered.
 
 ## I-794 — The lowering's checked view of `this` at a class no candidate is has no error-free program since O-30
 
@@ -14930,8 +14937,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: hold a member's function expression where the member's source is
   a held fresh literal whose property's initializer it is
   (`enter_member_hooks`).
-- Owner: PRF-021 (the next profile row of the strict check); pick up
-  when a program of an LLM user meets it.
+- Owner: PRF-023 (the strict check's over-refusals, split from PRF-021
+  by D-934); pick up when a program of an LLM user meets it.
 
 ## I-800 — An assigned value's pair names the assignment's target type as the source
 
@@ -15064,8 +15071,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - The rejection is over-strict (no place holds the entries' tuples), not
   unsound. Fix: relate a class whose base chain reaches a prelude
   container, and an iterable's fresh entry tuples, as the view hook does.
-- Owner: PRF-021 (the remaining relation rows), whose member hooks over
-  the prelude's iterators it shares.
+- Owner: PRF-023 (the strict check's over-refusals, split from PRF-021
+  by D-934), whose member hooks over the prelude's iterators it shares.
 
 ## I-806 — A binding default in a contextually typed function is reported twice
 
@@ -15118,7 +15125,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: alias an argument only where another parameter's value can hold
   it at the pin's type and the caller holds that value (not a literal
   written there), or where a callback receives it.
-- Owner: PRF-021 (the strict check's remaining relation rows).
+- Owner: PRF-023 (the strict check's over-refusals, split from PRF-021
+  by D-934).
 
 ## I-809 — A literal whose element or member is an assignment is aliased as a whole
 
@@ -15142,7 +15150,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   parser's depth limit.
 - Fix: alias only the part of the spine below the assignment (the
   assigned value), keep the enclosing literal held at its site.
-- Owner: PRF-021 (the strict check's remaining relation rows).
+- Owner: PRF-023 (the strict check's over-refusals, split from PRF-021
+  by D-934).
 
 ## I-810 — The lowering of a deep nest of literals takes minutes before its type nesting limit
 
@@ -15173,3 +15182,102 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: where an absorbed operand is the value of an assignment whose
   site reported the same row, keep the assignment's report alone.
 - Owner: DIA-004 (profile repair hints); pick up there.
+
+## I-812 — Row `shared-type-parameter-assignment`'s error keeps the pin's `extends` advice
+
+- Program (PRF-021, 2026-12-19): `export function id<T>(x: T): T { const
+  f = (y: T): T => x; const b: typeof id = f; b(1); return x; }`.
+- TypeScript: accepts it (the row's O-185 rejects it).
+- Ours: TS2322 at `b`, of the row, whose chain is the pin's elaboration of
+  the fresh instance's failed relation: "Type 'T' is not assignable to
+  type 'T'. Two different types with this name exist, but they are
+  unrelated.", with the pin's related note "This type parameter might
+  need an `extends T` constraint." (TS2208), which no repair of this row
+  takes: the function holds the enclosing function's `T`, and the repair
+  is to give it a type parameter of its own (`<U>(y: U): U`) or hold it
+  at a type of no type parameters (`(y: T) => T`).
+- Fix: in the row's report (`note_shared_type_parameters`), drop the
+  related note TS2208 and add the row's repair.
+- Owner: DIA-004 (profile repair hints); pick up there.
+
+## I-813 — Row `generic-limits` misses a tuple read by a computed key of an object pattern
+
+- Program (PRF-021's behavior review, round 1, 2026-12-19): `export
+  function f(t: [number, string], i: number): number | string { const {
+  [i]: x } = t; return x; }`, and the assignment form `({ [i]: x } = t)`.
+- TypeScript: accepts it (`x` is `number | string`). The operator's O-34
+  adopts the runtime's limit that a tuple's element is read only by a
+  numeric literal.
+- Ours: accepted; STC0077 reaches the element access `t[i]` only
+  (`generic_rules::limits`, `tuple_key`).
+- Fix: in `limits`, a binding element (and an object assignment pattern's
+  property) of a computed property name that is no numeric literal and
+  may be a number, whose pattern's value is a tuple of fixed length,
+  reports STC0077 at the key.
+- Owner: PRF-023 (the strict check's remaining sites and over-refusals);
+  pick up there.
+
+## I-814 — One inference gets two rows' errors where the generic target has a body
+
+- Program (PRF-021's rust review, round 2, 2026-12-19): `export function
+  id<T>(x: T): T { return x; } function pipe<A, B>(f: (a: A) => B): (a:
+  A) => B { return f; } export const g: typeof id = pipe(id);`
+- TypeScript: accepts it.
+- Ours (`submilli`): two errors of one cause, O-185's TS2322
+  (`shared-type-parameter-assignment`: `pipe(id)`'s instance holds no
+  fresh type parameter) and STC0036 (`generic-value-conversions`: the
+  inference converts `id`). Both rows reject the program, as the
+  operator's rows say; D-935 (2) leaves an inference to STC0036 only
+  where the target has no body.
+- Fix: one root error: O-185's hook leaves alone a source whose value
+  STC0036's rule reports (an inferred call's result of a generic
+  argument), or the layer drops STC0036's error at a site O-185 fired on.
+- Owner: PRF-023 (the strict check's remaining sites and over-refusals);
+  pick up there.
+
+## I-815 — Writes through a union of many interfaces are quadratic in `submilli` mode
+
+- Program (PRF-021's rust review, round 2, 2026-12-19, a base defect):
+  `n` interfaces `I0..In` of a member `p: number`, `u: I0 | … | In`, and
+  `n` statements `u.p = i`.
+- TypeScript (`pin` mode): 5–14 ms at `n` = 250..1,000.
+- Ours (`submilli`, at the base 8cdd9ee55 and after PRF-021 alike): 51 /
+  173 / 670 ms at `n` = 250 / 500 / 1,000.
+- Fix: find the strict check's per-write work over the union's members
+  (a hook run per member per write) and key it by the pair.
+- Owner: HRD-002 (budgets and adversarial closure).
+
+## I-816 — Many comparisons of weak-typed parameters are superlinear in `submilli` mode
+
+- Program (PRF-021's rust review, round 2, 2026-12-19, a base defect): a
+  function of `n` weak-typed and `string` parameters with `n` `if (s ===
+  wI)` and a `switch` of `n` cases.
+- TypeScript (`pin` mode): 0.08 / 0.16 s at `n` = 250 / 500.
+- Ours (`submilli`, at the base): 0.47 / 3.0 s; PRF-021's comparison
+  sites add nothing measurable (base 3.12 s, candidate 3.13 s).
+- Fix: profile the strict check's work per comparison in a body of many
+  parameters (a deferred site's rerun per statement).
+- Owner: HRD-002 (budgets and adversarial closure).
+
+## I-817 — O-185's elaboration of a deeply nested generic target prints each level's fresh instance
+
+- Program (PRF-021's performance review, round 2, 2026-12-19): the
+  nest of `signature_hooks.rs`' `nested_shared(depth)`, `depth` generic
+  functions each returning the next, the innermost holding
+  `(p1: unknown) => … => [x1, …]` at `typeof a1`, where the whole type
+  is inferred, not written.
+- TypeScript: accepts it. A failure of the same pair the pin reports
+  itself (the innermost element a `string`) costs 0.01 / 0.03 / 0.11 s
+  at depths 24 / 48 / 96.
+- Ours (`submilli`): O-185's TS2322 with the pin's elaboration, a line
+  per level: 0.01 / 0.04 / 0.27 s, and 40 such sites take 4.4 s and
+  1.5 GB. The relation itself takes under 1 ms at depth 96 (each level's
+  fresh failure asks no pin relation of its own, `in_fresh_instance`,
+  round 2); the rest is the reported run printing each level's types,
+  whose return types are printed from their bodies (the pseudochecker)
+  and, as fresh instances, are new types each level, which no print
+  cache has seen. It ends: the relation depth (O-121) stops a nest of
+  98 levels or more.
+- Fix: bound the elaboration's printing by HRD-002's mechanism (D-842),
+  or elaborate the row's error against the target as written.
+- Owner: HRD-002 (the diagnostics' work and memory, D-842).

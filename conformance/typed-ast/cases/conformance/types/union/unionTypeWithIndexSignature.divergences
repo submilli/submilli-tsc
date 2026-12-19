@@ -2,8 +2,17 @@ types: 0 of 102 tsc entries compared, 0 differ
 
 errors:
 line 2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 3: ours: 'u.foo' writes a member of a value of the union type 'Two'; a write through a union is excluded from this language profile. (tsc accepts)
+line 4: ours: 'u.baz' writes a member of a value of the union type 'Two'; a write through a union is excluded from this language profile. (tsc accepts)
 line 6: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 7: ours: 'v.foo' writes a member of a value of the union type 'Three'; a write through a union is excluded from this language profile. (tsc accepts)
 line 9: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 10: ours: 'm.foo' writes a member of a value of the union type 'Missing'; a write through a union is excluded from this language profile. (tsc accepts)
 line 13: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 16: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 17: ours: 'num[0]' writes a member of a value of the union type 'Num'; a write through a union is excluded from this language profile. (tsc accepts)
+line 18: ours: 'num['0']' writes a member of a value of the union type 'Num'; a write through a union is excluded from this language profile. (tsc accepts)
 line 21: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 22: ours: 'both['s']' writes a member of a value of the union type 'Both'; a write through a union is excluded from this language profile. (tsc accepts)
+line 23: ours: 'both[0]' writes a member of a value of the union type 'Both'; a write through a union is excluded from this language profile. (tsc accepts)
+line 24: ours: 'both[1]' writes a member of a value of the union type 'Both'; a write through a union is excluded from this language profile. (tsc accepts)

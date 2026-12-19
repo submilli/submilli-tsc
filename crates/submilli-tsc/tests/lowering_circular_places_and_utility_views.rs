@@ -975,14 +975,51 @@ fn the_guards_the_audit_found_untold_are_told_apart() {
     }
     // (Rounds 13, 14) A write by a key through a union view: by name, the
     // key held with the receiver; by the view's field or a tuple's index,
-    // unheld; each lowers, no internal failure (I-507).
-    for source in [
-        "function f<T extends { a: number; b: string }, U extends { a: number }>(o: Omit<T, \"b\"> | Partial<U>, k: \"a\"): number {\n  o[k] = 4;\n  return o[k] ?? 0;\n}",
-        "function f<T extends { a: number }, U extends { a: number }>(o: Partial<T> | Partial<U>, k: \"a\"): number {\n  o[k] = 7;\n  o[k] += 3;\n  return o[k] ?? 0;\n}",
-        "function f<T extends { a: number; b: string }, U extends { a: number }>(o: Omit<T, \"b\"> | Required<U>, k: \"a\"): number {\n  o[k] += 3;\n  return o[k];\n}",
-        "function f<T extends [number, string] | [number]>(o: Partial<T>, k: 0): number {\n  o[k] = 5;\n  return o[k] ?? 0;\n}",
+    // unheld; each lowers, no internal failure (I-507). A write through a
+    // union is row `union-member-write`'s error since PRF-021 (D-935): the
+    // program lowers beside it (D-235); `Partial<T>` of a `T` bounded by a
+    // union of tuples is a union at its apparent type, so its write is the
+    // row's too, and its key `k` no numeric literal of a tuple, row
+    // `generic-limits`' error at each access (PRF-021, D-935).
+    for (source, writes, keys) in [
+        (
+            "function f<T extends { a: number; b: string }, U extends { a: number }>(o: Omit<T, \"b\"> | Partial<U>, k: \"a\"): number {\n  o[k] = 4;\n  return o[k] ?? 0;\n}",
+            &["o[k]"][..],
+            &[][..],
+        ),
+        (
+            "function f<T extends { a: number }, U extends { a: number }>(o: Partial<T> | Partial<U>, k: \"a\"): number {\n  o[k] = 7;\n  o[k] += 3;\n  return o[k] ?? 0;\n}",
+            &["o[k]", "o[k]"][..],
+            &[][..],
+        ),
+        (
+            "function f<T extends { a: number; b: string }, U extends { a: number }>(o: Omit<T, \"b\"> | Required<U>, k: \"a\"): number {\n  o[k] += 3;\n  return o[k];\n}",
+            &["o[k]"][..],
+            &[][..],
+        ),
+        (
+            "function f<T extends [number, string] | [number]>(o: Partial<T>, k: 0): number {\n  o[k] = 5;\n  return o[k] ?? 0;\n}",
+            &["o[k]"][..],
+            &["k", "k"][..],
+        ),
     ] {
-        lowered(&format!("{source}\nfunction main(): void {{}}\n"));
+        let source = format!("{source}\nfunction main(): void {{}}\n");
+        let (_, others) = common::typecheck_writing_through_unions(&source, FILE, writes);
+        let (tuple_keys, others): (Vec<_>, Vec<_>) = others.into_iter().partition(|diagnostic| {
+            diagnostic.message.ends_with(
+                "this language profile reads a tuple's element only by a numeric literal.",
+            )
+        });
+        let at: Vec<&str> = tuple_keys
+            .iter()
+            .map(|diagnostic| {
+                let start = usize::try_from(diagnostic.span.start).unwrap();
+                let end = usize::try_from(diagnostic.span.end).unwrap();
+                &source[start..end]
+            })
+            .collect();
+        assert_eq!(at, keys, "{source}");
+        assert!(others.is_empty(), "{source}\n{others:#?}");
     }
     // (Round 11) An element of a utility whose view is a union of a tuple
     // and an object: the tuple told from the object by `Array.isArray`,

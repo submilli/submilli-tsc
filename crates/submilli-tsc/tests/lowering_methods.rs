@@ -36,6 +36,15 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes through a union at each of
+/// `writes` (row `union-member-write`'s error, STC0075, PRF-021, D-935)
+/// and must lower with no other diagnostic (D-235).
+fn lowered_writing(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_through_unions(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 /// The messages of the diagnostics of `source`.
 fn messages(source: &str) -> Vec<String> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
@@ -372,10 +381,11 @@ fn a_method_of_the_script_interface_is_written_by_name() {
     assert_eq!(written, ["m", "n", "[k]", "m"]);
     // A method of a union of two interfaces is written by name as any
     // property of a union's objects is (D-248); its call reads it by name
-    // off whatever object the value is (I-441's rule, INT-087).
+    // off whatever object the value is (I-441's rule, INT-087). (The write
+    // is row `union-member-write`'s error, PRF-021, D-935.)
     let union = "interface I {\n  m(): number;\n  i: number;\n}\ninterface J {\n  m(): number;\n  j: number;\n}\nfunction pick(b: boolean): I | J {\n  return b ? { i: 1, m() { return 1; } } : { j: 2, m() { return 2; } };\n}\nfunction main(): number {\n  const v = pick(true);\n  v.m = () => 9;\n  return 0;\n}\n";
-    lowered(union);
-    lowered(&union.replace("return 0;", "return v.m();"));
+    lowered_writing(union, &["v.m"]);
+    lowered_writing(&union.replace("return 0;", "return v.m();"), &["v.m"]);
 }
 
 #[test]

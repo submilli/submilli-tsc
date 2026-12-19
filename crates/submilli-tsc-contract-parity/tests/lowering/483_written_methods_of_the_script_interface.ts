@@ -43,10 +43,13 @@ function main(): number {
   const g = (o.m = () => 6);
   check(g() === 6 && o.m() === 6, 5);
   const v = pick(false);
-  v.m = () => 9;
+  // (PRF-021, D-935) union-member-write: the method is written on each
+  // member of the union, narrowed by `in`.
   if ("j" in v) {
+    v.m = () => 9;
     check(v.m() === 9 && v.j === 2, 6);
   } else {
+    v.m = () => 9;
     check(false, 7);
   }
   return failed;

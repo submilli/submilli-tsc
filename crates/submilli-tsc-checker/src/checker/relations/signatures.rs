@@ -65,6 +65,10 @@ impl<'a> Checker<'a> {
         // `profile::relations`), before a top signature relates it (a
         // cast's erased generic signature, `(...x: any[]) => any`, D-907);
         // Go: checker/relater.go:compareSignaturesRelated.
+        // SUBMILLI INTERVENTION (O-189): so is one that requires it at a
+        // position past the cast's signature's parameters, which a call
+        // through the cast never passes (row `cast-call-absent-argument`,
+        // by the same call, D-935); Go: checker/relater.go:compareSignaturesRelated.
         if let Some((message, args)) =
             self.hook_cast_call_missing_argument(source, target, report_errors)
         {

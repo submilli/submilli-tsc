@@ -4,11 +4,15 @@
 // assignments, a key that may name a member, defaulted pattern keys, a
 // match array beside a string or a record, intersections, a literal
 // beside another literal, a byte array held at a record.
-function p(x: number[] | Uint8Array, i: number): number { [x[i]] = [5]; return x[i]; }
-function o(x: string[] | { [k: number]: string }, i: number): string { ({ a: x[i] } = { a: "z" }); return x[i]; }
-function fo(x: number[] | Uint8Array): number { for (x[0] of [1, 2]) {} return x[0]; }
-function l(x: number[] | Uint8Array, i: number): number { x[i] ||= 7; x[i] ??= 8; return x[i]; }
-function la(x: number[] | Uint8Array, i: number): number { x[i] &&= 9; return x[i]; }
+// (PRF-021, D-935) union-member-write: each write target is in the branch
+// of its receiver's kind, after `instanceof Uint8Array` or
+// `Array.isArray` (O-25 rejects a write through the union); the reads are
+// still the union's.
+function p(x: number[] | Uint8Array, i: number): number { if (x instanceof Uint8Array) { [x[i]] = [5]; } else { [x[i]] = [5]; } return x[i]; }
+function o(x: string[] | { [k: number]: string }, i: number): string { if (Array.isArray(x)) { ({ a: x[i] } = { a: "z" }); } else { ({ a: x[i] } = { a: "z" }); } return x[i]; }
+function fo(x: number[] | Uint8Array): number { if (x instanceof Uint8Array) { for (x[0] of [1, 2]) {} } else { for (x[0] of [1, 2]) {} } return x[0]; }
+function l(x: number[] | Uint8Array, i: number): number { if (x instanceof Uint8Array) { x[i] ||= 7; x[i] ??= 8; } else { x[i] ||= 7; x[i] ??= 8; } return x[i]; }
+function la(x: number[] | Uint8Array, i: number): number { if (x instanceof Uint8Array) { x[i] &&= 9; } else { x[i] &&= 9; } return x[i]; }
 function k(x: number[] | Uint8Array, key: "length" | 0): number { return x[key]; }
 function d(x: number[] | Uint8Array, i: number): number { const { [i]: c = 5 } = x; return c; }
 function pk(x: number[] | Uint8Array, key: "length" | 0): number { const { [key]: c } = x; return c; }

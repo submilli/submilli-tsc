@@ -22,6 +22,33 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The message's end of row `generic-limits`' error at a tuple's key that
+/// is no numeric literal (STC0077, PRF-021, D-935).
+const TUPLE_KEY: &str = "this language profile reads a tuple's element only by a numeric literal.";
+
+/// The typed AST of `source`, which writes through a union at each of
+/// `writes` (row `union-member-write`'s error, STC0075) and indexes a tuple
+/// by a key that is no numeric literal at each of `keys` (row
+/// `generic-limits`' error, STC0077; PRF-021, D-935), and must lower with
+/// no other diagnostic (D-235).
+fn lowered_with(source: &str, writes: &[&str], keys: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_through_unions(source, FILE, writes);
+    let (tuple_keys, others): (Vec<_>, Vec<_>) = others
+        .into_iter()
+        .partition(|diagnostic| diagnostic.message.ends_with(TUPLE_KEY));
+    let at: Vec<&str> = tuple_keys
+        .iter()
+        .map(|diagnostic| {
+            let start = usize::try_from(diagnostic.span.start).unwrap();
+            let end = usize::try_from(diagnostic.span.end).unwrap();
+            &source[start..end]
+        })
+        .collect();
+    assert_eq!(at, keys, "{source}");
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 /// The messages of the diagnostics of `source`.
 fn messages(source: &str) -> Vec<String> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
@@ -107,13 +134,16 @@ fn a_key_that_is_a_name_runs_after_its_held_receiver() {
 fn a_key_of_a_number_type_of_strings_reads_the_element_its_name_is() {
     // `xs[k]` with `k: `${number}`` or `"0" | "1"` (D-262): the key held
     // by its name, the element at its number where the name is the
-    // number's canonical one, else at `NaN`, which names none.
-    let typed_ast = lowered(
+    // number's canonical one, else at `NaN`, which names none. (`h`'s key
+    // is row `generic-limits`' error, PRF-021, D-935.)
+    let typed_ast = lowered_with(
         "function f(xs: number[], k: `${number}`): number { return xs[k]; }\n\
          function g(s: string, k: \"0\" | \"1\"): string { return s[k]; }\n\
          function h(t: [number, string], k: 0 | \"1\"): number | string { return t[k]; }\n\
          function w(xs: number[], k: `${number}`): void { xs[k] = 1; }\n\
          function main(): number { return 0; }",
+        &[],
+        &["k"],
     );
     let indexes: Vec<ExprId> = expressions(&typed_ast)
         .iter()
@@ -166,13 +196,16 @@ fn an_element_of_a_union_is_read_as_its_values_read_one() {
     // One group of values that read their elements one way: on the
     // receiver as it is (a union of arrays and tuples by index, of object
     // types by name); several: a dispatch by `typeof`, the key held after
-    // the receiver (D-262).
-    let direct = lowered(
+    // the receiver (D-262). (`w`'s write is row `union-member-write`'s
+    // error and its key row `generic-limits`', PRF-021, D-935.)
+    let direct = lowered_with(
         "function f(x: number[] | string[], i: number): number | string { return x[i]; }\n\
          function g(x: [number, string] | [number]): number { return x[0]; }\n\
          function h(x: { a: number; b: number } | { a: string; b: string }, k: \"a\" | \"b\"): number | string { return x[k]; }\n\
          function w(x: number[] | [number, number], i: number): void { x[i] = 3; }\n\
          function main(): number { return 0; }",
+        &["x[i]"],
+        &["i"],
     );
     assert!(
         !expressions(&direct)
@@ -202,37 +235,45 @@ fn an_element_of_a_union_is_read_as_its_values_read_one() {
     // Objects that read elements in two ways, which `typeof` does not
     // tell apart, are told apart by a run-time test of the value (INT-120):
     // a byte array by `instanceof Uint8Array`, an array by
-    // `Array.isArray` (parity scripts 827, 828, 834).
-    for (source, bytes, arrays) in [
+    // `Array.isArray` (parity scripts 827, 828, 834). (Each write is row
+    // `union-member-write`'s error, PRF-021, D-935.)
+    for (source, bytes, arrays, writes) in [
         (
             "function f(x: number[] | Uint8Array): void { x[0] = 1; }",
             1,
             0,
+            &["x[0]"][..],
         ),
         (
             "function f(x: number[] | Uint8Array): number { return x[0]; }",
             1,
             0,
+            &[][..],
         ),
         (
             "function f(x: string[] | { [k: number]: string }): string { return x[0]; }",
             0,
             1,
+            &[][..],
         ),
         (
             "interface H { [n: number]: string }\nfunction f(x: H | string[]): string { return x[0]; }",
             0,
             1,
+            &[][..],
         ),
         (
             "function f(x: [number] | { 0: number }): void { x[0] = 3; }",
             0,
             1,
+            &["x[0]"][..],
         ),
     ] {
-        let typed_ast = lowered(&format!(
-            "{source}\nfunction main(): number {{ return 0; }}"
-        ));
+        let typed_ast = lowered_with(
+            &format!("{source}\nfunction main(): number {{ return 0; }}"),
+            writes,
+            &[],
+        );
         let instance_of = expressions(&typed_ast)
             .iter()
             .filter(|e| {
@@ -374,9 +415,9 @@ fn run_time_keys_of_large_inputs_lower_in_bounded_time() {
         parts.join(" & "),
     );
     let start = std::time::Instant::now();
-    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    // (`t`'s `x[i]` is row `generic-limits`' error, PRF-021, D-935.)
+    lowered_with(&source, &[], &["i"]);
     let elapsed = start.elapsed();
-    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
     assert!(
         elapsed < std::time::Duration::from_secs(10),
         "lowered in {elapsed:?}"
@@ -396,8 +437,10 @@ fn reads_temporary(typed_ast: &TypedAst, id: ExprId, prefix: &str) -> bool {
 #[test]
 fn each_way_of_a_run_time_key_has_its_form() {
     // Each route of INT-031 in the form its values need (the mutation
-    // record of the work item: one program a guard decides).
-    let typed_ast = lowered(
+    // record of the work item: one program a guard decides). (`w`'s write is
+    // row `union-member-write`'s error and `m`'s key row `generic-limits`',
+    // PRF-021, D-935.)
+    let typed_ast = lowered_with(
         "const L = \"length\";\n\
          function u(x: number[] | string[], k: `${number}`): number | string { return x[k]; }\n\
          function n(x: string | { [n: number]: string }, i: number): string { return x[i]; }\n\
@@ -412,6 +455,8 @@ fn each_way_of_a_run_time_key_has_its_form() {
          function g<T, U>(x: T | U, k: keyof (T | U)): unknown { return x[k]; }\n\
          function f<T, K extends keyof T>(obj: T, key: K): unknown { return obj && obj[key]; }\n\
          function main(): number { return 0; }",
+        &["x[0]"],
+        &["k"],
     );
     let all = expressions(&typed_ast);
     // `u`: a union of one group by a key of numbers' names, its index the
@@ -546,14 +591,16 @@ fn a_write_by_a_key_that_may_name_a_member_tests_its_name_on_every_route_by_inde
     // name, which no index is; a read tests the key's name (I-167,
     // `lowering_member_keys.rs`), and since INT-034 a write does (I-181):
     // on the union and the intersection's part alike (review round 1).
-    for receiver in [
-        "number[] | [number, number]",
-        "number[] & { extra?: number }",
+    // (The union's write is row `union-member-write`'s error, PRF-021,
+    // D-935.)
+    for (receiver, writes) in [
+        ("number[] | [number, number]", &["x[k]"][..]),
+        ("number[] & { extra?: number }", &[][..]),
     ] {
         let source = format!(
             "function f(x: {receiver}, k: \"0\" | \"length\"): number {{ x[k] = 1; return 0; }}\nfunction main(): number {{ return 0; }}"
         );
-        let typed_ast = lowered(&source);
+        let typed_ast = lowered_with(&source, writes, &[]);
         let chains = (0..typed_ast.stmts_len())
             .filter(|index| {
                 matches!(
@@ -644,13 +691,16 @@ fn an_aliased_part_is_viewed_as_the_intersections_own_member() {
 #[test]
 fn a_branded_number_key_indexes_on_every_route() {
     // `number & { __brand?: "idx" }` is a number to the element it reads
-    // (review round 5): on a union's routes as on an array's.
-    lowered(
+    // (review round 5): on a union's routes as on an array's. (`t`'s key is
+    // row `generic-limits`' error, PRF-021, D-935.)
+    lowered_with(
         "type Idx = number & { __brand?: \"idx\" };\n\
          function a(x: number[], i: Idx): number { return x[i]; }\n\
          function u(x: number[] | string, i: Idx): number | string { return x[i]; }\n\
          function t(x: [number, number] | [number], i: Idx): number | undefined { return x[i]; }\n\
          function main(): number { return 0; }",
+        &[],
+        &["i"],
     );
 }
 

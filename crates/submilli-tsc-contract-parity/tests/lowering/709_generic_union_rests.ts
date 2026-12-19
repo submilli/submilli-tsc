@@ -7,7 +7,10 @@
 // call in the function's own scope.
 type F = <T>(...xs: [T] | [T, T]) => number;
 function g<T>(...xs: [T] | [T, T]): number { return xs.length; }
-function gs<T>(...xs: [T] | [T, T]): T { return xs[xs.length - 1]; }
+// (PRF-021, D-935) generic-limits: the last element read by a literal
+// index after the rest's `length` tells the tuples apart, not by
+// `xs[xs.length - 1]`, a tuple's key that is no numeric literal (O-34).
+function gs<T>(...xs: [T] | [T, T]): T { return xs.length === 1 ? xs[0] : xs[1]; }
 function h<T>(...xs: T[] & { tag?: 1 }): number { return xs.length; }
 function rec<T>(...xs: [T] | [T, T]): number { if (xs.length === 1) { return rec(xs[0], xs[0]) + 10; } return xs.length; }
 function k<T>(a: T, ...xs: [number] | [string, string]): number { return xs.length; }

@@ -454,6 +454,10 @@ impl<'a> Checker<'a> {
                 && !self.is_generic_object_type(target)
                 && source_flags.intersects(TypeFlags::OBJECT | TypeFlags::INTERSECTION)
             {
+                // SUBMILLI INTERVENTION (O-28): in the strict
+                // assignability, a brand's phantom members relate to
+                // another brand's with no member or container hook.
+                let branded = self.enter_branded_properties(r, source, target);
                 result &= self.properties_related_to(
                     r,
                     source,
@@ -463,6 +467,7 @@ impl<'a> Checker<'a> {
                     false,                 /*optionalsOnly*/
                     IntersectionState::NONE,
                 );
+                self.leave_branded_properties(branded);
                 if result != Ternary::FALSE
                     && self.is_object_literal_type(source)
                     && self
@@ -502,6 +507,18 @@ impl<'a> Checker<'a> {
                 );
             }
         }
+        // SUBMILLI INTERVENTION (O-28): in the strict assignability, a brand
+        // (an intersection of a primitive and an object type) relates to an
+        // object type or `object` only as its primitive part does (row
+        // `branded-primitive-object-view`, `hook_branded_primitive_view`,
+        // D-935); Go: checker/relater.go:structuredTypeRelatedTo.
+        let result = self.hook_branded_primitive_view(
+            r,
+            (source, target),
+            result,
+            report_errors,
+            intersection_state,
+        );
         if result != Ternary::FALSE {
             self.restore_error_state(r, save_error_state);
         }
@@ -1624,6 +1641,9 @@ impl<'a> Checker<'a> {
                 return Ternary::FALSE;
             }
             let source_is_primitive = source_flags.intersects(TypeFlags::PRIMITIVE);
+            // (The source before its apparent type, for O-28's intervention
+            // at the discriminated relation below.)
+            let unapparent_source = source;
             if !relation_is(r, RelationKind::Identity) {
                 source = self.get_apparent_type(source);
             } else if self.is_generic_mapped_type(source) {
@@ -1878,8 +1898,23 @@ impl<'a> Checker<'a> {
                     .flags
                     .intersects(TypeFlags::UNION)
                 {
-                    let result =
-                        self.type_related_to_discriminated_type(r, source, object_only_target);
+                    // SUBMILLI INTERVENTION (O-28): in the strict
+                    // assignability, a brand is no object a union's
+                    // discriminants decompose, nor an object one of its
+                    // brands (row `branded-primitive-object-view`,
+                    // `hook_branded_discriminated`, D-935); Go:
+                    // checker/relater.go:structuredTypeRelatedToWorker.
+                    let result = match self.hook_branded_discriminated(
+                        r,
+                        (unapparent_source, source),
+                        object_only_target,
+                        report_errors,
+                    ) {
+                        Some(result) => result,
+                        None => {
+                            self.type_related_to_discriminated_type(r, source, object_only_target)
+                        }
+                    };
                     if result != Ternary::FALSE {
                         return result;
                     }

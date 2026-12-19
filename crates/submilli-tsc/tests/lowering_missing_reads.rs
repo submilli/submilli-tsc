@@ -29,6 +29,28 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The message's end of row `generic-limits`' error at a tuple's key that
+/// is no numeric literal (STC0077, PRF-021, D-935).
+const TUPLE_KEY: &str = "this language profile reads a tuple's element only by a numeric literal.";
+
+/// The typed AST of `source`, which indexes a tuple by a key that is no
+/// numeric literal at each of `keys` (row `generic-limits`' error,
+/// STC0077, PRF-021, D-935) and must lower with no other diagnostic
+/// (D-235).
+fn lowered_indexing_tuples(source: &str, keys: &[&str]) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let (tuple_keys, others): (Vec<_>, Vec<_>) = diagnostics
+        .into_iter()
+        .partition(|diagnostic| diagnostic.message.ends_with(TUPLE_KEY));
+    let at: Vec<String> = tuple_keys
+        .iter()
+        .map(|diagnostic| text(source, diagnostic.span))
+        .collect();
+    assert_eq!(at, keys, "{source}");
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 fn text(source: &str, span: Span) -> String {
     let (start, end) = (
         usize::try_from(span.start).unwrap(),
@@ -216,12 +238,9 @@ fn each_check_widens_its_read_and_a_value_elsewhere_does_not() {
             "function f(t: [number, string]): number { return t[0] ?? 3; }",
             vec![],
         ),
-        // A tuple's element by a key TypeScript reads through its index
-        // signature, and a `Uint8Array`'s, a string's, a match group's.
-        (
-            "function f(t: [number, number], i: number): boolean { return t[i] === undefined; }",
-            vec!["t[i]"],
-        ),
+        // A `Uint8Array`'s element by a key TypeScript reads through its
+        // index signature, a string's, a match group's (a tuple's after the
+        // loop).
         (
             "function f(b: Uint8Array, i: number): boolean { return b[i] === undefined; }",
             vec!["b[i]"],
@@ -245,6 +264,17 @@ fn each_check_widens_its_read_and_a_value_elsewhere_does_not() {
         expected.sort();
         assert_eq!(found, expected, "{source}");
     }
+    // A tuple's element by a key TypeScript reads through its index
+    // signature. (PRF-021, D-935: the key `i` is no numeric literal, row
+    // `generic-limits`' error; the read is widened as before.)
+    let source =
+        "function f(t: [number, number], i: number): boolean { return t[i] === undefined; }";
+    let typed_ast = lowered_indexing_tuples(source, &["i"]);
+    let found: Vec<String> = widened(&typed_ast, source)
+        .into_iter()
+        .map(|(text, _, _)| text)
+        .collect();
+    assert_eq!(found, ["t[i]"], "{source}");
 }
 
 #[test]

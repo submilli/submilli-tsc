@@ -416,12 +416,11 @@ impl<'l> Lowerer<'l, '_> {
     /// TypeScript's type and JavaScript's value. Row
     /// `cast-call-missing-argument` (O-172) rejects such a cast where the
     /// cast's type has the position as an optional or a rest parameter, in
-    /// `submilli` mode (the strict check's hook, PRF-004, D-906), whose
-    /// error covers this refusal; where it has none (`(C.n as () =>
-    /// number)()`), the call stays refused, the planned refusal of row
-    /// `cast-call-absent-argument` (`Proposed`, owner PRF-018, D-907), with
-    /// the rows' note (D-271's form). The types are the member's at the
-    /// call (its signature's, at the cast's instance).
+    /// `submilli` mode (the strict check's hook, PRF-004, D-906), and row
+    /// `cast-call-absent-argument` (O-189, PRF-021, D-935) where it has
+    /// none (`(C.n as () => number)()`); their error covers this refusal,
+    /// which keeps the rows' note (D-271's form). The types are the
+    /// member's at the call (its signature's, at the cast's instance).
     fn refuse_cast_call_unreached(
         &mut self,
         node: Node,
@@ -453,7 +452,7 @@ impl<'l> Lowerer<'l, '_> {
                 param.name
             );
             let note = format!(
-                "TypeScript lets the cast pass fewer arguments than the member requires, and JavaScript then passes `undefined` for `{}`, which its type does not hold; row `cast-call-missing-argument` (O-172) rejects such a cast where its type has the position as an optional or a rest parameter, and where it has none, which one Submilli keeps is row `cast-call-absent-argument`'s question (`Proposed`, owner PRF-018): pass every argument the member requires, or cast to a type of its own parameters",
+                "TypeScript lets the cast pass fewer arguments than the member requires, and JavaScript then passes `undefined` for `{}`, which its type does not hold; row `cast-call-missing-argument` (O-172) rejects such a cast where its type has the position as an optional or a rest parameter, and row `cast-call-absent-argument` (O-189) where it has none: pass every argument the member requires, or cast to a type of its own parameters",
                 param.name
             );
             return Err(self.refuse_with_note(node, &construct, note));

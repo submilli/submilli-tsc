@@ -1033,3 +1033,299 @@ fn a_dependencys_declarations_are_the_programs_not_the_preludes() {
         ]
     );
 }
+
+// ---------------------------------------------------------------------
+// shared-type-parameter-assignment (O-185)
+// ---------------------------------------------------------------------
+
+const SHARED_TYPE_PARAMETER_ASSIGNMENT: &str = "shared-type-parameter-assignment";
+
+/// `id`, a generic function whose body holds `f`, an arrow, and `g`, a
+/// function declaration, both of no type parameters of their own and
+/// typed with `id`'s `T`, then `body`.
+fn shared(body: &str) -> String {
+    format!(
+        "export function id<T>(x: T): T {{\n  const f = (y: T): T => x;\n  function g(y: T): T {{\n    return x;\n  }}\n{body}  return f(g(x));\n}}\n"
+    )
+}
+
+#[test]
+fn a_function_holding_an_enclosing_type_parameter_at_its_generic_type_is_rejected() {
+    // I-781: `b("s")` is typed `string` and returns `id`'s `x`.
+    for (body, code, at) in [
+        (
+            "  const b: typeof id = f;\n  const s: string = b(\"s\");\n  console.log(s.length);\n",
+            "TS2322",
+            "b",
+        ),
+        ("  const c: typeof id = g;\n  c(1);\n", "TS2322", "c"),
+        // A member, an argument, a return.
+        (
+            "  const o: { m: typeof id } = { m: f };\n  o.m(1);\n",
+            "TS2322",
+            "o",
+        ),
+        (
+            "  const take = (h: typeof id): number => 1;\n  take(f);\n",
+            "TS2345",
+            "f",
+        ),
+        ("  const mk = (): typeof id => g;\n  mk();\n", "TS2322", "g"),
+    ] {
+        let source = shared(body);
+        let (found, diagnostics) = sites(&source);
+        assert_eq!(
+            found,
+            [error(code, at, SHARED_TYPE_PARAMETER_ASSIGNMENT)],
+            "{source}"
+        );
+        let messages = chain(&diagnostics[0]);
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.starts_with("Type 'T' is not assignable to type 'T'.")),
+            "{source}\n{messages:?}"
+        );
+    }
+    // A generic method's own type parameter, its member's type.
+    let source = "export class C {\n  m<T>(x: T): T {\n    const f = (y: T): T => x;\n    const b: C[\"m\"] = f;\n    b(1);\n    return x;\n  }\n}\n";
+    assert_eq!(
+        sites(source).0,
+        [error("TS2322", "b", SHARED_TYPE_PARAMETER_ASSIGNMENT)],
+        "{source}"
+    );
+}
+
+/// [`sites`] but the feature gate's errors (a class as a value is
+/// `feature:class-values`', off in these tests), which relate nothing.
+fn ungated(source: &str) -> Vec<Seen> {
+    sites(source)
+        .0
+        .into_iter()
+        .filter(|(_, _, row)| !row.is_some_and(|row| row.starts_with("feature:")))
+        .collect()
+}
+
+#[test]
+fn a_class_holding_an_enclosing_class_s_type_parameter_at_its_type_is_rejected() {
+    // A class's default construct signature has no declaration; its type
+    // parameters are the class's, scoping its members' values (D-935 (2)):
+    // `Inner`, a `G<T>` of `G`'s own `T`, at `typeof G` makes `new k<U>()`
+    // typed `G<U>` hold `G<T>`'s.
+    let source = "export class G<T> {\n  v?: T;\n  m(): void {\n    class Inner extends G<T> {}\n    const k: typeof G = Inner;\n    new k<string>();\n  }\n}\n";
+    assert_eq!(
+        ungated(source),
+        [error("TS2322", "k", SHARED_TYPE_PARAMETER_ASSIGNMENT)],
+        "{source}"
+    );
+    for source in [
+        // The class itself, a subclass of its own type parameters, one of
+        // none that shares none (the pin's relation).
+        "export class Box<T extends { n: number }> {\n  put(x: T): void {}\n}\nexport function f(k: typeof Box): void {}\nf(Box);\n",
+        "export class Box<T extends { n: number }> {\n  put(x: T): void {}\n}\nclass Sub<T extends { n: number }> extends Box<T> {}\nexport function f(k: typeof Box): void {}\nf(Sub);\n",
+        "export class Box<T extends { n: number }> {\n  put(x: T): void {}\n}\nclass NumBox extends Box<{ n: number }> {}\nexport function f(k: typeof Box): void {}\nf(NumBox);\n",
+        // The corpus's `mappedTypePartialConstraints.ts`.
+        "interface I {\n  something: number;\n}\nclass C<T extends I> {\n  doIt(data: Partial<T>): void {}\n}\nclass D extends C<I> {}\nfunction fn(arg: typeof C): void {}\nfn(D);\n",
+    ] {
+        assert_eq!(ungated(source), [], "{source}");
+    }
+}
+
+/// `depth` generic functions, each returning the next, the innermost of
+/// which holds at the outermost's type a function of no type parameters
+/// returning a function at each level, of every level's value.
+fn nested_shared(depth: usize) -> String {
+    nested_shared_at(depth, "", "typeof a1")
+}
+
+/// [`nested_shared`]'s program, its functions' names prefixed by `tag`,
+/// the holder typed `target` (of `a1`, the outermost function's name).
+fn nested_shared_at(depth: usize, tag: &str, target: &str) -> String {
+    let mut source = String::new();
+    for i in 1..=depth {
+        let _ = writeln!(
+            source,
+            "{}function {tag}a{i}<A{i}>(x{i}: A{i}) {{",
+            if i == 1 { "export " } else { "return " }
+        );
+    }
+    let target = target.replace("a1", &format!("{tag}a1"));
+    let values: Vec<String> = (1..=depth).map(|i| format!("x{i}")).collect();
+    let types: Vec<String> = (1..=depth).map(|i| format!("A{i}")).collect();
+    let tuple = format!("[{}] as [{}]", values.join(", "), types.join(", "));
+    let mut arrows = String::new();
+    for i in 1..=depth {
+        let _ = write!(arrows, "(p{i}: unknown) => ");
+    }
+    let _ = writeln!(
+        source,
+        "const f = {arrows}{tuple};\nconst t: {target} = f;\nreturn {tuple};"
+    );
+    for _ in 0..depth {
+        source.push_str("};\n");
+    }
+    source
+}
+
+#[test]
+fn a_function_holding_outer_type_parameters_at_a_nested_generic_type_is_rejected() {
+    // `t(1)("s")` is typed `[number, string]` and returns `a1`'s and
+    // `a2`'s values: the inner level's pair, whose fresh instance fails,
+    // is related by the pin's relation alone inside the outer one's
+    // (D-935 (2)).
+    for depth in [1, 2, 3, 6] {
+        let source = nested_shared(depth);
+        assert_eq!(
+            sites(&source).0,
+            [error("TS2322", "t", SHARED_TYPE_PARAMETER_ASSIGNMENT)],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_nested_fresh_failure_keeps_the_cause_the_outer_pin_relation_meets() {
+    // `g`'s nested pair fails its fresh instance inside `t`'s, naming no
+    // cause of its own (the outer pair's pin relation decides); that
+    // relation, with O-185 inert, fails at `e` by O-31: its cause.
+    let source = "enum E {\n  A = 1,\n}\nexport function a2<A2>(x2: A2): A2 {\n  const h = (y: A2): A2 => x2;\n  const t: typeof a1 = (p: unknown) => ({ g: h, e: 1 });\n  return x2;\n}\nexport function a1<A1>(x1: A1) {\n  return { g: a2, e: E.A };\n}\n";
+    assert_eq!(
+        sites(source).0,
+        [error("TS2322", "t", NOMINAL_ENUMS)],
+        "{source}"
+    );
+    // Each alone: the nested pair's own row, and O-31's.
+    for (source, row) in [
+        (
+            source.replace("e: 1", "e: E.A"),
+            SHARED_TYPE_PARAMETER_ASSIGNMENT,
+        ),
+        (source.replace("g: h", "g: a2"), NOMINAL_ENUMS),
+    ] {
+        assert_eq!(sites(&source).0, [error("TS2322", "t", row)], "{source}");
+    }
+}
+
+#[test]
+fn nested_generic_targets_are_checked_in_bounded_time() {
+    // Each level relates its pair once by the fresh instance and once by
+    // the pin's relation, with O-185 inert inside the latter: no doubling
+    // per level.
+    let time = |depth: usize| {
+        let source = nested_shared(depth);
+        let ((ours, elapsed), _) = timed(&source);
+        assert_eq!(
+            seen(&source, &ours),
+            [error("TS2322", "t", SHARED_TYPE_PARAMETER_ASSIGNMENT)],
+            "{source}"
+        );
+        elapsed
+    };
+    // (Doubling per level, round 1's, takes hours at 40; the pairs grow
+    // about as the cube of the depth.)
+    let small = time(20);
+    let large = time(40);
+    assert!(
+        large < small * 16 + Duration::from_millis(300),
+        "{small:?} {large:?}"
+    );
+}
+
+#[test]
+fn nested_generic_targets_failing_in_an_alternative_are_checked_in_bounded_time() {
+    // A union's first alternative fails each level's fresh instance and
+    // the second holds, so no error is elaborated: what is timed is the
+    // relation. A nested pair's fresh failure asks no pin relation of its
+    // own (`in_fresh_instance`), the outermost pair's decides: one pin
+    // relation per site, not one per level (about 10 ms a site at this
+    // depth). Against the same nest held at the second alternative alone,
+    // which relates no generic type. (The type check alone, as
+    // `submilli-tsc check` runs it: the lowering of so deep a nest costs
+    // more than the check, at the base too.)
+    let nest = |target: &str| -> String {
+        (0..40)
+            .map(|site| nested_shared_at(90, &format!("s{site}_"), target))
+            .collect()
+    };
+    let dir = std::env::temp_dir().join(format!("signature-hooks-nest-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let time = |name: &str, source: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, source).unwrap();
+        let started = Instant::now();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_submilli-tsc"))
+            .arg("check")
+            .arg(&path)
+            .output()
+            .unwrap();
+        let elapsed = started.elapsed();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+        elapsed
+    };
+    let plain = nest("((p: unknown) => unknown)");
+    // (A first run of a freshly built binary pays the system's launch
+    // checks.)
+    let _ = time("plain.ts", &plain);
+    let plain = time("plain.ts", &plain);
+    let failing = time("failing.ts", &nest("typeof a1 | ((p: unknown) => unknown)"));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        failing < plain * 2 + Duration::from_millis(50),
+        "{plain:?} {failing:?}"
+    );
+}
+
+#[test]
+fn a_function_of_its_own_or_no_shared_type_parameters_at_a_generic_type_is_accepted() {
+    for body in [
+        // The generic function itself, and a literal of its own type
+        // parameters.
+        "  const a: typeof id = id;\n  a(1);\n",
+        "  const v: typeof id = <U,>(y: U): U => y;\n  v(1);\n",
+        // A literal the generic type types takes its type parameters
+        // (O-143's, which this one reads no value of).
+        "  const w: typeof id = (y) => y;\n  w(1);\n",
+        // A function of no type parameter that holds none.
+        "  const u: <U>(y: U) => void = (y: unknown): void => {};\n  u(1);\n",
+        // A function holding `T` at a type of no type parameters.
+        "  const h: (y: T) => T = f;\n  h(x);\n",
+    ] {
+        accepted(&shared(body));
+    }
+}
+
+#[test]
+fn many_functions_at_a_generic_type_are_checked_in_linear_time() {
+    let time = |n: usize| {
+        let mut body = String::new();
+        for i in 0..n {
+            let _ = writeln!(
+                body,
+                "  const a{i}: typeof id = <U,>(y: U): U => y;\n  a{i}(1);"
+            );
+            let _ = writeln!(
+                body,
+                "  const b{i}: <U>(y: U) => void = (y: unknown): void => {{}};\n  b{i}(1);"
+            );
+            // And a rejected one, related twice (D-935).
+            let _ = writeln!(body, "  const c{i}: typeof id = f;\n  c{i}(1);");
+        }
+        let ((ours, elapsed), _) = timed(&shared(&body));
+        assert_eq!(
+            ours.iter()
+                .filter(|d| d.rule == Some(SHARED_TYPE_PARAMETER_ASSIGNMENT))
+                .count(),
+            n,
+            "{:#?}",
+            ours.first()
+        );
+        elapsed
+    };
+    let small = time(500);
+    let large = time(2_000);
+    assert!(
+        large < small * 8 + Duration::from_millis(500),
+        "{small:?} {large:?}"
+    );
+}

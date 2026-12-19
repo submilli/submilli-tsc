@@ -1,0 +1,448 @@
+//! The writes of members the layer rejects (PRF-021, D-935,
+//! `member_rules`): row `union-member-write` (the operator's O-25,
+//! STC0075), a write through a receiver of a union type, and row
+//! `branded-primitive-object-view`'s writes (O-28, STC0076), a write
+//! through a brand. TypeScript accepts each rejected program (`tsc
+//! --strict`); `pin` mode is unchanged.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod common;
+
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
+use submilli_front_end::{PackageDeclaration, ScriptRequest};
+use submilli_tsc::diagnostic::{Diagnostic, Help};
+
+const UNION: &str = "union-member-write";
+const BRANDED: &str = "branded-primitive-object-view";
+
+const UNION_REPAIR: &str = "narrow the value to one member of the union first (a test of its `kind`, `instanceof` or `in`: `if (v.kind === \"a\") v.p = …`), then write the member; or declare the value with one object type";
+
+const BRAND_REPAIR: &str = "a brand's object members are phantom and hold no value: keep the data in an object of its own (`{ id: UserId; label: string }`) and write that";
+
+/// The product's structured diagnostics of `source` and the pin's, with
+/// the product's time.
+fn timed(source: &str) -> (Vec<Diagnostic>, Duration, Vec<Diagnostic>) {
+    let [prelude, host, stdlib] = common::runtime_groups();
+    let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
+    let host: Vec<&PackageDeclaration> = host.iter().collect();
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let request = ScriptRequest {
+        stdlib: &stdlib,
+        ..ScriptRequest::new(&prelude, &host)
+    };
+    let pin = submilli_tsc::oracle::check_pin_structured(source, &request).unwrap();
+    let started = Instant::now();
+    let ours = submilli_tsc::oracle::check_submilli(source, &request)
+        .unwrap()
+        .expect("no syntax error");
+    (ours, started.elapsed(), pin)
+}
+
+/// A diagnostic as the tests read it: its code, the text it spans, its
+/// row.
+type Seen = (String, String, Option<&'static str>);
+
+fn seen(source: &str, diagnostics: &[Diagnostic]) -> Vec<Seen> {
+    diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let start = usize::try_from(diagnostic.span.start).unwrap();
+            let end = usize::try_from(diagnostic.span.end).unwrap();
+            (
+                diagnostic.code.to_string(),
+                source[start..end].to_string(),
+                diagnostic.rule,
+            )
+        })
+        .collect()
+}
+
+/// The `submilli` diagnostics of `source` but the lowering's planned
+/// refusals, where the pin reports nothing.
+fn sites(source: &str) -> Vec<Seen> {
+    let (ours, _, pin) = timed(source);
+    assert_eq!(seen(source, &pin), [], "pin: {source}");
+    seen(source, &ours)
+        .into_iter()
+        .filter(|(_, _, rule)| *rule != Some("not-lowered"))
+        .collect()
+}
+
+/// The notes of `diagnostic`'s help.
+fn notes(diagnostic: &Diagnostic) -> Vec<String> {
+    diagnostic
+        .help
+        .iter()
+        .filter_map(|help| match help {
+            Help::Note { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn union(at: &str) -> Seen {
+    ("STC0075".to_string(), at.to_string(), Some(UNION))
+}
+
+const TYPES: &str =
+    "type A = { kind: \"a\"; p: number };\ntype B = { kind: \"b\"; p: string };\ntype U = A | B;\n";
+
+fn typed(body: &str) -> String {
+    format!("{TYPES}{body}")
+}
+
+#[test]
+fn every_write_through_a_union_is_rejected() {
+    for (body, at) in [
+        // An assignment, of a property and of an element.
+        (
+            "export function f(u: U): void {\n  u.kind = \"a\";\n}\n",
+            "u.kind",
+        ),
+        (
+            "export function f(u: U): void {\n  u[\"kind\"] = \"a\";\n}\n",
+            "u[\"kind\"]",
+        ),
+        // A compound and a logical assignment, `++` and `--`.
+        (
+            "export function f(v: { n: number } | { n: number; m: string }): void {\n  v.n += 1;\n}\n",
+            "v.n",
+        ),
+        (
+            "export function f(v: { n?: number } | { n?: number; m: string }): void {\n  v.n ??= 1;\n}\n",
+            "v.n",
+        ),
+        (
+            "export function f(v: { n: number } | { n: number; m: string }): void {\n  v.n++;\n}\n",
+            "v.n",
+        ),
+        (
+            "export function f(v: { n: number } | { n: number; m: string }): void {\n  --v.n;\n}\n",
+            "v.n",
+        ),
+        // A destructuring assignment's target, a default's, a rest's.
+        (
+            "export function f(u: U): void {\n  [u.kind] = [\"a\"];\n}\n",
+            "u.kind",
+        ),
+        (
+            "export function f(u: U): void {\n  [u.kind = \"a\"] = [\"a\" as const];\n}\n",
+            "u.kind",
+        ),
+        (
+            "export function f(u: U): void {\n  ({ k: u.kind } = { k: \"a\" as const });\n}\n",
+            "u.kind",
+        ),
+        (
+            "export function f(v: { xs: number[] } | { xs: number[]; m: string }): void {\n  [...v.xs] = [1];\n}\n",
+            "v.xs",
+        ),
+        // A loop's target, of `for…of` and `for…in`.
+        (
+            "export function f(u: U): void {\n  for (u.kind of [\"a\" as const]) {}\n}\n",
+            "u.kind",
+        ),
+        (
+            "export function f(v: { k: string } | { k: string; m: number }, o: object): void {\n  for (v.k in o) {}\n}\n",
+            "v.k",
+        ),
+        // A pattern's element after a hole, an object rest's target.
+        (
+            "export function f(u: U): void {\n  [, u.kind] = [\"a\", \"a\"];\n}\n",
+            "u.kind",
+        ),
+        (
+            "export function f(v: { o: {} } | { o: {}; m: number }): void {\n  ({ ...v.o } = { a: 1 });\n}\n",
+            "v.o",
+        ),
+        // Through a cast of the target.
+        (
+            "export function f(u: U): void {\n  (u.kind as \"a\") = \"a\";\n}\n",
+            "u.kind",
+        ),
+        // Through parentheses, `!` and `satisfies`.
+        (
+            "export function f(u: U | undefined): void {\n  u!.kind = \"a\";\n}\n",
+            "u!.kind",
+        ),
+        (
+            "export function f(u: U): void {\n  (u.kind) = \"a\";\n}\n",
+            "u.kind",
+        ),
+        // A receiver read off another value, a type parameter's.
+        (
+            "export function f(o: { u: U }): void {\n  o.u.kind = \"a\";\n}\n",
+            "o.u.kind",
+        ),
+        (
+            "export function f(xs: U[]): void {\n  xs[0].kind = \"b\";\n}\n",
+            "xs[0].kind",
+        ),
+        (
+            "export function f<T extends U>(t: T): void {\n  t.kind = \"a\";\n}\n",
+            "t.kind",
+        ),
+        // A union's element.
+        (
+            "export function f(xs: number[] | Uint8Array): void {\n  xs[0] = 1;\n}\n",
+            "xs[0]",
+        ),
+        // A `delete` of an optional member every member declares.
+        (
+            "export function f(x: { kind: \"a\"; p?: number } | { kind: \"b\"; p?: number }): void {\n  delete x.p;\n}\n",
+            "x.p",
+        ),
+    ] {
+        let source = typed(body);
+        assert_eq!(sites(&source), [union(at)], "{source}");
+    }
+}
+
+#[test]
+fn a_write_through_a_mapped_type_over_a_union_is_rejected() {
+    // A mapped type over a type parameter of a union constraint, at its
+    // type variable's constraint and at its apparent type (an array's).
+    for (body, at) in [
+        (
+            "export function f<T extends U>(u: Partial<T>): void {\n  u.p = undefined;\n}\n",
+            "u.p",
+        ),
+        (
+            "export function f<T extends number[] | string[]>(p: Partial<T>): void {\n  p[0] = undefined;\n}\n",
+            "p[0]",
+        ),
+    ] {
+        let source = typed(body);
+        assert_eq!(sites(&source), [union(at)], "{source}");
+    }
+}
+
+#[test]
+fn a_union_writes_error_names_the_union_and_the_repair() {
+    let source = typed("export function f(u: U): void {\n  u.p = 1 as never;\n}\n");
+    let (ours, _, _) = timed(&source);
+    assert_eq!(ours.len(), 1, "{ours:#?}");
+    assert_eq!(
+        ours[0].message,
+        "'u.p' writes a member of a value of the union type 'U'; a write through a union is excluded from this language profile."
+    );
+    assert_eq!(notes(&ours[0]), [UNION_REPAIR]);
+    // A union of identical members (two members' one member type): no
+    // test tells them apart, so the repair is the one type.
+    let source = "type A = { kind: \"a\"; i: { p: number } };\ntype B = { kind: \"b\"; i: { p: number } };\nexport function f(u: A | B): void {\n  u.i.p = 1;\n}\n";
+    let (ours, _, _) = timed(source);
+    assert_eq!(ours.len(), 1, "{ours:#?}");
+    assert_eq!(
+        notes(&ours[0]),
+        [
+            "every member of the union is the type '{ p: number; }': declare the value with that one type, then write its member"
+        ]
+    );
+    // A type parameter's (by a generic key, whose receiver the checker
+    // keeps at `T`) names its union constraint.
+    let source = typed(
+        "export function f<T extends U, K extends \"kind\">(t: T, k: K): void {\n  t[k] = \"a\";\n}\n",
+    );
+    let (ours, _, _) = timed(&source);
+    assert_eq!(ours.len(), 1, "{ours:#?}");
+    assert_eq!(
+        ours[0].message,
+        "'t[k]' writes a member of a value of the type 'T', read as the union type 'U'; a write through a union is excluded from this language profile."
+    );
+    // Writes through one receiver type, its texts printed once: each its
+    // own target, the type's text and repair alike.
+    let source = typed(
+        "export function f(u: U, v: U): void {\n  u.p = 1 as never;\n  v.p = 2 as never;\n}\n",
+    );
+    let (ours, _, _) = timed(&source);
+    let messages: Vec<&str> = ours.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "'u.p' writes a member of a value of the union type 'U'; a write through a union is excluded from this language profile.",
+            "'v.p' writes a member of a value of the union type 'U'; a write through a union is excluded from this language profile.",
+        ]
+    );
+    for diagnostic in &ours {
+        assert_eq!(notes(diagnostic), [UNION_REPAIR]);
+    }
+}
+
+#[test]
+fn a_write_through_one_object_type_is_accepted() {
+    for body in [
+        // Narrowed to one member.
+        "export function f(u: U): void {\n  if (u.kind === \"a\") {\n    u.p = 2;\n  }\n}\n",
+        // Cast to one member.
+        "export function f(u: U): void {\n  (u as A).p = 4;\n}\n",
+        // An object type, an array, a record, a class.
+        "export function f(a: A, xs: number[], r: Record<string, number>): void {\n  a.p = 3;\n  xs[0] = 1;\n  r.k = 2;\n}\n",
+        "class C {\n  n = 0;\n}\nexport function f(c: C | undefined): void {\n  if (c) {\n    c.n = 1;\n  }\n}\n",
+        // A read of a union's member, a union written as a whole.
+        "export function f(u: U): number | string {\n  let v: U = u;\n  v = { kind: \"a\", p: 1 };\n  return u.p;\n}\n",
+        // A shorthand in a destructuring writes a variable.
+        "export function f(u: U): void {\n  let kind: string;\n  ({ kind } = u);\n}\n",
+        // A union in a default's value is read, not written.
+        "export function f(u: U, o: { k: string }): void {\n  [o.k = u.kind] = [];\n}\n",
+        // A union of one primitive's values (`boolean`, literals): no
+        // layout to tell apart; the write is TypeScript's (it throws).
+        "export function f(b: boolean, s: \"a\" | \"b\"): void {\n  b.toString = () => \"x\";\n  s.toString = () => \"x\";\n}\n",
+        // A mapped type over a type parameter of one object type.
+        "export function f<T extends A>(u: Partial<T>): void {\n  u.p = undefined;\n}\n",
+        // A loop's declared variable.
+        "export function f(us: U[]): void {\n  for (const u of us) {\n    if (u.kind === \"a\") {\n      u.p = 1;\n    }\n  }\n}\n",
+    ] {
+        let source = typed(body);
+        assert_eq!(sites(&source), [], "{source}");
+    }
+}
+
+#[test]
+fn a_write_the_pin_rejects_or_of_an_any_is_left_to_its_error() {
+    // A member one member lacks (TS2339): the pin's error alone.
+    let source = typed("export function f(u: U): void {\n  u.q = 1;\n}\n");
+    let (ours, _, pin) = timed(&source);
+    assert_eq!(
+        seen(&source, &pin),
+        [("TS2339".to_string(), "q".to_string(), None)]
+    );
+    assert!(ours.iter().all(|d| d.rule != Some(UNION)), "{ours:#?}");
+    // A receiver of `any` (row `any-ban`'s), of a union with it.
+    let source =
+        typed("export function f(u: any, v: U | any): void {\n  u.p = 1;\n  v.p = 1;\n}\n");
+    let (ours, _, _) = timed(&source);
+    assert!(ours.iter().all(|d| d.rule == Some("any-ban")), "{ours:#?}");
+}
+
+const BRAND: &str = "type UserId = string & { __brand?: string };\n";
+
+#[test]
+fn a_write_through_a_brand_is_rejected() {
+    for (body, at) in [
+        (
+            "export function f(u: UserId): void {\n  u.__brand = \"x\";\n}\n",
+            "u.__brand",
+        ),
+        (
+            "export function f(u: UserId): void {\n  delete u.__brand;\n}\n",
+            "u.__brand",
+        ),
+        (
+            "export function f<T extends UserId>(t: T): void {\n  t.__brand = \"x\";\n}\n",
+            "t.__brand",
+        ),
+    ] {
+        let source = format!("{BRAND}{body}");
+        assert_eq!(
+            sites(&source),
+            [("STC0076".to_string(), at.to_string(), Some(BRANDED))],
+            "{source}"
+        );
+    }
+    let source =
+        format!("{BRAND}export function f(u: UserId): void {{\n  u.__brand = \"x\";\n}}\n");
+    let (ours, _, _) = timed(&source);
+    let diagnostic = ours.iter().find(|d| d.rule == Some(BRANDED)).unwrap();
+    assert_eq!(
+        diagnostic.message,
+        "'u.__brand' writes a member of a value of the branded type 'UserId', whose values are primitives with no such member; a write through a brand is excluded from this language profile."
+    );
+    assert_eq!(notes(diagnostic), [BRAND_REPAIR]);
+    let source = format!(
+        "{BRAND}export function f<T extends UserId>(t: T): void {{\n  t.__brand = \"x\";\n}}\n"
+    );
+    let (ours, _, _) = timed(&source);
+    let diagnostic = ours.iter().find(|d| d.rule == Some(BRANDED)).unwrap();
+    assert_eq!(
+        diagnostic.message,
+        "'t.__brand' writes a member of a value of the type 'T', read as the branded type 'UserId', whose values are primitives with no such member; a write through a brand is excluded from this language profile."
+    );
+    // An intersection of object types is no brand.
+    let source = "type Both = { a: number } & { b: string };\nexport function f(x: Both): void {\n  x.a = 1;\n}\n";
+    assert_eq!(sites(source), [], "{source}");
+}
+
+#[test]
+fn many_writes_are_checked_in_linear_time() {
+    let time = |n: usize| {
+        let mut body = String::from(TYPES);
+        body.push_str("export function f(u: U, a: A): void {\n");
+        for _ in 0..n {
+            body.push_str("  u.kind = \"a\";\n  a.p = 1;\n  [[[u.kind]]] = [[[\"a\"]]];\n");
+        }
+        body.push_str("}\n");
+        let (ours, elapsed, _) = timed(&body);
+        assert_eq!(
+            ours.iter().filter(|d| d.rule == Some(UNION)).count(),
+            2 * n,
+            "{:#?}",
+            ours.first()
+        );
+        elapsed
+    };
+    let small = time(500);
+    let large = time(2_000);
+    assert!(
+        large < small * 8 + Duration::from_millis(500),
+        "{small:?} {large:?}"
+    );
+    // A pattern as deep as the parser allows is walked once.
+    let mut source = String::from(TYPES);
+    let _ = write!(
+        source,
+        "export function f(u: U): void {{\n  {}u.kind{} = {}\"a\"{};\n}}\n",
+        "[".repeat(400),
+        "]".repeat(400),
+        "[".repeat(400),
+        "]".repeat(400)
+    );
+    let (ours, _, _) = timed(&source);
+    assert_eq!(
+        ours.iter().filter(|d| d.rule == Some(UNION)).count(),
+        1,
+        "{:#?}",
+        ours.first()
+    );
+}
+
+#[test]
+fn writes_through_a_wide_union_print_it_once() {
+    // A union of 1,000 identical members (aliases of one object type,
+    // whose repair asks each member's identity), written 2,000 times: its
+    // text and repair are made once, not at each write (at each, about
+    // twice the time of a union of two). (Distinct members cost the
+    // lowering more than the rule, at the base too: I-815.)
+    let time = |width: usize| {
+        let mut source = String::new();
+        for i in 0..width {
+            let _ = writeln!(source, "type I{i} = {{ p: number }};");
+        }
+        let members: Vec<String> = (0..width).map(|i| format!("I{i}")).collect();
+        let _ = writeln!(
+            source,
+            "export function f(u: {}): void {{",
+            members.join(" | ")
+        );
+        for _ in 0..2_000 {
+            source.push_str("  u.p = 1;\n");
+        }
+        source.push_str("}\n");
+        let (ours, elapsed, _) = timed(&source);
+        assert_eq!(
+            ours.iter().filter(|d| d.rule == Some(UNION)).count(),
+            2_000,
+            "{:#?}",
+            ours.first()
+        );
+        elapsed
+    };
+    let narrow = time(2);
+    let wide = time(1_000);
+    assert!(
+        wide < narrow * 2 + Duration::from_millis(50),
+        "{narrow:?} {wide:?}"
+    );
+}

@@ -29,6 +29,31 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes through a union at each of
+/// `writes` (row `union-member-write`'s error, STC0075, PRF-021, D-935)
+/// and must lower with no other diagnostic (D-235).
+fn lowered_writing(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_through_unions(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
+/// Row `union-member-write`'s error at the write `target` through a value
+/// of the union type `union` (STC0075, O-25, PRF-021, D-935).
+fn union_write(target: &str, union: &str) -> String {
+    format!(
+        "'{target}' writes a member of a value of the union type '{union}'; a write through a union is excluded from this language profile."
+    )
+}
+
+/// Row `generic-limits`' error at a tuple's key that is no numeric
+/// literal (STC0077, O-34, PRF-021, D-935).
+fn tuple_key(tuple: &str) -> String {
+    format!(
+        "A value of type '{tuple}', which may be a tuple, is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal."
+    )
+}
+
 /// The messages of the diagnostics of `source`.
 fn messages(source: &str) -> Vec<String> {
     typecheck_to_typed_ast(source, FILE)
@@ -245,25 +270,27 @@ fn a_class_tested_only_in_part_stays_refused_with_the_rows_help() {
 fn elements_of_arrays_and_byte_arrays_are_read_and_written_after_their_test() {
     // The reads and the writes (`=`, compound, updates, as a value) of a
     // `number[] | Uint8Array`: one `instanceof Uint8Array` each, the byte
-    // arrays' view and the arrays' (parity scripts 827, 828).
-    for (body, tests) in [
-        ("return x[i];", 1),
-        ("x[i] = 1;\n  return 0;", 1),
-        ("x[0] = 1;\n  return 0;", 1),
-        ("x[i] += 1;\n  return 0;", 2),
-        ("return x[i]++;", 2),
-        ("return ++x[i];", 2),
-        ("return (x[i] = 4);", 1),
+    // arrays' view and the arrays' (parity scripts 827, 828). (PRF-021,
+    // D-935: each write is row `union-member-write`'s STC0075.)
+    for (body, tests, writes) in [
+        ("return x[i];", 1, &[][..]),
+        ("x[i] = 1;\n  return 0;", 1, &["x[i]"]),
+        ("x[0] = 1;\n  return 0;", 1, &["x[0]"]),
+        ("x[i] += 1;\n  return 0;", 2, &["x[i]"]),
+        ("return x[i]++;", 2, &["x[i]"]),
+        ("return ++x[i];", 2, &["x[i]"]),
+        ("return (x[i] = 4);", 1, &["x[i]"]),
     ] {
         let source = format!(
             "function f(x: number[] | Uint8Array, i: number): number {{\n  {body}\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
         );
-        let typed_ast = lowered(&source);
+        let typed_ast = lowered_writing(&source, writes);
         assert_eq!(kind_tests(&typed_ast), (tests, 0), "{body}");
     }
     // A write's chain: an `if` of the test, each block one store.
-    let typed_ast = lowered(
+    let typed_ast = lowered_writing(
         "function f(x: number[] | Uint8Array, i: number): void {\n  x[i] = 1;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["x[i]"],
     );
     let stores = typed_ast
         .stmt_ids()
@@ -284,8 +311,10 @@ fn an_array_held_at_an_object_type_is_told_from_the_object_by_is_array() {
     // beside an array or a string: the arrays' group holds it too, read by
     // index after `Array.isArray`; the objects' by name; a string beside
     // them, which the object type admits, is written by a `TypeError`.
-    let typed_ast = lowered(
+    // (PRF-021, D-935: `w`'s write is row `union-member-write`'s STC0075.)
+    let typed_ast = lowered_writing(
         "function r(x: string[] | { [k: number]: string }, i: number): string {\n  return x[i];\n}\nfunction p(o: string | { [n: number]: string }, i: number): string {\n  return o[i];\n}\nfunction w(x: string[] | { [k: number]: string }, i: number): void {\n  x[i] = \"a\";\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["x[i]"],
     );
     assert_eq!(kind_tests(&typed_ast), (0, 3));
     let throws = typed_ast
@@ -309,8 +338,10 @@ fn an_array_held_at_an_object_type_is_told_from_the_object_by_is_array() {
 #[test]
 fn a_match_array_beside_other_arrays_is_read_through_its_view() {
     // Every array is one at run time: no test, the match array's view.
-    let typed_ast = lowered(
+    // (PRF-021, D-935: `g`'s write is row `union-member-write`'s STC0075.)
+    let typed_ast = lowered_writing(
         "function f(x: string[] | RegExpMatchArray, i: number): string {\n  return x[i];\n}\nfunction g(x: string[] | RegExpMatchArray, i: number): void {\n  x[i] = \"w\";\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["x[i]"],
     );
     assert_eq!(kind_tests(&typed_ast), (0, 0));
     let views = expressions(&typed_ast)
@@ -367,23 +398,27 @@ fn an_element_an_object_literal_lacks_is_undefined() {
 
 #[test]
 fn the_constructs_lower_in_programs_with_errors_with_the_checkers_diagnostics_alone() {
+    // (PRF-021, D-935: the write through the cast to a union is row
+    // `union-member-write`'s STC0075 beside the checker's error.)
+    let write = union_write("(x as number[] | Uint8Array)[1]", "number[] | Uint8Array");
     let constructs = [
-        "  const a = u instanceof Uint8Array;\n",
-        "  const b = (u as Error).message;\n",
-        "  const c = (x as number[] | Uint8Array)[0];\n",
-        "  (x as number[] | Uint8Array)[1] = 2;\n",
-        "  const d = (x as string[] | { [k: number]: string })[0];\n",
-        "  const e = (t || {})[0];\n",
+        ("  const a = u instanceof Uint8Array;\n", None),
+        ("  const b = (u as Error).message;\n", None),
+        ("  const c = (x as number[] | Uint8Array)[0];\n", None),
+        ("  (x as number[] | Uint8Array)[1] = 2;\n", Some(write)),
+        (
+            "  const d = (x as string[] | { [k: number]: string })[0];\n",
+            None,
+        ),
+        ("  const e = (t || {})[0];\n", None),
     ];
-    for construct in constructs {
+    for (construct, rule) in constructs {
         let source = format!(
             "function f(u: unknown, x: unknown, t?: [number]): number {{\n  const bad: string = 1;\n{construct}  return 0;\n}}\n"
         );
-        assert_eq!(
-            messages(&source),
-            ["Type 'number' is not assignable to type 'string'."],
-            "{construct}"
-        );
+        let mut expected = vec!["Type 'number' is not assignable to type 'string'.".to_string()];
+        expected.extend(rule);
+        assert_eq!(messages(&source), expected, "{construct}");
     }
 }
 
@@ -409,7 +444,8 @@ fn many_element_reads_writes_and_kinds_lower_within_a_bound() {
     .unwrap();
     source.push_str("function main(): number {\n  return 0;\n}\n");
     let started = std::time::Instant::now();
-    let typed_ast = lowered(&source);
+    // (PRF-021, D-935: each write is row `union-member-write`'s STC0075.)
+    let typed_ast = lowered_writing(&source, &["x[i]"; 1_001]);
     let elapsed = started.elapsed();
     assert!(kind_tests(&typed_ast).0 >= 2_000);
     assert!(elapsed.as_secs() < 10, "{elapsed:?}");
@@ -438,11 +474,12 @@ fn the_trees_are_the_same_in_any_order_of_the_functions() {
         returns.sort_by(|left, right| left.0.cmp(&right.0));
         (kind_tests(typed_ast), casts, returns)
     };
+    // (PRF-021, D-935: `c`'s write is row `union-member-write`'s STC0075.)
     let trees: Vec<_> = [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [2, 0, 4, 1, 3]]
         .iter()
         .map(|order| {
             let source: String = order.iter().map(|index| functions[*index]).collect();
-            summary(&lowered(&source))
+            summary(&lowered_writing(&source, &["x[i]"]))
         })
         .collect();
     assert_eq!(trees[0].0, (3, 2));
@@ -455,82 +492,100 @@ fn the_trees_are_the_same_in_any_order_of_the_functions() {
 fn every_route_to_an_element_told_apart_by_kind_lowers() {
     // Each route that reaches the reads and writes of such a union (parity
     // 836, 837), with the tests it makes: (`instanceof Uint8Array`,
-    // `Array.isArray`).
-    for (function, tests) in [
+    // `Array.isArray`). (PRF-021, D-935: each write is row
+    // `union-member-write`'s STC0075.)
+    for (function, tests, writes) in [
         // Targets of patterns and of `for…of`, logical assignments.
         (
             "function p(x: number[] | Uint8Array, i: number): number {\n  [x[i]] = [5];\n  return 0;\n}\n",
             (1, 0),
+            &["x[i]"][..],
         ),
         (
             "function o(x: string[] | { [k: number]: string }, i: number): void {\n  ({ a: x[i] } = { a: \"z\" });\n}\n",
             (0, 1),
+            &["x[i]"],
         ),
         (
             "function f(x: number[] | Uint8Array): void {\n  for (x[0] of [1, 2]) {}\n}\n",
             (1, 0),
+            &["x[0]"],
         ),
         (
             "function l(x: number[] | Uint8Array, i: number): void {\n  x[i] ||= 7;\n}\n",
             (2, 0),
+            &["x[i]"],
         ),
         // A key that may name a member, defaulted and named pattern keys.
         (
             "function k(x: number[] | Uint8Array, key: \"length\" | 0): number {\n  return x[key];\n}\n",
             (1, 0),
+            &[],
         ),
         (
             "function d(x: number[] | Uint8Array, i: number): number {\n  const { [i]: c = 5 } = x;\n  return c;\n}\n",
             (1, 0),
+            &[],
         ),
         (
             "function n(x: number[] | Uint8Array, key: \"length\" | 0): number {\n  const { [key]: c } = x;\n  return c;\n}\n",
             (1, 0),
+            &[],
         ),
         (
             "function m(w: string[] | Record<number, string>): string {\n  const { \"1\": c = \"d\" } = w;\n  return c;\n}\n",
             (0, 1),
+            &[],
         ),
         // Match arrays alone, beside a string, beside a record.
         (
             "function a(x: RegExpMatchArray | RegExpExecArray, i: number): string {\n  x[i] = \"w\";\n  return x[i];\n}\n",
             (0, 0),
+            &["x[i]"],
         ),
         (
             "function s(x: string | RegExpMatchArray, i: number): string {\n  return x[i];\n}\n",
             (0, 0),
+            &[],
         ),
         (
             "function r(x: RegExpMatchArray | { [k: number]: string }, i: number): string {\n  return x[i];\n}\n",
             (0, 1),
+            &[],
         ),
         // Intersections, a generic one beside a string.
         (
             "function b(x: (Uint8Array & { e?: number }) | number[], i: number): number {\n  return x[i];\n}\n",
             (1, 0),
+            &[],
         ),
         (
             "function c(x: (number[] & { e?: number }) | Uint8Array, i: number): number {\n  return x[i];\n}\n",
             (1, 0),
+            &[],
         ),
         (
             "function g<T extends number[]>(x: (T & { e?: number }) | string, i: number): number | string {\n  return x[i];\n}\n",
             (0, 0),
+            &[],
         ),
         // A literal that lacks the element beside one that has it, both
         // read by name; records an array may be, told from one.
         (
             "function t(c: boolean, t?: [number, string]): number | undefined {\n  return (t || (c ? {} : { 0: 9 }))[0];\n}\n",
             (0, 1),
+            &[],
         ),
         (
             "function q(x: { [k: number]: string } | { [k: number]: string; n?: number }, i: number): string {\n  return x[i];\n}\n",
             (0, 1),
+            &[],
         ),
     ] {
-        let typed_ast = lowered(&format!(
-            "{function}function main(): number {{\n  return 0;\n}}\n"
-        ));
+        let typed_ast = lowered_writing(
+            &format!("{function}function main(): number {{\n  return 0;\n}}\n"),
+            writes,
+        );
         assert_eq!(kind_tests(&typed_ast), tests, "{function}");
     }
 }
@@ -603,10 +658,14 @@ fn a_byte_array_held_at_a_record_of_wider_values_stores_the_number_of_the_value(
             })
             .count()
     };
+    // (PRF-021, D-935: each write is row `union-member-write`'s STC0075.)
     for (value, converted) in [("\"a\"", 1), ("v", 1), ("300", 0), ("n", 0)] {
-        let typed_ast = lowered(&format!(
-            "function put(x: Uint8Array | {{ [k: number]: string | number }}, i: number, v: string | number, n: number): void {{\n  x[i] = {value};\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
-        ));
+        let typed_ast = lowered_writing(
+            &format!(
+                "function put(x: Uint8Array | {{ [k: number]: string | number }}, i: number, v: string | number, n: number): void {{\n  x[i] = {value};\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
+            ),
+            &["x[i]"],
+        );
         assert_eq!(pos(&typed_ast), converted, "{value}");
         // (Arrays may be held there too: `Array.isArray`, then the record.)
         assert_eq!(kind_tests(&typed_ast), (1, 1), "{value}");
@@ -625,10 +684,19 @@ fn a_byte_array_held_at_a_record_of_wider_values_stores_the_number_of_the_value(
 fn the_elements_absent_from_a_literal_by_a_key_of_several_names_are_undefined() {
     // `(t || {})[k]`, `k: 0 | 1`: each name absent from the literal
     // (parity 840). A pattern's read of it stays refused, as at the base
-    // (I-561).
-    let typed_ast = lowered(
-        "function f(t: [number, string] | undefined, k: 0 | 1): number | string | undefined {\n  return (t || {})[k];\n}\nfunction main(): number {\n  return 0;\n}\n",
-    );
+    // (I-561). (PRF-021, D-935: the read's key `k` is row
+    // `generic-limits`' STC0077, the receiver a union with a tuple.)
+    let source = "function f(t: [number, string] | undefined, k: 0 | 1): number | string | undefined {\n  return (t || {})[k];\n}\nfunction main(): number {\n  return 0;\n}\n";
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let found: Vec<(&str, &str)> = diagnostics
+        .iter()
+        .map(|d| {
+            let start = usize::try_from(d.span.start).unwrap();
+            let end = usize::try_from(d.span.end).unwrap();
+            (&source[start..end], d.message.as_str())
+        })
+        .collect();
+    assert_eq!(found, [("k", tuple_key("{} | [number, string]").as_str())]);
     assert_eq!(kind_tests(&typed_ast), (0, 1));
     assert_eq!(
         messages(
@@ -645,16 +713,24 @@ fn a_write_by_a_key_that_may_name_a_member_of_match_arrays_stays_refused() {
     // A union of match arrays is read through a view (D-668 (6)); its
     // write by a key that may name `length` (of a value of type `never`,
     // which TypeScript lets it write) is refused, as at the base (I-561).
-    for receiver in [
-        "string[] | RegExpMatchArray",
-        "RegExpMatchArray | RegExpExecArray",
+    // (PRF-021, D-935: the write is row `union-member-write`'s STC0075
+    // too.)
+    for (receiver, union) in [
+        ("string[] | RegExpMatchArray", "string[] | RegExpMatchArray"),
+        (
+            "RegExpMatchArray | RegExpExecArray",
+            "RegExpExecArray | RegExpMatchArray",
+        ),
     ] {
         let source = format!(
             "function w(x: {receiver}, k: \"length\" | 0): void {{\n  x[k] = 0 as never;\n}}\n"
         );
         assert_eq!(
             messages(&source),
-            [not_lowered("the element `x[k]` of a union of types")],
+            [
+                union_write("x[k]", union),
+                not_lowered("the element `x[k]` of a union of types")
+            ],
             "{receiver}"
         );
     }
@@ -681,18 +757,25 @@ fn values_beside_a_match_array_not_of_its_elements_stay_refused() {
     // A match array's view holds strings: a tuple of other elements or an
     // array of wider ones beside it is no value of the view (review
     // round 2), refused as at the base; arrays of strings are viewed (an
-    // exec array's form, round 4, below).
-    for (receiver, access) in [
-        ("[number, boolean] | RegExpMatchArray", "return x[i];"),
+    // exec array's form, round 4, below). (PRF-021, D-935: the tuple's
+    // read by `i` is row `generic-limits`' STC0077, the write row
+    // `union-member-write`'s STC0075.)
+    for (receiver, access, rule) in [
+        (
+            "[number, boolean] | RegExpMatchArray",
+            "return x[i];",
+            tuple_key("RegExpMatchArray | [number, boolean]"),
+        ),
         (
             "(string | number)[] | RegExpMatchArray",
             "x[i] = \"w\";\n  return 0;",
+            union_write("x[i]", "(string | number)[] | RegExpMatchArray"),
         ),
     ] {
         let source = format!("function f(x: {receiver}, i: number): unknown {{\n  {access}\n}}\n");
         assert_eq!(
             messages(&source),
-            [not_lowered("the element `x[i]` of a union of types")],
+            [rule, not_lowered("the element `x[i]` of a union of types")],
             "{receiver}"
         );
     }
@@ -745,8 +828,10 @@ fn a_record_of_a_tuples_elements_beside_byte_arrays_is_told_from_them_by_is_arra
     // a tuple of its length): its write joins the arrays' group, told
     // from the objects by `Array.isArray` (review round 2). The read of
     // the name `0` is one for every value (the base's, parity 841).
-    let typed_ast = lowered(
+    // (PRF-021, D-935: `w`'s write is row `union-member-write`'s STC0075.)
+    let typed_ast = lowered_writing(
         "function w(x: Uint8Array | { 0: number }): void {\n  x[0] = 7;\n}\nfunction r(x: Uint8Array | { 0: number }): number {\n  return x[0];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["x[0]"],
     );
     assert_eq!(kind_tests(&typed_ast), (1, 1));
 }
@@ -756,11 +841,18 @@ fn a_record_naming_an_element_past_the_tuples_asked_of_stays_refused() {
     // The tuple asked of is no longer than 64 elements, whatever numeral
     // the source writes (the rust fix check, round 2): a record of an
     // element's name past it stays refused beside byte arrays, as at the
-    // base; at it, it joins the arrays.
-    lowered("function w(x: Uint8Array | { 0: number; 63: number }): void {\n  x[0] = 7;\n}\n");
+    // base; at it, it joins the arrays. (PRF-021, D-935: each write
+    // `x[0]` through the union is row `union-member-write`'s STC0075.)
+    lowered_writing(
+        "function w(x: Uint8Array | { 0: number; 63: number }): void {\n  x[0] = 7;\n}\n",
+        &["x[0]"],
+    );
     assert_eq!(
         messages("function w(x: Uint8Array | { 0: number; 64: number }): void {\n  x[0] = 7;\n}\n"),
-        [not_lowered("the element `x[0]` of a union of types")]
+        [
+            union_write("x[0]", "Uint8Array | { 0: number; 64: number; }"),
+            not_lowered("the element `x[0]` of a union of types")
+        ]
     );
     // Beside no other kind of object, such a record is read by name, as
     // at the base (the behavior fix check, round 2).
@@ -782,8 +874,10 @@ fn a_record_naming_an_element_past_the_tuples_asked_of_stays_refused() {
     }
     writeln!(source, "function w(x: {union}): void {{\n  x[0] = 7;\n}}").unwrap();
     let start = std::time::Instant::now();
+    let (_, others) = common::typecheck_writing_through_unions(&source, FILE, &["x[0]"]);
+    let others: Vec<String> = others.into_iter().map(|d| d.message).collect();
     assert_eq!(
-        messages(&source),
+        others,
         [not_lowered("the element `x[0]` of a union of types")]
     );
     assert!(start.elapsed() < std::time::Duration::from_secs(20));

@@ -3,7 +3,9 @@
 // is read and written through the match array's view (INT-120; the base
 // failed the validator).
 function f(x: RegExpMatchArray | RegExpExecArray, i: number): string { return x[i]; }
-function w(x: RegExpMatchArray | RegExpExecArray, i: number): void { x[i] = "w"; }
+// (PRF-021, D-935) union-member-write: the write is through the value held
+// at the match arrays' array type (O-25 rejects a write through the union).
+function w(x: RegExpMatchArray | RegExpExecArray, i: number): void { const v: string[] = x; v[i] = "w"; }
 function main(): number {
   const m = "abc".match(/b/);
   const e = /c/.exec("abc");

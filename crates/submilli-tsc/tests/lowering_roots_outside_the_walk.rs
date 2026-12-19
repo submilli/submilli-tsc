@@ -62,6 +62,16 @@ fn alias_refusal() -> (String, String) {
     ("symbol".to_string(), not_lowered("the type `symbol`"))
 }
 
+/// Row `generic-limits`' error (STC0077, PRF-021, D-935) at `typeof a`
+/// written inside `a`'s own annotation.
+fn self_query() -> (String, String) {
+    (
+        "typeof a".to_string(),
+        "'typeof a' names 'a' inside its own type; this is excluded from this language profile."
+            .to_string(),
+    )
+}
+
 /// Asserts that `body` beside a refused `type S = symbol` gives the
 /// alias's refusal alone: the alias is the whole cause of every use's
 /// refusal, and none stays once it is fixed (`type S = number`).
@@ -366,10 +376,28 @@ fn a_circular_type_query_ends() {
     // refused for itself, as once the alias is fixed. (`r` is readonly: the
     // cast's `never` at a writable `r` would be row
     // `writable-member-invariance`'s error, O-21, PRF-020, D-933.)
-    rooted_at_alias_and_use(
-        "const a: { k: S; readonly r: typeof a } = 1 as unknown as { k: S; r: never };",
-        "{ k: S; readonly r: typeof a }",
-        "{ k: symbol; readonly r: ...; }",
+    // (PRF-021, D-935: `typeof a` names `a` inside its own type, row
+    // `generic-limits`' error first, in each program.)
+    let body = "const a: { k: S; readonly r: typeof a } = 1 as unknown as { k: S; r: never };";
+    let at = "{ k: S; readonly r: typeof a }";
+    let source = program(&format!("{SYMBOL}{body}"));
+    assert_eq!(
+        located(&source),
+        [
+            self_query(),
+            alias_refusal(),
+            (
+                at.to_string(),
+                not_lowered("the type `{ k: symbol; readonly r: ...; }`")
+            )
+        ],
+        "{source}"
+    );
+    let fixed = program(&format!("{NUMBER}{body}"));
+    let found = located(&fixed);
+    assert!(
+        found.len() == 2 && found[0] == self_query() && found[1].0 == at,
+        "{fixed}\n{found:#?}"
     );
 }
 
@@ -448,7 +476,9 @@ fn the_walks_before_the_types_are_declared_and_through_a_cycle_are_bounded() {
         "{:?}",
         started.elapsed()
     );
-    assert_eq!(found.first(), Some(&alias_refusal()));
+    // (PRF-021, D-935: `typeof a` names `a` inside its own type, row
+    // `generic-limits`' error first.)
+    assert_eq!(found.get(..2), Some(&[self_query(), alias_refusal()][..]));
 }
 
 #[test]
@@ -476,7 +506,9 @@ fn the_walks_reads_of_members_are_charged_and_past_its_budget_the_base_rule_deci
         "{:?}",
         started.elapsed()
     );
-    assert_eq!(found.first(), Some(&alias_refusal()));
+    // (PRF-021, D-935: `typeof a` names `a` inside its own type, row
+    // `generic-limits`' error first.)
+    assert_eq!(found.get(..2), Some(&[self_query(), alias_refusal()][..]));
     // Past the budget (interfaces each reading the end of a long chain,
     // before the types are declared), each use is the base's rule's: no
     // value through the alias is refused for it (the casts, the chain's
@@ -520,15 +552,26 @@ fn the_walks_questions_of_large_types_where_nothing_is_kept_are_bounded() {
     for i in 0..n {
         let _ = writeln!(uses, "  const v{i} = [a];");
     }
-    for body in [
-        format!(
-            "type Big = {{{fields} }};\nconst a: {{ k: S; c: Big }} = 1 as unknown as {{ k: S; c: Big }};\nconst g = <T,>(x: T): number => {{\n{uses}  return 1;\n}};"
+    // (PRF-021, D-935: the second program's `typeof a` names `a` inside
+    // its own type, row `generic-limits`' error first.)
+    for (body, queries_itself) in [
+        (
+            format!(
+                "type Big = {{{fields} }};\nconst a: {{ k: S; c: Big }} = 1 as unknown as {{ k: S; c: Big }};\nconst g = <T,>(x: T): number => {{\n{uses}  return 1;\n}};"
+            ),
+            false,
         ),
-        format!(
-            "type Big = {{{fields} }};\nconst a: {{ k: S; readonly r: typeof a; c: Big }} = 1 as unknown as {{ k: S; r: never; c: Big }};\n{uses}"
+        (
+            format!(
+                "type Big = {{{fields} }};\nconst a: {{ k: S; readonly r: typeof a; c: Big }} = 1 as unknown as {{ k: S; r: never; c: Big }};\n{uses}"
+            ),
+            true,
         ),
-        format!(
-            "type Big = {literals};\nconst a: {{ k: S; c: {{ toString: Big }} }} = 1 as unknown as {{ k: S; c: {{ toString: Big }} }};\nconst g = <T,>(x: T): number => {{\n{uses}  return 1;\n}};"
+        (
+            format!(
+                "type Big = {literals};\nconst a: {{ k: S; c: {{ toString: Big }} }} = 1 as unknown as {{ k: S; c: {{ toString: Big }} }};\nconst g = <T,>(x: T): number => {{\n{uses}  return 1;\n}};"
+            ),
+            false,
         ),
     ] {
         let source = program(&format!("{SYMBOL}{body}"));
@@ -539,6 +582,12 @@ fn the_walks_questions_of_large_types_where_nothing_is_kept_are_bounded() {
             "{:?}",
             started.elapsed()
         );
+        let found = if queries_itself {
+            assert_eq!(found.first(), Some(&self_query()));
+            &found[1..]
+        } else {
+            &found[..]
+        };
         assert_eq!(found.first(), Some(&alias_refusal()));
     }
 }

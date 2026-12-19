@@ -9,7 +9,9 @@ let log = "";
 function logged(): string { return log; }
 function L<T>(tag: string, v: T): T { log += tag; return v; }
 function u(...xs: [number] | [string, string]): number { return xs.length; }
-function m(...xs: [number] | [string, string]): number { xs[0] = 9; return xs.length; }
+// (PRF-021, D-935) union-member-write: the element is written on the member
+// it is a number of, narrowed by `length`.
+function m(...xs: [number] | [string, string]): number { if (xs.length === 1) xs[0] = 9; return xs.length; }
 function a(...xs: [number] | string[]): number { return xs.length; }
 function w(...xs: [number, string] | [string]): string { return String(xs[0]) + String(xs.length); }
 function f(n: number, ...xs: [number] | [string, string]): number { return n + xs.length; }

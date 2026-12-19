@@ -30,6 +30,23 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes through a union at each of
+/// `writes` (row `union-member-write`'s error, STC0075, PRF-021, D-935)
+/// and must lower with no other diagnostic (D-235).
+fn lowered_writing(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_through_unions(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
+/// The messages of `source`'s diagnostics other than the errors of row
+/// `union-member-write` (STC0075, PRF-021, D-935), which must be at each of
+/// `writes`.
+fn messages_writing(source: &str, writes: &[&str]) -> Vec<String> {
+    let (_, others) = common::typecheck_writing_through_unions(source, FILE, writes);
+    others.into_iter().map(|d| d.message).collect()
+}
+
 fn messages(source: &str) -> Vec<String> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
     diagnostics.into_iter().map(|d| d.message).collect()
@@ -164,8 +181,10 @@ fn a_member_of_a_union_of_classes_is_read_and_called_by_its_class() {
 #[test]
 fn a_class_s_instance_beside_other_values_is_told_apart_from_them() {
     // Beside an object type: the class tested, the objects read by name.
-    let typed_ast = lowered(
+    // (The write is row `union-member-write`'s error, PRF-021, D-935.)
+    let typed_ast = lowered_writing(
         "class E {\n  kind: string = \"e\";\n}\nfunction f(r: E | { kind: string }): string {\n  r.kind = r.kind + \"!\";\n  return r.kind;\n}\nfunction main(): number {\n  return f(new E()).length + f({ kind: \"ok\" }).length;\n}\n",
+        &["r.kind"],
     );
     assert_eq!(tested(&typed_ast), ["E", "E", "E"]);
     // Beside a primitive: the primitive's tag first, the class untested.
@@ -210,19 +229,30 @@ fn a_subclass_is_tested_before_its_bases() {
 
 #[test]
 fn a_member_of_a_union_of_classes_is_written_by_its_class() {
-    for (body, writes) in [
-        ("u.x = 7;\n  return u.x;", 1),
-        ("u.x += 10;\n  u.x++;\n  --u.x;\n  return u.x;", 3),
-        ("u[\"x\"] = u[\"x\"] + 5;\n  return u[\"x\"];", 1),
+    // (Each write is row `union-member-write`'s error since PRF-021,
+    // D-935; the program lowers beside it, D-235.)
+    for (body, writes, at) in [
+        ("u.x = 7;\n  return u.x;", 1, &["u.x"][..]),
+        (
+            "u.x += 10;\n  u.x++;\n  --u.x;\n  return u.x;",
+            3,
+            &["u.x", "u.x", "u.x"][..],
+        ),
+        (
+            "u[\"x\"] = u[\"x\"] + 5;\n  return u[\"x\"];",
+            1,
+            &["u[\"x\"]"][..],
+        ),
         (
             "({ x: u.x } = { x: 7 });\n  [u.x] = [u.x + 1];\n  return u.x;",
             2,
+            &["u.x", "u.x"][..],
         ),
     ] {
         let source = format!(
             "{TWO_CLASSES}function f(u: A | B): number {{\n  {body}\n}}\nfunction main(): number {{\n  return f(new A()) + f(new B());\n}}\n"
         );
-        let typed_ast = lowered(&source);
+        let typed_ast = lowered_writing(&source, at);
         // Each write an `if` on `A`'s test, a field's write in each block
         // on the held receiver viewed as the block's class.
         let ifs = stmts(&typed_ast)
@@ -243,8 +273,9 @@ fn a_member_of_a_union_of_classes_is_written_by_its_class() {
     }
     // Classes that all read the field from one declaration: written
     // through that class's view, untested (`view_member_receiver`).
-    let typed_ast = lowered(
+    let typed_ast = lowered_writing(
         "class A {\n  x: number = 1;\n}\nclass B extends A {\n  b = 0;\n}\nclass C extends A {\n  c = 0;\n}\nfunction f(u: B | C): number {\n  u.x = 4;\n  u.x += 1;\n  return u.x;\n}\nfunction main(): number {\n  return f(new B());\n}\n",
+        &["u.x", "u.x"],
     );
     assert!(tested(&typed_ast).is_empty());
     // A method written through such a union: the own property over the
@@ -253,7 +284,7 @@ fn a_member_of_a_union_of_classes_is_written_by_its_class() {
     let source = format!(
         "{TWO_CLASSES}function f(u: A | B): void {{\n  u.m = (n: number): number => n;\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
     );
-    let typed_ast = lowered(&source);
+    let typed_ast = lowered_writing(&source, &["u.m"]);
     let written = stmts(&typed_ast)
         .into_iter()
         .filter(|s| matches!(s, TypedStmtKind::AssignField { name, .. } if name.name == "m"))
@@ -261,8 +292,9 @@ fn a_member_of_a_union_of_classes_is_written_by_its_class() {
     assert!(written >= 1, "{source}");
     // A field of one class beside another's method, written: each class's
     // own write, told apart by `instanceof` (CD-022 (2) for the method's).
-    let typed_ast = lowered(
+    let typed_ast = lowered_writing(
         "class A {\n  x: () => number = () => 1;\n}\nclass B {\n  x(): number {\n    return 2;\n  }\n}\nfunction f(u: A | B): void {\n  u.x = () => 5;\n}\nfunction main(): number { return 0; }",
+        &["u.x"],
     );
     assert_eq!(tested(&typed_ast).len(), 1);
     let viewed = stmts(&typed_ast)
@@ -276,8 +308,9 @@ fn a_member_of_a_union_of_classes_is_written_by_its_class() {
         .count();
     assert_eq!(viewed, 2);
     // A logical assignment writes where it evaluates its right operand.
-    let typed_ast = lowered(
+    let typed_ast = lowered_writing(
         "class A {\n  x: number | undefined = undefined;\n  a = 0;\n}\nclass B {\n  x: number | undefined = 5;\n  b = 0;\n}\nfunction f(u: A | B): number {\n  u.x ??= 9;\n  return u.x;\n}\nfunction main(): number {\n  return f(new A()) + f(new B());\n}\n",
+        &["u.x"],
     );
     assert!(chain_heads(&typed_ast).contains(&"A".to_string()));
 }
@@ -345,7 +378,8 @@ fn instances_of_one_generic_class_are_its_group() {
 fn an_intersection_with_a_class_s_instance_is_that_class_s_group() {
     // `this & { … }` beside an unrelated class (I-371, review round 1):
     // read, written, taken by a pattern and called, tested as the class
-    // and viewed as its instance.
+    // and viewed as its instance. (The write is row `union-member-write`'s
+    // error, PRF-021, D-935.)
     for other in [
         "class Q {\n  v = 2;\n  m(): number {\n    return 2;\n  }\n}",
         "class Q extends P {\n  override v = 2;\n  override m(): number {\n    return 2;\n  }\n}",
@@ -353,7 +387,7 @@ fn an_intersection_with_a_class_s_instance_is_that_class_s_group() {
         let source = format!(
             "class P {{\n  v = 1;\n  m(): number {{\n    return 1;\n  }}\n  c(o: (this & {{ extra?: number }}) | Q): number {{\n    o.v = o.v + 10;\n    const {{ v }} = o;\n    return v + o.m();\n  }}\n}}\n{other}\nfunction main(): number {{\n  return new P().c(new Q());\n}}\n"
         );
-        let typed_ast = lowered(&source);
+        let typed_ast = lowered_writing(&source, &["o.v"]);
         assert!(
             class_views(&typed_ast).iter().all(|v| v == "P" || v == "Q"),
             "{source}"
@@ -368,41 +402,57 @@ fn an_intersection_with_a_class_s_instance_is_that_class_s_group() {
     // round 2): the contract writes one with an object type's part as one
     // object type holding the class's members, read and written by name
     // with the objects of no class; one of two classes, or of a type
-    // parameter, as the class's. In every route and either order.
-    for (union, body) in [
+    // parameter, as the class's. In every route and either order. (Each
+    // write is row `union-member-write`'s error, PRF-021, D-935.)
+    for (union, body, writes) in [
         (
             "(A & { y: number }) | B",
             "u.x = u.x + 3;\n  const { x } = u;\n  return x + u.m();",
+            &["u.x"][..],
         ),
-        ("B | (A & { y: number })", "return u.x + u.m();"),
-        ("(A & { readonly brand?: \"a\" }) | B", "return u.x;"),
-        ("(A & C) | B", "return u.x + u.m();"),
-        ("(A & T) | B", "return u.x;"),
+        ("B | (A & { y: number })", "return u.x + u.m();", &[][..]),
+        (
+            "(A & { readonly brand?: \"a\" }) | B",
+            "return u.x;",
+            &[][..],
+        ),
+        ("(A & C) | B", "return u.x + u.m();", &[][..]),
+        ("(A & T) | B", "return u.x;", &[][..]),
     ] {
         let source = format!(
             "class A {{\n  x = 1;\n  y = 2;\n  m(): number {{\n    return 10;\n  }}\n}}\nclass B {{\n  x = 2;\n  y = 3;\n  m(): number {{\n    return 20;\n  }}\n}}\nclass C {{\n  c = 0;\n}}\nfunction f<T extends object>(u: {union}): number {{\n  {body}\n}}\nfunction main(): number {{\n  return f<C>(new B());\n}}\n"
         );
-        lowered(&source);
+        lowered_writing(&source, writes);
     }
     // Such an intersection beside its own class's instance (review round
     // 3): no class's view takes it (it is no class's instance to the tree);
     // read, called, written and taken by name and by class, in either order.
-    for (union, body) in [
-        ("(A & C) | A", "return u.x;"),
+    // (Each write is row `union-member-write`'s error, PRF-021, D-935.)
+    for (union, body, writes) in [
+        ("(A & C) | A", "return u.x;", &[][..]),
         (
             "A | (A & C)",
             "u.x = 5;\n  u.x += 1;\n  const { x } = u;\n  return x + u.m();",
+            &["u.x", "u.x"][..],
         ),
-        ("(A & C) | A | undefined", "return u?.x ?? 0;"),
-        ("(A & { readonly brand?: \"a\" }) | A", "return u.x;"),
-        ("(B & { k?: number }) | A", "return u.m();"),
-        ("(B & C) | A", "u.x = 5;\n  return u.x + u.m();"),
-        ("A | (B & C)", "return u.x + u.m();"),
+        ("(A & C) | A | undefined", "return u?.x ?? 0;", &[][..]),
+        (
+            "(A & { readonly brand?: \"a\" }) | A",
+            "return u.x;",
+            &[][..],
+        ),
+        ("(B & { k?: number }) | A", "return u.m();", &[][..]),
+        (
+            "(B & C) | A",
+            "u.x = 5;\n  return u.x + u.m();",
+            &["u.x"][..],
+        ),
+        ("A | (B & C)", "return u.x + u.m();", &[][..]),
     ] {
         let source = format!(
             "class A {{\n  x: number = 1;\n  m(): number {{\n    return 10;\n  }}\n}}\nclass B extends A {{\n  override x: number = 2;\n  override m(): number {{\n    return 20;\n  }}\n}}\nclass C {{\n  c = 0;\n}}\nfunction f(u: {union}): number {{\n  {body}\n}}\nfunction main(): number {{\n  return f(new A());\n}}\n"
         );
-        lowered(&source);
+        lowered_writing(&source, writes);
     }
     // And a class's `this` beside such an intersection (`Q` declares the
     // optional `e` its value is passed at, row `optional-member-width`,
@@ -525,12 +575,13 @@ fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
 
 #[test]
 fn the_dispatch_by_class_lowers_in_a_program_with_errors() {
-    // The checker's error alone (INT-026): the dispatch adds none.
+    // The checker's error alone (INT-026): the dispatch adds none. (The
+    // write is row `union-member-write`'s error, PRF-021, D-935.)
     let source = format!(
         "{TWO_CLASSES}const bad: number = \"x\";\nfunction f(u: A | B): number {{\n  u.x = u.m(1);\n  return u.x;\n}}\nfunction main(): number {{\n  return f(new A());\n}}\n"
     );
     assert_eq!(
-        messages(&source),
+        messages_writing(&source, &["u.x"]),
         ["Type 'string' is not assignable to type 'number'."]
     );
     // An error inside the dispatched call: the checker's.
@@ -561,7 +612,8 @@ fn a_union_of_many_classes_and_a_long_chain_lower_in_bounded_time() {
     )
     .unwrap();
     let started = std::time::Instant::now();
-    let found = messages(&source);
+    // (The write is row `union-member-write`'s error, PRF-021, D-935.)
+    let found = messages_writing(&source, &["u.x"]);
     assert!(
         started.elapsed() < std::time::Duration::from_secs(20),
         "{:?}",
@@ -595,7 +647,8 @@ fn a_union_of_many_classes_and_a_long_chain_lower_in_bounded_time() {
     )
     .unwrap();
     let started = std::time::Instant::now();
-    let found = messages(&source);
+    // (The write is row `union-member-write`'s error, PRF-021, D-935.)
+    let found = messages_writing(&source, &["u.x"]);
     assert!(
         started.elapsed() < std::time::Duration::from_secs(20),
         "{:?}",

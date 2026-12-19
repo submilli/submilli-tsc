@@ -27,6 +27,15 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes through a union at each of
+/// `writes` (row `union-member-write`'s error, STC0075, PRF-021, D-935)
+/// and must lower with no other diagnostic (D-235).
+fn lowered_writing(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_through_unions(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -149,17 +158,21 @@ fn what_the_read_by_class_does_not_take_keeps_its_route() {
 
 #[test]
 fn a_write_by_a_key_of_names_writes_each_name_by_class() {
+    // (Each write is row `union-member-write`'s error, PRF-021, D-935.)
     for body in ["u[k] = 9;", "u[k] += 10;"] {
         let source =
             format!("{CLASSES}function f(u: A | B, k: \"x\" | \"y\"): void {{\n  {body}\n}}\n");
-        let typed_ast = lowered(&source);
+        let typed_ast = lowered_writing(&source, &["u[k]"]);
         assert!(tests_class(&typed_ast), "{source}");
         assert!(holds(&typed_ast, "key"), "{source}");
     }
     let source = format!(
         "{CLASSES}function f<K extends \"x\" | \"y\">(u: A | B | {{ x: number; y: number }}, k: K): void {{\n  u[k] = 9;\n}}\n"
     );
-    assert!(tests_class(&lowered(&source)), "{source}");
+    assert!(
+        tests_class(&lowered_writing(&source, &["u[k]"])),
+        "{source}"
+    );
 }
 
 #[test]
@@ -324,22 +337,32 @@ fn messages(source: &str) -> Vec<String> {
     diagnostics.into_iter().map(|d| d.message).collect()
 }
 
+/// The messages of `source`'s diagnostics other than the errors of row
+/// `union-member-write` (STC0075, PRF-021, D-935), which must be at each of
+/// `writes`, in order.
+fn messages_writing(source: &str, writes: &[&str]) -> Vec<String> {
+    let (_, others) = common::typecheck_writing_through_unions(source, FILE, writes);
+    others.into_iter().map(|d| d.message).collect()
+}
+
 #[test]
 fn the_keyed_forms_lower_in_programs_with_errors() {
     // (INT-026.) The checker's error elsewhere alone: each form adds none.
+    // (The first form's write is row `union-member-write`'s error, PRF-021,
+    // D-935.)
     let forms = [
-        format!("{CLASSES}function f(u: A | B, k: \"x\" | \"y\"): number {{\n  u[k] = 1;\n  return u[k];\n}}\n"),
-        format!("{CLASSES}function f<K extends \"x\">(u: A | B, k: K): number {{\n  return u[k];\n}}\n"),
-        "class P {\n  v = 1;\n  a(x: number): number {\n    return this.v + x;\n  }\n  b = (x: number) => 7 + x;\n  c?: (x: number) => number;\n}\nfunction f(o: P, k: \"a\" | \"b\"): number {\n  return o[k](1) + (o[k as \"a\" | \"c\"]?.(2) ?? 0) + o[k]!(3);\n}\n".to_string(),
-        "class A {\n  k = 1;\n  m(x: 1): number {\n    return this.k + x;\n  }\n}\ntype B = { m: (x: 1) => number };\nfunction f(u: A | B): number {\n  return (u.m as (x: 1, y: string) => number)(1, \"q\");\n}\n".to_string(),
-        "const id = <T,>(x: T): T => x;\nclass A {\n  m(...xs: [\"a\", (x: number) => number] | [\"b\", (x: string) => string]): number {\n    return 1;\n  }\n}\nclass B {\n  m(...xs: [\"a\", (x: number) => number] | [\"b\", (x: string) => string]): number {\n    return 2;\n  }\n}\nfunction f(o: A | B): number {\n  return o.m(\"a\", id);\n}\n".to_string(),
-        "const pair: [string, number] = [\"b\", 0];\nclass P {\n  static tag: string = \"p\";\n  static m(x: string | string[]): number {\n    return this.tag.length + x.indexOf(...pair);\n  }\n}\nclass Q extends P {}\n".to_string(),
+        (format!("{CLASSES}function f(u: A | B, k: \"x\" | \"y\"): number {{\n  u[k] = 1;\n  return u[k];\n}}\n"), &["u[k]"][..]),
+        (format!("{CLASSES}function f<K extends \"x\">(u: A | B, k: K): number {{\n  return u[k];\n}}\n"), &[][..]),
+        ("class P {\n  v = 1;\n  a(x: number): number {\n    return this.v + x;\n  }\n  b = (x: number) => 7 + x;\n  c?: (x: number) => number;\n}\nfunction f(o: P, k: \"a\" | \"b\"): number {\n  return o[k](1) + (o[k as \"a\" | \"c\"]?.(2) ?? 0) + o[k]!(3);\n}\n".to_string(), &[][..]),
+        ("class A {\n  k = 1;\n  m(x: 1): number {\n    return this.k + x;\n  }\n}\ntype B = { m: (x: 1) => number };\nfunction f(u: A | B): number {\n  return (u.m as (x: 1, y: string) => number)(1, \"q\");\n}\n".to_string(), &[][..]),
+        ("const id = <T,>(x: T): T => x;\nclass A {\n  m(...xs: [\"a\", (x: number) => number] | [\"b\", (x: string) => string]): number {\n    return 1;\n  }\n}\nclass B {\n  m(...xs: [\"a\", (x: number) => number] | [\"b\", (x: string) => string]): number {\n    return 2;\n  }\n}\nfunction f(o: A | B): number {\n  return o.m(\"a\", id);\n}\n".to_string(), &[][..]),
+        ("const pair: [string, number] = [\"b\", 0];\nclass P {\n  static tag: string = \"p\";\n  static m(x: string | string[]): number {\n    return this.tag.length + x.indexOf(...pair);\n  }\n}\nclass Q extends P {}\n".to_string(), &[][..]),
     ];
-    for form in &forms {
-        lowered(form);
+    for (form, writes) in &forms {
+        lowered_writing(form, writes);
         let source = format!("const bad: number = \"x\";\n{form}");
         assert_eq!(
-            messages(&source),
+            messages_writing(&source, writes),
             ["Type 'string' is not assignable to type 'number'."],
             "{source}"
         );
@@ -379,11 +402,16 @@ fn a_type_parameters_value_of_a_bound_of_classes_is_read_by_the_keys_name() {
             "{source}"
         );
     }
+    // (Each write, through `T`'s bound of a union, is row
+    // `union-member-write`'s error, PRF-021, D-935.)
     for body in ["c[k] = 9;", "c[k] += 9;"] {
         let source = format!(
             "{classes}function h<T extends A | B, K extends \"x\">(c: T, k: K): number {{\n  {body}\n  return c.x;\n}}\n"
         );
-        assert!(!holds(&lowered(&source), "key"), "{source}");
+        assert!(
+            !holds(&lowered_writing(&source, &["c[k]"]), "key"),
+            "{source}"
+        );
     }
     // By a key of several names: the dispatch over the bound's classes,
     // the held receiver viewed as each (I-443), through a bound that is a

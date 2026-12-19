@@ -1335,10 +1335,10 @@ fn calls_through_casts_bind_their_arguments_as_javascript_does() {
         );
     }
     // A position the cast's type does not have (`() => number` of a
-    // member of one required parameter): TypeScript's behavior, row
-    // `cast-call-absent-argument` (`Proposed`, owner PRF-018, D-907): no
-    // error of the checker's, and the cast stays the lowering's planned
-    // refusal (a cast to a function type of fewer parameters, row
+    // member of one required parameter): row `cast-call-absent-argument`
+    // (O-189, D-935) rejects the cast as O-172 does (TS2352 with the
+    // arity's reason), and its error covers the lowering's refusal of
+    // the cast (a cast to a function type of fewer parameters, row
     // `cast-targets`).
     for body in ["(C.n as () => number)()", "(C.t as () => number)()"] {
         let source =
@@ -1346,9 +1346,11 @@ fn calls_through_casts_bind_their_arguments_as_javascript_does() {
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
         assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
         assert!(
-            diagnostics[0]
-                .message
-                .starts_with("this compiler cannot lower a cast to `() => number`"),
+            diagnostics[0].message.starts_with("Conversion of type '")
+                && diagnostics[0]
+                    .help
+                    .iter()
+                    .any(|help| help.starts_with("Target signature provides too few arguments.")),
             "{source}\n{diagnostics:#?}"
         );
     }

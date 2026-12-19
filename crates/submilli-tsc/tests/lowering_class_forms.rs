@@ -37,6 +37,15 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes through a union at each of
+/// `writes` (row `union-member-write`'s error, STC0075, PRF-021, D-935)
+/// and must lower with no other diagnostic (D-235).
+fn lowered_writing(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_through_unions(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 /// The typed AST of `source`, a program with errors (INT-026), whose
 /// diagnostics are each of `expected`: its code, the source text it is at
 /// and its row of `docs/divergences.md` (PRF-020, D-933), the checker's
@@ -506,9 +515,11 @@ fn a_classs_optional_method_is_read_as_its_property_off_a_narrowed_this_or_a_tes
 
 #[test]
 fn a_union_of_subclasses_that_redeclare_a_member_is_viewed_as_the_class_that_declares_it_first() {
-    // I-333.
-    let typed_ast = lowered(
+    // I-333. (PRF-021, D-935: `u.x = 4` writes through the union `B | C`,
+    // row `union-member-write`'s error; the tree is the same.)
+    let typed_ast = lowered_writing(
         "class A {\n  x: number = 0;\n  m(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  x: number = 20;\n  m(): number {\n    return 2;\n  }\n}\nclass C extends A {\n  m(): number {\n    return 3;\n  }\n}\nfunction f(u: B | C): number {\n  u.x = 4;\n  return u.m() + u.x;\n}\nfunction main(): number { return f(new B()); }\n",
+        &["u.x"],
     );
     let a = main_of("A");
     assert!(exprs(&typed_ast).iter().any(|e| matches!(&e.kind,

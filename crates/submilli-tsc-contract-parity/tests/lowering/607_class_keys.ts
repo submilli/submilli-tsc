@@ -97,10 +97,18 @@ function main(): number {
   const u: Left | Right = Math.random() < 2 ? new Right() : new Left();
   const uk: "x" | "y" = Math.random() < 2 ? "y" : "x";
   check(u[uk] === 20, 18);
-  u[uk] += 1;
   const ux: "x" = "x";
-  u[ux] = 4;
-  check(u.y === 21 && u.x === 4 && (u[ux] = 9) === 9, 19);
+  // (PRF-021, D-935) union-member-write: the union of subclasses' instances
+  // is written by the keys on each member, narrowed by `instanceof`.
+  if (u instanceof Right) {
+    u[uk] += 1;
+    u[ux] = 4;
+    check(u.y === 21 && u.x === 4 && (u[ux] = 9) === 9, 19);
+  } else {
+    u[uk] += 1;
+    u[ux] = 4;
+    check(u.y === 21 && u.x === 4 && (u[ux] = 9) === 9, 19);
+  }
   const n = new Indexed();
   let j: 0 | 1 | "z" = Math.random() < 2 ? 1 : 0;
   check(n[j] === 6, 20);

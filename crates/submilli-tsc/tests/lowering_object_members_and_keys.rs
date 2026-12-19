@@ -41,6 +41,15 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes through a union at each of
+/// `writes` (row `union-member-write`'s error, STC0075, PRF-021, D-935)
+/// and must lower with no other diagnostic (D-235).
+fn lowered_writing(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_through_unions(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 fn expressions(typed_ast: &TypedAst) -> Vec<&TypedExpr> {
     (0..typed_ast.exprs_len())
         .map(|index| {
@@ -293,24 +302,31 @@ fn tests_class(typed_ast: &TypedAst) -> bool {
 fn a_member_of_classes_by_a_key_of_numbers_is_read_by_class() {
     // (I-445.) Each number names the member of its canonical text, read by
     // class, beside names; of a type parameter's key, written too.
-    for (signature, body) in [
-        ("<K extends 0>(u: A | B, k: K)", "return u[k];"),
-        ("(u: A | B, k: 0 | 1)", "return u[k];"),
-        ("(u: A | B, k: 0 | \"x\")", "return String(u[k]);"),
-        ("(u: A | B, k: 0 | \"0\")", "return u[k];"),
+    // (PRF-021, D-935: the write `u[k] = "z"` writes through the union
+    // `A | B`, row `union-member-write`'s error, beside the checker's.)
+    for (signature, body, writes) in [
+        ("<K extends 0>(u: A | B, k: K)", "return u[k];", &[][..]),
+        ("(u: A | B, k: 0 | 1)", "return u[k];", &[][..]),
+        ("(u: A | B, k: 0 | \"x\")", "return String(u[k]);", &[][..]),
+        ("(u: A | B, k: 0 | \"0\")", "return u[k];", &[][..]),
         (
             "<K extends 0>(u: A | B, k: K)",
             "u[k] = \"z\";\n  return u[k];",
+            &["u[k]"][..],
         ),
         (
             "<K extends 0>(u: A | B | undefined, k: K)",
             "return u?.[k] ?? \"\";",
+            &[][..],
         ),
     ] {
         let source = format!("{NUMBERED}function r{signature}: string {{\n  {body}\n}}\n");
-        let typed_ast = lowered(&source);
+        let typed_ast = lowered_writing(&source, writes);
         assert!(tests_class(&typed_ast), "{source}");
-        has_only_the_checkers_error(&source);
+        let with_error = format!("{UNRELATED_ERROR}{source}");
+        let (_, others) = common::typecheck_writing_through_unions(&with_error, FILE, writes);
+        let others: Vec<String> = others.into_iter().map(|d| d.message).collect();
+        assert_eq!(others, [UNRELATED_MESSAGE], "{with_error}");
     }
     // (Round 1.) A call by such a key of the classes' methods and fields.
     for (signature, body) in [

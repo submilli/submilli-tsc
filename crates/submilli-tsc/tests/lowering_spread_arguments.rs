@@ -24,6 +24,15 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes through a union at each of
+/// `writes` (row `union-member-write`'s error, STC0075, PRF-021, D-935)
+/// and must lower with no other diagnostic (D-235).
+fn lowered_writing(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_through_unions(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 /// The diagnostics of `source`, each with the source text it is at.
 fn located(source: &str) -> Vec<(String, String)> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
@@ -1177,9 +1186,11 @@ fn a_spread_into_a_rest_parameter_of_a_union_packs_the_member_its_elements_are_o
         f[0].contains("#[...p, 1][0]") && f[0].contains("slice"),
         "{f:?}"
     );
-    // The packed array holds a copy: the spread's value is its source.
-    let t = lowered(
+    // The packed array holds a copy: the spread's value is its source. (The
+    // write is row `union-member-write`'s error, PRF-021, D-935.)
+    let t = lowered_writing(
         "function m(...xs: [number] | [string, string]): number { xs[0] = 9; return xs.length; }\nfunction main(t: [number]): number { return m(...t) + t[0]; }\n",
+        &["xs[0]"],
     );
     assert_eq!(calls(&t, "m"), ["m([...t])"]);
 }

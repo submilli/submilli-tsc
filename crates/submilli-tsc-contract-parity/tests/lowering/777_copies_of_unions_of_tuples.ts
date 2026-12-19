@@ -31,7 +31,13 @@ function prefixed(v: [number] | [string, string]): string {
 }
 function readonlyCopy(v: readonly [number] | readonly [string, string]): number {
   const c: [number] | [string, string] = [...v];
-  c[0] = c.length === 1 ? 5 : "z";
+  // (PRF-021, D-935) union-member-write: the copy's first element written
+  // in each tuple's branch (O-25 rejects the write through the union).
+  if (c.length === 1) {
+    c[0] = 5;
+  } else {
+    c[0] = "z";
+  }
   return c.length;
 }
 function main(): number {

@@ -252,6 +252,7 @@ pub fn check(
             // rejected are dropped after it (D-859). A lowering that fails
             // keeps the diagnostics before it.
             let covering = gate.without_errors(&projected);
+            let covering = without_uncovering_rules(covering);
             let lowered =
                 crate::lowering::lower(pool, &files, scope, package_name, unit, &covering, made);
             drop(covering);
@@ -299,11 +300,13 @@ pub type Checked = (
 /// of the length form of the `Array` constructor (`array_rules`) and of
 /// the exceptions, a thrown value of no `Error` class and a catch clause no
 /// error reaches (`exception_rules`), in that order, with the others of
-/// the layer: of a module-level `let`'s initializer, a variable's definite
+/// the layer: the writes through a union or a brand (`member_rules`,
+/// after a `delete`'s, `delete_rules`), and of a module-level `let`'s initializer, a variable's definite
 /// assignment assertion and a union with `void` outside a return type
 /// among them (`declaration_rules`); then a read narrowed to the type
 /// `Function` (`function_type_rules`) and a value of a type parameter a
-/// function literal shares with an enclosing one (`generic_rules`); then,
+/// function literal shares with an enclosing one (`generic_rules`) and the
+/// runtime's limits of the generic forms (`generic_rules::limits`); then,
 /// over every error before it, the `any` ban (`any_rules`). Last, over all
 /// of `reported`, each suppression directive's warning and the row named
 /// on each error a directive no longer hides (`directive_rules`). The
@@ -357,6 +360,12 @@ pub(crate) fn submilli_checks(
         files,
         &pin_errors,
     )?);
+    reported.extend(crate::member_rules::check(
+        program,
+        pool,
+        files,
+        &pin_errors,
+    )?);
     reported.extend(crate::function_rules::check(program, pool, files)?);
     reported.extend(crate::early_error_rules::check(
         program.ast(),
@@ -390,10 +399,49 @@ pub(crate) fn submilli_checks(
     reported.extend(function_types);
     let shared = crate::generic_rules::check(program, pool, files)?;
     reported.extend(shared);
+    reported.extend(crate::generic_rules::limits::check(
+        program,
+        pool,
+        files,
+        &pin_errors,
+    )?);
     let anys = crate::any_rules::check(program, pool, files, &gate, reported)?;
     reported.extend(anys);
     crate::directive_rules::check(program.ast(), files, reported)?;
     Ok((gate, found.made))
+}
+
+/// The Submilli codes whose errors cover nothing of the lowering's (PRF-021,
+/// D-935): rules after the check that reject a construct the lowering
+/// lowers as TypeScript means it (a write through a union or a brand, the
+/// runtime's limits of the generic forms), so that the lowering runs as
+/// without them, as it runs without the gate's errors (D-859).
+const UNCOVERING: [crate::diagnostic::Stc; 3] = [
+    crate::diagnostic::Stc::UnionMemberWrite,
+    crate::diagnostic::Stc::BrandedMemberWrite,
+    crate::diagnostic::Stc::GenericLimits,
+];
+
+/// `covering` without the errors of [`UNCOVERING`]'s codes.
+fn without_uncovering_rules(
+    covering: std::borrow::Cow<'_, [crate::diagnostic::Diagnostic]>,
+) -> std::borrow::Cow<'_, [crate::diagnostic::Diagnostic]> {
+    let uncovering = |diagnostic: &crate::diagnostic::Diagnostic| {
+        let crate::diagnostic::Code::Stc(stc) = diagnostic.code else {
+            return false;
+        };
+        UNCOVERING.contains(&stc)
+    };
+    if !covering.iter().any(uncovering) {
+        return covering;
+    }
+    std::borrow::Cow::Owned(
+        covering
+            .iter()
+            .filter(|diagnostic| !uncovering(diagnostic))
+            .cloned()
+            .collect(),
+    )
 }
 
 /// Whether `diagnostics` has an error.

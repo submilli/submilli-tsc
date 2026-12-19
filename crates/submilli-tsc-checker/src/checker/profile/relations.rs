@@ -80,7 +80,9 @@
 //!   reads a generic signature's written parameters, and runs wherever the
 //!   cast's comparability relates two signatures (a member's function, a
 //!   callback's parameter); a rest of a type parameter is read by its
-//!   constraint's tuple (I-791);
+//!   constraint's tuple (I-791); and the row of O-189,
+//!   `cast-call-absent-argument` (D-935): such a parameter at a position
+//!   past the cast's type's parameters;
 //! - [`Checker::hook_method_variance`]: row `method-parameter-variance`
 //!   (O-23, D-918): in the strict assignability, the parameters and `this`
 //!   of a method, a method signature or a constructor target the program
@@ -136,6 +138,8 @@ const EMPTY_OBJECT_TYPE: &str = "empty-object-type";
 const RELATION_DEPTH: &str = "relation-depth";
 /// Row `cast-call-missing-argument` (O-172).
 const CAST_CALL_MISSING_ARGUMENT: &str = "cast-call-missing-argument";
+/// Row `cast-call-absent-argument` (O-189).
+const CAST_CALL_ABSENT_ARGUMENT: &str = "cast-call-absent-argument";
 /// Row `method-parameter-variance` (O-23).
 const METHOD_PARAMETER_VARIANCE: &str = "method-parameter-variance";
 /// Row `callback-return-variance` (O-24).
@@ -188,6 +192,25 @@ const UNHOOKED: OrientationMark = OrientationMark {
     hash: 0x1319_8a2e_0370_7344,
 };
 
+/// A pair related while row `shared-type-parameter-assignment` asks the
+/// pin's relation of a pair its fresh instance failed (D-935 (2),
+/// `StrictCheck::pin_signatures`): O-185 is inert there, so no answer for
+/// a run where it is not, nor the other way.
+const PIN_SIGNATURES: OrientationMark = OrientationMark {
+    state: 1 << 24,
+    hash: 0x3f84_d5b5_b547_0917,
+};
+
+/// A pair related inside the relation of a pair to a generic target's
+/// fresh instance (D-935 (2), `StrictCheck::in_fresh_instance`): a nested
+/// pair's fresh failure there is decided by the enclosing pair's pin
+/// relation, not its own, so it fails with no cause, and is no answer for
+/// a run outside one, nor the other way.
+const IN_FRESH_INSTANCE: OrientationMark = OrientationMark {
+    state: 1 << 23,
+    hash: 0x6c5a_8e2f_d41b_93a7,
+};
+
 /// A pair whose source is a type held at the site alone that the pin does
 /// not mark fresh (D-933, `StrictCheck::held_source`).
 const HELD_SOURCE: OrientationMark = OrientationMark {
@@ -233,7 +256,7 @@ pub enum SignatureHooks {
 /// and the message that says why, with its arguments.
 #[derive(Clone, Debug)]
 pub(crate) struct Fired {
-    row: &'static str,
+    pub(super) row: &'static str,
     message: &'static Message,
     args: FiredArgs,
 }
@@ -270,6 +293,8 @@ struct SavedSite {
     aliased: bool,
     flowing: bool,
     unhooked: bool,
+    pin_signatures: bool,
+    in_fresh_instance: bool,
     held_source: Option<TypeId>,
     written: Vec<(Node, Node)>,
     wrote_empty_array: bool,
@@ -323,7 +348,7 @@ impl CastValue {
 /// cast's value at its type (oriented by the value, D-907), or a cast's
 /// proof (D-919).
 #[derive(Clone, Copy, Debug)]
-enum RunOf {
+pub(super) enum RunOf {
     /// A relation of no cast.
     Plain,
     /// A cast's strict comparability, with the value at this side.
@@ -414,6 +439,20 @@ pub struct StrictCheck {
     /// class's (O-163); the pairs are held by keys of their own
     /// (`oriented_key`).
     pub(super) unhooked: bool,
+    /// While row `shared-type-parameter-assignment` relates a pair whose
+    /// fresh instance failed by the pin's relation (D-935 (2),
+    /// `enter_pin_signatures`): O-185's hook is inert, so a nested
+    /// signature's pair is related as the pin relates it (once, not
+    /// again each way), and the pairs are held by keys of their own
+    /// (`oriented_key`).
+    pub(super) pin_signatures: bool,
+    /// While row `shared-type-parameter-assignment` relates a pair to a
+    /// generic target's fresh instance (D-935 (2),
+    /// `enter_fresh_instance`): a nested pair whose fresh instance fails
+    /// asks no pin relation of its own, as the enclosing pair's, with
+    /// O-185 inert, decides for every level (one pin relation, not one per
+    /// level); the pairs are held by keys of their own (`oriented_key`).
+    pub(super) in_fresh_instance: bool,
     /// A type held at the site alone as a fresh literal's is, though the
     /// pin does not mark it fresh (D-933): an object literal's that a
     /// union absorbed, related at its operand, or a fresh literal's
@@ -455,7 +494,7 @@ pub struct StrictCheck {
     /// The sites whose relation a hook could not decide, or that a run of
     /// the strict check met (I-786), to check again when the source file's
     /// check ends ([`Checker::check_deferred_sites`]).
-    deferred: Vec<DeferredSite>,
+    pub(super) deferred: Vec<DeferredSite>,
     /// The nodes of the sites met by a run while deferred sites are checked
     /// again, each deferred once more at most ([`Checker::defers_nested`]).
     redeferred: FxHashSet<Node>,
@@ -520,6 +559,18 @@ pub struct StrictCheck {
     /// What the strict check of the dropped members keeps for the whole
     /// program (`profile::absorbed`): the pairs that held, the plans.
     pub(super) absorbed: super::absorbed::Shared,
+    /// Each generic target signature's instance at fresh clones of its
+    /// type parameters, which a source of none of its own is related to
+    /// (O-185, `hook_shared_type_parameters`).
+    pub(super) fresh_instances: FxHashMap<SignatureId, SignatureId>,
+    /// The parts of each intersection met that is a brand, none of one
+    /// that is not (O-28, `brand_parts`).
+    pub(super) brands: FxHashMap<TypeId, Option<super::primitive_views::Brand>>,
+    /// Row `primitive-weak-comparability`'s answer of a primitive and an
+    /// object type, decided (`hook_primitive_weak_comparability`): whether
+    /// the target is weak and shares no property with the primitive's
+    /// apparent type, of the two types alone.
+    pub(super) weak_comparisons: FxHashMap<(TypeId, TypeId), bool>,
 }
 
 /// What made a pair of a strict cache fail: the first hook that fired in
@@ -592,11 +643,11 @@ pub(crate) struct FiredScope(RunState);
 
 /// What a run of the strict check found: whether it relates; the first
 /// hook that turned it false; whether a hook could not decide it.
-struct StrictRun {
-    related: bool,
-    fired: Option<Fired>,
+pub(super) struct StrictRun {
+    pub(super) related: bool,
+    pub(super) fired: Option<Fired>,
     reported_row: Option<&'static str>,
-    undecided: bool,
+    pub(super) undecided: bool,
 }
 
 /// What a site's strict check of a relation the pin's holds did.
@@ -618,7 +669,7 @@ pub(super) struct Undecided;
 /// while a resolution was in progress, checked again when the source
 /// file's check ends (D-907).
 #[derive(Debug)]
-enum DeferredSite {
+pub(super) enum DeferredSite {
     /// A relation the pin's holds ([`Checker::strict_check_at`]).
     Related {
         source: TypeId,
@@ -651,6 +702,9 @@ enum DeferredSite {
     /// A property's relation to an index signature's type
     /// ([`Checker::strict_check_index_constraint_at`], I-787).
     IndexConstraint(IndexConstraintSite),
+    /// A comparison the pin accepts ([`Checker::strict_check_comparison`],
+    /// O-29).
+    Comparison(super::primitive_views::Comparison),
 }
 
 /// A generic type ([`Checker::hook_variances`]): the target of a
@@ -723,6 +777,14 @@ enum StrictCache {
     CastProof,
 }
 
+impl StrictCheck {
+    /// Whether a cast's strict comparability is running (no relation of
+    /// the pin's inside it).
+    pub(super) fn in_cast(&self) -> bool {
+        self.cast_value.is_some()
+    }
+}
+
 impl Default for StrictCheck {
     fn default() -> Self {
         Self {
@@ -741,6 +803,8 @@ impl Default for StrictCheck {
             aliased: false,
             flowing: false,
             unhooked: false,
+            pin_signatures: false,
+            in_fresh_instance: false,
             held_source: None,
             written: Vec::new(),
             spine_tops: FxHashMap::default(),
@@ -768,6 +832,9 @@ impl Default for StrictCheck {
             cached_dropped: FxHashMap::default(),
             dropped_lists: FxHashMap::default(),
             absorbed: super::absorbed::Shared::default(),
+            fresh_instances: FxHashMap::default(),
+            brands: FxHashMap::default(),
+            weak_comparisons: FxHashMap::default(),
         }
     }
 }
@@ -971,6 +1038,16 @@ impl Checker<'_> {
         } else {
             key
         };
+        let key = if self.strict_check.pin_signatures {
+            Self::marked_key(key, PIN_SIGNATURES)
+        } else {
+            key
+        };
+        let key = if self.strict_check.in_fresh_instance {
+            Self::marked_key(key, IN_FRESH_INSTANCE)
+        } else {
+            key
+        };
         let key = if self.strict_check.wrote_empty_array && !self.strict_check.aliased {
             Self::marked_key(key, WROTE_EMPTY_ARRAY)
         } else {
@@ -1090,7 +1167,7 @@ impl Checker<'_> {
     /// into `output` at `error_node` (none: unreported): whether it
     /// relates, the first hook that fired, and whether a hook was
     /// undecided.
-    fn run_strict(
+    pub(super) fn run_strict(
         &mut self,
         source: TypeId,
         target: TypeId,
@@ -1379,6 +1456,9 @@ impl Checker<'_> {
                     DeferredSite::IndexConstraint(site) => {
                         self.strict_check_index_constraint_at(site);
                     }
+                    DeferredSite::Comparison(comparison) => {
+                        self.strict_check_comparison(comparison);
+                    }
                     DeferredSite::Heritage {
                         node,
                         type_with_this,
@@ -1420,7 +1500,7 @@ impl Checker<'_> {
     /// the hooks decide (the deferred sites checked again, or the absorbed
     /// sites, D-931), a site is deferred once more at most, and run where
     /// it is met after that.
-    fn defers_nested(&mut self, node: Node) -> bool {
+    pub(super) fn defers_nested(&mut self, node: Node) -> bool {
         self.strict_check.running > 0
             && (!self.strict_check.deciding || self.strict_check.redeferred.insert(node))
     }
@@ -1977,7 +2057,7 @@ impl Checker<'_> {
 
     /// Reports each of `reported`, the strict check's errors, naming `row`,
     /// into `output`, else the checker's diagnostics.
-    fn report_strict(
+    pub(super) fn report_strict(
         &mut self,
         reported: Vec<Diagnostic>,
         row: &'static str,
@@ -3611,6 +3691,8 @@ impl Checker<'_> {
             aliased: std::mem::take(&mut check.aliased),
             flowing: std::mem::take(&mut check.flowing),
             unhooked: std::mem::take(&mut check.unhooked),
+            pin_signatures: std::mem::take(&mut check.pin_signatures),
+            in_fresh_instance: std::mem::take(&mut check.in_fresh_instance),
             held_source: check.held_source.take(),
             written: std::mem::take(&mut check.written),
             wrote_empty_array: std::mem::take(&mut check.wrote_empty_array),
@@ -3623,6 +3705,8 @@ impl Checker<'_> {
         check.aliased = saved.aliased;
         check.flowing = saved.flowing;
         check.unhooked = saved.unhooked;
+        check.pin_signatures = saved.pin_signatures;
+        check.in_fresh_instance = saved.in_fresh_instance;
         check.held_source = saved.held_source;
         check.written = saved.written;
         check.wrote_empty_array = saved.wrote_empty_array;
@@ -3743,8 +3827,12 @@ impl Checker<'_> {
     /// the value's, the other the cast's, by the orientation) let a call
     /// through the cast leave out an argument the value's signature
     /// requires, of a type that holds no `undefined`: a required parameter
-    /// at a position where the cast's signature is optional or a rest. The
-    /// reason, the pin's message of an arity, where it does.
+    /// at a position where the cast's signature is optional or a rest; and
+    /// row `cast-call-absent-argument` (O-189, D-935): one at a position
+    /// past the cast's parameters (`(C.n as () => number)()`), which the
+    /// pin's comparability takes as a target of fewer parameters. The
+    /// first such position names the row. The reason, the pin's message of
+    /// an arity, where it does.
     pub(crate) fn hook_cast_call_missing_argument(
         &mut self,
         source: SignatureId,
@@ -3770,15 +3858,15 @@ impl Checker<'_> {
             None => self.get_min_argument_count(value),
         };
         let passed = self.get_min_argument_count(view);
-        // The cast's positions the value's required ones meet: its own
-        // optional ones and its rest's. (A position the cast's type does
-        // not have is row `cast-call-absent-argument`'s, `Proposed`, D-907.)
-        let positions = if self.has_effective_rest_parameter(view) {
+        // The cast's positions: its own optional ones and its rest's are
+        // O-172's; a position past the cast's parameters, which a call
+        // through it never passes, is O-189's (D-935).
+        let viewed = if self.has_effective_rest_parameter(view) {
             required
         } else {
             self.get_parameter_count(view).min(required)
         };
-        let left_out = (passed.max(0)..positions).any(|position| {
+        let left_out = (passed.max(0)..required).find(|&position| {
             let parameter = match constrained {
                 Some((fixed, tuple)) if position >= fixed => {
                     let index = usize::try_from(position.saturating_sub(fixed)).unwrap_or(0);
@@ -3790,20 +3878,21 @@ impl Checker<'_> {
                 _ => self.try_get_type_at_position(written, position),
             };
             !holds_undefined(self, parameter)
-        });
-        if !left_out {
-            return None;
-        }
-        let args = args![required, passed];
-        self.fire(
-            CAST_CALL_MISSING_ARGUMENT,
-            diag::Target_signature_provides_too_few_arguments_Expected_0_or_more_but_got_1,
-            FiredArgs::Texts(args.clone()),
-            report_errors,
-        );
-        Some((
-            diag::Target_signature_provides_too_few_arguments_Expected_0_or_more_but_got_1,
-            args,
-        ))
+        })?;
+        let (row, message, args) = if left_out < viewed {
+            (
+                CAST_CALL_MISSING_ARGUMENT,
+                diag::Target_signature_provides_too_few_arguments_Expected_0_or_more_but_got_1,
+                args![required, passed],
+            )
+        } else {
+            (
+                CAST_CALL_ABSENT_ARGUMENT,
+                diag::Target_signature_provides_too_few_arguments_Expected_0_or_more_but_got_1,
+                args![required, self.get_parameter_count(view)],
+            )
+        };
+        self.fire(row, message, FiredArgs::Texts(args.clone()), report_errors);
+        Some((message, args))
     }
 }

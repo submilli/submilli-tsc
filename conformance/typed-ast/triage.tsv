@@ -108,3 +108,10 @@ extra	conformance/types/rest/genericRestParameters1.ts	Type '*' is not assignabl
 extra	conformance/types/typeRelationships/assignmentCompatibility/assignmentCompatWithCallSignaturesWithRestParameters.ts	Type '*' is not assignable to type '*'.			row rest-and-overrides a function type of a rest parameter held by a function of other declared parameters or no rest (O-35(b))
 extra	conformance/types/typeRelationships/subtypesAndSuperTypes/subtypingWithCallSignaturesWithRestParameters.ts	Interface '*' incorrectly extends interface '*'.			row rest-and-overrides a function type of a rest parameter held by a function of other declared parameters or no rest (O-35(b))
 extra	*	The * '*' declares * where '*', which it overrides, declares *; this language profile requires an override to declare every parameter of the member it overrides.			row rest-and-overrides a class's method that declares fewer parameters than the method it overrides (O-35(c), STC0074, PRF-018)
+#
+# PRF-021 (D-935): the writes and limits rules after the check.
+extra	*	'*' writes a member of a value of *; a write through a union is excluded from this language profile.			row union-member-write a write through a receiver of a union type (O-25, STC0075)
+extra	*	The type argument 'never' is excluded from this language profile.			row generic-limits a type argument of the type `never` (O-34, STC0077)
+extra	*	'typeof *' names the parameter '*' inside its own signature; this is excluded from this language profile.			row generic-limits a type query of a parameter inside its own signature (O-34, STC0077)
+extra	*	'typeof *' names '*' inside its own type; this is excluded from this language profile.			row generic-limits a type query of a binding inside its own type (O-34, STC0077)
+extra	*	A tuple of type '*' is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal.			row generic-limits a union of tuples read by a computed number (O-34, STC0077)

@@ -7,7 +7,9 @@ function t(x: [number, string] | [number]): number { return x[0]; }
 function o(x: { a: number; b: number } | { a: string; b: string }, k: "a" | "b"): number | string { return x[k]; }
 function s(x: string | string[]): string { return x[0]; }
 function m(x: string | number[], i: number): string | number { return x[i]; }
-function w(x: number[] | [number, number], i: number): void { x[i] = 3; }
+// (PRF-021, D-935) union-member-write, generic-limits: the write is made at
+// the array type both members are.
+function w(x: number[] | [number, number], i: number): void { const xs: number[] = x; xs[i] = 3; }
 function main(): number {
   if (a([1, 2], 1) !== 2 || a(["p"], 0) !== "p") return 1;
   if (t([3]) !== 3 || t([4, "x"]) !== 4) return 2;

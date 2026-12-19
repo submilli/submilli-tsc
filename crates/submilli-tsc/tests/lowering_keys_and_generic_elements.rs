@@ -30,6 +30,32 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The message's end of row `generic-limits`' error at a tuple's key that
+/// is no numeric literal (STC0077, PRF-021, D-935).
+const TUPLE_KEY: &str = "this language profile reads a tuple's element only by a numeric literal.";
+
+/// The typed AST of `source`, which indexes a tuple by a key that is no
+/// numeric literal at each of `keys` (row `generic-limits`' error,
+/// STC0077, PRF-021, D-935) and must lower with no other diagnostic
+/// (D-235).
+fn lowered_indexing_tuples(source: &str, keys: &[&str]) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let (tuple_keys, others): (Vec<_>, Vec<_>) = diagnostics
+        .into_iter()
+        .partition(|diagnostic| diagnostic.message.ends_with(TUPLE_KEY));
+    let at: Vec<&str> = tuple_keys
+        .iter()
+        .map(|diagnostic| {
+            let start = usize::try_from(diagnostic.span.start).unwrap();
+            let end = usize::try_from(diagnostic.span.end).unwrap();
+            &source[start..end]
+        })
+        .collect();
+    assert_eq!(at, keys, "{source}");
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 /// The diagnostics of `source`.
 fn diagnostics(source: &str) -> Vec<Diagnostic> {
     typecheck_to_typed_ast(source, FILE).1
@@ -626,9 +652,10 @@ fn the_other_members_by_a_key_of_a_literal_type_keep_their_routes() {
     );
     // A tuple's element by a key of a literal type: an element, called as
     // its value is read; an object type's member by a union of names: by
-    // its name.
+    // its name. (PRF-021, D-935: the key `i` is no numeric literal, row
+    // `generic-limits`' error; the tree is the same.)
     let source = "function c(fs: [() => number]): number {\n  const i = 0;\n  return fs[i]();\n}\nfunction o(r: { a: number; b: number }, k: \"a\" | \"b\"): number {\n  return r[k];\n}\n";
-    let typed_ast = lowered(source);
+    let typed_ast = lowered_indexing_tuples(source, &["i"]);
     assert_eq!(returned(&typed_ast, "c"), "fs[i]()");
     assert_eq!(returned(&typed_ast, "o"), "r[k]");
 }

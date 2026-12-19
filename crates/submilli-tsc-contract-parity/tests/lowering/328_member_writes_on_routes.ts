@@ -8,8 +8,11 @@ type B = { n: number; b: boolean };
 type P = { p: number; q: number; r?: number };
 const K = "p";
 function key(): "q" { return "q"; }
-function bump(u: A | B): number { u.n += 1; return u.n++; }
-function first(u: number[] | [number, number]): number { u[0] *= 2; return ++u[0]; }
+// (PRF-021, D-935) union-member-write: the union's field is written on each
+// member, narrowed by `in`, and the union of an array and a tuple at the
+// array type both are.
+function bump(u: A | B): number { if ("a" in u) { u.n += 1; return u.n++; } u.n += 1; return u.n++; }
+function first(u: number[] | [number, number]): number { const xs: number[] = u; xs[0] *= 2; return ++xs[0]; }
 function part(x: number[] & { extra?: number }): number { x[1] += 5; return x[1]--; }
 function inc<T extends { n: number }>(o: T): number { o.n += 1; ++o.n; return o.n--; }
 function head<T extends number[]>(xs: T): number { xs[0] += 10; return xs[0]++; }

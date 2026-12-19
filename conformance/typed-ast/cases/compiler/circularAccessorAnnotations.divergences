@@ -4,3 +4,4 @@ errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
 line 5: ours: `declare` is not allowed in a script (tsc accepts)
 line 9: ours: `declare` is not allowed in a script (tsc accepts)
+line 11: ours: 'typeof c3.foo' names 'c3' inside its own type; this is excluded from this language profile. (tsc accepts)

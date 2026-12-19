@@ -10,7 +10,9 @@ function L<T>(tag: string, v: T): T { log += tag; return v; }
 function f(...xs: ["a", number] | ["b", number]): string { return xs[0] + String(xs[1]); }
 function g(...xs: ["a", number] | ["b", number, string?]): string { if (xs[0] === "b") { return "B" + String(xs.length) + String(xs[2]); } return "A" + String(xs[1]); }
 function h(...xs: [true] | [false]): number { return xs[0] ? 1 : 2; }
-function q(...xs: [1, string] | [2, string]): number { xs[1] = "w"; return xs[0] + xs[1].length; }
+// (PRF-021, D-935) union-member-write: the element is written on each
+// member, narrowed by the tag.
+function q(...xs: [1, string] | [2, string]): number { if (xs[0] === 1) xs[1] = "w"; else xs[1] = "w"; return xs[0] + xs[1].length; }
 function o(...xs: ["a", { v: number }] | ["b", { v: number }]): number { return xs[1].v; }
 class A { t = "A"; m(...xs: ["a", number] | ["b", number]): string { return this.t + xs[0] + String(xs[1]); } }
 class B { t = "B"; m(...xs: ["a", number] | ["b", number]): string { return this.t + xs[0] + String(xs[1] * 2); } }

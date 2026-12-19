@@ -977,9 +977,20 @@ impl<'a> Checker<'a> {
         // runs its signature hooks (`signature_hooks_of`); Go:
         // checker/relater.go:signatureRelatedTo.
         let hooks = Self::signature_hooks_of(relation, strictness);
-        self.compare_signatures_related(
+        // SUBMILLI INTERVENTION (O-185): the strict check's assignability
+        // relates a source of no type parameters of its own to a generic
+        // target's instance at fresh type parameters, and where that fails
+        // and the pin's relation of the pair holds (related with O-185
+        // inert), the source holds one of the target's type parameters (row
+        // `shared-type-parameter-assignment`,
+        // `hook_shared_type_parameters`, D-935); a nested pair's fresh
+        // failure is decided by the enclosing pair's (`in_fresh_instance`);
+        // Go: checker/relater.go:signatureRelatedTo.
+        let fresh = self.hook_shared_type_parameters(hooks, source, target);
+        let enclosing = fresh.map(|_| self.enter_fresh_instance());
+        let result = self.compare_signatures_related(
             source,
-            target,
+            fresh.unwrap_or(target),
             check_mode,
             report_errors,
             Some(
@@ -987,10 +998,36 @@ impl<'a> Checker<'a> {
                     c.report_error(r, message, args)
                 },
             ),
-            is_related_to_worker,
+            is_related_to_worker.clone(),
             report_unreliable_mapper,
             hooks,
-        )
+        );
+        if let Some(enclosing) = enclosing {
+            self.leave_fresh_instance(enclosing);
+        }
+        if enclosing == Some(false) && result == Ternary::FALSE {
+            let scope = self.enter_fired_scope();
+            let pin_signatures = self.enter_pin_signatures();
+            let pin = self.compare_signatures_related(
+                source,
+                target,
+                check_mode,
+                false, /*reportErrors*/
+                None,
+                is_related_to_worker,
+                report_unreliable_mapper,
+                hooks,
+            );
+            self.leave_pin_signatures(pin_signatures);
+            // (What the pin's relation of the pair found is dropped where
+            // it holds. Where it fails, a hook but O-185's that fired in
+            // it is the pair's cause: the fresh relation stopped at a
+            // nested pair's fresh failure, which names no cause, before
+            // meeting it.)
+            self.leave_fired_scope(scope, pin != Ternary::FALSE);
+            self.note_shared_type_parameters(source, target, pin != Ternary::FALSE, report_errors);
+        }
+        result
     }
 
     // Go: checker/relater.go:4594 signaturesIdenticalTo

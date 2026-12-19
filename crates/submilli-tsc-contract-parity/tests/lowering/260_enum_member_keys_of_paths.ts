@@ -2,7 +2,10 @@
 // A narrowed element by an enum's member with no initializer (`t[Ix.Zero]`):
 // its step is the element the key reads, `0` (INT-030, review round 12).
 enum Ix { Zero, One }
-function f(t: [number | null, string]): number {
+// (PRF-021, D-935) generic-limits: the tuple is held at an object type of
+// its elements' keys, which the enum's member reads.
+function f(tuple: [number | null, string]): number {
+  const t: { 0: number | null; 1: string } = tuple;
   if (t[Ix.Zero] !== null) return t[Ix.Zero] + 1;
   return -1;
 }

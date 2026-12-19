@@ -622,6 +622,29 @@ impl<'a> Checker<'a> {
                 }
                 return Ternary::FALSE;
             }
+            // SUBMILLI INTERVENTION (O-29): a strict comparability that is
+            // no cast's of a primitive to a weak object type is false (row
+            // `primitive-weak-comparability`, `hook_primitive_weak_comparability`,
+            // D-935): no value is both; Go: checker/relater.go:isRelatedToEx.
+            if self.hook_primitive_weak_comparability(
+                (strictness, kind),
+                source,
+                target,
+                intersection_state,
+                report_errors,
+            ) {
+                if report_errors {
+                    self.report_error_results(
+                        r,
+                        original_source,
+                        original_target,
+                        source,
+                        target,
+                        head_message,
+                    );
+                }
+                return Ternary::FALSE;
+            }
             let skip_caching = self.ty(source).flags.intersects(TypeFlags::UNION)
                 && self.ty(source).types().len() < 4
                 && !self.ty(target).flags.intersects(TypeFlags::UNION)

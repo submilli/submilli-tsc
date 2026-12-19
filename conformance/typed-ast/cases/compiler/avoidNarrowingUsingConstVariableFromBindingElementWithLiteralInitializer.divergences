@@ -2,3 +2,4 @@ types: 3 of 13 tsc entries compared, 0 differ
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 6: ours: A tuple of type '["a", string, number] | ["b", string, boolean]' is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal. (tsc accepts)

@@ -1,1 +1,4 @@
 types: 8 of 17 tsc entries compared, 0 differ
+
+errors:
+line 1: ours: The type argument 'never' is excluded from this language profile. (tsc accepts)

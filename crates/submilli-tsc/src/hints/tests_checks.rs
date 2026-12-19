@@ -827,6 +827,17 @@ fn a_cast_a_relation_hook_rejects_gets_its_rows_repair_not_unknown() {
             "[note] pass every argument the function requires: cast to a function type whose parameters it requires too, or call the function where it is named"
         ]
     );
+    // Row `cast-call-absent-argument` (O-189, D-935): the same note.
+    let source =
+        "function n(x: number): number {\n  return x;\n}\nexport const f = n as () => number;\n";
+    let found = diagnostic(source, "TS2352");
+    assert_eq!(found.rule.as_deref(), Some("cast-call-absent-argument"));
+    assert_eq!(
+        shown(&found),
+        [
+            "[note] pass every argument the function requires: cast to a function type whose parameters it requires too, or call the function where it is named"
+        ]
+    );
     // Row `relation-depth` (O-121): neither that note nor `unknown`.
     let mut deep = String::new();
     for level in 0..150 {

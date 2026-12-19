@@ -34,6 +34,41 @@ fn messages(source: &str) -> Vec<String> {
         .collect()
 }
 
+/// Row `union-member-write`'s error (STC0075, PRF-021, D-935) at the write
+/// `target` through a value of the union type `ty`.
+fn union_write(target: &str, ty: &str) -> String {
+    format!(
+        "'{target}' writes a member of a value of the union type '{ty}'; {}",
+        common::UNION_WRITE
+    )
+}
+
+/// The message's end of row `generic-limits`' error at a tuple's key that
+/// is no numeric literal (STC0077, PRF-021, D-935).
+const TUPLE_KEY: &str = "this language profile reads a tuple's element only by a numeric literal.";
+
+/// The typed AST of `source`, which indexes a tuple by a key that is no
+/// numeric literal at each of `keys` (row `generic-limits`' error,
+/// STC0077, PRF-021, D-935) and must lower with no other diagnostic
+/// (D-235).
+fn lowered_with_tuple_keys(source: &str, keys: &[&str]) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let (tuple_keys, others): (Vec<_>, Vec<_>) = diagnostics
+        .into_iter()
+        .partition(|diagnostic| diagnostic.message.ends_with(TUPLE_KEY));
+    let at: Vec<&str> = tuple_keys
+        .iter()
+        .map(|diagnostic| {
+            let start = usize::try_from(diagnostic.span.start).unwrap();
+            let end = usize::try_from(diagnostic.span.end).unwrap();
+            &source[start..end]
+        })
+        .collect();
+    assert_eq!(at, keys, "{source}");
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -1748,12 +1783,14 @@ fn an_element_narrowed_by_a_key_of_a_union_of_literals_is_a_narrowed_read() {
     // names inside the indexed access; the plain read is the receiver
     // indexed by the key, unnarrowed (`getIndexedAccessType`), and the
     // path's step is the key's binding, of an element where the key is a
-    // union of numbers (INT-030, review round 5).
-    let typed_ast = lowered(
+    // union of numbers (INT-030, review round 5). (`t`'s two keys are row
+    // `generic-limits`' error, PRF-021, D-935.)
+    let typed_ast = lowered_with_tuple_keys(
         "type O = { a: number | null; b: number | null };\n\
          function f(o: O, k: \"a\" | \"b\"): number { if (o[k] !== null) return o[k] + 1; return 0; }\n\
          function t(x: [number | null, number | null], i: 0 | 1): number { if (x[i] !== null) return x[i] + 1; return 0; }\n\
          function main(): number { return f({ a: null, b: 4 }, \"b\") + t([null, 4], 1); }",
+        &["i", "i"],
     );
     let paths: Vec<(KeyKind, Type, Type)> = expressions(&typed_ast)
         .iter()
@@ -1927,15 +1964,35 @@ fn a_member_read_or_called_through_an_index_signature_has_the_index_signatures_t
     // a call of a `Record`'s member is the field's function's; a
     // tuple-bound type parameter's `length` is `Array`'s; a literal key an
     // index signature reads is written by name (INT-030, review round 9).
-    for source in [
-        "function f(x: Record<string, number> | string): number { return x.length + x[\"length\"]; }\nfunction main(): number { return 0; }",
-        "function f(x: Record<string, () => string> | string): string { return x.toUpperCase(); }\nfunction main(): number { return 0; }",
-        "function f(r: Record<string, () => number>): number { return r.k(); }\nfunction main(): number { return 0; }",
-        "interface I { [k: string]: () => number }\nfunction f(r: I): number { return r.k(); }\nfunction main(): number { return 0; }",
-        "function f<T extends [number, number]>(x: T): number { return x.length; }\nfunction g<T extends [number, number]>(x: T | string): number { return x.length; }\nfunction main(): number { return 0; }",
-        "type S = { [k: string]: number };\nfunction f(x: Record<string, number> | S): number { x[\"v\"] = 1; return x[\"v\"]; }\nfunction main(): number { return 0; }",
+    // (The union's write is row `union-member-write`'s error, PRF-021,
+    // D-935.)
+    for (source, expected) in [
+        (
+            "function f(x: Record<string, number> | string): number { return x.length + x[\"length\"]; }\nfunction main(): number { return 0; }",
+            vec![],
+        ),
+        (
+            "function f(x: Record<string, () => string> | string): string { return x.toUpperCase(); }\nfunction main(): number { return 0; }",
+            vec![],
+        ),
+        (
+            "function f(r: Record<string, () => number>): number { return r.k(); }\nfunction main(): number { return 0; }",
+            vec![],
+        ),
+        (
+            "interface I { [k: string]: () => number }\nfunction f(r: I): number { return r.k(); }\nfunction main(): number { return 0; }",
+            vec![],
+        ),
+        (
+            "function f<T extends [number, number]>(x: T): number { return x.length; }\nfunction g<T extends [number, number]>(x: T | string): number { return x.length; }\nfunction main(): number { return 0; }",
+            vec![],
+        ),
+        (
+            "type S = { [k: string]: number };\nfunction f(x: Record<string, number> | S): number { x[\"v\"] = 1; return x[\"v\"]; }\nfunction main(): number { return 0; }",
+            vec![union_write("x[\"v\"]", "Record<string, number> | S")],
+        ),
     ] {
-        assert_eq!(messages(source), Vec::<String>::new(), "{source}");
+        assert_eq!(messages(source), expected, "{source}");
     }
     // A `new` of a class whose declaration is refused is that error's.
     assert_eq!(
@@ -1983,12 +2040,23 @@ fn a_narrowed_element_decided_by_the_value_is_its_numbers_field() {
 fn a_member_every_value_has_is_written_by_name_on_a_union_that_holds_a_primitive() {
     // As on a value of `{}` (INT-030, review round 11): `toString` is
     // `Object`'s, which every value has; a primitive's write throws in
-    // strict mode, as JavaScript's does.
-    for source in [
-        "function custom(): string { return \"c\"; }\nfunction w(x: string | { a: number }): number { x.toString = custom; return 0; }\nfunction main(): number { return 0; }",
-        "function custom(): string { return \"c\"; }\nfunction k(x: string | { a: number }): number { x[\"toString\"] = custom; return 0; }\nfunction main(): number { return 0; }",
+    // strict mode, as JavaScript's does. (Each write is row
+    // `union-member-write`'s error, PRF-021, D-935.)
+    for (source, target) in [
+        (
+            "function custom(): string { return \"c\"; }\nfunction w(x: string | { a: number }): number { x.toString = custom; return 0; }\nfunction main(): number { return 0; }",
+            "x.toString",
+        ),
+        (
+            "function custom(): string { return \"c\"; }\nfunction k(x: string | { a: number }): number { x[\"toString\"] = custom; return 0; }\nfunction main(): number { return 0; }",
+            "x[\"toString\"]",
+        ),
     ] {
-        assert_eq!(messages(source), Vec::<String>::new(), "{source}");
+        assert_eq!(
+            messages(source),
+            [union_write(target, "string | { a: number; }")],
+            "{source}"
+        );
     }
 }
 
@@ -2011,16 +2079,40 @@ fn a_resolved_member_is_written_by_name_on_any_receiver() {
     // value too (a primitive's write throws in strict mode), and on a
     // union that holds one; a method of an interface the script declares
     // too, in either order of a union (INT-039; D-246 refused it until
-    // then).
-    for source in [
-        "function c(): string { return \"c\"; }\nfunction w(s: string): number { s.toString = c; return 0; }\nfunction main(): number { return 0; }",
-        "function c(): string { return \"c\"; }\nfunction w(s: string & { __brand: \"id\" }): number { s.toString = c; return 0; }\nfunction main(): number { return 0; }",
-        "function c(): string { return \"c\"; }\nfunction w<T extends string>(s: T): number { s.toString = c; return 0; }\nfunction main(): number { return 0; }",
-        "function c(): string { return \"c\"; }\nfunction w(x: number | { toFixed(): string }): number { x.toFixed = c; x[\"toFixed\"] = c; return 0; }\nfunction main(): number { return 0; }",
-        "interface I { toString(): string; v: number }\nfunction c(): string { return \"c\"; }\nfunction w(x: I | string): number { x.toString = c; return 0; }\nfunction main(): number { return 0; }",
-        "interface I { toString(): string; v: number }\nfunction c(): string { return \"c\"; }\nfunction w(x: string | I): number { x.toString = c; return 0; }\nfunction main(): number { return 0; }",
+    // then). (The brand's write is row `branded-primitive-object-view`'s
+    // error, STC0076, and each union's row `union-member-write`'s, STC0075;
+    // PRF-021, D-935.)
+    let brand_write = "'s.toString' writes a member of a value of the branded type 'string & { __brand: \"id\"; }', whose values are primitives with no such member; a write through a brand is excluded from this language profile.";
+    for (source, expected) in [
+        (
+            "function c(): string { return \"c\"; }\nfunction w(s: string): number { s.toString = c; return 0; }\nfunction main(): number { return 0; }",
+            vec![],
+        ),
+        (
+            "function c(): string { return \"c\"; }\nfunction w(s: string & { __brand: \"id\" }): number { s.toString = c; return 0; }\nfunction main(): number { return 0; }",
+            vec![brand_write.to_string()],
+        ),
+        (
+            "function c(): string { return \"c\"; }\nfunction w<T extends string>(s: T): number { s.toString = c; return 0; }\nfunction main(): number { return 0; }",
+            vec![],
+        ),
+        (
+            "function c(): string { return \"c\"; }\nfunction w(x: number | { toFixed(): string }): number { x.toFixed = c; x[\"toFixed\"] = c; return 0; }\nfunction main(): number { return 0; }",
+            vec![
+                union_write("x.toFixed", "number | { toFixed(): string; }"),
+                union_write("x[\"toFixed\"]", "number | { toFixed(): string; }"),
+            ],
+        ),
+        (
+            "interface I { toString(): string; v: number }\nfunction c(): string { return \"c\"; }\nfunction w(x: I | string): number { x.toString = c; return 0; }\nfunction main(): number { return 0; }",
+            vec![union_write("x.toString", "string | I")],
+        ),
+        (
+            "interface I { toString(): string; v: number }\nfunction c(): string { return \"c\"; }\nfunction w(x: string | I): number { x.toString = c; return 0; }\nfunction main(): number { return 0; }",
+            vec![union_write("x.toString", "string | I")],
+        ),
     ] {
-        assert_eq!(messages(source), Vec::<String>::new(), "{source}");
+        assert_eq!(messages(source), expected, "{source}");
     }
 }
 
@@ -2028,11 +2120,13 @@ fn a_resolved_member_is_written_by_name_on_any_receiver() {
 fn an_enum_members_key_is_the_element_it_reads() {
     // `t[Ix.Zero]` of an enum with no initializer: TypeScript matches the
     // reference by the member's name, and the read is of the element `0`,
-    // the path's step (INT-030, review round 12).
-    let typed_ast = lowered(
+    // the path's step (INT-030, review round 12). (Each key is row
+    // `generic-limits`' error, PRF-021, D-935.)
+    let typed_ast = lowered_with_tuple_keys(
         "enum Ix { Zero, One }\n\
          function f(t: [number | null, string]): number { if (t[Ix.Zero] !== null) return t[Ix.Zero] + 1; return -1; }\n\
          function main(): number { return 0; }",
+        &["Ix.Zero", "Ix.Zero"],
     );
     let steps: Vec<PathElem> = expressions(&typed_ast)
         .iter()

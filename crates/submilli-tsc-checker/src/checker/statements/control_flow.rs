@@ -724,6 +724,17 @@ impl<'a> Checker<'a> {
                         clause.expression(self.ast),
                         None, /*headMessage*/
                     );
+                } else {
+                    // SUBMILLI INTERVENTION (O-29): in `submilli` mode, a
+                    // case the pin accepts is checked again by the strict
+                    // comparability (row `primitive-weak-comparability`,
+                    // `strict_check_comparison`, D-935); Go:
+                    // checker/checker.go:checkSwitchStatement.
+                    self.strict_check_comparison(crate::checker::profile::Comparison::Case {
+                        expression: expression_type,
+                        case: case_type,
+                        node: clause.expression(self.ast),
+                    });
                 }
             }
             self.check_source_elements(clause.statements(self.ast));

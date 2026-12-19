@@ -135,6 +135,9 @@ use rank::{Work, count};
 /// Row `cast-call-missing-argument` (O-172), whose cast error has its own
 /// repair note.
 const CAST_CALL_MISSING_ARGUMENT: &str = "cast-call-missing-argument";
+/// Row `cast-call-absent-argument` (O-189, D-935), whose cast error has
+/// O-172's repair note.
+const CAST_CALL_ABSENT_ARGUMENT: &str = "cast-call-absent-argument";
 
 /// The most candidates a list names (`docs/diagnostics.md`, "Hint
 /// catalog"); the help names the total beside them.
@@ -388,9 +391,13 @@ pub(crate) fn attach(
                 (Some(Family::Definite), Some(&node)) => hinter.uninitialized(root, node)?,
                 // A relation hook's cast error (D-907): a cast through
                 // `unknown` steers around the row, so no such rewrite; row
-                // `cast-call-missing-argument`'s repair is its note.
+                // `cast-call-missing-argument`'s repair is its note, and
+                // `cast-call-absent-argument`'s too.
                 (Some(Family::Cast), Some(_))
-                    if diagnostic.submilli_rule == Some(CAST_CALL_MISSING_ARGUMENT) =>
+                    if matches!(
+                        diagnostic.submilli_rule,
+                        Some(CAST_CALL_MISSING_ARGUMENT | CAST_CALL_ABSENT_ARGUMENT)
+                    ) =>
                 {
                     vec![Help::Note {
                         text: "pass every argument the function requires: cast to a function type whose parameters it requires too, or call the function where it is named".to_string(),

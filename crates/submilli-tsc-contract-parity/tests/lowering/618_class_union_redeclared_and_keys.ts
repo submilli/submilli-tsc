@@ -33,8 +33,11 @@ class C extends A {
 function f(u: B | C): number {
   return u.m() * 100 + u.x;
 }
+// (PRF-021, D-935) union-member-write: the member is written on each class
+// of the union, narrowed by `instanceof`.
 function g(u: B | C): number {
-  u.x = 4;
+  if (u instanceof B) u.x = 4;
+  else u.x = 4;
   return u.x;
 }
 class A2 extends A {

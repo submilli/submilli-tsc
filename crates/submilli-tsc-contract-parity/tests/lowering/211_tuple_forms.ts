@@ -9,7 +9,10 @@ function main(): number {
   const o: [number, string?] = [1];
   if (o.length !== 1) return 2;
   let i = 1;
-  const v = t[i];
+  // (PRF-021, D-935) generic-limits: the tuple is read by a key that is no
+  // literal through the array type it is held at.
+  const xs: (number | string)[] = t;
+  const v = xs[i];
   if (v !== "a") return 3;
   const e: string[] = [];
   e.push("x");

@@ -1045,25 +1045,36 @@ fn a_generic_value_passed_to_a_member_of_a_union_is_refused() {
             "a value of the type `{text}`, which may hold a generic function, passed to a member of a union"
         ))
     };
-    for (body, at, expected) in [
+    // (PRF-021, D-935: the write `o.f` through the union is row
+    // `union-member-write`'s STC0075 too.)
+    let union_write = (
+        "o.f".to_string(),
+        "'o.f' writes a member of a value of the union type '{ f: LP; } | { f: (key: string) => number | undefined; }'; a write through a union is excluded from this language profile.".to_string(),
+    );
+    for (body, at, expected, before) in [
         (
             "const k: typeof a | typeof b = b;\n  return k(load);",
             "load",
             passed("<T>(key: string) => T | undefined"),
+            None,
         ),
         (
             "const d: { f: typeof plain } = { f: plain };\n  const o: { f: LP } | { f: typeof plain } = d;\n  o.f = load;\n  return 0;",
             "load",
             passed("<T>(key: string) => T | undefined"),
+            Some(union_write),
         ),
         (
             "const k: typeof a | typeof b = b;\n  return k(c ? load : plain);",
             "c ? load : plain",
             not_lowered("a conditional of the type `(arg0: string) => number | undefined`"),
+            None,
         ),
     ] {
         let source = format!("{header}function main(c: boolean): number {{\n  {body}\n}}\n");
-        assert_eq!(located(&source), [(at.to_string(), expected)], "{source}");
+        let mut found: Vec<(String, String)> = before.into_iter().collect();
+        found.push((at.to_string(), expected));
+        assert_eq!(located(&source), found, "{source}");
     }
     // To a callee of one signature it lowers.
     lowered(&format!(

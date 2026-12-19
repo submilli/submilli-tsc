@@ -395,6 +395,16 @@ impl<'a> Checker<'a> {
                                 || c.is_type_equality_comparable_to(right, left)
                         },
                     );
+                    // SUBMILLI INTERVENTION (O-29): in `submilli` mode, a
+                    // comparison the pin accepts is checked again by the
+                    // strict comparability (row `primitive-weak-comparability`,
+                    // `strict_check_comparison`, D-935); Go:
+                    // checker/checker.go:checkBinaryLikeExpressionWorker.
+                    self.strict_check_comparison(crate::checker::profile::Comparison::Equality {
+                        left: left_type,
+                        right: right_type,
+                        node: error_node,
+                    });
                 }
                 self.boolean_type
             }

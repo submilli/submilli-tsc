@@ -43,6 +43,8 @@
     clippy::cast_precision_loss
 )]
 
+pub(crate) mod limits;
+
 use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};

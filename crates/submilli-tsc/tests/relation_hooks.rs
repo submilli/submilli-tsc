@@ -6,7 +6,8 @@
 //! that fired. The pin's types, its choice of overload and `pin` mode are
 //! unchanged. The rows built here: `nominal-enums` (O-31),
 //! `empty-object-type` (O-26), `relation-depth` (O-121) and
-//! `cast-call-missing-argument` (O-172).
+//! `cast-call-missing-argument` (O-172); and PRF-021's
+//! `cast-call-absent-argument` (O-189, D-935).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -22,6 +23,7 @@ const NOMINAL_ENUMS: &str = "nominal-enums";
 const EMPTY_OBJECT_TYPE: &str = "empty-object-type";
 const RELATION_DEPTH: &str = "relation-depth";
 const CAST_CALL_MISSING_ARGUMENT: &str = "cast-call-missing-argument";
+const CAST_CALL_ABSENT_ARGUMENT: &str = "cast-call-absent-argument";
 
 /// The product's structured diagnostics of `source` and the pin's of the
 /// same program (`submilli_tsc::oracle`).
@@ -468,14 +470,73 @@ fn a_cast_that_passes_every_required_argument_is_accepted() {
         "((f: (x: number) => number) => 1) as (f: (x?: number) => number) => number",
         // A cast through `unknown`.
         "C.n as unknown as (...x: number[]) => number",
-        // A position the cast's type does not have: row
-        // `cast-call-absent-argument`'s question (`Proposed`, D-907), so
-        // TypeScript's behavior.
-        "C.n as () => number",
-        "C.p as () => number",
+        // A position the cast's type does not have, of a parameter that
+        // holds `undefined` or is optional (O-189 asks none).
+        "C.u as () => number",
+        "C.p as (x: number) => number",
+        // A callback the value calls with more arguments than the view's
+        // takes.
+        "((f: (x: number) => number) => 1) as (f: () => number) => number",
     ] {
         checks(&format!("{CLASS}const f = {cast};\n"));
     }
+}
+
+// ---------------------------------------------------------------------
+// cast-call-absent-argument (O-189)
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_cast_to_fewer_parameters_than_the_function_requires_is_rejected() {
+    for cast in [
+        // A position the cast's type does not have (D-935).
+        "C.n as () => number",
+        "C.p as () => number",
+        // A member of an object type.
+        "({ m: C.n }) as { m: () => number }",
+        // A callback's parameter, compared the other way: the value calls
+        // `f` with no argument, which the view's type requires.
+        "((f: () => number) => 1) as (f: (x: number) => number) => number",
+    ] {
+        let source = format!("{CLASS}const f = {cast};\n");
+        let error = rejected(&source, "TS2352", cast, CAST_CALL_ABSENT_ARGUMENT);
+        let messages = chain(&error);
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.starts_with("Target signature provides too few arguments.")),
+            "{source}\n{messages:?}"
+        );
+    }
+}
+
+#[test]
+fn a_position_the_cast_leaves_out_names_the_row_of_its_kind() {
+    // The first position a call may leave out names the row: an optional
+    // one of the cast's is O-172's, though a later one is past the cast's
+    // parameters; one past them, after a position that holds `undefined`,
+    // O-189's.
+    let source = format!(
+        "{CLASS}class D {{\n  static two(x: number, y: number): number {{\n    return x + y;\n  }}\n  static late(x: number | undefined, y: number): number {{\n    return y;\n  }}\n}}\nconst a = D.two as (x?: number) => number;\nconst b = D.late as () => number;\n"
+    );
+    let (ours, pin) = both(&source);
+    assert_eq!(seen(&source, &pin), [], "pin: {source}");
+    assert_eq!(
+        seen(&source, &ours),
+        [
+            (
+                "TS2352".to_string(),
+                "D.two as (x?: number) => number".to_string(),
+                Some(CAST_CALL_MISSING_ARGUMENT)
+            ),
+            (
+                "TS2352".to_string(),
+                "D.late as () => number".to_string(),
+                Some(CAST_CALL_ABSENT_ARGUMENT)
+            ),
+        ],
+        "{source}"
+    );
 }
 
 #[test]

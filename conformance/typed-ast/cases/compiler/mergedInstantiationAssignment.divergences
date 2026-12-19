@@ -25,4 +25,7 @@ line 25: v3
   ours: { a?: string; x: number } | { b?: number; x: number }
 
 errors:
+line 9: ours: 'v1.x' writes a member of a value of the union type 'GenericObject<number> & ({ a?: string | undefined; } | { b?: number | undefined; })'; a write through a union is excluded from this language profile. (tsc accepts)
 line 12: ours: `declare` is not allowed in a script (tsc accepts)
+line 17: ours: 'v2.x' writes a member of a value of the union type 'GenericObjectWithoutSetter<number> & ({ a?: string | undefined; } | { b?: number | undefined; })'; a write through a union is excluded from this language profile. (tsc accepts)
+line 25: ours: 'v3.x' writes a member of a value of the union type 'NormalObject & ({ a?: string | undefined; } | { b?: number | undefined; })'; a write through a union is excluded from this language profile. (tsc accepts)

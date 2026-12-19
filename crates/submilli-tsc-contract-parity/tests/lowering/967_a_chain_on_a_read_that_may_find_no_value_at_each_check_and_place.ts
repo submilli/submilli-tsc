@@ -23,6 +23,10 @@ function orU(n: number | undefined): string {
 }
 const xs: P[] = [{ x: 1 }];
 const t: [P, P] = [{ x: 1 }, { x: 2 }];
+// (PRF-021, D-935) generic-limits: the tuple is read by a key that is no
+// numeric literal through its value held at a readonly array (O-34 rejects
+// such a key of a tuple); by a literal, still the tuple.
+const tv: readonly P[] = t;
 const s = "ab";
 const r: Record<string, P> = { a: { x: 3 } };
 const m = /(a)(x)?/.exec("ab")!;
@@ -32,7 +36,7 @@ function result0(missing: boolean): number | undefined {
   return missing ? xs[i]?.x : xs[0]?.x;
 }
 function result1(missing: boolean): number | undefined {
-  return missing ? t[i]?.x : t[1]?.x;
+  return missing ? tv[i]?.x : t[1]?.x;
 }
 function result2(missing: boolean): number | undefined {
   return missing ? s[i]?.length : s[0]?.length;
@@ -114,47 +118,47 @@ function main(): number {
   check(held0 === undefined && present0 === 1, "array: a local that holds it");
   check(xs[0]?.x + 1 === 1 + 1, "array: present, elsewhere");
   // tuple
-  check(t[i]?.x === undefined && t[1]?.x !== undefined, "tuple: === and !==");
-  check((t[i]?.x ?? -1) === -1 && (t[1]?.x ?? -1) === 2, "tuple: ??");
-  check((t[i]?.x || -1) === -1 && (t[1]?.x || -1) === 2, "tuple: ||");
-  check(!t[i]?.x && !!t[1]?.x, "tuple: !");
-  check(typeof t[i]?.x === "undefined" && typeof t[1]?.x === "number", "tuple: typeof");
+  check(tv[i]?.x === undefined && t[1]?.x !== undefined, "tuple: === and !==");
+  check((tv[i]?.x ?? -1) === -1 && (t[1]?.x ?? -1) === 2, "tuple: ??");
+  check((tv[i]?.x || -1) === -1 && (t[1]?.x || -1) === 2, "tuple: ||");
+  check(!tv[i]?.x && !!t[1]?.x, "tuple: !");
+  check(typeof tv[i]?.x === "undefined" && typeof t[1]?.x === "number", "tuple: typeof");
   let if1 = 0;
-  if (t[i]?.x) {
+  if (tv[i]?.x) {
     if1 += 1;
   }
   if (t[1]?.x) {
     if1 += 2;
   }
   check(if1 === 2, "tuple: if");
-  check((t[i]?.x ? 1 : 2) === 2 && (t[1]?.x ? 1 : 2) === 1, "tuple: ?:");
+  check((tv[i]?.x ? 1 : 2) === 2 && (t[1]?.x ? 1 : 2) === 1, "tuple: ?:");
   let loops1 = 0;
-  while (t[i]?.x) {
+  while (tv[i]?.x) {
     loops1 += 10;
     break;
   }
-  for (; t[i]?.x; ) {
+  for (; tv[i]?.x; ) {
     loops1 += 100;
     break;
   }
   do {
     loops1 += 1;
-  } while (t[i]?.x);
+  } while (tv[i]?.x);
   while (t[1]?.x) {
     loops1 += 1000;
     break;
   }
   check(loops1 === 1001, "tuple: while, for, do");
   let tests1 = 0;
-  if (t[i]?.x && t[i]?.x > 0) {
+  if (tv[i]?.x && tv[i]?.x > 0) {
     tests1 += 1;
   }
-  if (t[i]?.x || t[1]?.x) {
+  if (tv[i]?.x || t[1]?.x) {
     tests1 += 2;
   }
   check(tests1 === 2, "tuple: && and || in a test");
   let switched1 = "";
-  switch (t[i]?.x) {
+  switch (tv[i]?.x) {
     case 2:
       switched1 = "case";
       break;
@@ -163,19 +167,19 @@ function main(): number {
   }
   check(switched1 === "default", "tuple: switch");
   check(result1(true) === undefined && result1(false) === 2, "tuple: a written result");
-  check(opt(t[i]?.x) === "u" && opt(t[1]?.x) === "2", "tuple: an optional parameter");
-  check(orU(t[i]?.x) === "u" && orU(t[1]?.x) === "2", "tuple: a parameter with undefined");
-  const literal1: { v?: number; w: number | undefined } = { v: t[i]?.x, w: t[1]?.x };
+  check(opt(tv[i]?.x) === "u" && opt(t[1]?.x) === "2", "tuple: an optional parameter");
+  check(orU(tv[i]?.x) === "u" && orU(t[1]?.x) === "2", "tuple: a parameter with undefined");
+  const literal1: { v?: number; w: number | undefined } = { v: tv[i]?.x, w: t[1]?.x };
   check(literal1.v === undefined && literal1.w === 2, "tuple: a literal's members");
-  const elements1: (number | undefined)[] = [t[i]?.x, t[1]?.x];
+  const elements1: (number | undefined)[] = [tv[i]?.x, t[1]?.x];
   check(elements1[0] === undefined && elements1[1] === 2, "tuple: an array literal's elements");
-  const annotated1: number | undefined = t[i]?.x;
+  const annotated1: number | undefined = tv[i]?.x;
   check(annotated1 === undefined, "tuple: an annotated local");
   let assigned1: number | undefined = 0;
-  assigned1 = t[i]?.x;
+  assigned1 = tv[i]?.x;
   check(assigned1 === undefined, "tuple: an assignment to a local");
-  check((t[i]?.x as number | undefined) === undefined, "tuple: a cast");
-  const held1 = t[i]?.x;
+  check((tv[i]?.x as number | undefined) === undefined, "tuple: a cast");
+  const held1 = tv[i]?.x;
   const present1 = t[1]?.x;
   check(held1 === undefined && present1 === 2, "tuple: a local that holds it");
   check(t[1]?.x + 1 === 2 + 1, "tuple: present, elsewhere");
@@ -445,6 +449,6 @@ function main(): number {
   check(m[1]?.length + 1 === 1 + 1, "group: present, elsewhere");
   i = 0;
   k = "a";
-  check(xs[i]?.x === 1 && t[i]?.x === 1 && s[i]?.length === 1 && r[k]?.x === 3, "present by variable");
+  check(xs[i]?.x === 1 && tv[i]?.x === 1 && s[i]?.length === 1 && r[k]?.x === 3, "present by variable");
   return failures;
 }

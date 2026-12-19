@@ -84,6 +84,7 @@ mod generic_rules;
 mod global_scope;
 mod hints;
 mod lowering;
+mod member_rules;
 mod memory_fs;
 mod modules;
 mod namespace_rules;

@@ -2,7 +2,9 @@ types: 8 of 76 tsc entries compared, 0 differ
 
 errors:
 line 2: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 4: ours: The type argument 'never' is excluded from this language profile. (tsc accepts)
 line 7: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 14: ours: The type argument 'never' is excluded from this language profile. (tsc accepts)
 line 15: ours: `declare` is not allowed in a script (tsc accepts)
 line 22: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 31: ours: The type 'any' is excluded from this language profile. (tsc accepts)

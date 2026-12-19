@@ -2,3 +2,13 @@ types: 0 of 82 tsc entries compared, 0 differ
 
 errors:
 line 28: ours: `declare` is not allowed in a script (tsc accepts)
+line 30: ours: 'u1.prop1' writes a member of a value of the union type 'One | Two'; a write through a union is excluded from this language profile. (tsc accepts)
+line 31: ours: 'u1.prop1' writes a member of a value of the union type 'One | Two'; a write through a union is excluded from this language profile. (tsc accepts)
+line 33: ours: 'u1.prop2' writes a member of a value of the union type 'One | Two'; a write through a union is excluded from this language profile. (tsc accepts)
+line 34: ours: 'u1.prop2' writes a member of a value of the union type 'One | Two'; a write through a union is excluded from this language profile. (tsc accepts)
+line 36: ours: 'u1.prop3' writes a member of a value of the union type 'One | Two'; a write through a union is excluded from this language profile. (tsc accepts)
+line 37: ours: 'u1.prop3' writes a member of a value of the union type 'One | Two'; a write through a union is excluded from this language profile. (tsc accepts)
+line 38: ours: 'u1.prop3' writes a member of a value of the union type 'One | Two'; a write through a union is excluded from this language profile. (tsc accepts)
+line 40: ours: 'u1.prop4' writes a member of a value of the union type 'One | Two'; a write through a union is excluded from this language profile. (tsc accepts)
+line 41: ours: 'u1.prop4' writes a member of a value of the union type 'One | Two'; a write through a union is excluded from this language profile. (tsc accepts)
+line 42: ours: 'u1.prop4' writes a member of a value of the union type 'One | Two'; a write through a union is excluded from this language profile. (tsc accepts)

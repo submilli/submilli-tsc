@@ -29,6 +29,15 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes through a union at each of
+/// `writes` (row `union-member-write`'s error, STC0075, PRF-021, D-935)
+/// and must lower with no other diagnostic (D-235).
+fn lowered_writing(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_through_unions(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -164,16 +173,36 @@ fn a_typed_arrays_element_is_no_group_with_an_arrays() {
     // (Round 1.) An array's and a typed array's elements beside a class's
     // instance: two readings (`Reading::Element`'s `bytes`), never one
     // group whose union view reads no element; read, written, through
-    // `?.` and in patterns, as the base read them by name.
-    for function in [
-        "function f(u: A | number[] | Uint8Array): number {\n  return u[0];\n}\n",
-        "function f(u: A | number[] | Uint8Array): number {\n  u[0] = 4;\n  return 0;\n}\n",
-        "function f(u: A | number[] | Uint8Array): number {\n  u[0] += 4;\n  return 0;\n}\n",
-        "function f(u: A | number[] | Uint8Array | undefined): number | undefined {\n  return u?.[0];\n}\n",
-        "function f(u: A | number[] | Uint8Array): number {\n  const { 0: z } = u;\n  return z;\n}\n",
-        "function f(u: A | number[] | Uint8Array): number {\n  const { 0: z = 9 } = u;\n  return z;\n}\n",
+    // `?.` and in patterns, as the base read them by name. (PRF-021,
+    // D-935: each write through the union is row `union-member-write`'s
+    // error, listed beside its function.)
+    for (function, writes) in [
+        (
+            "function f(u: A | number[] | Uint8Array): number {\n  return u[0];\n}\n",
+            &[][..],
+        ),
+        (
+            "function f(u: A | number[] | Uint8Array): number {\n  u[0] = 4;\n  return 0;\n}\n",
+            &["u[0]"][..],
+        ),
+        (
+            "function f(u: A | number[] | Uint8Array): number {\n  u[0] += 4;\n  return 0;\n}\n",
+            &["u[0]"][..],
+        ),
+        (
+            "function f(u: A | number[] | Uint8Array | undefined): number | undefined {\n  return u?.[0];\n}\n",
+            &[][..],
+        ),
+        (
+            "function f(u: A | number[] | Uint8Array): number {\n  const { 0: z } = u;\n  return z;\n}\n",
+            &[][..],
+        ),
+        (
+            "function f(u: A | number[] | Uint8Array): number {\n  const { 0: z = 9 } = u;\n  return z;\n}\n",
+            &[][..],
+        ),
     ] {
-        lowered(&format!("{CLASSES}{function}"));
+        lowered_writing(&format!("{CLASSES}{function}"), writes);
     }
 }
 

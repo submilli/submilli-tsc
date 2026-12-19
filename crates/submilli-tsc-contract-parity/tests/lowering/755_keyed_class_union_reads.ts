@@ -56,14 +56,35 @@ function readOne<K extends "x">(u: A | B, k: K): number {
 function readMixed(u: A | { x: number; y: number }, k: "x" | "y"): number {
   return u[k];
 }
+// (PRF-021, D-935) union-member-write: each write by the key is in the
+// branch of its receiver's class (O-25 rejects a write through the union),
+// the receiver and the key still held in their order before it.
 function write(u: A | B, k: "x" | "y", v: number): void {
-  u[k] = v;
+  if (u instanceof A) {
+    u[k] = v;
+  } else {
+    u[k] = v;
+  }
 }
 function bump(u: A | B | C, k: "x" | "y"): number {
-  return (recv(u)[key(k)] += 10);
+  const r = recv(u);
+  const n = key(k);
+  if (r instanceof A) {
+    return (r[n] += 10);
+  }
+  if (r instanceof B) {
+    return (r[n] += 10);
+  }
+  return (r[n] += 10);
 }
 function writeGeneric<K extends "x" | "y">(u: A | B | { x: number; y: number }, k: K): void {
-  u[k] = 9;
+  if (u instanceof A) {
+    u[k] = 9;
+  } else if (u instanceof B) {
+    u[k] = 9;
+  } else {
+    u[k] = 9;
+  }
 }
 function main(): number {
   check(read(new A(), "x") === 1, 1);

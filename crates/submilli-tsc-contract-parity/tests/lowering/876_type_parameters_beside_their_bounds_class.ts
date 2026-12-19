@@ -28,9 +28,13 @@ function view<T extends ReadonlySet<number>>(m: T | Set<number>): boolean {
 function got<T extends Map<string, number>>(m: T | Map<string, number>): number {
   return m.get("a") ?? 0;
 }
+// (PRF-021, D-935) union-member-write: `last` and `write` write the member
+// through the value held at the class (O-25 rejects a write through the
+// union); the reads are still the union's.
 function last<T extends RegExp>(m: T | RegExp): number {
-  m.lastIndex = 3;
-  m.lastIndex += 1;
+  const r: RegExp = m;
+  r.lastIndex = 3;
+  r.lastIndex += 1;
   return m.lastIndex;
 }
 function hours<T extends Temporal.Duration>(d: T | Temporal.Duration): number {
@@ -46,7 +50,8 @@ class B<X> {
   n = 0;
 }
 function write<T extends B<number>>(m: T | B<string>): number {
-  m.n = 2;
+  const b: B<unknown> = m;
+  b.n = 2;
   return m.n;
 }
 function object<T extends Set<number>>(m: T | { size: number }): number {

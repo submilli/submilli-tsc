@@ -38,8 +38,15 @@ class Base {
   #m(): number {
     return this.#x;
   }
+  // (PRF-021, D-935) union-member-write: the private field is written in
+  // the branch of each class (O-25 rejects a write through the union); the
+  // call is still the union's.
   static write(o: Left | Right, v: number): number {
-    o.#x = v;
+    if (o instanceof Left) {
+      o.#x = v;
+    } else {
+      o.#x = v;
+    }
     return o.#m();
   }
   static both(o: Base & { k: number }): number {

@@ -700,10 +700,13 @@ fn nested_class_union_key_read(k: usize) -> String {
 
 /// A write to an element of a union of classes' instances by a key of
 /// several names below `k` additions: each name's write by class
-/// (INT-085, D-507).
+/// (INT-085, D-507). (PRF-021, D-935: row `union-member-write`, O-25,
+/// rejects the write through the union, so the receiver is narrowed to
+/// each class before its keyed write; the bound, 1014 through the union,
+/// is 1016 in this form.)
 fn nested_class_union_key_write(k: usize) -> String {
     format!(
-        "// result: 5\nclass A {{\n  x = 1;\n  y = 2;\n}}\nclass B {{\n  x = 3;\n  y = 4;\n}}\nfunction f(u: A | B, k: \"x\" | \"y\"): number {{\n  return {}(u[k] = 5){};\n}}\nfunction main(): number {{\n  return f(new A(), \"y\");\n}}\n",
+        "// result: 5\nclass A {{\n  x = 1;\n  y = 2;\n}}\nclass B {{\n  x = 3;\n  y = 4;\n}}\nfunction f(u: A | B, k: \"x\" | \"y\"): number {{\n  return {}(u instanceof A ? (u[k] = 5) : (u[k] = 5)){};\n}}\nfunction main(): number {{\n  return f(new A(), \"y\");\n}}\n",
         "0 + (".repeat(k),
         ")".repeat(k)
     )
@@ -3466,7 +3469,7 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         (
             "typed height, a write of classes' element by a key of names",
             nested_class_union_key_write,
-            1014,
+            1016,
             TYPED_HEIGHT,
         ),
         (

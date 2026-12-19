@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-/// A Submilli diagnostic code, `STC0001` to `STC0074` but the retired ones
+/// A Submilli diagnostic code, `STC0001` to `STC0077` but the retired ones
 /// (STC0004, STC0012, STC0020, STC0021, STC0023, STC0026, STC0030, STC0031,
 /// STC0034, STC0035).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -74,11 +74,14 @@ pub enum Stc {
     FunctionType,
     SharedTypeParameter,
     OverrideParameters,
+    UnionMemberWrite,
+    BrandedMemberWrite,
+    GenericLimits,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 64] = [
+    pub const ALL: [Stc; 67] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -143,6 +146,9 @@ impl Stc {
         Stc::FunctionType,
         Stc::SharedTypeParameter,
         Stc::OverrideParameters,
+        Stc::UnionMemberWrite,
+        Stc::BrandedMemberWrite,
+        Stc::GenericLimits,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -213,6 +219,9 @@ impl Stc {
             Stc::FunctionType => 72,
             Stc::SharedTypeParameter => 73,
             Stc::OverrideParameters => 74,
+            Stc::UnionMemberWrite => 75,
+            Stc::BrandedMemberWrite => 76,
+            Stc::GenericLimits => 77,
         }
     }
 
@@ -290,6 +299,9 @@ impl Stc {
                 "a value of a type parameter shared with an enclosing function"
             }
             Stc::OverrideParameters => "an override of fewer parameters",
+            Stc::UnionMemberWrite => "a write through a union",
+            Stc::BrandedMemberWrite => "a write through a brand",
+            Stc::GenericLimits => "a limit of the generic forms",
         }
     }
 
@@ -377,6 +389,9 @@ impl Stc {
             Stc::FunctionType => &["no-function-type"],
             Stc::SharedTypeParameter => &["shared-contextual-type-parameters"],
             Stc::OverrideParameters => &["rest-and-overrides"],
+            Stc::UnionMemberWrite => &["union-member-write"],
+            Stc::BrandedMemberWrite => &["branded-primitive-object-view"],
+            Stc::GenericLimits => &["generic-limits"],
         }
     }
 

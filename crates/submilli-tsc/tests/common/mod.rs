@@ -290,3 +290,33 @@ pub fn with_runtime_note(mut diagnostic: Diagnostic, construct: &str, feature: &
     diagnostic.help.push(runtime_note(construct, feature));
     diagnostic
 }
+
+/// The end of row `union-member-write`'s message (STC0075, PRF-021,
+/// D-935): every write through a union is the row's error.
+pub const UNION_WRITE: &str = "a write through a union is excluded from this language profile.";
+
+/// [`typecheck_to_typed_ast`] of a program that writes through a union,
+/// which TypeScript accepts and row `union-member-write` rejects (the
+/// program is lowered all the same, D-235): its tree and its other
+/// diagnostics. Asserts that it has the row's error, at each write's text
+/// of `writes`, in order.
+pub fn typecheck_writing_through_unions(
+    source: &str,
+    file: FileId,
+    writes: &[&str],
+) -> (TypedAst, Vec<Diagnostic>) {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, file);
+    let (unions, others): (Vec<Diagnostic>, Vec<Diagnostic>) = diagnostics
+        .into_iter()
+        .partition(|diagnostic| diagnostic.message.ends_with(UNION_WRITE));
+    let at: Vec<&str> = unions
+        .iter()
+        .map(|diagnostic| {
+            let start = usize::try_from(diagnostic.span.start).unwrap();
+            let end = usize::try_from(diagnostic.span.end).unwrap();
+            source.get(start..end).unwrap_or("")
+        })
+        .collect();
+    assert_eq!(at, writes, "{source}");
+    (typed_ast, others)
+}

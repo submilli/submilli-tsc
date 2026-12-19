@@ -1,1 +1,4 @@
 types: 2 of 5 tsc entries compared, 0 differ
+
+errors:
+line 1: ours: 'typeof a' names the parameter 'a' inside its own signature; this is excluded from this language profile. (tsc accepts)

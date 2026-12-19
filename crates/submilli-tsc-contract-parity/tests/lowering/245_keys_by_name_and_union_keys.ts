@@ -30,7 +30,9 @@ function u(x: X): number { const v = x["v"]; return typeof v === "number" ? v : 
 interface I { v: number; i: number }
 interface J { v: number; j: string }
 function ij(x: I | J): number { return x["v"] + x.v; }
-function w(x: { v: number } | { v: number; w: string }): number { x["v"] = 9; return x.v; }
+// (PRF-021, D-935) union-member-write: the write by a literal key is made on
+// each member, narrowed by `in`.
+function w(x: { v: number } | { v: number; w: string }): number { if ("w" in x) x["v"] = 9; else x["v"] = 9; return x.v; }
 type N = { v: number | null } | { v: string | null; w: number };
 function nn(x: N): number {
   if (x["v"] !== null) { const v = x["v"]; return typeof v === "number" ? v : v.length; }
@@ -38,9 +40,11 @@ function nn(x: N): number {
 }
 type O = { a: number | null; b: number | null };
 function ok(o: O, k: "a" | "b"): number { if (o[k] !== null) return o[k] + 1; return 0; }
-function ti(x: [number | null, number | null], i: 0 | 1): number { if (x[i] !== null) return x[i] + 1; return 0; }
+// (PRF-021, D-935) generic-limits: the tuples are held at an object type
+// of their elements' keys, which the key of a union of literals reads.
+function ti(t: [number | null, number | null], i: 0 | 1): number { const x: { 0: number | null; 1: number | null } = t; if (x[i] !== null) return x[i] + 1; return 0; }
 enum F { A, B }
-function te(x: [number | null, number | null], i: F): number { if (x[i] !== null) return x[i] + 1; return 0; }
+function te(t: [number | null, number | null], i: F): number { const x: { [F.A]: number | null; [F.B]: number | null } = t; if (x[i] !== null) return x[i] + 1; return 0; }
 function main(): number {
   if (f({ "1": 4 }) !== 5 || f({ "NaN": 1 }) !== 3 || f({}) !== 0) return 1;
   if (h({ "2": 1 }) !== 2) return 2;

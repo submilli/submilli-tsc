@@ -42,22 +42,40 @@ function readonlyArray(u: A | readonly number[]): unknown {
 function generic<T extends number[]>(u: A | T): unknown {
   return u[0];
 }
+// (PRF-021, D-935) union-member-write: each write is in the branch of its
+// receiver's kind, the class's by `instanceof`, the array's after it (O-25
+// rejects a write through the union); the reads stay the union's.
 function genericWrite<T extends number[]>(u: M | T, k: 0): unknown {
-  u[k] = 4;
-  u[0] += 4;
-  u[0]++;
+  if (u instanceof M) {
+    u[k] = 4;
+    u[0] += 4;
+    u[0]++;
+  } else {
+    u[k] = 4;
+    u[0] += 4;
+    u[0]++;
+  }
   return u[0];
 }
 function twoClasses(u: A | B | number[], k: 0): unknown {
   return u[k];
 }
 function write(u: N | number[], k: 0): unknown {
-  u[k] = 7;
+  if (u instanceof N) {
+    u[k] = 7;
+  } else {
+    u[k] = 7;
+  }
   return u[k];
 }
 function compound(u: M | number[]): unknown {
-  u[0] += 1;
-  u[0]++;
+  if (u instanceof M) {
+    u[0] += 1;
+    u[0]++;
+  } else {
+    u[0] += 1;
+    u[0]++;
+  }
   return u[0];
 }
 function main(): number {

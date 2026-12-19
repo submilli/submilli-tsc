@@ -33,6 +33,15 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes through a union at each of
+/// `writes` (row `union-member-write`'s error, STC0075, PRF-021, D-935)
+/// and must lower with no other diagnostic (D-235).
+fn lowered_writing(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_through_unions(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 /// The diagnostics of `source`, each with the source text it is at.
 fn located(source: &str) -> Vec<(String, String)> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
@@ -346,8 +355,11 @@ fn a_method_by_a_key_of_one_name_and_a_static_by_a_key_that_is_no_literal_run_th
 
 #[test]
 fn a_member_a_union_of_subclasses_inherits_is_read_through_their_bases_view() {
-    let typed_ast = lowered(
+    // (PRF-021, D-935: `u.v = 2` writes through the union, row
+    // `union-member-write`'s STC0075.)
+    let typed_ast = lowered_writing(
         "class A {\n  v: number = 1;\n  m(): number {\n    return this.v;\n  }\n}\nclass B extends A {}\nclass C extends A {\n  m(): number {\n    return 3;\n  }\n}\nfunction main(): number {\n  const u = Math.random() < 2 ? new B() : new C();\n  u.v = 2;\n  return u.m() + u.v;\n}\n",
+        &["u.v"],
     );
     // Each of the three uses views the union as `A`'s instance.
     let views = exprs(&typed_ast)
@@ -605,7 +617,9 @@ const UNION_KEYS: &str = "class A {\n  x: number = 1;\n  y: number = 2;\n  m(): 
 
 #[test]
 fn a_union_of_subclasses_and_a_key_of_numbers_read_and_write_by_the_keys_name() {
-    let typed_ast = lowered(UNION_KEYS);
+    // (PRF-021, D-935: the writes through `u` are row
+    // `union-member-write`'s STC0075; `n[j]` writes no union.)
+    let typed_ast = lowered_writing(UNION_KEYS, &["u[k]", "u[k]", "u[one]"]);
     // Each branch of each chain views the held union as `A`'s instance.
     let views = exprs(&typed_ast)
         .iter()
@@ -682,11 +696,16 @@ fn a_narrowed_read_through_a_static_this_a_narrowed_this_and_a_union_of_global_c
         "class A {\n  static v?: number = 1;\n  static get p(): number | undefined {\n    return A.v;\n  }\n  static set p(n: number | undefined) {\n    A.v = n;\n  }\n  static {\n    this.p ??= 3;\n    if (this.p) {\n      console.log(this.p + 1);\n    }\n  }\n}\nfunction main(): void { console.log(A.v); }\n",
         // A member of a `this` narrowed to a subclass, narrowed in turn.
         "class A {\n  kind(): number {\n    if (this instanceof B) {\n      if (this.b) {\n        return this.b + 1;\n      }\n      this.b = 3;\n      return this.b;\n    }\n    return 0;\n  }\n}\nclass B extends A {\n  b: number | undefined = 2;\n}\nfunction main(): void { console.log(new B().kind()); }\n",
-        // A member of a union of classes of the global scope.
-        "function main(): void {\n  const e: RangeError | TypeError = Math.random() > 2 ? new TypeError(\"t\") : new RangeError(\"x\");\n  e.message = \"y\";\n  console.log(e.message);\n  for (const w of [e]) {\n    console.log(w.message);\n  }\n}\n",
     ] {
         lowered(source);
     }
+    // A member of a union of classes of the global scope. (PRF-021, D-935:
+    // `e.message = "y"` writes through the union, row
+    // `union-member-write`'s STC0075.)
+    lowered_writing(
+        "function main(): void {\n  const e: RangeError | TypeError = Math.random() > 2 ? new TypeError(\"t\") : new RangeError(\"x\");\n  e.message = \"y\";\n  console.log(e.message);\n  for (const w of [e]) {\n    console.log(w.message);\n  }\n}\n",
+        &["e.message"],
+    );
 }
 
 #[test]

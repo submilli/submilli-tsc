@@ -11,10 +11,15 @@ let log = "";
 function L<T>(tag: string, v: T): T { log += tag; return v; }
 function u(...xs: [number] | [string, string]): number { return xs.length; }
 function w(...xs: [number, number] | [number, string, string]): number { return xs.length; }
-function z(...xs: [number, number] | [string, string, number]): number { return xs.length * 10 + (xs[xs.length - 1] as number); }
+// (PRF-021, D-935) generic-limits: `z` reads its last element by a literal
+// index once `length` tells the tuples apart (a tuple's key that is no
+// numeric literal is O-34's error); union-member-write: `mutate` writes
+// the copy's first element in each tuple's branch (O-25 rejects the write
+// through the union).
+function z(...xs: [number, number] | [string, string, number]): number { return xs.length * 10 + (xs.length === 2 ? xs[1] : xs[2]); }
 function g<T>(...xs: [T] | [string, string]): number { return xs.length; }
 function m3(...xs: [number] | [string, string] | [boolean, boolean, boolean]): number { return xs.length; }
-function mutate(...xs: [number] | [string, string]): number { xs[0] = 9; return xs.length; }
+function mutate(...xs: [number] | [string, string]): number { if (xs.length === 1) { xs[0] = 9; } else { xs[0] = "9"; } return xs.length; }
 class C { m(...xs: [number] | [string, string]): number { return xs.length; } }
 class D { m(...xs: [number] | [string, string]): number { return xs.length + 100; } }
 const closure = (...xs: [number] | [string, string]): number => xs.length;
